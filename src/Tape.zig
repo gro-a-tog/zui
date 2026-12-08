@@ -292,10 +292,13 @@ pub const Flexbox = struct {
     float: style.Float = .none,
     clear: style.Clear = .none,
     /// What its lengths hold past their fields, as `style.Box.lengths`
-    /// says, in line, since the record is out of line already.
-    lengths: style.Lengths = .{},
+    /// says, as an index into the `lengths` of `LayoutScratch`, or `none`
+    /// for a record that holds none. Few records hold any, and in line
+    /// they made every record 80 bytes larger, which every restyle copied
+    /// and compared.
+    lengths: u32 = none,
     /// Whether its padding has a share of its containing block's width in
-    /// `lengths`, which layout asks of every record.
+    /// its lengths, which layout asks of every record.
     has_padding_share: bool = false,
     /// Whether it clips its children, as `style.Box.clip` and a sheet's
     /// `overflow` other than `visible` say, which makes it a scroll
@@ -303,10 +306,12 @@ pub const Flexbox = struct {
     /// hidden` does (css-flexbox-1 §4.5). zui's `clip` stands for `hidden`
     /// and `clip` alike, and takes the first, which sheets mostly mean.
     is_clipping: bool = false,
-    /// Written by layout: what the shares of its padding in `lengths` added
-    /// to the padding in its `Layout`, which layout takes away before it
-    /// resolves them again, and which the cascade takes away to read what
-    /// the body declared.
+    /// Written by layout: what the shares of its padding added to the
+    /// padding in its `Layout`, which layout takes away before it resolves
+    /// them again, and which the cascade takes away to read what the body
+    /// declared. In the record, not beside its lengths, since a copy of a
+    /// tape that layout makes shares its `LayoutScratch` and keeps what
+    /// the shares added in its own records.
     padding_added: geometry.Edges = .{},
     /// The fractions of its content box that its gaps add, as
     /// `style.Box.gap_percent` and `line_gap_percent` say.
@@ -323,7 +328,8 @@ pub const Flexbox = struct {
     row_span: u16 = 1,
     vertical_align: style.VerticalAlign = .baseline,
 
-    /// The `flexbox` of an element that declared none of it.
+    /// The `flexbox` of an element that declared none of it, and the
+    /// `lengths` of a record that holds none.
     pub const none = std.math.maxInt(u32);
 
     /// Size containment, of css-contain-3 §containment-size and
@@ -336,9 +342,9 @@ pub const Flexbox = struct {
         size,
     };
 
-    /// What `box` declares for the element at `node`. Inline, so that
-    /// `Ui.open` hands over these fields alone and the box can stay in
-    /// registers.
+    /// What `box` declares for the element at `node`, past its lengths,
+    /// which `Tape.appendFlexbox` keeps. Inline, so that `Ui.open` hands
+    /// over these fields alone and the box can stay in registers.
     pub inline fn init(node: u32, box: style.Box) Flexbox {
         return .{
             .node = node,
@@ -359,7 +365,6 @@ pub const Flexbox = struct {
             .box_sizing = box.box_sizing,
             .float = box.float,
             .clear = box.clear,
-            .lengths = if (box.lengths) |lengths| lengths.* else .{},
             .has_padding_share = if (box.lengths) |lengths| lengths.hasPaddingShare() else false,
             .is_clipping = box.clip,
             .gap_percent = box.gap_percent,
@@ -1283,7 +1288,8 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
 pub fn keepInto(tape: *Tape, spare: *Tape) bool {
     const is_whole = swapSpared(tape, spare);
     // Those records stayed, with no room in the spare for them, and go now.
-    if (!is_whole) tape.positionScratch().?.records.clearRetainingCapacity();
+    // The lengths go with the first flexbox record of the render.
+    if (!is_whole) if (tape.positionScratch()) |positions| positions.records.clearRetainingCapacity();
     tape.clearRetainingCapacity();
     return is_whole;
 }
@@ -1356,8 +1362,13 @@ pub fn reserveSpare(tape: *const Tape, spare: *Tape, gpa: Allocator) Allocator.E
             @compileError("reserveSpare does not know the field " ++ name);
         }
     }
-    // What the elements declare of positioning, which lives with what
-    // layout keeps, as `swapSpared` says.
+    // What the flexbox records name of their lengths, and what the elements
+    // declare of positioning, which live with what layout keeps, as
+    // `swapSpared` says.
+    if (tape.layout_scratch) |scratch| if (scratch.lengths.capacity != 0) {
+        try spare.ensureLayoutScratch(gpa);
+        try spare.layout_scratch.?.lengths.ensureTotalCapacityPrecise(gpa, scratch.lengths.capacity);
+    };
     const positions = tape.positionScratch() orelse return;
     try spare.ensureLayoutScratch(gpa);
     const scratch = spare.layout_scratch.?;
@@ -1408,6 +1419,9 @@ pub fn eqlKept(tape: *const Tape, spare: *const Tape) bool {
         }
     }
     if (!eqlItems(Position, tape.declaredPositions(), spare.declaredPositions())) return false;
+    // A render that declares no flexbox record leaves the lengths that an
+    // earlier one named.
+    if (tape.flexboxes.items.len != 0 and !eqlItems(style.Lengths, tape.declaredLengths(), spare.declaredLengths())) return false;
     // A render that declares nothing for selectors leaves the classes, the
     // attributes and the values of an earlier one.
     if (tape.selectables.items.len != 0) {
@@ -1444,13 +1458,21 @@ fn eqlPaths(a: *const Tape, b: *const Tape) bool {
 const no_dashes: []const f32 = &.{};
 
 /// Swaps every list that `keepInto` keeps in the spare between `a` and `b`.
-/// What the elements declare of positioning lives with what layout keeps,
-/// which stays with its tape, so those records swap on their own. Returns
-/// whether they did: `a` holds some, and `b` has no room for them.
+/// What the elements declare of positioning, and what the flexbox records
+/// name of their lengths, live with what layout keeps, which stays with its
+/// tape, so those swap on their own. Returns whether they did: false when
+/// `a` holds some, and `b` has no room for them.
 fn swapSpared(a: *Tape, b: *Tape) bool {
     inline for (@typeInfo(Tape).@"struct".field_names) |name| {
         if (comptime !isSpared(name)) continue;
         swapValues(@FieldType(Tape, name), &@field(a, name), &@field(b, name));
+    }
+    // What the flexbox records name of their lengths lives with what layout
+    // keeps too, and goes with the records.
+    if (a.layout_scratch) |a_scratch| {
+        if (b.layout_scratch) |b_scratch| {
+            swapValues(std.ArrayList(style.Lengths), &a_scratch.lengths, &b_scratch.lengths);
+        } else if (a_scratch.lengths.items.len != 0) return false;
     }
     const a_positions = a.positionScratch() orelse return true;
     const b_positions = b.positionScratch() orelse return false;
@@ -1613,6 +1635,14 @@ pub const LayoutScratch = struct {
     flexbox_index: std.ArrayList(u32) = .empty,
     /// The same for `grids`, with `Grid.none`.
     grid_index: std.ArrayList(u32) = .empty,
+    /// What the lengths of the flexbox records hold past their fields, as
+    /// `style.Box.lengths` says, which a record names by its `lengths`, as
+    /// a node of std/zig/Ast.zig names the rare data it has in
+    /// `extra_data`. The first record of a render empties it, so a list
+    /// whose tape holds no record holds what nothing names. Here, with what
+    /// layout keeps, since a tape that lays out by flexbox has this scratch
+    /// already, and a list on every tape made every tape larger.
+    lengths: std.ArrayList(style.Lengths) = .empty,
     /// What layout keeps for each grid container, by the order the tape
     /// declares them in, across renders, so that a grid laid out again
     /// finds its placement and its lists as it left them. Never shorter
@@ -1651,6 +1681,7 @@ pub const LayoutScratch = struct {
         const gpa = scratch.gpa;
         scratch.flexbox_index.deinit(gpa);
         scratch.grid_index.deinit(gpa);
+        scratch.lengths.deinit(gpa);
         for (scratch.grid_layouts.items) |*layout| layout.deinit(gpa);
         scratch.grid_layouts.deinit(gpa);
         scratch.grid_items.deinit(gpa);
@@ -1685,12 +1716,59 @@ fn ensureLayoutScratch(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     tape.layout_scratch = scratch;
 }
 
-/// Keeps what an element declared of flexbox, and the allocator that layout
-/// grows its scratch with.
-pub fn appendFlexbox(tape: *Tape, gpa: Allocator, flexbox: Flexbox) Allocator.Error!void {
+/// Keeps what an element declared of flexbox, with what its lengths hold
+/// past their fields, or null for none, and the allocator that layout grows
+/// its scratch with. The first record of a render empties the lengths that
+/// the records of the render before named.
+pub fn appendFlexbox(tape: *Tape, gpa: Allocator, flexbox: Flexbox, lengths: ?*const style.Lengths) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     if (flexbox.display.isTable()) try tape.markTable(gpa);
-    try tape.flexboxes.append(gpa, flexbox);
+    const scratch = tape.layout_scratch.?;
+    if (tape.flexboxes.items.len == 0) scratch.lengths.clearRetainingCapacity();
+    // Room first, so that the record is written once, into the list, as
+    // `append` of std/array_list.zig writes its item.
+    try tape.flexboxes.ensureUnusedCapacity(gpa, 1);
+    var index: u32 = Flexbox.none;
+    if (lengths) |found| {
+        // A copy, since `found` may point into the list that the append
+        // moves.
+        const value = found.*;
+        index = @intCast(scratch.lengths.items.len);
+        try scratch.lengths.append(gpa, value);
+    }
+    const record = tape.flexboxes.addOneAssumeCapacity();
+    record.* = flexbox;
+    record.lengths = index;
+}
+
+/// Writes `lengths` as what flexbox record `i` holds past its fields: over
+/// what it held, or as new. No lengths over some write an empty one, which
+/// lays out as none, so that a record keeps what it names and putting the
+/// records a body declared back allocates nothing.
+pub fn putLengths(tape: *Tape, gpa: Allocator, i: usize, lengths: ?*const style.Lengths) Allocator.Error!void {
+    const record = &tape.flexboxes.items[i];
+    const list = &tape.layout_scratch.?.lengths;
+    if (record.lengths != Flexbox.none) {
+        list.items[record.lengths] = if (lengths) |found| found.* else .{};
+    } else if (lengths) |found| {
+        const value = found.*;
+        record.lengths = @intCast(list.items.len);
+        try list.append(gpa, value);
+    }
+}
+
+/// What flexbox record `record` of the tape holds past its fields, or null
+/// for none.
+pub fn lengthsOf(tape: *const Tape, record: *const Flexbox) ?*const style.Lengths {
+    if (record.lengths == Flexbox.none) return null;
+    return &tape.layout_scratch.?.lengths.items[record.lengths];
+}
+
+/// The lengths the tape's flexbox records name, as `LayoutScratch.lengths`
+/// says, empty for a tape that never had a record.
+pub fn declaredLengths(tape: *const Tape) []style.Lengths {
+    const scratch = tape.layout_scratch orelse return &.{};
+    return scratch.lengths.items;
 }
 
 /// Gives a tape that declares a table a list of transforms, empty or not,

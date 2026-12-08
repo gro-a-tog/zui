@@ -62,6 +62,14 @@ pub const Sizing = union(enum) {
 
     pub const auto: Sizing = .{ .fit = .{} };
     pub const fill: Sizing = .{ .grow = 1 };
+
+    /// Its tags, as `std.meta.Tag` gives them. The sizes of content come
+    /// last, from 4 on, so that `Box.isFlexbox` finds one in either of two
+    /// sizes with one test of their tags together.
+    pub const Kind = std.meta.Tag(Sizing);
+    comptime {
+        std.debug.assert(@backingInt(Kind.min_content) == 4 and @backingInt(Kind.max_content) == 5 and @backingInt(Kind.fit_content) == 6);
+    }
     /// CSS's `fit-content` with no limit of its own.
     pub const fit_content_stretch: Sizing = .{ .fit_content = .{ .px = std.math.inf(f32) } };
 
@@ -1538,16 +1546,14 @@ pub const Box = struct {
             box.order != 0 or !box.margin.isZero() or box.min_width != .auto or box.max_width != .auto or
             box.min_height != .auto or box.max_height != .auto or box.aspect_ratio != 0 or box.box_sizing != .border_box or
             box.float != .none or box.clear != .none or box.lengths != null or box.clip or
-            // Switches, not calls of `Sizing.isIntrinsic`: `Ui.open` runs
-            // this at compile time for a box known then, and each call
-            // there counts against the caller's branch quota.
-            (switch (box.width) {
-                .min_content, .max_content, .fit_content => true,
-                .fit, .grow, .fixed, .percent => false,
-            }) or (switch (box.height) {
-            .min_content, .max_content, .fit_content => true,
-            .fit, .grow, .fixed, .percent => false,
-        }) or
+            // A size of content in either size: its tag is 4 to 6, as
+            // `Sizing.Kind` says, and every other tag is below 4, so the two
+            // tags together reach 4 exactly when one does. One test, where a
+            // test of each made a frame of the benchmark's grid cost more,
+            // and no call, since `Ui.open` runs this at compile time for a
+            // box known then, and each call there counts against the
+            // caller's branch quota.
+            (@backingInt(@as(Sizing.Kind, box.width)) | @backingInt(@as(Sizing.Kind, box.height))) >= @backingInt(Sizing.Kind.min_content) or
             box.gap_percent != 0 or box.line_gap_percent != 0 or
             box.column_span != 1 or box.row_span != 1 or box.caption_side != null or box.empty_cells != null or
             box.table_layout != .auto or box.border_collapse != .separate or !std.meta.eql(box.border_spacing, BorderSpacing{}) or

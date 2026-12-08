@@ -309,6 +309,7 @@ fn runAs(
             .layout = nodes.items(.layout),
             .flexbox = if (flexible) scratch.flexbox_index.items else &.{},
             .flexboxes = if (flexible) tape.flexboxes.items else &.{},
+            .lengths = if (flexible) scratch.lengths.items else &.{},
             .grid = if (gridded) scratch.grid_index.items else &.{},
             .grids = if (gridded) tape.grids.items else &.{},
             .rect = nodes.items(.rect),
@@ -344,6 +345,9 @@ const Columns = struct {
     flexbox: []const u32,
     /// And what that share added, in the record.
     flexboxes: []Tape.Flexbox,
+    /// What the records' lengths hold past their fields, as
+    /// `Tape.LayoutScratch.lengths` says.
+    lengths: []const style.Lengths,
     grid: []const u32,
     grids: []Tape.Grid,
     rect: []geometry.Rect,
@@ -377,6 +381,29 @@ const Columns = struct {
             .inline_size => axis == .horizontal,
             .size => true,
         };
+    }
+
+    /// What flexbox record `flexbox` holds past its fields, or an empty
+    /// one, which lays out as none.
+    fn lengthsOf(columns: Columns, flexbox: *const Tape.Flexbox) *const style.Lengths {
+        return if (flexbox.lengths == Tape.Flexbox.none) &no_lengths else &columns.lengths[flexbox.lengths];
+    }
+
+    /// The margin of `flexbox` on `side`, as `resolveMargin` resolves it
+    /// with the offset its lengths hold for that side.
+    fn marginOn(columns: Columns, flexbox: *const Tape.Flexbox, comptime side: Side, basis: ?f32, auto: f32) f32 {
+        const length = @field(flexbox.margin, @tagName(side));
+        // Only a percent adds an offset, so only one looks for it.
+        const offset = if (length == .percent) @field(columns.lengthsOf(flexbox).margin, @tagName(side)) else 0;
+        return resolveMargin(length, offset, basis, auto);
+    }
+
+    /// `value` between the minimum and the maximum that `flexbox` declares
+    /// along `axis`, as `clampLimitsOf` puts it. Most boxes declare
+    /// neither, and those look for no lengths.
+    fn clampLimits(columns: Columns, comptime axis: Axis, flexbox: *const Tape.Flexbox, extra: f32, basis: ?f32, value: f32) f32 {
+        if (axis.minimum(flexbox) == .auto and axis.maximum(flexbox) == .auto) return @max(@min(value, std.math.inf(f32)), 0);
+        return clampLimitsOf(axis, flexbox, columns.lengthsOf(flexbox), extra, basis, value);
     }
 
     /// What element `i` declared of flexbox, or the defaults when it
@@ -429,6 +456,7 @@ const Columns = struct {
 };
 
 const default_flexbox: Tape.Flexbox = .{ .node = undefined };
+const no_lengths: style.Lengths = .{};
 
 /// The children of one element in the order CSS calls order-modified
 /// document order: ascending `order`, and declaration order within one.
@@ -554,18 +582,18 @@ const Axis = enum {
     }
 
     /// What a `percent` minimum along the axis adds to its fraction.
-    fn minimumOffset(comptime axis: Axis, flexbox: *const Tape.Flexbox) f32 {
+    fn minimumOffset(comptime axis: Axis, lengths: *const style.Lengths) f32 {
         return switch (axis) {
-            .horizontal => flexbox.lengths.min_width,
-            .vertical => flexbox.lengths.min_height,
+            .horizontal => lengths.min_width,
+            .vertical => lengths.min_height,
         };
     }
 
     /// What a `percent` maximum along the axis adds to its fraction.
-    fn maximumOffset(comptime axis: Axis, flexbox: *const Tape.Flexbox) f32 {
+    fn maximumOffset(comptime axis: Axis, lengths: *const style.Lengths) f32 {
         return switch (axis) {
-            .horizontal => flexbox.lengths.max_width,
-            .vertical => flexbox.lengths.max_height,
+            .horizontal => lengths.max_width,
+            .vertical => lengths.max_height,
         };
     }
 
@@ -632,10 +660,10 @@ const Axis = enum {
     }
 
     /// What a `percent` size along the axis adds to its fraction.
-    fn offset(comptime axis: Axis, flexbox: *const Tape.Flexbox) f32 {
+    fn offset(comptime axis: Axis, lengths: *const style.Lengths) f32 {
         return switch (axis) {
-            .horizontal => flexbox.lengths.width,
-            .vertical => flexbox.lengths.height,
+            .horizontal => lengths.width,
+            .vertical => lengths.height,
         };
     }
 };
@@ -654,12 +682,6 @@ fn resolveMargin(length: style.Length, offset: f32, basis: ?f32, auto: f32) f32 
         // A margin never holds a size of content.
         .min_content, .max_content, .fit_content => 0,
     };
-}
-
-/// The margin of `flexbox` on `side`, as `resolveMargin` resolves it with
-/// the offset its lengths hold for that side.
-fn marginOn(flexbox: *const Tape.Flexbox, comptime side: Side, basis: ?f32, auto: f32) f32 {
-    return resolveMargin(@field(flexbox.margin, @tagName(side)), @field(flexbox.lengths.margin, @tagName(side)), basis, auto);
 }
 
 /// A minimum or a maximum in logical pixels: `otherwise` for `auto`, and
@@ -686,9 +708,9 @@ fn isContentLimit(length: style.Length) bool {
 /// `value` between the minimum and the maximum that `flexbox` declares
 /// along `axis`. The minimum wins where they disagree, as CSS 2.1 section
 /// 10.4 has it.
-fn clampLimits(comptime axis: Axis, flexbox: *const Tape.Flexbox, extra: f32, basis: ?f32, value: f32) f32 {
-    const low = resolveLimit(axis.minimum(flexbox), axis.minimumOffset(flexbox), extra, basis, 0);
-    const high = resolveLimit(axis.maximum(flexbox), axis.maximumOffset(flexbox), extra, basis, std.math.inf(f32));
+fn clampLimitsOf(comptime axis: Axis, flexbox: *const Tape.Flexbox, lengths: *const style.Lengths, extra: f32, basis: ?f32, value: f32) f32 {
+    const low = resolveLimit(axis.minimum(flexbox), axis.minimumOffset(lengths), extra, basis, 0);
+    const high = resolveLimit(axis.maximum(flexbox), axis.maximumOffset(lengths), extra, basis, std.math.inf(f32));
     return @max(@min(value, high), low);
 }
 
@@ -703,8 +725,8 @@ fn isFixedLimit(limit: style.Distance) bool {
 /// padding for the content box, which `box_sizing` picks, and which
 /// `aspect-ratio: auto && <ratio>` picks whatever it says (css-sizing-4
 /// §5.1).
-fn ratioSides(flexbox: *const Tape.Flexbox, padding: geometry.Edges) struct { across: f32, down: f32 } {
-    const is_content = flexbox.box_sizing == .content_box or flexbox.lengths.is_ratio_auto;
+fn ratioSides(flexbox: *const Tape.Flexbox, lengths: *const style.Lengths, padding: geometry.Edges) struct { across: f32, down: f32 } {
+    const is_content = flexbox.box_sizing == .content_box or lengths.is_ratio_auto;
     return if (is_content)
         .{ .across = padding.left + padding.right, .down = padding.top + padding.bottom }
     else
@@ -737,7 +759,7 @@ fn resetPadding(tape: *Tape, width: f32) void {
         layout.padding = subtractEdges(layout.padding, flexbox.padding_added);
         flexbox.padding_added = .{};
         if (flexbox.node == 0 and std.math.isFinite(width)) {
-            flexbox.padding_added = sharesOf(flexbox.lengths.padding, width);
+            if (tape.lengthsOf(flexbox)) |lengths| flexbox.padding_added = sharesOf(lengths.padding, width);
             layout.padding = addEdges(layout.padding, flexbox.padding_added);
         }
     }
@@ -948,7 +970,7 @@ fn Pass(
                 .fit => if (pass.transferred(axis, i)) |ratio| @max(extent, ratio) else extent,
                 .grow, .percent, .min_content, .max_content, .fit_content => extent,
             };
-            return clampLimits(axis, flexbox, extra, null, sized);
+            return columns.clampLimits(axis, flexbox, extra, null, sized);
         }
 
         /// The extent that the aspect ratio of element `i` gives it along
@@ -962,7 +984,7 @@ fn Pass(
             const ratio = flexbox.aspect_ratio;
             if (ratio <= 0) return null;
             const padding = columns.layout[i].padding;
-            const sides = ratioSides(flexbox, padding);
+            const sides = ratioSides(flexbox, columns.lengthsOf(flexbox), padding);
             return switch (axis) {
                 .horizontal => switch (columns.layout[i].height) {
                     .fixed => |height| @max(height + boxExtra(flexbox, padding.top + padding.bottom) - sides.down, 0) * ratio + sides.across,
@@ -980,7 +1002,7 @@ fn Pass(
             const flexbox = columns.flexboxOf(i);
             const ratio = flexbox.aspect_ratio;
             if (ratio <= 0 or columns.layout[i].height != .percent) return null;
-            const sides = ratioSides(flexbox, columns.layout[i].padding);
+            const sides = ratioSides(flexbox, columns.lengthsOf(flexbox), columns.layout[i].padding);
             return @max(height - sides.down, 0) * ratio + sides.across;
         }
 
@@ -1000,7 +1022,7 @@ fn Pass(
         /// `auto` as nothing.
         fn margins(pass: Self, comptime axis: Axis, c: usize, basis: ?f32) f32 {
             const flexbox = pass.columns.flexboxOf(c);
-            return marginOn(flexbox, axis.before(), basis, 0) + marginOn(flexbox, axis.after(), basis, 0);
+            return pass.columns.marginOn(flexbox, axis.before(), basis, 0) + pass.columns.marginOn(flexbox, axis.after(), basis, 0);
         }
 
         /// What the children of `n`, which lays out by flexbox, need along
@@ -1140,10 +1162,10 @@ fn Pass(
             const extra = boxExtra(flexbox, layout.padding.top + layout.padding.bottom);
             pass.scratch.block.entries.items[c].has_definite_height = definite != null;
             const height = if (definite) |known|
-                @max(layout.height.percent * known + flexbox.lengths.height, 0) + extra
+                @max(layout.height.percent * known + columns.lengthsOf(flexbox).height, 0) + extra
             else
                 try pass.contentOf(.vertical, c);
-            return clampLimits(.vertical, flexbox, extra, definite, height);
+            return columns.clampLimits(.vertical, flexbox, extra, definite, height);
         }
 
         /// Cuts text `c`, a block-level box of a block container, as CSS
@@ -1208,8 +1230,8 @@ fn Pass(
         fn marginsOf(pass: Self, c: usize, width: f32) block.Margins {
             const flexbox = pass.columns.flexboxOf(c);
             var result = pass.scratch.block.entries.items[c].margins;
-            result.top.add(marginOn(flexbox, .top, width, 0));
-            result.bottom.add(marginOn(flexbox, .bottom, width, 0));
+            result.top.add(pass.columns.marginOn(flexbox, .top, width, 0));
+            result.bottom.add(pass.columns.marginOn(flexbox, .bottom, width, 0));
             if (result.is_through) {
                 result.top.join(result.bottom);
                 result.bottom = result.top;
@@ -1306,21 +1328,21 @@ fn Pass(
             const floor = layout.padding.left + layout.padding.right;
             const extra = boxExtra(flexbox, floor);
             const margin = flexbox.margin;
-            const room = inner - marginOn(flexbox, .left, inner, 0) - marginOn(flexbox, .right, inner, 0);
+            const room = inner - columns.marginOn(flexbox, .left, inner, 0) - columns.marginOn(flexbox, .right, inner, 0);
             var declared: block.Declared = .{
-                .margin_left = if (margin.left == .auto) null else marginOn(flexbox, .left, inner, 0),
+                .margin_left = if (margin.left == .auto) null else columns.marginOn(flexbox, .left, inner, 0),
                 .width = switch (layout.width) {
                     .fit, .grow => null,
                     .fixed => |length| @max(length, 0) + extra,
-                    .percent => |fraction| @max(fraction * inner + flexbox.lengths.width, 0) + extra,
+                    .percent => |fraction| @max(fraction * inner + columns.lengthsOf(flexbox).width, 0) + extra,
                     // The pass going up measured them.
                     .min_content, .max_content => columns.rect[c].w,
                     .fit_content => |limit| try pass.fitContentWidth(c, limit, inner, room),
                 },
-                .margin_right = if (margin.right == .auto) null else marginOn(flexbox, .right, inner, 0),
+                .margin_right = if (margin.right == .auto) null else columns.marginOn(flexbox, .right, inner, 0),
                 .floor = floor,
-                .least = resolveLimit(flexbox.min_width, flexbox.lengths.min_width, extra, inner, 0),
-                .most = resolveLimit(flexbox.max_width, flexbox.lengths.max_width, extra, inner, std.math.inf(f32)),
+                .least = resolveLimit(flexbox.min_width, columns.lengthsOf(flexbox).min_width, extra, inner, 0),
+                .most = resolveLimit(flexbox.max_width, columns.lengthsOf(flexbox).max_width, extra, inner, std.math.inf(f32)),
             };
             if (isContentLimit(flexbox.min_width)) declared.least = try pass.contentLimit(.horizontal, c, flexbox.min_width, room);
             if (isContentLimit(flexbox.max_width)) declared.most = try pass.contentLimit(.horizontal, c, flexbox.max_width, room);
@@ -1408,8 +1430,8 @@ fn Pass(
                             continue;
                         }
                         const flexbox = columns.flexboxOf(c);
-                        const left = marginOn(flexbox, .left, inner, 0);
-                        const right = marginOn(flexbox, .right, inner, 0);
+                        const left = columns.marginOn(flexbox, .left, inner, 0);
+                        const right = columns.marginOn(flexbox, .right, inner, 0);
                         const width = try pass.floatWidth(c, inner - left - right, inner);
                         columns.rect[c].x = if (flexbox.float == .left) start + left else start + inner - right - width;
                         columns.rect[c].w = width;
@@ -1451,7 +1473,7 @@ fn Pass(
             const extra = boxExtra(flexbox, layout.padding.left + layout.padding.right);
             const width = switch (layout.width) {
                 .fixed => |length| @max(length, 0) + extra,
-                .percent => |fraction| @max(fraction * inner + flexbox.lengths.width, 0) + extra,
+                .percent => |fraction| @max(fraction * inner + columns.lengthsOf(flexbox).width, 0) + extra,
                 .grow => @max(available, 0),
                 // The pass going up left its content in its extent.
                 .fit => @min(@max(try pass.minContent(c), available), columns.rect[c].w),
@@ -1562,13 +1584,13 @@ fn Pass(
         fn floatDown(pass: Self, c: usize, top: f32, flow: f32, left: f32, width: f32, floats: *css_float.Scratch) Allocator.Error!void {
             const columns = pass.columns;
             const flexbox = columns.flexboxOf(c);
-            const margin_left = marginOn(flexbox, .left, width, 0);
-            const margin_top = marginOn(flexbox, .top, width, 0);
+            const margin_left = columns.marginOn(flexbox, .left, width, 0);
+            const margin_top = columns.marginOn(flexbox, .top, width, 0);
             const rect = columns.rect[c];
             const area = css_float.place(floats.current(), .{
                 .side = flexbox.float,
-                .width = floats.widths.items[c] + margin_left + marginOn(flexbox, .right, width, 0),
-                .height = rect.h + margin_top + marginOn(flexbox, .bottom, width, 0),
+                .width = floats.widths.items[c] + margin_left + columns.marginOn(flexbox, .right, width, 0),
+                .height = rect.h + margin_top + columns.marginOn(flexbox, .bottom, width, 0),
                 .top = flow,
                 .clear = flexbox.clear,
             }, left, left + width);
@@ -1593,8 +1615,8 @@ fn Pass(
         fn besideFloats(pass: Self, c: usize, flow: f32, left: f32, width: f32, floats: *css_float.Scratch) Error!f32 {
             const columns = pass.columns;
             const flexbox = columns.flexboxOf(c);
-            const start = left + marginOn(flexbox, .left, width, 0);
-            const end = left + width - marginOn(flexbox, .right, width, 0);
+            const start = left + columns.marginOn(flexbox, .left, width, 0);
+            const end = left + width - columns.marginOn(flexbox, .right, width, 0);
             const is_auto = switch (columns.layout[c].width) {
                 .fit, .grow => true,
                 .fixed, .percent, .min_content, .max_content, .fit_content => false,
@@ -1743,7 +1765,7 @@ fn Pass(
             const padding = columns.layout[c].padding;
             const extra = boxExtra(flexbox, axis.leading(padding) + axis.trailing(padding));
             const size = switch (flexbox.flex.basis) {
-                .fixed => |length| clampLimits(axis, flexbox, extra, null, @max(length, 0) + extra),
+                .fixed => |length| columns.clampLimits(axis, flexbox, extra, null, @max(length, 0) + extra),
                 .auto, .content, .percent, .min_content, .max_content, .fit_content => axis.extent(&columns.rect[c]).*,
             };
             return size + pass.margins(axis, c, basis);
@@ -1793,8 +1815,8 @@ fn Pass(
             const margin = flexbox.margin;
             const before_length = if (mirror) axis.marginTrailing(margin) else axis.marginLeading(margin);
             const after_length = if (mirror) axis.marginLeading(margin) else axis.marginTrailing(margin);
-            const leading = marginOn(flexbox, axis.before(), basis, 0);
-            const trailing = marginOn(flexbox, axis.after(), basis, 0);
+            const leading = columns.marginOn(flexbox, axis.before(), basis, 0);
+            const trailing = columns.marginOn(flexbox, axis.after(), basis, 0);
             const before = if (mirror) trailing else leading;
             const outer = size + leading + trailing;
             const has_auto = before_length == .auto or after_length == .auto;
@@ -1819,17 +1841,20 @@ fn Pass(
 
         /// The size across of child `c` before any stretch: its extent, or
         /// its percent of `inner` once that is known, between its limits.
-        fn crossSize(pass: Self, comptime axis: Axis, c: usize, inner: ?f32) f32 {
+        /// Inline, as LLVM inlined it into its one caller until the arms of
+        /// the sizes of content made it larger, and then the call cost each
+        /// flex item more than those arms do.
+        inline fn crossSize(pass: Self, comptime axis: Axis, c: usize, inner: ?f32) f32 {
             const columns = pass.columns;
             const rect = &columns.rect[c];
             const layout = &columns.layout[c];
             const flexbox = columns.flexboxOf(c);
             const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
             const raw = switch (axis.sizing(layout)) {
-                .percent => |fraction| if (inner) |known| @max(fraction * known + axis.offset(flexbox), 0) + extra else axis.extent(rect).*,
+                .percent => |fraction| if (inner) |known| @max(fraction * known + axis.offset(columns.lengthsOf(flexbox)), 0) + extra else axis.extent(rect).*,
                 .fit, .grow, .fixed, .min_content, .max_content, .fit_content => axis.extent(rect).*,
             };
-            return clampLimits(axis, flexbox, extra, inner, raw);
+            return columns.clampLimits(axis, flexbox, extra, inner, raw);
         }
 
         /// How far below its top edge the first baseline of `c` lies, as
@@ -1845,11 +1870,11 @@ fn Pass(
                 const layout = &columns.layout[e];
                 const first = e + 1;
                 const flexbox = columns.flexboxOf(first);
-                const top = marginOn(flexbox, .top, null, 0);
+                const top = columns.marginOn(flexbox, .top, null, 0);
                 offset += layout.padding.top + top;
                 if (layout.direction == .row) {
                     const inner = columns.rect[e].h - layout.padding.top - layout.padding.bottom;
-                    const free = @max(inner - columns.rect[first].h - top - marginOn(flexbox, .bottom, null, 0), 0);
+                    const free = @max(inner - columns.rect[first].h - top - columns.marginOn(flexbox, .bottom, null, 0), 0);
                     offset += switch (columns.alignOf(e, first)) {
                         .center => free / 2,
                         .end, .last_baseline => free,
@@ -1883,11 +1908,11 @@ fn Pass(
                 var last = e + 1;
                 while (columns.end[last] < columns.end[e]) last = columns.end[last];
                 const flexbox = columns.flexboxOf(last);
-                const bottom = marginOn(flexbox, .bottom, null, 0);
+                const bottom = columns.marginOn(flexbox, .bottom, null, 0);
                 offset += layout.padding.bottom + bottom;
                 if (layout.direction == .row) {
                     const inner = columns.rect[e].h - layout.padding.top - layout.padding.bottom;
-                    const free = @max(inner - columns.rect[last].h - bottom - marginOn(flexbox, .top, null, 0), 0);
+                    const free = @max(inner - columns.rect[last].h - bottom - columns.marginOn(flexbox, .top, null, 0), 0);
                     offset += switch (columns.alignOf(e, last)) {
                         .center => free / 2,
                         .start, .stretch, .baseline => free,
@@ -1914,18 +1939,18 @@ fn Pass(
             }
             const flexbox = columns.flexboxOf(0);
             const basis: ?f32 = if (std.math.isFinite(width)) width else null;
-            const before = marginOn(flexbox, axis.before(), basis, 0);
-            const after = marginOn(flexbox, axis.after(), basis, 0);
+            const before = columns.marginOn(flexbox, axis.before(), basis, 0);
+            const after = columns.marginOn(flexbox, axis.after(), basis, 0);
             const room = switch (axis.sizing(layout)) {
                 .percent => available,
                 .fit, .grow, .fixed, .min_content, .max_content, .fit_content => available - before - after,
             };
-            var extent = rootExtent(axis.sizing(layout), axis.offset(flexbox), room, axis.extent(root).*, content);
-            if (axis == .vertical and std.math.isFinite(room)) extent = flexDown(layout, flexbox, extent, room);
+            var extent = rootExtent(axis.sizing(layout), axis.offset(columns.lengthsOf(flexbox)), room, axis.extent(root).*, content);
+            if (axis == .vertical and std.math.isFinite(room)) extent = flexDown(layout, flexbox, pass.columns.lengthsOf(flexbox), extent, room);
             const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
             const bound: ?f32 = if (std.math.isFinite(available)) available else null;
             axis.position(root).* = before;
-            axis.extent(root).* = clampLimits(axis, flexbox, extra, bound, extent);
+            axis.extent(root).* = columns.clampLimits(axis, flexbox, extra, bound, extent);
         }
 
         /// The height of a root `extent` high in a space `room` high, which
@@ -1936,12 +1961,12 @@ fn Pass(
         /// gives back what the room lacks, down to its automatic minimum,
         /// which is its content unless it scrolls or declares a minimum
         /// (section 4.5).
-        fn flexDown(layout: *const Tape.Layout, flexbox: *const Tape.Flexbox, extent: f32, room: f32) f32 {
+        fn flexDown(layout: *const Tape.Layout, flexbox: *const Tape.Flexbox, lengths: *const style.Lengths, extent: f32, room: f32) f32 {
             const flex = flexbox.flex;
             const base = switch (flex.basis) {
                 .auto, .content, .min_content, .max_content, .fit_content => extent,
                 .fixed => |length| @max(length, 0),
-                .percent => |fraction| @max(fraction * room + flexbox.lengths.basis, 0),
+                .percent => |fraction| @max(fraction * room + lengths.basis, 0),
             };
             if (base < room and flex.grow > 0) return base + (room - base) * @min(flex.grow, 1);
             if (base > room and flex.shrink > 0) {
@@ -2027,7 +2052,7 @@ fn Pass(
                 if (index == Tape.Flexbox.none) continue;
                 const flexbox = &columns.flexboxes[index];
                 if (!flexbox.has_padding_share) continue;
-                const added = sharesOf(flexbox.lengths.padding, inner);
+                const added = sharesOf(columns.lengthsOf(flexbox).padding, inner);
                 const layout = &columns.layout[c];
                 layout.padding = addEdges(layout.padding, added);
                 flexbox.padding_added = added;
@@ -2106,20 +2131,20 @@ fn Pass(
             const sizing = axis.sizing(layout);
             const base: f32 = switch (flexbox.flex.basis) {
                 .fixed => |length| @max(length, 0) + extra,
-                .percent => |fraction| @max(fraction * inner + flexbox.lengths.basis, 0) + extra,
+                .percent => |fraction| @max(fraction * inner + columns.lengthsOf(flexbox).basis, 0) + extra,
                 .content => try pass.contentOf(axis, c),
                 .min_content, .max_content, .fit_content => try pass.contentBasis(axis, c, inner - pass.margins(axis, c, basis)),
                 .auto => switch (sizing) {
                     .fit => if (axis.minimum(flexbox) == .auto and axis.maximum(flexbox) == .auto) measured else try pass.fitBase(axis, c),
                     .fixed => |length| @max(length, 0) + extra,
-                    .percent => |fraction| @max(fraction * inner + axis.offset(flexbox), 0) + extra,
+                    .percent => |fraction| @max(fraction * inner + axis.offset(columns.lengthsOf(flexbox)), 0) + extra,
                     .grow => 0,
                     .min_content, .max_content => measured,
                     .fit_content => |limit| if (axis == .horizontal) try pass.fitContentWidth(c, limit, inner, inner - pass.margins(axis, c, basis)) else measured,
                 },
             };
             const least = switch (axis.minimum(flexbox)) {
-                .fixed, .percent => resolveLimit(axis.minimum(flexbox), axis.minimumOffset(flexbox), extra, inner, 0),
+                .fixed, .percent => resolveLimit(axis.minimum(flexbox), axis.minimumOffset(columns.lengthsOf(flexbox)), extra, inner, 0),
                 .auto => try pass.automaticMinimum(axis, c, inner, base, measured),
                 .min_content, .max_content, .fit_content => try pass.contentLimit(axis, c, axis.minimum(flexbox), inner - pass.margins(axis, c, basis)),
             };
@@ -2156,10 +2181,10 @@ fn Pass(
                 .horizontal => try pass.minContent(c),
                 .vertical => try pass.contentOf(.vertical, c),
             };
-            least = @min(least, resolveLimit(axis.maximum(flexbox), axis.maximumOffset(flexbox), extra, inner, std.math.inf(f32)));
+            least = @min(least, resolveLimit(axis.maximum(flexbox), axis.maximumOffset(columns.lengthsOf(flexbox)), extra, inner, std.math.inf(f32)));
             return switch (sizing) {
                 .fixed => |length| @min(least, @max(length, 0) + extra),
-                .percent => |fraction| @min(least, @max(fraction * inner + axis.offset(flexbox), 0) + extra),
+                .percent => |fraction| @min(least, @max(fraction * inner + axis.offset(columns.lengthsOf(flexbox)), 0) + extra),
                 .fit, .grow => least,
                 .min_content, .max_content, .fit_content => @min(least, measured),
             };
@@ -2244,7 +2269,7 @@ fn Pass(
                     .max_content => columns.rect[i].w,
                     .fit_content => |limit| if (isFixedLimit(limit)) columns.rect[i].w else padded,
                 };
-                columns.rect[i].x = clampLimits(.horizontal, flexbox, extra, null, own);
+                columns.rect[i].x = columns.clampLimits(.horizontal, flexbox, extra, null, own);
             }
             unreachable;
         }
@@ -2339,15 +2364,15 @@ fn Pass(
             const extra = boxExtra(flexbox, axis.leading(padding) + axis.trailing(padding));
             const min = axis.minimum(flexbox);
             const max = axis.maximum(flexbox);
-            if (!isContentLimit(min) and !isContentLimit(max)) return clampLimits(axis, flexbox, extra, basis, value);
+            if (!isContentLimit(min) and !isContentLimit(max)) return pass.columns.clampLimits(axis, flexbox, extra, basis, value);
             const low = if (isContentLimit(min))
                 try pass.measuredLimit(axis, c, min, basis, padded)
             else
-                resolveLimit(min, axis.minimumOffset(flexbox), extra, basis, 0);
+                resolveLimit(min, axis.minimumOffset(pass.columns.lengthsOf(flexbox)), extra, basis, 0);
             const high = if (isContentLimit(max))
                 try pass.measuredLimit(axis, c, max, basis, padded)
             else
-                resolveLimit(max, axis.maximumOffset(flexbox), extra, basis, std.math.inf(f32));
+                resolveLimit(max, axis.maximumOffset(pass.columns.lengthsOf(flexbox)), extra, basis, std.math.inf(f32));
             return @max(@min(value, high), low);
         }
 
@@ -2672,7 +2697,7 @@ fn Pass(
                     for (contents) |k| height += columns.rect[k].h + pass.margins(.vertical, k, null);
                     cell.content = height;
                     const first = contents[0];
-                    cell.ascent = marginOn(columns.flexboxOf(first), .top, null, 0) + pass.ascentOf(first);
+                    cell.ascent = columns.marginOn(columns.flexboxOf(first), .top, null, 0) + pass.ascentOf(first);
                     continue;
                 }
                 const c = cell.node;
@@ -2749,7 +2774,7 @@ fn Pass(
                     for (table.captions.items) |caption| {
                         const height = columns.rect[caption.node].h + pass.margins(.vertical, caption.node, null);
                         if (caption.side == .top) {
-                            columns.rect[caption.node].y = top + marginOn(columns.flexboxOf(caption.node), .top, null, 0);
+                            columns.rect[caption.node].y = top + columns.marginOn(columns.flexboxOf(caption.node), .top, null, 0);
                             top += height;
                         } else below += height;
                     }
@@ -2757,7 +2782,7 @@ fn Pass(
                     var bottom = top + box_height;
                     for (table.captions.items) |caption| {
                         if (caption.side != .bottom) continue;
-                        columns.rect[caption.node].y = bottom + marginOn(columns.flexboxOf(caption.node), .top, null, 0);
+                        columns.rect[caption.node].y = bottom + columns.marginOn(columns.flexboxOf(caption.node), .top, null, 0);
                         bottom += columns.rect[caption.node].h + pass.margins(.vertical, caption.node, null);
                     }
                     const content_top = if (table.is_anonymous) rect.y + insets.top else top + insets.top;
@@ -2772,8 +2797,8 @@ fn Pass(
                         var at = y + table.cellShift(i);
                         for (table.contents.items[cell.first_content..][0..cell.content_count]) |k| {
                             const flexbox = columns.flexboxOf(k);
-                            columns.rect[k].y = at + marginOn(flexbox, .top, null, 0);
-                            at = columns.rect[k].y + columns.rect[k].h + marginOn(flexbox, .bottom, null, 0);
+                            columns.rect[k].y = at + columns.marginOn(flexbox, .top, null, 0);
+                            at = columns.rect[k].y + columns.rect[k].h + columns.marginOn(flexbox, .bottom, null, 0);
                         }
                     }
                     pass.placeTableParts(.vertical, table, 0, content_top);
@@ -2851,9 +2876,10 @@ fn Pass(
         fn mainMaximum(pass: Self, comptime axis: Axis, c: usize, inner: f32) f32 {
             const columns = pass.columns;
             const flexbox = columns.flexboxOf(c);
+            if (axis.maximum(flexbox) == .auto) return std.math.inf(f32);
             const padding = columns.layout[c].padding;
             const extra = boxExtra(flexbox, axis.leading(padding) + axis.trailing(padding));
-            return resolveLimit(axis.maximum(flexbox), axis.maximumOffset(flexbox), extra, inner, std.math.inf(f32));
+            return resolveLimit(axis.maximum(flexbox), axis.maximumOffset(columns.lengthsOf(flexbox)), extra, inner, std.math.inf(f32));
         }
 
         fn factor(pass: Self, comptime axis: Axis, c: usize, is_growing: bool) f32 {
@@ -2998,8 +3024,8 @@ fn Pass(
                 const c = items.next().?;
                 const rect = &columns.rect[c];
                 const flexbox = columns.flexboxOf(c);
-                const leading = marginOn(flexbox, axis.before(), basis, auto);
-                const trailing = marginOn(flexbox, axis.after(), basis, auto);
+                const leading = columns.marginOn(flexbox, axis.before(), basis, auto);
+                const trailing = columns.marginOn(flexbox, axis.after(), basis, auto);
                 const size = axis.position(rect).*;
                 cursor += if (is_reversed) trailing else leading;
                 const at = cursor;
@@ -3034,7 +3060,7 @@ fn Pass(
                 while (c < columns.end[n]) : (c = columns.end[c]) {
                     const rect = &columns.rect[c];
                     axis.extent(rect).* = pass.crossSize(axis, c, inner);
-                    axis.position(rect).* = start + marginOn(columns.flexboxOf(c), axis.before(), basis, 0);
+                    axis.position(rect).* = start + columns.marginOn(columns.flexboxOf(c), axis.before(), basis, 0);
                 }
                 return;
             }
@@ -3094,8 +3120,8 @@ fn Pass(
                 const before_length = if (mirror) axis.marginTrailing(flexbox.margin) else axis.marginLeading(flexbox.margin);
                 const after_length = if (mirror) axis.marginLeading(flexbox.margin) else axis.marginTrailing(flexbox.margin);
                 const has_auto = before_length == .auto or after_length == .auto;
-                const leading = marginOn(flexbox, axis.before(), basis, 0);
-                const trailing = marginOn(flexbox, axis.after(), basis, 0);
+                const leading = columns.marginOn(flexbox, axis.before(), basis, 0);
+                const trailing = columns.marginOn(flexbox, axis.after(), basis, 0);
                 const before = if (mirror) trailing else leading;
                 const after = if (mirror) leading else trailing;
                 const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
@@ -3109,9 +3135,9 @@ fn Pass(
                     .grow => if (has_auto)
                         measured
                     else
-                        @max(if (is_floored) measured else 0, clampLimits(axis, flexbox, extra, bounds.inner, stretched)),
+                        @max(if (is_floored) measured else 0, columns.clampLimits(axis, flexbox, extra, bounds.inner, stretched)),
                     .fit => |fit| if (alignment == .stretch and !has_auto)
-                        @max(if (is_floored) measured else fit.min, clampLimits(axis, flexbox, extra, bounds.inner, @min(stretched, fit.max)))
+                        @max(if (is_floored) measured else fit.min, columns.clampLimits(axis, flexbox, extra, bounds.inner, @min(stretched, fit.max)))
                     else
                         measured,
                 };
@@ -3676,6 +3702,7 @@ fn leastOf(
             .layout = nodes.items(.layout),
             .flexbox = if (flexible) scratch.flexbox_index.items else &.{},
             .flexboxes = if (flexible) tape.flexboxes.items else &.{},
+            .lengths = if (flexible) scratch.lengths.items else &.{},
             .grid = if (gridded) scratch.grid_index.items else &.{},
             .grids = if (gridded) tape.grids.items else &.{},
             .rect = nodes.items(.rect),
@@ -4061,6 +4088,7 @@ fn appendGridItems(scratch: *Tape.LayoutScratch, columns: Columns, n: usize) All
 fn gridItem(columns: Columns, c: usize) css_grid.Item {
     const layout = &columns.layout[c];
     const flexbox = columns.flexboxOf(c);
+    const lengths = columns.lengthsOf(flexbox);
     const record = columns.gridOf(c);
     var item: css_grid.Item = .{
         .order = flexbox.order,
@@ -4074,10 +4102,10 @@ fn gridItem(columns: Columns, c: usize) css_grid.Item {
             .last_baseline => .last_baseline,
         },
         .margin = .{
-            .top = gridLength(flexbox.margin.top, flexbox.lengths.margin.top, 0),
-            .right = gridLength(flexbox.margin.right, flexbox.lengths.margin.right, 0),
-            .bottom = gridLength(flexbox.margin.bottom, flexbox.lengths.margin.bottom, 0),
-            .left = gridLength(flexbox.margin.left, flexbox.lengths.margin.left, 0),
+            .top = gridLength(flexbox.margin.top, lengths.margin.top, 0),
+            .right = gridLength(flexbox.margin.right, lengths.margin.right, 0),
+            .bottom = gridLength(flexbox.margin.bottom, lengths.margin.bottom, 0),
+            .left = gridLength(flexbox.margin.left, lengths.margin.left, 0),
         },
         .is_scroll_container = layout.scroll != .none,
         .is_height_dependent = flexbox.aspect_ratio > 0 and layout.height == .percent,
@@ -4090,8 +4118,8 @@ fn gridItem(columns: Columns, c: usize) css_grid.Item {
     const padding = layout.padding;
     const across = boxExtra(flexbox, padding.left + padding.right);
     const down = boxExtra(flexbox, padding.top + padding.bottom);
-    gridSizing(.horizontal, layout, flexbox, across, &item.width, &item.min_width, &item.max_width);
-    gridSizing(.vertical, layout, flexbox, down, &item.height, &item.min_height, &item.max_height);
+    gridSizing(.horizontal, layout, flexbox, lengths, across, &item.width, &item.min_width, &item.max_width);
+    gridSizing(.vertical, layout, flexbox, lengths, down, &item.height, &item.min_height, &item.max_height);
     return item;
 }
 
@@ -4112,18 +4140,18 @@ fn gridLength(length: style.Length, offset: f32, extra: f32) css_grid.Length {
 /// is `auto` within its own limits, `grow` is `auto`, which the grid
 /// stretches, `fixed` and `percent` are lengths, and a size of content is
 /// one. A `fit-content` limit of its own is the area's here.
-fn gridSizing(comptime axis: Axis, layout: *const Tape.Layout, flexbox: *const Tape.Flexbox, extra: f32, size: *css_grid.Length, least: *css_grid.Length, most: *css_grid.Length) void {
+fn gridSizing(comptime axis: Axis, layout: *const Tape.Layout, flexbox: *const Tape.Flexbox, lengths: *const style.Lengths, extra: f32, size: *css_grid.Length, least: *css_grid.Length, most: *css_grid.Length) void {
     const sizing = axis.sizing(layout);
     size.* = switch (sizing) {
         .fit, .grow => .auto,
         .fixed => |length| .{ .fixed = @max(length, 0) + extra },
-        .percent => |fraction| gridLength(.{ .percent = fraction }, axis.offset(flexbox), extra),
+        .percent => |fraction| gridLength(.{ .percent = fraction }, axis.offset(lengths), extra),
         .min_content => .min_content,
         .max_content => .max_content,
         .fit_content => .fit_content,
     };
-    least.* = gridLength(axis.minimum(flexbox), axis.minimumOffset(flexbox), extra);
-    most.* = gridLength(axis.maximum(flexbox), axis.maximumOffset(flexbox), extra);
+    least.* = gridLength(axis.minimum(flexbox), axis.minimumOffset(lengths), extra);
+    most.* = gridLength(axis.maximum(flexbox), axis.maximumOffset(lengths), extra);
     if (sizing == .fit) {
         if (least.* == .auto and sizing.fit.min > 0) least.* = .{ .fixed = sizing.fit.min };
         if (most.* == .auto and std.math.isFinite(sizing.fit.max)) most.* = .{ .fixed = sizing.fit.max };
@@ -4154,18 +4182,26 @@ fn contentExtent(comptime flexible: bool, comptime axis: Axis, columns: Columns,
 }
 
 /// The root has no parent, so `available` stands in for a parent's content
-/// box. `offset` is what a percent adds.
+/// box. `offset` is what a percent adds. Only the arms that read the bound
+/// test it.
 fn rootExtent(sizing: style.Sizing, offset: f32, available: f32, measured: f32, content: f32) f32 {
-    const is_bounded = std.math.isFinite(available);
     return switch (sizing) {
         .fit, .fixed, .min_content, .max_content, .fit_content => measured,
-        .grow => if (is_bounded) @max(available, 0) else content,
-        .percent => |fraction| if (is_bounded) @max(fraction * available + offset, 0) else content,
+        .grow => if (std.math.isFinite(available)) @max(available, 0) else content,
+        .percent => |fraction| if (std.math.isFinite(available)) @max(fraction * available + offset, 0) else content,
     };
 }
 
 /// Sizes and places the children of `n` along its direction, in a content
 /// box that starts at `start` and is `inner` long.
+///
+/// A child here has no flexbox record, as the rows and columns lay out only
+/// such children, so its size is no size of content: every element with
+/// one has a record, as `style.Box.isFlexbox`, `Style.nextRecords` of the
+/// cascade and `shownSizing` of animation.zig make sure. The arms of those
+/// sizes are unreachable here, which leaves LLVM the switches of four
+/// sizes. Arms that took them cost a rebuild of the benchmark's small grid
+/// about 3,000 instructions more.
 fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inner: f32) void {
     const layout = &columns.layout[n];
     const end = columns.end[n];
@@ -4182,7 +4218,8 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
         if (count > 0) taken += layout.gap;
         count += 1;
         switch (axis.sizing(&columns.layout[c])) {
-            .fit, .fixed, .min_content, .max_content, .fit_content => taken += extent.*,
+            .fit, .fixed => taken += extent.*,
+            .min_content, .max_content, .fit_content => unreachable,
             .percent => |fraction| {
                 extent.* = @max(fraction * inner, 0);
                 taken += extent.*;
@@ -4235,7 +4272,8 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
             .grow => |w| if (w > 0) {
                 extent.* = @max(extent.*, unit * w);
             },
-            .fit, .fixed, .percent, .min_content, .max_content, .fit_content => {},
+            .fit, .fixed, .percent => {},
+            .min_content, .max_content, .fit_content => unreachable,
         }
         axis.position(rect).* = cursor;
         cursor += extent.* + between;
@@ -4268,7 +4306,8 @@ fn shareUnit(comptime axis: Axis, columns: Columns, n: usize, free: f32, unit: f
                         rest_weight += w;
                     }
                 },
-                .fit, .fixed, .percent, .min_content, .max_content, .fit_content => {},
+                .fit, .fixed, .percent => {},
+                .min_content, .max_content, .fit_content => unreachable,
             }
         }
         if (keeping <= kept) return result;
@@ -4287,7 +4326,9 @@ fn arrangeAcross(comptime axis: Axis, columns: Columns, n: usize, start: f32, in
         const rect = &columns.rect[c];
         const extent = axis.extent(rect);
         switch (axis.sizing(&columns.layout[c])) {
-            .fixed, .min_content, .max_content, .fit_content => {},
+            .fixed => {},
+            // A child here has no size of content, as `arrangeAlong` says.
+            .min_content, .max_content, .fit_content => unreachable,
             .fit => |fit| if (layout.align_cross == .stretch) {
                 extent.* = @max(extent.*, @min(inner, fit.max));
             },
@@ -4340,7 +4381,7 @@ fn append(tape: *Tape, kind: Tape.Kind, parent: ?Tape.Node, box: style.Box) !Tap
         .payload = 0,
         .rect = stale,
     });
-    if (box.isFlexbox()) try tape.appendFlexbox(std.testing.allocator, .init(index, box));
+    if (box.isFlexbox()) try tape.appendFlexbox(std.testing.allocator, .init(index, box), box.lengths);
     const ends = tape.nodes.items(.end);
     const parents = tape.nodes.items(.parent);
     var ancestor = parent_index;
@@ -4381,7 +4422,7 @@ fn runBothWays(tape: *Tape, space: Space) !geometry.Size {
 
     var mirror: Tape = .{ .nodes = try tape.nodes.clone(gpa) };
     defer mirror.deinit(gpa);
-    for (tape.flexboxes.items) |flexbox| try mirror.appendFlexbox(gpa, flexbox);
+    for (tape.flexboxes.items) |*flexbox| try mirror.appendFlexbox(gpa, flexbox.*, tape.lengthsOf(flexbox));
     @memset(mirror.nodes.items(.rect), stale);
     for (mirror.nodes.items(.layout)) |*layout| {
         layout.direction = switch (layout.direction) {
@@ -4421,13 +4462,13 @@ fn runAsFlexbox(tape: *Tape, space: Space) !geometry.Size {
 
     var forced: Tape = .{ .nodes = try tape.nodes.clone(gpa) };
     defer forced.deinit(gpa);
-    for (tape.flexboxes.items) |flexbox| try forced.appendFlexbox(gpa, flexbox);
+    for (tape.flexboxes.items) |*flexbox| try forced.appendFlexbox(gpa, flexbox.*, tape.lengthsOf(flexbox));
     @memset(forced.nodes.items(.rect), stale);
     var declared: std.bit_set.Dynamic = try .initEmpty(gpa, forced.nodes.len);
     defer declared.deinit(gpa);
     for (forced.flexboxes.items) |flexbox| declared.set(flexbox.node);
     for (0..forced.nodes.len) |i| {
-        if (!declared.isSet(i)) try forced.appendFlexbox(gpa, .{ .node = @intCast(i) });
+        if (!declared.isSet(i)) try forced.appendFlexbox(gpa, .{ .node = @intCast(i) }, null);
     }
     const forced_size = try run(Allocator.Error, &forced, space, {}, noLeaf);
     try std.testing.expectEqual(size, forced_size);
@@ -5696,7 +5737,7 @@ test "an element with size containment is sized as if it had no content, css-con
     const contained = [_]Tape.Flexbox.Contain{ .inline_size, .size, .none };
     for (contained) |contain| {
         const box = try append(&tape, .box, root, .{ .padding = .all(5) });
-        try tape.appendFlexbox(std.testing.allocator, .{ .node = @backingInt(box), .contain = contain });
+        try tape.appendFlexbox(std.testing.allocator, .{ .node = @backingInt(box), .contain = contain }, null);
         _ = try append(&tape, .box, box, fixed(100, 40));
     }
 

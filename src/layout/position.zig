@@ -410,6 +410,14 @@ fn flexboxOf(tape: *const Tape, n: u32) Tape.Flexbox {
     return tape.flexboxes.items[found];
 }
 
+/// What flexbox record `flexbox` of `tape` holds past its fields, or an
+/// empty one, which lays out as none.
+fn lengthsOf(tape: *const Tape, flexbox: *const Tape.Flexbox) *const style.Lengths {
+    return tape.lengthsOf(flexbox) orelse &no_lengths;
+}
+
+const no_lengths: style.Lengths = .{};
+
 /// Whether element `n` lays out its children as blocks: a `block` or a
 /// `flow_root` with no grid template.
 fn isBlockContainer(tape: *const Tape, n: u32) bool {
@@ -824,13 +832,13 @@ fn placeOut(
     const rects = nodes.items(.rect);
     const flexbox = flexboxOf(tape, n);
 
-    const offsets = flexbox.lengths.inset;
+    const offsets = lengthsOf(tape, &flexbox).inset;
     const left = resolveLength(record.inset.left, offsets.left, cb.w);
     const right = resolveLength(record.inset.right, offsets.right, cb.w);
     const top = resolveLength(record.inset.top, offsets.top, cb.h);
     const bottom = resolveLength(record.inset.bottom, offsets.bottom, cb.h);
     // A percent margin is of the containing block's width, along both axes.
-    const margins = flexbox.lengths.margin;
+    const margins = lengthsOf(tape, &flexbox).margin;
     const margin_left = resolveLength(flexbox.margin.left, margins.left, cb.w);
     const margin_right = resolveLength(flexbox.margin.right, margins.right, cb.w);
     const margin_top = resolveLength(flexbox.margin.top, margins.top, cb.w);
@@ -923,7 +931,7 @@ pub fn spacingOf(scratch: *const Scratch, tape: *const Tape, n: u32, bounds: Rec
     const inset = (scratch.recordOf(n) orelse return .{}).inset;
     const flexbox = flexboxOf(tape, n);
     const margin = flexbox.margin;
-    const offsets = flexbox.lengths;
+    const offsets = lengthsOf(tape, &flexbox);
     return .{
         .inset = .{
             .top = resolveLength(inset.top, offsets.inset.top, bounds.h) orelse 0,
@@ -979,7 +987,7 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, n: u32, space: layout.Space) 
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
     const own = nodes.items(.layout)[n];
-    const offsets = flexboxOf(tape, n).lengths.inset;
+    const offsets = lengthsOf(tape, &flexboxOf(tape, n)).inset;
     const left = resolveLength(record.inset.left, offsets.left, cb.w);
     const right = resolveLength(record.inset.right, offsets.right, cb.w);
     const top = resolveLength(record.inset.top, offsets.top, cb.h);
@@ -1035,7 +1043,7 @@ fn staticPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u3
             const is_in_flow = !scratch.positionOf(c).isOutOfFlow() and !scratch.isHidden(ends, c) and flexboxOf(tape, c).display != .contents;
             if (is_in_flow) {
                 const flexbox = flexboxOf(tape, c);
-                const below = resolveLength(flexbox.margin.bottom, flexbox.lengths.margin.bottom, content.w) orelse 0;
+                const below = resolveLength(flexbox.margin.bottom, lengthsOf(tape, &flexbox).margin.bottom, content.w) orelse 0;
                 y = rects[c].y + rects[c].h + below;
             }
             c = ends[c];
@@ -1094,7 +1102,7 @@ fn moveRelative(scratch: *const Scratch, tape: *Tape, begin: u32, end: u32, spac
             const parent = boxParent(tape, n);
             break :blk inside(rects[parent], nodes.items(.layout)[parent].padding);
         };
-        const offsets = flexboxOf(tape, n).lengths.inset;
+        const offsets = lengthsOf(tape, &flexboxOf(tape, n)).inset;
         const dx = if (resolveLength(record.inset.left, offsets.left, basis.w)) |left| left else if (resolveLength(record.inset.right, offsets.right, basis.w)) |right| -right else 0;
         const dy = if (resolveLength(record.inset.top, offsets.top, basis.h)) |top| top else if (resolveLength(record.inset.bottom, offsets.bottom, basis.h)) |bottom| -bottom else 0;
         const x = @round(dx * space.scale) / space.scale;
