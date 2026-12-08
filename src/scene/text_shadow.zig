@@ -1,0 +1,372 @@
+//! The shadows that the texts inside an element cast, as css-text-decor-3
+//! §4 draws them: paint copies a text's glyph records under its glyphs,
+//! once for each shadow, moved by the shadow's offset and in its color.
+//!
+//! `text-shadow` inherits, so a text casts the shadows of the innermost
+//! element around it that a sheet gave a list, `none` among them, or
+//! else those the slot of its view hands it. The cascade writes each such
+//! element's list into `Declared`, and paint walks up from the text to
+//! find it, so that a tape whose sheet gives no shadow keeps no list and
+//! pays one test for each text.
+//!
+//! The shadows paint from the last of the list to the first, so that the
+//! first lies on top, and all of them under the text's glyphs. A shadow
+//! with no blur is the glyphs again. One with a blur is an effect group of
+//! the scene around the glyphs again, whose filter is a Gaussian blur with
+//! a standard deviation of half the radius, as box shadows and
+//! `drop-shadow()` take it, so that both renderers draw it the way they
+//! draw `filter: blur()`, on the GPU in the Vulkan renderer. A text a
+//! plane holds draws its shadows with no blur, since a plane's segment has
+//! no effect groups.
+//!
+//! A shadow whose color is `currentcolor` takes the color of the text it
+//! shadows. Paint keeps where it put each such shadow in `Declared.drawn`,
+//! and a look that colors the text, a fade of its opacity and a transition
+//! of its color rewrite those records with the glyphs' and run no body, as
+//! `text_decoration.Declared.drawn` keeps the lines in `currentcolor`.
+//!
+//! The lists follow std/array_list.zig, the allocator on each call that
+//! grows them and their capacity kept by `clearRetainingCapacity`, so that
+//! a steady frame allocates nothing, and a tape keeps them behind a
+//! pointer made with its first shadow, as it keeps its decorations.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const geometry = @import("../geometry.zig");
+const Color = geometry.Color;
+const Rect = geometry.Rect;
+const scene = @import("../scene.zig");
+const Record = scene.Record;
+const style = @import("../style.zig");
+const Tape = @import("../Tape.zig");
+
+/// One shadow of a `text-shadow` list.
+pub const Shadow = struct {
+    /// How far the shadow lies from the text, in logical pixels, to the
+    /// right and down.
+    offset: geometry.Point = .{},
+    /// How far the shadow fades past the glyphs' edges, in logical pixels:
+    /// twice the standard deviation of the Gaussian, as css-backgrounds-3
+    /// §shadow-blur defines it for box shadows.
+    blur: f32 = 0,
+    /// The color, or null for `currentcolor`, which is the color of the
+    /// text the shadow falls from.
+    color: ?Color = null,
+};
+
+/// The shadows the elements of one tape give the texts inside them, which
+/// the cascade writes and paint reads, and where paint put those in
+/// `currentcolor`.
+pub const Declared = struct {
+    /// The elements whose text shadows a sheet sets, in declaration order,
+    /// each once.
+    entries: std.ArrayList(Entry) = .empty,
+    /// The entries of the restyle before, which `begin` keeps and
+    /// `isUnchanged` compares.
+    last: std.ArrayList(Entry) = .empty,
+    /// What the slot of the tape's view hands it: the shadows of the
+    /// element it sits in. Its `node` means nothing.
+    handed: Entry = .{ .node = 0, .shadows = &.{} },
+    /// What the slot handed before `begin`, which `isUnchanged` compares.
+    last_handed: Entry = .{ .node = 0, .shadows = &.{} },
+    /// The shadows that the last paint drew, in the order it drew them,
+    /// which each paint empties.
+    drawn: std.ArrayList(Drawn) = .empty,
+
+    /// The shadows one element gives the texts inside it.
+    pub const Entry = struct {
+        node: u32,
+        /// What the sheet gives it, which lives as long as the sheet: no
+        /// shadow at all for `none`.
+        shadows: []const Shadow,
+        /// The one shadow a transition or an animation shows in place of
+        /// `shadows`, or null when none moves them.
+        moved: ?Shadow = null,
+
+        /// The shadows the element shows.
+        pub fn list(entry: *const Entry) []const Shadow {
+            if (entry.moved) |*one| return one[0..1];
+            return entry.shadows;
+        }
+
+        pub fn eql(a: Entry, b: Entry) bool {
+            if (a.node != b.node or !std.meta.eql(a.moved, b.moved) or a.shadows.len != b.shadows.len) return false;
+            for (a.shadows, b.shadows) |x, y| if (!std.meta.eql(x, y)) return false;
+            return true;
+        }
+    };
+
+    /// The records of one shadow of a text, which a look or a motion
+    /// rewrites in place.
+    pub const Drawn = struct {
+        /// The text, as an index into the tape's elements.
+        text: u32,
+        /// The records in the segment of the tape's view, from `first` up
+        /// to `end`, with the marks of their group among them.
+        first: u32,
+        end: u32,
+        /// The shadow's color, or null for `currentcolor`, which takes the
+        /// color of its text.
+        color: ?Color,
+    };
+
+    pub fn deinit(declared: *Declared, gpa: Allocator) void {
+        declared.entries.deinit(gpa);
+        declared.last.deinit(gpa);
+        declared.drawn.deinit(gpa);
+        declared.* = undefined;
+    }
+
+    /// The shadows that `held`, a tape's field, points at, made the first
+    /// time.
+    pub fn of(gpa: Allocator, held: *?*Declared) Allocator.Error!*Declared {
+        if (held.*) |declared| return declared;
+        const made = try gpa.create(Declared);
+        made.* = .{};
+        held.* = made;
+        return made;
+    }
+
+    /// Starts a restyle of the whole tape, which the cascade fills again in
+    /// declaration order, with `handed` what the slot of its view hands it:
+    /// the entries become those of the restyle before.
+    pub fn begin(declared: *Declared, handed: Entry) void {
+        std.mem.swap(std.ArrayList(Entry), &declared.entries, &declared.last);
+        declared.entries.clearRetainingCapacity();
+        declared.last_handed = declared.handed;
+        declared.handed = handed;
+    }
+
+    /// Empties the entries, both those of now and of the restyle before,
+    /// whose lists point into a sheet that goes.
+    pub fn forget(declared: *Declared) void {
+        declared.entries.clearRetainingCapacity();
+        declared.last.clearRetainingCapacity();
+        declared.handed = .{ .node = 0, .shadows = &.{} };
+        declared.last_handed = declared.handed;
+    }
+
+    /// Whether the entries and what the slot hands are those of the
+    /// restyle before `begin`.
+    pub fn isUnchanged(declared: *const Declared) bool {
+        if (!declared.handed.eql(declared.last_handed)) return false;
+        if (declared.entries.items.len != declared.last.items.len) return false;
+        for (declared.entries.items, declared.last.items) |a, b| if (!a.eql(b)) return false;
+        return true;
+    }
+
+    /// Gives element `node` the shadows `shadows`, or takes its entry away
+    /// when `shadows` is null, which leaves it the shadows around it.
+    /// Returns whether that changed what it gives.
+    pub fn put(declared: *Declared, gpa: Allocator, node: u32, shadows: ?[]const Shadow) Allocator.Error!bool {
+        const items = declared.entries.items;
+        const at = std.sort.lowerBound(Entry, items, node, orderEntry);
+        const is_held = at < items.len and items[at].node == node;
+        const list = shadows orelse {
+            if (!is_held) return false;
+            _ = declared.entries.orderedRemove(at);
+            return true;
+        };
+        const entry: Entry = .{ .node = node, .shadows = list };
+        if (is_held) {
+            if (items[at].eql(entry)) return false;
+            items[at] = entry;
+            return true;
+        }
+        try declared.entries.insert(gpa, at, entry);
+        return true;
+    }
+
+    /// The entry of element `node`, or null when it has none.
+    pub fn find(declared: *Declared, node: u32) ?*Entry {
+        const at = std.sort.binarySearch(Entry, declared.entries.items, node, orderEntry) orelse return null;
+        return &declared.entries.items[at];
+    }
+
+    /// The entry whose shadows element `n` of `tape` casts on the texts
+    /// inside it: its own, or that of the innermost element around it that
+    /// has one, or what the slot hands the tape. The walk goes up
+    /// `parent`, as `looks.alphaOf` walks to an opacity.
+    pub fn around(declared: *const Declared, tape: *const Tape, n: u32) *const Entry {
+        const parents = tape.nodes.items(.parent);
+        const items = declared.entries.items;
+        var at = n;
+        if (items.len != 0) while (true) {
+            if (std.sort.binarySearch(Entry, items, at, orderEntry)) |found| return &items[found];
+            const parent = parents[at];
+            if (parent == at) break;
+            at = parent;
+        };
+        return &declared.handed;
+    }
+
+    /// Whether any text of the tape casts a shadow.
+    pub fn isCasting(declared: *const Declared) bool {
+        for (declared.entries.items) |*entry| {
+            if (entry.list().len != 0) return true;
+        }
+        return declared.handed.list().len != 0;
+    }
+
+    fn orderEntry(node: u32, entry: Entry) std.math.Order {
+        return std.math.order(node, entry.node);
+    }
+};
+
+/// Empties what the last paint of `tape` into segment `index` drew of its
+/// shadows, before a paint draws them again: where it put those in
+/// `currentcolor`, and the effect groups of the segment, which a tape
+/// with no decor does not empty, since only its shadows make any.
+pub fn beginPaint(target: *scene.Scene, tape: *Tape, index: u32) void {
+    const declared = tape.text_shadows orelse return;
+    declared.drawn.clearRetainingCapacity();
+    if (index < target.effects.items.len) target.effects.items[index].groups.clearRetainingCapacity();
+}
+
+/// Puts the shadows that text element `n` of `tape` casts under the glyph
+/// records that paint just appended for it to `segment`, and moves the
+/// text's records past them. Returns a rectangle that holds the shadows, or
+/// null when it casts none. Out of line, so that a tape with shadows
+/// somewhere pays for their code only at the texts.
+pub noinline fn cast(target: *scene.Scene, gpa: Allocator, tape: *Tape, segment: *scene.Segment, n: u32) Allocator.Error!?Rect {
+    const declared = tape.text_shadows orelse return null;
+    const shadows = declared.around(tape, n).list();
+    if (shadows.len == 0) return null;
+    const run = &tape.texts.items[tape.nodes.items(.payload)[n]];
+    const records = &segment.records;
+    const first = run.first_record;
+    const end = run.end_record;
+    if (first >= end or end > records.items.len) return null;
+    var glyphs: u32 = 0;
+    for (records.items[first..end]) |record| glyphs += @intFromBool(record.kind == .glyph);
+    if (glyphs == 0) return null;
+    const index = segmentIndex(target, segment);
+    var room: u32 = 0;
+    for (shadows) |shadow| room += glyphs + if (isBlurred(shadow) and index != null) @as(u32, 2) else 0;
+    try records.ensureUnusedCapacity(gpa, room);
+    if (index) |at| if (target.effects.items.len <= at) try target.effects.appendNTimes(gpa, .{}, at + 1 - target.effects.items.len);
+    // The glyphs move up past the shadows, which their copies fill below.
+    const len = records.items.len;
+    records.items.len += room;
+    std.mem.copyBackwards(Record, records.items[first + room .. len + room], records.items[first..len]);
+    const moved = records.items[first + room .. end + room];
+    const text_rect = tape.nodes.items(.rect)[n];
+    var at: u32 = first;
+    var drawn: ?Rect = null;
+    var i = shadows.len;
+    while (i > 0) {
+        i -= 1;
+        const shadow = shadows[i];
+        const start = at;
+        const color = shadow.color orelse run.color;
+        const group: ?u32 = if (isBlurred(shadow)) if (index) |segment_index| made: {
+            const groups = &target.effects.items[segment_index].groups;
+            try groups.append(gpa, .{ .box = text_rect, .radii = .{}, .filter = blurOf(shadow.blur / 2) });
+            const made: u32 = @intCast(groups.items.len - 1);
+            records.items[at] = .group(made, text_rect, .open);
+            at += 1;
+            break :made made;
+        } else null else null;
+        var bounds: ?Rect = null;
+        for (moved) |record| {
+            if (record.kind != .glyph) continue;
+            var copy = record;
+            copy.rect.x += shadow.offset.x;
+            copy.rect.y += shadow.offset.y;
+            copy.color = color;
+            records.items[at] = copy;
+            at += 1;
+            bounds = if (bounds) |inside| hull(inside, copy.rect) else copy.rect;
+        }
+        var reach = bounds.?;
+        if (group) |made| {
+            const grow = 3 * (shadow.blur / 2);
+            reach = .{ .x = reach.x - grow, .y = reach.y - grow, .w = reach.w + 2 * grow, .h = reach.h + 2 * grow };
+            records.items[start].rect = reach;
+            records.items[at] = .group(made, text_rect, .close);
+            at += 1;
+        }
+        drawn = if (drawn) |inside| hull(inside, reach) else reach;
+        try declared.drawn.append(gpa, .{ .text = n, .first = start, .end = at, .color = shadow.color });
+    }
+    std.debug.assert(at == first + room);
+    run.first_record += room;
+    run.end_record += room;
+    return drawn;
+}
+
+/// Gives the shadows that text element `n` cast among `records` their
+/// colors faded by `alpha`, `color` for those in `currentcolor`, as
+/// `looks.recolor` colors the text's glyphs, and returns whether a record
+/// changed. Out of line, as few tapes cast a shadow.
+pub noinline fn recolor(tape: *const Tape, records: []Record, n: u32, color: Color, alpha: f32) bool {
+    const declared = tape.text_shadows orelse return false;
+    var changed = false;
+    for (declared.drawn.items) |drawn| {
+        if (drawn.text != n) continue;
+        changed = recolorRange(records, drawn.first, drawn.end, drawn.color orelse color, alpha) or changed;
+    }
+    return changed;
+}
+
+/// Gives the glyph records from `first` up to `end` the color `color`,
+/// faded by `alpha`, and returns whether one changed. The marks of a group
+/// among them are quads, which keep theirs.
+fn recolorRange(records: []Record, first: u32, end: u32, color: Color, alpha: f32) bool {
+    if (first > end or end > records.len) return false;
+    const shown: Color = .{ .r = color.r, .g = color.g, .b = color.b, .a = @round(@as(f32, @floatFromInt(color.a)) * alpha) };
+    var changed = false;
+    for (records[first..end]) |*record| {
+        if (record.kind != .glyph or std.meta.eql(record.color, shown)) continue;
+        record.color = shown;
+        changed = true;
+    }
+    return changed;
+}
+
+/// Whether a shadow blurs, which takes an effect group.
+fn isBlurred(shadow: Shadow) bool {
+    return shadow.blur >= @as(f32, 1) / blur_steps;
+}
+
+/// The steps of a blur's standard deviation in one logical pixel, past
+/// which a group's filter does not tell two blurs apart.
+const blur_steps = 8;
+
+/// The largest standard deviation a shadow's group blurs by, in logical
+/// pixels, which a blur radius of 128 pixels reaches.
+const max_deviation = 64;
+
+/// A filter of one Gaussian blur for each step of its standard deviation,
+/// which a group's filter points into: a constant, so that it outlives
+/// every scene that draws it, as a sheet's filters outlive the scenes that
+/// draw them.
+const blurs: [max_deviation * blur_steps + 1]style.Filter = table: {
+    var filters: [max_deviation * blur_steps + 1]style.Filter = undefined;
+    for (&filters, 0..) |*filter, i| filter.* = .{ .blur = @as(f32, @floatFromInt(i)) / blur_steps };
+    break :table filters;
+};
+
+/// A list of one filter that blurs by a standard deviation of `deviation`
+/// logical pixels, to the nearest step.
+fn blurOf(deviation: f32) []const style.Filter {
+    const step: usize = @intFromFloat(@round(std.math.clamp(deviation, 0, max_deviation) * blur_steps));
+    return blurs[step..][0..1];
+}
+
+/// The index of `segment` among the scene's segments, or null for one a
+/// plane holds, which has no effect groups.
+fn segmentIndex(target: *const scene.Scene, segment: *const scene.Segment) ?u32 {
+    const all = target.segments.items;
+    const start = @intFromPtr(all.ptr);
+    const at = @intFromPtr(segment);
+    if (at < start or at >= start + all.len * @sizeOf(scene.Segment)) return null;
+    return @intCast((at - start) / @sizeOf(scene.Segment));
+}
+
+/// The smallest rectangle that holds both.
+fn hull(a: Rect, b: Rect) Rect {
+    const x = @min(a.x, b.x);
+    const y = @min(a.y, b.y);
+    return .{ .x = x, .y = y, .w = @max(a.x + a.w, b.x + b.w) - x, .h = @max(a.y + a.h, b.y + b.h) - y };
+}

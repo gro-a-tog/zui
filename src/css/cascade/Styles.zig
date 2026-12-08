@@ -128,6 +128,7 @@ const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const firsts_cascade = @import("typographic.zig");
+const text_shadows = @import("text_shadows.zig");
 const classes = @import("../classes.zig");
 const geometry = @import("../../geometry.zig");
 const hit = @import("../../hit.zig");
@@ -809,6 +810,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
         const styles = core.styles orelse return;
         if (styles.makesBoxes()) runAll(core, Core.root);
         styles.restoreAll(core);
+        text_shadows.forgetAll(core);
         styles.destroy(gpa);
         core.styles = null;
         // The texts and icons took what the sheet handed down.
@@ -875,7 +877,9 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
     styles.motions = next_motions;
     styles.sets.deinit(gpa);
     styles.sets = next_sets;
-    // The custom properties and contextual values point into the sheet.
+    // The custom properties and contextual values point into the sheet, and
+    // so do the texts' shadows.
+    text_shadows.forgetAll(core);
     styles.customs.reset(gpa);
     styles.resolver.reset(gpa);
     for (styles.views.items) |*view| {
@@ -1647,7 +1651,7 @@ fn isExtended(styles: *const Styles, core: *const Core, row: u32) bool {
     for (core.views.items(.tape)[row].inherited.items) |record| {
         if (!record.attached.eql(.empty)) return true;
     }
-    return false;
+    return text_shadows.isWriting(&styles.rules, core, row);
 }
 
 fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool) Allocator.Error!void {
@@ -1711,6 +1715,10 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // extended copy alone writes, and empties for a sheet that styles none.
     if (extended) try firsts_cascade.begin(styles, gpa, tape);
     const styles_firsts = extended and firsts_cascade.isStyling(styles);
+    // The shadows the elements give the texts, which only the extended copy
+    // writes.
+    const writes_shadows = extended and text_shadows.isWriting(&styles.rules, core, row);
+    if (writes_shadows) try text_shadows.begin(gpa, core, row);
     const groups = core.restyles.groups.items;
     const sources = core.restyles.sources.items;
     const base = core.handed.items[row].group;
@@ -1835,6 +1843,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 if (styles.rules.has_pictures) try loadPictures(core, row, node);
             }
             if (generated != null and try styles.writeGenerated(gpa, tape, view, node, content, has_run)) change = .layout;
+            if (writes_shadows) try text_shadows.note(gpa, tape, node, computed);
             // A record the sheet's direction added for this element goes
             // where the next one was to be read.
             next_record += tape.inherited.items.len - directions;
@@ -1861,7 +1870,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             // A view that this one handed other values before has them to
             // put back.
             const has_new_line = child < styles.views.items.len and if (extended) hasNewLine(&styles.views.items[child], view, node) else styles.views.items[child].handed_align != .start or styles.views.items[child].handed_direction != .left_to_right;
-            if ((is_handed or has_new_customs or has_new_line) and !styles.hasRun(core, child)) try inherit.queue(core, child);
+            const has_new_shadows = writes_shadows and text_shadows.isHandedNew(core, tape, node, child);
+            if ((is_handed or has_new_customs or has_new_line or has_new_shadows) and !styles.hasRun(core, child)) try inherit.queue(core, child);
         }
     }
     if (has_new_direction or (extended and (view.handed_direction != was_direction or view.handed_direction != .left_to_right))) {
@@ -1869,6 +1879,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         if (view.handed_direction != was_direction) change = .layout;
     }
     if (extended) change = change.max(firsts_cascade.finish(styles, tape));
+    if (writes_shadows) change = change.max(text_shadows.finish(tape));
     try view.groups.resize(gpa, nodes.len);
     @memcpy(view.groups.items, groups[0..nodes.len]);
     if (styles.reads.items.len != 0) styles.checkReads(core, row, view.groups.items);
@@ -2607,7 +2618,18 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         }
     }
 
+    // A text shadow inherits, so a change of the element's reaches the
+    // views inside it.
+    const has_new_shadows = (tape.text_shadows != null or styles.rules.sets.contains(.text_shadow)) and try text_shadows.noteAlone(gpa, tape, node, &styled.computed);
+    // The whole restyle finds them as it left them, so the view is marked
+    // here.
+    if (has_new_shadows and hasViewInside(core, element)) {
+        try inherit.mark(core, row, .paint);
+        return styles.restyleView(core, row);
+    }
+
     var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, is_records_restyled);
+    if (has_new_shadows) change = change.max(.paint);
     if (change != .none and styles.rules.has_pictures) try loadPictures(core, row, node);
     if (has_new_container or has_new_records) change = .layout;
     if (generated != null and try styles.writeGenerated(gpa, tape, view, node, content, false)) change = .layout;

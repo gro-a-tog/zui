@@ -19,8 +19,8 @@
 //!
 //! What most elements set stays in line. The groups that few elements set,
 //! a grid's template and its lines, the transforms, the background and mask
-//! layers with the effects, the positioning and the table's fields, live
-//! out of line, as section "How zui stores them" of
+//! layers with the effects, the positioning, the table's fields and the
+//! shadows of the texts, live out of line, as section "How zui stores them" of
 //! `docs/research/css-engine.md` designs: each is a pointer to its group,
 //! null while every field of it is at zui's default, so that an element
 //! that sets none of them copies and compares eight bytes for each. `rare`
@@ -49,6 +49,7 @@ const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const text = @import("../../text.zig");
 const text_decoration = @import("../../scene/text_decoration.zig");
+const text_shadow = @import("../../scene/text_shadow.zig");
 const Rules = @import("Rules.zig");
 const Color = geometry.Color;
 const Style = @This();
@@ -62,7 +63,7 @@ const Style = @This();
 /// size sets this number in the commit that makes it, and the commit says
 /// why. The number holds on a 64-bit target, where a pointer takes 8
 /// bytes.
-const style_size = 368;
+const style_size = 376;
 
 comptime {
     if (@sizeOf(usize) == 8 and @sizeOf(Style) != style_size) @compileError(std.fmt.comptimePrint(
@@ -164,6 +165,7 @@ transforms: ?*const Transforms = null,
 layers: ?*const Layers = null,
 placement: ?*const Placement = null,
 table: ?*const Table = null,
+text_shadows: ?*const TextShadows = null,
 
 /// The template of a grid container, which its longhands set one by one:
 /// CSS's `grid-template-*` and `grid-auto-*`.
@@ -276,8 +278,17 @@ pub const Table = struct {
     empty_cells: ?style.EmptyCells = null,
 };
 
+/// The shadows of css-text-decor-3 §4 that the texts inside the element
+/// cast. The list is null where the element takes what the elements
+/// around it hand down, as CSS inherits it, and empty for `none`. A
+/// shadow's color is null for `currentcolor`, which the text it shadows
+/// gives it when paint draws it.
+pub const TextShadows = struct {
+    text_shadow: ?[]const text_shadow.Shadow = null,
+};
+
 /// The rare groups, by the names of their fields.
-pub const Rare = enum { grid_template, grid_lines, transforms, layers, placement, table };
+pub const Rare = enum { grid_template, grid_lines, transforms, layers, placement, table, text_shadows };
 
 /// The struct of the rare group `name`.
 pub fn Group(comptime name: Rare) type {
@@ -444,6 +455,7 @@ pub const Property = enum(u8) {
     text_underline_offset,
     text_underline_position,
     text_decoration_skip_ink,
+    text_shadow,
     // The parts of a field that a longhand sets on its own, one side of
     // the padding or of a border's widths, after the fields. A part
     // cascades on its own, and goes over its field only where it ranks
@@ -487,7 +499,7 @@ pub const Property = enum(u8) {
     pub fn isInherited(property: Property) bool {
         return switch (property) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .caption_side, .empty_cells => true,
-            .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => true,
+            .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .text_shadow => true,
             else => false,
         };
     }
@@ -740,6 +752,8 @@ pub const Value = union(enum) {
     underline_offset: ?style.text_decoration.Offset,
     underline_position: ?style.text_decoration.UnderlinePosition,
     skip_ink: ?style.text_decoration.SkipInk,
+    /// A list of text shadows, which a parse never leaves null.
+    text_shadows: ?[]const text_shadow.Shadow,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -814,6 +828,7 @@ pub const Value = union(enum) {
             .{ style.text_decoration.Lines, .decoration_lines },                .{ style.text_decoration.LineStyle, .decoration_style },
             .{ style.text_decoration.Thickness, .decoration_thickness },        .{ ?style.text_decoration.Offset, .underline_offset },
             .{ ?style.text_decoration.UnderlinePosition, .underline_position }, .{ ?style.text_decoration.SkipInk, .skip_ink },
+            .{ ?[]const text_shadow.Shadow, .text_shadows },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -839,6 +854,7 @@ pub const agent: Style = .{};
 pub const initial: Style = .{
     .table = &.{ .caption_side = .top, .empty_cells = .show },
     .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto },
+    .text_shadows = &.{ .text_shadow = &.{} },
     .direction = .row,
     .align_main = .start,
     .align_cross = .stretch,
@@ -1364,6 +1380,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .text_direction => if (s.text_direction) |direction| .{ .text_direction = direction } else .inherit,
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
+        .text_shadow => if (s.rare(.text_shadows).text_shadow) |list| .{ .text_shadows = list } else .inherit,
         // A part is known here, so that it reads its side as directly as a
         // field is read and `get` stays small enough to be inlined.
         inline else => |tag| if (comptime tag.whole() != null)
@@ -1392,6 +1409,11 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             var group = s.rare(.table).*;
             @field(group, @tagName(tag)) = field;
             try s.setRare(arena, .table, group);
+        },
+        .text_shadow => {
+            const list: ?[]const text_shadow.Shadow = if (value == .inherit) null else value.text_shadows;
+            if (s.text_shadows == null and list == null) return;
+            try s.setRare(arena, .text_shadows, .{ .text_shadow = list });
         },
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => |tag| {
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));

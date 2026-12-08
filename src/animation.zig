@@ -70,6 +70,7 @@ const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const text_decoration = @import("scene/text_decoration.zig");
+const text_shadow = @import("scene/text_shadow.zig");
 const Core = @import("Window.zig");
 const Color = geometry.Color;
 const Mat4 = space.Mat4;
@@ -1493,6 +1494,7 @@ fn recolorTexts(core: *Core, view: u32, node: u32) bool {
                 const run = tape.texts.items[payload];
                 if (run.color_source > node) continue;
                 changed = looks.recolor(records, run.first_record, run.end_record, run.color, looks.alphaOf(tape, n)) or changed;
+                if (tape.text_shadows != null) changed = text_shadow.recolor(tape, records, @intCast(n), run.color, looks.alphaOf(tape, n)) or changed;
             },
             .icon => {
                 const drawn = tape.icons.items[payload];

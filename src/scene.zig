@@ -27,6 +27,7 @@ const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const trace = @import("trace.zig");
 const text_decoration = @import("scene/text_decoration.zig");
+const text_shadow = @import("scene/text_shadow.zig");
 const text_element = @import("text/element.zig");
 const Color = geometry.Color;
 const Point = geometry.Point;
@@ -1236,8 +1237,10 @@ pub fn paint(
     defer zone.end();
     // A view that stopped drawing paths lets go of their rasters.
     if (scene.paths.is_used and !path.Declared.drawsAny(tape.paths, tape.decors.items)) scene.paths.forget(&system.atlas, index);
-    // The lines the last paint drew go with its records.
+    // The lines the last paint drew go with its records, and so do the
+    // texts' shadows.
     if (tape.decorations) |declared| declared.drawn.clearRetainingCapacity();
+    if (tape.text_shadows != null) text_shadow.beginPaint(scene, tape, index);
     // A tape with no decor walks as it did before decors existed: no group
     // of elements under an opacity to track, and no alpha to apply. Each
     // has a copy of the walk, as `std/crypto/tls/Client.zig` has one of its
@@ -3270,8 +3273,10 @@ noinline fn paintText(
     const run = &tape.texts.items[index];
     run.first_record = @intCast(first);
     run.end_record = @intCast(segment.records.items.len);
+    const shadows = if (tape.text_shadows != null) try text_shadow.cast(scene, gpa, tape, segment, @intCast(n)) else null;
     try segment.records.ensureUnusedCapacity(gpa, nodes.len - n + tape.decors.items.len);
-    return .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
+    const drawn: Rect = .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
+    return if (shadows) |cast| hull(drawn, cast) else drawn;
 }
 
 /// Paints the run of kind `lined` at text element `n` of `tape`: its quad,
@@ -3412,10 +3417,11 @@ noinline fn paintInlineText(
     const padding = nodes.items(.layout)[paragraph].padding;
     const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
     try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
+    const shadows = if (tape.text_shadows != null) try text_shadow.cast(scene, gpa, tape, segment, @intCast(n)) else null;
     // Not `ensureUnusedCapacity`, which `paintText` calls for every text: a
     // second caller kept LLVM from inlining it there.
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
-    return rect;
+    return if (shadows) |cast| hull(rect, cast) else rect;
 }
 
 /// The quad of one fragment of an inline box that `look` paints, at `rect`,
@@ -5781,6 +5787,7 @@ test {
     _ = @import("scene/layers_test.zig");
     _ = @import("scene/text_decoration_test.zig");
     _ = @import("scene/text_decoration.zig");
+    _ = @import("scene/text_shadow_test.zig");
 }
 
 const testing = std.testing;

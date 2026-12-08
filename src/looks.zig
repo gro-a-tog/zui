@@ -31,6 +31,7 @@ const scene = @import("scene.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const text_decoration = @import("scene/text_decoration.zig");
+const text_shadow = @import("scene/text_shadow.zig");
 const Core = @import("Window.zig");
 
 /// What the pointer and the keyboard are doing to one element.
@@ -291,6 +292,7 @@ fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
                 if (run.color_source > node) continue;
                 const color = lookColor(core, tape, n, run.color_source, node, state) orelse run.color;
                 changed = recolor(segment.records.items, run.first_record, run.end_record, color, alphaOf(tape, n)) or changed;
+                if (tape.text_shadows != null) changed = text_shadow.recolor(tape, segment.records.items, @intCast(n), color, alphaOf(tape, n)) or changed;
             },
             .icon => {
                 const drawn = tape.icons.items[payload];
@@ -409,6 +411,7 @@ fn tintMounted(core: *Core, row: u32, around: ?Color) bool {
                 if (run.color_source != 0) continue;
                 const color = lookColor(core, tape, n, 0, 0, stateOf(core, nodes.items(.key)[0])) orelse around orelse run.color;
                 changed = recolor(segment.records.items, run.first_record, run.end_record, color, alphaOf(tape, n)) or changed;
+                if (tape.text_shadows != null) changed = text_shadow.recolor(tape, segment.records.items, @intCast(n), color, alphaOf(tape, n)) or changed;
             },
             .icon => {
                 const drawn = tape.icons.items[payload];
@@ -471,6 +474,7 @@ pub fn fadeInside(core: *Core, index: u32, node: u32) bool {
                 const run = tape.texts.items[payload];
                 const color = lookColor(core, tape, n, run.color_source, none, .{}) orelse run.color;
                 changed = recolor(records, run.first_record, run.end_record, color, alphaOf(tape, n)) or changed;
+                if (tape.text_shadows != null) changed = text_shadow.recolor(tape, records, @intCast(n), color, alphaOf(tape, n)) or changed;
             },
             .icon => {
                 const drawn = tape.icons.items[payload];
