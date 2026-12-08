@@ -479,6 +479,9 @@ pub fn closeLive(customs: *Customs, slot: Slot) void {
 pub fn typedOf(customs: *const Customs, tokens: []const Token) ?registered.Typed {
     if (tokens.len == 0) return null;
     const place = customs.placeAt(tokens[0].loc.start) orelse return null;
+    // An `openLive` that ran out of memory may leave a place whose value
+    // it never added.
+    if (@backingInt(place.slot) >= customs.live.items.len) return null;
     const region = customs.live.items[@backingInt(place.slot)].regions[place.region];
     if (region.at != tokens[0].loc.start or region.run.len() != tokens.len) return null;
     return region.typed;
