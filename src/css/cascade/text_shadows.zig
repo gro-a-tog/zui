@@ -29,13 +29,12 @@ const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const Declared = text_shadow.Declared;
 
-/// Whether the restyle of view `row` writes the shadows of its elements:
-/// when its sheet sets `text-shadow`, when its tape has a list from a
-/// sheet before, or when the view around hands it shadows.
-pub fn isWriting(rules: *const Rules, core: *const Core, row: u32) bool {
-    if (rules.sets.contains(.text_shadow)) return true;
-    if (core.views.items(.tape)[row].text_shadows != null) return true;
-    return handedOf(core, row).list().len != 0;
+/// Whether a restyle writes the shadows of the elements, which only a sheet
+/// that sets `text-shadow` gives. One sheet styles every view of a window,
+/// and `forgetAll` empties the lists of the sheet before, so a view of a
+/// sheet that sets none has no shadows to write, nor any handed to it.
+pub fn isWriting(rules: *const Rules) bool {
+    return rules.sets.contains(.text_shadow);
 }
 
 /// Starts the restyle of view `row`, which `isWriting` said writes its
@@ -50,7 +49,7 @@ pub fn begin(gpa: Allocator, core: *Core, row: u32) Allocator.Error!void {
 /// Gives element `node` of `tape` what `computed`, its style, sets of
 /// `text-shadow`, after the elements before it in declaration order.
 pub fn note(gpa: Allocator, tape: *Tape, node: u32, computed: *const Style) Allocator.Error!void {
-    const shadows = computed.rare(.text_shadows).text_shadow orelse return;
+    const shadows = computed.rare(.layers).text_shadow orelse return;
     const declared = tape.text_shadows.?;
     try declared.entries.append(gpa, .{ .node = node, .shadows = shadows });
 }
@@ -65,7 +64,7 @@ pub fn finish(tape: *const Tape) inherit.Change {
 /// Gives element `node` of `tape`, restyled alone, what `computed` sets of
 /// `text-shadow`, and returns whether that changed what it gives.
 pub fn noteAlone(gpa: Allocator, tape: *Tape, node: u32, computed: *const Style) Allocator.Error!bool {
-    const shadows = computed.rare(.text_shadows).text_shadow;
+    const shadows = computed.rare(.layers).text_shadow;
     if (shadows == null and tape.text_shadows == null) return false;
     const declared = try Declared.of(gpa, &tape.text_shadows);
     return declared.put(gpa, node, shadows);

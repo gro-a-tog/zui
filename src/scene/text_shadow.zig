@@ -41,18 +41,7 @@ const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 
 /// One shadow of a `text-shadow` list.
-pub const Shadow = struct {
-    /// How far the shadow lies from the text, in logical pixels, to the
-    /// right and down.
-    offset: geometry.Point = .{},
-    /// How far the shadow fades past the glyphs' edges, in logical pixels:
-    /// twice the standard deviation of the Gaussian, as css-backgrounds-3
-    /// §shadow-blur defines it for box shadows.
-    blur: f32 = 0,
-    /// The color, or null for `currentcolor`, which is the color of the
-    /// text the shadow falls from.
-    color: ?Color = null,
-};
+pub const Shadow = style.TextShadow;
 
 /// The shadows the elements of one tape give the texts inside them, which
 /// the cascade writes and paint reads, and where paint put those in
@@ -243,10 +232,15 @@ pub noinline fn cast(target: *scene.Scene, gpa: Allocator, tape: *Tape, segment:
     const index = segmentIndex(target, segment);
     var room: u32 = 0;
     for (shadows) |shadow| room += glyphs + if (isBlurred(shadow) and index != null) @as(u32, 2) else 0;
-    try records.ensureUnusedCapacity(gpa, room);
     if (index) |at| if (target.effects.items.len <= at) try target.effects.appendNTimes(gpa, .{}, at + 1 - target.effects.items.len);
     // The glyphs move up past the shadows, which their copies fill below.
+    // `ensureTotalCapacity`, which other callers keep out of line, makes
+    // the room. `ensureUnusedCapacity` and `addManyAsSlice` each have one
+    // caller in paint's text, which LLVM inlines as that function's last
+    // call, and a second caller here cost the benchmark's text scene 26
+    // instructions a text.
     const len = records.items.len;
+    try records.ensureTotalCapacity(gpa, len + room);
     records.items.len += room;
     std.mem.copyBackwards(Record, records.items[first + room .. len + room], records.items[first..len]);
     const moved = records.items[first + room .. end + room];
@@ -312,7 +306,7 @@ pub noinline fn recolor(tape: *const Tape, records: []Record, n: u32, color: Col
 /// Gives the glyph records from `first` up to `end` the color `color`,
 /// faded by `alpha`, and returns whether one changed. The marks of a group
 /// among them are quads, which keep theirs.
-fn recolorRange(records: []Record, first: u32, end: u32, color: Color, alpha: f32) bool {
+pub fn recolorRange(records: []Record, first: u32, end: u32, color: Color, alpha: f32) bool {
     if (first > end or end > records.len) return false;
     const shown: Color = .{ .r = color.r, .g = color.g, .b = color.b, .a = @round(@as(f32, @floatFromInt(color.a)) * alpha) };
     var changed = false;

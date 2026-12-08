@@ -63,7 +63,7 @@ const Style = @This();
 /// size sets this number in the commit that makes it, and the commit says
 /// why. The number holds on a 64-bit target, where a pointer takes 8
 /// bytes.
-const style_size = 376;
+const style_size = 368;
 
 comptime {
     if (@sizeOf(usize) == 8 and @sizeOf(Style) != style_size) @compileError(std.fmt.comptimePrint(
@@ -165,7 +165,6 @@ transforms: ?*const Transforms = null,
 layers: ?*const Layers = null,
 placement: ?*const Placement = null,
 table: ?*const Table = null,
-text_shadows: ?*const TextShadows = null,
 
 /// The template of a grid container, which its longhands set one by one:
 /// CSS's `grid-template-*` and `grid-auto-*`.
@@ -199,7 +198,8 @@ pub const Transforms = struct {
 
 /// The background and mask layers, as their longhands give them, the
 /// effects of `style/paint.zig` that draw an element into a texture first,
-/// and the lines of a decoration, which few elements draw either.
+/// and the lines and shadows of the text inside, which few elements draw
+/// either.
 pub const Layers = struct {
     /// The background layers the element's body declared, which no sheet
     /// sets: a sheet's layers come from the longhands after it, and stand
@@ -226,10 +226,10 @@ pub const Layers = struct {
     blend: style.Blend = .normal,
     /// The lines the element draws across the text inside it, as
     /// `style.TextDecoration` holds them. A color that is null is
-    /// `currentcolor`, which the cascade makes the element's color once it
-    /// knows it. The three properties CSS inherits are null where the
-    /// element takes what the elements around it hand down, as
-    /// `caption_side` is.
+    /// `currentcolor`, which the decoration keeps, so that its lines take
+    /// the color of the text as it moves. The three properties CSS inherits
+    /// are null where the element takes what the elements around it hand
+    /// down, as `caption_side` is.
     text_decoration_line: style.text_decoration.Lines = .none,
     text_decoration_style: style.text_decoration.LineStyle = .solid,
     text_decoration_color: ?Color = null,
@@ -237,6 +237,14 @@ pub const Layers = struct {
     text_underline_offset: ?style.text_decoration.Offset = null,
     text_underline_position: ?style.text_decoration.UnderlinePosition = null,
     text_decoration_skip_ink: ?style.text_decoration.SkipInk = null,
+    /// The shadows of css-text-decor-3 §4 that the texts inside the
+    /// element cast, null where the element takes what the elements around
+    /// it hand down, as CSS inherits it, and empty for `none`. A shadow's
+    /// color is null for `currentcolor`, which the text it shadows gives it
+    /// when paint draws it. It shares the group of the decoration's lines,
+    /// since a group of its own made each `Style` a pointer larger, which
+    /// every element of a restyle copies.
+    text_shadow: ?[]const text_shadow.Shadow = null,
 
     /// The decoration these fields declare, or null when they declare none
     /// and hand down nothing.
@@ -278,17 +286,8 @@ pub const Table = struct {
     empty_cells: ?style.EmptyCells = null,
 };
 
-/// The shadows of css-text-decor-3 §4 that the texts inside the element
-/// cast. The list is null where the element takes what the elements
-/// around it hand down, as CSS inherits it, and empty for `none`. A
-/// shadow's color is null for `currentcolor`, which the text it shadows
-/// gives it when paint draws it.
-pub const TextShadows = struct {
-    text_shadow: ?[]const text_shadow.Shadow = null,
-};
-
 /// The rare groups, by the names of their fields.
-pub const Rare = enum { grid_template, grid_lines, transforms, layers, placement, table, text_shadows };
+pub const Rare = enum { grid_template, grid_lines, transforms, layers, placement, table };
 
 /// The struct of the rare group `name`.
 pub fn Group(comptime name: Rare) type {
@@ -853,8 +852,7 @@ pub const agent: Style = .{};
 /// which zui lays out as its default until inline flow lands.
 pub const initial: Style = .{
     .table = &.{ .caption_side = .top, .empty_cells = .show },
-    .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto },
-    .text_shadows = &.{ .text_shadow = &.{} },
+    .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{} },
     .direction = .row,
     .align_main = .start,
     .align_cross = .stretch,
@@ -964,7 +962,7 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
 /// `css.compile` makes them. A decoration the sheet gives the element goes
 /// into the decorations of `tape`, the element's, in place of the one its
 /// body declared.
-pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor) Allocator.Error!?Tape.Decor {
+pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current: Color) Allocator.Error!?Tape.Decor {
     if (declared_style.paintsAs(computed)) return declared_decor;
     var decor: Tape.Decor = .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
     if (declared_decor) |own| {
@@ -985,7 +983,7 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
         .backdrop_filter = l.backdrop_filter,
         .mask = l.mask,
         .blend = l.blend,
-        .text_decoration = try decorationIndex(gpa, tape, l, declared_style.rare(.layers), declared_decor),
+        .text_decoration = try decorationIndex(gpa, tape, l, declared_style.rare(.layers), declared_decor, current),
     };
     var layers: [16]style.Background = undefined;
     if (l.background_image.len != 0) {
@@ -1008,12 +1006,14 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
 /// The index of the decoration in `tape` of an element whose computed
 /// layers are `computed` and whose declared ones are `declared_layers`, as
 /// `Tape.Effect.text_decoration` names it: the one its body declared when
-/// no sheet set any part of it, and else the one the sheet computed.
-fn decorationIndex(gpa: Allocator, tape: *Tape, computed: *const Layers, declared_layers: *const Layers, declared_decor: ?Tape.Decor) Allocator.Error!u16 {
+/// no sheet set any part of it, and else the one the sheet computed. Its
+/// color stays null for `currentcolor`, as one a body declares does, with
+/// `current` the element's color beside it.
+fn decorationIndex(gpa: Allocator, tape: *Tape, computed: *const Layers, declared_layers: *const Layers, declared_decor: ?Tape.Decor, current: Color) Allocator.Error!u16 {
     const own = computed.decoration();
     if (std.meta.eql(own, declared_layers.decoration())) return if (declared_decor) |found| found.effect.text_decoration else 0;
     const made = own orelse return 0;
-    return text_decoration.Declared.intern(gpa, &tape.decorations, .{ .declared = made, .color = made.color orelse .transparent });
+    return text_decoration.Declared.intern(gpa, &tape.decorations, .{ .declared = made, .color = made.color orelse current });
 }
 
 /// Whether an element of this style paints as one of `other`: the same
@@ -1380,7 +1380,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .text_direction => if (s.text_direction) |direction| .{ .text_direction = direction } else .inherit,
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
-        .text_shadow => if (s.rare(.text_shadows).text_shadow) |list| .{ .text_shadows = list } else .inherit,
+        .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
         // A part is known here, so that it reads its side as directly as a
         // field is read and `get` stays small enough to be inlined.
         inline else => |tag| if (comptime tag.whole() != null)
@@ -1412,8 +1412,10 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         },
         .text_shadow => {
             const list: ?[]const text_shadow.Shadow = if (value == .inherit) null else value.text_shadows;
-            if (s.text_shadows == null and list == null) return;
-            try s.setRare(arena, .text_shadows, .{ .text_shadow = list });
+            if (s.layers == null and list == null) return;
+            var group = s.rare(.layers).*;
+            group.text_shadow = list;
+            try s.setRare(arena, .layers, group);
         },
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => |tag| {
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));

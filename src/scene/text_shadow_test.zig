@@ -197,3 +197,45 @@ test "a state's rule that sets a text shadow casts it while the state holds, and
     }
     try testing.expectEqual(1, renders);
 }
+
+test "a sheet's transition of text-shadow moves the shadow, runs no body, and a warm frame of it allocates nothing" {
+    const sheet =
+        \\.link { color: #ff0000; text-shadow: 0 0 #00ff00; transition: text-shadow 1s linear }
+        \\.link:hover { text-shadow: 4px 2px #0000ff }
+    ;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try open(&harness, &renders, sheet, .{ .renders = &renders });
+    for (0..2) |turn| {
+        try driver.hover(.{ .id = .named("link") });
+        try harness.advance(.zero);
+        try harness.advance(.fromMilliseconds(250));
+        try harness.advance(.fromMilliseconds(250));
+        try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+        if (turn == 1) try testing.expectEqual(0, driver.lastFrame().allocations);
+        {
+            // Half way, as css-color-4 §12 mixes the legacy colors in
+            // gamma-encoded sRGB.
+            const drawn = try drawnOf(driver);
+            defer testing.allocator.free(drawn);
+            try testing.expectEqual(6, drawn.len);
+            try expectCopies(drawn[0..3], drawn[3..6], .rgb(0x008080), .{ .x = 2, .y = 1 });
+        }
+        try harness.advance(.fromMilliseconds(500));
+        {
+            const drawn = try drawnOf(driver);
+            defer testing.allocator.free(drawn);
+            try expectCopies(drawn[0..3], drawn[3..6], blue, .{ .x = 4, .y = 2 });
+        }
+        try driver.leave();
+        try harness.advance(.zero);
+        try harness.advance(.fromMilliseconds(1000));
+        {
+            const drawn = try drawnOf(driver);
+            defer testing.allocator.free(drawn);
+            try expectCopies(drawn[0..3], drawn[3..6], green, .{});
+        }
+    }
+    try testing.expectEqual(1, renders);
+}
