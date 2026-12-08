@@ -11,7 +11,7 @@
 const input = @import("../input.zig");
 
 pub const Overlay = @import("Overlay.zig");
-pub const Panel = @import("Panel.zig");
+pub const panel = @import("panel.zig");
 pub const Stages = @import("Stages.zig");
 
 /// The keystroke that shows the overlay and hides it again.
@@ -19,7 +19,7 @@ pub const toggle: input.Keystroke = .{ .key = .f12, .mods = .{ .ctrl = true, .sh
 
 test {
     _ = Overlay;
-    _ = Panel;
+    _ = panel;
     _ = Stages;
 }
 
@@ -107,13 +107,17 @@ test "the toggle shows the overlay over a frame that runs no body, and hides it 
     try testing.expect(window.core.scene.items.items.len > items);
     try testing.expectEqual(overlay.segment, window.core.scene.items.getLast().segment);
     try testing.expect(!window.needsFrame());
+    // The panel opens on that frame, which it measured.
+    try testing.expectEqual(1, overlay.count);
+    try testing.expectEqual(0, overlay.last().?.bodies);
+    try testing.expectEqual(0, overlay.last().?.laid_out);
 
     // A frame that runs a body is measured, and the panel stays last.
     revisions[1] = 1;
     window.invalidate();
     try window.frame();
     try testing.expectEqual(2, runs);
-    try testing.expectEqual(1, overlay.count);
+    try testing.expectEqual(2, overlay.count);
     try testing.expectEqual(1, overlay.last().?.bodies);
     try testing.expect(overlay.last().?.laid_out > 0);
     try testing.expectEqual(overlay.segment, window.core.scene.items.getLast().segment);

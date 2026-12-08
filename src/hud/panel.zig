@@ -8,8 +8,6 @@
 //! numbers changed declares as many elements as the frame before, shapes
 //! no new line, and allocates nothing.
 
-const Panel = @This();
-
 const std = @import("std");
 const geometry = @import("../geometry.zig");
 const Ui = @import("../Ui.zig");
@@ -17,11 +15,46 @@ const Overlay = @import("Overlay.zig");
 const Stages = @import("Stages.zig");
 const Color = geometry.Color;
 
-/// The panel's size in logical pixels.
-pub const size: geometry.Size = .{ .w = 236, .h = rows * line_height + graph_height + 2 * padding + (rows + 1) * gap };
+/// The panel's view.
+pub const Panel = struct {
+    /// The panel's size in logical pixels.
+    pub const size: geometry.Size = .{ .w = 236, .h = rows * line_height + graph_height + 2 * padding + (rows + 1) * gap };
 
-pub const Props = struct {
-    overlay: *const Overlay,
+    pub const Props = struct {
+        overlay: *const Overlay,
+    };
+
+    pub fn render(_: *Panel, ui: *Ui, props: Props) !void {
+        const overlay = props.overlay;
+        const frame = if (overlay.last()) |last| last.* else Overlay.Frame{};
+        const panel = ui.open(.{
+            .width = .{ .fixed = size.w },
+            .height = .{ .fixed = size.h },
+            .padding = .all(padding),
+            .gap = gap,
+            .background = background,
+            .radius = .all(6),
+        });
+        defer ui.close(panel);
+
+        {
+            const title = row(ui);
+            defer ui.close(title);
+            label(ui, "frame overlay", text_color);
+            number(ui, overlay.count);
+            ui.write(" frames", .{ .size = font_size, .color = dim });
+        }
+        for (std.enums.values(Stages.Stage), stage_colors) |stage, color| {
+            timeRow(ui, @tagName(stage), color, frame.stages.get(stage));
+        }
+        timeRow(ui, "gpu", gpu_color, frame.gpu_ns);
+        countRow(ui, "bodies", frame.bodies);
+        countRow(ui, "event bodies", frame.event_bodies);
+        countRow(ui, "laid out", frame.laid_out);
+        countRow(ui, "allocations", frame.allocations);
+        timeRow(ui, "input to screen", null, frame.latency_ns);
+        graph(ui, overlay);
+    }
 };
 
 const font_size = 11;
@@ -48,38 +81,6 @@ const gpu_color: Color = .rgb(0x8e4ec6);
 
 /// The characters a number is written in, each a text of its own.
 const characters = "0123456789.- ";
-
-pub fn render(_: *Panel, ui: *Ui, props: Props) !void {
-    const overlay = props.overlay;
-    const frame = if (overlay.last()) |last| last.* else Overlay.Frame{};
-    const panel = ui.open(.{
-        .width = .{ .fixed = size.w },
-        .height = .{ .fixed = size.h },
-        .padding = .all(padding),
-        .gap = gap,
-        .background = background,
-        .radius = .all(6),
-    });
-    defer ui.close(panel);
-
-    {
-        const title = row(ui);
-        defer ui.close(title);
-        label(ui, "frame overlay", text_color);
-        number(ui, overlay.count);
-        ui.write(" frames", .{ .size = font_size, .color = dim });
-    }
-    for (std.enums.values(Stages.Stage), stage_colors) |stage, color| {
-        timeRow(ui, @tagName(stage), color, frame.stages.get(stage));
-    }
-    timeRow(ui, "gpu", gpu_color, frame.gpu_ns);
-    countRow(ui, "bodies", frame.bodies);
-    countRow(ui, "event bodies", frame.event_bodies);
-    countRow(ui, "laid out", frame.laid_out);
-    countRow(ui, "allocations", frame.allocations);
-    timeRow(ui, "input to screen", null, frame.latency_ns);
-    graph(ui, overlay);
-}
 
 fn row(ui: *Ui) Ui.Node {
     return ui.open(.{ .direction = .row, .height = .{ .fixed = line_height }, .align_cross = .center });

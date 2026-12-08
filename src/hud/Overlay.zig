@@ -32,7 +32,7 @@ const geometry = @import("../geometry.zig");
 const input = @import("../input.zig");
 const scene = @import("../scene.zig");
 const Core = @import("../Window.zig");
-const Panel = @import("Panel.zig");
+const Panel = @import("panel.zig").Panel;
 const Stages = @import("Stages.zig");
 
 /// The allocator the window was made with, which `counter` wraps and the
@@ -46,11 +46,11 @@ stages: Stages,
 frames: [history]Frame = @splat(.{}),
 /// How many frames were measured. The last is at `(count - 1) % history`.
 count: u64 = 0,
-is_shown: bool = true,
+is_shown: bool = false,
 /// Whether the panel changed since it was last composed: it was shown or
 /// hidden, or a frame it shows learned its latency. The window then draws
 /// a frame for the panel alone, which lays out and paints none of its own.
-is_dirty: bool = true,
+is_dirty: bool = false,
 /// The segment of the window's scene that holds the panel's records.
 segment: u32,
 /// Where the panel stood in the window at the last compose, in logical
@@ -108,9 +108,9 @@ const Awaiting = struct {
     frame: u64,
 };
 
-/// Makes an overlay for `core`, shown. From now on `core` allocates
-/// through the overlay's counter, and its scene keeps one more segment, for
-/// the panel.
+/// Makes an overlay for `core`, hidden until `setShown` shows it. From now
+/// on `core` allocates through the overlay's counter, and its scene keeps
+/// one more segment, for the panel.
 pub fn create(core: *Core) Allocator.Error!*Overlay {
     const gpa = core.gpa;
     const overlay = try gpa.create(Overlay);
@@ -214,12 +214,15 @@ pub fn isInput(event: input.Event) bool {
 }
 
 /// Shows or hides the panel. The window draws the change at its next frame,
-/// which runs no body and lays out none of the window's views.
+/// which runs no body and lays out none of the window's views. A frame that
+/// shows it composes the window's scene again, so that the panel opens on a
+/// frame it measured, one that ran nothing of the app's.
 pub fn setShown(overlay: *Overlay, core: *Core, is_shown: bool) void {
     if (overlay.is_shown == is_shown) return;
     overlay.is_shown = is_shown;
     if (core.scene.has_damage and overlay.rect.w != 0) core.scene.damageRect(overlay.rect);
     overlay.is_dirty = true;
+    if (is_shown) core.is_stale = true;
 }
 
 /// Puts the panel over the window's scene, after what `core` composed:
