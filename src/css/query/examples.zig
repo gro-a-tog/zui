@@ -168,11 +168,11 @@ test "not, and and or with three values, mediaqueries-5 §evaluating" {
     try expectMedia("(color) and (hover) and (width > 900px)", false);
     // A feature zui does not know is unknown: an `or` with a true part is
     // true, an `and` with no false part unknown, and so false.
-    try expectMedia("(scan: interlace) or (min-width: 0)", true);
-    try expectMedia("(scan: interlace) and (min-width: 0)", false);
-    try expectMedia("not (scan: interlace)", false);
-    try expectMedia("not ((scan: interlace) and (width > 900px))", true);
-    try expectMedia("not ((scan: interlace) or (min-width: 0))", false);
+    try expectMedia("(device-posture: folded) or (min-width: 0)", true);
+    try expectMedia("(device-posture: folded) and (min-width: 0)", false);
+    try expectMedia("not (device-posture: folded)", false);
+    try expectMedia("not ((device-posture: folded) and (width > 900px))", true);
+    try expectMedia("not ((device-posture: folded) or (min-width: 0))", false);
     try expectMedia("(unknown-feature)", false);
     try expectMedia("unknown-function(1) or (color)", true);
     // `and` and `or` do not mix without parentheses.
@@ -434,4 +434,68 @@ test "feature queries, css-conditional-3 §at-supports and css-conditional-4 §a
     try testing.expect(!try supportsHolds("font-tech(color-COLRv1)"));
     try testing.expect(!try supportsHolds("(display)"));
     try testing.expect(!try supportsHolds("(display:)"));
+}
+
+test "the features of mediaqueries-5 that a window answers, with scan and display-mode" {
+    try expectMedia("(scan: progressive)", true);
+    try expectMedia("(scan: interlace)", false);
+    try expectMedia("(scan)", true);
+    try expectMedia("(display-mode: standalone)", true);
+    try expectMedia("(display-mode: browser)", false);
+    try expectMedia("(environment-blending: opaque)", true);
+    try expectMedia("(environment-blending)", false);
+    try expectMedia("(nav-controls: back)", false);
+    try expectMedia("(nav-controls)", false);
+    try expectMedia("(video-color-gamut: srgb)", true);
+    try expectMedia("(video-color-gamut: p3)", false);
+    try expectMedia("(video-dynamic-range: standard)", true);
+    try expectMedia("(video-dynamic-range: high)", false);
+    try expectMedia("(horizontal-viewport-segments: 1)", true);
+    try expectMedia("(vertical-viewport-segments > 1)", false);
+    try expectMedia("(min-horizontal-viewport-segments: 1)", true);
+    // Not a feature of any of them.
+    try expectMedia("(device-posture: folded)", false);
+    try expectMedia("not (device-posture: folded)", false);
+}
+
+/// Whether the `@media` rule that ends `source` holds in the window, read
+/// with the `@custom-media` rules before it.
+fn customHolds(comptime source: [:0]const u8) !bool {
+    var sheet = try Sheet.parse(testing.allocator, source, null);
+    defer sheet.deinit(testing.allocator);
+    var room: [64]Node = undefined;
+    var nodes: parse.Buffer = .{ .items = &room };
+    const last = sheet.rules[sheet.rules.len - 1];
+    const root = parse.media(&sheet, last.prelude, &nodes);
+    try testing.expect(nodes.len <= room.len);
+    return evaluate.media(room[0..nodes.len], root, window);
+}
+
+test "a custom media query stands for the query list its @custom-media rule gives, mediaqueries-5 §custom-mq" {
+    const definitions =
+        \\@custom-media --narrow (max-width: 600px);
+        \\@custom-media --wide (min-width: 601px), print;
+        \\@custom-media --landscape-wide (--wide) and (orientation: landscape);
+        \\@custom-media --yes true;
+        \\@custom-media --no false;
+        \\@custom-media --redefined (min-width: 9000px);
+        \\@custom-media --redefined (min-width: 1px);
+        \\@custom-media --loop (--loop2) or (width > 0px);
+        \\@custom-media --loop2 (--loop);
+        \\
+    ;
+    try testing.expect(!try customHolds(definitions ++ "@media (--narrow) {}"));
+    try testing.expect(try customHolds(definitions ++ "@media (--wide) {}"));
+    try testing.expect(try customHolds(definitions ++ "@media not (--narrow) {}"));
+    try testing.expect(try customHolds(definitions ++ "@media screen and (--landscape-wide) {}"));
+    try testing.expect(try customHolds(definitions ++ "@media (--yes) and (color) {}"));
+    try testing.expect(!try customHolds(definitions ++ "@media (--no) {}"));
+    // The last rule of a name wins.
+    try testing.expect(try customHolds(definitions ++ "@media (--redefined) {}"));
+    // A name no rule defines, and names that lead back to themselves.
+    try testing.expect(!try customHolds(definitions ++ "@media (--undefined) {}"));
+    try testing.expect(!try customHolds(definitions ++ "@media (--loop) {}"));
+    try testing.expect(!try customHolds(definitions ++ "@media (--loop2) {}"));
+    // Names are case-sensitive, as every dashed ident is.
+    try testing.expect(!try customHolds(definitions ++ "@media (--WIDE) {}"));
 }

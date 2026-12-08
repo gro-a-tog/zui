@@ -233,7 +233,21 @@ fn walk(nodes: []const Node, index: u32, leaf: anytype) Truth {
         .feature => return leaf.feature(node.data.feature),
         .style_feature => return leaf.styleFeature(node.data.style_feature),
         .known => return .of(node.data.known),
-        .unknown, .list, .media_query, .container => return .unknown,
+        // The media query list of a custom media query, which holds where
+        // one of its queries holds (mediaqueries-5 §custom-mq).
+        .list => {
+            var truth: Truth = .false;
+            var at = node.first;
+            while (at != Node.none) : (at = nodes[at].next) truth = truth.orWith(walk(nodes, at, leaf));
+            return truth;
+        },
+        .media_query => {
+            const query = node.data.media_query;
+            var truth: Truth = .of(query.media_type.matches());
+            if (node.first != Node.none) truth = truth.andWith(walk(nodes, node.first, leaf));
+            return if (query.is_negated) truth.negate() else truth;
+        },
+        .unknown, .container => return .unknown,
     }
 }
 
@@ -263,6 +277,9 @@ const MediaLeaf = struct {
             // Eight bits for each channel, and no palette.
             .color => numeric(8, f.check, context),
             .color_index, .monochrome, .grid => numeric(0, f.check, context),
+            // One segment of the window each way, as a window that no
+            // fold or hinge divides has (mediaqueries-5 §mf-viewport-segments).
+            .horizontal_viewport_segments, .vertical_viewport_segments => numeric(1, f.check, context),
             .orientation => discrete(f.name, @intFromBool(height < width), f.check),
             .prefers_color_scheme => discrete(f.name, @backingInt(env.preferences.color_scheme), f.check),
             .prefers_reduced_motion => discrete(f.name, @intFromBool(env.preferences.is_motion_reduced), f.check),
@@ -272,7 +289,12 @@ const MediaLeaf = struct {
             // a screen that updates fast and scrolls, in sRGB.
             .hover, .any_hover, .overflow_block, .overflow_inline => discrete(f.name, 1, f.check),
             .pointer, .any_pointer, .update => discrete(f.name, 2, f.check),
-            .color_gamut => gamut(f.check),
+            .color_gamut, .video_color_gamut => gamut(f.check),
+            // A window of its own, on a screen that draws whole frames,
+            // seen as it is drawn, with no browser's back button around it.
+            .display_mode => discrete(f.name, 1, f.check),
+            .scan => discrete(f.name, 1, f.check),
+            .environment_blending, .nav_controls, .video_dynamic_range => discrete(f.name, 0, f.check),
             // No data preference, no forced or inverted colors, a standard
             // range, and no script.
             .prefers_reduced_data, .forced_colors, .inverted_colors, .dynamic_range, .scripting => discrete(f.name, 0, f.check),
