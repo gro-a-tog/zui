@@ -16,7 +16,6 @@
 //! at the next frame.
 
 const std = @import("std");
-const Io = std.Io;
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const Pointer = @import("Pointer.zig");

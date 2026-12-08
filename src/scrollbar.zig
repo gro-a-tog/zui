@@ -539,7 +539,6 @@ pub fn release(core: *Core, at: Point, button: input.Event.Button) Allocator.Err
 
 const testing = std.testing;
 const Harness = @import("testing.zig").Harness;
-const Renderer = @import("testing/Renderer.zig");
 const Ui = @import("Ui.zig");
 
 /// Ten rows of 30 in a container 100 high at the top of a window 120 wide,

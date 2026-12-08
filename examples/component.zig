@@ -64,7 +64,7 @@ const row_height = 28;
 
 const disclosures = [_]struct { id: []const u8, title: []const u8, lines: []const []const u8 }{
     .{ .id = "first", .title = "What element state is", .lines = &.{ "A value an element keeps", "from its first render", "until it goes." } },
-    .{ .id = "second", .title = "Who runs when it changes", .lines = &.{ "Only the view that owns it." } },
+    .{ .id = "second", .title = "Who runs when it changes", .lines = &.{"Only the view that owns it."} },
     .{ .id = "third", .title = "When it is freed", .lines = &.{ "When a render leaves", "its element out." } },
 };
 
