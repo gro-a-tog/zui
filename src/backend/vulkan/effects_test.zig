@@ -61,7 +61,7 @@ const Effects = struct {
             box(ui, .{ .background = ink, .filter = &blur });
             box(ui, .{ .backgrounds = &gradient, .filter = &colors });
             box(ui, .{ .radius = .all(10), .background = .rgba(0xffffff4d), .backdrop_filter = &frost });
-            box(ui, .{ .background = amber, .mask = &fade });
+            box(ui, .{ .background = amber, .images = &.{ .mask = &.{fade} } });
         }
         const row = ui.open(.{ .direction = .row, .gap = 16 });
         defer ui.close(row);
@@ -116,7 +116,7 @@ const Nested = struct {
         const row = ui.open(.{ .direction = .row, .gap = 20 });
         defer ui.close(row);
         {
-            const outer = ui.open(Effects.sized(.{ .background = .rgb(0xffffff), .mask = &fade, .padding = .all(10) }));
+            const outer = ui.open(Effects.sized(.{ .background = .rgb(0xffffff), .images = &.{ .mask = &.{fade} }, .padding = .all(10) }));
             defer ui.close(outer);
             ui.close(ui.open(.{ .width = .{ .fixed = 30 }, .height = .{ .fixed = 30 }, .background = blue, .filter = &soft_shadow }));
         }

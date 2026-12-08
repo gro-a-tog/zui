@@ -151,6 +151,9 @@ templates: std.ArrayList(*const grid.Template) = .empty,
 /// The background layers and masks that styles composed from their
 /// longhands, kept while the sheet stands, as `templates` keeps grids.
 painted: std.ArrayList([]const style.Background) = .empty,
+/// The groups of images that styles composed, each once, which point at
+/// lists of `painted` and `moving`.
+images: std.ArrayList(*const style.Images) = .empty,
 /// The layers of elements whose layers change after the first ones they
 /// painted, each element's in a pair of lists of its own.
 moving: MovingLayers = .{},
@@ -489,11 +492,13 @@ fn hasPictures(values: []const Style.Value, contextual: []const Contextual) bool
         .images => |images| for (images) |image| {
             if (image == .url) return true;
         },
+        .image => |image| if (image == .url) return true,
         else => {},
     };
-    for (contextual) |value| {
-        if (value.property == .background_image or value.property == .mask_image) return true;
-    }
+    for (contextual) |value| switch (value.property) {
+        .background_image, .mask_image, .border_image_source, .mask_border_source => return true,
+        else => {},
+    };
     return false;
 }
 
@@ -502,6 +507,8 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     rules.templates.deinit(gpa);
     for (rules.painted.items) |layers| gpa.free(layers);
     rules.painted.deinit(gpa);
+    for (rules.images.items) |group| gpa.destroy(group);
+    rules.images.deinit(gpa);
     rules.moving.deinit(gpa);
     if (rules.one_class) |*one| one.deinit(gpa);
     gpa.free(rules.ranks);
@@ -540,6 +547,20 @@ pub fn internTemplate(rules: *Rules, gpa: Allocator, template: grid.Template) Al
     const made = try gpa.create(grid.Template);
     made.* = template;
     rules.templates.appendAssumeCapacity(made);
+    return made;
+}
+
+/// `group` as one that lives while the sheet stands, which the same group
+/// asked for again shares: one whose mask is the same list, at the same
+/// place, since a motion writes a mask's next layers in place.
+pub fn internImages(rules: *Rules, gpa: Allocator, group: style.Images) Allocator.Error!*const style.Images {
+    for (rules.images.items) |kept| {
+        if (kept.mask.ptr == group.mask.ptr and kept.mask.len == group.mask.len and Style.eqlDeep(kept.border, group.border) and Style.eqlDeep(kept.mask_border, group.mask_border)) return kept;
+    }
+    try rules.images.ensureUnusedCapacity(gpa, 1);
+    const made = try gpa.create(style.Images);
+    made.* = group;
+    rules.images.appendAssumeCapacity(made);
     return made;
 }
 
@@ -1787,26 +1808,27 @@ test "declarations read into values, keywords stay keywords, values that need th
     try rules.init(testing.allocator, source, null);
     defer rules.deinit(testing.allocator);
     const apps = rules.applicationsOf(1);
-    var found: [18]Style.Property = undefined;
+    var found: [21]Style.Property = undefined;
     for (apps, &found) |app, *property| property.* = app.property;
     // `background` names a color alone, and sets the lists of its layers
     // to their initial values.
     try testing.expectEqualSlices(Style.Property, &.{
-        .padding,         .row_gap,             .column_gap,        .background,      .gradient,          .background_image,
-        .background_size, .background_position, .background_repeat, .background_clip, .background_origin, .color,
-        .cursor,          .display,             .margin_top,        .margin_right,    .margin_bottom,     .margin_left,
+        .padding,           .row_gap,               .column_gap,            .background,      .gradient,          .background_image,
+        .background_size,   .background_position,   .background_repeat,     .background_clip, .background_origin, .background_attachment,
+        .background_position_x, .background_position_y, .color,             .cursor,          .display,           .margin_top,
+        .margin_right,      .margin_bottom,         .margin_left,
     }, &found);
     try testing.expectEqual(Style.Value{ .edges = .symmetric(4, 2) }, rules.values[apps[0].value]);
     try testing.expectEqual(Style.Value{ .gradient = null }, rules.values[apps[4].value]);
     try testing.expectEqual(Style.Value.initial, rules.values[apps[5].value]);
-    try testing.expectEqual(Style.Value.revert_layer, rules.values[apps[11].value]);
-    try testing.expectEqual(Style.Value{ .cursor = .pointer }, rules.values[apps[12].value]);
-    try testing.expectEqual(Style.Value{ .display = .grid }, rules.values[apps[13].value]);
+    try testing.expectEqual(Style.Value.revert_layer, rules.values[apps[14].value]);
+    try testing.expectEqual(Style.Value{ .cursor = .pointer }, rules.values[apps[15].value]);
+    try testing.expectEqual(Style.Value{ .display = .grid }, rules.values[apps[16].value]);
     // Any element may declare `--gap` itself, so `var()` waits for it, and
     // `1em` for its font size.
     try testing.expect(rules.contextualOf(apps[1].value).needs.contains(.customs));
     try testing.expectEqual(Style.Property.column_gap, rules.contextualOf(apps[2].value).property);
-    try testing.expect(rules.contextualOf(apps[14].value).needs.contains(.font));
+    try testing.expect(rules.contextualOf(apps[17].value).needs.contains(.font));
     const c = rules.applicationsOf(3);
     // `border-color` sets the color of each side too.
     try testing.expectEqual(8, c.len);

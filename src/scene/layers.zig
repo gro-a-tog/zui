@@ -53,6 +53,9 @@ pub const Boxes = struct {
     /// The border box as `background-clip: border-box` clips a layer to
     /// it, which `shrunk` moves in.
     border_clip: Rect,
+    /// Where a mask layer of `mask-clip: no-clip` paints: all that its
+    /// group draws, which the border box is until the group says more.
+    unclipped: Rect,
 
     /// The boxes of an element whose border box is `rect`, whose border is
     /// `widths` wide, and whose layout padding, which holds the border, is
@@ -72,6 +75,7 @@ pub const Boxes = struct {
             .widths = widths,
             .padding_widths = padding_widths,
             .border_clip = rect,
+            .unclipped = rect,
         };
     }
 
@@ -86,15 +90,22 @@ pub const Boxes = struct {
     }
 
     /// The box that a layer whose `background-clip` is `which` is clipped
-    /// to.
+    /// to. A layer clipped to the text paints in the border box, and the
+    /// glyphs cut it, as `scene.zig` draws them into its mask.
     pub fn clipOf(boxes: Boxes, which: style.paint.BoxEdge) Rect {
-        return if (which == .border_box) boxes.border_clip else boxes.edge(which);
+        return switch (which) {
+            .border_box, .text => boxes.border_clip,
+            .no_clip => boxes.unclipped,
+            .padding_box, .content_box => boxes.edge(which),
+        };
     }
 
-    /// One of the boxes, as a layer names it.
+    /// One of the boxes, as a layer names it. A layer is placed in no
+    /// clip that is not a box, which the parse refuses, so those give the
+    /// border box.
     pub fn edge(boxes: Boxes, which: style.paint.BoxEdge) Rect {
         return switch (which) {
-            .border_box => boxes.border,
+            .border_box, .text, .no_clip => boxes.border,
             .padding_box => boxes.padding,
             .content_box => boxes.content,
         };
@@ -112,7 +123,8 @@ pub const Boxes = struct {
             lost.bottom += boxes.padding_widths.bottom;
             lost.left += boxes.padding_widths.left;
         }
-        if (which == .border_box) lost = .{};
+        if (which == .border_box or which == .text) lost = .{};
+        if (which == .no_clip) return .{};
         const r = boxes.radii;
         return .{
             .top_left = @max(r.top_left - (lost.top + lost.left) / 2, 0),
@@ -159,12 +171,15 @@ pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: Picture
 /// A picture a sheet names by `url()` starts to load here the first time,
 /// off the frame when `wake` is given.
 pub fn waitForPictures(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, effect: Tape.Effect, key: Tape.Key) Allocator.Error!void {
-    for (effect.backgrounds) |layer| try waitFor(store, gpa, io, wake, layer, key);
-    if (effect.mask) |mask| try waitFor(store, gpa, io, wake, mask.*, key);
+    for (effect.backgrounds) |layer| try waitFor(store, gpa, io, wake, layer.image, key);
+    const images = effect.images orelse return;
+    for (images.mask) |layer| try waitFor(store, gpa, io, wake, layer.image, key);
+    if (images.border) |border| try waitFor(store, gpa, io, wake, border.source, key);
+    if (images.mask_border) |border| try waitFor(store, gpa, io, wake, border.source, key);
 }
 
-fn waitFor(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, layer: Background, key: Tape.Key) Allocator.Error!void {
-    const index = switch (layer.image) {
+fn waitFor(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, image: style.paint.Image, key: Tape.Key) Allocator.Error!void {
+    const index = switch (image) {
         .picture => |picture| store.find(picture) orelse return,
         .url => |url| try store.named(gpa, io, wake, url),
         else => return,
@@ -174,28 +189,17 @@ fn waitFor(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, layer: Backgroun
 
 /// Appends the records of one layer. A layer of `none` has none.
 pub fn appendLayer(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, boxes: Boxes, layer: Background) Allocator.Error!?Rect {
-    if (layer.image == .none) return null;
-    const area = boxes.edge(layer.origin);
-    const painted = boxes.clipOf(layer.clip);
-    if (!(painted.w > 0 and painted.h > 0)) return null;
-    const radii = boxes.radiiOf(layer.clip);
+    return appendPlaced(gpa, records, pictures, layer, boxes.edge(layer.origin), boxes.clipOf(layer.clip), boxes.radiiOf(layer.clip));
+}
 
-    var picture: ?*Store.Picture = null;
-    var picture_index: u32 = 0;
-    var intrinsic: ?geometry.Size = null;
-    if (layer.image == .picture or layer.image == .url) {
-        const store = &pictures.target.images;
-        picture_index = switch (layer.image) {
-            .picture => |handle| store.find(handle),
-            .url => |url| store.findNamed(url),
-            else => unreachable,
-        } orelse return null;
-        const found = store.at(picture_index);
-        if (found.state != .ready) return null;
-        picture = found;
-        intrinsic = .{ .w = @floatFromInt(found.width), .h = @floatFromInt(found.height) };
-    }
-    var tile = tileSize(layer.size, intrinsic, .{ .w = area.w, .h = area.h }) orelse return null;
+/// Appends the records of one layer placed and sized in `area`, which
+/// paints inside `painted`, a box whose corners have `radii`.
+pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
+    if (layer.image == .none) return null;
+    if (!(painted.w > 0 and painted.h > 0)) return null;
+    const found = pictureOf(pictures, layer.image);
+    if (found == .missing) return null;
+    var tile = tileSize(layer.size, found.size(), .{ .w = area.w, .h = area.h }) orelse return null;
     if (layer.repeat_x == .round) tile.w = rounded(area.w, tile.w);
     if (layer.repeat_y == .round) tile.h = rounded(area.h, tile.h);
     if (!(tile.w > 0 and tile.h > 0)) return null;
@@ -207,23 +211,8 @@ pub fn appendLayer(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pi
     const across = tilesAlong(layer.repeat_x, area.x, area.w, position.x, tile.w, painted.x, painted.w);
     const down = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);
 
-    var level: Store.Level = undefined;
-    var expanded: Expanded = undefined;
-    var expansion: ?*const Expanded = null;
-    if (picture != null) {
-        const scale = pictures.target.scale;
-        level = try pictures.target.images.uploadFor(gpa, pictures.atlas, picture_index, tile.w * scale, tile.h * scale, pictures.target) orelse return null;
-        const columns, const rows = level.tileCounts();
-        try records.ensureTotalCapacity(gpa, records.items.len + @as(usize, across.count) * down.count * columns * rows);
-    } else {
-        if (Expanded.isNeeded(layer.image)) {
-            expanded.fill(layer.image, .{ .x = 0, .y = 0, .w = tile.w, .h = tile.h });
-            expansion = &expanded;
-        }
-        const stops = if (expansion) |found| found.len else stopsOf(layer.image).len;
-        try records.ensureTotalCapacity(gpa, records.items.len + @as(usize, across.count) * down.count * @max(stops, 2));
-    }
-
+    var prepared: Prepared = undefined;
+    if (!try prepared.init(gpa, records, pictures, layer.image, found, tile, @as(usize, across.count) * down.count)) return null;
     var drawn: ?Rect = null;
     for (0..down.count) |row| {
         for (0..across.count) |column| {
@@ -233,18 +222,94 @@ pub fn appendLayer(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pi
                 .w = tile.w,
                 .h = tile.h,
             };
-            const shown = intersect(rect, painted) orelse continue;
-            if (picture != null) {
-                appendPicture(records, level, rect, shown, painted, radii);
-            } else {
-                var pieces: [4]Piece = undefined;
-                try appendGradient(gpa, records, layer.image, rect, piecesOf(shown, painted, radii, &pieces), expansion);
+            if (try prepared.appendTile(gpa, records, rect, painted, radii)) |shown| {
+                drawn = if (drawn) |inside| hull(inside, shown) else shown;
             }
-            drawn = if (drawn) |inside| hull(inside, shown) else shown;
         }
     }
     return drawn;
 }
+
+/// The picture an image names, found in the store of `pictures`: none for
+/// a gradient, and missing for a picture that is not ready, which draws
+/// nothing.
+pub const Found = union(enum) {
+    gradient,
+    missing,
+    picture: struct { index: u32, width: f32, height: f32 },
+
+    /// The picture's own size, or null for a gradient, which has none.
+    pub fn size(found: Found) ?geometry.Size {
+        return switch (found) {
+            .picture => |p| .{ .w = p.width, .h = p.height },
+            .gradient, .missing => null,
+        };
+    }
+};
+
+pub fn pictureOf(pictures: Pictures, image: style.paint.Image) Found {
+    const store = &pictures.target.images;
+    const index = switch (image) {
+        .picture => |handle| store.find(handle),
+        .url => |url| store.findNamed(url),
+        else => return .gradient,
+    } orelse return .missing;
+    const picture = store.at(index);
+    if (picture.state != .ready) return .missing;
+    return .{ .picture = .{ .index = index, .width = @floatFromInt(picture.width), .height = @floatFromInt(picture.height) } };
+}
+
+/// An image made ready to draw in tiles of one size: a picture uploaded at
+/// the level that size samples, or a gradient with its stops expanded
+/// where its color space or its hints need more, as `Expanded` says.
+pub const Prepared = struct {
+    image: style.paint.Image,
+    level: Store.Level,
+    expanded: Expanded,
+    is_expanded: bool,
+
+    /// Makes `image`, found as `found`, ready for `count` tiles `tile`
+    /// large, with room in `records` for them. False when the picture has
+    /// no level that fits the atlas.
+    pub fn init(prepared: *Prepared, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: style.paint.Image, found: Found, tile: geometry.Size, count: usize) Allocator.Error!bool {
+        prepared.image = image;
+        prepared.is_expanded = false;
+        switch (found) {
+            .missing => return false,
+            .picture => |picture| {
+                const scale = pictures.target.scale;
+                prepared.level = try pictures.target.images.uploadFor(gpa, pictures.atlas, picture.index, tile.w * scale, tile.h * scale, pictures.target) orelse return false;
+                const columns, const rows = prepared.level.tileCounts();
+                try records.ensureTotalCapacity(gpa, records.items.len + count * columns * rows);
+            },
+            .gradient => {
+                if (Expanded.isNeeded(image)) {
+                    prepared.expanded.fill(image, .{ .x = 0, .y = 0, .w = tile.w, .h = tile.h });
+                    prepared.is_expanded = true;
+                }
+                const stops = if (prepared.is_expanded) prepared.expanded.len else stopsOf(image).len;
+                try records.ensureTotalCapacity(gpa, records.items.len + count * @max(stops, 2));
+            },
+        }
+        return true;
+    }
+
+    /// Appends the records of one tile at `rect`, of the size it was made
+    /// ready for, cut to `painted`, a box whose corners have `radii`, and
+    /// returns what shows, or null when nothing does. The records list has
+    /// room for it.
+    pub fn appendTile(prepared: *const Prepared, gpa: Allocator, records: *std.ArrayList(Record), rect: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
+        const shown = intersect(rect, painted) orelse return null;
+        switch (prepared.image) {
+            .picture, .url => appendPicture(records, prepared.level, rect, shown, painted, radii),
+            else => {
+                var pieces: [4]Piece = undefined;
+                try appendGradient(gpa, records, prepared.image, rect, piecesOf(shown, painted, radii, &pieces), if (prepared.is_expanded) &prepared.expanded else null);
+            },
+        }
+        return shown;
+    }
+};
 
 /// The size of a layer's tile, as css-backgrounds-3 §background-size
 /// gives it. An image with no size of its own, a gradient, takes the

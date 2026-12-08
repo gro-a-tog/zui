@@ -49,6 +49,7 @@ const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const text = @import("../../text.zig");
 const text_decoration = @import("../../scene/text_decoration.zig");
+const pictures = @import("../../image.zig");
 const Rules = @import("Rules.zig");
 pub const Spacing = @import("Spacing.zig");
 const Color = geometry.Color;
@@ -212,13 +213,38 @@ pub const Layers = struct {
     clip_path: ?*const style.ClipPath = null,
     filter: []const style.Filter = &.{},
     backdrop_filter: []const style.Filter = &.{},
-    /// The mask the element's body declared, which a sheet's mask image
-    /// stands in place of, as `backgrounds` does for layers.
-    mask: ?*const style.Background = null,
+    /// The images the element's body declared, its mask, its border image
+    /// and the border of its mask, each of which a sheet's stands in place
+    /// of, as `backgrounds` does for layers.
+    images: ?*const style.Images = null,
     mask_image: []const style.paint.Image = &.{},
     mask_size: []const style.paint.LayerSize = &.{},
     mask_position: []const style.paint.Position = &.{},
     mask_repeat: []const classes.Repeats = &.{},
+    mask_clip: []const style.paint.BoxEdge = &.{},
+    mask_origin: []const style.paint.BoxEdge = &.{},
+    mask_mode: []const style.paint.MaskMode = &.{},
+    mask_composite: []const style.paint.Composite = &.{},
+    background_attachment: []const style.paint.Attachment = &.{},
+    background_blend_mode: []const style.Blend = &.{},
+    background_position_x: []const style.Distance = &.{},
+    background_position_y: []const style.Distance = &.{},
+    border_image_source: style.paint.Image = .none,
+    border_image_slice: classes.Slice = .{},
+    border_image_width: classes.ImageWidths = @splat(.{ .times = 1 }),
+    border_image_outset: classes.ImageWidths = @splat(.{ .times = 0 }),
+    border_image_repeat: classes.ImageRepeats = .{},
+    mask_border_source: style.paint.Image = .none,
+    mask_border_slice: classes.Slice = .{ .sides = @splat(.{}) },
+    mask_border_width: classes.ImageWidths = @splat(.auto),
+    mask_border_outset: classes.ImageWidths = @splat(.{ .times = 0 }),
+    mask_border_repeat: classes.ImageRepeats = .{},
+    mask_border_mode: style.paint.MaskMode = .alpha,
+    /// A picture's look, each null where no sheet sets it and the picture
+    /// keeps the look its body declared.
+    object_fit: ?pictures.Fit = null,
+    object_position: ?pictures.Position = null,
+    image_rendering: ?style.paint.Rendering = null,
     blend: style.Blend = .normal,
     /// The parts of an outline, which draws only with a style.
     outline_width: f32 = 3,
@@ -422,11 +448,33 @@ pub const Property = enum(u8) {
     clip_path,
     filter,
     backdrop_filter,
-    mask,
+    images,
     mask_image,
     mask_size,
     mask_position,
     mask_repeat,
+    mask_clip,
+    mask_origin,
+    mask_mode,
+    mask_composite,
+    background_attachment,
+    background_blend_mode,
+    background_position_x,
+    background_position_y,
+    border_image_source,
+    border_image_slice,
+    border_image_width,
+    border_image_outset,
+    border_image_repeat,
+    mask_border_source,
+    mask_border_slice,
+    mask_border_width,
+    mask_border_outset,
+    mask_border_repeat,
+    mask_border_mode,
+    object_fit,
+    object_position,
+    image_rendering,
     blend,
     float,
     clear,
@@ -604,7 +652,7 @@ pub fn propertiesOf(name: []const u8) []const Property {
         .{ "aspect-ratio", &.{.aspect_ratio} },
         .{ "backface-visibility", &.{.backface_visibility} },
         .{ "backdrop-filter", &.{.backdrop_filter} },
-        .{ "background", &.{ .background, .gradient, .background_image, .background_size, .background_position, .background_repeat, .background_clip, .background_origin } },
+        .{ "background", &.{ .background, .gradient, .background_image, .background_size, .background_position, .background_repeat, .background_clip, .background_origin, .background_attachment, .background_position_x, .background_position_y } },
         .{ "background-color", &.{.background} },
         .{ "background-image", &.{ .gradient, .background_image } },
         .{ "border", &.{ .border_widths, .border_color, .border_top_style, .border_right_style, .border_bottom_style, .border_left_style, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color } },
@@ -735,7 +783,20 @@ pub const Value = union(enum) {
     box_edges: []const style.paint.BoxEdge,
     clip_path: ?*const style.ClipPath,
     filters: []const style.Filter,
-    mask: ?*const style.Background,
+    image_group: ?*const style.Images,
+    attachments: []const style.paint.Attachment,
+    blends: []const style.Blend,
+    distances: []const style.Distance,
+    mask_modes: []const style.paint.MaskMode,
+    composites: []const style.paint.Composite,
+    image: style.paint.Image,
+    slice: classes.Slice,
+    image_widths: classes.ImageWidths,
+    image_repeats: classes.ImageRepeats,
+    mask_mode: style.paint.MaskMode,
+    fit: ?pictures.Fit,
+    object_position: ?pictures.Position,
+    rendering: ?style.paint.Rendering,
     blend: style.Blend,
     float: style.Float,
     clear: style.Clear,
@@ -826,7 +887,14 @@ pub const Value = union(enum) {
             .{ []const style.paint.LayerSize, .layer_sizes },                   .{ []const style.paint.Position, .positions },
             .{ []const classes.Repeats, .repeats },                             .{ []const style.paint.BoxEdge, .box_edges },
             .{ ?*const style.ClipPath, .clip_path },                            .{ []const style.Filter, .filters },
-            .{ ?*const style.Background, .mask },                               .{ style.Blend, .blend },
+            .{ ?*const style.Images, .image_group },                            .{ style.Blend, .blend },
+            .{ []const style.paint.Attachment, .attachments },                  .{ []const style.Blend, .blends },
+            .{ []const style.Distance, .distances },                            .{ []const style.paint.MaskMode, .mask_modes },
+            .{ []const style.paint.Composite, .composites },                    .{ style.paint.Image, .image },
+            .{ classes.Slice, .slice },                                         .{ classes.ImageWidths, .image_widths },
+            .{ classes.ImageRepeats, .image_repeats },                          .{ style.paint.MaskMode, .mask_mode },
+            .{ ?pictures.Fit, .fit },                                           .{ ?pictures.Position, .object_position },
+            .{ ?style.paint.Rendering, .rendering },
             .{ style.Float, .float },                                           .{ style.Clear, .clear },
             .{ style.Cursor, .cursor },                                         .{ inline_layout.TextAlign, .text_align },
             .{ inline_layout.VerticalAlign, .vertical_align },                  .{ Size, .extent },
@@ -960,7 +1028,7 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
     layers.clip_path = effect.clip_path;
     layers.filter = effect.filter;
     layers.backdrop_filter = effect.backdrop_filter;
-    layers.mask = effect.mask;
+    layers.images = effect.images;
     layers.blend = effect.blend;
     try s.setRare(arena, .layers, layers);
 }
@@ -994,7 +1062,7 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
         .clip_path = l.clip_path,
         .filter = l.filter,
         .backdrop_filter = l.backdrop_filter,
-        .mask = l.mask,
+        .images = l.images,
         .blend = l.blend,
         .text_decoration = try decorationIndex(gpa, tape, l, declared_style.rare(.layers), declared_decor),
     };
@@ -1003,7 +1071,18 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
     // the place of (`MovingLayers`).
     const painting: ?Tape.Effect = if (tape.decorOf(node)) |index| tape.decors.items[index].effect else null;
     if (l.background_image.len != 0) {
-        const made = classes.layersOf(&layers, l.background_image[0..@min(l.background_image.len, layers.len)], l.background_size, l.background_position, l.background_repeat, l.background_clip, l.background_origin, .padding_box);
+        const made = classes.layersOf(&layers, .{
+            .images = l.background_image[0..@min(l.background_image.len, layers.len)],
+            .sizes = l.background_size,
+            .positions = l.background_position,
+            .positions_x = l.background_position_x,
+            .positions_y = l.background_position_y,
+            .repeats = l.background_repeat,
+            .clips = l.background_clip,
+            .origins = l.background_origin,
+            .attachments = l.background_attachment,
+            .blends = l.background_blend_mode,
+        });
         if (classes.simpleGradient(made)) |gradient| {
             decor.gradient = gradient;
             decor.effect.backgrounds = &.{};
@@ -1013,12 +1092,47 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
             decor.effect.backgrounds = try rules.moving.intern(gpa, rules, current, made);
         }
     }
-    if (l.mask_image.len != 0) {
-        const made = classes.layersOf(&layers, l.mask_image[0..1], l.mask_size, l.mask_position, l.mask_repeat, &.{}, &.{}, .border_box);
-        const current: []const style.Background = if (painting) |effect| if (effect.mask) |mask| mask[0..1] else &.{} else &.{};
-        decor.effect.mask = &(try rules.moving.intern(gpa, rules, current, made))[0];
+    try composeImages(l, gpa, rules, &decor, painting);
+    if (decor.image) |*picture| {
+        if (l.object_fit) |fit| picture.fit = fit;
+        if (l.object_position) |place| picture.position = place;
+        if (l.image_rendering) |rendering| picture.rendering = rendering;
     }
     return decor;
+}
+
+/// Puts in `decor` the images that the sheet's longhands of the mask, the
+/// border image and the border of the mask give over those the body
+/// declared, each that the sheet gives in place of the body's, kept in
+/// `rules` while the sheet stands. The mask's layers are kept as a
+/// background's are, in place of those `painting` paints when a motion
+/// moves them.
+fn composeImages(l: *const Layers, gpa: Allocator, rules: *Rules, decor: *Tape.Decor, painting: ?Tape.Effect) Allocator.Error!void {
+    const has_mask = l.mask_image.len != 0;
+    const has_border = l.border_image_source != .none;
+    const has_mask_border = l.mask_border_source != .none;
+    if (!has_mask and !has_border and !has_mask_border) return;
+    var group: style.Images = if (l.images) |own| own.* else .{};
+    if (has_mask) {
+        var layers: [16]style.Background = undefined;
+        const made = classes.layersOf(&layers, .{
+            .images = l.mask_image[0..@min(l.mask_image.len, layers.len)],
+            .sizes = l.mask_size,
+            .positions = l.mask_position,
+            .repeats = l.mask_repeat,
+            .clips = l.mask_clip,
+            .origins = l.mask_origin,
+            .modes = l.mask_mode,
+            .composites = l.mask_composite,
+            .origin = .border_box,
+            .is_mask = true,
+        });
+        const current: []const style.Background = if (painting) |effect| if (effect.images) |images| images.mask else &.{} else &.{};
+        group.mask = if (made.len == 0) &.{} else try rules.moving.intern(gpa, rules, current, made);
+    }
+    if (has_border) group.border = classes.borderImageOf(l.border_image_source, l.border_image_slice, l.border_image_width, l.border_image_outset, l.border_image_repeat, null, false);
+    if (has_mask_border) group.mask_border = classes.borderImageOf(l.mask_border_source, l.mask_border_slice, l.mask_border_width, l.mask_border_outset, l.mask_border_repeat, l.mask_border_mode, true);
+    decor.effect.images = if (group.border == null and !group.hasMask()) null else try rules.internImages(gpa, group);
 }
 
 /// The index of the decoration in `tape` of an element whose computed
@@ -2070,7 +2184,7 @@ test "a run-time sheet paints every property of style/paint.zig as the classes c
     try testing.expectEqual(10, decors.len);
     try testing.expectEqual(2, decors[0].effect.backgrounds.len);
     try testing.expect(decors[2].effect.clip_path.?.* == .polygon);
-    try testing.expect(decors[6].effect.mask != null);
+    try testing.expect(decors[6].effect.images != null);
     try testing.expectEqual(Color.rgb(0x008000), decors[7].effect.border_colors.?.right);
     try testing.expectEqual(style.BorderStyle.dashed, decors[7].effect.border_styles.left);
     try testing.expectEqual(3, decors[9].effect.filter.len);
@@ -2279,7 +2393,7 @@ fn expectSameStyle(node: u32, want: *const Style, got: *const Style) !void {
         const b = got.get(property);
         const is_same = std.meta.activeTag(a) == std.meta.activeTag(b) and switch (a) {
             .clip_path => |shape| if (shape) |x| (if (b.clip_path) |y| eqlDeep(x.*, y.*) else false) else b.clip_path == null,
-            .mask => |layer| if (layer) |x| (if (b.mask) |y| eqlDeep(x.*, y.*) else false) else b.mask == null,
+            .image_group => |group| if (group) |x| (if (b.image_group) |y| eqlDeep(x.*, y.*) else false) else b.image_group == null,
             else => eqlDeep(a, b),
         };
         if (!is_same) {

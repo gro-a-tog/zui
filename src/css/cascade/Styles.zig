@@ -3384,7 +3384,7 @@ fn loadPictures(core: *Core, row: u32, node: u32) Allocator.Error!void {
     const tape = &core.views.items(.tape)[row];
     const found = tape.decorOf(node) orelse return;
     const effect = tape.decors.items[found].effect;
-    if (effect.backgrounds.len == 0 and effect.mask == null) return;
+    if (effect.backgrounds.len == 0 and effect.images == null) return;
     try layers.waitForPictures(&core.scene.images, core.gpa, core.io, core.wake, effect, core.views.items(.key)[row]);
 }
 

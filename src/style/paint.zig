@@ -324,12 +324,78 @@ pub const Repeat = enum(u2) {
 };
 
 /// One of an element's boxes, as `background-clip` and `-origin` name
-/// them.
-pub const BoxEdge = enum(u2) { border_box, padding_box, content_box };
+/// them, and the two clips that are no box. Only a clip takes `text` and
+/// `no_clip`: a layer is placed in a box.
+pub const BoxEdge = enum(u3) {
+    border_box,
+    padding_box,
+    content_box,
+    /// The glyphs of the text in the element and in its descendants,
+    /// inside the border box, as `background-clip: text` of
+    /// css-backgrounds-4 §background-clip clips a background layer.
+    text,
+    /// Nowhere, as `mask-clip: no-clip` of css-masking-1 leaves a mask
+    /// layer to paint past the border box.
+    no_clip,
+};
 
-/// One layer of an element's background: an image, how large, where, how
-/// it tiles, the box it paints in and the box it is placed in, as
-/// css-backgrounds-3 §backgrounds names each.
+/// Where a background layer is fixed, as `background-attachment` of
+/// css-backgrounds-3 §background-attachment says.
+pub const Attachment = enum(u2) {
+    /// To the element's box, which scrolls with what is around it.
+    scroll,
+    /// To the viewport: the layer's origin box is the window, and it stays
+    /// put when the page scrolls.
+    fixed,
+    /// To the element's content, which scrolls inside the element.
+    local,
+};
+
+/// Which value of a mask layer's image is the mask, as `mask-mode` of
+/// css-masking-1 §the-mask-mode says.
+pub const MaskMode = enum(u2) {
+    /// The image's alpha, since zui's images are pictures and gradients and
+    /// no SVG `<mask>` element.
+    match_source,
+    /// The image's alpha.
+    alpha,
+    /// The image's luminance multiplied by its alpha, as css-masking-1
+    /// §MaskValues computes it.
+    luminance,
+};
+
+/// How a mask layer meets the layers under it, as `mask-composite` of
+/// css-masking-1 §the-mask-composite names the Porter-Duff operators. The
+/// layer is the source and what the layers under it made is the
+/// destination. The layer at the bottom has nothing under it, so its
+/// operator is not read, as css-masking-1 says. Modelled on
+/// std/lang.zig's `AtomicRmwOp`, an operator on an existing value.
+pub const Composite = enum(u2) {
+    /// The source over the destination.
+    add,
+    /// The source where it falls outside the destination.
+    subtract,
+    /// The source where it falls inside the destination.
+    intersect,
+    /// The source and the destination where each falls outside the other.
+    exclude,
+
+    /// The mask value where `source` meets `destination`, each from 0 to 1.
+    pub fn apply(op: Composite, source: f32, destination: f32) f32 {
+        return switch (op) {
+            .add => source + destination * (1 - source),
+            .subtract => source * (1 - destination),
+            .intersect => source * destination,
+            .exclude => source * (1 - destination) + destination * (1 - source),
+        };
+    }
+};
+
+/// One layer of an element's background or of its mask: an image, how
+/// large, where, how it tiles, the box it paints in and the box it is
+/// placed in, as css-backgrounds-3 §backgrounds and css-masking-1
+/// §the-mask name each. A background layer reads `attachment` and `blend`,
+/// and a mask layer reads `mode` and `composite`.
 pub const Background = struct {
     image: Image,
     size: LayerSize = .auto,
@@ -340,6 +406,82 @@ pub const Background = struct {
     clip: BoxEdge = .border_box,
     /// The box the layer is placed and sized in.
     origin: BoxEdge = .padding_box,
+    attachment: Attachment = .scroll,
+    /// How the layer mixes with the layers and the color under it, inside
+    /// the element alone: `background-blend-mode` of compositing-1.
+    blend: Blend = .normal,
+    mode: MaskMode = .match_source,
+    composite: Composite = .add,
+};
+
+/// How a border image fills a side between its corners, as
+/// `border-image-repeat` of css-backgrounds-3 §border-image-repeat says.
+pub const ImageRepeat = enum(u2) {
+    /// One slice, scaled to fill the side.
+    stretch,
+    /// Slices of their scaled size, the middle one centered on the side.
+    repeat,
+    /// As many whole slices as fit, scaled to fill the side exactly.
+    round,
+    /// As many whole slices as fit, with the space shared around them.
+    space,
+};
+
+/// How wide one side of a border image or its outset is, as
+/// `border-image-width` and `border-image-outset` take it.
+pub const ImageWidth = union(enum) {
+    /// A multiple of the border's width on the side.
+    times: f32,
+    /// A length, or a share of the border image area's width for a left or
+    /// a right side and of its height for a top or a bottom one.
+    length: Distance,
+    /// The width of the slice on the side, which only
+    /// `border-image-width` takes.
+    auto,
+};
+
+/// An image that draws an element's border in place of its styles, or the
+/// border of its mask, as css-backgrounds-3 §border-images and
+/// css-masking-1 §the-mask-border make one: the image cut by four lines
+/// into nine slices, the corners drawn at the corners, the sides along the
+/// sides and the middle over the padding box when `fill` says so. Each
+/// array goes top, right, bottom, left, as `geometry.Edges` does.
+pub const BorderImage = struct {
+    source: Image,
+    /// How far each line is from its side of the image: a number of the
+    /// image's own pixels, or a share of its width or height. A gradient's
+    /// own size is the border image area's.
+    slice: [4]Distance = @splat(.share(1)),
+    fill: bool = false,
+    width: [4]ImageWidth = @splat(.{ .times = 1 }),
+    /// How far the border image area reaches past the border box.
+    outset: [4]ImageWidth = @splat(.{ .times = 0 }),
+    repeat_x: ImageRepeat = .stretch,
+    repeat_y: ImageRepeat = .stretch,
+    /// What of the image the mask takes, for a border of the mask, where
+    /// `mask-border-mode` makes `.alpha` the initial value.
+    mode: MaskMode = .alpha,
+};
+
+/// The images an element paints past its background layers, which few
+/// elements have, behind one pointer of `style.Box`: the image that draws
+/// its border, and its mask, whose layers' mask values multiply the alpha
+/// of it and everything inside it, as css-masking-1 §the-mask makes them,
+/// with the border image of the mask, which masks too.
+pub const Images = struct {
+    /// `border-image`.
+    border: ?BorderImage = null,
+    /// The layers of `mask`, the first on top, each composited with what
+    /// the layers under it made by its `composite`.
+    mask: []const Background = &.{},
+    /// `mask-border`.
+    mask_border: ?BorderImage = null,
+
+    /// Whether it masks the element, which then draws into a texture
+    /// first.
+    pub fn hasMask(group: Images) bool {
+        return group.mask.len != 0 or group.mask_border != null;
+    }
 };
 
 /// A radius of a circle or an ellipse of a clip path, as css-shapes-1
@@ -467,6 +609,25 @@ pub const Filter = union(enum) {
             else => {},
         };
         return true;
+    }
+};
+
+/// How a picture is scaled, as `image-rendering` of css-images-3
+/// §the-image-rendering says.
+pub const Rendering = enum(u2) {
+    /// By the renderer's smooth filter.
+    auto,
+    smooth,
+    /// Each texel a square of its one color, the nearest texel to each
+    /// pixel.
+    pixelated,
+    /// With no smoothing that blurs an edge, which zui draws as it draws
+    /// `pixelated`.
+    crisp_edges,
+
+    /// Whether a pixel takes the nearest texel.
+    pub fn isNearest(rendering: Rendering) bool {
+        return rendering == .pixelated or rendering == .crisp_edges;
     }
 };
 

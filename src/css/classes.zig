@@ -91,6 +91,7 @@ const selector = @import("selector.zig");
 const Sheet = @import("Sheet.zig");
 const tokenizer = @import("tokenizer.zig");
 const css_values = @import("values.zig");
+const pictures = @import("../image.zig");
 const Color = geometry.Color;
 const Token = tokenizer.Token;
 
@@ -448,6 +449,41 @@ pub const Longhands = struct {
     mask_size: ?[]const style.paint.LayerSize = null,
     mask_position: ?[]const style.paint.Position = null,
     mask_repeat: ?[]const Repeats = null,
+    /// The lists of css-masking-1's mask that the background has none of,
+    /// and of css-backgrounds-3's background that the mask has none of.
+    /// A list of places across or down takes the place of that part of
+    /// `background_position` where it is not empty, and
+    /// `background-position` empties both, so that the later declaration
+    /// wins.
+    mask_clip: ?[]const style.paint.BoxEdge = null,
+    mask_origin: ?[]const style.paint.BoxEdge = null,
+    mask_mode: ?[]const style.paint.MaskMode = null,
+    mask_composite: ?[]const style.paint.Composite = null,
+    background_attachment: ?[]const style.paint.Attachment = null,
+    background_blend_mode: ?[]const style.Blend = null,
+    background_position_x: ?[]const style.Distance = null,
+    background_position_y: ?[]const style.Distance = null,
+    /// The longhands of css-backgrounds-3's `border-image` and of
+    /// css-masking-1's `mask-border`, which make the border images of
+    /// `style.Box.images`.
+    border_image_source: ?style.paint.Image = null,
+    border_image_slice: ?Slice = null,
+    border_image_width: ?ImageWidths = null,
+    border_image_outset: ?ImageWidths = null,
+    border_image_repeat: ?ImageRepeats = null,
+    mask_border_source: ?style.paint.Image = null,
+    mask_border_slice: ?Slice = null,
+    mask_border_width: ?ImageWidths = null,
+    mask_border_outset: ?ImageWidths = null,
+    mask_border_repeat: ?ImageRepeats = null,
+    mask_border_mode: ?style.paint.MaskMode = null,
+    /// css-images-3's `object-fit`, `object-position` and
+    /// `image-rendering`, which an element that draws a picture takes. No
+    /// field of the box holds them, since `Ui.image` takes its picture's
+    /// look apart from its box, so the cascade composes them.
+    object_fit: ?pictures.Fit = null,
+    object_position: ?pictures.Position = null,
+    image_rendering: ?style.paint.Rendering = null,
     /// The longhands of css-text-decor-4's `text-decoration`, and the three
     /// properties of an underline that CSS inherits. No field of the box
     /// holds a decoration, which `Ui.decorateText` declares, so the
@@ -483,6 +519,22 @@ pub const Longhands = struct {
     /// composes.
     pub const of_spacing = [_]Name{ .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family };
 
+    /// The lists of a background past its images, which a class composes
+    /// only with an image.
+    pub const of_background = [_]Name{ .background_size, .background_position, .background_repeat, .background_clip, .background_origin, .background_attachment, .background_blend_mode, .background_position_x, .background_position_y };
+
+    /// The lists of a mask past its images, which a class composes only
+    /// with an image.
+    pub const of_mask = [_]Name{ .mask_size, .mask_position, .mask_repeat, .mask_clip, .mask_origin, .mask_mode, .mask_composite };
+
+    /// The longhands of a border image past its source, and of the border
+    /// of a mask past its own, which a class composes only with a source.
+    pub const of_border_image = [_]Name{ .border_image_slice, .border_image_width, .border_image_outset, .border_image_repeat };
+    pub const of_mask_border = [_]Name{ .mask_border_slice, .mask_border_width, .mask_border_outset, .mask_border_repeat, .mask_border_mode };
+
+    /// The longhands of a picture's look, which no class composes.
+    pub const of_picture = [_]Name{ .object_fit, .object_position, .image_rendering };
+
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
 
@@ -516,43 +568,143 @@ pub const Longhands = struct {
     }
 };
 
+/// Where the four lines of a border image cut it, top, right, bottom and
+/// left, and whether its middle fills, as `border-image-slice` gives them.
+pub const Slice = struct {
+    sides: [4]style.Distance = @splat(.share(1)),
+    fill: bool = false,
+};
+
+/// The four widths of a border image or of its outset, top, right, bottom
+/// and left, as `border-image-width` and `border-image-outset` give them.
+pub const ImageWidths = [4]style.paint.ImageWidth;
+
+/// How a border image tiles across and down, as `border-image-repeat`
+/// gives it.
+pub const ImageRepeats = struct {
+    x: style.paint.ImageRepeat = .stretch,
+    y: style.paint.ImageRepeat = .stretch,
+};
+
 /// How a layer tiles across and down, as `background-repeat` gives it.
 pub const Repeats = struct {
     x: style.paint.Repeat = .repeat,
     y: style.paint.Repeat = .repeat,
 };
 
-/// The layers that the lists of css-backgrounds-3 §layering make, one for
-/// each image, each taking the next of each other list, which repeats as
-/// often as the images need, into `out`, which has room for them, as
-/// `std.fmt.bufPrint` returns what it wrote of its buffer. A layer of
-/// `none` keeps its place among the others until each takes its values,
-/// and then only the bottom one stays, for its clip, as
-/// `withoutBlankLayers` says. `origin` is the box a layer is placed in
-/// where no list says.
-pub fn layersOf(
-    out: []style.Background,
+/// The lists of css-backgrounds-3 §layering and of css-masking-1 §layering
+/// that make the layers of a background or a mask, each but the images
+/// empty where no list says.
+pub const LayerLists = struct {
     images: []const style.paint.Image,
-    sizes: []const style.paint.LayerSize,
-    positions: []const style.paint.Position,
-    repeats: []const Repeats,
-    clips: []const style.paint.BoxEdge,
-    origins: []const style.paint.BoxEdge,
-    origin: style.paint.BoxEdge,
-) []style.Background {
-    for (images, out[0..images.len], 0..) |image, *layer, i| {
-        const repeat: Repeats = if (repeats.len != 0) repeats[i % repeats.len] else .{};
+    sizes: []const style.paint.LayerSize = &.{},
+    positions: []const style.paint.Position = &.{},
+    positions_x: []const style.Distance = &.{},
+    positions_y: []const style.Distance = &.{},
+    repeats: []const Repeats = &.{},
+    clips: []const style.paint.BoxEdge = &.{},
+    origins: []const style.paint.BoxEdge = &.{},
+    attachments: []const style.paint.Attachment = &.{},
+    blends: []const style.Blend = &.{},
+    modes: []const style.paint.MaskMode = &.{},
+    composites: []const style.paint.Composite = &.{},
+    /// The box a layer is placed in and paints in where no list says,
+    /// which for a mask is the border box.
+    origin: style.paint.BoxEdge = .padding_box,
+    /// Whether the layers are a mask's, whose layers of `none` each count,
+    /// since a composite reads them, unless every layer is one.
+    is_mask: bool = false,
+};
+
+/// The layers that `lists` make, one for each image, each taking the next
+/// of each other list, which repeats as often as the images need, into
+/// `out`, which has room for them, as `std.fmt.bufPrint` returns what it
+/// wrote of its buffer. A background layer of `none` keeps its place among
+/// the others until each takes its values, and then only the bottom one
+/// stays, for its clip, as `withoutBlankLayers` says. A mask of `none`
+/// alone has no layers.
+pub fn layersOf(out: []style.Background, lists: LayerLists) []style.Background {
+    for (lists.images, out[0..lists.images.len], 0..) |image, *layer, i| {
+        const repeat: Repeats = if (lists.repeats.len != 0) lists.repeats[i % lists.repeats.len] else .{};
+        var position: style.paint.Position = if (lists.positions.len != 0) lists.positions[i % lists.positions.len] else .top_left;
+        if (lists.positions_x.len != 0) position.x = lists.positions_x[i % lists.positions_x.len];
+        if (lists.positions_y.len != 0) position.y = lists.positions_y[i % lists.positions_y.len];
         layer.* = .{
             .image = image,
-            .size = if (sizes.len != 0) sizes[i % sizes.len] else .auto,
-            .position = if (positions.len != 0) positions[i % positions.len] else .top_left,
+            .size = if (lists.sizes.len != 0) lists.sizes[i % lists.sizes.len] else .auto,
+            .position = position,
             .repeat_x = repeat.x,
             .repeat_y = repeat.y,
-            .clip = if (clips.len != 0) clips[i % clips.len] else .border_box,
-            .origin = if (origins.len != 0) origins[i % origins.len] else origin,
+            .clip = if (lists.clips.len != 0) lists.clips[i % lists.clips.len] else if (lists.is_mask) lists.origin else .border_box,
+            .origin = if (lists.origins.len != 0) lists.origins[i % lists.origins.len] else lists.origin,
+            .attachment = if (lists.attachments.len != 0) lists.attachments[i % lists.attachments.len] else .scroll,
+            .blend = if (lists.blends.len != 0) lists.blends[i % lists.blends.len] else .normal,
+            .mode = if (lists.modes.len != 0) lists.modes[i % lists.modes.len] else .match_source,
+            .composite = if (lists.composites.len != 0) lists.composites[i % lists.composites.len] else .add,
         };
     }
-    return withoutBlankLayers(out[0..images.len]);
+    const made = out[0..lists.images.len];
+    if (lists.is_mask) {
+        for (made) |layer| {
+            if (layer.image != .none) return made;
+        }
+        return made[0..0];
+    }
+    return withoutBlankLayers(made);
+}
+
+/// The lists of a background whose images are `images` from the class's
+/// longhands `l`.
+pub fn backgroundLists(images: []const style.paint.Image, l: Longhands) LayerLists {
+    return .{
+        .images = images,
+        .sizes = l.background_size orelse &.{},
+        .positions = l.background_position orelse &.{},
+        .positions_x = l.background_position_x orelse &.{},
+        .positions_y = l.background_position_y orelse &.{},
+        .repeats = l.background_repeat orelse &.{},
+        .clips = l.background_clip orelse &.{},
+        .origins = l.background_origin orelse &.{},
+        .attachments = l.background_attachment orelse &.{},
+        .blends = l.background_blend_mode orelse &.{},
+    };
+}
+
+/// The lists of a mask whose images are `images` from the class's
+/// longhands `l`.
+pub fn maskLists(images: []const style.paint.Image, l: Longhands) LayerLists {
+    return .{
+        .images = images,
+        .sizes = l.mask_size orelse &.{},
+        .positions = l.mask_position orelse &.{},
+        .repeats = l.mask_repeat orelse &.{},
+        .clips = l.mask_clip orelse &.{},
+        .origins = l.mask_origin orelse &.{},
+        .modes = l.mask_mode orelse &.{},
+        .composites = l.mask_composite orelse &.{},
+        .origin = .border_box,
+        .is_mask = true,
+    };
+}
+
+/// The border image of `source` that the longhands of `border-image` or
+/// of `mask-border` give, each that is null at its initial value. A border
+/// of a mask takes `mode`, whose initial value is `alpha`.
+pub fn borderImageOf(source: style.paint.Image, slice: ?Slice, width: ?ImageWidths, outset: ?ImageWidths, repeat: ?ImageRepeats, mode: ?style.paint.MaskMode, is_mask: bool) style.BorderImage {
+    // css-masking-1 §the-mask-border: a border of a mask is sliced at none
+    // and as wide as its slices where nothing says.
+    const cut = slice orelse if (is_mask) Slice{ .sides = @splat(.{}) } else Slice{};
+    const tiling = repeat orelse ImageRepeats{};
+    return .{
+        .source = source,
+        .slice = cut.sides,
+        .fill = cut.fill,
+        .width = width orelse if (is_mask) @as(ImageWidths, @splat(.auto)) else @splat(.{ .times = 1 }),
+        .outset = outset orelse @splat(.{ .times = 0 }),
+        .repeat_x = tiling.x,
+        .repeat_y = tiling.y,
+        .mode = mode orelse .alpha,
+    };
 }
 
 /// `layers` less each layer of `none` that changes nothing, moved to its
@@ -586,7 +738,8 @@ pub fn simpleGradient(layers: []const style.Background) ?style.Gradient {
     };
     if (linear.repeating or linear.stops.len != 2 or linear.to_corner != null or linear.interpolation.space != .srgb) return null;
     if (!std.meta.eql(layer.size, style.paint.LayerSize.auto) or !std.meta.eql(layer.position, style.paint.Position.top_left) or
-        layer.repeat_x != .repeat or layer.repeat_y != .repeat or layer.clip != .border_box or layer.origin != .padding_box) return null;
+        layer.repeat_x != .repeat or layer.repeat_y != .repeat or layer.clip != .border_box or layer.origin != .padding_box or
+        layer.attachment != .scroll or layer.blend != .normal) return null;
     const first = linear.stops[0];
     const last = linear.stops[1];
     if (first.at) |at| if (!std.meta.eql(at, style.Distance{})) return null;
@@ -1503,6 +1656,7 @@ const Builder = struct {
         const eql = std.mem.eql;
         if (std.meta.stringToEnum(Layout, property)) |layout| return applyLayout(entry, layout, values);
         if (b.applyPaint(entry, property, values)) |done| return done;
+        if (b.applyImages(entry, property, values)) |done| return done;
         if (eql(u8, property, "padding")) {
             box.padding = values.edges() orelse return false;
         } else if (eql(u8, property, "width") or eql(u8, property, "height")) {
@@ -1531,7 +1685,7 @@ const Builder = struct {
             box.background = parsed.color;
             box.gradient = @as(?style.Gradient, null);
             box.backgrounds = &.{};
-            inline for (.{ "background_image", "background_size", "background_position", "background_repeat", "background_clip", "background_origin" }) |name| {
+            inline for (.{ "background_image", "background_size", "background_position", "background_repeat", "background_clip", "background_origin", "background_attachment", "background_position_x", "background_position_y" }) |name| {
                 @field(entry.longhands, name) = null;
             }
             if (parsed.images.len != 0) {
@@ -1542,6 +1696,8 @@ const Builder = struct {
                 setLonghand(entry, .background_repeat, parsed.repeats, at);
                 setLonghand(entry, .background_clip, parsed.clips, at);
                 setLonghand(entry, .background_origin, parsed.origins, at);
+                setLonghand(entry, .background_attachment, parsed.attachments, at);
+                resetPositionAxes(entry, at);
             }
         } else if (eql(u8, property, "background-image")) {
             setLonghand(entry, .background_image, values.images(true) orelse return false, values.declaration);
@@ -1712,6 +1868,7 @@ const Builder = struct {
             }
             if (eql(u8, property, owner ++ "-position")) {
                 setLonghand(entry, @field(Longhands.Name, owner ++ "_position"), values.list(style.paint.Position, Values.position) orelse return false, at);
+                if (comptime std.mem.eql(u8, owner, "background")) resetPositionAxes(entry, at);
                 return true;
             }
             if (eql(u8, property, owner ++ "-repeat")) {
@@ -1720,12 +1877,15 @@ const Builder = struct {
             }
         }
         if (eql(u8, property, "background-clip") or eql(u8, property, "background-origin")) {
-            const edges = values.list(style.paint.BoxEdge, Values.boxEdge) orelse return false;
-            if (eql(u8, property, "background-clip")) setLonghand(entry, .background_clip, edges, at) else setLonghand(entry, .background_origin, edges, at);
+            if (eql(u8, property, "background-clip")) {
+                setLonghand(entry, .background_clip, values.list(style.paint.BoxEdge, Values.backgroundClip) orelse return false, at);
+            } else {
+                setLonghand(entry, .background_origin, values.list(style.paint.BoxEdge, Values.boxEdge) orelse return false, at);
+            }
             return true;
         }
         if (eql(u8, property, "mask-image")) {
-            setLonghand(entry, .mask_image, values.images(false) orelse return false, at);
+            setLonghand(entry, .mask_image, values.images(true) orelse return false, at);
             return true;
         }
         if (eql(u8, property, "clip-path")) {
@@ -2234,7 +2394,7 @@ const Builder = struct {
         }
         if (l.background_image) |images| {
             var layers: [16]style.Background = undefined;
-            const made = layersOf(&layers, images, l.background_size orelse &.{}, l.background_position orelse &.{}, l.background_repeat orelse &.{}, l.background_clip orelse &.{}, l.background_origin orelse &.{}, .padding_box);
+            const made = layersOf(&layers, backgroundLists(images, l));
             if (simpleGradient(made)) |gradient| {
                 box.gradient = gradient;
                 box.backgrounds = &.{};
@@ -2242,25 +2402,143 @@ const Builder = struct {
                 box.gradient = @as(?style.Gradient, null);
                 box.backgrounds = b.keep(style.Background, made) orelse return;
             }
-        } else for ([_]Longhands.Name{ .background_size, .background_position, .background_repeat, .background_clip, .background_origin }) |name| switch (name) {
+        } else for (Longhands.of_background) |name| switch (name) {
             inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
         };
-        if (l.mask_image) |images| {
-            if (images.len == 0) {
-                box.mask = @as(?*const style.Background, null);
-            } else {
-                var layer: [1]style.Background = undefined;
-                const made = layersOf(&layer, images[0..1], l.mask_size orelse &.{}, l.mask_position orelse &.{}, l.mask_repeat orelse &.{}, &.{}, &.{}, .border_box);
-                box.mask = b.keepOne(style.Background, made[0]) orelse return;
-            }
-        } else for ([_]Longhands.Name{ .mask_size, .mask_position, .mask_repeat }) |name| switch (name) {
-            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
-        };
+        b.composeImages(entry);
         // No field of the box holds a decoration, so the cascade composes
         // it, as `Ui.decorateText` declares one.
         for (Longhands.of_decoration ++ Longhands.of_spacing) |name| switch (name) {
             inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
         };
+    }
+
+    /// Composes `style.Box.images` from the longhands of a class's mask,
+    /// its border image and the border of its mask, each only with its
+    /// image. A class that names an image of none of them leaves the field
+    /// unset. A picture's look is the cascade's to compose.
+    fn composeImages(b: *Builder, entry: *Entry) void {
+        const box = &entry.class.box;
+        const l = entry.longhands;
+        var group: style.Images = .{};
+        var is_set = false;
+        if (l.mask_image) |images| {
+            var layers: [16]style.Background = undefined;
+            group.mask = b.keep(style.Background, layersOf(&layers, maskLists(images, l))) orelse return;
+            is_set = true;
+        } else for (Longhands.of_mask) |name| switch (name) {
+            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
+        };
+        if (l.border_image_source) |source| {
+            if (source != .none) group.border = borderImageOf(source, l.border_image_slice, l.border_image_width, l.border_image_outset, l.border_image_repeat, null, false);
+            is_set = true;
+        } else for (Longhands.of_border_image) |name| switch (name) {
+            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
+        };
+        if (l.mask_border_source) |source| {
+            if (source != .none) group.mask_border = borderImageOf(source, l.mask_border_slice, l.mask_border_width, l.mask_border_outset, l.mask_border_repeat, l.mask_border_mode, true);
+            is_set = true;
+        } else for (Longhands.of_mask_border) |name| switch (name) {
+            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
+        };
+        for (Longhands.of_picture) |name| switch (name) {
+            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
+        };
+        if (!is_set) return;
+        const has_any = group.border != null or group.hasMask();
+        box.images = if (has_any) (b.keepOne(style.Images, group) orelse return) else @as(?*const style.Images, null);
+    }
+
+    /// Sets the longhands that css-masking-1's mask, css-backgrounds-3's
+    /// border image and the parts of a background past `applyPaint`'s
+    /// give, and a picture's look of css-images-3, or returns null for any
+    /// other property. A shorthand sets each of its longhands, those it
+    /// leaves out at their initial values.
+    fn applyImages(b: *Builder, entry: *Entry, property: []const u8, values: *Values) ?bool {
+        _ = b;
+        const eql = std.mem.eql;
+        const at = values.declaration;
+        if (eql(u8, property, "mask")) {
+            const parsed = values.maskShorthand() orelse return false;
+            setLonghand(entry, .mask_image, parsed.images, at);
+            setLonghand(entry, .mask_size, parsed.sizes, at);
+            setLonghand(entry, .mask_position, parsed.positions, at);
+            setLonghand(entry, .mask_repeat, parsed.repeats, at);
+            setLonghand(entry, .mask_clip, parsed.clips, at);
+            setLonghand(entry, .mask_origin, parsed.origins, at);
+            setLonghand(entry, .mask_mode, parsed.modes, at);
+            setLonghand(entry, .mask_composite, parsed.composites, at);
+            return true;
+        }
+        if (eql(u8, property, "mask-clip")) {
+            setLonghand(entry, .mask_clip, values.list(style.paint.BoxEdge, Values.maskClip) orelse return false, at);
+        } else if (eql(u8, property, "mask-origin")) {
+            setLonghand(entry, .mask_origin, values.list(style.paint.BoxEdge, Values.maskOrigin) orelse return false, at);
+        } else if (eql(u8, property, "mask-mode")) {
+            setLonghand(entry, .mask_mode, values.list(style.paint.MaskMode, Values.maskMode) orelse return false, at);
+        } else if (eql(u8, property, "mask-composite")) {
+            setLonghand(entry, .mask_composite, values.list(style.paint.Composite, Values.composite) orelse return false, at);
+        } else if (eql(u8, property, "background-attachment")) {
+            setLonghand(entry, .background_attachment, values.list(style.paint.Attachment, Values.attachment) orelse return false, at);
+        } else if (eql(u8, property, "background-blend-mode")) {
+            setLonghand(entry, .background_blend_mode, values.list(style.Blend, Values.blendMode) orelse return false, at);
+        } else if (eql(u8, property, "background-position-x")) {
+            setLonghand(entry, .background_position_x, values.list(style.Distance, Values.positionAcross) orelse return false, at);
+        } else if (eql(u8, property, "background-position-y")) {
+            setLonghand(entry, .background_position_y, values.list(style.Distance, Values.positionDown) orelse return false, at);
+        } else if (eql(u8, property, "border-image") or eql(u8, property, "mask-border")) {
+            const parsed = values.borderImageShorthand(eql(u8, property, "mask-border")) orelse return false;
+            if (eql(u8, property, "border-image")) {
+                setLonghand(entry, .border_image_source, parsed.source, at);
+                setLonghand(entry, .border_image_slice, parsed.slice, at);
+                setLonghand(entry, .border_image_width, parsed.width, at);
+                setLonghand(entry, .border_image_outset, parsed.outset, at);
+                setLonghand(entry, .border_image_repeat, parsed.repeat, at);
+            } else {
+                setLonghand(entry, .mask_border_source, parsed.source, at);
+                setLonghand(entry, .mask_border_slice, parsed.slice, at);
+                setLonghand(entry, .mask_border_width, parsed.width, at);
+                setLonghand(entry, .mask_border_outset, parsed.outset, at);
+                setLonghand(entry, .mask_border_repeat, parsed.repeat, at);
+                setLonghand(entry, .mask_border_mode, parsed.mode, at);
+            }
+        } else {
+            inline for (.{ "border-image", "mask-border" }) |owner| {
+                const prefix = comptime underscored(owner);
+                if (eql(u8, property, owner ++ "-source")) {
+                    setLonghand(entry, @field(Longhands.Name, prefix ++ "_source"), values.borderSource() orelse return false, at);
+                    return values.isEnd();
+                }
+                if (eql(u8, property, owner ++ "-slice")) {
+                    setLonghand(entry, @field(Longhands.Name, prefix ++ "_slice"), values.slice() orelse return false, at);
+                    return values.isEnd();
+                }
+                if (eql(u8, property, owner ++ "-width")) {
+                    setLonghand(entry, @field(Longhands.Name, prefix ++ "_width"), values.imageWidths(true) orelse return false, at);
+                    return values.isEnd();
+                }
+                if (eql(u8, property, owner ++ "-outset")) {
+                    setLonghand(entry, @field(Longhands.Name, prefix ++ "_outset"), values.imageWidths(false) orelse return false, at);
+                    return values.isEnd();
+                }
+                if (eql(u8, property, owner ++ "-repeat")) {
+                    setLonghand(entry, @field(Longhands.Name, prefix ++ "_repeat"), values.imageRepeats() orelse return false, at);
+                    return values.isEnd();
+                }
+            }
+            if (eql(u8, property, "mask-border-mode")) {
+                setLonghand(entry, .mask_border_mode, values.maybeKeyword(style.paint.MaskMode, &.{ .{ "alpha", .alpha }, .{ "luminance", .luminance } }) orelse return false, at);
+            } else if (eql(u8, property, "object-fit")) {
+                setLonghand(entry, .object_fit, values.maybeKeyword(pictures.Fit, &.{ .{ "fill", .fill }, .{ "contain", .contain }, .{ "cover", .cover }, .{ "none", .none }, .{ "scale-down", .scale_down } }) orelse return false, at);
+            } else if (eql(u8, property, "object-position")) {
+                setLonghand(entry, .object_position, values.objectPosition() orelse return false, at);
+            } else if (eql(u8, property, "image-rendering")) {
+                setLonghand(entry, .image_rendering, values.maybeKeyword(style.paint.Rendering, &.{
+                    .{ "auto", .auto }, .{ "smooth", .smooth }, .{ "high-quality", .smooth }, .{ "pixelated", .pixelated }, .{ "crisp-edges", .crisp_edges },
+                }) orelse return false, at);
+            } else return null;
+        }
+        return values.isEnd();
     }
 
     fn isPlaceItems(b: *const Builder, declaration_index: u32) bool {
@@ -2503,10 +2781,10 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "border-right-color", &[_]Longhands.Name{.border_right_color} },
     .{ "border-bottom-color", &[_]Longhands.Name{.border_bottom_color} },
     .{ "border-left-color", &[_]Longhands.Name{.border_left_color} },
-    .{ "background", &[_]Longhands.Name{ .background_image, .background_size, .background_position, .background_repeat, .background_clip, .background_origin } },
+    .{ "background", &[_]Longhands.Name{ .background_image, .background_size, .background_position, .background_repeat, .background_clip, .background_origin, .background_attachment, .background_position_x, .background_position_y } },
     .{ "background-image", &[_]Longhands.Name{.background_image} },
     .{ "background-size", &[_]Longhands.Name{.background_size} },
-    .{ "background-position", &[_]Longhands.Name{.background_position} },
+    .{ "background-position", &[_]Longhands.Name{ .background_position, .background_position_x, .background_position_y } },
     .{ "background-repeat", &[_]Longhands.Name{.background_repeat} },
     .{ "background-clip", &[_]Longhands.Name{.background_clip} },
     .{ "background-origin", &[_]Longhands.Name{.background_origin} },
@@ -2519,6 +2797,31 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "mask-size", &[_]Longhands.Name{.mask_size} },
     .{ "mask-position", &[_]Longhands.Name{.mask_position} },
     .{ "mask-repeat", &[_]Longhands.Name{.mask_repeat} },
+    .{ "mask", &[_]Longhands.Name{ .mask_image, .mask_size, .mask_position, .mask_repeat, .mask_clip, .mask_origin, .mask_mode, .mask_composite } },
+    .{ "mask-clip", &[_]Longhands.Name{.mask_clip} },
+    .{ "mask-origin", &[_]Longhands.Name{.mask_origin} },
+    .{ "mask-mode", &[_]Longhands.Name{.mask_mode} },
+    .{ "mask-composite", &[_]Longhands.Name{.mask_composite} },
+    .{ "background-attachment", &[_]Longhands.Name{.background_attachment} },
+    .{ "background-blend-mode", &[_]Longhands.Name{.background_blend_mode} },
+    .{ "background-position-x", &[_]Longhands.Name{.background_position_x} },
+    .{ "background-position-y", &[_]Longhands.Name{.background_position_y} },
+    .{ "border-image", &[_]Longhands.Name{ .border_image_source, .border_image_slice, .border_image_width, .border_image_outset, .border_image_repeat } },
+    .{ "border-image-source", &[_]Longhands.Name{.border_image_source} },
+    .{ "border-image-slice", &[_]Longhands.Name{.border_image_slice} },
+    .{ "border-image-width", &[_]Longhands.Name{.border_image_width} },
+    .{ "border-image-outset", &[_]Longhands.Name{.border_image_outset} },
+    .{ "border-image-repeat", &[_]Longhands.Name{.border_image_repeat} },
+    .{ "mask-border", &[_]Longhands.Name{ .mask_border_source, .mask_border_slice, .mask_border_width, .mask_border_outset, .mask_border_repeat, .mask_border_mode } },
+    .{ "mask-border-source", &[_]Longhands.Name{.mask_border_source} },
+    .{ "mask-border-slice", &[_]Longhands.Name{.mask_border_slice} },
+    .{ "mask-border-width", &[_]Longhands.Name{.mask_border_width} },
+    .{ "mask-border-outset", &[_]Longhands.Name{.mask_border_outset} },
+    .{ "mask-border-repeat", &[_]Longhands.Name{.mask_border_repeat} },
+    .{ "mask-border-mode", &[_]Longhands.Name{.mask_border_mode} },
+    .{ "object-fit", &[_]Longhands.Name{.object_fit} },
+    .{ "object-position", &[_]Longhands.Name{.object_position} },
+    .{ "image-rendering", &[_]Longhands.Name{.image_rendering} },
     .{ "text-decoration", &[_]Longhands.Name{ .text_decoration_line, .text_decoration_style, .text_decoration_color, .text_decoration_thickness } },
     .{ "text-decoration-line", &[_]Longhands.Name{.text_decoration_line} },
     .{ "text-decoration-style", &[_]Longhands.Name{.text_decoration_style} },
@@ -2545,6 +2848,43 @@ fn setLonghand(entry: *Entry, comptime name: Longhands.Name, value: @typeInfo(@F
     @field(entry.longhands, @tagName(name)) = value;
     entry.sources[@backingInt(name)] = declaration;
 }
+
+/// Empties the lists of places across and down of a background, which
+/// `background-position` sets with the pair of each place.
+fn resetPositionAxes(entry: *Entry, declaration: u32) void {
+    setLonghand(entry, .background_position_x, &.{}, declaration);
+    setLonghand(entry, .background_position_y, &.{}, declaration);
+}
+
+/// A property's name with `_` for `-`, as the names of `Longhands` have it.
+fn underscored(comptime name: []const u8) []const u8 {
+    comptime {
+        var result: [name.len]u8 = name[0..name.len].*;
+        std.mem.replaceScalar(u8, &result, '-', '_');
+        const final = result;
+        return &final;
+    }
+}
+
+/// The keywords of `background-attachment`.
+const attachment_keywords = [_]struct { []const u8, style.paint.Attachment }{ .{ "scroll", .scroll }, .{ "fixed", .fixed }, .{ "local", .local } };
+
+/// The keywords of `mask-mode`.
+const mask_mode_keywords = [_]struct { []const u8, style.paint.MaskMode }{ .{ "match-source", .match_source }, .{ "alpha", .alpha }, .{ "luminance", .luminance } };
+
+/// The keywords of `mask-composite`.
+const composite_keywords = [_]struct { []const u8, style.paint.Composite }{ .{ "add", .add }, .{ "subtract", .subtract }, .{ "intersect", .intersect }, .{ "exclude", .exclude } };
+
+/// The keywords of a separable blend mode of compositing-1.
+const blend_keywords = [_]struct { []const u8, style.Blend }{
+    .{ "normal", .normal },           .{ "multiply", .multiply },     .{ "screen", .screen },
+    .{ "overlay", .overlay },         .{ "darken", .darken },         .{ "lighten", .lighten },
+    .{ "color-dodge", .color_dodge }, .{ "color-burn", .color_burn }, .{ "hard-light", .hard_light },
+    .{ "soft-light", .soft_light },   .{ "difference", .difference }, .{ "exclusion", .exclusion },
+};
+
+/// The keywords of `border-image-repeat`.
+const image_repeat_keywords = [_]struct { []const u8, style.paint.ImageRepeat }{ .{ "stretch", .stretch }, .{ "repeat", .repeat }, .{ "round", .round }, .{ "space", .space } };
 
 /// The keywords of `text-decoration-style`.
 const decoration_styles = [_]struct { []const u8, style.text_decoration.LineStyle }{
@@ -3643,11 +3983,16 @@ const Values = struct {
 
     /// A place of a box, as `background-position` and the `at` of a
     /// gradient or a shape give one: one keyword or distance, or two, the
-    /// first across unless it says otherwise. The forms of four values,
-    /// with distances from the far edges, read as null.
+    /// first across unless it says otherwise, or three or four, each edge
+    /// with a distance from it after it, as css-values-4 §position reads
+    /// them.
     fn position(v: *Values) ?style.paint.Position {
-        const first = v.positionPart() orelse return null;
-        const second: ?PositionPart = if (v.isAtPositionPart()) v.positionPart() orelse return null else null;
+        var parts: [4]PositionPart = undefined;
+        var len: usize = 0;
+        while (len < parts.len and (len == 0 or v.isAtPositionPart())) : (len += 1) parts[len] = v.positionPart() orelse return null;
+        if (len > 2) return edgePosition(parts[0..len]);
+        const first = parts[0];
+        const second: ?PositionPart = if (len > 1) parts[1] else null;
         var result: style.paint.Position = .center;
         if (second) |down| {
             // A vertical keyword first turns the pair around.
@@ -3667,7 +4012,39 @@ const Values = struct {
     const PositionPart = struct {
         distance: style.Distance,
         axis: enum { x, y, either },
+        /// The edge a keyword names, from which a distance after it
+        /// measures in a place of three or four values: the near one for
+        /// `left` and `top`, the far one for `right` and `bottom`.
+        edge: enum { none, near, far, center } = .none,
     };
+
+    /// The place that three or four parts give, each edge keyword with a
+    /// distance from that edge after it or none, or null when they do not
+    /// make one across and one down.
+    fn edgePosition(parts: []const PositionPart) ?style.paint.Position {
+        var places: [2]PositionPart = undefined;
+        var count: usize = 0;
+        var i: usize = 0;
+        while (i < parts.len) {
+            var named = parts[i];
+            i += 1;
+            if (named.edge == .none or count == places.len) return null;
+            if (i < parts.len and parts[i].edge == .none) {
+                if (named.edge == .center) return null;
+                const offset = parts[i].distance;
+                i += 1;
+                named.distance = if (named.edge == .far) .{ .px = -offset.px, .percent = 1 - offset.percent } else offset;
+            }
+            places[count] = named;
+            count += 1;
+        }
+        if (count != 2) return null;
+        const swapped = places[0].axis == .y or places[1].axis == .x;
+        const x = if (swapped) places[1] else places[0];
+        const y = if (swapped) places[0] else places[1];
+        if (x.axis == .y or y.axis == .x) return null;
+        return .{ .x = x.distance, .y = y.distance };
+    }
 
     fn isAtPositionPart(v: *Values) bool {
         if (v.isAtDistance()) return true;
@@ -3680,11 +4057,11 @@ const Values = struct {
     }
 
     fn positionPart(v: *Values) ?PositionPart {
-        if (v.isKeyword("left")) return .{ .distance = .share(0), .axis = .x };
-        if (v.isKeyword("right")) return .{ .distance = .share(1), .axis = .x };
-        if (v.isKeyword("top")) return .{ .distance = .share(0), .axis = .y };
-        if (v.isKeyword("bottom")) return .{ .distance = .share(1), .axis = .y };
-        if (v.isKeyword("center")) return .{ .distance = .share(0.5), .axis = .either };
+        if (v.isKeyword("left")) return .{ .distance = .share(0), .axis = .x, .edge = .near };
+        if (v.isKeyword("right")) return .{ .distance = .share(1), .axis = .x, .edge = .far };
+        if (v.isKeyword("top")) return .{ .distance = .share(0), .axis = .y, .edge = .near };
+        if (v.isKeyword("bottom")) return .{ .distance = .share(1), .axis = .y, .edge = .far };
+        if (v.isKeyword("center")) return .{ .distance = .share(0.5), .axis = .either, .edge = .center };
         if (!v.isAtDistance()) return null;
         return .{ .distance = v.lengthPercentage() orelse return null, .axis = .either };
     }
@@ -3735,6 +4112,299 @@ const Values = struct {
     /// One of an element's boxes, as `background-clip` names it.
     fn boxEdge(v: *Values) ?style.paint.BoxEdge {
         return v.maybeKeyword(style.paint.BoxEdge, &.{ .{ "border-box", .border_box }, .{ "padding-box", .padding_box }, .{ "content-box", .content_box } });
+    }
+
+    /// A box or `text`, as `background-clip` names a clip.
+    fn backgroundClip(v: *Values) ?style.paint.BoxEdge {
+        if (v.isKeyword("text")) return .text;
+        return v.boxEdge();
+    }
+
+    /// A `<geometry-box>`, as `mask-origin` names one. An element with a
+    /// CSS box takes the border box for `fill-box`, `stroke-box` and
+    /// `view-box`, as css-masking-1 §the-mask-origin computes them.
+    fn maskOrigin(v: *Values) ?style.paint.BoxEdge {
+        return v.maybeKeyword(style.paint.BoxEdge, &.{
+            .{ "border-box", .border_box }, .{ "padding-box", .padding_box }, .{ "content-box", .content_box },
+            .{ "fill-box", .border_box },   .{ "stroke-box", .border_box },   .{ "view-box", .border_box },
+        });
+    }
+
+    /// A `<geometry-box>` or `no-clip`, as `mask-clip` names one.
+    fn maskClip(v: *Values) ?style.paint.BoxEdge {
+        if (v.isKeyword("no-clip")) return .no_clip;
+        return v.maskOrigin();
+    }
+
+    fn maskMode(v: *Values) ?style.paint.MaskMode {
+        return v.maybeKeyword(style.paint.MaskMode, &mask_mode_keywords);
+    }
+
+    fn composite(v: *Values) ?style.paint.Composite {
+        return v.maybeKeyword(style.paint.Composite, &composite_keywords);
+    }
+
+    fn attachment(v: *Values) ?style.paint.Attachment {
+        return v.maybeKeyword(style.paint.Attachment, &attachment_keywords);
+    }
+
+    fn blendMode(v: *Values) ?style.Blend {
+        return v.maybeKeyword(style.Blend, &blend_keywords);
+    }
+
+    /// A place across, as `background-position-x` gives one.
+    fn positionAcross(v: *Values) ?style.Distance {
+        return v.positionAlong("left", "right");
+    }
+
+    /// A place down, as `background-position-y` gives one.
+    fn positionDown(v: *Values) ?style.Distance {
+        return v.positionAlong("top", "bottom");
+    }
+
+    /// A place along one axis whose near edge is `near` and far edge
+    /// `far`: `center`, a distance, or an edge with a distance from it
+    /// after it, as css-backgrounds-4 §background-position-longhands reads
+    /// one.
+    fn positionAlong(v: *Values, comptime near: []const u8, comptime far: []const u8) ?style.Distance {
+        if (v.isKeyword("center")) return .share(0.5);
+        const is_near = v.isKeyword(near);
+        const is_far = !is_near and v.isKeyword(far);
+        if (!is_near and !is_far) return v.lengthPercentage();
+        const offset: style.Distance = if (v.isAtDistance()) v.lengthPercentage() orelse return null else .{};
+        return if (is_far) .{ .px = -offset.px, .percent = 1 - offset.percent } else offset;
+    }
+
+    /// A place of a picture in its box, as `object-position` gives one. A
+    /// place that adds a length to a share, such as `right 10px`, reads as
+    /// null, since `image.Offset` holds one or the other.
+    fn objectPosition(v: *Values) ?pictures.Position {
+        const place = v.position() orelse return null;
+        return .{ .x = offsetOf(place.x) orelse return null, .y = offsetOf(place.y) orelse return null };
+    }
+
+    fn offsetOf(distance: style.Distance) ?pictures.Offset {
+        if (distance.px == 0) return .{ .percent = distance.percent };
+        if (distance.percent == 0) return .{ .fixed = distance.px };
+        return null;
+    }
+
+    fn isAtNumber(v: *Values) bool {
+        const token = v.peek() orelse return false;
+        return token.tag == .number;
+    }
+
+    /// The image of `border-image-source` or `mask-border-source`, `none`
+    /// or one image.
+    fn borderSource(v: *Values) ?style.paint.Image {
+        if (v.isKeyword("none")) return .none;
+        return v.image();
+    }
+
+    /// A `border-image-slice`: one to four numbers of the image's pixels
+    /// or percentages of its size, as `margin` takes its sides, and `fill`
+    /// before or after them.
+    fn slice(v: *Values) ?Slice {
+        var result: Slice = .{};
+        if (v.isKeyword("fill")) result.fill = true;
+        var read: [4]style.Distance = undefined;
+        var len: usize = 0;
+        while (len < 4) : (len += 1) {
+            const token = v.peek() orelse break;
+            read[len] = switch (token.tag) {
+                .number => .pixels(v.number() orelse return null),
+                .percentage => v.lengthPercentage() orelse return null,
+                else => break,
+            };
+        }
+        if (len == 0) return null;
+        if (!result.fill and v.isKeyword("fill")) result.fill = true;
+        result.sides = fourSides(style.Distance, read[0..len]);
+        return result;
+    }
+
+    /// A `border-image-width`, or an outset where `allows_auto` is false:
+    /// one to four sides, each a number of the border's width, a length,
+    /// or for a width a percentage or `auto`.
+    fn imageWidths(v: *Values, allows_auto: bool) ?ImageWidths {
+        var read: [4]style.paint.ImageWidth = undefined;
+        var len: usize = 0;
+        while (len < 4) : (len += 1) {
+            if (allows_auto and v.isKeyword("auto")) {
+                read[len] = .auto;
+                continue;
+            }
+            const token = v.peek() orelse break;
+            read[len] = switch (token.tag) {
+                .number => .{ .times = v.number() orelse return null },
+                .dimension, .percentage, .function => .{ .length = v.lengthPercentage() orelse return null },
+                else => break,
+            };
+            if (!allows_auto and read[len] == .length and read[len].length.percent != 0) return null;
+        }
+        if (len == 0) return null;
+        return fourSides(style.paint.ImageWidth, read[0..len]);
+    }
+
+    /// A `border-image-repeat`: how it tiles across, and down, which takes
+    /// the same where it is left out.
+    fn imageRepeats(v: *Values) ?ImageRepeats {
+        const x = v.maybeKeyword(style.paint.ImageRepeat, &image_repeat_keywords) orelse return null;
+        const y = v.maybeKeyword(style.paint.ImageRepeat, &image_repeat_keywords) orelse x;
+        return .{ .x = x, .y = y };
+    }
+
+    /// The four sides of one to four values, top, right, bottom and left,
+    /// as `margin` takes them.
+    fn fourSides(comptime T: type, read: []const T) [4]T {
+        const right = if (read.len > 1) read[1] else read[0];
+        return .{ read[0], right, if (read.len > 2) read[2] else read[0], if (read.len > 3) read[3] else right };
+    }
+
+    const BorderImageParts = struct {
+        source: style.paint.Image = .none,
+        slice: Slice,
+        width: ImageWidths,
+        outset: ImageWidths = @splat(.{ .times = 0 }),
+        repeat: ImageRepeats = .{},
+        mode: style.paint.MaskMode = .alpha,
+    };
+
+    /// A value of `border-image`, or of `mask-border` where `is_mask`
+    /// says: a source, a slice with a width after a slash and an outset
+    /// after another, and a tiling, in any order, as css-backgrounds-3
+    /// §border-image-shorthand reads them, and for the border of a mask
+    /// its mode. What it leaves out takes its initial value, which for a
+    /// border of a mask is a slice of none and widths of `auto`.
+    fn borderImageShorthand(v: *Values, is_mask: bool) ?BorderImageParts {
+        var parts: BorderImageParts = if (is_mask) .{ .slice = .{ .sides = @splat(.{}) }, .width = @splat(.auto) } else .{ .slice = .{}, .width = @splat(.{ .times = 1 }) };
+        var has_source = false;
+        var has_slice = false;
+        var has_repeat = false;
+        var has_mode = false;
+        if (v.isEnd()) return null;
+        while (!v.isEnd()) {
+            const token = v.peek().?;
+            if (!has_source and (v.isAtKeyword("none") or (token.tag == .function and isImageFunction(v.textOf(token))) or token.tag == .url)) {
+                parts.source = v.borderSource() orelse return null;
+                has_source = true;
+            } else if (!has_slice and (token.tag == .number or token.tag == .percentage or v.isAtKeyword("fill"))) {
+                parts.slice = v.slice() orelse return null;
+                has_slice = true;
+                if (v.isDelim('/')) {
+                    if (!v.isAtDelim('/')) parts.width = v.imageWidths(true) orelse return null;
+                    if (v.isDelim('/')) parts.outset = v.imageWidths(false) orelse return null;
+                }
+            } else if (!has_repeat and v.isAtImageRepeat()) {
+                parts.repeat = v.imageRepeats() orelse return null;
+                has_repeat = true;
+            } else if (is_mask and !has_mode and (v.isAtKeyword("alpha") or v.isAtKeyword("luminance"))) {
+                parts.mode = if (v.isKeyword("alpha")) .alpha else blk: {
+                    _ = v.next();
+                    break :blk .luminance;
+                };
+                has_mode = true;
+            } else return null;
+        }
+        return parts;
+    }
+
+    fn isAtDelim(v: *Values, delim: u8) bool {
+        const token = v.peek() orelse return false;
+        return token.tag == .delim and v.textOf(token)[0] == delim;
+    }
+
+    fn isAtImageRepeat(v: *Values) bool {
+        for (image_repeat_keywords) |entry| {
+            if (v.isAtKeyword(entry[0])) return true;
+        }
+        return false;
+    }
+
+    const MaskParts = struct {
+        images: []const style.paint.Image,
+        sizes: []const style.paint.LayerSize,
+        positions: []const style.paint.Position,
+        repeats: []const Repeats,
+        clips: []const style.paint.BoxEdge,
+        origins: []const style.paint.BoxEdge,
+        modes: []const style.paint.MaskMode,
+        composites: []const style.paint.Composite,
+    };
+
+    /// A value of the `mask` shorthand, its lists kept: layers apart by
+    /// commas, each an image, a place with a size after a slash, a tiling,
+    /// up to two boxes or a box and `no-clip`, an operator and a mode, in
+    /// any order, as css-masking-1 §the-mask reads them. One box is the
+    /// origin and the clip both, and two are the origin and then the clip.
+    fn maskShorthand(v: *Values) ?MaskParts {
+        const most = 16;
+        var images_read: [most]style.paint.Image = undefined;
+        var sizes: [most]style.paint.LayerSize = undefined;
+        var positions: [most]style.paint.Position = undefined;
+        var repeat_list: [most]Repeats = undefined;
+        var clips: [most]style.paint.BoxEdge = undefined;
+        var origins: [most]style.paint.BoxEdge = undefined;
+        var modes: [most]style.paint.MaskMode = undefined;
+        var composites: [most]style.paint.Composite = undefined;
+        if (v.isEnd()) return null;
+        var len: usize = 0;
+        while (true) {
+            if (len == most) return null;
+            var layer_image: ?style.paint.Image = null;
+            var size: style.paint.LayerSize = .auto;
+            var place: style.paint.Position = .top_left;
+            var tiling: Repeats = .{};
+            var boxes: [2]style.paint.BoxEdge = undefined;
+            var box_count: usize = 0;
+            var is_unclipped = false;
+            var mode: style.paint.MaskMode = .match_source;
+            var operator: style.paint.Composite = .add;
+            while (!v.isEnd() and !v.isAtComma()) {
+                const token = v.peek().?;
+                if (v.isAtKeyword("none") or (token.tag == .function and isImageFunction(v.textOf(token))) or token.tag == .url) {
+                    if (layer_image != null) return null;
+                    layer_image = v.borderSource() orelse return null;
+                } else if (v.isAtPositionPart()) {
+                    place = v.position() orelse return null;
+                    if (v.isDelim('/')) size = v.layerSize() orelse return null;
+                } else if (v.isAtRepeat()) {
+                    tiling = v.repeats() orelse return null;
+                } else if (v.isKeyword("no-clip")) {
+                    is_unclipped = true;
+                } else if (v.maskOrigin()) |edge| {
+                    if (box_count == boxes.len) return null;
+                    boxes[box_count] = edge;
+                    box_count += 1;
+                } else if (v.maskMode()) |named| {
+                    mode = named;
+                } else if (v.composite()) |named| {
+                    operator = named;
+                } else return null;
+            }
+            images_read[len] = layer_image orelse .none;
+            sizes[len] = size;
+            positions[len] = place;
+            repeat_list[len] = tiling;
+            origins[len] = if (box_count > 0) boxes[0] else .border_box;
+            clips[len] = if (is_unclipped) .no_clip else if (box_count > 1) boxes[1] else if (box_count > 0) boxes[0] else .border_box;
+            modes[len] = mode;
+            composites[len] = operator;
+            len += 1;
+            if (v.isEnd()) break;
+            if (!v.isDelim(',')) return null;
+        }
+        const b = v.builder;
+        return .{
+            .images = b.keep(style.paint.Image, images_read[0..len]) orelse return null,
+            .sizes = b.keep(style.paint.LayerSize, sizes[0..len]) orelse return null,
+            .positions = b.keep(style.paint.Position, positions[0..len]) orelse return null,
+            .repeats = b.keep(Repeats, repeat_list[0..len]) orelse return null,
+            .clips = b.keep(style.paint.BoxEdge, clips[0..len]) orelse return null,
+            .origins = b.keep(style.paint.BoxEdge, origins[0..len]) orelse return null,
+            .modes = b.keep(style.paint.MaskMode, modes[0..len]) orelse return null,
+            .composites = b.keep(style.paint.Composite, composites[0..len]) orelse return null,
+        };
     }
 
     /// A value of `clip-path`, kept: `none`, or one basic shape of
@@ -3819,6 +4489,7 @@ const Values = struct {
         repeats: []const Repeats = &.{},
         clips: []const style.paint.BoxEdge = &.{},
         origins: []const style.paint.BoxEdge = &.{},
+        attachments: []const style.paint.Attachment = &.{},
     };
 
     /// A value of the `background` shorthand, its lists kept: layers apart
@@ -3835,6 +4506,7 @@ const Values = struct {
         var repeat_list: [most]Repeats = undefined;
         var clips: [most]style.paint.BoxEdge = undefined;
         var origins: [most]style.paint.BoxEdge = undefined;
+        var attachments: [most]style.paint.Attachment = undefined;
         if (v.isEnd()) return null;
         var len: usize = 0;
         var has_image = false;
@@ -3846,6 +4518,8 @@ const Values = struct {
             var tiling: Repeats = .{};
             var boxes: [2]style.paint.BoxEdge = undefined;
             var box_count: usize = 0;
+            var attached: style.paint.Attachment = .scroll;
+            var is_text_clip = false;
             while (!v.isEnd() and !v.isAtComma()) {
                 if (v.isKeyword("none")) continue;
                 const token = v.peek().?;
@@ -3861,6 +4535,12 @@ const Values = struct {
                     if (box_count == boxes.len) return null;
                     boxes[box_count] = edge;
                     box_count += 1;
+                } else if (v.maybeKeyword(style.paint.Attachment, &attachment_keywords)) |named| {
+                    attached = named;
+                } else if (v.isKeyword("text")) {
+                    // css-backgrounds-4 §background: `text` is a clip alone.
+                    if (is_text_clip) return null;
+                    is_text_clip = true;
                 } else {
                     // The color goes anywhere in the last layer, once.
                     if (final != null) return null;
@@ -3875,7 +4555,8 @@ const Values = struct {
             positions[len] = place;
             repeat_list[len] = tiling;
             origins[len] = if (box_count > 0) boxes[0] else .padding_box;
-            clips[len] = if (box_count > 1) boxes[1] else if (box_count > 0) boxes[0] else .border_box;
+            clips[len] = if (is_text_clip) .text else if (box_count > 1) boxes[1] else if (box_count > 0) boxes[0] else .border_box;
+            attachments[len] = attached;
             len += 1;
             if (v.isEnd()) break;
             if (final != null or !v.isDelim(',')) return null;
@@ -3892,6 +4573,7 @@ const Values = struct {
             .repeats = b.keep(Repeats, repeat_list[0..len]) orelse return null,
             .clips = b.keep(style.paint.BoxEdge, clips[0..len]) orelse return null,
             .origins = b.keep(style.paint.BoxEdge, origins[0..len]) orelse return null,
+            .attachments = b.keep(style.paint.Attachment, attachments[0..len]) orelse return null,
         };
     }
 
@@ -6047,7 +6729,7 @@ test "background layers, clip paths, masks, a border's sides and drop shadows ma
     try std.testing.expectEqual(style.paint.ShapeRadius{ .length = .share(0.4) }, oval.x);
     try std.testing.expectEqual(style.paint.Position.top_left, oval.center);
     try std.testing.expectEqual(style.paint.ShapeRadius.farthest_side, compiled.class("round").box.clip_path.?.?.circle.radius);
-    const mask = compiled.class("masked").box.mask.?.?;
+    const mask = compiled.class("masked").box.images.?.?.mask[0];
     try std.testing.expectEqual(style.paint.Repeat.no_repeat, mask.repeat_y);
     try std.testing.expectEqual(style.paint.Position{ .x = .share(0), .y = .share(1) }, mask.position);
     try std.testing.expectEqual(style.paint.BoxEdge.border_box, mask.origin);
@@ -6077,7 +6759,7 @@ test "url() names a picture as a layer's image, quoted or not, and an escape in 
     try std.testing.expectEqualStrings("b c.png", b.backgrounds.?[0].image.url);
     try std.testing.expectEqual(style.paint.LayerSize.cover, b.backgrounds.?[0].size);
     try expectSome(Color, .rgb(0x102030), b.background);
-    try std.testing.expectEqualStrings("m.png", app.class("c").box.mask.?.?.image.url);
+    try std.testing.expectEqualStrings("m.png", app.class("c").box.images.?.?.mask[0].image.url);
     try expectReasons(app, &.{.value});
 }
 

@@ -22,6 +22,8 @@ pub const Linear = paint.Linear;
 pub const Radial = paint.Radial;
 pub const Conic = paint.Conic;
 pub const Background = paint.Background;
+pub const Images = paint.Images;
+pub const BorderImage = paint.BorderImage;
 pub const ClipPath = paint.ClipPath;
 pub const Filter = paint.Filter;
 pub const DropShadow = paint.DropShadow;
@@ -1116,9 +1118,11 @@ pub const Box = struct {
     /// What filters what is behind its border box before it paints, cut to
     /// its rounded corners: CSS's `backdrop-filter`.
     backdrop_filter: []const Filter = &.{},
-    /// A layer whose alpha multiplies the alpha of it and everything
-    /// inside it: CSS's `mask-image`, with its size, position and tiling.
-    mask: ?*const Background = null,
+    /// The images it paints past its background layers, which few
+    /// elements have: CSS's `border-image`, and its mask, whose layers
+    /// multiply the alpha of it and everything inside it, as CSS's `mask`
+    /// and `mask-border`. A pointer, as `outline` is.
+    images: ?*const Images = null,
     /// How it and everything inside it mix with what is under it: CSS's
     /// `mix-blend-mode`.
     blend: Blend = .normal,
@@ -1449,14 +1453,14 @@ pub const Box = struct {
     /// than one shadow: a border that is not solid, an outline, background
     /// layers, shadows past the first, or an effect.
     pub inline fn hasEffect(box: Box) bool {
-        return !box.border.styles.isSolid() or box.border.colors != null or box.outline != null or box.backgrounds.len != 0 or box.more_shadows != null or box.isGroup();
+        return !box.border.styles.isSolid() or box.border.colors != null or box.outline != null or box.backgrounds.len != 0 or box.more_shadows != null or box.images != null or box.isGroup();
     }
 
     /// Whether what the element and everything inside it paint draws into a
     /// texture of its own first, which an effect then composites: a clip
     /// path, a filter, a backdrop filter, a mask, or a blend mode.
     pub inline fn isGroup(box: Box) bool {
-        return box.clip_path != null or box.filter.len != 0 or box.backdrop_filter.len != 0 or box.mask != null or box.blend != .normal;
+        return box.clip_path != null or box.filter.len != 0 or box.backdrop_filter.len != 0 or (box.images != null and box.images.?.hasMask()) or box.blend != .normal;
     }
 
     /// Whether the element declares a transform, a 3D transform style, a

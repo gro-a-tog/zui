@@ -222,7 +222,7 @@ fn drawItems(renderer: *Renderer, scene: *const Scene, cut: Rect) Allocator.Erro
                     at = close;
                     try renderer.closeGroup(scene);
                 },
-                .mask => renderer.open_groups.items[renderer.open_groups.items.len - 1].is_masking = true,
+                .mask => try renderer.beginMaskLayer(mark.mask),
                 .close => try renderer.closeGroup(scene),
             }
             continue;
@@ -272,6 +272,10 @@ const OpenGroup = struct {
     kept: u32,
     /// Whether its records draw its mask now, past its mask record.
     is_masking: bool = false,
+    /// How the layer of the mask being drawn meets the layers before it.
+    mask_look: Record.MaskLook = .{},
+    /// Whether a layer of the mask folded into `Kept.total` yet.
+    has_total: bool = false,
     /// What its texture is composited through: its open record's
     /// placement, cut to the draw's area when no group is around it.
     placement: Placement,
@@ -299,10 +303,14 @@ const Kept = struct {
     mask: effects.Layer,
     pixels: std.ArrayList(effects.Color) = .empty,
     mask_pixels: std.ArrayList(effects.Color) = .empty,
+    /// The mask value that the layers of a mask folded so far made, in
+    /// each pixel's every channel, for a mask that folds its layers.
+    total_pixels: std.ArrayList(f32) = .empty,
 
     fn deinit(kept: *Kept, gpa: Allocator) void {
         kept.pixels.deinit(gpa);
         kept.mask_pixels.deinit(gpa);
+        kept.total_pixels.deinit(gpa);
         kept.* = undefined;
     }
 
@@ -472,13 +480,14 @@ fn openGroup(
 /// path and multiplies it by its mask, unless the texture was kept, and
 /// composites it with its blend mode over what is under it.
 fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
-    const open = renderer.open_groups.pop() orelse return;
+    var open = renderer.open_groups.pop() orelse return;
     const kept = &renderer.kept.items[open.kept];
     const group = open.group;
     if (!open.was_kept) {
         try renderer.scratch.resize(renderer.gpa, 2 * kept.pixels.items.len);
         try effects.filter(&kept.layer, group.filter, scene.filters, scene.scale, renderer.scratch.items, &renderer.kernel, renderer.gpa);
         const has_mask = open.is_masking;
+        if (has_mask and open.mask_look.is_folded) try renderer.foldMask(&open);
         if (group.clip_path != null or has_mask) {
             const box = effectBox(group.box, open.placement, scene.scale);
             for (0..kept.layer.height) |row| {
@@ -487,7 +496,7 @@ fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
                     const center: Vec2 = .{ @as(f32, @floatFromInt(kept.layer.x + @as(i32, @intCast(column)))) + 0.5, @as(f32, @floatFromInt(kept.layer.y + @as(i32, @intCast(row)))) + 0.5 };
                     var factor: f32 = 1;
                     if (group.clip_path) |shape| factor *= effects.clipCoverage(shape, box, scene.scale, center);
-                    if (has_mask) factor *= kept.mask.pixels[row * kept.layer.width + column][3];
+                    if (has_mask) factor *= if (open.has_total) kept.total_pixels.items[row * kept.layer.width + column] else kept.mask.pixels[row * kept.layer.width + column][3];
                     pixel.* *= @splat(factor);
                 }
             }
@@ -495,6 +504,40 @@ fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
         kept.is_drawn = true;
     }
     renderer.compositeLayer(&kept.layer, group.blend, open.placement.clip, scene.scale);
+}
+
+/// Begins a layer of the innermost open group's mask, which meets the
+/// layers before it as `look` says: the layer before it folds into the
+/// group's mask first, when the mask folds its layers.
+fn beginMaskLayer(renderer: *Renderer, look: Record.MaskLook) Allocator.Error!void {
+    const open = &renderer.open_groups.items[renderer.open_groups.items.len - 1];
+    if (open.is_masking and open.mask_look.is_folded) try renderer.foldMask(open);
+    open.is_masking = true;
+    open.mask_look = look;
+}
+
+/// Folds the layer of `open`'s mask that its records drew into the mask
+/// that the layers before it made, by the layer's composite, and clears
+/// the layer for the next, as css-masking-1 §the-mask-composite
+/// composites them. The first layer's mask value is taken as it is.
+fn foldMask(renderer: *Renderer, open: *OpenGroup) Allocator.Error!void {
+    const kept = &renderer.kept.items[open.kept];
+    const is_first = !open.has_total;
+    if (is_first) try kept.total_pixels.resize(renderer.gpa, kept.mask_pixels.items.len);
+    open.has_total = true;
+    const look = open.mask_look;
+    for (kept.mask.pixels, kept.total_pixels.items) |*layer, *total| {
+        const source = if (look.is_luminance) maskLuminance(layer.*) else layer.*[3];
+        total.* = if (is_first) source else look.composite.apply(source, total.*);
+        layer.* = @splat(0);
+    }
+}
+
+/// The luminance mask value of a premultiplied color, from its color
+/// channels with css-masking-1 §MaskValues' coefficients, which the
+/// premultiplied channels already multiply by its alpha.
+fn maskLuminance(color: effects.Color) f32 {
+    return 0.2125 * color[0] + 0.7154 * color[1] + 0.0721 * color[2];
 }
 
 /// The element's border box of `box`, placed, in device pixels.

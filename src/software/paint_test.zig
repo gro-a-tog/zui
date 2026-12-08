@@ -293,7 +293,7 @@ test "a backdrop blur filters what is behind the element inside its rounded bord
 
 test "a mask's alpha multiplies what the element draws" {
     const mask: style.Background = .{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = .rgba(0x000000ff) }, .{ .color = .rgba(0x00000000) } } } } };
-    const box = sized(101, 10, .{ .background = blue, .mask = &mask });
+    const box = sized(101, 10, .{ .background = blue, .images = &.{ .mask = &.{mask} } });
     var drawn = try draw(.{ .box = &box }, .{ .w = 101, .h = 10 });
     defer drawn.deinit();
     try drawn.expect(0, 5, .rgb(0x0303ff));

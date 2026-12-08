@@ -18,6 +18,7 @@ const icon = @import("icon.zig");
 const image_element = @import("image/element.zig");
 const inline_layout = @import("layout/inline.zig");
 const layers = @import("scene/layers.zig");
+const border_image = @import("scene/border_image.zig");
 const ImageStore = @import("image/Store.zig");
 const path = @import("path.zig");
 const position = @import("layout/position.zig");
@@ -607,21 +608,54 @@ pub const Record = extern struct {
         };
     }
 
+    /// The record that begins a layer of the mask of effect group `index`,
+    /// whose records follow it up to the next such record or the close,
+    /// and which meets the layers before it as `look` says.
+    pub fn maskLayer(index: u32, box: Rect, look: MaskLook) Record {
+        var record: Record = .group(index, box, .mask);
+        record.a[2] = look.bits();
+        return record;
+    }
+
     /// The `end_color` of a group record, which no other quad has.
     pub const group_mark: Color = .{ .r = 0x3e, .g = 0x3e, .b = 0x3e, .a = 0 };
 
+    /// What a mask record says of the layer of the mask after it, as
+    /// css-masking-1 §the-mask-composite and §the-mask-mode make it. A
+    /// group whose mask `is_folded` draws each layer on its own and folds
+    /// its mask value into the mask that the layers before it made, by
+    /// the layer's `composite`, the first layer's read as it is. Any other
+    /// draws its one layer, whose alpha is the mask, as it is.
+    pub const MaskLook = struct {
+        composite: style.paint.Composite = .add,
+        is_luminance: bool = false,
+        is_folded: bool = false,
+
+        /// The look in the 16 bits of a record's `a[2]`.
+        fn bits(look: MaskLook) u16 {
+            return @as(u16, @backingInt(look.composite)) | (@as(u16, @intFromBool(look.is_luminance)) << 2) | (@as(u16, @intFromBool(look.is_folded)) << 3);
+        }
+
+        fn ofBits(value: u16) MaskLook {
+            return .{ .composite = @fromBackingInt(@as(u2, @truncate(value))), .is_luminance = value & 4 != 0, .is_folded = value & 8 != 0 };
+        }
+    };
+
     /// What a group record says: the group, as an index into its
-    /// segment's groups, and which of its records it is.
+    /// segment's groups, which of its records it is, and for a mask
+    /// record, the look of the layer it begins.
     pub const GroupMark = struct {
         index: u32,
         part: Part,
+        mask: MaskLook = .{},
 
         pub const Part = enum(u8) {
             /// What follows, up to the group's mask or its close, draws
             /// into the group's texture.
             open,
-            /// What follows, up to the close, draws the group's mask, whose
-            /// alpha multiplies the texture.
+            /// What follows, up to the next mask record or the close,
+            /// draws a layer of the group's mask, which multiplies the
+            /// texture, as `MaskLook` says.
             mask,
             /// The group ends, and its texture is composited.
             close,
@@ -632,7 +666,7 @@ pub const Record = extern struct {
     /// group record.
     pub fn groupOf(record: Record) ?GroupMark {
         if (record.kind != .quad or !std.meta.eql(record.end_color, group_mark)) return null;
-        return .{ .index = @as(u32, record.a[0]) | (@as(u32, record.a[1]) << 16), .part = @fromBackingInt(record.padding) };
+        return .{ .index = @as(u32, record.a[0]) | (@as(u32, record.a[1]) << 16), .part = @fromBackingInt(record.padding), .mask = .ofBits(record.a[2]) };
     }
 };
 
@@ -2548,7 +2582,7 @@ noinline fn appendInsetDecorated(out: *std.ArrayList(Record), rect: Rect, look: 
 /// and its quad: a border that is not solid or has a color for each side,
 /// an outline, background layers, or more shadows.
 fn hasOwnEffect(effect: Tape.Effect) bool {
-    return !effect.border_styles.isSolid() or effect.border_colors != null or effect.outline != null or effect.backgrounds.len != 0 or effect.more_shadows_len != 0;
+    return !effect.border_styles.isSolid() or effect.border_colors != null or effect.outline != null or effect.backgrounds.len != 0 or effect.more_shadows_len != 0 or (effect.images != null and effect.images.?.border != null);
 }
 
 /// Appends the records of an element with a decor whose effect paints
@@ -2600,7 +2634,10 @@ fn appendEffect(
         }
     }
     const has_layers = effect.backgrounds.len != 0;
-    const quad: EffectQuad = .of(effect, has_inset, insets, scene.scale);
+    var quad: EffectQuad = .of(effect, has_inset, insets, scene.scale);
+    const pictures: layers.Pictures = .{ .target = scene, .atlas = atlas };
+    const imaged: ?style.BorderImage = if (effect.images) |images| images.border else null;
+    if (imaged) |border| quad.is_imaged = border_image.isReady(pictures, border);
     const has_border = quad.showsBorder(look);
     const border_apart = quad.isBorderApart(decor.gradient);
     const shows = decor.gradient != null or look.background.a != 0 or (has_border and !border_apart);
@@ -2619,7 +2656,7 @@ fn appendEffect(
         appendSides(records, rect, look, effect, false);
     }
     if (has_layers) {
-        if (try layers.append(gpa, records, .{ .target = scene, .atlas = atlas }, boxes, effect.backgrounds)) |layer_rect| {
+        if (try layers.append(gpa, records, pictures, boxes, effect.backgrounds)) |layer_rect| {
             drawn = if (drawn) |inside| hull(inside, layer_rect) else layer_rect;
         }
     }
@@ -2638,6 +2675,13 @@ fn appendEffect(
         appendSides(records, rect, look, effect, true);
         if (looked) |*found| found.sides_len = @intCast(records.items.len - found.sides);
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
+    }
+    if (quad.is_imaged) {
+        const unshrunk: layers.Boxes = .of(rect, look.radius, borderWidthsOf(look.border_widths, effect.border_styles), insets);
+        if (try border_image.append(gpa, records, pictures, unshrunk, imaged.?)) |image_rect| {
+            drawn = if (drawn) |inside| hull(inside, image_rect) else image_rect;
+        }
+        try records.ensureTotalCapacity(gpa, records.items.len + 2);
     }
     if (looked) |found| try segment.effect_looks.append(gpa, found);
     if (effect.outline) |outline| {
@@ -2676,6 +2720,8 @@ pub const EffectQuad = struct {
     /// with no layers.
     clip: ?style.paint.BoxEdge,
     has_inset: bool,
+    /// Whether a border image draws in place of the border's styles.
+    is_imaged: bool = false,
     /// The element's layout padding, which holds its border.
     insets: geometry.Edges,
     scale: f32,
@@ -2699,7 +2745,7 @@ pub const EffectQuad = struct {
 
     /// Whether the element draws a border that shows.
     fn showsBorder(quad: EffectQuad, look: Tape.Paint) bool {
-        return hasColor(look.border_color, quad.border_colors) and hasBorder(look.border_widths) and !allNone(quad.border_styles);
+        return !quad.is_imaged and hasColor(look.border_color, quad.border_colors) and hasBorder(look.border_widths) and !allNone(quad.border_styles);
     }
 
     /// Whether the border goes in quads of its own over what the element
@@ -2724,7 +2770,7 @@ pub const EffectQuad = struct {
         var drawn: Record.Quad = .{
             .rect = rect,
             .background = look.background,
-            .border_color = if (border_apart) .transparent else look.border_color,
+            .border_color = if (border_apart or quad.is_imaged) .transparent else look.border_color,
             .border_widths = if (quad.clip != null) .{} else look.border_widths,
             .corner_radii = look.radius,
         };
@@ -3033,20 +3079,74 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     const effect = decor.effect;
     const reach = style.Filter.reachOf(effect.filter, scene.filters);
     bounds = .{ .x = bounds.x - reach, .y = bounds.y - reach, .w = bounds.w + 2 * reach, .h = bounds.h + 2 * reach };
-    // A clip path and a mask paint nothing outside the border box.
-    if (effect.clip_path != null or effect.mask != null) bounds = intersect(bounds, rect);
+    const mask: ?*const style.Images = if (effect.images) |images| (if (images.hasMask()) images else null) else null;
+    // A clip path paints nothing outside the border box, nor does a mask
+    // unless a layer of it paints past it.
+    if (effect.clip_path != null) bounds = intersect(bounds, rect);
+    if (mask) |images| bounds = intersect(bounds, maskReach(images, rect, nodes.items(.paint)[n].border_widths, bounds));
     try records.ensureTotalCapacity(gpa, records.items.len + 2 + nodes.len - n + tape.decors.items.len);
-    if (effect.mask) |mask| {
-        records.appendAssumeCapacity(.group(group, rect, .mask));
-        const look = nodes.items(.paint)[n];
-        const boxes: layers.Boxes = .of(rect, look.radius, look.border_widths, nodes.items(.layout)[n].padding);
-        _ = try layers.appendLayer(gpa, records, .{ .target = scene, .atlas = &system.atlas }, boxes, mask.*);
-        try records.ensureTotalCapacity(gpa, records.items.len + 1 + nodes.len - n + tape.decors.items.len);
-    }
+    if (mask) |images| try appendMask(scene, gpa, system, tape, segment, group, n, images, bounds);
     records.appendAssumeCapacity(.group(group, rect, .close));
     records.items[open].rect = bounds;
     scene.effects.items[index].groups.items[group].box = rect;
     return bounds;
+}
+
+/// Appends the layers of the mask of an effect group, `group` of element
+/// `n`, each after the mask record that begins it, from the last layer up
+/// to the first and the border of the mask over them, as css-masking-1
+/// §the-mask composites them, and leaves room for the close. `bounds` is
+/// what the group draws, where a layer of `no-clip` paints.
+noinline fn appendMask(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, segment: *Segment, group: u32, n: usize, images: *const style.Images, bounds: Rect) Allocator.Error!void {
+    const nodes = tape.nodes.slice();
+    const rect = nodes.items(.rect)[n];
+    const look = nodes.items(.paint)[n];
+    const records = &segment.records;
+    var boxes: layers.Boxes = .of(rect, look.radius, look.border_widths, nodes.items(.layout)[n].padding);
+    boxes.unclipped = bounds;
+    const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas };
+    var is_folded = images.mask.len + @intFromBool(images.mask_border != null) > 1;
+    for (images.mask) |layer| is_folded = is_folded or layer.mode == .luminance;
+    if (images.mask_border) |border| is_folded = is_folded or border.mode == .luminance;
+    const room = 1 + nodes.len - n + tape.decors.items.len;
+    var i = images.mask.len;
+    while (i > 0) {
+        i -= 1;
+        const layer = images.mask[i];
+        try records.ensureTotalCapacity(gpa, records.items.len + 1 + room);
+        records.appendAssumeCapacity(.maskLayer(group, rect, .{ .composite = layer.composite, .is_luminance = layer.mode == .luminance, .is_folded = is_folded }));
+        _ = try layers.appendLayer(gpa, records, pictures, boxes, layer);
+    }
+    if (images.mask_border) |border| {
+        try records.ensureTotalCapacity(gpa, records.items.len + 1 + room);
+        records.appendAssumeCapacity(.maskLayer(group, rect, .{ .is_luminance = border.mode == .luminance, .is_folded = is_folded }));
+        _ = try border_image.append(gpa, records, pictures, boxes, border);
+    }
+    try records.ensureTotalCapacity(gpa, records.items.len + room);
+}
+
+/// Where a mask paints, of an element whose border box is `rect` and whose
+/// border is `widths` wide: the border box, `bounds` where a layer of
+/// `no-clip` paints past it, and the border image area where the border of
+/// the mask reaches past it.
+fn maskReach(images: *const style.Images, rect: Rect, widths: geometry.Edges, bounds: Rect) Rect {
+    for (images.mask) |layer| {
+        if (layer.clip == .no_clip) return bounds;
+    }
+    const border = images.mask_border orelse return rect;
+    return border_image.areaOf(border, rect, widths);
+}
+
+/// The widths of a border whose sides have `styles`, with a side of no
+/// style none wide, as CSS computes `border-width` and as a border image
+/// scales by them. zui keeps such a side's width in layout.
+fn borderWidthsOf(widths: geometry.Edges, styles: style.BorderStyles) geometry.Edges {
+    return .{
+        .top = if (styles.top.isNone()) 0 else widths.top,
+        .right = if (styles.right.isNone()) 0 else widths.right,
+        .bottom = if (styles.bottom.isNone()) 0 else widths.bottom,
+        .left = if (styles.left.isNone()) 0 else widths.left,
+    };
 }
 
 /// A rounded corner of a shadow grows with its spread, and a square one
@@ -5779,6 +5879,7 @@ test {
     _ = @import("scene/shadows_test.zig");
     _ = @import("scene/gradients_test.zig");
     _ = @import("scene/layers_test.zig");
+    _ = @import("scene/border_image.zig");
     _ = @import("scene/text_decoration_test.zig");
     _ = @import("scene/text_decoration.zig");
 }

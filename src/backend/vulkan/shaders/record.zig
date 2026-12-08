@@ -57,6 +57,7 @@ const kind_color = 18;
 const kind_bake = 19;
 const kind_composite = 20;
 const kind_drop = 22;
+const kind_fold = 23;
 
 /// The number of steps in a turn of a gradient's angle, as `scene.Record`
 /// has it.
@@ -823,6 +824,27 @@ fn pass(kind: u32) Vec4 {
         }
         if (widths[1] < 65535.0) color *= vec4(shapeCoverage(@intFromFloat(widths[1] + 0.5), here));
         return color;
+    }
+    if (kind == kind_fold) {
+        const flags: u32 = @intFromFloat(widths[2] + 0.5);
+        const layer_at = Vec2{ widths[0], widths[1] } + (here - Vec2{ outer[0], outer[1] });
+        const drawn = sample(layer_mask, layer_at, 0.0);
+        const source = if (flags & 4 != 0) 0.2125 * drawn[0] + 0.7154 * drawn[1] + 0.0721 * drawn[2] else drawn[3];
+        const destination = sourceAt(at)[3];
+        const op = flags & 3;
+        var value = source;
+        if (flags & 8 == 0) {
+            if (op == 0) {
+                value = source + destination * (1.0 - source);
+            } else if (op == 1) {
+                value = source * (1.0 - destination);
+            } else if (op == 2) {
+                value = source * destination;
+            } else {
+                value = source * (1.0 - destination) + destination * (1.0 - source);
+            }
+        }
+        return vec4(value);
     }
     if (kind == kind_drop) {
         const offset: Vec2 = .{ signed16(@intFromFloat(widths[0] + 0.5)), signed16(@intFromFloat(widths[1] + 0.5)) };
