@@ -167,6 +167,11 @@ has_pictures: bool = false,
 /// `Application.flow` marks, so that the cascade tracks each element's
 /// direction and mirrors the side under `rtl`.
 has_flow_relative: bool = false,
+/// Whether the cascade does more for each element than offer and resolve
+/// its declarations: a rule inside `@scope`, a flow-relative property or
+/// a value that measures the element's font, so that a sheet with none of
+/// them takes a cascade with no test for each (`Styles.cascade`).
+has_rare_cascade: bool = false,
 /// Every property a declaration of the sheet sets. The cascade reads an
 /// element's own `cursor` only when one sets it, and hands `text-align`
 /// and `direction` down only when one sets either.
@@ -586,6 +591,7 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     for (rules.applications) |application| rules.sets.insert(application.property);
     rules.has_flow_relative = noteFlow(rules);
     rules.has_font_metrics = measuresFonts(rules);
+    rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics;
     try rules.findTests(gpa);
 }
 

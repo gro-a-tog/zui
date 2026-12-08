@@ -3679,18 +3679,32 @@ fn restoreAll(styles: *Styles, core: *Core) void {
 /// are apart, so that the declared values stay readable while the
 /// computed ones are written.
 pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
+    if (rules.has_rare_cascade) return cascadeRare(rules, entries, declared, parent, computed);
+    return cascadeIn(false, rules, entries, declared, parent, computed);
+}
+
+/// `cascade` for a sheet whose cascade does more for each element
+/// (`Rules.has_rare_cascade`). Out of line, as few sheets need it, so that
+/// the plain cascade keeps the instructions and the registers it has.
+noinline fn cascadeRare(rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
+    return cascadeIn(true, rules, entries, declared, parent, computed);
+}
+
+/// The body of `cascade`, compiled once for a plain sheet and once, with
+/// `is_rare`, for one that holds a rule inside `@scope`, a flow-relative
+/// property or a value that measures the element's font, as `llaccum` of
+/// std/math/big/int.zig is compiled once for each of its operations.
+inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
     // A rank and a value are read only where `set` holds their property,
     // so they stay undefined, as `std.EnumArray.initUndefined` leaves its
     // values: a table of defaults would be filled for each element, at a
     // cost that grows with each property.
     var winners: Winners = undefined;
     winners.set = .empty;
-    if (rules.index.scopes.len == 0 and !rules.has_flow_relative) {
-        for (entries) |entry| {
-            const ranks = rules.ranks[entry];
-            for (rules.applicationsOf(entry)) |application| winners.offer(application.property, ranks.of(application), application.value);
-        }
-    } else offerScoped(rules, entries, parent, &winners);
+    if (is_rare) offerScoped(rules, entries, parent, &winners) else for (entries) |entry| {
+        const ranks = rules.ranks[entry];
+        for (rules.applicationsOf(entry)) |application| winners.offer(application.property, ranks.of(application), application.value);
+    }
     // What the element put over its box holds over every normal rule, so
     // such a rule wins nothing there.
     if (parent.own) |own| winners.dropBelowAttached(&own.attached);
@@ -3699,7 +3713,7 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style
     // `lh` and `currentcolor` in the rest read them, as the initial
     // `currentcolor` of `border-color` does.
     var order = winners.set;
-    if (rules.has_font_metrics) try resolveFont(rules, entries, &winners, &order, declared, parent, computed);
+    if (is_rare and rules.has_font_metrics) try resolveFont(rules, entries, &winners, &order, declared, parent, computed);
     for ([_]Style.Property{ .font_size, .line_height, .color }) |property| {
         if (order.contains(property)) {
             order.remove(property);
@@ -3724,7 +3738,7 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style
     if (!winners.set.contains(.border_color) and isLeft(declared, .border_color) and !isAttached(parent, .border_color) and !std.meta.eql(computed.border_widths, geometry.Edges{})) {
         computed.border_color = computed.color orelse parent.color;
     }
-    if (rules.has_flow_relative) try mirrorFlow(rules, entries, declared, parent, computed);
+    if (is_rare and rules.has_flow_relative) try mirrorFlow(rules, entries, declared, parent, computed);
 }
 
 /// Resolves the element's font family and weight first, and notes its

@@ -638,18 +638,22 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const width = core.scene.viewport.w;
     const height = core.scene.viewport.h;
     if (isLaidOut(&views, root, width, height)) return;
-    // A restyle that met a font `cap` or `lh` measures changed what it
-    // styled, so the frame lays out.
-    if (core.styles) |styles| if (styles.fonts.is_wanting) try core.measureFonts(system);
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
 }
 
-/// Restyles what the sheet's container queries reach and lays it out
-/// again, at most three times over. Out of line, so that a window with no
-/// sheet pays only the check before the call.
+/// Measures the fonts that a restyle met where `cap` or `lh` measure them,
+/// and then restyles what the sheet's container queries reach, laying out
+/// again after each, the queries at most three times over. Out of line, so
+/// that a window with no sheet pays only the check before the call.
 noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const styles = core.styles.?;
+    // The restyle styled such an element with the window's font, so the
+    // frame lays out again with the element's own.
+    if (styles.fonts.is_wanting) {
+        try core.measureFonts(system);
+        _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    }
     for (0..3) |_| {
         if (!try styles.requery(core)) return;
         _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
