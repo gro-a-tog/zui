@@ -635,7 +635,7 @@ pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
         const runs = ui.handDown(child, props_hash, views.items(.dirty)[child].render) catch |err| return ui.fail(err);
         if (runs) {
             const state = view.Instance(V).stateOf(views.items(.header)[child]);
-            ui.run(V, state, child, props) catch |err| return ui.failMount(child, err);
+            ui.run(V, state, child, props) catch |err| return ui.failMount(err);
         }
     }
     return @fromBackingInt(slot.index);
@@ -2838,15 +2838,20 @@ fn fail(ui: *Ui, err: Allocator.Error) Node {
     return .root;
 }
 
-/// Fails the mount of view `child`, whose body failed with `err` after
-/// `mount` kept the hash of its new props. A body that ran for new props
-/// was not marked, so it is marked here, or the next frame would skip it.
+/// Fails a mount whose body failed with `err` after `mount` kept the hash
+/// of its new props. A body that ran for new props was not marked, so it is
+/// marked here, or the next frame would skip it. A failed `run` leaves
+/// `ui.current` at the view it ran or at a view under it whose body failed,
+/// and marking that view marks every view above it.
+///
 /// Here and not in `run`, so that `run` holds no call, as `beginRender` of
 /// Window.zig needs: in `run`, the mark cost a frame of the benchmark's
-/// table past 32 instructions inline and 11 out of line.
-fn failMount(ui: *Ui, child: u32, err: Allocator.Error) Node {
+/// table past 32 instructions inline and 11 out of line. It takes no view,
+/// since keeping the view's index for it cost a frame of the sheet's class
+/// scene an instruction.
+fn failMount(ui: *Ui, err: Allocator.Error) Node {
     @branchHint(.cold);
-    ui.core.invalidate(child);
+    ui.core.invalidate(ui.current);
     return ui.fail(err);
 }
 
