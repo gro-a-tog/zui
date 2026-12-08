@@ -670,6 +670,10 @@ fn Whole(
         pub fn baseline(whole: @This(), node: Tape.Node, width: f32) ?layout.Baselines {
             return layout.leafBaselines(whole.context, node, width);
         }
+
+        pub fn sizeAround(whole: @This(), node: Tape.Node, width: f32, around: []const layout.FloatArea) Error!?geometry.Size {
+            return layout.leafSizeAround(Error, whole.context, node, width, around);
+        }
     };
 }
 
@@ -690,6 +694,10 @@ fn Part(
 
         pub fn baseline(part: @This(), node: Tape.Node, width: f32) ?layout.Baselines {
             return layout.leafBaselines(part.context, @fromBackingInt(part.nodes[@backingInt(node)]), width);
+        }
+
+        pub fn sizeAround(part: @This(), node: Tape.Node, width: f32, around: []const layout.FloatArea) Error!?geometry.Size {
+            return layout.leafSizeAround(Error, part.context, @fromBackingInt(part.nodes[@backingInt(node)]), width, around);
         }
     };
 }

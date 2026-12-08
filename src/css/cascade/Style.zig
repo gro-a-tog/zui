@@ -1903,7 +1903,7 @@ pub fn nextRecords(
         result.paragraph_bidi = s.unicode_bidi;
     }
     const inline_bidi = if (is_paragraph) declared_records.inline_bidi orelse .normal else s.unicode_bidi;
-    if (declared_records.vertical_align != null or s.vertical_align != .baseline or inline_bidi != .normal) {
+    if (declared_records.vertical_align != null or s.vertical_align != inline_layout.VerticalAlign.baseline or inline_bidi != .normal) {
         result.vertical_align = s.vertical_align;
         result.inline_bidi = inline_bidi;
     }

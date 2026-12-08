@@ -1659,10 +1659,7 @@ const Builder = struct {
                 .{ "bidi-override", .bidi_override }, .{ "isolate-override", .isolate_override }, .{ "plaintext", .plaintext },
             }) orelse return false;
         } else if (eql(u8, property, "vertical-align")) {
-            const vertical_align = values.keyword(inline_layout.VerticalAlign, &.{
-                .{ "baseline", .baseline }, .{ "middle", .middle }, .{ "top", .top },
-                .{ "bottom", .bottom },     .{ "text-top", .top },  .{ "text-bottom", .bottom },
-            }) orelse return false;
+            const vertical_align = values.verticalAlign() orelse return false;
             entry.class.line.vertical_align = vertical_align;
             // A table cell reads it as where its content sits.
             box.vertical_align = cellAlignOf(vertical_align);
@@ -2575,11 +2572,13 @@ const Layout = enum {
 /// Where a table cell's content sits for a `vertical-align` that places an
 /// element on its line.
 pub fn cellAlignOf(vertical_align: inline_layout.VerticalAlign) style.VerticalAlign {
-    return switch (vertical_align) {
-        .baseline => .baseline,
+    // A cell reads every value that puts no box on a line's edge or its
+    // middle as `baseline`, as CSS 2.2 §17.5.3 says.
+    return switch (vertical_align.kind) {
         .middle => .middle,
         .top => .top,
         .bottom => .bottom,
+        .baseline, .sub, .super, .text_top, .text_bottom, .length, .percent => .baseline,
     };
 }
 
@@ -3116,6 +3115,23 @@ const Values = struct {
     fn length(v: *Values) ?f32 {
         const token = v.next() orelse return null;
         return v.lengthOf(token);
+    }
+
+    /// A `vertical-align` (CSS 2.2 §10.8.1): one of its keywords, a length
+    /// of either sign in pixels, or a percentage of the element's line
+    /// height, which layout resolves.
+    fn verticalAlign(v: *Values) ?inline_layout.VerticalAlign {
+        const token = v.peek() orelse return null;
+        if (token.tag == .ident) return v.keyword(inline_layout.VerticalAlign, &.{
+            .{ "baseline", .baseline }, .{ "middle", .middle }, .{ "top", .top },           .{ "bottom", .bottom },
+            .{ "sub", .sub },           .{ "super", .super },   .{ "text-top", .text_top }, .{ "text-bottom", .text_bottom },
+        });
+        _ = v.next() orelse return null;
+        const numeric = v.numericOf(.length_percentage, null) orelse return null;
+        return switch (numeric.unit) {
+            .percent => .percent(@floatCast(numeric.value)),
+            else => .length(@floatCast(numeric.value)),
+        };
     }
 
     fn number(v: *Values) ?f32 {
@@ -5953,12 +5969,28 @@ test "text-align and vertical-align set where a paragraph puts its lines and whe
     try std.testing.expectEqual(inline_layout.TextAlign.center, app.class("a").line.text_align.?);
     try std.testing.expectEqual(inline_layout.VerticalAlign.middle, app.class("a").line.vertical_align.?);
     try std.testing.expectEqual(inline_layout.TextAlign.right, app.class("b").line.text_align.?);
-    try std.testing.expectEqual(inline_layout.VerticalAlign.bottom, app.class("b").line.vertical_align.?);
+    try std.testing.expectEqual(inline_layout.VerticalAlign.text_bottom, app.class("b").line.vertical_align.?);
     try std.testing.expectEqual(inline_layout.Look{ .text_align = .justify }, app.class("c").line.look());
     try std.testing.expectEqual(inline_layout.Look{}, app.class("d").line.look());
     try std.testing.expectEqual(inline_layout.VerticalAlign.top, app.class("a").with(app.class("d")).line.vertical_align.?);
     try std.testing.expectEqual(inline_layout.TextAlign.center, app.class("a").with(app.class("e")).line.text_align.?);
-    try expectReasons(app, &.{ .value, .value });
+    try std.testing.expectEqual(inline_layout.VerticalAlign.length(3), app.class("e").line.vertical_align.?);
+    try expectReasons(app, &.{.value});
+}
+
+test "vertical-align takes every keyword, a length of either sign and a percentage" {
+    const app = comptime sheet(
+        \\.a { vertical-align: sub } .b { vertical-align: super } .c { vertical-align: text-top }
+        \\.d { vertical-align: -2.5px } .e { vertical-align: 40% } .f { vertical-align: -0.5em; font-size: 20px }
+    );
+    try std.testing.expectEqual(inline_layout.VerticalAlign.sub, app.class("a").line.vertical_align.?);
+    try std.testing.expectEqual(inline_layout.VerticalAlign.super, app.class("b").line.vertical_align.?);
+    try std.testing.expectEqual(inline_layout.VerticalAlign.text_top, app.class("c").line.vertical_align.?);
+    try std.testing.expectEqual(inline_layout.VerticalAlign.length(-2.5), app.class("d").line.vertical_align.?);
+    try std.testing.expectEqual(inline_layout.VerticalAlign.percent(40), app.class("e").line.vertical_align.?);
+    try std.testing.expectEqual(inline_layout.VerticalAlign.length(-10), app.class("f").line.vertical_align.?);
+    // A cell puts its content at its top only for `top`.
+    try std.testing.expectEqual(style.VerticalAlign.baseline, app.class("c").box.vertical_align);
 }
 
 test "minimums, maximums, aspect-ratio and box-sizing" {

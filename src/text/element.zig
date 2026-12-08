@@ -24,6 +24,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
+const float = @import("../layout/float.zig");
 const inline_layout = @import("../layout/inline.zig");
 const Baselines = @import("../layout.zig").Baselines;
 const scene = @import("../scene.zig");
@@ -34,6 +35,7 @@ const Tape = @import("../Tape.zig");
 const bidi = @import("bidi.zig");
 const caret = @import("caret.zig");
 const line_break = @import("line_break.zig");
+const LineCache = @import("LineCache.zig");
 const spacing = @import("spacing.zig");
 const text_system = @import("system.zig");
 const transform = @import("transform.zig");
@@ -74,7 +76,7 @@ pub fn baselines(system: anytype, tape: *Tape, index: u32, scale: f32, frame: u3
     const line = system.lines.at(run.line);
     const height = if (isWhole(run.*, width)) content(system, run, scale).h else cutSize(system, run.*, width, scale).h;
     const first = line.baseline / scale;
-    return .{ .first = first, .last = @max(height - (line.line_height - line.baseline) / scale, first) };
+    return .{ .first = first, .last = @max(height - (line.line_height - line.baseline) / scale, first), .row_height = line.line_height / scale };
 }
 
 /// `baselines` for the anchor of a paragraph, from the line boxes its last
@@ -148,6 +150,85 @@ pub fn paint(
     }, target, out);
     if (isWhole(run.*, limit)) return content(system, run, scale);
     return cutSize(system, run.*, rect.w, scale);
+}
+
+/// The size of text `index` of `tape` in logical pixels in a box `width`
+/// logical pixels wide, with each row cut in the room that the floats of
+/// `around` leave beside it, as CSS 2.2 section 9.5 shortens each line box
+/// beside a float: their margin boxes from the corner of the box in device
+/// pixels. Notes `around` in the tape's float scratch for element `node`,
+/// so that paint cuts the text as it was measured. Null, with nothing
+/// noted, for a text that is cut otherwise than by wrapping or that reads
+/// right to left, which layout narrows to the room beside all its rows.
+pub fn measureAround(
+    system: anytype,
+    gpa: Allocator,
+    tape: *Tape,
+    index: u32,
+    node: u32,
+    scale: f32,
+    frame: u32,
+    width: f32,
+    around: []const float.Area,
+) @TypeOf(system.*).Error!?geometry.Size {
+    const run = &tape.texts.items[index];
+    const cut = cutOf(run.*);
+    if (!cut.wrap or cut.max_rows != wrap.Cut.unlimited or cut.ellipsis or run.max_lines == Tape.paragraph_lines) return null;
+    try find(system, gpa, tape, run, scale, frame);
+    const line = system.lines.at(run.line);
+    if (line.isRightToLeft()) return null;
+    const floats = tape.layout_scratch.?.floats.?;
+    try floats.noteText(tape.layout_scratch.?.gpa, node, around);
+    var buffer: [max_bands]LineCache.Band = undefined;
+    line.cutAround(width * scale, cut, bandsOf(line, around, width * scale, &buffer));
+    defer line.forgetCut();
+    return .{ .w = line.wrapped.w / scale, .h = line.wrapped.h / scale };
+}
+
+/// The floats that the last layout of `tape` cut text element `n` around,
+/// as `measureAround` noted them, or null for a text cut at one width.
+pub fn aroundOf(tape: *const Tape, n: u32) ?[]const float.Area {
+    const scratch = tape.layout_scratch orelse return null;
+    const floats = scratch.floats orelse return null;
+    if (floats.texts.items.len == 0) return null;
+    return floats.textAreas(n);
+}
+
+/// Cuts text `index` of `tape`, which `aroundOf` finds cut around `around`,
+/// as `measureAround` cut it, for a paint of it in `rect`, so that `paint`
+/// and the lines around it find those rows. `forgetAround` puts the line
+/// back for every other text once it is painted.
+pub fn cutAround(system: anytype, gpa: Allocator, tape: *Tape, index: u32, rect: geometry.Rect, frame: u32, scale: f32, around: []const float.Area) @TypeOf(system.*).Error!void {
+    const run = &tape.texts.items[index];
+    try find(system, gpa, tape, run, scale, frame);
+    const line = system.lines.at(run.line);
+    var buffer: [max_bands]LineCache.Band = undefined;
+    line.cutAround(rect.w * scale, cutOf(run.*), bandsOf(line, around, rect.w * scale, &buffer));
+}
+
+/// Undoes `cutAround` once text `index` of `tape` is painted.
+pub fn forgetAround(system: anytype, tape: *const Tape, index: u32) void {
+    system.lines.at(tape.texts.items[index].line).forgetCut();
+}
+
+/// The most rows of a text that `measureAround` cuts each in its own band.
+/// The rows after them take the whole width, which a float as tall as
+/// that many rows beside one text is rare enough to leave.
+const max_bands = 64;
+
+/// The band of each row of `line` beside the floats of `around`, whose
+/// margin boxes stand from the corner of a box `width` device pixels wide,
+/// down to the last row that the lowest float stands beside, in `buffer`.
+fn bandsOf(line: *const LineCache.Line, around: []const float.Area, width: f32, buffer: []LineCache.Band) []LineCache.Band {
+    const lowest = float.lowest(around);
+    var count: usize = 0;
+    while (count < buffer.len) : (count += 1) {
+        const top = line.line_height * @as(f32, @floatFromInt(count));
+        if (top >= lowest) break;
+        const room = float.room(around, top, top + line.line_height, 0, width);
+        buffer[count] = .{ .left = room.left, .width = @max(room.right - room.left, 0) };
+    }
+    return buffer[0..count];
 }
 
 /// Fills `out` with where a caret can stand in text `index` of `tape`, as
@@ -589,6 +670,7 @@ pub fn boxMetrics(system: anytype, gpa: Allocator, run: Tape.Text, scale: f32) @
         // its font does.
         .line_height = lineHeightOf(run, scale * system.text_scale, ascent + descent + @round(metrics.line_gap)),
         .x_height = try system.xHeight(gpa, run.font, px),
+        .size = px,
         .first = 0,
         .end = 0,
         .start_x = 0,
@@ -597,12 +679,12 @@ pub fn boxMetrics(system: anytype, gpa: Allocator, run: Tape.Text, scale: f32) @
 }
 
 /// The distance from one baseline to the next of `run` in device pixels at
-/// `scale`, rounded as a line rounds it, or `normal` where the run takes
-/// what its font's metrics give. A number multiplies the run's own size
-/// (CSS 2.2 §10.8.1).
+/// `scale`, with its fraction, as a line keeps it, or `normal` where the
+/// run takes what its font's metrics give. A number multiplies the run's
+/// own size (CSS 2.2 §10.8.1).
 pub fn lineHeightOf(run: Tape.Text, scale: f32, normal: f32) f32 {
     const distance = style_line_height.of(run.line_height, run.size);
-    return if (distance > 0) @round(distance * scale) else normal;
+    return if (distance > 0) distance * scale else normal;
 }
 
 /// The run whose font an inline box at element `n` takes its metrics from:
@@ -641,6 +723,7 @@ fn buildParagraph(
     const kept = &paragraphs.kept.items[p];
     const shaped = &kept.shaped;
     shaped.clearRetainingCapacity();
+    shaped.scale = scale;
     const edges = &paragraphs.edges;
     const open = &paragraphs.open_boxes;
     edges.clearRetainingCapacity();
@@ -759,7 +842,12 @@ fn buildParagraph(
     const opportunities = &paragraphs.opportunities;
     opportunities.clearRetainingCapacity();
     try line_break.opportunities(own_gpa, shaped.text.items, opportunities);
-    var builder: inline_layout.Builder = .{ .shaped = shaped, .edges = edges.items, .opportunities = opportunities.items };
+    var builder: inline_layout.Builder = .{
+        .shaped = shaped,
+        .edges = edges.items,
+        .opportunities = opportunities.items,
+        .keeps_offsets = byte_levels.len != 0,
+    };
     var u: usize = 0;
     while (u < shaped.units.items.len) {
         const unit = shaped.units.items[u];
