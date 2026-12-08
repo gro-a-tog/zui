@@ -1,0 +1,15 @@
+/* The accordion of examples/accordion.zig. The page allows a size to move
+   to and from a keyword, and each section inherits it
+   (css-values-5 §interpolate-size), so a panel opens from no height to
+   auto, the height of its text, and closes back, over 400 milliseconds,
+   with no app code run while it moves. */
+
+.page { width: 100%; height: 100%; padding: 32px; gap: 12px; background-color: #14161a; interpolate-size: allow-keywords; }
+.section { width: 420px; border-radius: 10px; background-color: #232833; overflow: hidden; }
+.header { width: 100%; padding: 14px 18px; background-color: #3e63dd; cursor: pointer; }
+.header:hover { background-color: #5472e4; }
+.title { color: #e6e9ef; font-size: 18px; }
+.panel { width: 100%; height: 0px; overflow: hidden; transition: height 400ms ease-in-out; }
+.section.open .panel { height: auto; }
+.body { padding: 16px 18px; gap: 10px; }
+.line { color: #9aa3b2; font-size: 16px; }

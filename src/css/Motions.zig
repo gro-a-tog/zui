@@ -86,7 +86,7 @@ startings: []const StartingRead,
 starting_runs: []const Sheet.Range,
 /// What the winners of an element's longhands and of its starting style
 /// built, by the winners.
-built: std.AutoHashMapUnmanaged(Key, Built) = .empty,
+built: std.HashMapUnmanaged(Key, Built, Key.Context, std.hash_map.default_max_load_percentage) = .empty,
 /// What `built` holds, and the points of each `linear()` easing.
 arena: std.heap.ArenaAllocator,
 /// Whether the sheet declares a longhand of `transition` or the shorthand.
@@ -96,6 +96,9 @@ has_transitions: bool = false,
 /// custom properties where the sheet registers none, or a keyframe declares
 /// a custom property.
 moves_customs: bool = false,
+/// Whether the sheet declares `interpolate-size`, which the cascade then
+/// hands down.
+sets_sizes: bool = false,
 /// Every declaration of a custom property inside a keyframe, and for each
 /// of `keyframes`, its own in `custom_frames`, in the order of their
 /// offsets.
@@ -121,6 +124,10 @@ pub const Longhand = enum(u4) {
     /// transform moves one by one. Read only in a sheet that declares a
     /// transition.
     transform,
+    animation_composition,
+    /// `interpolate-size`, which inherits: `Built.sizes` holds what the
+    /// element itself declares, and the cascade hands it down.
+    interpolate_size,
 };
 
 const longhand_count = @typeInfo(Longhand).@"enum".field_names.len;
@@ -154,6 +161,8 @@ pub const Item = union(enum) {
     /// The functions of a `transform`, or null for a value no
     /// `style.TransformList` holds, such as `matrix()`.
     transform: ?*const style.TransformList,
+    composition: style.Animation.Composition,
+    sizes: style.InterpolateSize,
 };
 
 /// For each longhand, the index into `reads` of its winning declaration,
@@ -170,7 +179,25 @@ pub const StartingWinners = [animatable_count]u32;
 /// What one element's motions are built from.
 pub const Key = struct {
     winners: Winners,
+    /// Read only where `has_starting` says, as few elements have a starting
+    /// style.
     starting: StartingWinners,
+    has_starting: bool = false,
+
+    /// Hashes and compares the winners, and the starting winners of a key
+    /// that has them, each in one call of `std.hash.Wyhash.hash`, as
+    /// `std.hash_map.StringContext` hashes a string.
+    pub const Context = struct {
+        pub fn hash(_: Context, key: Key) u64 {
+            const winners = std.hash.Wyhash.hash(0, std.mem.asBytes(&key.winners));
+            return if (key.has_starting) std.hash.Wyhash.hash(winners, std.mem.asBytes(&key.starting)) else winners;
+        }
+
+        pub fn eql(_: Context, a: Key, b: Key) bool {
+            if (a.has_starting != b.has_starting or !std.mem.eql(u32, &a.winners, &b.winners)) return false;
+            return !a.has_starting or std.mem.eql(u32, &a.starting, &b.starting);
+        }
+    };
 };
 
 /// One declaration inside `@starting-style`: what it gives the style an
@@ -203,6 +230,9 @@ pub const Built = struct {
     /// The items of its animation whose keyframes declare custom
     /// properties, in the order of its lists.
     custom_animations: []const CustomAnimation = &.{},
+    /// The `interpolate-size` the element declares, or null where it
+    /// inherits it.
+    sizes: ?style.InterpolateSize = null,
 };
 
 /// A declaration of a custom property inside a keyframe. `!important` ones
@@ -299,6 +329,7 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
         .arena = builder.arena,
         .has_transitions = builder.reads_transforms,
         .moves_customs = builder.moves_customs or custom_frames.len != 0,
+        .sets_sizes = builder.sets_sizes,
         .custom_frames = custom_frames,
         .custom_runs = custom_runs,
     };
@@ -329,7 +360,7 @@ pub inline fn resolve(motions: *Motions, gpa: Allocator, rules: *const Rules, en
 }
 
 noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32) Allocator.Error!Built {
-    var key: Key = .{ .winners = @splat(none), .starting = @splat(none) };
+    var key: Key = .{ .winners = @splat(none), .starting = undefined };
     const winners = &key.winners;
     var ranks: [longhand_count]Rules.Rank = undefined;
     for (entries) |entry| {
@@ -353,7 +384,8 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
     if (!hasTransition(winners.*)) {
         winners[@backingInt(Longhand.transform)] = none;
     } else if (motions.startings.len != 0) {
-        motions.startingWinners(rules, entries, &key.starting);
+        key.starting = @splat(none);
+        key.has_starting = motions.startingWinners(rules, entries, &key.starting);
     }
     const found = try motions.built.getOrPut(gpa, key);
     if (!found.found_existing) {
@@ -371,7 +403,7 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
 /// `@starting-style` applied as well (css-transitions-2
 /// §defining-before-change-style). What the element sets itself is not
 /// weighed.
-fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []const u32, winners: *StartingWinners) void {
+fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []const u32, winners: *StartingWinners) bool {
     var ranks: [animatable_count]Rules.Rank = undefined;
     var has_any = false;
     for (entries) |entry| {
@@ -389,7 +421,7 @@ fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []cons
             }
         }
     }
-    if (!has_any) return;
+    if (!has_any) return false;
     for (entries) |entry| {
         for (rules.applicationsOf(entry)) |application| {
             const property = animatableOf(application.property) orelse continue;
@@ -397,6 +429,7 @@ fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []cons
             if (winners[at] != none and ranks[at].isBelow(rules.ranks[entry].of(application))) winners[at] = none;
         }
     }
+    return true;
 }
 
 /// The property of `style.Animatable` that a property of the cascade sets,
@@ -415,6 +448,18 @@ fn animatableOf(property: Style.Property) ?style.Animatable {
         .row_gap, .column_gap => .gap,
         .border_widths => .border_widths,
         .color => .color,
+        .translate => .translate,
+        .rotate => .rotate,
+        .scale => .scale,
+        .margin_top, .margin_right, .margin_bottom, .margin_left => .margin,
+        .inset_top, .inset_right, .inset_bottom, .inset_left => .inset,
+        .min_width => .min_width,
+        .max_width => .max_width,
+        .min_height => .min_height,
+        .max_height => .max_height,
+        .filter => .filter,
+        .clip_path => .clip_path,
+        .offset_distance => .offset_distance,
         else => null,
     };
 }
@@ -441,7 +486,7 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
     const winners = key.winners;
     var built: Built = .{};
     var starting: ?*animation.Starting = null;
-    for (key.starting, 0..) |winner, at| {
+    if (key.has_starting) for (key.starting, 0..) |winner, at| {
         if (winner == none) continue;
         const kept = starting orelse made: {
             const made = try arena.create(animation.Starting);
@@ -454,8 +499,9 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
             inline else => |property| @field(kept.values, @tagName(property)) = @field(read.values, @tagName(property)),
         }
         if (at == @backingInt(style.Animatable.transform)) kept.transform = read.transform;
-    }
+    };
     built.starting = starting;
+    if (winners[@backingInt(Longhand.interpolate_size)] != none) built.sizes = motions.listOf(winners, .interpolate_size, &.{.{ .sizes = .numeric_only }})[0].sizes;
     if (hasTransition(winners)) {
         const names = motions.listOf(winners, .transition_property, &.{.{ .properties = .full }});
         const durations = motions.listOf(winners, .transition_duration, &.{.{ .time = .zero }});
@@ -471,6 +517,7 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
             },
             .timing = .{ .eased = .{ .duration = durations[i % durations.len].time, .easing = timed(easings[i % easings.len].easing, durations[i % durations.len].time) } },
             .delay = delays[i % delays.len].time,
+            .allows_discrete = behaviors[i % behaviors.len].allows_discrete,
             .next = if (i + 1 < list.len) &list[i + 1] else null,
         };
         if (list.len != 0) built.transition = &list[0];
@@ -490,6 +537,7 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
         const directions = motions.listOf(winners, .animation_direction, &.{.{ .direction = .normal }});
         const fills = motions.listOf(winners, .animation_fill_mode, &.{.{ .fill = .none }});
         const states = motions.listOf(winners, .animation_play_state, &.{.{ .play_state = .running }});
+        const compositions = motions.listOf(winners, .animation_composition, &.{.{ .composition = .replace }});
         var first: ?*style.Animation = null;
         var last: ?*style.Animation = null;
         var custom_animations: std.ArrayList(CustomAnimation) = .empty;
@@ -523,6 +571,7 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
                 .direction = directions[i % directions.len].direction,
                 .fill = fills[i % fills.len].fill,
                 .play_state = states[i % states.len].play_state,
+                .composition = compositions[i % compositions.len].composition,
             };
             if (last) |previous| previous.next = item else first = item;
             last = item;
@@ -630,12 +679,32 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "height", &.{.height} },
         .{ "opacity", &.{.opacity} },
         .{ "padding", &.{.padding} },
+        .{ "rotate", &.{.rotate} },
         .{ "row-gap", &.{.gap} },
+        .{ "scale", &.{.scale} },
         .{ "text-decoration", &.{.text_decoration_color} },
         .{ "text-decoration-color", &.{.text_decoration_color} },
         .{ "text-shadow", &.{.text_shadow} },
         .{ "transform", &.{.transform} },
+        .{ "translate", &.{.translate} },
         .{ "width", &.{.width} },
+        .{ "margin", &.{.margin} },
+        .{ "margin-top", &.{.margin} },
+        .{ "margin-right", &.{.margin} },
+        .{ "margin-bottom", &.{.margin} },
+        .{ "margin-left", &.{.margin} },
+        .{ "inset", &.{.inset} },
+        .{ "top", &.{.inset} },
+        .{ "right", &.{.inset} },
+        .{ "bottom", &.{.inset} },
+        .{ "left", &.{.inset} },
+        .{ "min-width", &.{.min_width} },
+        .{ "max-width", &.{.max_width} },
+        .{ "min-height", &.{.min_height} },
+        .{ "max-height", &.{.max_height} },
+        .{ "filter", &.{.filter} },
+        .{ "clip-path", &.{.clip_path} },
+        .{ "offset-distance", &.{.offset_distance} },
     };
     for (table) |entry| {
         if (std.ascii.eqlIgnoreCase(entry[0], name)) return .initMany(entry[1]);
@@ -872,6 +941,17 @@ const behavior_names = [_]struct { []const u8, bool }{
     .{ "allow-discrete", true },
 };
 
+const composition_names = [_]struct { []const u8, style.Animation.Composition }{
+    .{ "replace", .replace },
+    .{ "add", .add },
+    .{ "accumulate", .accumulate },
+};
+
+const sizes_names = [_]struct { []const u8, style.InterpolateSize }{
+    .{ "numeric-only", .numeric_only },
+    .{ "allow-keywords", .allow_keywords },
+};
+
 /// An iteration count: a number not below zero, or `infinite`.
 fn countOf(cursor: Cursor, part: Cursor.Part) ?f32 {
     if (cursor.isIdent(part, "infinite")) return std.math.inf(f32);
@@ -902,6 +982,8 @@ const Builder = struct {
     reads_transforms: bool = false,
     /// Whether an item names a custom property or allows discrete motion.
     moves_customs: bool = false,
+    /// Whether a declaration of `interpolate-size` is read.
+    sets_sizes: bool = false,
     keyframes: std.ArrayList(style.Keyframes) = .empty,
     /// For each of `keyframes`, its rule's layer's place.
     keyframe_layers: std.ArrayList(u16) = .empty,
@@ -955,7 +1037,7 @@ const Builder = struct {
                 try read.append(b.gpa, frame);
             }
         }
-        try fillValues(b.gpa, &text, targets.items, read.items);
+        try fillValues(b.gpa, b.arena.allocator(), &text, targets.items, read.items);
         var at: usize = 0;
         for (found.items) |r| {
             const start = b.frames.items.len;
@@ -1082,7 +1164,7 @@ const Builder = struct {
     /// Reads the values `targets` note with `css.compile`, and writes each
     /// into its keyframe of `frames`. A value it does not read sets
     /// nothing.
-    fn fillValues(gpa: Allocator, text: *std.Io.Writer.Allocating, targets: []const Target, frames: []style.Keyframe) Allocator.Error!void {
+    fn fillValues(gpa: Allocator, arena: Allocator, text: *std.Io.Writer.Allocating, targets: []const Target, frames: []style.Keyframe) Allocator.Error!void {
         if (targets.len == 0) return;
         text.writer.writeByte(0) catch return error.OutOfMemory;
         const written = text.written();
@@ -1129,6 +1211,39 @@ const Builder = struct {
                     if (list.len == 1) frame.text_shadow = list[0];
                 },
                 .transform => {},
+                // A keyframe holds `none` as the value that moves as it
+                // does: no move, no turn about an axis of no length, and a
+                // scale of 1.
+                .translate => if (longhands.translate) |found| {
+                    frame.translate = found orelse .{};
+                },
+                .rotate => if (longhands.rotate) |found| {
+                    frame.rotate = found orelse .{ .axis = .zero };
+                },
+                .scale => if (longhands.scale) |found| {
+                    frame.scale = found orelse .{};
+                },
+                .margin => frame.margin = box.margin orelse frame.margin,
+                .inset => if (box.inset) |found| {
+                    frame.inset = if (found) |inset| inset.* else .{};
+                },
+                .min_width => frame.min_width = box.min_width orelse frame.min_width,
+                .max_width => frame.max_width = box.max_width orelse frame.max_width,
+                .min_height => frame.min_height = box.min_height orelse frame.min_height,
+                .max_height => frame.max_height = box.max_height orelse frame.max_height,
+                // What the compiled sheet holds goes with it, so the
+                // keyframe keeps a copy.
+                .filter => if (box.filter) |filters| {
+                    frame.filter = try arena.dupe(style.Filter, filters);
+                },
+                .clip_path => if (box.clip_path) |found| {
+                    if (found) |shape| {
+                        var kept = shape.*;
+                        if (kept == .polygon) kept.polygon = try arena.dupe(style.ClipPath.Point, kept.polygon);
+                        frame.clip_path = kept;
+                    } else frame.clip_path = .{ .inset = .{} };
+                },
+                .offset_distance => frame.offset_distance = longhands.offset_distance orelse frame.offset_distance,
             }
         }
     }
@@ -1187,7 +1302,7 @@ const Builder = struct {
             }
             b.starting_runs[r] = .{ .start = start, .end = @intCast(b.startings.items.len) };
         }
-        try fillValues(b.gpa, &text, targets.items, frames.items);
+        try fillValues(b.gpa, b.arena.allocator(), &text, targets.items, frames.items);
         for (b.startings.items, frames.items) |*read, frame| read.values = frame;
     }
 
@@ -1302,6 +1417,8 @@ const Builder = struct {
             .animation_fill_mode => .{ .fill = .none },
             .animation_play_state => .{ .play_state = .running },
             .transform => .{ .transform = null },
+            .animation_composition => .{ .composition = .replace },
+            .interpolate_size => .{ .sizes = .numeric_only },
         };
     }
 
@@ -1341,10 +1458,17 @@ const Builder = struct {
                     .animation_direction => .{ .direction = keywordOf(motion.css.Direction, cursor, part, &direction_names) orelse return false },
                     .animation_fill_mode => .{ .fill = keywordOf(motion.css.Fill, cursor, part, &fill_names) orelse return false },
                     .animation_play_state => .{ .play_state = keywordOf(style.Animation.PlayState, cursor, part, &play_state_names) orelse return false },
+                    .animation_composition => .{ .composition = keywordOf(style.Animation.Composition, cursor, part, &composition_names) orelse return false },
+                    .interpolate_size => .{ .sizes = keywordOf(style.InterpolateSize, cursor, part, &sizes_names) orelse return false },
                     .transform => unreachable,
                 };
                 if (item == .time and item.time.nanoseconds < 0 and (longhand == .transition_duration or longhand == .animation_duration)) return false;
                 if (cursor.next() != null) return false;
+                // `interpolate-size` takes one value, not a list.
+                if (item == .sizes) {
+                    if (b.items.items.len != start) return false;
+                    b.sets_sizes = true;
+                }
                 if (item == .allows_discrete and item.allows_discrete) b.moves_customs = true;
                 try b.items.append(b.gpa, item);
             }

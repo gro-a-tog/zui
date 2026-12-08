@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* A click moves a margin, the insets of a box placed absolutely, a
+   maximum width and a minimum height, each over a second at an even pace,
+   held 500 milliseconds in, so each stands half way. The blue box's margin
+   goes from none to 10 pixels on top and 100 on the left, so it stands at
+   5 and 50. The red box goes from the top left corner to 20 pixels down
+   and 200 right, so it stands at 10 and 100. The green bar's maximum width
+   goes from 300 to 100 pixels, so it is 200 wide, and the orange bar's
+   minimum height from 10 to 50, so it is 30 tall. */
+.page { width: 400px; height: 300px; padding: 20px; gap: 16px; }
+.lane { width: 360px; height: 60px; background-color: #e5e7eb; }
+.holder { position: relative; }
+.m { width: 40px; height: 40px; background-color: #2563eb; margin: 0px; transition: margin 1s linear; }
+.i { position: absolute; top: 0px; left: 0px; width: 40px; height: 40px; background-color: #dc2626; transition: top 1s linear, left 1s linear; }
+.x { width: 300px; height: 20px; max-width: 300px; background-color: #16a34a; transition: max-width 1s linear; }
+.y { width: 60px; height: 10px; min-height: 10px; background-color: #f59e0b; transition: min-height 1s linear; }
+.page.on .m { margin: 10px 0px 0px 100px; }
+.page.on .i { top: 20px; left: 200px; }
+.page.on .x { max-width: 100px; }
+.page.on .y { min-height: 50px; }
+</style>
+<meta name="input" content="click 390 290; wait 500">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="lane"><div class="m"></div></div>
+  <div class="lane holder"><div class="i"></div></div>
+  <div class="x"></div>
+  <div class="y"></div>
+</div>

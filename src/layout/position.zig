@@ -474,13 +474,15 @@ pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, posit
 
 /// Whether element `n` of `tape` is the containing block of the `absolute`
 /// and `fixed` elements inside it by what it declares of CSS's 3D space: a
-/// transform other than `none` (css-transforms-1 section 2), a perspective,
+/// transform other than `none` (css-transforms-1 section 2), an individual
+/// transform (css-transforms-2 section 5), a perspective,
 /// or `preserve-3d` (css-transforms-2 sections 8 and 9). A transition or an
 /// animation of its transform, with none declared, makes it no containing
 /// block, as `transform: none` makes none.
 pub fn isTransformContainer(tape: *const Tape, n: u32) bool {
     const found = tape.transformOf(n) orelse return false;
     const declared = tape.declaredTransforms()[found];
+    if (declared.individual.isSet()) return true;
     return declared.matrix != null or declared.perspective != null or declared.style == .preserve_3d;
 }
 

@@ -35,6 +35,8 @@ const Layer = @import("overlay/Layer.zig");
 const tooltip = @import("overlay/tooltip.zig");
 const Pointer = @import("Pointer.zig");
 const query = @import("css/query.zig");
+const Runs = @import("inspect/Runs.zig");
+const Session = @import("inspect/Session.zig");
 const css_values = @import("css/values.zig");
 const Scene = @import("scene.zig").Scene;
 const stale_views = @import("debug/stale.zig");
@@ -120,6 +122,9 @@ frame: u32 = 0,
 atlas_generation: u32 = 0,
 /// What the last `update` did.
 stats: FrameStats = .{},
+/// Why each view's body last ran, which a debug build keeps here and any
+/// other only in an inspector's session.
+runs: Runs.InWindow = Runs.in_window,
 /// Where the pointer is and which elements it is on.
 pointer: Pointer = .empty,
 /// What events did since the last `update`, which the next one reports.
@@ -378,6 +383,7 @@ pub fn deinit(core: *Self) void {
     core.picked.deinit(gpa);
     core.exchange.deinit(gpa);
     if (stale_views.is_compiled) core.stale_check.deinit(gpa);
+    if (comptime Runs.is_hooked) core.runs.deinit(gpa);
     core.* = undefined;
 }
 
@@ -386,6 +392,7 @@ pub fn deinit(core: *Self) void {
 /// is marked as well.
 pub fn invalidate(core: *Self, index: u32) void {
     if (stale_views.is_compiled) stale_views.noteMark(core, index);
+    if (comptime Runs.is_hooked) core.runs.noteMarked(core, index);
     const views = core.views.slice();
     const dirty = views.items(.dirty);
     const parents = views.items(.parent);
@@ -401,7 +408,13 @@ pub fn invalidate(core: *Self, index: u32) void {
 /// of `what` the last time it rendered. A view that is gone is left alone.
 pub fn wakeWatching(core: *Self, key: Tape.Key, what: view.Watches) void {
     const index = core.by_key.get(key) orelse return;
-    if (core.views.items(.watches)[index].hasAny(what)) core.invalidate(index);
+    if (!core.views.items(.watches)[index].hasAny(what)) return;
+    // The record of why the body runs says that a state it watched did.
+    if (comptime Runs.is_hooked) core.runs.cause = .watched;
+    defer if (comptime Runs.is_hooked) {
+        core.runs.cause = .invalidated;
+    };
+    core.invalidate(index);
 }
 
 /// Moves the children of clip `clip` of view `index` so that the point
@@ -651,10 +664,12 @@ inline fn markStage(stages: anytype, stage: hud.Stages.Stage) void {
     if (@TypeOf(stages) != void) stages.mark(stage);
 }
 
-/// Lays out the root view in the window, and then what the sheet's
-/// container queries restyle once layout knows the size of each query
-/// container. A frame whose root is laid out, such as a scroll, returns at
-/// the test `layoutView` would make first, so it pays nothing for a sheet.
+/// Lays out the root view in the window, then what the sheet's container
+/// queries restyle once layout knows the size of each query container, and
+/// then what the transitions of a size to a keyword start once layout knows
+/// the keyword's size. A frame whose root is laid out, such as a scroll,
+/// returns at the test `layoutView` would make first, so it pays nothing for
+/// a sheet.
 fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "layout" });
     defer zone.end();
@@ -664,6 +679,16 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     if (isLaidOut(&views, root, width, height)) return;
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
+    if (core.scene.animations.measures != 0) try core.remeasure(system);
+}
+
+/// Starts the transitions of a size to a keyword that wait for the size
+/// layout found, and lays out again, so that the frame shows where each
+/// starts. Out of line, so that a frame with none pays only the check
+/// before the call.
+noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    if (!animation.measure(core)) return;
+    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
 
 /// Restyles what the sheet's container queries reach and lays it out
@@ -888,6 +913,9 @@ pub fn render(core: *Self) Allocator.Error!void {
     const animations = &core.scene.animations;
     if (animations.declared.items.len != 0 or animations.entries.count() != 0) try animation.takeDeclared(core, false);
     if (core.kept.items.len != 0 or core.keep_marks != 0) core.keepUnchanged();
+    // A debug build keeps why each body ran, and any other only while an
+    // inspector looks, which scans for itself.
+    if (comptime Runs.is_hooked) core.runs.scan(core);
 }
 
 /// How many times `render` runs the bodies at most.
@@ -1084,6 +1112,7 @@ pub inline fn beginRender(core: *Self, index: u32) *Tape {
 /// Starts a run of a body in an event pass and returns the scratch tape it
 /// declares into, emptied. `depth` is how many bodies are running around it.
 pub fn beginEvent(core: *Self, depth: u32) Allocator.Error!*Tape {
+    if (comptime Runs.is_hooked) if (core.delivery) |delivery| core.runs.noteDelivery(delivery);
     if (depth == core.scratch.items.len) try core.scratch.append(core.gpa, .empty);
     core.pending.event_views += 1;
     const tape = &core.scratch.items[depth];
@@ -1631,6 +1660,7 @@ fn reserveView(core: *Self) Allocator.Error!u32 {
     try core.by_key.ensureUnusedCapacity(gpa, 1);
     if (core.free_views.pop()) |index| return index;
 
+    if (comptime Runs.is_hooked) try core.runs.reserve(gpa, core.views.len + 1);
     try core.views.ensureUnusedCapacity(gpa, 1);
     try core.handed.ensureUnusedCapacity(gpa, 1);
     try core.free_views.ensureTotalCapacity(gpa, core.views.len + 1);
@@ -2203,6 +2233,37 @@ pub fn Window(comptime Backend: type) type {
             }
             // A renderer that draws all of every frame never reads the
             // damage, and a test that asks for it reads and empties it.
+            if (comptime draws_damage) core.scene.damage.clear();
+            if (speaks) try window.updateProvider();
+        }
+
+        /// Brings the scene up to date and draws it as `frame` does, with
+        /// what `session` draws over it, and draws when only that changed.
+        /// `frame` stays apart, so that a window no inspector looks at pays
+        /// nothing for one.
+        pub fn frameInspected(window: *@This(), session: *Session) !void {
+            const core = &window.core;
+            if (comptime countsUploads(Backend.Renderer)) window.records_uploaded = 0;
+            if (speaks) try window.readProvider();
+            try session.observe(core, .invalidated, null);
+            const is_changed = try core.update(&window.text);
+            const is_overlaid = try session.update(core, &window.text, is_changed);
+            if (!is_changed and !is_overlaid) {
+                window.undrawn_frames += 1;
+                if (speaks) try window.updateProvider();
+                return;
+            }
+            try session.push(&core.scene);
+            defer session.pop(&core.scene);
+            window.renderer.draw(&core.scene) catch |err| {
+                core.is_stale = true;
+                return err;
+            };
+            if (comptime countsUploads(Backend.Renderer)) window.records_uploaded = @intCast(window.renderer.stats.records_uploaded);
+            if (!(comptime @hasDecl(Backend, "Platform") and backend.hasPopups(Backend.Platform)) or !core.overlays.keeps_uploads) {
+                core.scene.uploads.clearRetainingCapacity();
+                core.scene.upload_bytes.clearRetainingCapacity();
+            }
             if (comptime draws_damage) core.scene.damage.clear();
             if (speaks) try window.updateProvider();
         }
