@@ -231,6 +231,7 @@ pub fn restyleView(core: *Core, row: u32) Allocator.Error!void {
             },
         }
     }
+    tape.spacings = core.groups.spacings;
     try mark(core, row, change);
 }
 
@@ -247,10 +248,11 @@ pub fn restyleText(core: *Core, run: *Tape.Text, group: Group, source: u32) Allo
     const size = if (own.size) run.size else value.size;
     const line_height = if (own.line_height) run.line_height else value.line_height;
     var change: Change = .none;
-    if (!std.meta.eql(font, run.font) or size != run.size or line_height != run.line_height) {
+    if (!std.meta.eql(font, run.font) or size != run.size or line_height != run.line_height or value.spacing != run.spacing) {
         run.font = font;
         run.size = size;
         run.line_height = line_height;
+        run.spacing = value.spacing;
         // The shaped line and the size were for the old values.
         run.line = .none;
         run.used = 0;

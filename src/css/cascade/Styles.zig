@@ -1869,6 +1869,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         if (view.handed_direction != was_direction) change = .layout;
     }
     if (extended) change = change.max(firsts_cascade.finish(styles, tape));
+    tape.spacings = core.groups.spacings;
     try view.groups.resize(gpa, nodes.len);
     @memcpy(view.groups.items, groups[0..nodes.len]);
     if (styles.reads.items.len != 0) styles.checkReads(core, row, view.groups.items);
@@ -2875,7 +2876,7 @@ pub const Parent = struct {
         const proportions = parent.core.font_proportions;
         const font: css_values.Font = switch (property) {
             .font_size => fontOf(around.size, around.line_height, proportions),
-            .line_height => fontOf(size, around.line_height, proportions),
+            .line_height => fontOf(size, style.line_height.of(around.line_height, around.size), proportions),
             else => fontOf(size, line_height, proportions),
         };
         const root: css_values.Font = if (!parent.isRoot())
@@ -2915,19 +2916,20 @@ pub const Parent = struct {
 };
 
 /// The metrics of a font of `size` and `line_height`, 0 for what its
-/// metrics give, with the fallbacks css-values-4 §font-relative-lengths
+/// metrics give and a number as `style.line_height` holds one, with the fallbacks css-values-4 §font-relative-lengths
 /// gives for what the cascade cannot know of a font: an x-height of half
 /// an em, a "0" half an em wide and a "水" an em wide. The height of the
 /// capitals and the line height of `normal` are those `proportions`, the
 /// window's font's, give at `size`, and without them `cap` waits, and so
 /// does `lh` for a line height of `normal`.
 fn fontOf(size: f32, line_height: f32, proportions: ?css_values.Proportions) css_values.Font {
+    const distance = style.line_height.of(line_height, size);
     const font = proportions orelse return .{
         .size = size,
         .x_height = size / 2,
         .zero_advance = size / 2,
         .water_advance = size,
-        .line_height = if (line_height > 0) line_height else null,
+        .line_height = if (distance > 0) distance else null,
     };
     return .{
         .size = size,
@@ -2935,7 +2937,7 @@ fn fontOf(size: f32, line_height: f32, proportions: ?css_values.Proportions) css
         .cap_height = font.cap_height * size,
         .zero_advance = size / 2,
         .water_advance = size,
-        .line_height = if (line_height > 0) line_height else font.normalLineHeight(size),
+        .line_height = if (distance > 0) distance else font.normalLineHeight(size),
     };
 }
 

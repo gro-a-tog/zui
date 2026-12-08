@@ -133,7 +133,7 @@ pub const Class = struct {
     pub const Parts = std.EnumSet(Part);
 
     /// An inherited property, of `text` or of `line`.
-    pub const Inheritable = enum { font, weight, size, line_height, color, text_align, direction };
+    pub const Inheritable = enum { font, weight, size, line_height, color, text_align, direction, spacing };
     pub const Inherits = std.EnumSet(Inheritable);
 
     /// The class with `over` put over it, field by field, as `style.merge`
@@ -1410,7 +1410,7 @@ const Builder = struct {
         const entry = &b.entries[class];
         const own = entry.class.text;
         if (!eql(u8, property, "font-size")) if (own.size) |size| {
-            const line_height: ?f64 = if (own.line_height) |lh| (if (lh > 0) lh else null) else null;
+            const line_height: ?f64 = if (own.line_height) |lh| (if (lh != 0) style.line_height.of(lh, size) else null) else null;
             values.font = .{ .size = size, .line_height = if (eql(u8, property, "line-height")) null else line_height };
         };
         if (!eql(u8, property, "color")) {
@@ -2878,16 +2878,23 @@ const Values = struct {
     }
 
     /// A `line-height` that is a length or a percentage of the class's own
-    /// font size, in pixels.
+    /// font size, in pixels, or a number, which inherits as the number and
+    /// which `style.line_height` holds below 0 (CSS 2.2 §10.8.1).
     fn lineHeight(v: *Values) ?f32 {
         _ = v.next() orelse return null;
         const basis: ?f64 = if (v.font) |font| font.size else null;
-        const numeric = v.numericOf(css_values.Accepts.length_percentage.nonNegative(), basis) orelse return null;
-        if (numeric.unit == .percent) {
-            v.context = true;
-            return null;
+        const accepts: css_values.Accepts = .{ .numbers = true, .dimension = .length, .percentages = .dimension, .min = 0 };
+        const numeric = v.numericOf(accepts, basis) orelse return null;
+        switch (numeric.unit) {
+            .percent => {
+                v.context = true;
+                return null;
+            },
+            // `line-height: 0` is a number, a line of no height, which the
+            // smallest number that is not 0 stands for, since 0 is `normal`.
+            .number => return style.line_height.times(@max(@as(f32, @floatCast(numeric.value)), std.math.floatTrueMin(f32))),
+            else => return @floatCast(numeric.value),
         }
-        return @floatCast(numeric.value);
     }
 
     /// 1 to 4 lengths, spread over the four sides in CSS's order: top,

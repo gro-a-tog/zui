@@ -27,6 +27,7 @@ const geometry = @import("../geometry.zig");
 const inline_layout = @import("../layout/inline.zig");
 const Baselines = @import("../layout.zig").Baselines;
 const scene = @import("../scene.zig");
+const style_line_height = @import("../style/line_height.zig");
 const text = @import("../text.zig");
 const Tape = @import("../Tape.zig");
 const bidi = @import("bidi.zig");
@@ -247,7 +248,8 @@ fn find(
     frame: u32,
 ) @TypeOf(system.*).Error!void {
     if (run.used == frame and system.lines.isLive(run.line)) return;
-    const line_height: ?f32 = if (run.line_height > 0) run.line_height * scale else null;
+    const distance = style_line_height.of(run.line_height, run.size);
+    const line_height: ?f32 = if (distance > 0) distance * scale else null;
     // In line: a paragraph shapes its items through `line` too, and with a
     // second caller LLVM kept it out of line here, on the path of every
     // text.
@@ -499,13 +501,22 @@ pub fn boxMetrics(system: anytype, gpa: Allocator, run: Tape.Text, scale: f32) @
         .parent = 0,
         .ascent = ascent,
         .descent = descent,
-        .line_height = if (run.line_height > 0) @round(run.line_height * scale) else ascent + descent + @round(metrics.line_gap),
+        .line_height = lineHeightOf(run, scale, ascent + descent + @round(metrics.line_gap)),
         .x_height = try system.xHeight(gpa, run.font, px),
         .first = 0,
         .end = 0,
         .start_x = 0,
         .end_x = 0,
     };
+}
+
+/// The distance from one baseline to the next of `run` in device pixels at
+/// `scale`, rounded as a line rounds it, or `normal` where the run takes
+/// what its font's metrics give. A number multiplies the run's own size
+/// (CSS 2.2 §10.8.1).
+pub fn lineHeightOf(run: Tape.Text, scale: f32, normal: f32) f32 {
+    const distance = style_line_height.of(run.line_height, run.size);
+    return if (distance > 0) @round(distance * scale) else normal;
 }
 
 /// The run whose font an inline box at element `n` takes its metrics from:
