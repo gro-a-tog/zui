@@ -27,13 +27,9 @@
 //! element or an anchored element gives the focus back, is heard before
 //! the next frame renders.
 //!
-//! A key press goes through `input.match` with the window's keymap and the
-//! key contexts on the way out from the focused element. zui handles
-//! `focus_next` and `focus_prev` itself. `activate` on a focused clickable
-//! element is a click. Any other action runs an event pass on the way to the
-//! focused element's view, or to the root when nothing is focused, where
-//! `Ui.wasAction` reports it. A key that no binding takes, and committed
-//! text, run an event pass for the focused element alone. Pastes and what
+//! A key press goes through the window's keymap in Keyboard.zig, which
+//! moves the focus with `move` for `focus_next` and `focus_prev`. Committed
+//! text runs an event pass for the focused element alone. Pastes and what
 //! an input method sends take the same way, through TextInput.zig. A key
 //! release reaches the focused element alone too, and only when its view's
 //! body asked `Ui.wasKeyReleased`.
@@ -50,6 +46,7 @@ const event_pass = @import("event_pass.zig");
 const hit = @import("hit.zig");
 const position = @import("layout/position.zig");
 const input = @import("input.zig");
+const Keyboard = @import("Keyboard.zig");
 const looks = @import("looks.zig");
 const Layer = @import("overlay/Layer.zig");
 const Pointer = @import("Pointer.zig");
@@ -89,6 +86,7 @@ pub noinline fn set(core: *Core, to: ?Ref) void {
     if (std.meta.eql(before, to)) return;
     core.focused = to;
     TextInput.focusChanged(core);
+    Keyboard.wakeFocusAskers(core);
     for ([_]?Ref{ before, to }) |changed| {
         const ref = changed orelse continue;
         looks.refresh(core, ref);
@@ -378,49 +376,6 @@ pub fn pointerPressed(core: *Core) Allocator.Error!void {
     try settle(core);
 }
 
-/// A key went down, or repeats.
-///
-/// Returns whether a binding took the key, as `std.process.Args.Iterator.skip`
-/// returns whether it consumed an argument. The window then keeps the text
-/// the same press types from the focused element.
-pub fn keyDown(core: *Core, keystroke: input.Keystroke) Allocator.Error!bool {
-    setModifiers(core, keystroke.mods);
-    const took = try dispatchKey(core, keystroke);
-    try settle(core);
-    return took;
-}
-
-fn dispatchKey(core: *Core, keystroke: input.Keystroke) Allocator.Error!bool {
-    const focused: ?hit.Hit = if (core.focused) |ref| Pointer.locate(core, ref) else null;
-    try collectContexts(core, focused);
-    const action = input.match(core.keymap, keystroke, core.contexts.items) orelse {
-        const at = focused orelse return false;
-        try event_pass.run(core, at.view, .{ .key = .{ .target = core.focused.?.element, .keystroke = keystroke } });
-        return false;
-    };
-    switch (action) {
-        input.actions.focus_next => {
-            move(core, .next);
-            return true;
-        },
-        input.actions.focus_prev => {
-            move(core, .prev);
-            return true;
-        },
-        input.actions.dismiss => if (try Layer.dismissFocused(core, focused)) return true,
-        input.actions.activate => if (focused) |at| {
-            const target = core.views.items(.tape)[at.view].targets.items[at.target];
-            if (target.flags.clickable) {
-                try event_pass.run(core, at.view, .{ .click = core.focused.?.element });
-                return true;
-            }
-        },
-        else => {},
-    }
-    try event_pass.run(core, if (focused) |at| at.view else Core.root, .{ .action = action });
-    return true;
-}
-
 /// A key went up. The release reaches the focused element, in an event pass
 /// where `Ui.wasKeyReleased` reports it, when the body of its view asked to
 /// hear of one. No binding takes a release. Out of line, as the other
@@ -456,7 +411,7 @@ pub noinline fn setWindowFocused(core: *Core, is_focused: bool) void {
 /// state of the whole window, the last time it rendered. A window whose
 /// bodies never asked looks at no view, and one whose bodies stopped asking
 /// looks once more.
-fn wakeEvery(core: *Core, what: view.Watches) void {
+pub fn wakeEvery(core: *Core, what: view.Watches) void {
     if (!core.window_watches.hasAny(what)) return;
     const watches = core.views.items(.watches);
     var found = false;
@@ -475,18 +430,6 @@ pub fn commitText(core: *Core, text: input.Event.Text) Allocator.Error!void {
     const ref = core.focused orelse return;
     const at = Pointer.locate(core, ref) orelse return;
     try event_pass.run(core, at.view, .{ .text = .{ .target = ref.element, .text = text } });
-}
-
-/// Fills `core.contexts` with the key contexts on the way out from the
-/// element at `focused`, innermost first.
-fn collectContexts(core: *Core, focused: ?hit.Hit) Allocator.Error!void {
-    core.contexts.clearRetainingCapacity();
-    const at = focused orelse return;
-    var ancestors: hit.Ancestors = .init(core, at);
-    while (ancestors.next()) |around| {
-        const context = core.views.items(.tape)[around.view].targets.items[around.target].key_context;
-        if (context != .none) try core.contexts.append(core.gpa, context);
-    }
 }
 
 const testing = std.testing;

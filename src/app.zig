@@ -88,6 +88,7 @@ const backend = @import("backend.zig");
 const desktop = @import("desktop.zig");
 const geometry = @import("geometry.zig");
 const input = @import("input.zig");
+const Keyboard = @import("Keyboard.zig");
 const overlay = @import("overlay/root.zig");
 const TextSystem = @import("text.zig").System;
 const trace = @import("trace.zig");
@@ -208,6 +209,11 @@ pub fn App(comptime Backend: type) type {
             /// The window keeps the slice, so it lives as long as the
             /// window.
             keymap: []const input.Binding = &input.default_keymap,
+            /// The actions the window knows, as `Core.Options.actions`
+            /// takes them.
+            actions: []const input.Known = &input.actions.known,
+            /// How long a chord waits for its next keystroke.
+            chord_timeout: Io.Duration = Keyboard.default_timeout,
             text: TextSystem(Backend.Text).Options = .{},
             /// The filter elements a `filter` names with `url(#id)`, as
             /// `Core.Options.filters` takes them. The window keeps the
@@ -227,6 +233,8 @@ pub fn App(comptime Backend: type) type {
             pace: Pace = .unsized,
             /// The shape the platform was last told to give the pointer.
             cursor: backend.Cursor = .default,
+            /// Whether the platform was last told to hide the pointer.
+            is_cursor_hidden: bool = false,
             /// What the platform's input method was last told.
             text_input: ?input.TextInput = null,
             /// What the desktop keeps of the window: the preferences it
@@ -340,9 +348,17 @@ pub fn App(comptime Backend: type) type {
             /// move or a frame may change it, and neither runs a body for it.
             fn showCursor(window: *Window) void {
                 const shape = window.content.core.pointer.shape;
-                if (shape == window.cursor) return;
-                window.cursor = shape;
-                window.platform.setCursor(shape);
+                if (shape != window.cursor) {
+                    window.cursor = shape;
+                    window.platform.setCursor(shape);
+                }
+                // Typing hides the pointer until it moves, on a platform
+                // that can hide it.
+                if (comptime !std.meta.hasFn(Backend.Platform.Window, "setCursorHidden")) return;
+                const is_hidden = window.content.isPointerHidden();
+                if (is_hidden == window.is_cursor_hidden) return;
+                window.is_cursor_hidden = is_hidden;
+                window.platform.setCursorHidden(is_hidden);
             }
 
             /// Waits for the platform to take the next frame, after a draw
@@ -496,6 +512,8 @@ pub fn App(comptime Backend: type) type {
                 .scale = platform_window.scale(),
                 .surface = platform_window.surface(),
                 .keymap = options.keymap,
+                .actions = options.actions,
+                .chord_timeout = options.chord_timeout,
                 .wake = &window.queue,
                 .filters = options.filters,
             }, options.text);

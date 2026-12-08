@@ -59,14 +59,22 @@ pub fn build(b: *std.Build) void {
 /// the reference pages each build only the programs they run: on 2026-12-02
 /// lane paint-gaps made a shadow's blur `f16`, and `vulkan-demo` stopped
 /// compiling while every check of a landing passed.
+///
+/// It depends on each program's compile step and not on its install, so it
+/// links every program into the cache and copies none to zig-out/bin. The
+/// install has asked for the binary already (`InstallArtifact.create` calls
+/// `getEmittedBin`), so the compile step still links it. A copy in
+/// zig-out/bin cost each lane about 10 GB on 2026-12-08, since zig's own
+/// linker leaves room to grow in each Debug program and makes it about
+/// 300 MB, and the disk filled.
 fn addPrograms(b: *std.Build) void {
-    const programs = b.step("programs", "Build every program that a step installs into zig-out/bin, as land.sh does at each landing");
+    const programs = b.step("programs", "Build every program that a step installs, as land.sh does at each landing, and install none");
     for (b.top_level_steps.values()) |top_level| {
         // Its own list grows below, so it is not read while it grows.
         if (&top_level.step == programs) continue;
         for (top_level.step.dependencies.items) |dependency| {
             const install = dependency.cast(std.Build.Step.InstallArtifact) orelse continue;
-            if (install.artifact.kind == .exe) programs.dependOn(dependency);
+            if (install.artifact.kind == .exe) programs.dependOn(&install.artifact.step);
         }
     }
 }

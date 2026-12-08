@@ -38,6 +38,7 @@ const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const options = @import("debug_options");
+const event_pass = @import("../event_pass.zig");
 const inherit = @import("../inherit.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -188,19 +189,11 @@ pub const Cause = struct {
     view: u32,
     what: What,
 
-    pub const What = enum {
+    pub const What = union(enum) {
         /// `Window.invalidate`, or a mark that no event pass made.
         invalidate,
-        click,
-        action,
-        key,
-        release,
-        focus,
-        text,
-        scroll,
-        pointer,
-        wake,
-        timer,
+        /// An event pass, by the kind of what it delivered.
+        event: std.meta.Tag(event_pass.Delivery),
     };
 };
 
@@ -229,7 +222,7 @@ pub const Finding = struct {
             if (i != 0) try writer.writeAll(", ");
             switch (cause.what) {
                 .invalidate => try writer.print("a mark of view {d}", .{cause.view}),
-                else => try writer.print("a {t} that reached view {d}", .{ cause.what, cause.view }),
+                .event => |kind| try writer.print("a {t} that reached view {d}", .{ kind, cause.view }),
             }
         }
         if (finding.causes.more != 0) try writer.print(" and {d} more", .{finding.causes.more});
@@ -381,10 +374,7 @@ fn noteEvent(core: *Core, index: u32) void {
     const delivery = core.delivery orelse return;
     if (check.noted_pass == core.pending.event_passes) return;
     check.noted_pass = core.pending.event_passes;
-    const what: Cause.What = switch (delivery) {
-        inline else => |_, tag| @field(Cause.What, @tagName(tag)),
-    };
-    check.causes.add(.{ .view = index, .what = what });
+    check.causes.add(.{ .view = index, .what = .{ .event = std.meta.activeTag(delivery) } });
 }
 
 /// Where what a body declares now, `tape` and `boxes`, first differs from
@@ -849,6 +839,34 @@ test "a view that reads through a pointer with no revision is reported once, wit
     var writer: Writer = .fixed(&bytes);
     try writer.print("{f}", .{finding});
     try testing.expect(std.mem.find(u8, writer.buffered(), "differs in text: \"1\" now, \"0\" shown. The frame ran for a mark of view 0.") != null);
+}
+
+test "a finding names the event that made the frame run, by the kind of what it delivered" {
+    var counter: Counter = .{};
+    var window: TestWindow = try .init(testing.allocator, testing.io, Board, .{ .counter = &counter }, .{});
+    defer window.deinit();
+    const check = &window.core.stale_check;
+    check.is_on = true;
+    check.is_logged = false;
+    try window.frame();
+
+    // A wake of the label alone, the first view the board mounts, runs the
+    // path to it, which skips the forgetful view while the count changes
+    // under it.
+    counter.set(1);
+    const label: u32 = 1;
+    try window.wake(.{ .tokens = &.{@fromBackingInt(@backingInt(window.core.views.items(.key)[label]))} });
+    try window.frame();
+    try testing.expectEqual(1, check.findings.items.len);
+    const finding = check.findings.items[0];
+    try testing.expectStringEndsWith(finding.type_name, "Forgetful");
+    try testing.expectEqual(Cause{ .view = label, .what = .{ .event = .wake } }, finding.causes.slice()[0]);
+
+    var bytes: [512]u8 = undefined;
+    var writer: Writer = .fixed(&bytes);
+    try writer.print("{f}", .{finding});
+    var wanted: [64]u8 = undefined;
+    try testing.expectStringEndsWith(writer.buffered(), try std.mem.print(&wanted, "The frame ran for a wake that reached view {d}.", .{label}));
 }
 
 test "a box field that a stale view would change is named by its path" {

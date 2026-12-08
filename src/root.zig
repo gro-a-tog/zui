@@ -12,6 +12,7 @@ const std = @import("std");
 
 pub const App = @import("app.zig").App;
 pub const CustomValues = @import("CustomValues.zig");
+pub const Keyboard = @import("Keyboard.zig");
 pub const Pointer = @import("Pointer.zig");
 pub const Tape = @import("Tape.zig");
 pub const TextInput = @import("TextInput.zig");
@@ -33,6 +34,7 @@ pub const focus = @import("focus.zig");
 pub const geometry = @import("geometry.zig");
 pub const grid = @import("layout/grid.zig");
 pub const hit = @import("hit.zig");
+pub const hud = @import("hud/root.zig");
 pub const icon = @import("icon.zig");
 pub const image = @import("image.zig");
 pub const inherit = @import("inherit.zig");

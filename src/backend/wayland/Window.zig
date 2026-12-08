@@ -35,6 +35,7 @@ const windowing = zui.windowing;
 
 const Backdrop = @import("Backdrop.zig");
 const Connection = @import("Connection.zig");
+const Presentation = @import("Presentation.zig");
 const SharedImage = @import("SharedImage.zig");
 const libwayland = @import("ffi/libwayland.zig");
 const listen = @import("listen.zig").listen;
@@ -56,6 +57,8 @@ frame_callback: ?*wl.Callback = null,
 is_frame_committed: bool = false,
 /// The buffer that `fill` attached last.
 fill_buffer: ?*wl.Buffer = null,
+/// The frames whose presentation the window waits to hear of.
+presentation: Presentation = .{},
 /// The size in logical pixels.
 extent: Extent,
 /// What the compositor proposed in the group of events that its next
@@ -99,6 +102,9 @@ exported: ?*zxdg.ExportedV2 = null,
 identifier: std.ArrayList(u8) = .empty,
 /// The shape the pointer takes over the window.
 cursor: zui.backend.Cursor = .default,
+/// Whether the window's user types, which hides the pointer over it until
+/// it moves.
+is_cursor_hidden: bool = false,
 /// What the window asks of the input method. Null keeps it off.
 text_input: ?input.TextInput = null,
 /// What the window asks of the compositor behind its page.
@@ -228,6 +234,7 @@ pub fn destroy(window: *Window) void {
     window.backdrop.deinit();
     window.identifier.deinit(connection.gpa);
     if (window.frame_callback) |callback| callback.destroy();
+    window.presentation.deinit();
     if (window.fill_buffer) |buffer| buffer.destroy();
     if (window.fractional_scale) |object| object.destroy();
     if (window.viewport) |object| object.destroy();
@@ -320,6 +327,7 @@ fn askFrame(window: *Window) Allocator.Error!void {
     listen(callback, window, onFrame);
     window.frame_callback = callback;
     window.is_frame_committed = false;
+    try Presentation.request(window);
 }
 
 /// The identifier by which the desktop portal puts a dialog above the
@@ -412,6 +420,15 @@ pub fn wake(window: *Window) void {
 /// compositor without that protocol keeps its own image.
 pub fn setCursor(window: *Window, shape: zui.backend.Cursor) void {
     window.cursor = shape;
+    // A hidden pointer takes the shape when it shows again.
+    if (!window.is_cursor_hidden) window.connection.seat.showCursor(window);
+}
+
+/// Hides the pointer while it is over the window, as a text field does
+/// while its user types, or shows it again in the shape `setCursor` gave
+/// it.
+pub fn setCursorHidden(window: *Window, is_hidden: bool) void {
+    window.is_cursor_hidden = is_hidden;
     window.connection.seat.showCursor(window);
 }
 

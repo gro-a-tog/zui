@@ -53,6 +53,9 @@ pub const Delivery = union(enum) {
     wake: ?u32,
     /// A timer that a view declared came due.
     timer: timer.Fired,
+    /// A keystroke, for the views whose bodies watch every keystroke, as
+    /// Keyboard.zig shows them.
+    keystroke: input.Watched,
 };
 
 /// Runs the bodies on the path from the root to view `target` in event
@@ -209,7 +212,7 @@ test "a click on a counter's button raises its count by one, and the next frame 
     try testing.expectEqual(3, log.runs['c']);
     // The button's hover look is written when the pointer comes, and again
     // after the paint that left it at rest.
-    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 1, .records_patched = 2, .event_passes = 1, .event_views = 1 }, window.core.stats);
+    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .elements_laid_out = 3, .segments_painted = 1, .placements = 1, .records_patched = 2, .event_passes = 1, .event_views = 1 }, window.core.stats);
     {
         const records = try window.renderer.records(gpa);
         defer gpa.free(records);
@@ -221,7 +224,7 @@ test "a click on a counter's button raises its count by one, and the next frame 
     try click(&window, 20, 30);
     try click(&window, 20, 30);
     try window.frame();
-    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 1, .records_patched = 1, .event_passes = 2, .event_views = 2 }, window.core.stats);
+    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .elements_laid_out = 3, .segments_painted = 1, .placements = 1, .records_patched = 1, .event_passes = 2, .event_views = 2 }, window.core.stats);
     const records = try window.renderer.records(gpa);
     defer gpa.free(records);
     try testing.expectEqual(30, records[0].rect.w);
@@ -278,7 +281,7 @@ test "a click in a child view runs only the bodies on the path to it" {
     // as they were, so it does not.
     try testing.expectEqual([3]u32{ 3, 1, 3 }, .{ log.runs['r'], log.runs['a'], log.runs['b'] });
     // The root paints nothing, so only the rows are placed.
-    try testing.expectEqual(FrameStats{ .views_rendered = 2, .layouts = 2, .segments_painted = 2, .placements = 2, .records_patched = 2, .event_passes = 1, .event_views = 2 }, window.core.stats);
+    try testing.expectEqual(FrameStats{ .views_rendered = 2, .layouts = 2, .elements_laid_out = 6, .segments_painted = 2, .placements = 2, .records_patched = 2, .event_passes = 1, .event_views = 2 }, window.core.stats);
 
     const records = try window.renderer.records(gpa);
     defer gpa.free(records);
@@ -617,7 +620,7 @@ test "a wake whose body declares what it declared before draws no frame, and one
     try postRoot(&window, &inbox);
     try window.frame();
     try testing.expectEqual(2, window.renderer.draws);
-    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 1, .event_passes = 1, .event_views = 1 }, window.core.stats);
+    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .elements_laid_out = 2, .segments_painted = 1, .placements = 1, .event_passes = 1, .event_views = 1 }, window.core.stats);
     try testing.expectEqualStrings("7", window.core.tapeOf(Core.root).bytes.items);
 
     // Nothing changed since: the body runs, declares what it declared, and
@@ -816,7 +819,7 @@ test "a render that invalidate asks for, or that new props start, lays out as it
     window.invalidate();
     try window.frame();
     try testing.expectEqual(2, window.renderer.draws);
-    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 1 }, window.core.stats);
+    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .elements_laid_out = 2, .segments_painted = 1, .placements = 1 }, window.core.stats);
     // No view that no event pass reached has a spare tape.
     try testing.expectEqual(null, window.core.spares.items[Core.root].tape);
 }

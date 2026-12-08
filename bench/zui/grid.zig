@@ -399,7 +399,7 @@ test "rebuild renders every view" {
         window.invalidate();
         try window.frame();
         try testing.expectEqual(window.core.by_key.count(), window.core.stats.views_rendered);
-        try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 1 }, window.core.stats);
+        try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .elements_laid_out = 1051, .segments_painted = 1, .placements = 1 }, window.core.stats);
         const records = try window.renderer.records(gpa);
         defer gpa.free(records);
         try testing.expect(matches(&state, records, false));
@@ -417,7 +417,7 @@ test "rebuild renders every view when each row is a view as well" {
         window.invalidate();
         try window.frame();
         try testing.expectEqual(51, window.core.by_key.count());
-        try testing.expectEqual(FrameStats{ .views_rendered = 51, .layouts = 51, .segments_painted = 51, .placements = 50 }, window.core.stats);
+        try testing.expectEqual(FrameStats{ .views_rendered = 51, .layouts = 51, .elements_laid_out = 1101, .segments_painted = 51, .placements = 50 }, window.core.stats);
     }
 }
 
@@ -435,7 +435,7 @@ test "one-cell renders the root and one row" {
         state.advance(.one_cell, frame);
         window.invalidate();
         try window.frame();
-        try testing.expectEqual(FrameStats{ .views_rendered = 2, .layouts = 2, .segments_painted = 2, .placements = 50 }, window.core.stats);
+        try testing.expectEqual(FrameStats{ .views_rendered = 2, .layouts = 2, .elements_laid_out = 72, .segments_painted = 2, .placements = 50 }, window.core.stats);
         // Frames 0 and 1 change the first row, whose segment is the second.
         try testing.expectEqual(frame < 20, segments[1].generation != generation);
         const records = try window.renderer.records(gpa);
@@ -461,7 +461,7 @@ test "text shows a label in every cell, 5,300 glyphs in all, and a warm frame as
         state.advance(.text, frame);
         window.invalidate();
         try window.frame();
-        try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 1 }, window.core.stats);
+        try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .elements_laid_out = 2051, .segments_painted = 1, .placements = 1 }, window.core.stats);
 
         const records = try window.renderer.records(gpa);
         defer gpa.free(records);

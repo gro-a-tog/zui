@@ -343,7 +343,7 @@ pub fn windowDisplays(ui: *Ui) DisplaySet {
 
 /// Whether the event this body runs for is a request to close its window.
 /// Only the root's body sees it. False whenever the body runs to render.
-pub fn wasCloseRequested(ui: *const Ui) bool {
+pub fn wasCloseRequested(ui: *Ui) bool {
     return ui.wasAction(actions.close);
 }
 
