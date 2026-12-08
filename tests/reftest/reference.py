@@ -4,7 +4,9 @@ usage: reference.py <out-dir> <font-dir> <test.html>...
 
 Each page is loaded in a WebKit view of 400 by 300 pixels at scale 1, with
 `<font-dir>` as its base, so that `url("InterVariable.ttf")` in its
-`@font-face` finds the typeface zui draws with. Once the page and its fonts
+`@font-face` finds the typeface zui draws with. A `url()` of a font file
+that the page's own directory holds is given as that file's URI, so that a
+page of fonts reads the same files its test hands zui. Once the page and its fonts
 have loaded, the view's visible region goes to `<out-dir>/<name>.png`, where
 `<name>` is the directory that holds the page, with the page's selection
 drawn, which a snapshot leaves out unless asked.
@@ -43,6 +45,7 @@ desktop.
 """
 
 import os
+import pathlib
 import re
 import sys
 
@@ -51,6 +54,21 @@ HEIGHT = 300
 INPUT = re.compile(r'<meta name="input" content="([^"]*)">')
 SIZES = re.compile(r'<meta name="sizes" content="([^"]*)">')
 PREFERS = re.compile(r'<meta name="prefers" content="([^"]*)">')
+PAGE_FONT = re.compile(r'url\("([^"/:]+\.(?:ttf|otf))"\)')
+
+
+def page_fonts(path, text):
+    """The page's text with each `url()` of a font file in its own
+    directory given as that file's URI."""
+    directory = os.path.dirname(os.path.abspath(path))
+
+    def uri(found):
+        file = os.path.join(directory, found.group(1))
+        if not os.path.isfile(file):
+            return found.group(0)
+        return f'url("{pathlib.Path(file).as_uri()}")'
+
+    return PAGE_FONT.sub(uri, text)
 
 
 def jobs_of(path):
@@ -249,7 +267,7 @@ def main():
             text = page.read()
         found = INPUT.search(text)
         state["steps"] = [step.strip() for step in found.group(1).split(";") if step.strip()] if found else []
-        view.load_html(text, base_uri)
+        view.load_html(page_fonts(path, text), base_uri)
 
     def on_load_changed(_view, event):
         if event != WebKit2.LoadEvent.FINISHED:

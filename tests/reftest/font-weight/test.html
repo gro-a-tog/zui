@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Inter is a variable font, which takes each weight on its axis. Roboto
+   here has a regular face and a bold one, and a weight between them takes
+   the face that css-fonts-4 §5.2 picks: 300 and 500 the regular, 600 and
+   900 the bold. `bolder` and `lighter` step from the weight the parent
+   hands down, by the table of css-fonts-4 §2.2. */
+@font-face { font-family: Roboto; font-weight: 400; src: url("Roboto-Subset.ttf"); }
+@font-face { font-family: Roboto; font-weight: 700; src: url("Roboto-Bold-Subset.ttf"); }
+.row { flex-direction: row; padding: 10px; gap: 30px; font-size: 16px }
+.column { gap: 6px }
+/* A width of its own, so that the second column starts at the same pixel
+   whatever fraction the widest line of the first measures. */
+.inter { width: 150px }
+.roboto { font-family: Roboto }
+.w100 { font-weight: 100 }
+.w200 { font-weight: 200 }
+.w300 { font-weight: 300 }
+.w400 { font-weight: 400 }
+.w500 { font-weight: 500 }
+.w600 { font-weight: 600 }
+.w700 { font-weight: 700 }
+.w800 { font-weight: 800 }
+.w900 { font-weight: 900 }
+.bolder { font-weight: bolder }
+.lighter { font-weight: lighter }
+</style>
+<div class="row">
+<div class="column inter">
+<p class="w100">Inter weight 100</p>
+<p class="w200">Inter weight 200</p>
+<p class="w300">Inter weight 300</p>
+<p class="w400">Inter weight 400</p>
+<p class="w500">Inter weight 500</p>
+<p class="w600">Inter weight 600</p>
+<p class="w700">Inter weight 700</p>
+<p class="w800">Inter weight 800</p>
+<p class="w900">Inter weight 900</p>
+</div>
+<div class="column roboto">
+<p class="w300">Roboto 300</p>
+<p class="w400">Roboto 400</p>
+<p class="w500">Roboto 500</p>
+<p class="w600">Roboto 600</p>
+<p class="w700">Roboto 700</p>
+<p class="w900">Roboto 900</p>
+<div class="w400"><p class="bolder">Bolder of 400</p></div>
+<div class="w700"><p class="lighter">Lighter of 700</p></div>
+</div>
+</div>

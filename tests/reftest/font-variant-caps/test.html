@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Roboto has small capitals of its own, `smcp` and `c2sc`. Each line that
+   asks for them by `font-variant-caps` is followed by one that asks for
+   the same features by `font-feature-settings`, which no browser makes
+   up, so the two lines show whether the small capitals are the font's. */
+@font-face { font-family: Roboto; src: url("Roboto-Subset.ttf"); }
+.column { padding: 10px; gap: 8px; font-family: Roboto; font-size: 20px }
+.small-caps { font-variant-caps: small-caps }
+.smcp { font-feature-settings: "smcp" }
+.all-small-caps { font-variant-caps: all-small-caps }
+.c2sc { font-feature-settings: "smcp", "c2sc" }
+.shorthand { font-variant: small-caps oldstyle-nums }
+</style>
+<div class="column">
+<p class="small-caps">Small Capitals 1170</p>
+<p class="smcp">Small Capitals 1170</p>
+<p class="all-small-caps">All Small Capitals</p>
+<p class="c2sc">All Small Capitals</p>
+<p class="shorthand">Shorthand 0123456789</p>
+</div>

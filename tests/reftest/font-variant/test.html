@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Roboto has the ligatures fi, fl and ff, small capitals, and figures in
+   old style and of one width. Each property turns its features on or off
+   in HarfBuzz, and a letter spacing other than zero turns the optional
+   ligatures off, as css-text-3 §8.2 asks. `font-variant-caps` has a page
+   of its own, font-variant-caps. */
+@font-face { font-family: Roboto; src: url("Roboto-Subset.ttf"); }
+.column { padding: 10px; gap: 6px; font-family: Roboto; font-size: 20px }
+.no-ligatures { font-variant-ligatures: none }
+.old-style { font-variant-numeric: oldstyle-nums }
+.tabular { font-variant-numeric: tabular-nums }
+.spaced { letter-spacing: 3px }
+.settings { font-feature-settings: "liga" 0, "smcp" }
+.shorthand { font-variant: oldstyle-nums no-common-ligatures }
+</style>
+<div class="column">
+<p>office fluffy fish 1170</p>
+<p class="no-ligatures">office fluffy fish 1170</p>
+<p class="old-style">Old style 0123456789</p>
+<p class="tabular">Tabular 1111 and 7070</p>
+<p class="spaced">office fluffy fish</p>
+<p class="settings">office fluffy fish</p>
+<p class="shorthand">Shorthand office 0123456789</p>
+</div>
