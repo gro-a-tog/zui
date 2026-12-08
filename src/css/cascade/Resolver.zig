@@ -430,7 +430,7 @@ pub fn valueOf(compiled: classes.Compiled, property: Style.Property) ?Style.Valu
 /// a grid's, or the images of layers, whose stops and URLs are there.
 fn holdsLists(value: Style.Value) bool {
     return switch (value) {
-        .tracks, .areas, .track_sizes, .images => true,
+        .tracks, .areas, .track_sizes, .images, .text_shadows => true,
         else => false,
     };
 }

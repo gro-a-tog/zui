@@ -1,11 +1,8 @@
-//! Bullets in disc, circle and square, a marker of a string, and a
-//! `::marker` that takes its own color, size and content, in a sheet read
-//! at run time.
+//! Bullets in disc, circle and square drawn as shapes, a marker of a
+//! string, and a `::marker` that takes its own color, size and content, in
+//! a sheet read at run time.
 
 const zui = @import("zui");
-
-pub const known_difference = "WebKit paints disc, circle and square as shapes of its own size and place, where zui writes the symbols U+2022, U+25E6 and U+25AA " ++
-    "that css-counter-styles-3 gives those styles; the marker of a string, the content of a ::marker and their colors match (.audit/probes/list-counters/README.md)";
 
 fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     return comptime list: {
