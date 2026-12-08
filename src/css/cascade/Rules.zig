@@ -79,6 +79,8 @@ const Allocator = std.mem.Allocator;
 const classes = @import("../classes.zig");
 const Diagnostics = @import("../Diagnostics.zig");
 const grid = @import("../../layout/grid.zig");
+const check = @import("../match/check.zig");
+const Core = @import("../../Window.zig");
 const Index = @import("../match/Index.zig");
 const MovingLayers = @import("MovingLayers.zig");
 const scope = @import("../match/scope.zig");
@@ -90,6 +92,7 @@ const Style = @import("Style.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const tokenizer = @import("../tokenizer.zig");
+const tree = @import("../tree.zig");
 const css_values = @import("../values.zig");
 const Token = tokenizer.Token;
 const Rules = @This();
@@ -734,6 +737,27 @@ const MediaOpen = struct {
         return true;
     }
 };
+
+/// The element whose style ranks are read for, and the window it is in.
+/// An entry of a rule inside `@scope` ranks by how near its scoping root
+/// stands to the element.
+pub const Subject = struct {
+    core: *const Core,
+    element: tree.Element,
+};
+
+/// The ranks of entry `entry` where it matches `subject`: those `ranks`
+/// keeps, with the proximity of the scoping root for an entry of a rule
+/// inside `@scope` (css-cascade-6 §cascade-proximity). With no subject,
+/// those `ranks` keeps.
+pub fn ranksAt(rules: *const Rules, entry: u32, subject: ?Subject) Ranks {
+    const ranks = rules.ranks[entry];
+    if (rules.index.scopes.len == 0 or rules.index.scopeOf(rules.index.entries[entry].rule) == Index.none) return ranks;
+    const at = subject orelse return ranks;
+    var context: check.Context = .init(at.core, &rules.index);
+    const steps = context.proximityOf(entry, at.element) orelse return ranks;
+    return ranks.near(steps);
+}
 
 /// The innermost gate around the rule of entry `entry`, or `Gates.none`.
 pub fn gateOf(rules: *const Rules, entry: u32) u32 {

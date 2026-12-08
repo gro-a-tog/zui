@@ -105,7 +105,6 @@ const animation = @import("../../animation.zig");
 const layers = @import("../../scene/layers.zig");
 const Diagnostics = @import("../Diagnostics.zig");
 const Index = @import("../match/Index.zig");
-const check = @import("../match/check.zig");
 const Input = @import("../match/Input.zig");
 const Matched = @import("../match/Matched.zig");
 const Declared = @import("../invalidate/Declared.zig");
@@ -1442,7 +1441,7 @@ fn customValueOf(styles: *const Styles, core: *const Core, element: tree.Element
             if (customs.len == 0) continue;
             const gate = rules.gateOf(entry);
             if (gate != query.Gates.none and !rules.gates.isOpen(gate, styles.media_open, &finder)) continue;
-            const ranks = rules.ranks[entry];
+            const ranks = rules.ranksAt(entry, .{ .core = core, .element = current });
             for (customs) |custom| {
                 if (!std.mem.eql(u8, rules.sheet.tokenText(custom.name), name)) continue;
                 var rank = if (custom.is_important) ranks.important else ranks.normal;
@@ -1489,12 +1488,12 @@ fn orderQueried(node: u32, record: Queried) std.math.Order {
 /// `container` among `entries` make of an element, each longhand taken
 /// from the declaration of the largest rank, or null when it is no query
 /// container.
-fn containerOf(rules: *const Rules, entries: []const u32) ?query.Container {
+fn containerOf(rules: *const Rules, entries: []const u32, subject: Rules.Subject) ?query.Container {
     if (rules.container_applications.len == 0) return null;
     var kind: ?struct { Rules.Rank, query.Container } = null;
     var names: ?struct { Rules.Rank, query.Container } = null;
     for (entries) |entry| {
-        const ranks = rules.ranks[entry];
+        const ranks = rules.ranksAt(entry, subject);
         for (rules.containersOf(entry)) |application| {
             var rank = if (application.is_important) ranks.important else ranks.normal;
             rank.order = application.order;
@@ -1513,12 +1512,12 @@ fn containerOf(rules: *const Rules, entries: []const u32) ?query.Container {
 /// each declaration taken by its rank, with what the kind of `container`
 /// implies (css-contain-3 §containment-size, css-conditional-5
 /// §container-type).
-fn containmentOf(rules: *const Rules, entries: []const u32, container: ?query.Container) Tape.Flexbox.Contain {
+fn containmentOf(rules: *const Rules, entries: []const u32, container: ?query.Container, subject: Rules.Subject) Tape.Flexbox.Contain {
     const kind: query.Container.Kind = if (container) |found| found.kind else .normal;
     if (rules.container_applications.len == 0) return .none;
     var contain: ?struct { Rules.Rank, Tape.Flexbox.Contain } = null;
     for (entries) |entry| {
-        const ranks = rules.ranks[entry];
+        const ranks = rules.ranksAt(entry, subject);
         for (rules.containersOf(entry)) |application| {
             if (!application.sets_contain) continue;
             var rank = if (application.is_important) ranks.important else ranks.normal;
@@ -1769,11 +1768,11 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         const takes_align = tracks_align and entries.len == 0 and outer_align != .start and isParagraph(tape, node);
         const own_customs = try styles.stepCustoms(core, element, entries, outer_customs);
         view.customs.items[node] = own_customs;
-        const container = containerOf(&styles.rules, entries);
+        const container = containerOf(&styles.rules, entries, .{ .core = core, .element = element });
         if (container) |found| {
             try view.containers.append(gpa, .{ .node = node, .container = found, .size = sizeOf(core, row, view, node) });
         }
-        const contain = containmentOf(&styles.rules, entries, container);
+        const contain = containmentOf(&styles.rules, entries, container, .{ .core = core, .element = element });
         var looks: ?state_looks.Looks = null;
         var pointer: ?Pointer = null;
         // What the cascade aligned the element to, when a rule names it.
@@ -1826,7 +1825,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                     styles.has_followers = true;
                 }
                 own = try ownOf(styles.rare.allocator(), core, element, outer, attached, computed);
-                const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items);
+                const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items, .{ .core = core, .element = element });
                 if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list);
                 if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform, .starting = moves.starting });
             }
@@ -2542,10 +2541,10 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     // A custom property inherits, so a change of the element's reaches
     // every element inside it.
     if (own_customs != view.customs.items[node]) return styles.restyleView(core, row);
-    const container = containerOf(&styles.rules, entries);
+    const container = containerOf(&styles.rules, entries, .{ .core = core, .element = element });
     const has_new_container = try setContainer(gpa, core, row, view, node, container);
     if (has_new_container) styles.has_container_change = true;
-    const contain = containmentOf(&styles.rules, entries, container);
+    const contain = containmentOf(&styles.rules, entries, container, .{ .core = core, .element = element });
     var styled: state_looks.Styled = undefined;
     var own = attached;
     var applicable: []const u32 = &.{};
@@ -2589,7 +2588,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     });
     // The transitions the element's new values call for start as a body's
     // change starts them.
-    try styles.setMotions(core, row, node, try styles.motions.resolve(gpa, &styles.rules, applicable));
+    try styles.setMotions(core, row, node, try styles.motions.resolve(gpa, &styles.rules, applicable, .{ .core = core, .element = element }));
     const group = if (std.meta.eql(own, style.Inherited{})) outer else try core.groups.step(gpa, outer, own);
     if (group != view.groups.items[node]) return styles.restyleView(core, row);
     // Only a rule that sets a margin, a flex field, a containment or
@@ -3062,7 +3061,7 @@ fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entrie
     styles.own_ranks.clearRetainingCapacity();
     for (entries) |entry| {
         if (!rules.index.entries[entry].requires.subsetOf(now)) continue;
-        const ranks = rules.ranks[entry];
+        const ranks = rules.ranksAt(entry, .{ .core = core, .element = element });
         for (rules.customsOf(entry)) |custom| {
             var rank = if (custom.is_important) ranks.important else ranks.normal;
             rank.order = custom.order;
@@ -3100,8 +3099,8 @@ fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entrie
                 i += 1;
                 continue;
             },
-            .revert_layer => customBelow(styles, entries, now, own.name, if (is_attached) Rules.Rank.attached else Rules.Rank.layerStart(winner.rank.normalLayer()), null),
-            .revert_rule => customBelow(styles, entries, now, own.name, winner.rank, if (is_attached) null else winner.rule),
+            .revert_layer => customBelow(styles, .{ .core = core, .element = element }, entries, now, own.name, if (is_attached) Rules.Rank.attached else Rules.Rank.layerStart(winner.rank.normalLayer()), null),
+            .revert_rule => customBelow(styles, .{ .core = core, .element = element }, entries, now, own.name, winner.rank, if (is_attached) null else winner.rule),
             else => null,
         };
         if (below) |found| {
@@ -3125,7 +3124,7 @@ fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entrie
 fn followCustomMotions(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, outer: Customs.Map, target: Customs.Map) Allocator.Error!Customs.Map {
     const gpa = core.gpa;
     const motions = &styles.custom_motions;
-    const built = try styles.motions.resolve(gpa, &styles.rules, entries);
+    const built = try styles.motions.resolve(gpa, &styles.rules, entries, .{ .core = core, .element = element });
     const place: CustomMotions.Place = .{
         .element = core.views.items(.tape)[element.view].nodes.items(.key)[element.node],
         .view = core.views.items(.key)[element.view],
@@ -3236,15 +3235,15 @@ const max_declared_customs = 64;
 const CustomDeclaration = struct { value: []const Token, rank: Rules.Rank, rule: u32 };
 
 /// The declaration of the custom property `name` of the largest rank below
-/// `ceiling` among `entries` that apply in the states `now`, leaving out
-/// those of the style rule `outside`.
-fn customBelow(styles: *const Styles, entries: []const u32, now: Input.States, name: []const u8, ceiling: Rules.Rank, outside: ?u32) ?CustomDeclaration {
+/// `ceiling` among `entries` that apply to `subject` in the states `now`,
+/// leaving out those of the style rule `outside`.
+fn customBelow(styles: *const Styles, subject: Rules.Subject, entries: []const u32, now: Input.States, name: []const u8, ceiling: Rules.Rank, outside: ?u32) ?CustomDeclaration {
     const rules = &styles.rules;
     var best: ?CustomDeclaration = null;
     for (entries) |entry| {
         const rule = rules.index.entries[entry].rule;
         if (!rules.index.entries[entry].requires.subsetOf(now) or rule == outside) continue;
-        const ranks = rules.ranks[entry];
+        const ranks = rules.ranksAt(entry, subject);
         for (rules.customsOf(entry)) |custom| {
             if (!css_values.eqlCustomName(rules.sheet.tokenText(custom.name), name)) continue;
             var rank = if (custom.is_important) ranks.important else ranks.normal;
@@ -3505,20 +3504,9 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style
 /// of `parent` matched it under. Out of line, as few sheets hold `@scope`.
 noinline fn offerScoped(rules: *const Rules, entries: []const u32, parent: *const Parent, winners: *Winners) void {
     for (entries) |entry| {
-        const ranks = ranksFor(rules, entry, parent);
+        const ranks = rules.ranksAt(entry, .{ .core = parent.core, .element = parent.element });
         for (rules.applicationsOf(entry)) |application| winners.offer(application.property, ranks.of(application), application.value);
     }
-}
-
-/// The ranks of `entry` where it matches the element of `parent`: those
-/// `rules` keeps, with the proximity of the scoping root for an entry of
-/// a rule inside `@scope` (css-cascade-6 §cascade-proximity).
-fn ranksFor(rules: *const Rules, entry: u32, parent: *const Parent) Rules.Ranks {
-    const ranks = rules.ranks[entry];
-    if (rules.index.scopes.len == 0 or rules.index.scopeOf(rules.index.entries[entry].rule) == Index.none) return ranks;
-    var context: check.Context = .init(parent.core, &rules.index);
-    const steps = context.proximityOf(entry, parent.element) orelse return ranks;
-    return ranks.near(steps);
 }
 
 /// Finishes the cascade of an element that asked `own` of it: puts back
@@ -3637,7 +3625,7 @@ fn winnerBelow(rules: *const Rules, entries: []const u32, property: Style.Proper
     var below: Winners = .{};
     for (entries) |entry| {
         if (outside) |rule| if (rules.index.entries[entry].rule == rule) continue;
-        const ranks = ranksFor(rules, entry, parent);
+        const ranks = rules.ranksAt(entry, .{ .core = parent.core, .element = parent.element });
         for (rules.applicationsOf(entry)) |application| {
             if (application.property != property) continue;
             const candidate = ranks.of(application);
@@ -3653,7 +3641,7 @@ fn winnerBelow(rules: *const Rules, entries: []const u32, property: Style.Proper
 /// `entries`.
 fn ruleOf(rules: *const Rules, entries: []const u32, property: Style.Property, rank: Rules.Rank, parent: *const Parent) ?u32 {
     for (entries) |entry| {
-        const ranks = ranksFor(rules, entry, parent);
+        const ranks = rules.ranksAt(entry, .{ .core = parent.core, .element = parent.element });
         for (rules.applicationsOf(entry)) |application| {
             if (application.property == property and @backingInt(ranks.of(application)) == @backingInt(rank)) return rules.index.entries[entry].rule;
         }
