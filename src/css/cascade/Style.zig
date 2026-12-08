@@ -1070,9 +1070,12 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
     // What the element paints now, whose lists a motion's next layers take
     // the place of (`MovingLayers`).
     const painting: ?Tape.Effect = if (tape.decorOf(node)) |index| tape.decors.items[index].effect else null;
-    if (l.background_image.len != 0) {
+    // css-backgrounds-3 §background-image: no image is one layer of
+    // `none`, whose clip still clips the color.
+    const images = if (l.background_image.len != 0) l.background_image else if (l.background_clip.len != 0) classes.blank_images else &.{};
+    if (images.len != 0) {
         const made = classes.layersOf(&layers, .{
-            .images = l.background_image[0..@min(l.background_image.len, layers.len)],
+            .images = images[0..@min(images.len, layers.len)],
             .sizes = l.background_size,
             .positions = l.background_position,
             .positions_x = l.background_position_x,

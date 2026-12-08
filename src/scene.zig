@@ -2433,9 +2433,7 @@ fn paintTape(
         // A run paints inside one set of elements with an opacity, so every
         // record it painted takes the same alpha, once. What closes a group
         // takes none, since its mask is not faded.
-        if (decorated and runs.alpha != 1 and run.kind != .ungroup) {
-            for (segment.records.items[first..]) |*record| record.* = record.faded(runs.alpha);
-        }
+        if (decorated and runs.alpha != 1 and run.kind != .ungroup) fadeRecords(segment.records.items[first..], runs.alpha);
     }
     // The hit test passes over a view whose bounds leave a point out.
     for (tape.targets.items) |target| {
@@ -2498,7 +2496,7 @@ noinline fn paintDecorated(
     var drawn: ?Rect = undefined;
     if (groups and decor.isGroup()) try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[run.decor]);
     if (hasOwnEffect(decor.effect)) {
-        drawn = try appendEffect(scene, gpa, &system.atlas, segment, rect, nodes.items(.paint)[n], nodes.items(.layout)[n].padding, decor, run.has_look);
+        drawn = try appendEffect(scene, gpa, system, frame, tape, segment, index, n, rect, nodes.items(.paint)[n], nodes.items(.layout)[n].padding, decor, run.has_look);
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
         if (run.has_look and decor.effect.more_shadows_len != 0) passLaterShadows(tape, n, decor.effect);
     } else {
@@ -2598,20 +2596,26 @@ fn hasOwnEffect(effect: Tape.Effect) bool {
 /// every other side is hidden. With `always`, the quad is there even when
 /// it shows nothing, for a look to rewrite. The shadows past the first are
 /// marked with `Record.later_flag`, so that a look finds its element's own
-/// records past them, as `repaint` does.
+/// records past them, as `repaint` does. The element is `n` of `tape`, in
+/// the segment `index`, whose texts `system` paints into the mask of the
+/// layers that clip to them.
 /// Returns a rectangle that holds what the records draw, or null when
 /// there are none.
 fn appendEffect(
     scene: *Scene,
     gpa: Allocator,
-    atlas: *@import("text/Atlas.zig"),
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
     segment: *Segment,
+    index: u32,
+    n: usize,
     rect: Rect,
     look: Tape.Paint,
     insets: geometry.Edges,
     decor: Tape.Decor,
     always: bool,
-) Allocator.Error!?Rect {
+) @TypeOf(system.*).Error!?Rect {
     const effect = decor.effect;
     const records = &segment.records;
     const more = effect.moreShadows();
@@ -2635,7 +2639,7 @@ fn appendEffect(
     }
     const has_layers = effect.backgrounds.len != 0;
     var quad: EffectQuad = .of(effect, has_inset, insets, scene.scale);
-    const pictures: layers.Pictures = .{ .target = scene, .atlas = atlas };
+    const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas };
     const imaged: ?style.BorderImage = if (effect.images) |images| images.border else null;
     if (imaged) |border| quad.is_imaged = border_image.isReady(pictures, border);
     const has_border = quad.showsBorder(look);
@@ -2656,7 +2660,11 @@ fn appendEffect(
         appendSides(records, rect, look, effect, false);
     }
     if (has_layers) {
-        if (try layers.append(gpa, records, pictures, boxes, effect.backgrounds)) |layer_rect| {
+        const painted = if (isClippedToText(effect.backgrounds))
+            try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, boxes, effect.backgrounds, look.background)
+        else
+            try layers.append(gpa, records, pictures, boxes, effect.backgrounds);
+        if (painted) |layer_rect| {
             drawn = if (drawn) |inside| hull(inside, layer_rect) else layer_rect;
         }
     }
@@ -2706,6 +2714,141 @@ fn appendEffect(
         }
     }
     return drawn;
+}
+
+/// Whether a layer of `backgrounds` clips to the text, as
+/// css-backgrounds-4 §background-clip's `text` does.
+fn isClippedToText(backgrounds: []const style.Background) bool {
+    for (backgrounds) |layer| {
+        if (layer.clip == .text) return true;
+    }
+    return false;
+}
+
+/// Appends the layers `backgrounds` of element `n` of `tape`, painted in
+/// `boxes`, from the last to the first, as `layers.append` does, but each
+/// run of layers that clip to the text in an effect group of its own,
+/// whose mask is the glyphs of the texts of the element and its
+/// descendants, as css-backgrounds-4 §background-clip clips them to the
+/// "geometry of the text". `color` is the element's background color,
+/// which paints in the group of the bottom layer when that one clips to
+/// the text, as css-backgrounds-3 §background-color clips it. Returns a
+/// rectangle that holds what the records draw, or null.
+noinline fn appendClippedToText(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    index: u32,
+    n: usize,
+    boxes: layers.Boxes,
+    backgrounds: []const style.Background,
+    color: Color,
+) @TypeOf(system.*).Error!?Rect {
+    const records = &segment.records;
+    const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas };
+    const nodes = tape.nodes.slice();
+    const room = 3 + nodes.len - n + tape.decors.items.len;
+    var drawn: ?Rect = null;
+    var end = backgrounds.len;
+    while (end > 0) {
+        const is_text = backgrounds[end - 1].clip == .text;
+        var start = end - 1;
+        while (start > 0 and (backgrounds[start - 1].clip == .text) == is_text) start -= 1;
+        const run = backgrounds[start..end];
+        defer end = start;
+        if (!is_text) {
+            if (try layers.append(gpa, records, pictures, boxes, run)) |rect| drawn = if (drawn) |inside| hull(inside, rect) else rect;
+            continue;
+        }
+        if (scene.effects.items.len <= index) try scene.effects.appendNTimes(gpa, .{}, index + 1 - scene.effects.items.len);
+        const groups = &scene.effects.items[index].groups;
+        const box = boxes.border;
+        try groups.append(gpa, .{ .box = box, .radii = .{} });
+        const group: u32 = @intCast(groups.items.len - 1);
+        try records.ensureTotalCapacity(gpa, records.items.len + room);
+        const open = records.items.len;
+        records.appendAssumeCapacity(.group(group, box, .open));
+        if (end == backgrounds.len and color.a != 0) {
+            records.appendAssumeCapacity(.quad(.{ .rect = boxes.clipOf(.text), .background = color, .corner_radii = boxes.radiiOf(.text) }));
+        }
+        _ = try layers.append(gpa, records, pictures, boxes, run);
+        try records.ensureTotalCapacity(gpa, records.items.len + room);
+        records.appendAssumeCapacity(.maskLayer(group, box, .{}));
+        try appendTextMask(scene, gpa, system, frame, tape, segment, n);
+        try records.ensureTotalCapacity(gpa, records.items.len + room);
+        records.appendAssumeCapacity(.group(group, box, .close));
+        // The glyphs cut the layers to the border box and to themselves.
+        var bounds: ?Rect = null;
+        for (records.items[open + 1 ..]) |record| {
+            if (record.kind != .glyph and record.kind != .image) continue;
+            const glyph = intersect(drawnRect(record), box);
+            if (glyph.w > 0 and glyph.h > 0) bounds = if (bounds) |inside| hull(inside, glyph) else glyph;
+        }
+        records.items[open].rect = bounds orelse .{ .x = box.x, .y = box.y, .w = 0, .h = 0 };
+        if (bounds) |rect| drawn = if (drawn) |inside| hull(inside, rect) else rect;
+    }
+    try records.ensureTotalCapacity(gpa, records.items.len + room);
+    return drawn;
+}
+
+/// Appends the glyphs of the texts of element `n` of `tape` and its
+/// descendants that layout shows, opaque, as the mask that cuts a layer
+/// clipped to the text: as `paintText` and `paintInlineText` paint them,
+/// but in white, since a text of `color: transparent` shows its layer all
+/// the same. The texts keep the records their own paint gives them.
+fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, tape: *Tape, segment: *Segment, n: usize) @TypeOf(system.*).Error!void {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const ends = nodes.items(.end);
+    const hidden: []const u32 = if (tape.layout_scratch) |scratch| scratch.block.hidden.items else &.{};
+    var next_hidden: usize = 0;
+    var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = ends };
+    const first = segment.records.items.len;
+    var m = n;
+    while (m < ends[n]) {
+        while (next_hidden < hidden.len and hidden[next_hidden] < m) next_hidden += 1;
+        if (next_hidden < hidden.len and hidden[next_hidden] == m) {
+            m = ends[m];
+            continue;
+        }
+        defer m += 1;
+        if (kinds[m] != .text) continue;
+        if (paragraphs.find(m)) |p| {
+            const paragraph = paragraphs.declared[p].node;
+            // The first text of a paragraph paints nothing of its own, as
+            // `paintInlineText` says.
+            if (m == paragraph + 1) continue;
+            const box = nodes.items(.rect)[paragraph];
+            const padding = nodes.items(.layout)[paragraph].padding;
+            try text_element.paintRun(system, gpa, tape, p, @intCast(m), .{ .x = box.x + padding.left, .y = box.y + padding.top }, scene, &segment.records);
+        } else {
+            _ = try text_element.paint(system, gpa, tape, nodes.items(.payload)[m], nodes.items(.rect)[m], frame, scene, &segment.records);
+        }
+    }
+    const white: Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
+    for (segment.records.items[first..]) |*record| {
+        if (record.kind != .glyph and record.kind != .image) continue;
+        record.color = white;
+        if (record.kind == .glyph) record.padding &= ~Record.corrected_flag;
+    }
+}
+
+/// Fades each record of `records` by `alpha`, as a run inside elements
+/// with an opacity paints, but those that draw a layer of a group's mask,
+/// from its mask record to its close: the group's layers take the alpha,
+/// and a mask that took it too would count it twice.
+fn fadeRecords(records: []Record, alpha: f32) void {
+    var is_mask = false;
+    for (records) |*record| {
+        if (record.groupOf()) |mark| {
+            is_mask = mark.part == .mask;
+            continue;
+        }
+        if (!is_mask) record.* = record.faded(alpha);
+    }
 }
 
 /// What decides the boxes of the quad of an element with an effect that
@@ -2769,7 +2912,9 @@ pub const EffectQuad = struct {
         const border_apart = quad.isBorderApart(gradient);
         var drawn: Record.Quad = .{
             .rect = rect,
-            .background = look.background,
+            // A color clipped to the text paints in the group of the
+            // layers that are, as `appendClippedToText` draws it.
+            .background = if (quad.clip == .text) .transparent else look.background,
             .border_color = if (border_apart or quad.is_imaged) .transparent else look.border_color,
             .border_widths = if (quad.clip != null) .{} else look.border_widths,
             .corner_radii = look.radius,

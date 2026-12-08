@@ -616,6 +616,9 @@ pub const LayerLists = struct {
     is_mask: bool = false,
 };
 
+/// The images of a background that names none, one layer of `none`.
+pub const blank_images: []const style.paint.Image = &.{.none};
+
 /// The layers that `lists` make, one for each image, each taking the next
 /// of each other list, which repeats as often as the images need, into
 /// `out`, which has room for them, as `std.fmt.bufPrint` returns what it
@@ -2392,7 +2395,10 @@ const Builder = struct {
                 if (side != null) b.skipLonghand(entry, name);
             }
         }
-        if (l.background_image) |images| {
+        // css-backgrounds-3 §background-image: no image is one layer of
+        // `none`, whose clip still clips the color.
+        const background_images: ?[]const style.paint.Image = l.background_image orelse if (l.background_clip != null) blank_images else null;
+        if (background_images) |images| {
             var layers: [16]style.Background = undefined;
             const made = layersOf(&layers, backgroundLists(images, l));
             if (simpleGradient(made)) |gradient| {
