@@ -127,6 +127,7 @@ const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const firsts_cascade = @import("typographic.zig");
+const text_shadows = @import("text_shadows.zig");
 const classes = @import("../classes.zig");
 const geometry = @import("../../geometry.zig");
 const hit = @import("../../hit.zig");
@@ -483,6 +484,12 @@ const Sharing = struct {
         /// What its style asks of its target past the looks, or null for
         /// what it declared.
         pointer: ?Pointer = null,
+        /// The color that the lines of its decoration take, as `currentOf`
+        /// gives it. The cascade finds it once for the style, and each
+        /// sibling that shares the style shares its parent, and so the
+        /// color, so `put` reads it here and the walk over the elements
+        /// carries no color of its own.
+        current_color: Color = .transparent,
 
         const never = std.math.maxInt(u64);
 
@@ -545,6 +552,7 @@ const Sharing = struct {
     fn alone(sharing: *Sharing) *Shared {
         const slot = &sharing.lone;
         slot.writes_no_record = false;
+        slot.current_color = .transparent;
         return slot;
     }
 };
@@ -809,6 +817,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
         const styles = core.styles orelse return;
         if (styles.makesBoxes()) runAll(core, Core.root);
         styles.restoreAll(core);
+        text_shadows.forgetAll(core);
         styles.destroy(gpa);
         core.styles = null;
         // The texts and icons took what the sheet handed down.
@@ -875,7 +884,9 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
     styles.motions = next_motions;
     styles.sets.deinit(gpa);
     styles.sets = next_sets;
-    // The custom properties and contextual values point into the sheet.
+    // The custom properties and contextual values point into the sheet, and
+    // so do the texts' shadows.
+    text_shadows.forgetAll(core);
     styles.customs.reset(gpa);
     styles.resolver.reset(gpa);
     for (styles.views.items) |*view| {
@@ -1648,7 +1659,7 @@ fn isExtended(styles: *const Styles, core: *const Core, row: u32) bool {
     for (core.views.items(.tape)[row].inherited.items) |record| {
         if (!record.attached.eql(.empty)) return true;
     }
-    return false;
+    return text_shadows.isWriting(&styles.rules);
 }
 
 fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool) Allocator.Error!void {
@@ -1712,6 +1723,10 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // extended copy alone writes, and empties for a sheet that styles none.
     if (extended) try firsts_cascade.begin(styles, gpa, tape);
     const styles_firsts = extended and firsts_cascade.isStyling(styles);
+    // The shadows the elements give the texts, which only the extended copy
+    // writes.
+    const writes_shadows = extended and text_shadows.isWriting(&styles.rules);
+    if (writes_shadows) try text_shadows.begin(gpa, core, row);
     const groups = core.restyles.groups.items;
     const sources = core.restyles.sources.items;
     const base = core.handed.items[row].group;
@@ -1836,6 +1851,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 if (styles.rules.has_pictures) try loadPictures(core, row, node);
             }
             if (generated != null and try styles.writeGenerated(gpa, tape, view, node, content, has_run)) change = .layout;
+            if (writes_shadows) try text_shadows.note(gpa, tape, node, computed);
             // A record the sheet's direction added for this element goes
             // where the next one was to be read.
             next_record += tape.inherited.items.len - directions;
@@ -1862,7 +1878,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             // A view that this one handed other values before has them to
             // put back.
             const has_new_line = child < styles.views.items.len and if (extended) hasNewLine(&styles.views.items[child], view, node) else styles.views.items[child].handed_align != .start or styles.views.items[child].handed_direction != .left_to_right;
-            if ((is_handed or has_new_customs or has_new_line) and !styles.hasRun(core, child)) try inherit.queue(core, child);
+            const has_new_shadows = writes_shadows and text_shadows.isHandedNew(core, tape, node, child);
+            if ((is_handed or has_new_customs or has_new_line or has_new_shadows) and !styles.hasRun(core, child)) try inherit.queue(core, child);
         }
     }
     if (has_new_direction or (extended and (view.handed_direction != was_direction or view.handed_direction != .left_to_right))) {
@@ -1870,6 +1887,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         if (view.handed_direction != was_direction) change = .layout;
     }
     if (extended) change = change.max(firsts_cascade.finish(styles, tape));
+    if (writes_shadows) change = change.max(text_shadows.finish(tape));
     tape.spacings = core.groups.spacings;
     try view.groups.resize(gpa, nodes.len);
     @memcpy(view.groups.items, groups[0..nodes.len]);
@@ -1971,6 +1989,7 @@ fn shareOrCascade(
     const applicable = try styles.styleOne(core, entries, conditional, now, has_view_inside, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
+    slot.current_color = currentOf(&slot.styled.computed, &up);
     slot.applicable.clearRetainingCapacity();
     try slot.applicable.appendSlice(gpa, applicable);
     if (is_shareable) {
@@ -2052,6 +2071,7 @@ fn styleGenerated(
         },
     }
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
+    slot.current_color = currentOf(&slot.styled.computed, &up);
     return made;
 }
 
@@ -2551,9 +2571,12 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     const generated: ?Tape.Generated = if (styles.makesBoxes()) Tape.generatedOf(nodes, node) else null;
     var content: Generated.Content = .none;
     var use: Counters.Use = .none;
+    // What the body declared paints as it did, and needs no color.
+    var current_color: Color = .transparent;
     if (generated) |which| {
         const made = try styles.styleGenerated(core, element, which, parent, outer, entries, own_customs, &declared, attached);
         styled = made.shared.styled;
+        current_color = made.shared.current_color;
         applicable = made.shared.applicable.items;
         content = made.content;
         use = made.use;
@@ -2570,6 +2593,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         }
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and hasViewInside(core, element), &declared_style, &up, &styled);
         if (up.failure) |err| return err;
+        current_color = currentOf(&styled.computed, &up);
         // The markers of the list items inside read the list style that a
         // state's rule sets.
         if (styles.counters.is_active and styles.counters.hasStatedListStyle(&styles.rules, entries)) return styles.restyleView(core, row);
@@ -2609,7 +2633,18 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         }
     }
 
-    var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, is_records_restyled);
+    // A text shadow inherits, so a change of the element's reaches the
+    // views inside it.
+    const has_new_shadows = text_shadows.isWriting(&styles.rules) and try text_shadows.noteAlone(gpa, tape, node, &styled.computed);
+    // The whole restyle finds them as it left them, so the view is marked
+    // here.
+    if (has_new_shadows and hasViewInside(core, element)) {
+        try inherit.mark(core, row, .paint);
+        return styles.restyleView(core, row);
+    }
+
+    var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, current_color, is_records_restyled);
+    if (has_new_shadows) change = change.max(.paint);
     if (change != .none and styles.rules.has_pictures) try loadPictures(core, row, node);
     if (has_new_container or has_new_records) change = .layout;
     if (generated != null and try styles.writeGenerated(gpa, tape, view, node, content, false)) change = .layout;
@@ -3260,7 +3295,7 @@ fn customBelow(styles: *const Styles, subject: Rules.Subject, entries: []const u
 /// declared `declared`, and keeps what it declared when the two differ.
 /// `is_fresh` says that `declared` was read from the tape in this restyle,
 /// so that the tape holds it still. `shared` holds the element's declared
-/// style. Returns whether the columns or the decor changed.
+/// style and its color. Returns whether the columns or the decor changed.
 fn put(
     comptime extended: bool,
     gpa: Allocator,
@@ -3285,7 +3320,7 @@ fn put(
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const next_decor = try computed.nextDecor(gpa, rules, tape, declared_style, node, declared.decor);
+    const next_decor = try computed.nextDecor(gpa, rules, tape, declared_style, node, declared.decor, shared.current_color);
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     // A fresh `declared` was read from the tape just now, so the tape holds
@@ -3328,7 +3363,8 @@ fn put(
 /// alone, whose declared values `declared` holds, kept in `view.saved` at
 /// `saved_at` or not kept, and keeps them there when the two differ or
 /// `is_records_restyled` says its records differ from what it declared.
-/// Returns what changed of the columns and decor.
+/// `current_color` is its color, as `currentOf` gives it. Returns what
+/// changed of the columns and decor.
 fn putAlone(
     gpa: Allocator,
     rules: *Rules,
@@ -3339,6 +3375,7 @@ fn putAlone(
     declared_style: *const Style,
     found: ?u32,
     computed: *const Style,
+    current_color: Color,
     is_records_restyled: bool,
 ) Allocator.Error!inherit.Change {
     const node = declared.node;
@@ -3347,7 +3384,7 @@ fn putAlone(
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const next_decor = try computed.nextDecor(gpa, rules, tape, declared_style, node, declared.decor);
+    const next_decor = try computed.nextDecor(gpa, rules, tape, declared_style, node, declared.decor, current_color);
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     const is_restyled = is_records_restyled or !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor);
@@ -3489,14 +3526,19 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style
     if (!winners.set.contains(.border_color) and isLeft(declared, .border_color) and !isAttached(parent, .border_color) and !std.meta.eql(computed.border_widths, geometry.Edges{})) {
         computed.border_color = computed.color orelse parent.color;
     }
-    // The lines of a decoration whose color is `currentcolor`, its initial
-    // value, take the element's color, which a text inside that sets its
-    // own does not change (css-text-decor-3 §2.3).
-    if (computed.layers) |l| if (!l.text_decoration_line.isNone() and l.text_decoration_color == null) {
-        var group = l.*;
-        group.text_decoration_color = computed.color orelse parent.color;
-        try computed.setRare(parent.arena, .layers, group);
-    };
+}
+
+/// The color of an element whose style is `computed` and whose parent is
+/// `parent`, which the lines of its decoration take where their color is
+/// `currentcolor`, its initial value, and a text inside that sets its own
+/// does not change (css-text-decor-3 §2.3). The decoration keeps
+/// `currentcolor`, so that its lines follow the color of the text they
+/// cross as a transition moves it. Transparent for an element that draws
+/// no such lines, which reads nothing more.
+fn currentOf(computed: *const Style, parent: *const Parent) Color {
+    const l = computed.layers orelse return .transparent;
+    if (l.text_decoration_line.isNone() or l.text_decoration_color != null) return .transparent;
+    return computed.color orelse parent.color;
 }
 
 /// Offers the declarations of `entries` to `winners`, those of a rule

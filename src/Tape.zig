@@ -45,6 +45,7 @@ const inline_layout = @import("layout/inline.zig");
 const css_table = @import("layout/table.zig");
 const Paths = @import("path/Declared.zig");
 const Decorations = @import("scene/text_decoration.zig").Declared;
+const TextShadows = @import("scene/text_shadow.zig").Declared;
 pub const CustomValues = @import("CustomValues.zig");
 const position = @import("layout/position.zig");
 const text = @import("text.zig");
@@ -1225,6 +1226,10 @@ paths: ?*Paths = null,
 /// order, or null for a tape that never had one, behind a pointer as
 /// `paths` is, and emptied at a render's first decoration as they are.
 decorations: ?*Decorations = null,
+/// The shadows a sheet gives the texts inside the elements, or null for a
+/// tape that never had one, behind a pointer as `decorations` is. The
+/// cascade writes them, so they stay with the tape while a body declares.
+text_shadows: ?*TextShadows = null,
 /// The elements that described themselves for a tool that reads the window,
 /// in declaration order.
 accessibles: std.ArrayList(Accessible) = .empty,
@@ -1274,6 +1279,10 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     if (tape.decorations) |decorations| {
         decorations.deinit(gpa);
         gpa.destroy(decorations);
+    }
+    if (tape.text_shadows) |shadows| {
+        shadows.deinit(gpa);
+        gpa.destroy(shadows);
     }
     if (tape.customs) |customs| {
         customs.deinit(gpa);
@@ -1499,11 +1508,14 @@ fn swapSpared(a: *Tape, b: *Tape) bool {
 
 /// Whether `keepInto` keeps field `name` in the spare. The texts, the bytes
 /// and the clips it keeps in the tape's own lists of the render before, as
-/// every render does, and what layout keeps stays with the tape, as does
-/// the window's table of spacings.
+/// every render does, and what layout and the cascade keep stays with the
+/// tape, as does the window's table of spacings.
 fn isSpared(comptime name: []const u8) bool {
-    const stays = [_][]const u8{ "texts", "bytes", "clips", "last_texts", "last_bytes", "last_clips", "layout_scratch", "spacings" };
-    @setEvalBranchQuota(2000);
+    const stays = [_][]const u8{ "texts", "bytes", "clips", "last_texts", "last_bytes", "last_clips", "layout_scratch", "spacings", "text_shadows" };
+    // Every field of the tape asks, and each compares its name with each
+    // that stays, byte by byte, as `StaticStringMap.initComptime` scales
+    // its quota by the work it does.
+    @setEvalBranchQuota(@typeInfo(Tape).@"struct".field_names.len * stays.len * 32);
     for (stays) |stay| {
         if (std.mem.eql(u8, stay, name)) return false;
     }
