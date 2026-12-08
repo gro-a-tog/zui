@@ -1372,6 +1372,35 @@ fn distanceOf(length: grid.Length) style.Distance {
     };
 }
 
+/// The value of `property`, a property of the text's spacing group, in
+/// this style: what it inherits where the group leaves it null. Out of
+/// line, so that `get` stays small enough to be inlined.
+noinline fn getText(s: *const Style, property: Property) Value {
+    const group = s.text_spacing orelse return .inherit;
+    return switch (property) {
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => |tag| if (@field(group, @tagName(tag)) == null)
+            .inherit
+        else
+            .of(FieldOf(tag), @field(group, @tagName(tag))),
+        else => unreachable,
+    };
+}
+
+/// Sets `property`, a property of the text's spacing group, to `value`,
+/// as `set` does. Out of line, as `getText` is.
+noinline fn setText(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
+    switch (property) {
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => |tag| {
+            const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
+            if (s.text_spacing == null and field == null) return;
+            var group = s.rare(.text_spacing).*;
+            @field(group, @tagName(tag)) = field;
+            try s.setRare(arena, .text_spacing, group);
+        },
+        else => unreachable,
+    }
+}
+
 /// The value of `property` in this style.
 pub fn get(s: *const Style, property: Property) Value {
     return switch (property) {
@@ -1383,10 +1412,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .text_direction => if (s.text_direction) |direction| .{ .text_direction = direction } else .inherit,
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => |tag| if (@field(s.rare(.text_spacing), @tagName(tag)) == null)
-            .inherit
-        else
-            .of(FieldOf(tag), @field(s.rare(.text_spacing), @tagName(tag))),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => s.getText(property),
         // A part is known here, so that it reads its side as directly as a
         // field is read and `get` stays small enough to be inlined.
         inline else => |tag| if (comptime tag.whole() != null)
@@ -1416,7 +1442,8 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             @field(group, @tagName(tag)) = field;
             try s.setRare(arena, .table, group);
         },
-        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => |tag| {
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => try s.setText(arena, property, value),
+        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (@field(s, @tagName(name)) == null and field == null) return;
