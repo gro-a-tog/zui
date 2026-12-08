@@ -694,6 +694,22 @@ pub const Animatable = enum(u6) {
     translate,
     rotate,
     scale,
+    /// `Box.margin`, every side, each a length or a percentage, or `auto`,
+    /// which does not move.
+    margin,
+    /// `Box.inset` of a positioned element, every side, as `margin` moves.
+    inset,
+    /// The limits of `Box.min_width` and the rest, each a length or a
+    /// percentage, or `auto` or `none`, which do not move.
+    min_width,
+    max_width,
+    min_height,
+    max_height,
+    /// `Box.filter`, function by function, and `Box.clip_path`, an
+    /// `inset()` or a `circle()` of a length, which move a repaint of the
+    /// element's view.
+    filter,
+    clip_path,
 
     pub const Set = std.EnumSet(Animatable);
 
@@ -701,7 +717,16 @@ pub const Animatable = enum(u6) {
     /// element's view out again. Paint alone reads every other.
     pub fn isLayout(property: Animatable) bool {
         return switch (property) {
-            .width, .height, .padding, .gap, .border_widths => true,
+            .width, .height, .padding, .gap, .border_widths, .margin, .inset, .min_width, .max_width, .min_height, .max_height => true,
+            else => false,
+        };
+    }
+
+    /// Whether the element's flexbox record holds it, which a motion of it
+    /// gives an element that has none.
+    pub fn isFlexbox(property: Animatable) bool {
+        return switch (property) {
+            .margin, .min_width, .max_width, .min_height, .max_height => true,
             else => false,
         };
     }
@@ -996,6 +1021,14 @@ pub const Keyframe = struct {
     translate: ?Translate = null,
     rotate: ?Rotate = null,
     scale: ?Scale = null,
+    margin: ?Margin = null,
+    inset: ?Inset = null,
+    min_width: ?Length = null,
+    max_width: ?Length = null,
+    min_height: ?Length = null,
+    max_height: ?Length = null,
+    filter: ?[]const Filter = null,
+    clip_path: ?ClipPath = null,
 
     /// Whether it sets `property`.
     pub fn sets(keyframe: *const Keyframe, property: Animatable) bool {
@@ -1025,16 +1058,16 @@ pub const Keyframes = struct {
     }
 };
 
-/// An animation through keyframes that runs from the moment an element
-/// first declares it, with no body run for its frames, as one item of CSS's
-/// `animation` list (css-animations-1 §4). Its values win over the
-/// element's own while it applies.
 /// Whether a size interpolates with a keyword such as `auto`, `min-content`
 /// or `fit-content`: CSS's `interpolate-size` (css-values-5
 /// §interpolate-size). `allow_keywords` moves from a length to the size the
 /// keyword lays out at, and back.
 pub const InterpolateSize = enum(u1) { numeric_only, allow_keywords };
 
+/// An animation through keyframes that runs from the moment an element
+/// first declares it, with no body run for its frames, as one item of CSS's
+/// `animation` list (css-animations-1 §4). Its values win over the
+/// element's own while it applies.
 pub const Animation = struct {
     /// What it moves through: CSS's `animation-name`.
     keyframes: *const Keyframes,

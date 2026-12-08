@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+/* WebKitGTK 2.54 has no interpolate-size, so for it alone the height
+   that auto lays these panels out at, 120 pixels, stands in for auto. */
+body .page.on .open-it { height: 120px; }
+body .page .close-it { height: 120px; }
+body .page.on .close-it { height: 0px; }
+</style>
+<style id="sheet">
+/* A click opens the left panel from no height to auto and closes the
+   right one from auto to none, each over a second at an even pace, held
+   500 milliseconds in, so each stands half way, 60 pixels tall
+   (css-values-5 §interpolate-size). The page allows keywords and the
+   panels inherit it. Each panel holds a stripe 120 pixels tall, which
+   overflow hides past its height. */
+.page { width: 400px; height: 300px; padding: 30px; flex-direction: row; gap: 40px; interpolate-size: allow-keywords; }
+.panel { width: 120px; overflow: hidden; background-color: #2563eb; transition: height 1s linear; }
+.open-it { height: 0px; }
+.close-it { height: auto; }
+.page.on .open-it { height: auto; }
+.page.on .close-it { height: 0px; }
+.stripe { width: 120px; height: 120px; background-color: #f59e0b; margin-left: 20px; }
+</style>
+<meta name="input" content="click 380 280; wait 500">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="panel open-it"><div class="stripe"></div></div>
+  <div class="panel close-it"><div class="stripe"></div></div>
+</div>

@@ -431,6 +431,14 @@ fn animatableOf(property: Style.Property) ?style.Animatable {
         .translate => .translate,
         .rotate => .rotate,
         .scale => .scale,
+        .margin_top, .margin_right, .margin_bottom, .margin_left => .margin,
+        .inset_top, .inset_right, .inset_bottom, .inset_left => .inset,
+        .min_width => .min_width,
+        .max_width => .max_width,
+        .min_height => .min_height,
+        .max_height => .max_height,
+        .filter => .filter,
+        .clip_path => .clip_path,
         else => null,
     };
 }
@@ -656,6 +664,22 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "transform", &.{.transform} },
         .{ "translate", &.{.translate} },
         .{ "width", &.{.width} },
+        .{ "margin", &.{.margin} },
+        .{ "margin-top", &.{.margin} },
+        .{ "margin-right", &.{.margin} },
+        .{ "margin-bottom", &.{.margin} },
+        .{ "margin-left", &.{.margin} },
+        .{ "inset", &.{.inset} },
+        .{ "top", &.{.inset} },
+        .{ "right", &.{.inset} },
+        .{ "bottom", &.{.inset} },
+        .{ "left", &.{.inset} },
+        .{ "min-width", &.{.min_width} },
+        .{ "max-width", &.{.max_width} },
+        .{ "min-height", &.{.min_height} },
+        .{ "max-height", &.{.max_height} },
+        .{ "filter", &.{.filter} },
+        .{ "clip-path", &.{.clip_path} },
     };
     for (table) |entry| {
         if (std.ascii.eqlIgnoreCase(entry[0], name)) return .initMany(entry[1]);
@@ -988,7 +1012,7 @@ const Builder = struct {
                 try read.append(b.gpa, frame);
             }
         }
-        try fillValues(b.gpa, &text, targets.items, read.items);
+        try fillValues(b.gpa, b.arena.allocator(), &text, targets.items, read.items);
         var at: usize = 0;
         for (found.items) |r| {
             const start = b.frames.items.len;
@@ -1115,7 +1139,7 @@ const Builder = struct {
     /// Reads the values `targets` note with `css.compile`, and writes each
     /// into its keyframe of `frames`. A value it does not read sets
     /// nothing.
-    fn fillValues(gpa: Allocator, text: *std.Io.Writer.Allocating, targets: []const Target, frames: []style.Keyframe) Allocator.Error!void {
+    fn fillValues(gpa: Allocator, arena: Allocator, text: *std.Io.Writer.Allocating, targets: []const Target, frames: []style.Keyframe) Allocator.Error!void {
         if (targets.len == 0) return;
         text.writer.writeByte(0) catch return error.OutOfMemory;
         const written = text.written();
@@ -1162,6 +1186,26 @@ const Builder = struct {
                 },
                 .scale => if (longhands.scale) |found| {
                     frame.scale = found orelse .{};
+                },
+                .margin => frame.margin = box.margin orelse frame.margin,
+                .inset => if (box.inset) |found| {
+                    frame.inset = if (found) |inset| inset.* else .{};
+                },
+                .min_width => frame.min_width = box.min_width orelse frame.min_width,
+                .max_width => frame.max_width = box.max_width orelse frame.max_width,
+                .min_height => frame.min_height = box.min_height orelse frame.min_height,
+                .max_height => frame.max_height = box.max_height orelse frame.max_height,
+                // What the compiled sheet holds goes with it, so the
+                // keyframe keeps a copy.
+                .filter => if (box.filter) |filters| {
+                    frame.filter = try arena.dupe(style.Filter, filters);
+                },
+                .clip_path => if (box.clip_path) |found| {
+                    if (found) |shape| {
+                        var kept = shape.*;
+                        if (kept == .polygon) kept.polygon = try arena.dupe(style.ClipPath.Point, kept.polygon);
+                        frame.clip_path = kept;
+                    } else frame.clip_path = .{ .inset = .{} };
                 },
             }
         }
@@ -1221,7 +1265,7 @@ const Builder = struct {
             }
             b.starting_runs[r] = .{ .start = start, .end = @intCast(b.startings.items.len) };
         }
-        try fillValues(b.gpa, &text, targets.items, frames.items);
+        try fillValues(b.gpa, b.arena.allocator(), &text, targets.items, frames.items);
         for (b.startings.items, frames.items) |*read, frame| read.values = frame;
     }
 

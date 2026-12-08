@@ -274,6 +274,8 @@ pub const Keyframed = struct {
     base: [property_count]Shown,
     /// The element's own transform.
     base_transform: Mat4,
+    /// How each keyframe's value goes with the element's own.
+    composition: style.Animation.Composition = .replace,
     /// The element's plane, as the last paint numbered them, for an
     /// animation of its transform.
     plane: u32 = std.math.maxInt(u32),
@@ -345,10 +347,17 @@ pub const Table = struct {
     /// How many transitions of a size wait for the layout of the frame
     /// under way to find the size of a keyword, which `measure` takes.
     measures: u32 = 0,
+    /// The filter lists and clip paths that motions show, by element and
+    /// property, which the elements' decors point at while they move. Each
+    /// is made at the take-in that finds its motion, and goes at the first
+    /// take-in that finds none.
+    stored: std.array_hash_map.Auto(Stored.Key, *Stored) = .empty,
 
     pub const empty: Table = .{};
 
     pub fn deinit(table: *Table, gpa: Allocator) void {
+        for (table.stored.values()) |stored| gpa.destroy(stored);
+        table.stored.deinit(gpa);
         table.entries.deinit(gpa);
         table.declared.deinit(gpa);
         table.moved.deinit(gpa);
@@ -356,6 +365,31 @@ pub const Table = struct {
         table.hidden_nodes.deinit(gpa);
         table.* = undefined;
     }
+};
+
+/// A filter list or a clip path that a motion shows: what the element's
+/// decor points at while it moves, since a decor holds a filter list as a
+/// slice and a clip path behind a pointer.
+pub const Stored = struct {
+    filters: [filter_kinds.len]style.Filter = undefined,
+    clip: style.ClipPath = .{ .inset = .{} },
+
+    pub const Key = struct { element: Tape.Key, property: Property };
+};
+
+/// The filter functions that move, in the order in which a list of them
+/// moves function by function, with what each is when it does nothing
+/// (filter-effects-1 §interpolation-of-filters). A list of others, or of
+/// these in another order, does not move.
+const filter_kinds = [_]struct { std.meta.Tag(style.Filter), f32 }{
+    .{ .blur, 0 },
+    .{ .brightness, 1 },
+    .{ .contrast, 1 },
+    .{ .grayscale, 0 },
+    .{ .hue_rotate, 0 },
+    .{ .invert, 0 },
+    .{ .opacity, 1 },
+    .{ .saturate, 1 },
 };
 
 /// What an element showed of a property before a change, its before-change
@@ -463,6 +497,7 @@ pub noinline fn takeDeclared(core: *Core, everything: bool) Allocator.Error!void
     }
     table.declared.clearRetainingCapacity();
     table.before.clearRetainingCapacity();
+    if (table.stored.count() != 0) pruneStored(table, gpa);
     // The tapes just declared have no rectangles until layout, so each
     // animation keeps what the last step found of its element.
     count(table);
@@ -550,17 +585,27 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
 
     var needs_decor = false;
     var needs_color = false;
+    var stores: Property.Set = .empty;
     if (transition) |list| {
         needs_decor = list.moves(.shadow) or list.moves(.opacity);
         needs_color = list.moves(.color);
+        if (list.moves(.filter)) stores.insert(.filter);
+        if (list.moves(.clip_path)) stores.insert(.clip_path);
     }
     var item_at = animated;
     while (item_at) |item| : (item_at = item.next) {
         const sets = item.keyframes.properties();
         if (sets.contains(.shadow) or sets.contains(.opacity)) needs_decor = true;
         if (sets.contains(.color)) needs_color = true;
+        stores.setUnion(sets.intersectWith(.initMany(&.{ .filter, .clip_path })));
+    }
+    if (stores.count() != 0) {
+        needs_decor = true;
+        var each = stores.iterator();
+        while (each.next()) |property| try ensureStored(table, gpa, key, property);
     }
     if (needs_decor) try ensureDecor(tape, gpa, node);
+    if (movesFlexbox(transition, animated)) try ensureFlexbox(tape, gpa, node);
     const moves_transform = (if (transition) |list| list.movesPlane() else false) or
         (if (animated) |list| list.setsPlane() else false);
     if (moves_transform) try giveMotion(tape, gpa, node, transition, animated);
@@ -592,6 +637,12 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         if (property == .transform) continue;
         const item = list.of(property) orelse continue;
         const declared = fresh[@backingInt(property)];
+        // A filter list or a clip path that does not move keeps what the
+        // element declares, which no value of a motion can hold.
+        if (isStored(property) and declared.class == .discrete) {
+            _ = table.entries.swapRemove(.{ .element = key, .property = property });
+            continue;
+        }
         const after = afterChange(core, tape, node, key, property, declared);
         const allows: Allows = .{
             .keywords = isSize(property) and (sizes == .allow_keywords or item.sizes == .allow_keywords),
@@ -658,7 +709,7 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
                 sendOn(table, moving, after, now, allows, past);
             }
         }
-        _ = write(tape, node, property, found.value_ptr.value.property.at(now));
+        _ = write(table, tape, node, property, found.value_ptr.value.property.at(now));
     };
 
     var index: u8 = 1;
@@ -695,6 +746,7 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         keyframed.timing = .{ .duration = item.duration, .delay = item.delay, .count = item.iterations, .direction = item.direction, .fill = item.fill };
         keyframed.base = fresh;
         keyframed.base_transform = ownTransform(tape, node);
+        keyframed.composition = item.composition;
         // A pause holds the time it has run, and running again goes on from
         // there (css-animations-1 §4.8, `animation-play-state`).
         switch (item.play_state) {
@@ -706,8 +758,57 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
                 keyframed.paused = null;
             },
         }
-        applyKeyframes(tape, keyframed, now);
+        applyKeyframes(table, tape, keyframed, now);
     }
+}
+
+/// Makes what element `key` shows of `property`, a filter list or a clip
+/// path, while it moves, unless it has it.
+fn ensureStored(table: *Table, gpa: Allocator, key: Tape.Key, property: Property) Allocator.Error!void {
+    const found = try table.stored.getOrPut(gpa, .{ .element = key, .property = property });
+    if (found.found_existing) return;
+    errdefer table.stored.swapRemoveAt(found.index);
+    found.value_ptr.* = try gpa.create(Stored);
+    found.value_ptr.*.* = .{};
+}
+
+/// Lets go of what each element that no motion moves the filter or the
+/// clip path of any more showed, once the take-in found every motion.
+fn pruneStored(table: *Table, gpa: Allocator) void {
+    var at = table.stored.count();
+    while (at != 0) {
+        at -= 1;
+        const key = table.stored.keys()[at];
+        const is_live = for (table.entries.keys(), table.entries.values()) |found, entry| {
+            if (found.element != key.element) continue;
+            switch (entry.value) {
+                .transform => {},
+                .property => if (found.property == key.property) break true,
+                .keyframes => |keyframed| if (keyframed.keyframes.properties().contains(key.property)) break true,
+            }
+        } else false;
+        if (is_live) continue;
+        gpa.destroy(table.stored.values()[at]);
+        table.stored.swapRemoveAt(at);
+    }
+}
+
+/// Whether `transition` or `animated` moves a property that the flexbox
+/// record holds.
+fn movesFlexbox(transition: ?*const style.Transition, animated: ?*const style.Animation) bool {
+    if (transition) |list| {
+        var at: ?*const style.Transition = list;
+        while (at) |item| : (at = item.next) {
+            var properties = item.properties.iterator();
+            while (properties.next()) |property| if (property.isFlexbox()) return true;
+        }
+    }
+    var at = animated;
+    while (at) |item| : (at = item.next) {
+        var properties = item.keyframes.properties().iterator();
+        while (properties.next()) |property| if (property.isFlexbox()) return true;
+    }
+    return false;
 }
 
 /// Gives the 3D record of the element at `node` of `tape` the transition
@@ -1026,7 +1127,7 @@ pub noinline fn measure(core: *Core) bool {
             running.?.change(to, now, moving.timing, moving.delay)
         else
             css.Transition.init(numbers(1, .{moving.from}).vector, to, now, moving.timing, moving.delay);
-        _ = write(tape, moving.node, key.property, moving.at(now));
+        _ = write(table, tape, moving.node, key.property, moving.at(now));
         relayout(core, moving.view);
         started = true;
     }
@@ -1057,21 +1158,21 @@ fn restart(moving: *Moving, after: Shown, now: Io.Timestamp) void {
 /// in `tape`, or the element's own values when it has just stopped
 /// applying. Its transform goes to its plane at paint, through `shownOf`,
 /// and in a step.
-fn applyKeyframes(tape: *Tape, keyframed: *Keyframed, now: Io.Timestamp) void {
+fn applyKeyframes(table: *const Table, tape: *Tape, keyframed: *Keyframed, now: Io.Timestamp) void {
     const sets = keyframed.keyframes.properties();
     const at = css.sample(keyframed.timing, keyframed.elapsed(now)) orelse {
         if (!keyframed.applied) return;
         keyframed.applied = false;
         var properties = sets.iterator();
         while (properties.next()) |property| {
-            if (property != .transform) _ = write(tape, keyframed.node, property, keyframed.base[@backingInt(property)]);
+            if (property != .transform) _ = write(table, tape, keyframed.node, property, keyframed.base[@backingInt(property)]);
         }
         return;
     };
     keyframed.applied = true;
     var properties = sets.iterator();
     while (properties.next()) |property| {
-        if (property != .transform) _ = write(tape, keyframed.node, property, keyframeValue(keyframed, property, at));
+        if (property != .transform) _ = write(table, tape, keyframed.node, property, keyframeValue(keyframed, property, at));
     }
 }
 
@@ -1099,7 +1200,7 @@ fn keyframeValue(keyframed: *const Keyframed, property: Property, at: f32) Shown
         }
         if (len == max_stops - 1) break;
         stops[len] = .{ .offset = frame.offset, .easing = frame.easing orelse keyframed.easing };
-        values[len] = encodeKeyframe(frame, property);
+        values[len] = compose(property, base, encodeKeyframe(frame, property), keyframed.composition);
         len += 1;
     }
     if (len == 0) return base;
@@ -1114,6 +1215,20 @@ fn keyframeValue(keyframed: *const Keyframed, property: Property, at: f32) Shown
     const to = values[interval.second];
     if (!from.isInterpolable(to)) return if (interval.fraction < 0.5) from else to;
     return .{ .vector = css.lerp(from.vector, to.vector, interval.fraction), .class = from.class };
+}
+
+/// `value`, a keyframe's, over `under`, the element's own, as `composition`
+/// combines them: a keyframe that adds or accumulates adds its numbers to
+/// those of a value it interpolates with (web-animations-1
+/// §the-effect-value-of-a-keyframe-animation-effect). For the numbers zui
+/// moves, a length, a fraction, a color's channels or an opacity, adding
+/// and accumulating are the same, and `write` clamps the sum. A shadow, a
+/// `rotate` and a `scale` replace: CSS adds a shadow to the list and turns
+/// or scales on from the one under it, which their numbers cannot say.
+fn compose(property: Property, under: Shown, value: Shown, composition: style.Animation.Composition) Shown {
+    if (composition == .replace or property == .shadow or property == .rotate or property == .scale) return value;
+    if (!under.isInterpolable(value) or under.is_none or value.is_none) return value;
+    return .{ .vector = under.vector + value.vector, .class = value.class };
 }
 
 /// A transform at a keyframe: the functions it lists, or, for the element's
@@ -1160,7 +1275,11 @@ fn keyframeTransform(keyframed: *const Keyframed, at: f32, size: geometry.Size) 
         }
         if (len == max_stops - 1) break;
         stops[len] = .{ .offset = frame.offset, .easing = frame.easing orelse keyframed.easing };
-        values[len] = .{ .functions = inBox(functions, size) };
+        const turn = inBox(functions, size);
+        // A keyframe that adds goes after the element's own transform
+        // (css-transforms-2 §combining-transform-lists). zui accumulates a
+        // matrix as it adds one.
+        values[len] = if (keyframed.composition == .replace or base == .functions) .{ .functions = turn } else .{ .matrix = own.times(turn.matrix()) };
         len += 1;
     }
     if (len == 0) return own;
@@ -1619,7 +1738,7 @@ pub fn step(core: *Core) Allocator.Error!void {
 /// Writes `shown` as `property` of element `node` of the view at row
 /// `view`, and notes what that asks of the frame.
 fn move(core: *Core, view: u32, node: u32, property: Property, shown: Shown) Allocator.Error!void {
-    const reshaped = write(&core.views.items(.tape)[view], node, property, shown);
+    const reshaped = write(&core.scene.animations, &core.views.items(.tape)[view], node, property, shown);
     const element = try noteMoved(core, view, node);
     element.layout = element.layout or property.isLayout();
     element.own = element.own or (!property.isLayout() and property != .color and !property.isPlane());
@@ -1820,7 +1939,7 @@ pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
             const after = lookOver(tape, node, target.*, state, property, moving.declared);
             if (moving.target.eql(after)) continue;
             restart(moving, after, table.now);
-            _ = write(tape, node, property, moving.at(table.now));
+            _ = write(table, tape, node, property, moving.at(table.now));
             is_moved = true;
         }
         if (is_moved) count(table);
@@ -1880,12 +1999,12 @@ pub fn restoreDeclared(core: *Core) void {
     for (table.entries.keys(), table.entries.values()) |key, entry| switch (entry.value) {
         .transform => {},
         .property => |moving| if (moving.view < views.len) {
-            _ = write(&views.items(.tape)[moving.view], moving.node, key.property, moving.declared);
+            _ = write(table, &views.items(.tape)[moving.view], moving.node, key.property, moving.declared);
         },
         .keyframes => |keyframed| if (keyframed.view < views.len) {
             var properties = keyframed.keyframes.properties().iterator();
             while (properties.next()) |property| {
-                if (property != .transform) _ = write(&views.items(.tape)[keyframed.view], keyframed.node, property, keyframed.base[@backingInt(property)]);
+                if (property != .transform) _ = write(table, &views.items(.tape)[keyframed.view], keyframed.node, property, keyframed.base[@backingInt(property)]);
             }
         },
     };
@@ -1964,7 +2083,120 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
         .translate => translateShown(individualOf(tape, node).translate),
         .rotate => rotateShown(individualOf(tape, node).rotate),
         .scale => scaleShown(individualOf(tape, node).scale),
+        .margin, .min_width, .max_width, .min_height, .max_height => flexboxShown(tape, node, property),
+        .inset => sidesShown(if (positionOf(tape, node)) |found| tape.declaredPositions()[found].inset else style.Inset{}),
+        .filter => filterShown(if (decor) |found| found.effect.filter else &.{}),
+        .clip_path => clipShown(if (decor) |found| found.effect.clip_path else null),
     };
+}
+
+fn isStored(property: Property) bool {
+    return property == .filter or property == .clip_path;
+}
+
+/// A filter list as it moves: the amount of each function of
+/// `filter_kinds`, with what each is when it does nothing where the list
+/// leaves it out, so that `none` moves to a list from nothing. A list of
+/// other functions, or of these in another order, does not move.
+fn filterShown(filters: []const style.Filter) Shown {
+    var amounts: [filter_kinds.len]f32 = undefined;
+    for (filter_kinds, &amounts) |kind, *amount| amount.* = kind[1];
+    var next: usize = 0;
+    for (filters) |filter| {
+        const at = for (filter_kinds[next..], next..) |kind, i| {
+            if (kind[0] == filter) break i;
+        } else return .{ .class = .discrete };
+        amounts[at] = switch (filter) {
+            .blur, .brightness, .contrast, .grayscale, .hue_rotate, .invert, .opacity, .saturate => |amount| amount,
+            else => unreachable,
+        };
+        next = at + 1;
+    }
+    return .{ .vector = amounts };
+}
+
+/// Writes the list `filterShown` holds into `buffer`: each function that
+/// does something, in order.
+fn filtersOf(vector: Vector, buffer: *[filter_kinds.len]style.Filter) []const style.Filter {
+    var len: usize = 0;
+    inline for (filter_kinds, 0..) |kind, i| {
+        // A blur, an amount of gray, a turn and an inversion are never
+        // below nothing.
+        const amount = if (kind[0] == .hue_rotate) vector[i] else @max(vector[i], 0);
+        if (amount != kind[1]) {
+            buffer[len] = @unionInit(style.Filter, @tagName(kind[0]), amount);
+            len += 1;
+        }
+    }
+    return buffer[0..len];
+}
+
+/// A clip path as it moves: an `inset()` with no rounded corners by its
+/// four sides, or a `circle()` of a length by its radius and its center,
+/// each distance by its pixels and its share. `none` moves as an inset of
+/// nothing. Any other shape does not move.
+fn clipShown(clip: ?*const style.ClipPath) Shown {
+    const shape = clip orelse return .{ .class = .fixed };
+    return switch (shape.*) {
+        .inset => |inset| if (!std.meta.eql(inset.radius, geometry.Corners{}))
+            .{ .class = .discrete }
+        else
+            .{ .vector = numbers(8, .{ inset.top.px, inset.top.percent, inset.right.px, inset.right.percent, inset.bottom.px, inset.bottom.percent, inset.left.px, inset.left.percent }).vector, .class = .fixed },
+        .circle => |circle| switch (circle.radius) {
+            .length => |radius| .{ .vector = numbers(6, .{ radius.px, radius.percent, circle.center.x.px, circle.center.x.percent, circle.center.y.px, circle.center.y.percent }).vector, .class = .percent },
+            else => .{ .class = .discrete },
+        },
+        else => .{ .class = .discrete },
+    };
+}
+
+/// The clip path `clipShown` holds.
+fn clipOf(shown: Shown) style.ClipPath {
+    const v = shown.vector;
+    return switch (shown.class) {
+        .percent => .{ .circle = .{ .radius = .{ .length = .{ .px = @max(v[0], 0), .percent = @max(v[1], 0) } }, .center = .{ .x = .{ .px = v[2], .percent = v[3] }, .y = .{ .px = v[4], .percent = v[5] } } } },
+        else => .{ .inset = .{ .top = .{ .px = v[0], .percent = v[1] }, .right = .{ .px = v[2], .percent = v[3] }, .bottom = .{ .px = v[4], .percent = v[5] }, .left = .{ .px = v[6], .percent = v[7] } } },
+    };
+}
+
+/// The value of `property`, which the flexbox record holds, of element
+/// `node` of `tape`, or its default for an element with no record.
+fn flexboxShown(tape: *const Tape, node: u32, property: Property) Shown {
+    const record: Tape.Flexbox = if (flexboxOf(tape, node)) |found| tape.flexboxes.items[found] else .{ .node = node };
+    return switch (property) {
+        .margin => sidesShown(record.margin),
+        .min_width => lengthShown(record.min_width),
+        .max_width => lengthShown(record.max_width),
+        .min_height => lengthShown(record.min_height),
+        .max_height => lengthShown(record.max_height),
+        else => unreachable,
+    };
+}
+
+/// The flexbox record of element `node` of `tape`, as an index into
+/// `flexboxes`, which need not follow the elements, or null.
+fn flexboxOf(tape: *const Tape, node: u32) ?u32 {
+    for (tape.flexboxes.items, 0..) |flexbox, i| {
+        if (flexbox.node == node) return @intCast(i);
+    }
+    return null;
+}
+
+/// The position record of element `node` of `tape`, or null for an element
+/// that is not positioned, whose insets do nothing.
+fn positionOf(tape: *const Tape, node: u32) ?u32 {
+    for (tape.declaredPositions(), 0..) |position, i| {
+        if (position.node == node) return @intCast(i);
+    }
+    return null;
+}
+
+/// Gives element `node` of `tape` a flexbox record when it has none, so
+/// that its margin and its limits can move. One with every field at its
+/// default lays out as none.
+fn ensureFlexbox(tape: *Tape, gpa: Allocator, node: u32) Allocator.Error!void {
+    if (flexboxOf(tape, node) != null) return;
+    try tape.flexboxes.append(gpa, .{ .node = node });
 }
 
 /// The individual transforms of element `node` of `tape`, or none for an
@@ -2042,7 +2274,7 @@ fn writeTextColor(tape: *Tape, node: u32, color: Color) void {
 /// Writes `shown` as `property` into the columns of element `node` of
 /// `tape`, and returns whether a shadow came or went, which changes the
 /// records the element paints.
-fn write(tape: *Tape, node: u32, property: Property, shown: Shown) bool {
+fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown: Shown) bool {
     const nodes = tape.nodes.slice();
     const paint = &nodes.items(.paint)[node];
     const layout = &nodes.items(.layout)[node];
@@ -2083,6 +2315,37 @@ fn write(tape: *Tape, node: u32, property: Property, shown: Shown) bool {
                 .scale => individual.scale = if (shown.is_none) null else .{ .x = v[0], .y = v[1], .z = v[2] },
                 else => unreachable,
             }
+        },
+        .margin, .min_width, .max_width, .min_height, .max_height => {
+            const found = flexboxOf(tape, node) orelse return false;
+            const record = &tape.flexboxes.items[found];
+            switch (property) {
+                .margin => record.margin = sidesOf(style.Margin, v),
+                .min_width => record.min_width = lengthOf(v, 0),
+                .max_width => record.max_width = lengthOf(v, 0),
+                .min_height => record.min_height = lengthOf(v, 0),
+                .max_height => record.max_height = lengthOf(v, 0),
+                else => unreachable,
+            }
+        },
+        .inset => {
+            const found = positionOf(tape, node) orelse return false;
+            tape.positionScratch().?.records.items[found].inset = sidesOf(style.Inset, v);
+        },
+        // A new filter list or clip path draws other layers, which the
+        // records of the element cannot say, so the view paints again.
+        .filter, .clip_path => {
+            if (shown.class == .discrete) return false;
+            const index = tape.decorOf(node) orelse return false;
+            const stored = table.stored.get(.{ .element = nodes.items(.key)[node], .property = property }) orelse return false;
+            const effect = &tape.decors.items[index].effect;
+            if (property == .filter) {
+                effect.filter = filtersOf(v, &stored.filters);
+            } else {
+                stored.clip = clipOf(shown);
+                effect.clip_path = &stored.clip;
+            }
+            return true;
         },
     }
     return false;
@@ -2200,7 +2463,56 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property) Shown {
         .translate => translateShown(keyframe.translate.?),
         .rotate => rotateShown(keyframe.rotate.?),
         .scale => scaleShown(keyframe.scale.?),
+        .margin => sidesShown(keyframe.margin.?),
+        .inset => sidesShown(keyframe.inset.?),
+        .min_width => lengthShown(keyframe.min_width.?),
+        .max_width => lengthShown(keyframe.max_width.?),
+        .min_height => lengthShown(keyframe.min_height.?),
+        .max_height => lengthShown(keyframe.max_height.?),
+        .filter => filterShown(keyframe.filter.?),
+        .clip_path => clipShown(&keyframe.clip_path.?),
     };
+}
+
+/// A length as CSS interpolates a `<length-percentage>`: its pixels and its
+/// fraction of the parent, each on its own, with `auto` or `none` as a value
+/// that does not move.
+fn lengthShown(length: style.Length) Shown {
+    return switch (length) {
+        .auto => .{ .vector = numbers(2, .{ -std.math.inf(f32), 0 }).vector, .class = .discrete },
+        .fixed => |px| numbers(2, .{ px, 0 }),
+        .percent => |fraction| numbers(2, .{ 0, fraction }),
+    };
+}
+
+/// The length the two numbers of `vector` from `at` on hold, as
+/// `lengthShown` wrote them. A value between a length and a percentage,
+/// which `style.Length` cannot hold, takes the side it is nearer.
+fn lengthOf(vector: Vector, comptime at: usize) style.Length {
+    const px = vector[at];
+    const fraction = vector[at + 1];
+    if (px == -std.math.inf(f32)) return .auto;
+    if (fraction == 0) return .{ .fixed = px };
+    if (px == 0) return .{ .percent = fraction };
+    return if (@abs(px) >= @abs(fraction) * 100) .{ .fixed = px } else .{ .percent = fraction };
+}
+
+/// The four sides of a margin or an inset, each as `lengthShown` holds a
+/// length, which move together while no side is `auto`.
+fn sidesShown(sides: anytype) Shown {
+    var vector: Vector = @splat(0);
+    var class: Shown.Class = .number;
+    inline for (.{ "top", "right", "bottom", "left" }, 0..) |side, i| {
+        const one = lengthShown(@field(sides, side));
+        if (one.class == .discrete) class = .discrete;
+        vector[i * 2] = one.vector[0];
+        vector[i * 2 + 1] = one.vector[1];
+    }
+    return .{ .vector = vector, .class = class };
+}
+
+fn sidesOf(comptime T: type, vector: Vector) T {
+    return .{ .top = lengthOf(vector, 0), .right = lengthOf(vector, 2), .bottom = lengthOf(vector, 4), .left = lengthOf(vector, 6) };
 }
 
 const testing = std.testing;
@@ -3708,4 +4020,82 @@ test "a transition that allows discrete motion flips a size that does not interp
     try harness.advance(.fromMilliseconds(100));
     try testing.expectEqual(@as(f32, 0), (try sheetedSwatch(driver)).rect.w);
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+}
+
+/// The decor of the swatch of `driver`'s window.
+fn swatchDecor(driver: *const Harness.Driver) !Tape.Decor {
+    const tape = &driver.window.core.views.items(.tape)[0];
+    const found = try driver.find(.{ .id = .named("swatch") });
+    const node: u32 = @intCast(std.mem.findScalar(Tape.Key, tape.nodes.items(.key), found.key).?);
+    return tape.decors.items[tape.decorOf(node).?];
+}
+
+test "a sheet moves a margin, a filter and a clip path, laying out only for the margin and running no body" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; margin-left: 0px; filter: blur(0px); clip-path: circle(10px at 50% 50%); transition: margin 1s linear, filter 1s linear, clip-path 1s linear; }
+        \\.swatch:open { margin-left: 100px; filter: blur(8px) grayscale(1); clip-path: circle(50px at 50% 50%); }
+    });
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try harness.advance(.fromMilliseconds(500));
+    const frame = driver.lastFrame();
+    try testing.expectEqual(0, frame.stats.views_rendered);
+    try testing.expectEqual(1, frame.stats.layouts);
+    try testing.expectApproxEqAbs(@as(f32, 50), (try sheetedSwatch(driver)).rect.x, 0.01);
+    const decor = try swatchDecor(driver);
+    try testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 4 }, .{ .grayscale = 0.5 } }, decor.effect.filter);
+    try testing.expectApproxEqAbs(@as(f32, 30), decor.effect.clip_path.?.circle.radius.length.px, 0.01);
+    try harness.advance(.fromMilliseconds(600));
+    try testing.expectEqual(@as(f32, 100), (try sheetedSwatch(driver)).rect.x);
+    try testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 8 }, .{ .grayscale = 1 } }, (try swatchDecor(driver)).effect.filter);
+    try testing.expect(!driver.window.hasFrameTimers());
+
+    // A motion of a filter alone paints the view and lays out nothing.
+    var still = false;
+    var harness_paint: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness_paint.deinit();
+    const painted = try harness_paint.openWindow(Sheeted, .{ .on = &still, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: filter 1s linear; }
+        \\.swatch:open { filter: brightness(2); }
+    });
+    still = true;
+    painted.window.invalidate();
+    try harness_paint.advance(.zero);
+    try harness_paint.advance(.fromMilliseconds(500));
+    try testing.expectEqual(0, painted.lastFrame().stats.layouts);
+    try testing.expectEqual(1, painted.lastFrame().stats.segments_painted);
+    try testing.expectEqualSlices(style.Filter, &.{.{ .brightness = 1.5 }}, (try swatchDecor(painted)).effect.filter);
+}
+
+test "an animation that adds or accumulates goes over the element's own value, and one that replaces does not (css-animations-2 §animation-composition)" {
+    const sheets = [_][:0]const u8{
+        \\@keyframes widen { from { width: 20px; } to { width: 100px; } }
+        \\.swatch { width: 60px; height: 50px; }
+        \\.swatch:open { animation: widen 1s linear forwards; }
+        ,
+        \\@keyframes widen { from { width: 20px; } to { width: 100px; } }
+        \\.swatch { width: 60px; height: 50px; }
+        \\.swatch:open { animation: widen 1s linear forwards; animation-composition: add; }
+        ,
+        \\@keyframes widen { from { width: 20px; } to { width: 100px; } }
+        \\.swatch { width: 60px; height: 50px; }
+        \\.swatch:open { animation: widen 1s linear forwards; animation-composition: accumulate; }
+    };
+    for (sheets, [_]f32{ 60, 120, 120 }) |sheet, width| {
+        var on = false;
+        var renders: u32 = 0;
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+        on = true;
+        driver.window.invalidate();
+        try harness.advance(.zero);
+        try harness.advance(.fromMilliseconds(500));
+        try testing.expectApproxEqAbs(width, (try sheetedSwatch(driver)).rect.w, 0.01);
+    }
 }
