@@ -41,6 +41,7 @@ const options = @import("debug_options");
 const inherit = @import("../inherit.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
+const trace = @import("../trace.zig");
 const Ui = @import("../Ui.zig");
 const Core = @import("../Window.zig");
 
@@ -274,6 +275,8 @@ pub const Text = struct {
 pub fn afterFrame(core: *Core) void {
     const check = &core.stale_check;
     if (!check.is_on) return;
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "stale check" });
+    defer zone.end();
     defer check.causes = .{};
     runPass(core) catch log.warn("frame {d} went unchecked: out of memory", .{core.frame});
 }

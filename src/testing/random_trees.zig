@@ -172,8 +172,8 @@ pub const Case = struct {
     rules: []const Rule = &.{},
     edits: []const Edit = &.{},
 
-    /// Prints the case as a Zig literal of a `Case`, with only the fields
-    /// that differ from their defaults.
+    /// Prints the case as a Zig literal of a `Case`, laid out as `zig fmt`
+    /// lays it out, with only the fields that differ from their defaults.
     pub fn format(case: Case, writer: *Io.Writer) Io.Writer.Error!void {
         try writer.writeAll(".{\n    .nodes = &.{\n");
         for (case.nodes) |node| {
@@ -181,23 +181,30 @@ pub const Case = struct {
             try writeFields(writer, node);
             try writer.writeAll(",\n");
         }
-        try writer.writeAll("    },\n    .rules = &.{\n");
-        for (case.rules) |rule| {
-            try writer.writeAll("        ");
-            try writeFields(writer, rule);
-            try writer.writeAll(",\n");
+        try writer.writeAll("    },\n");
+        if (case.rules.len != 0) {
+            try writer.writeAll("    .rules = &.{\n");
+            for (case.rules) |rule| {
+                try writer.writeAll("        ");
+                try writeFields(writer, rule);
+                try writer.writeAll(",\n");
+            }
+            try writer.writeAll("    },\n");
         }
-        try writer.writeAll("    },\n    .edits = &.{\n");
-        for (case.edits) |edit| switch (edit) {
-            .set => |set| try writer.print("        .{{ .set = .{{ .node = {d}, .field = .{t}, .value = {d}{s} }} }},\n", .{
-                set.node,
-                set.field,
-                set.value,
-                if (set.is_woken) ", .is_woken = true" else "",
-            }),
-            .toggle => |rule| try writer.print("        .{{ .toggle = {d} }},\n", .{rule}),
-        };
-        try writer.writeAll("    },\n}");
+        if (case.edits.len != 0) {
+            try writer.writeAll("    .edits = &.{\n");
+            for (case.edits) |edit| switch (edit) {
+                .set => |set| try writer.print("        .{{ .set = .{{ .node = {d}, .field = .{t}, .value = {d}{s} }} }},\n", .{
+                    set.node,
+                    set.field,
+                    set.value,
+                    if (set.is_woken) ", .is_woken = true" else "",
+                }),
+                .toggle => |rule| try writer.print("        .{{ .toggle = {d} }},\n", .{rule}),
+            };
+            try writer.writeAll("    },\n");
+        }
+        try writer.writeAll("}");
     }
 };
 
@@ -720,7 +727,8 @@ test "random trees, sheets and edits, applied frame by frame, show what a fresh 
             \\
             \\the case of seed {d} ({s}={d}) differs {f}.
             \\Shrunk, it differs {f}, and a test keeps it as
-            \\    try zui.testing.random_trees.checkCase(testing.allocator, testing.io, {f});
+            \\
+            \\try zui.testing.random_trees.checkCase(testing.allocator, testing.io, {f});
             \\
         , .{ seed, schedule.seed_variable, seed, difference, still, smallest.case() });
         return error.TestUnexpectedDifference;
@@ -763,6 +771,16 @@ test "a shrunk case keeps its difference and prints as the Zig of a case" {
         \\}
     , printed);
 
+    // Lists left empty keep their defaults and are not printed.
+    const bare: Case = .{ .nodes = &.{.{}} };
+    try testing.expectEqualStrings(
+        \\.{
+        \\    .nodes = &.{
+        \\        .{},
+        \\    },
+        \\}
+    , try std.mem.print(&buffer, "{f}", .{bare}));
+
     // Removing a node takes the nodes inside it and their edits with it.
     const smaller = Kept.init(case).withoutNode(2);
     try testing.expectEqual(2, smaller.node_len);
@@ -780,7 +798,6 @@ test "a background that a wake changes in a view inside another is drawn" {
             .{ .parent = 1, .kind = .slot },
             .{ .parent = 2, .padding = 1 },
         },
-        .rules = &.{},
         .edits = &.{
             .{ .set = .{ .node = 3, .field = .background, .value = 1, .is_woken = true } },
         },
