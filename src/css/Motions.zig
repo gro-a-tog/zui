@@ -415,6 +415,9 @@ fn animatableOf(property: Style.Property) ?style.Animatable {
         .row_gap, .column_gap => .gap,
         .border_widths => .border_widths,
         .color => .color,
+        .translate => .translate,
+        .rotate => .rotate,
+        .scale => .scale,
         else => null,
     };
 }
@@ -630,8 +633,11 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "height", &.{.height} },
         .{ "opacity", &.{.opacity} },
         .{ "padding", &.{.padding} },
+        .{ "rotate", &.{.rotate} },
         .{ "row-gap", &.{.gap} },
+        .{ "scale", &.{.scale} },
         .{ "transform", &.{.transform} },
+        .{ "translate", &.{.translate} },
         .{ "width", &.{.width} },
     };
     for (table) |entry| {
@@ -1095,6 +1101,7 @@ const Builder = struct {
             if (target.class >= compiled.classes.len) continue;
             const box = compiled.classes[target.class].class.box;
             const inherited = compiled.classes[target.class].class.text;
+            const longhands = compiled.classes[target.class].longhands;
             const frame = &frames[target.frame];
             switch (target.property) {
                 .background => frame.background = box.background orelse frame.background,
@@ -1114,6 +1121,18 @@ const Builder = struct {
                 .gap => frame.gap = box.gap orelse frame.gap,
                 .color => frame.color = inherited.color orelse frame.color,
                 .transform => {},
+                // A keyframe holds `none` as the value that moves as it
+                // does: no move, no turn about an axis of no length, and a
+                // scale of 1.
+                .translate => if (longhands.translate) |found| {
+                    frame.translate = found orelse .{};
+                },
+                .rotate => if (longhands.rotate) |found| {
+                    frame.rotate = found orelse .{ .axis = .zero };
+                },
+                .scale => if (longhands.scale) |found| {
+                    frame.scale = found orelse .{};
+                },
             }
         }
     }

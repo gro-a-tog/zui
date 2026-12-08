@@ -473,6 +473,14 @@ pub const Longhands = struct {
     /// cascade keeps beside the spacing, since no field of the box holds it
     /// either.
     font_family: ?text.Family = null,
+    /// The individual transforms of css-transforms-2 §individual-transforms,
+    /// each null within for `none`, and css-transforms-1's `transform-box`.
+    /// No field of the box holds them, so the cascade composes them into
+    /// the element's 3D record, where each moves on its own.
+    translate: ??style.Translate = null,
+    rotate: ??style.Rotate = null,
+    scale: ??style.Scale = null,
+    transform_box: ?style.TransformBox = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
@@ -482,6 +490,10 @@ pub const Longhands = struct {
     /// The longhands of the spacing and the case of text, which no class
     /// composes.
     pub const of_spacing = [_]Name{ .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family };
+
+    /// The longhands of the individual transforms and the motion path,
+    /// which no class composes.
+    pub const of_motion = [_]Name{ .translate, .rotate, .scale, .transform_box };
 
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
@@ -1638,6 +1650,8 @@ const Builder = struct {
             inherited.line_height = if (values.isKeyword("normal")) 0 else values.lineHeight() orelse return false;
         } else if (applySpacing(entry, property, values)) |done| {
             return done;
+        } else if (applyMotion(entry, property, values)) |done| {
+            return done;
         } else unreachable;
         return true;
     }
@@ -1838,6 +1852,29 @@ const Builder = struct {
         } else if (eql(u8, property, "text-decoration-skip-ink")) {
             setLonghand(entry, .text_decoration_skip_ink, values.keyword(style.text_decoration.SkipInk, &.{
                 .{ "auto", .auto }, .{ "none", .none }, .{ "all", .all },
+            }) orelse return false, at);
+        } else return null;
+        return values.isEnd();
+    }
+
+    /// Reads an individual transform of css-transforms-2
+    /// §individual-transforms, `translate`, `rotate` or `scale`, or
+    /// css-transforms-1's `transform-box`, into the longhands. Returns null
+    /// when `property` is none of them, and false when zui cannot read the
+    /// value.
+    fn applyMotion(entry: *Entry, property: []const u8, values: *Values) ?bool {
+        const eql = std.mem.eql;
+        const at = values.declaration;
+        if (eql(u8, property, "translate")) {
+            setLonghand(entry, .translate, if (values.isKeyword("none")) null else values.translate() orelse return false, at);
+        } else if (eql(u8, property, "rotate")) {
+            setLonghand(entry, .rotate, if (values.isKeyword("none")) null else values.rotate() orelse return false, at);
+        } else if (eql(u8, property, "scale")) {
+            setLonghand(entry, .scale, if (values.isKeyword("none")) null else values.scale() orelse return false, at);
+        } else if (eql(u8, property, "transform-box")) {
+            setLonghand(entry, .transform_box, values.keyword(style.TransformBox, &.{
+                .{ "content-box", .content_box }, .{ "border-box", .border_box }, .{ "fill-box", .fill_box },
+                .{ "stroke-box", .stroke_box },   .{ "view-box", .view_box },
             }) orelse return false, at);
         } else return null;
         return values.isEnd();
@@ -2258,7 +2295,7 @@ const Builder = struct {
         };
         // No field of the box holds a decoration, so the cascade composes
         // it, as `Ui.decorateText` declares one.
-        for (Longhands.of_decoration ++ Longhands.of_spacing) |name| switch (name) {
+        for (Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion) |name| switch (name) {
             inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
         };
     }
@@ -2433,6 +2470,7 @@ pub fn cellAlignOf(vertical_align: inline_layout.VerticalAlign) style.VerticalAl
 pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (paint_longhands.get(property)) |names| return names;
     if (spacing_longhands.get(property)) |names| return names;
+    if (motion_longhands.get(property)) |names| return names;
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
     return switch (layout) {
         .display => &.{.display},
@@ -2527,6 +2565,15 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "text-underline-offset", &[_]Longhands.Name{.text_underline_offset} },
     .{ "text-underline-position", &[_]Longhands.Name{.text_underline_position} },
     .{ "text-decoration-skip-ink", &[_]Longhands.Name{.text_decoration_skip_ink} },
+});
+
+/// The longhands that the individual transforms and the motion path set,
+/// as `longhandsOf` reads them.
+const motion_longhands = std.StaticStringMap([]const Longhands.Name).initComptime(.{
+    .{ "translate", &[_]Longhands.Name{.translate} },
+    .{ "rotate", &[_]Longhands.Name{.rotate} },
+    .{ "scale", &[_]Longhands.Name{.scale} },
+    .{ "transform-box", &[_]Longhands.Name{.transform_box} },
 });
 
 /// The longhands that the properties of the spacing and the case of text
@@ -4616,6 +4663,70 @@ const Values = struct {
         return result;
     }
 
+    /// A value of `translate` but `none`: a length or a percentage along x,
+    /// then along y, then a length along z (css-transforms-2 §propdef-translate).
+    fn translate(v: *Values) ?style.Translate {
+        var result: style.Translate = .{ .x = v.lengthPercentage() orelse return null };
+        if (v.isEnd()) return result;
+        result.y = v.lengthPercentage() orelse return null;
+        if (v.isEnd()) return result;
+        result.z = v.signedLength() orelse return null;
+        return result;
+    }
+
+    /// A value of `rotate` but `none`: an angle about z, or an axis, as `x`,
+    /// `y`, `z` or three numbers, and an angle, in either order
+    /// (css-transforms-2 §propdef-rotate).
+    fn rotate(v: *Values) ?style.Rotate {
+        var result: style.Rotate = .{};
+        var has_axis = false;
+        var has_angle = false;
+        while (!v.isEnd()) {
+            if (!has_angle) if (v.angle()) |degrees| {
+                result.angle = degrees;
+                has_angle = true;
+                continue;
+            };
+            if (has_axis) return null;
+            has_axis = true;
+            if (v.isKeyword("x")) {
+                result.axis = .{ .x = 1, .y = 0, .z = 0 };
+            } else if (v.isKeyword("y")) {
+                result.axis = .{ .x = 0, .y = 1, .z = 0 };
+            } else if (v.isKeyword("z")) {
+                result.axis = .{ .x = 0, .y = 0, .z = 1 };
+            } else {
+                result.axis = .{ .x = v.signedNumber() orelse return null, .y = v.signedNumber() orelse return null, .z = v.signedNumber() orelse return null };
+            }
+        }
+        return if (has_angle) result else null;
+    }
+
+    /// A value of `scale` but `none`: one, two or three numbers or
+    /// percentages, x then y then z, with y as x where it is left out
+    /// (css-transforms-2 §propdef-scale).
+    fn scale(v: *Values) ?style.Scale {
+        const x = v.scaleFactor() orelse return null;
+        if (v.isEnd()) return .{ .x = x, .y = x };
+        const y = v.scaleFactor() orelse return null;
+        if (v.isEnd()) return .{ .x = x, .y = y };
+        return .{ .x = x, .y = y, .z = v.scaleFactor() orelse return null };
+    }
+
+    /// A number of either sign, or a math function of one.
+    fn signedNumber(v: *Values) ?f32 {
+        _ = v.next() orelse return null;
+        const numeric = v.numericOf(.number, null) orelse return null;
+        return @floatCast(numeric.value);
+    }
+
+    /// A number or a percentage as a factor, of either sign, where 100% is 1.
+    fn scaleFactor(v: *Values) ?f32 {
+        _ = v.next() orelse return null;
+        const numeric = v.numericOf(.number_percentage, null) orelse return null;
+        return @floatCast(if (numeric.unit == .percent) numeric.value / 100 else numeric.value);
+    }
+
     fn signedLength(v: *Values) ?f32 {
         const token = v.next() orelse return null;
         return v.signedLengthOf(token);
@@ -5988,4 +6099,35 @@ test "a var() that fails gives a class's property its initial value, or its inhe
         try std.testing.expectEqual(null, merged.text.color);
         try std.testing.expectEqual(null, merged.text.size);
     }
+}
+
+test "translate, rotate, scale and transform-box read into their longhands, each with none, and a value of none of them reads as nothing (css-transforms-2 §individual-transforms)" {
+    const source =
+        \\.t { translate: 10px 50% 2px; rotate: y 0.25turn; scale: 2 50%; transform-box: content-box }
+        \\.a { translate: -16px; rotate: 1 1 0 45deg; scale: 3 }
+        \\.b { rotate: 30deg z; translate: none; rotate: none; scale: none }
+        \\.bad { translate: 1px 2px 3%; rotate: x y 10deg; scale: 1px; transform-box: padding-box }
+    ;
+    var parsed = try Sheet.parse(std.testing.allocator, source, null);
+    defer parsed.deinit(std.testing.allocator);
+    var compiled = try compile(std.testing.allocator, &parsed);
+    defer compiled.deinit(std.testing.allocator);
+    const t = compiled.classes[0].longhands;
+    try std.testing.expectEqual(style.Translate{ .x = .pixels(10), .y = .share(0.5), .z = 2 }, t.translate.?.?);
+    try std.testing.expectEqual(style.Rotate{ .axis = .{ .x = 0, .y = 1, .z = 0 }, .angle = 90 }, t.rotate.?.?);
+    try std.testing.expectEqual(style.Scale{ .x = 2, .y = 0.5 }, t.scale.?.?);
+    try std.testing.expectEqual(style.TransformBox.content_box, t.transform_box.?);
+    const a = compiled.classes[1].longhands;
+    try std.testing.expectEqual(style.Translate{ .x = .pixels(-16) }, a.translate.?.?);
+    try std.testing.expectEqual(style.Rotate{ .axis = .{ .x = 1, .y = 1, .z = 0 }, .angle = 45 }, a.rotate.?.?);
+    try std.testing.expectEqual(style.Scale{ .x = 3, .y = 3 }, a.scale.?.?);
+    const b = compiled.classes[2].longhands;
+    try std.testing.expectEqual(@as(?style.Translate, null), b.translate.?);
+    try std.testing.expectEqual(@as(?style.Rotate, null), b.rotate.?);
+    try std.testing.expectEqual(@as(?style.Scale, null), b.scale.?);
+    const bad = compiled.classes[3].longhands;
+    try std.testing.expectEqual(null, bad.translate);
+    try std.testing.expectEqual(null, bad.rotate);
+    try std.testing.expectEqual(null, bad.scale);
+    try std.testing.expectEqual(null, bad.transform_box);
 }

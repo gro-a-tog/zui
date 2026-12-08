@@ -673,7 +673,7 @@ pub const BackfaceVisibility = enum(u1) {
 /// A property that zui moves from one value to another over time, which
 /// css-transitions-1 calls animatable: what a transition names in its
 /// `properties` and what a keyframe of `Keyframes` sets.
-pub const Animatable = enum(u4) {
+pub const Animatable = enum(u6) {
     /// `Box.transform`, which moves the element's plane.
     transform,
     background,
@@ -689,6 +689,11 @@ pub const Animatable = enum(u4) {
     /// The color of the texts and icons that take their color from the
     /// element, which moves their glyphs' records.
     color,
+    /// The individual transforms of `Individual`, which move the element's
+    /// plane, each on its own.
+    translate,
+    rotate,
+    scale,
 
     pub const Set = std.EnumSet(Animatable);
 
@@ -700,6 +705,18 @@ pub const Animatable = enum(u4) {
             else => false,
         };
     }
+
+    /// Whether it moves the element's plane, so that a frame that moves it
+    /// sets the plane's matrix and paints nothing.
+    pub fn isPlane(property: Animatable) bool {
+        return switch (property) {
+            .transform, .translate, .rotate, .scale => true,
+            else => false,
+        };
+    }
+
+    /// The properties that move an element's plane.
+    pub const planes: Set = .initMany(&.{ .transform, .translate, .rotate, .scale });
 };
 
 /// How an element moves to new values of the properties it names instead
@@ -741,6 +758,16 @@ pub const Transition = struct {
     /// Whether an item of this list moves `property`.
     pub fn moves(transition: *const Transition, property: Animatable) bool {
         return transition.of(property) != null;
+    }
+
+    /// Whether an item of this list moves a property of `Animatable.planes`,
+    /// which gives the element a plane of its own, at rest too.
+    pub fn movesPlane(transition: *const Transition) bool {
+        var at: ?*const Transition = transition;
+        while (at) |item| : (at = item.next) {
+            if (item.properties.intersectWith(Animatable.planes).count() != 0) return true;
+        }
+        return false;
     }
 };
 
@@ -836,6 +863,105 @@ pub const TransformList = struct {
     }
 };
 
+/// A translation as CSS's `translate` property gives one
+/// (css-transforms-2 §individual-transforms): along x and y a length and a
+/// share of the reference box that `TransformBox` names, and along z a
+/// length, in logical pixels.
+pub const Translate = struct {
+    x: Distance = .{},
+    y: Distance = .{},
+    z: f32 = 0,
+
+    /// The translation in a reference box of `size`.
+    pub fn vector(translate: Translate, size: geometry.Size) space.Vec3 {
+        return .{ .x = translate.x.resolve(size.w), .y = translate.y.resolve(size.h), .z = translate.z };
+    }
+};
+
+/// A turn as CSS's `rotate` property gives one: about `axis`, by `angle`
+/// degrees, which is clockwise on screen about z, as `rotate3d()` turns
+/// (css-transforms-2 §Rotate3dDefined). An axis of no length turns nothing,
+/// which is how a motion holds `none` (css-transforms-2
+/// §interpolation-of-individual-transforms takes `none` as no turn about
+/// the other value's axis).
+pub const Rotate = struct {
+    axis: space.Vec3 = .{ .x = 0, .y = 0, .z = 1 },
+    angle: f32 = 0,
+
+    /// The matrix of the turn.
+    pub fn matrix(rotate: Rotate) space.Mat4 {
+        const length = rotate.axis.mag();
+        if (length == 0) return .identity;
+        const x = rotate.axis.x / length;
+        const y = rotate.axis.y / length;
+        const z = rotate.axis.z / length;
+        const half = rotate.angle * std.math.pi / 360.0;
+        const sc = @sin(half) * @cos(half);
+        const sq = @sin(half) * @sin(half);
+        return .{
+            .r0 = .{ .x = 1 - 2 * (y * y + z * z) * sq, .y = 2 * (x * y * sq - z * sc), .z = 2 * (x * z * sq + y * sc), .w = 0 },
+            .r1 = .{ .x = 2 * (x * y * sq + z * sc), .y = 1 - 2 * (x * x + z * z) * sq, .z = 2 * (y * z * sq - x * sc), .w = 0 },
+            .r2 = .{ .x = 2 * (x * z * sq - y * sc), .y = 2 * (y * z * sq + x * sc), .z = 1 - 2 * (x * x + y * y) * sq, .w = 0 },
+            .r3 = .{ .x = 0, .y = 0, .z = 0, .w = 1 },
+        };
+    }
+};
+
+/// A scale as CSS's `scale` property gives one, a factor along each axis.
+pub const Scale = struct {
+    x: f32 = 1,
+    y: f32 = 1,
+    z: f32 = 1,
+};
+
+/// The box that an element's transform origin and the shares of its
+/// translation are of, as CSS's `transform-box` names it. An element of no
+/// SVG takes its content box for `fill-box` and its border box for
+/// `stroke-box` and `view-box` (css-transforms-1 §transform-box).
+pub const TransformBox = enum(u3) {
+    content_box,
+    border_box,
+    fill_box,
+    stroke_box,
+    view_box,
+
+    /// Whether the box is the content box, where every other is the border
+    /// box.
+    pub fn isContent(box: TransformBox) bool {
+        return box == .content_box or box == .fill_box;
+    }
+};
+
+/// What CSS's individual transform properties give an element, which
+/// css-transforms-2 §ctm applies before its `transform`, in the order
+/// `translate`, `rotate`, `scale`, each null for `none`, and the box their
+/// origin and shares are of. A sheet sets them, and `Tape.Transform` keeps
+/// them beside the matrix of `transform`, so that each moves on its own.
+pub const Individual = struct {
+    translate: ?Translate = null,
+    rotate: ?Rotate = null,
+    scale: ?Scale = null,
+    box: TransformBox = .view_box,
+
+    pub const none: Individual = .{};
+
+    /// Whether any of the three transforms the element, which makes it a
+    /// containing block and a stacking context as a transform does.
+    pub fn isSet(individual: Individual) bool {
+        return individual.translate != null or individual.rotate != null or individual.scale != null;
+    }
+
+    /// The matrix of the three in their order, the first applied last, for a
+    /// reference box of `size`.
+    pub fn matrix(individual: Individual, size: geometry.Size) space.Mat4 {
+        var result: space.Mat4 = .identity;
+        if (individual.translate) |translate| result = .translation(translate.vector(size));
+        if (individual.rotate) |rotate| result = result.times(rotate.matrix());
+        if (individual.scale) |scale| result = result.times(.scaling(.{ .x = scale.x, .y = scale.y, .z = scale.z }));
+        return result;
+    }
+};
+
 /// One keyframe of `Keyframes`: where it stands in an iteration, the easing
 /// that leads from it to the next keyframe, and the values it sets, null
 /// where it sets none, as a block of CSS's `@keyframes` does
@@ -859,6 +985,9 @@ pub const Keyframe = struct {
     gap: ?f32 = null,
     border_widths: ?geometry.Edges = null,
     color: ?Color = null,
+    translate: ?Translate = null,
+    rotate: ?Rotate = null,
+    scale: ?Scale = null,
 
     /// Whether it sets `property`.
     pub fn sets(keyframe: *const Keyframe, property: Animatable) bool {
@@ -928,6 +1057,16 @@ pub const Animation = struct {
         var at: ?*const Animation = animation;
         while (at) |item| : (at = item.next) {
             if (item.keyframes.properties().contains(property)) return true;
+        }
+        return false;
+    }
+
+    /// Whether an item of this list sets a property of
+    /// `Animatable.planes`, which gives the element a plane of its own.
+    pub fn setsPlane(animation: *const Animation) bool {
+        var at: ?*const Animation = animation;
+        while (at) |item| : (at = item.next) {
+            if (item.keyframes.properties().intersectWith(Animatable.planes).count() != 0) return true;
         }
         return false;
     }

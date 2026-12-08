@@ -250,7 +250,11 @@ pub const mapped = [_]Mapping{
     .{ .property = "place-self", .target = .box, .fields = &.{ "align_self", "justify_self" } },
     .{ .property = "position", .target = .box, .fields = &.{"position"} },
     .{ .property = "right", .target = .box, .fields = &.{"inset"} },
+    // The individual transforms are no field of the box: the cascade
+    // composes them into the element's 3D record.
+    .{ .property = "rotate", .target = .box, .fields = &.{} },
     .{ .property = "row-gap", .target = .box, .fields = &.{ "gap", "line_gap", "gap_percent", "line_gap_percent", "grid" } },
+    .{ .property = "scale", .target = .box, .fields = &.{} },
     .{ .property = "tab-size", .target = .box, .fields = &.{} },
     .{ .property = "table-layout", .target = .box, .fields = &.{"table_layout"} },
     .{ .property = "text-align", .target = .line, .fields = &.{"text_align"} },
@@ -268,8 +272,10 @@ pub const mapped = [_]Mapping{
     .{ .property = "text-underline-position", .target = .box, .fields = &.{} },
     .{ .property = "top", .target = .box, .fields = &.{"inset"} },
     .{ .property = "transform", .target = .box, .fields = &.{"transform"} },
+    .{ .property = "transform-box", .target = .box, .fields = &.{} },
     .{ .property = "transform-origin", .target = .box, .fields = &.{"transform_origin"} },
     .{ .property = "transform-style", .target = .box, .fields = &.{"transform_style"} },
+    .{ .property = "translate", .target = .box, .fields = &.{} },
     .{ .property = "unicode-bidi", .target = .line, .fields = &.{"unicode_bidi"} },
     .{ .property = "vertical-align", .target = .line, .fields = &.{"vertical_align"} },
     .{ .property = "width", .target = .box, .fields = &.{"width"} },

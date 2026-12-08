@@ -126,6 +126,11 @@ pub const Transform = struct {
     /// The transition under way, or null when the element rests at
     /// `target`.
     running: ?Running = null,
+    /// The matrix of the element's individual transforms, which
+    /// css-transforms-2 §ctm applies before its transform, as the last paint
+    /// or step found them, so that a step that moves the transform alone
+    /// draws the plane with them.
+    pre: Mat4 = .identity,
 };
 
 /// A transform on its way, as css-transitions-1 §3 runs a transition of
@@ -287,6 +292,9 @@ const Moved = struct {
     recolor: bool = false,
     /// What it draws changed shape: a shadow came or went.
     reshaped: bool = false,
+    /// A property that moves its plane moved, an individual transform or
+    /// the transform of an animation.
+    plane: bool = false,
 };
 
 /// The animations of one window.
@@ -527,8 +535,8 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         if (sets.contains(.color)) needs_color = true;
     }
     if (needs_decor) try ensureDecor(tape, gpa, node);
-    const moves_transform = (if (transition) |list| list.moves(.transform) else false) or
-        (if (animated) |list| list.sets(.transform) else false);
+    const moves_transform = (if (transition) |list| list.movesPlane() else false) or
+        (if (animated) |list| list.setsPlane() else false);
     if (moves_transform) try giveMotion(tape, gpa, node, transition, animated);
     const is_hidden = isHiddenAmong(table.hidden_nodes.items, tape, node);
     if (transition) |list| if (list.moves(.transform)) {
@@ -1019,6 +1027,39 @@ fn animatedTransform(table: *const Table, key: Tape.Key, size: geometry.Size) ?M
 /// another, and what its body declared otherwise. Paint draws its plane
 /// there.
 pub fn shownOf(table: *const Table, tape: *const Tape, declared: Tape.Transform) Mat4 {
+    const transform = transformShown(table, tape, declared);
+    if (!declared.individual.isSet()) return transform;
+    return individualMatrix(tape, declared).times(transform);
+}
+
+/// The matrix of the individual transforms of the element whose 3D record
+/// of `tape` is `declared`, with their shares of its reference box.
+fn individualMatrix(tape: *const Tape, declared: Tape.Transform) Mat4 {
+    const box = referenceBox(tape, declared);
+    return declared.individual.matrix(.{ .w = box.w, .h = box.h });
+}
+
+/// The box that the transform origin and the shares of the translation of
+/// the element whose 3D record of `tape` is `declared` are of, in the
+/// view's coordinates: its content box for a `transform-box` of the
+/// content, and its border box otherwise (css-transforms-1
+/// §transform-box). Paint turns the plane about its origin there.
+pub fn referenceBox(tape: *const Tape, declared: Tape.Transform) geometry.Rect {
+    const nodes = tape.nodes.slice();
+    const rect = nodes.items(.rect)[declared.node];
+    if (!declared.individual.box.isContent()) return rect;
+    const padding = nodes.items(.layout)[declared.node].padding;
+    return .{
+        .x = rect.x + padding.left,
+        .y = rect.y + padding.top,
+        .w = @max(rect.w - padding.left - padding.right, 0),
+        .h = @max(rect.h - padding.top - padding.bottom, 0),
+    };
+}
+
+/// The matrix of the `transform` alone that the element whose 3D record of
+/// `tape` is `declared` shows, as `shownOf` says.
+fn transformShown(table: *const Table, tape: *const Tape, declared: Tape.Transform) Mat4 {
     const own = declared.matrix orelse Mat4.identity;
     if (declared.transition == null and table.entries.count() == 0) return own;
     const key = tape.nodes.items(.key)[declared.node];
@@ -1063,6 +1104,7 @@ pub fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, index: u32
         entry.seen = stamp;
         const transform = &entry.value.transform;
         transform.plane = declared.plane;
+        transform.pre = if (declared.individual.isSet()) individualMatrix(tape, declared) else .identity;
         const rect = rects[declared.node];
         const size: geometry.Size = .{ .w = rect.w, .h = rect.h };
         // A list whose matrix is not the one declared, as when the body sets
@@ -1075,7 +1117,7 @@ pub fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, index: u32
         change(table, transform, target, functions, declared_transition.*, size);
         // A change that starts no transition jumps, and the paint drew the
         // plane where it was.
-        if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, target);
+        if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, transform.pre.times(target));
     }
     sweep(table, index, stamp);
     count(table);
@@ -1334,7 +1376,7 @@ pub fn step(core: *Core) Allocator.Error!void {
             if (is_done) transform.running = null;
             // A paint that failed may have left the plane out, and the next
             // paint draws it where it shows.
-            if (!scene.setPlane(&core.scene, entry.segment, transform.plane, value)) continue;
+            if (!scene.setPlane(&core.scene, entry.segment, transform.plane, transform.pre.times(value))) continue;
             if (moved != entry.segment) {
                 if (moved != none) try scene.sortPlanes(&core.scene, moved);
                 moved = entry.segment;
@@ -1355,14 +1397,11 @@ pub fn step(core: *Core) Allocator.Error!void {
             const at = css.sample(keyframed.timing, keyframed.elapsed(now));
             var properties = keyframed.keyframes.properties().iterator();
             while (properties.next()) |property| {
+                // `shownOf` samples the transform at the same clock, and the
+                // plane takes it with the individual transforms below.
                 if (property == .transform) {
-                    const rect = core.views.items(.tape)[keyframed.view].nodes.items(.rect)[keyframed.node];
-                    const value = if (at) |progress| keyframeTransform(keyframed, progress, .{ .w = rect.w, .h = rect.h }) else keyframed.base_transform;
-                    if (!scene.setPlane(&core.scene, entry.segment, keyframed.plane, value)) continue;
-                    if (moved != entry.segment) {
-                        if (moved != none) try scene.sortPlanes(&core.scene, moved);
-                        moved = entry.segment;
-                    }
+                    _ = try noteMoved(core, keyframed.view, keyframed.node);
+                    table.moved.items[table.moved.items.len - 1].plane = true;
                     continue;
                 }
                 const value = if (at) |progress| keyframeValue(keyframed, property, progress) else keyframed.base[@backingInt(property)];
@@ -1372,6 +1411,14 @@ pub fn step(core: *Core) Allocator.Error!void {
         },
         else => {},
     };
+    for (table.moved.items) |element| {
+        if (!element.plane) continue;
+        const segment = movePlane(core, element) orelse continue;
+        if (moved != segment) {
+            if (moved != none) try scene.sortPlanes(&core.scene, moved);
+            moved = segment;
+        }
+    }
     if (moved != none) try scene.sortPlanes(&core.scene, moved);
     for (table.moved.items) |element| {
         if (element.layout) {
@@ -1387,23 +1434,48 @@ pub fn step(core: *Core) Allocator.Error!void {
 /// Writes `shown` as `property` of element `node` of the view at row
 /// `view`, and notes what that asks of the frame.
 fn move(core: *Core, view: u32, node: u32, property: Property, shown: Shown) Allocator.Error!void {
-    const table = &core.scene.animations;
     const reshaped = write(&core.views.items(.tape)[view], node, property, shown);
+    const element = try noteMoved(core, view, node);
+    element.layout = element.layout or property.isLayout();
+    element.own = element.own or (!property.isLayout() and property != .color and !property.isPlane());
+    element.opacity = element.opacity or property == .opacity;
+    element.recolor = element.recolor or property == .color;
+    element.reshaped = element.reshaped or reshaped;
+    element.plane = element.plane or property.isPlane();
+}
+
+/// The note of element `node` of the view at row `view` among the elements
+/// the step under way moved, added when it has none.
+fn noteMoved(core: *Core, view: u32, node: u32) Allocator.Error!*Moved {
+    const table = &core.scene.animations;
     const items = table.moved.items;
     // The entries of one element are taken in together and lie side by side,
     // so the last element noted is the one to look at. An element noted twice
     // is rewritten twice, which changes nothing.
-    const last: ?*Moved = if (items.len != 0) &items[items.len - 1] else null;
-    const found: ?*Moved = if (last) |element| (if (element.view == view and element.node == node) element else null) else null;
-    const element = found orelse added: {
-        try table.moved.append(core.gpa, .{ .view = view, .node = node });
-        break :added &table.moved.items[table.moved.items.len - 1];
-    };
-    element.layout = element.layout or property.isLayout();
-    element.own = element.own or (!property.isLayout() and property != .color);
-    element.opacity = element.opacity or property == .opacity;
-    element.recolor = element.recolor or property == .color;
-    element.reshaped = element.reshaped or reshaped;
+    if (items.len != 0) {
+        const last = &items[items.len - 1];
+        if (last.view == view and last.node == node) return last;
+    }
+    try table.moved.append(core.gpa, .{ .view = view, .node = node });
+    return &table.moved.items[table.moved.items.len - 1];
+}
+
+/// Draws the plane of `element` where it shows now, its individual
+/// transforms and its transform as they move, and returns the segment of
+/// its view, or null when the last paint left it no plane.
+fn movePlane(core: *Core, element: Moved) ?u32 {
+    const views = core.views.slice();
+    const tape = &views.items(.tape)[element.view];
+    const found = tape.transformOf(element.node) orelse return null;
+    const declared = tape.declaredTransforms()[found];
+    const segment = views.items(.segment)[element.view];
+    const table = &core.scene.animations;
+    // A step that moves the transform alone draws the plane with these.
+    if (table.entries.getPtr(.{ .element = tape.nodes.items(.key)[element.node], .property = .transform })) |entry| {
+        if (entry.value == .transform) entry.value.transform.pre = if (declared.individual.isSet()) individualMatrix(tape, declared) else .identity;
+    }
+    if (!scene.setPlane(&core.scene, segment, declared.plane, shownOf(table, tape, declared))) return null;
+    return segment;
 }
 
 /// Rewrites the records of `element` to what its columns hold, with the
@@ -1704,7 +1776,38 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
         .gap => numbers(1, .{layout.gap}),
         .border_widths => edgesShown(paint.border_widths),
         .color => textColorShown(tape, node),
+        .translate => translateShown(individualOf(tape, node).translate),
+        .rotate => rotateShown(individualOf(tape, node).rotate),
+        .scale => scaleShown(individualOf(tape, node).scale),
     };
+}
+
+/// The individual transforms of element `node` of `tape`, or none for an
+/// element with no 3D record.
+fn individualOf(tape: *const Tape, node: u32) style.Individual {
+    const found = tape.transformOf(node) orelse return .none;
+    return tape.declaredTransforms()[found].individual;
+}
+
+/// A translation as css-transforms-2 §interpolation-of-individual-transforms
+/// moves one: its lengths and shares one by one, with `none` as no move.
+fn translateShown(translate: ?style.Translate) Shown {
+    const found = translate orelse return .{ .is_none = true };
+    return numbers(5, .{ found.x.px, found.x.percent, found.y.px, found.y.percent, found.z });
+}
+
+/// A turn by its axis and its angle, with `none` as no turn about an axis
+/// of no length, so that a move from `none` turns about the other value's
+/// axis alone.
+fn rotateShown(rotate: ?style.Rotate) Shown {
+    const found = rotate orelse return .{ .is_none = true };
+    return numbers(4, .{ found.axis.x, found.axis.y, found.axis.z, found.angle });
+}
+
+/// A scale by its factors, with `none` as a factor of 1 along each axis.
+fn scaleShown(scale: ?style.Scale) Shown {
+    const found = scale orelse return .{ .vector = numbers(3, .{ 1, 1, 1 }).vector, .is_none = true };
+    return numbers(3, .{ found.x, found.y, found.z });
 }
 
 /// The color that the texts and icons inside element `node` of `tape` take
@@ -1786,6 +1889,16 @@ fn write(tape: *Tape, node: u32, property: Property, shown: Shown) bool {
             layout.padding = plus(paint.border_widths, padding);
         },
         .color => if (shown.class != .discrete) writeTextColor(tape, node, colorOf(v, 0)),
+        .translate, .rotate, .scale => {
+            const found = tape.transformOf(node) orelse return false;
+            const individual = &tape.declaredTransforms()[found].individual;
+            switch (property) {
+                .translate => individual.translate = if (shown.is_none) null else .{ .x = .{ .px = v[0], .percent = v[1] }, .y = .{ .px = v[2], .percent = v[3] }, .z = v[4] },
+                .rotate => individual.rotate = if (shown.is_none) null else .{ .axis = .{ .x = v[0], .y = v[1], .z = v[2] }, .angle = v[3] },
+                .scale => individual.scale = if (shown.is_none) null else .{ .x = v[0], .y = v[1], .z = v[2] },
+                else => unreachable,
+            }
+        },
     }
     return false;
 }
@@ -1899,6 +2012,9 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property) Shown {
         .gap => numbers(1, .{keyframe.gap.?}),
         .border_widths => edgesShown(keyframe.border_widths.?),
         .color => colorShown(keyframe.color.?),
+        .translate => translateShown(keyframe.translate.?),
+        .rotate => rotateShown(keyframe.rotate.?),
+        .scale => scaleShown(keyframe.scale.?),
     };
 }
 
@@ -3204,4 +3320,76 @@ test "a warm frame in the middle of a sheet's turn, or of a transition from a st
             now = now.addDuration(.fromMilliseconds(100));
         }
     }
+}
+
+test "translate, rotate and scale apply in that order before the transform, the translation's share of the border box or of the content box as transform-box says (css-transforms-2 §ctm)" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; padding: 10px; translate: 10px 20%; rotate: 90deg; scale: 2 1; transform: translateX(5px); }
+        \\.swatch:open { transform-box: content-box; }
+    });
+    const radians = pi / 180.0;
+    const expected = Mat4.translation(.{ .x = 10, .y = 10, .z = 0 }).times(.rotationZ(90 * radians)).times(.scaling(.{ .x = 2, .y = 1, .z = 1 })).times(.translation(.{ .x = 5, .y = 0, .z = 0 }));
+    try expectNear(expected, try swatchPlane(driver));
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    // The content box is 30 high, of which 20% is 6.
+    try expectNear(Mat4.translation(.{ .x = 10, .y = 6, .z = 0 }).times(.rotationZ(90 * radians)).times(.scaling(.{ .x = 2, .y = 1, .z = 1 })).times(.translation(.{ .x = 5, .y = 0, .z = 0 })), try swatchPlane(driver));
+}
+
+test "a sheet's transition of rotate moves the turn alone, beside a transform that jumps, and runs no body, no layout and no paint" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: rotate 1s linear; }
+        \\.swatch:open { rotate: 90deg; transform: translateX(100px); }
+    });
+    try expectNear(.identity, try swatchPlane(driver));
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    const radians = pi / 180.0;
+    const moved = Mat4.translation(.{ .x = 100, .y = 0, .z = 0 });
+    try expectNear(moved, try swatchPlane(driver));
+    for ([_]f32{ 22.5, 45, 67.5 }) |angle| {
+        try harness.advance(.fromMilliseconds(250));
+        const frame = driver.lastFrame();
+        try testing.expectEqual(0, frame.stats.views_rendered);
+        try testing.expectEqual(0, frame.stats.layouts);
+        try testing.expectEqual(0, frame.stats.segments_painted);
+        try expectNear(Mat4.rotationZ(angle * radians).times(moved), try swatchPlane(driver));
+    }
+    try harness.advance(.fromMilliseconds(250));
+    // Of a turn of 90 degrees, the matrix of `rotate`, which rounds the
+    // cosine otherwise than `rotationZ` does.
+    try expectNear((style.Rotate{ .angle = 90 }).matrix().times(moved), try swatchPlane(driver));
+    try testing.expect(!driver.window.hasFrameTimers());
+    try testing.expectEqual(2, renders);
+}
+
+test "a sheet's keyframes of scale and translate move the plane from none, each by its own numbers" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\@keyframes grow { to { scale: 3; translate: 40px } }
+        \\.swatch { width: 100px; height: 50px; }
+        \\.swatch:open { animation: grow 1s linear forwards; }
+    });
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try expectNear(Mat4.translation(.{ .x = 20, .y = 0, .z = 0 }).times(.scaling(.{ .x = 2, .y = 2, .z = 1 })), try swatchPlane(driver));
+    try harness.advance(.fromMilliseconds(600));
+    try expectNear(Mat4.translation(.{ .x = 40, .y = 0, .z = 0 }).times(.scaling(.{ .x = 3, .y = 3, .z = 1 })), try swatchPlane(driver));
+    try testing.expect(!driver.window.hasFrameTimers());
 }

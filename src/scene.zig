@@ -4735,7 +4735,7 @@ fn placePlanes(tape: *Tape) void {
         // An element whose transition or animation moves its transform has
         // a plane at rest too, so that its motion moves a plane and paints
         // nothing.
-        const is_transformed = declared.matrix != null or declared.movesTransform();
+        const is_transformed = declared.matrix != null or declared.individual.isSet() or declared.movesTransform();
         declared.outer = innermost;
         declared.plane = none;
         declared.role = if (is_participant)
@@ -5017,7 +5017,7 @@ fn forgetPlanes(gpa: Allocator, tape: *Tape, spatial: *Spatial) Allocator.Error!
 /// says the element shows.
 fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatial: *Spatial, animations: *const animation.Table, index: u32) Allocator.Error!void {
     const declared = &tape.declaredTransforms()[index];
-    const rect = tape.nodes.items(.rect)[declared.node];
+    const rect = animation.referenceBox(tape, declared.*);
     const plane: u32 = @intCast(spatial.planes.items.len);
     const outer = if (declared.outer == Tape.Transform.none) Plane.none else tape.declaredTransforms()[declared.outer].plane;
     var context: u32 = Plane.none;

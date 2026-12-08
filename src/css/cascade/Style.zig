@@ -190,6 +190,12 @@ pub const Transforms = struct {
     perspective: ?f32 = null,
     perspective_origin: style.Origin = .{},
     backface_visibility: style.BackfaceVisibility = .visible,
+    /// The individual transforms, null for `none`, and the box their origin
+    /// and shares are of, as `style.Individual` holds them.
+    translate: ?style.Translate = null,
+    rotate: ?style.Rotate = null,
+    scale: ?style.Scale = null,
+    transform_box: style.TransformBox = .view_box,
 };
 
 /// The background and mask layers, as their longhands give them, the
@@ -391,6 +397,10 @@ pub const Property = enum(u8) {
     perspective,
     perspective_origin,
     backface_visibility,
+    translate,
+    rotate,
+    scale,
+    transform_box,
     overflow_x,
     overflow_y,
     position,
@@ -763,6 +773,10 @@ pub const Value = union(enum) {
     tab_size: ?style.text_spacing.TabSize,
     text_transform: ?style.text_spacing.Transform,
     font_family: ?text.Family,
+    translate: ?style.Translate,
+    rotate: ?style.Rotate,
+    scale: ?style.Scale,
+    transform_box: style.TransformBox,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -839,7 +853,9 @@ pub const Value = union(enum) {
             .{ ?style.text_decoration.UnderlinePosition, .underline_position }, .{ ?style.text_decoration.SkipInk, .skip_ink },
             .{ ?style.Distance, .word_spacing },                                .{ ?style.text_spacing.Indent, .text_indent },
             .{ ?style.text_spacing.TabSize, .tab_size },                        .{ ?style.text_spacing.Transform, .text_transform },
-            .{ ?text.Family, .font_family },
+            .{ ?text.Family, .font_family },                                    .{ ?style.Translate, .translate },
+            .{ ?style.Rotate, .rotate },                                        .{ ?style.Scale, .scale },
+            .{ style.TransformBox, .transform_box },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1232,7 +1248,8 @@ pub const Records = struct {
         const y = b orelse return false;
         return std.meta.eql(x.matrix, y.matrix) and std.meta.eql(x.origin, y.origin) and x.style == y.style and
             std.meta.eql(x.perspective, y.perspective) and std.meta.eql(x.perspective_origin, y.perspective_origin) and
-            x.backface == y.backface and x.transition == y.transition and x.animation == y.animation;
+            x.backface == y.backface and x.transition == y.transition and x.animation == y.animation and
+            std.meta.eql(x.individual, y.individual);
     }
 
     fn eqlClip(a: ?*const Tape.Clip, b: ?*const Tape.Clip) bool {
@@ -1339,6 +1356,10 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
             .perspective = transform.perspective,
             .perspective_origin = transform.perspective_origin,
             .backface_visibility = transform.backface,
+            .translate = transform.individual.translate,
+            .rotate = transform.individual.rotate,
+            .scale = transform.individual.scale,
+            .transform_box = transform.individual.box,
         });
     }
     if (records.position) |record| {
@@ -1689,6 +1710,7 @@ pub fn nextRecords(
         .backface = transforms.backface_visibility,
         .transition = if (declared_records.transform) |own| own.transition else null,
         .animation = if (declared_records.transform) |own| own.animation else null,
+        .individual = .{ .translate = transforms.translate, .rotate = transforms.rotate, .scale = transforms.scale, .box = transforms.transform_box },
     };
     if (current.transform) |held| {
         transform.role = held.role;
@@ -1701,6 +1723,7 @@ pub fn nextRecords(
     // A style that sets no property of the group has zui's defaults, which
     // transform nothing, so most elements stop at the first test.
     const is_transformed = s.transforms != null and (transforms.transform != null or transforms.transform_style != .flat or transforms.perspective != null or transforms.backface_visibility != .visible or
+        transforms.translate != null or transforms.rotate != null or transforms.scale != null or transforms.transform_box != .view_box or
         !std.meta.eql(transforms.transform_origin, style.Origin{}) or !std.meta.eql(transforms.perspective_origin, style.Origin{}));
     if (declared_records.transform != null or (is_transformed and has_box)) result.transform = try Records.copyOne(arena, transform);
 
