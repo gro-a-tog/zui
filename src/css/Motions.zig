@@ -185,13 +185,12 @@ pub const Key = struct {
     has_starting: bool = false,
 
     /// Hashes and compares the winners, and the starting winners of a key
-    /// that has them, as `std.hash_map.AutoContext` hashes a whole key.
+    /// that has them, each in one call of `std.hash.Wyhash.hash`, as
+    /// `std.hash_map.StringContext` hashes a string.
     pub const Context = struct {
         pub fn hash(_: Context, key: Key) u64 {
-            var hasher: std.hash.Wyhash = .init(0);
-            hasher.update(std.mem.asBytes(&key.winners));
-            if (key.has_starting) hasher.update(std.mem.asBytes(&key.starting));
-            return hasher.final();
+            const winners = std.hash.Wyhash.hash(0, std.mem.asBytes(&key.winners));
+            return if (key.has_starting) std.hash.Wyhash.hash(winners, std.mem.asBytes(&key.starting)) else winners;
         }
 
         pub fn eql(_: Context, a: Key, b: Key) bool {
