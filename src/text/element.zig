@@ -665,6 +665,7 @@ pub fn boxMetrics(system: anytype, gpa: Allocator, run: Tape.Text, scale: f32) @
         .descent = descent,
         .line_height = lineHeightOf(run, scale, ascent + descent + @round(metrics.line_gap)),
         .x_height = try system.xHeight(gpa, run.font, px),
+        .size = px,
         .first = 0,
         .end = 0,
         .start_x = 0,
@@ -717,6 +718,7 @@ fn buildParagraph(
     const kept = &paragraphs.kept.items[p];
     const shaped = &kept.shaped;
     shaped.clearRetainingCapacity();
+    shaped.scale = scale;
     const edges = &paragraphs.edges;
     const open = &paragraphs.open_boxes;
     edges.clearRetainingCapacity();
