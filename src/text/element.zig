@@ -662,7 +662,8 @@ fn buildParagraph(
         if (unit.is_atomic) {
             const node = first + unit.element;
             const size = if (unit.float != .none) geometry.Size{} else if (kinds[node] == .icon) iconSize(layouts[node]) else kept.sizes.items[unit.element - 1];
-            const placeholder: text.ShapedGlyph = .{ .glyph = 0, .font = @fromBackingInt(0), .x = 0, .y = 0, .advance = size.w * scale, .cluster = 0 };
+            const advance = if (unit.hang != 0) 0 else size.w * scale;
+            const placeholder: text.ShapedGlyph = .{ .glyph = 0, .font = @fromBackingInt(0), .x = 0, .y = 0, .advance = advance, .cluster = 0 };
             try builder.addItem(own_gpa, unit.text_start, &.{placeholder});
             u += 1;
             continue;
@@ -711,6 +712,9 @@ fn appendAtomic(
     const offset: u32 = @intCast(shaped.text.items.len);
     const size = if (n - first - 1 < kept.sizes.items.len) kept.sizes.items[n - first - 1] else geometry.Size{};
     const height = size.h * scale;
+    // A marker that is atomic is an outside one, which the cascade makes
+    // an inline block, and which hangs before the first line.
+    const is_hanging = Tape.generatedOf(tape.nodes.slice(), n) == .marker;
     try shaped.units.append(own_gpa, .{
         .element = n - first,
         .box = box,
@@ -722,6 +726,7 @@ fn appendAtomic(
         .vertical_align = paragraphs.alignmentOf(n),
         .text_start = offset,
         .text_end = offset + @as(u32, object_replacement.len),
+        .hang = if (is_hanging) size.w * scale else 0,
     });
     try shaped.text.appendSlice(own_gpa, object_replacement);
     try kept.atomics.append(own_gpa, n - first);

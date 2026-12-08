@@ -254,6 +254,11 @@ pub const Unit = struct {
     /// look moves glyphs and around a first letter. A first letter that
     /// floats is a float of its own whose glyphs `Typographic` keeps.
     pseudo: Pseudo = .none,
+    /// The width of an outside marker (css-lists-3 §3.4), an atomic inline
+    /// whose glyph has no advance, so that it takes no room on its line,
+    /// and which stands that far before the start of the line. 0 for any
+    /// other unit.
+    hang: f32 = 0,
 
     pub const Pseudo = enum(u8) { none, first_line, first_letter };
 };
@@ -827,10 +832,10 @@ pub const Lines = struct {
             if (first >= end) continue;
             if (unit.is_atomic) {
                 const g = first;
-                const x = glyphs[g].x - line.x + line.offset + added;
+                const x = glyphs[g].x - line.x + line.offset + added - unit.hang;
                 const top = baseline + lines.shiftOf(boxes + unit_index) - unit.ascent;
                 positions[g] = .{ .x = x, .y = top };
-                cover(&lines.unit_rects.items[unit_index], .{ .x = x, .y = top, .w = glyphs[g].advance, .h = unit.height });
+                cover(&lines.unit_rects.items[unit_index], .{ .x = x, .y = top, .w = glyphs[g].advance + unit.hang, .h = unit.height });
                 if (content.isSeparator(g)) added += line.stretch;
                 continue;
             }
@@ -930,7 +935,11 @@ pub const Lines = struct {
             if (first >= end) continue;
             if (unit.is_atomic) {
                 const at = positions[first];
-                cover(&lines.unit_rects.items[unit_index], .{ .x = at.x, .y = at.y, .w = glyphs[first].advance, .h = unit.height });
+                // An outside marker hangs before the line's start, which is
+                // on its right where the paragraph reads right to left.
+                const x = if (content.isRightToLeft()) at.x else at.x - unit.hang;
+                if (unit.hang != 0) positions[first].x = x;
+                cover(&lines.unit_rects.items[unit_index], .{ .x = x, .y = at.y, .w = glyphs[first].advance + unit.hang, .h = unit.height });
                 continue;
             }
             const left, const right = extentOf(glyphs, positions, first, end);

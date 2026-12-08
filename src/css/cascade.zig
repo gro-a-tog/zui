@@ -42,6 +42,7 @@ test {
     _ = Styles;
     _ = @import("cascade/attached.zig");
     _ = @import("cascade/color_examples.zig");
+    _ = @import("cascade/counter_examples.zig");
     _ = @import("cascade/examples.zig");
     _ = @import("cascade/finish_examples.zig");
     _ = @import("cascade/generated_examples.zig");

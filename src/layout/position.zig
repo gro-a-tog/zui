@@ -709,6 +709,11 @@ fn layOutPart(
     const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items };
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
+    // The part's texts keep their payloads, which index the tape's texts,
+    // and layout reads them to tell an inline block that holds a
+    // paragraph.
+    part.texts = tape.texts;
+    defer part.texts = .empty;
     const size = try layout.runInFlow(Error, part, space, leaf, Leaf.size);
     copyBack(scratch, tape, by);
     return size;
@@ -729,6 +734,8 @@ fn leastWidthOfPart(
     const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items };
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
+    part.texts = tape.texts;
+    defer part.texts = .empty;
     return layout.leastWidth(Error, part, space, leaf, Leaf.size);
 }
 
@@ -1003,6 +1010,9 @@ fn staticPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u3
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
+    // The outside marker of a list item that is no paragraph stands before
+    // the item's content box, beside its first line (css-lists-3 §3.4).
+    if (Tape.generatedOf(nodes, n) == .marker) return .{ .x = content.x - outer.w, .y = content.y };
     if (!across and !down) return .{ .x = content.x, .y = content.y };
     if (isBlockContainer(tape, parent)) {
         var y = content.y;

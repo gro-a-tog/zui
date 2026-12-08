@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  ::before, ::after { box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Counters nest: a counter-reset inside an element whose counter of the
+   same name is in scope makes a new one inside it, counters() joins them
+   all with its separator, and a counter-set in the middle sets the
+   innermost (css-lists-3 section 4). A sibling's reset takes the place of
+   the counter a sibling before it made. Each box shows one counter alone,
+   since WebKit lays out each part of content as a text of its own and zui
+   shapes them as one, which moves glyphs by a fraction of a pixel
+   (.audit/probes/list-counters/README.md). */
+.page { padding: 12px 16px; flex-direction: row; gap: 32px }
+.outline { counter-reset: s }
+.page > .outline { width: 170px }
+.outline .outline { padding-left: 16px }
+.item { counter-increment: s }
+.title::before { content: counters(s, "."); margin-right: 5px; color: #1d4ed8 }
+.jump { counter-set: s 5 }
+.parts { counter-reset: h }
+.head { counter-reset: n; counter-increment: h; font-weight: 700 }
+.head::before { content: counter(h, upper-alpha); margin-right: 5px }
+.note { counter-increment: n }
+.note::before { content: counter(n, lower-roman); margin-right: 5px; color: #b91c1c }
+</style>
+<div class="page">
+<div class="outline">
+  <div class="item"><p class="title">Scope</p></div>
+  <div class="item"><p class="title">Method</p>
+    <div class="outline">
+      <div class="item"><p class="title">Sampling</p></div>
+      <div class="item jump"><p class="title">Weighing</p></div>
+      <div class="item"><p class="title">Checking</p>
+        <div class="outline">
+          <div class="item"><p class="title">Again</p></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="item"><p class="title">Results</p></div>
+</div>
+<div class="parts">
+  <p class="head">one</p>
+  <p class="note">first</p>
+  <p class="note">second</p>
+  <p class="head">two</p>
+  <p class="note">third</p>
+</div>
+</div>

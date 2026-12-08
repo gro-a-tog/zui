@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  ::before, ::after { box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* attr() in content shows each element's own attribute, and its fallback
+   where the element has none (css-values-5 section 7.7), so one rule
+   gives each element its own text. Each box shows the attribute alone,
+   since WebKit lays out each part of content as a text of its own and zui
+   shapes them as one (.audit/probes/list-counters/README.md). */
+.page { padding: 16px; gap: 8px }
+.tip::before { content: attr(data-label, "no label"); margin-right: 5px; color: #1d4ed8 }
+.key::after { content: attr(data-key); margin-left: 5px; color: #6b7280 }
+</style>
+<div class="page">
+  <p class="tip" data-label="Save">writes the file</p>
+  <p class="tip" data-label="Open a file">reads one</p>
+  <p class="tip">has no label</p>
+  <p class="key" data-key="Ctrl+Q">Quit</p>
+</div>
