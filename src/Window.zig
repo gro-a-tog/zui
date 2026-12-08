@@ -614,11 +614,16 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     if (isLaidOut(&views, root, width, height)) return;
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
-    // A transition of a size to a keyword starts once layout found the
-    // size, and the frame shows its first step.
-    if (core.scene.animations.measures != 0 and animation.measure(core)) {
-        _ = try core.layoutView(system, &core.views.slice(), root, width, height);
-    }
+    if (core.scene.animations.measures != 0) try core.remeasure(system);
+}
+
+/// Starts the transitions of a size to a keyword that wait for the size
+/// layout found, and lays out again, so that the frame shows where each
+/// starts. Out of line, so that a frame with none pays only the check
+/// before the call.
+noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    if (!animation.measure(core)) return;
+    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
 
 /// Restyles what the sheet's container queries reach and lays it out

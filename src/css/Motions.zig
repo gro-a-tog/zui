@@ -86,7 +86,7 @@ startings: []const StartingRead,
 starting_runs: []const Sheet.Range,
 /// What the winners of an element's longhands and of its starting style
 /// built, by the winners.
-built: std.AutoHashMapUnmanaged(Key, Built) = .empty,
+built: std.HashMapUnmanaged(Key, Built, Key.Context, std.hash_map.default_max_load_percentage) = .empty,
 /// What `built` holds, and the points of each `linear()` easing.
 arena: std.heap.ArenaAllocator,
 /// Whether the sheet declares a longhand of `transition` or the shorthand.
@@ -179,7 +179,26 @@ pub const StartingWinners = [animatable_count]u32;
 /// What one element's motions are built from.
 pub const Key = struct {
     winners: Winners,
+    /// Read only where `has_starting` says, as few elements have a starting
+    /// style.
     starting: StartingWinners,
+    has_starting: bool = false,
+
+    /// Hashes and compares the winners, and the starting winners of a key
+    /// that has them, as `std.hash_map.AutoContext` hashes a whole key.
+    pub const Context = struct {
+        pub fn hash(_: Context, key: Key) u64 {
+            var hasher: std.hash.Wyhash = .init(0);
+            hasher.update(std.mem.asBytes(&key.winners));
+            if (key.has_starting) hasher.update(std.mem.asBytes(&key.starting));
+            return hasher.final();
+        }
+
+        pub fn eql(_: Context, a: Key, b: Key) bool {
+            if (a.has_starting != b.has_starting or !std.mem.eql(u32, &a.winners, &b.winners)) return false;
+            return !a.has_starting or std.mem.eql(u32, &a.starting, &b.starting);
+        }
+    };
 };
 
 /// One declaration inside `@starting-style`: what it gives the style an
@@ -342,7 +361,7 @@ pub inline fn resolve(motions: *Motions, gpa: Allocator, rules: *const Rules, en
 }
 
 noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32) Allocator.Error!Built {
-    var key: Key = .{ .winners = @splat(none), .starting = @splat(none) };
+    var key: Key = .{ .winners = @splat(none), .starting = undefined };
     const winners = &key.winners;
     var ranks: [longhand_count]Rules.Rank = undefined;
     for (entries) |entry| {
@@ -366,7 +385,8 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
     if (!hasTransition(winners.*)) {
         winners[@backingInt(Longhand.transform)] = none;
     } else if (motions.startings.len != 0) {
-        motions.startingWinners(rules, entries, &key.starting);
+        key.starting = @splat(none);
+        key.has_starting = motions.startingWinners(rules, entries, &key.starting);
     }
     const found = try motions.built.getOrPut(gpa, key);
     if (!found.found_existing) {
@@ -384,7 +404,7 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
 /// `@starting-style` applied as well (css-transitions-2
 /// §defining-before-change-style). What the element sets itself is not
 /// weighed.
-fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []const u32, winners: *StartingWinners) void {
+fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []const u32, winners: *StartingWinners) bool {
     var ranks: [animatable_count]Rules.Rank = undefined;
     var has_any = false;
     for (entries) |entry| {
@@ -402,7 +422,7 @@ fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []cons
             }
         }
     }
-    if (!has_any) return;
+    if (!has_any) return false;
     for (entries) |entry| {
         for (rules.applicationsOf(entry)) |application| {
             const property = animatableOf(application.property) orelse continue;
@@ -410,6 +430,7 @@ fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []cons
             if (winners[at] != none and ranks[at].isBelow(rules.ranks[entry].of(application))) winners[at] = none;
         }
     }
+    return true;
 }
 
 /// The property of `style.Animatable` that a property of the cascade sets,
@@ -439,6 +460,7 @@ fn animatableOf(property: Style.Property) ?style.Animatable {
         .max_height => .max_height,
         .filter => .filter,
         .clip_path => .clip_path,
+        .offset_distance => .offset_distance,
         else => null,
     };
 }
@@ -465,7 +487,7 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
     const winners = key.winners;
     var built: Built = .{};
     var starting: ?*animation.Starting = null;
-    for (key.starting, 0..) |winner, at| {
+    if (key.has_starting) for (key.starting, 0..) |winner, at| {
         if (winner == none) continue;
         const kept = starting orelse made: {
             const made = try arena.create(animation.Starting);
@@ -478,7 +500,7 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
             inline else => |property| @field(kept.values, @tagName(property)) = @field(read.values, @tagName(property)),
         }
         if (at == @backingInt(style.Animatable.transform)) kept.transform = read.transform;
-    }
+    };
     built.starting = starting;
     if (winners[@backingInt(Longhand.interpolate_size)] != none) built.sizes = motions.listOf(winners, .interpolate_size, &.{.{ .sizes = .numeric_only }})[0].sizes;
     if (hasTransition(winners)) {
@@ -680,6 +702,7 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "max-height", &.{.max_height} },
         .{ "filter", &.{.filter} },
         .{ "clip-path", &.{.clip_path} },
+        .{ "offset-distance", &.{.offset_distance} },
     };
     for (table) |entry| {
         if (std.ascii.eqlIgnoreCase(entry[0], name)) return .initMany(entry[1]);
@@ -1207,6 +1230,7 @@ const Builder = struct {
                         frame.clip_path = kept;
                     } else frame.clip_path = .{ .inset = .{} };
                 },
+                .offset_distance => frame.offset_distance = longhands.offset_distance orelse frame.offset_distance,
             }
         }
     }

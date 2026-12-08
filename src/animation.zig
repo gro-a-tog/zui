@@ -176,6 +176,12 @@ pub const Shown = struct {
     /// Of a shadow, whether it is `none`, which the zero vector of a
     /// transparent shadow also stands for while it moves.
     is_none: bool = false,
+    /// Of a margin or an inset, the sides that are `auto`, top first, whose
+    /// numbers are zero. The other sides move while these stay `auto` at
+    /// both ends, as `top` and `left` move with `right` and `bottom` left
+    /// `auto` (css-position-3 §3.1 gives each side its own value), and a
+    /// side that turns to or from `auto` makes the value jump.
+    autos: u4 = 0,
 
     pub const Class = enum(u2) {
         /// Numbers that move: a color, a length, edges, corners, a shadow.
@@ -190,13 +196,13 @@ pub const Shown = struct {
     };
 
     pub fn eql(a: Shown, b: Shown) bool {
-        return a.class == b.class and a.is_none == b.is_none and css.eql(a.vector, b.vector);
+        return a.class == b.class and a.is_none == b.is_none and a.autos == b.autos and css.eql(a.vector, b.vector);
     }
 
     /// Whether a value can move from `a` to `b`, which CSS asks before it
     /// starts a transition (css-transitions-1 §3).
     pub fn isInterpolable(a: Shown, b: Shown) bool {
-        return a.class == b.class and a.class != .discrete;
+        return a.class == b.class and a.class != .discrete and a.autos == b.autos;
     }
 };
 
@@ -246,7 +252,7 @@ pub const Moving = struct {
         const shown = running.at(now);
         if (moving.flips) |from| return if (shown[0] < 0.5) from else moving.target;
         // A size on its way to or from a keyword moves as a length.
-        return .{ .vector = shown, .class = if (moving.target.class == .discrete) .fixed else moving.target.class };
+        return .{ .vector = shown, .class = if (moving.target.class == .discrete) .fixed else moving.target.class, .autos = moving.target.autos };
     }
 };
 
@@ -584,11 +590,9 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
     const now = table.now;
 
     var needs_decor = false;
-    var needs_color = false;
     var stores: Property.Set = .empty;
     if (transition) |list| {
         needs_decor = list.moves(.shadow) or list.moves(.opacity);
-        needs_color = list.moves(.color);
         if (list.moves(.filter)) stores.insert(.filter);
         if (list.moves(.clip_path)) stores.insert(.clip_path);
     }
@@ -596,7 +600,6 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
     while (item_at) |item| : (item_at = item.next) {
         const sets = item.keyframes.properties();
         if (sets.contains(.shadow) or sets.contains(.opacity)) needs_decor = true;
-        if (sets.contains(.color)) needs_color = true;
         stores.setUnion(sets.intersectWith(.initMany(&.{ .filter, .clip_path })));
     }
     if (stores.count() != 0) {
@@ -625,16 +628,23 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         }
         try declareFunctions(core, key, segment, rest, rest_functions, functions);
     };
-    var fresh: [property_count]Shown = undefined;
-    for (std.enums.values(Property)) |property| {
-        if (property != .transform and property != .color) fresh[@backingInt(property)] = read(tape, node, property);
+    // Only what the element's motions move is read: an element pays for a
+    // property its motions leave alone nothing, and the color, which walks
+    // what is inside the element, is read for a motion of the color alone.
+    var wanted: Property.Set = .empty;
+    if (transition) |list| {
+        var at: ?*const style.Transition = list;
+        while (at) |item| : (at = item.next) wanted.setUnion(item.properties);
     }
-    // Finding the color walks what is inside the element, which only a
-    // motion of the color needs.
-    fresh[@backingInt(Property.color)] = if (needs_color) read(tape, node, .color) else .{ .class = .discrete };
+    item_at = animated;
+    while (item_at) |item| : (item_at = item.next) wanted.setUnion(item.keyframes.properties());
+    wanted.remove(.transform);
+    var fresh: [property_count]Shown = undefined;
+    var wanted_each = wanted.iterator();
+    while (wanted_each.next()) |property| fresh[@backingInt(property)] = read(tape, node, property);
 
-    if (transition) |list| for (std.enums.values(Property)) |property| {
-        if (property == .transform) continue;
+    var moved_each = wanted.iterator();
+    if (transition) |list| while (moved_each.next()) |property| {
         const item = list.of(property) orelse continue;
         const declared = fresh[@backingInt(property)];
         // A filter list or a clip path that does not move keeps what the
@@ -965,8 +975,12 @@ pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.
     const tape = &core.views.items(.tape)[row];
     const key = tape.nodes.items(.key)[node];
     var is_hidden: ?bool = null;
-    for (std.enums.values(Property)) |property| {
-        if (!list.moves(property) or table.entries.contains(.{ .element = key, .property = property })) continue;
+    var moved: Property.Set = .empty;
+    var at: ?*const style.Transition = list;
+    while (at) |item| : (at = item.next) moved.setUnion(item.properties);
+    var each = moved.iterator();
+    while (each.next()) |property| {
+        if (table.entries.contains(.{ .element = key, .property = property })) continue;
         const hidden = is_hidden orelse isHidden(tape, node);
         is_hidden = hidden;
         const value: Before.Showed = if (hidden) .none else switch (property) {
@@ -1106,9 +1120,8 @@ fn laidOutSize(tape: *const Tape, node: u32, property: Property) f32 {
 /// Starts each transition of a size that waits for the size its keyword
 /// lays out at, now that the layout of the frame under way found it, and
 /// writes where each shows now. Returns whether one started, which asks the
-/// window to lay out again before it paints. Out of line, so that a frame
-/// with none pays for the test before the call alone.
-pub noinline fn measure(core: *Core) bool {
+/// window to lay out again before it paints.
+pub fn measure(core: *Core) bool {
     const table = &core.scene.animations;
     table.measures = 0;
     const now = table.now;
@@ -1214,7 +1227,7 @@ fn keyframeValue(keyframed: *const Keyframed, property: Property, at: f32) Shown
     const from = values[interval.first];
     const to = values[interval.second];
     if (!from.isInterpolable(to)) return if (interval.fraction < 0.5) from else to;
-    return .{ .vector = css.lerp(from.vector, to.vector, interval.fraction), .class = from.class };
+    return .{ .vector = css.lerp(from.vector, to.vector, interval.fraction), .class = from.class, .autos = from.autos };
 }
 
 /// `value`, a keyframe's, over `under`, the element's own, as `composition`
@@ -1228,7 +1241,7 @@ fn keyframeValue(keyframed: *const Keyframed, property: Property, at: f32) Shown
 fn compose(property: Property, under: Shown, value: Shown, composition: style.Animation.Composition) Shown {
     if (composition == .replace or property == .shadow or property == .rotate or property == .scale) return value;
     if (!under.isInterpolable(value) or under.is_none or value.is_none) return value;
-    return .{ .vector = under.vector + value.vector, .class = value.class };
+    return .{ .vector = under.vector + value.vector, .class = value.class, .autos = value.autos };
 }
 
 /// A transform at a keyframe: the functions it lists, or, for the element's
@@ -1340,7 +1353,127 @@ pub fn shownOf(table: *const Table, tape: *const Tape, declared: Tape.Transform)
 /// of `tape` is `declared`, with their shares of its reference box.
 fn individualMatrix(tape: *const Tape, declared: Tape.Transform) Mat4 {
     const box = referenceBox(tape, declared);
-    return declared.individual.matrix(.{ .w = box.w, .h = box.h });
+    const matrix = declared.individual.matrix(.{ .w = box.w, .h = box.h });
+    const offset = declared.individual.offset orelse return matrix;
+    return matrix.times(offsetMatrix(tape, declared, offset));
+}
+
+/// The transform that puts the element whose 3D record of `tape` is
+/// `declared` on its motion path `offset`, about its transform origin as
+/// paint turns its plane: its anchor moved to the point of the path at its
+/// distance, and turned as `offset-rotate` says (css-motion-1
+/// §calculating-the-offset-transform). The path is in the coordinates of
+/// the border box of the element's parent.
+fn offsetMatrix(tape: *const Tape, declared: Tape.Transform, offset: *const style.Offset) Mat4 {
+    const nodes = tape.nodes.slice();
+    const rect = nodes.items(.rect)[declared.node];
+    const block = nodes.items(.rect)[nodes.items(.parent)[declared.node]];
+    const box = referenceBox(tape, declared);
+    const origin: geometry.Point = .{ .x = box.x + declared.origin.x * box.w, .y = box.y + declared.origin.y * box.h };
+    const anchor = if (offset.anchor) |at| placeIn(at, rect) else origin;
+    const start = if (offset.position) |at| placeIn(at, block) else geometry.Point{ .x = block.x + block.w / 2, .y = block.y + block.h / 2 };
+    const sample = samplePath(offset.path, block, start, declared.individual.distance);
+    const angle = switch (offset.rotate.follows) {
+        .fixed => offset.rotate.angle,
+        .auto => sample.direction + offset.rotate.angle,
+        .reverse => sample.direction + 180 + offset.rotate.angle,
+    };
+    const placed = Mat4.translation(.{ .x = sample.point.x, .y = sample.point.y, .z = 0 })
+        .times(.rotationZ(angle * std.math.pi / 180))
+        .times(.translation(.{ .x = -anchor.x, .y = -anchor.y, .z = 0 }));
+    return Mat4.translation(.{ .x = -origin.x, .y = -origin.y, .z = 0 })
+        .times(placed)
+        .times(.translation(.{ .x = origin.x, .y = origin.y, .z = 0 }));
+}
+
+/// The point that `at` places in `rect`.
+fn placeIn(at: style.paint.Position, rect: geometry.Rect) geometry.Point {
+    return .{ .x = rect.x + at.x.px + at.x.percent * rect.w, .y = rect.y + at.y.px + at.y.percent * rect.h };
+}
+
+/// A point of a motion path, and the direction the path goes there, in
+/// degrees clockwise from the right.
+const PathPoint = struct { point: geometry.Point, direction: f32 };
+
+/// The point of `path` at `distance` along it, a share of which is of its
+/// length, in a parent whose border box is `block`, for a ray or a circle
+/// that starts at `start` where it names no place of its own.
+fn samplePath(path: style.Offset.Path, block: geometry.Rect, start: geometry.Point, distance: style.Distance) PathPoint {
+    switch (path) {
+        .ray => |ray| {
+            const from = if (ray.at) |at| placeIn(at, block) else start;
+            const radians = ray.angle * std.math.pi / 180;
+            const way: geometry.Point = .{ .x = @sin(radians), .y = -@cos(radians) };
+            const length = rayLength(ray.size, block, from, way);
+            const along = distance.px + distance.percent * length;
+            return .{ .point = .{ .x = from.x + along * way.x, .y = from.y + along * way.y }, .direction = ray.angle - 90 };
+        },
+        .circle => |circle| {
+            const center = if (circle.at) |at| placeIn(at, block) else start;
+            const near = @min(@min(center.x - block.x, block.x + block.w - center.x), @min(center.y - block.y, block.y + block.h - center.y));
+            const far = @max(@max(center.x - block.x, block.x + block.w - center.x), @max(center.y - block.y, block.y + block.h - center.y));
+            const radius = @max(switch (circle.radius) {
+                .closest_side => near,
+                .farthest_side => far,
+                .length => |length| length.px + length.percent * @sqrt((block.w * block.w + block.h * block.h) / 2),
+            }, 0);
+            if (radius == 0) return .{ .point = center, .direction = 0 };
+            const perimeter = 2 * std.math.pi * radius;
+            const along = @mod(distance.px + distance.percent * perimeter, perimeter);
+            const turn = along / radius;
+            return .{
+                .point = .{ .x = center.x + radius * @cos(turn), .y = center.y + radius * @sin(turn) },
+                .direction = turn * 180 / std.math.pi + 90,
+            };
+        },
+        .points => |line| {
+            const points = line.points;
+            var length: f32 = 0;
+            for (points[1..], points[0 .. points.len - 1]) |b, a| length += @sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+            const back = points[points.len - 1];
+            const closing = if (line.is_closed) @sqrt((points[0].x - back.x) * (points[0].x - back.x) + (points[0].y - back.y) * (points[0].y - back.y)) else 0;
+            const total = length + closing;
+            var along = distance.px + distance.percent * total;
+            along = if (line.is_closed and total > 0) @mod(along, total) else std.math.clamp(along, 0, total);
+            var walked: f32 = 0;
+            const pieces = if (line.is_closed) points.len else points.len - 1;
+            for (0..pieces) |i| {
+                const a = points[i];
+                const b = points[(i + 1) % points.len];
+                const piece = @sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+                if (walked + piece >= along or i + 1 == pieces) {
+                    const t = if (piece == 0) 0 else std.math.clamp((along - walked) / piece, 0, 1);
+                    return .{
+                        .point = .{ .x = block.x + a.x + (b.x - a.x) * t, .y = block.y + a.y + (b.y - a.y) * t },
+                        .direction = std.math.atan2(b.y - a.y, b.x - a.x) * 180 / std.math.pi,
+                    };
+                }
+                walked += piece;
+            }
+            return .{ .point = .{ .x = block.x + points[0].x, .y = block.y + points[0].y }, .direction = 0 };
+        },
+    }
+}
+
+/// How long a ray from `from` the way `way` goes is, in a parent whose
+/// border box is `block`, as its size says (css-motion-1 §ray-function).
+fn rayLength(size: style.Offset.RaySize, block: geometry.Rect, from: geometry.Point, way: geometry.Point) f32 {
+    const left = from.x - block.x;
+    const right = block.x + block.w - from.x;
+    const top = from.y - block.y;
+    const bottom = block.y + block.h - from.y;
+    return switch (size) {
+        .closest_side => @max(@min(@min(left, right), @min(top, bottom)), 0),
+        .farthest_side => @max(@max(left, right), @max(top, bottom)),
+        .closest_corner => @sqrt(@min(left, right) * @min(left, right) + @min(top, bottom) * @min(top, bottom)),
+        .farthest_corner => @sqrt(@max(left, right) * @max(left, right) + @max(top, bottom) * @max(top, bottom)),
+        .sides => sides: {
+            // To where the ray leaves the box.
+            const across = if (way.x > 0) right / way.x else if (way.x < 0) left / -way.x else std.math.inf(f32);
+            const down = if (way.y > 0) bottom / way.y else if (way.y < 0) top / -way.y else std.math.inf(f32);
+            break :sides @max(@min(across, down), 0);
+        },
+    };
 }
 
 /// The box that the transform origin and the shares of the translation of
@@ -2087,7 +2220,12 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
         .inset => sidesShown(if (positionOf(tape, node)) |found| tape.declaredPositions()[found].inset else style.Inset{}),
         .filter => filterShown(if (decor) |found| found.effect.filter else &.{}),
         .clip_path => clipShown(if (decor) |found| found.effect.clip_path else null),
+        .offset_distance => distanceShown(individualOf(tape, node).distance),
     };
+}
+
+fn distanceShown(distance: style.Distance) Shown {
+    return numbers(2, .{ distance.px, distance.percent });
 }
 
 fn isStored(property: Property) bool {
@@ -2306,10 +2444,11 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             layout.padding = plus(paint.border_widths, padding);
         },
         .color => if (shown.class != .discrete) writeTextColor(tape, node, colorOf(v, 0)),
-        .translate, .rotate, .scale => {
+        .translate, .rotate, .scale, .offset_distance => {
             const found = tape.transformOf(node) orelse return false;
             const individual = &tape.declaredTransforms()[found].individual;
             switch (property) {
+                .offset_distance => individual.distance = .{ .px = v[0], .percent = v[1] },
                 .translate => individual.translate = if (shown.is_none) null else .{ .x = .{ .px = v[0], .percent = v[1] }, .y = .{ .px = v[2], .percent = v[3] }, .z = v[4] },
                 .rotate => individual.rotate = if (shown.is_none) null else .{ .axis = .{ .x = v[0], .y = v[1], .z = v[2] }, .angle = v[3] },
                 .scale => individual.scale = if (shown.is_none) null else .{ .x = v[0], .y = v[1], .z = v[2] },
@@ -2320,7 +2459,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             const found = flexboxOf(tape, node) orelse return false;
             const record = &tape.flexboxes.items[found];
             switch (property) {
-                .margin => record.margin = sidesOf(style.Margin, v),
+                .margin => record.margin = sidesOf(style.Margin, shown),
                 .min_width => record.min_width = lengthOf(v, 0),
                 .max_width => record.max_width = lengthOf(v, 0),
                 .min_height => record.min_height = lengthOf(v, 0),
@@ -2330,7 +2469,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         },
         .inset => {
             const found = positionOf(tape, node) orelse return false;
-            tape.positionScratch().?.records.items[found].inset = sidesOf(style.Inset, v);
+            tape.positionScratch().?.records.items[found].inset = sidesOf(style.Inset, shown);
         },
         // A new filter list or clip path draws other layers, which the
         // records of the element cannot say, so the view paints again.
@@ -2471,6 +2610,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property) Shown {
         .max_height => lengthShown(keyframe.max_height.?),
         .filter => filterShown(keyframe.filter.?),
         .clip_path => clipShown(&keyframe.clip_path.?),
+        .offset_distance => distanceShown(keyframe.offset_distance.?),
     };
 }
 
@@ -2498,21 +2638,33 @@ fn lengthOf(vector: Vector, comptime at: usize) style.Length {
 }
 
 /// The four sides of a margin or an inset, each as `lengthShown` holds a
-/// length, which move together while no side is `auto`.
+/// length, and those that are `auto` in `autos`, with numbers of zero.
 fn sidesShown(sides: anytype) Shown {
     var vector: Vector = @splat(0);
-    var class: Shown.Class = .number;
+    var autos: u4 = 0;
     inline for (.{ "top", "right", "bottom", "left" }, 0..) |side, i| {
-        const one = lengthShown(@field(sides, side));
-        if (one.class == .discrete) class = .discrete;
-        vector[i * 2] = one.vector[0];
-        vector[i * 2 + 1] = one.vector[1];
+        const length: style.Length = @field(sides, side);
+        if (length == .auto) {
+            autos |= @as(u4, 1) << i;
+        } else {
+            const one = lengthShown(length);
+            vector[i * 2] = one.vector[0];
+            vector[i * 2 + 1] = one.vector[1];
+        }
     }
-    return .{ .vector = vector, .class = class };
+    return .{ .vector = vector, .autos = autos };
 }
 
-fn sidesOf(comptime T: type, vector: Vector) T {
-    return .{ .top = lengthOf(vector, 0), .right = lengthOf(vector, 2), .bottom = lengthOf(vector, 4), .left = lengthOf(vector, 6) };
+/// The sides `sidesShown` wrote into `shown`.
+fn sidesOf(comptime T: type, shown: Shown) T {
+    const v = shown.vector;
+    const autos = shown.autos;
+    return .{
+        .top = if ((autos & 1) != 0) .auto else lengthOf(v, 0),
+        .right = if ((autos & 2) != 0) .auto else lengthOf(v, 2),
+        .bottom = if ((autos & 4) != 0) .auto else lengthOf(v, 4),
+        .left = if ((autos & 8) != 0) .auto else lengthOf(v, 6),
+    };
 }
 
 const testing = std.testing;
@@ -4030,6 +4182,29 @@ fn swatchDecor(driver: *const Harness.Driver) !Tape.Decor {
     return tape.decors.items[tape.decorOf(node).?];
 }
 
+test "an inset moves the sides it sets while the others stay auto" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { position: absolute; top: 0px; left: 0px; width: 40px; height: 40px; background-color: #ff0000; transition: top 1s linear, left 1s linear; }
+        \\.swatch:open { top: 20px; left: 200px; }
+    });
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    const half = (try sheetedSwatch(driver)).rect;
+    try testing.expectApproxEqAbs(@as(f32, 100), half.x, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 10), half.y, 0.01);
+    try harness.advance(.fromMilliseconds(600));
+    const end = (try sheetedSwatch(driver)).rect;
+    try testing.expectEqual(@as(f32, 200), end.x);
+    try testing.expectEqual(@as(f32, 20), end.y);
+}
+
 test "a sheet moves a margin, a filter and a clip path, laying out only for the margin and running no body" {
     var on = false;
     var renders: u32 = 0;
@@ -4098,4 +4273,37 @@ test "an animation that adds or accumulates goes over the element's own value, a
         try harness.advance(.fromMilliseconds(500));
         try testing.expectApproxEqAbs(width, (try sheetedSwatch(driver)).rect.w, 0.01);
     }
+}
+
+test "an element on a motion path stands where its distance along the path puts its anchor, turned with the path, and a transition of the distance moves its plane (css-motion-1)" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 40px; height: 20px; offset-path: path("M 0 100 L 200 100"); offset-distance: 0%; transition: offset-distance 1s linear; }
+        \\.swatch:open { offset-distance: 100%; }
+    });
+    // At the start of the path, the middle of the swatch, its anchor, is
+    // at (0, 100).
+    try expectNear(Mat4.translation(.{ .x = -20, .y = 90, .z = 0 }), try swatchPlane(driver));
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try testing.expectEqual(0, driver.lastFrame().stats.layouts);
+    try expectNear(Mat4.translation(.{ .x = 80, .y = 90, .z = 0 }), try swatchPlane(driver));
+    try harness.advance(.fromMilliseconds(600));
+    try expectNear(Mat4.translation(.{ .x = 180, .y = 90, .z = 0 }), try swatchPlane(driver));
+
+    // A path that climbs turns the swatch with it, about its middle, which
+    // is its transform origin.
+    var still = false;
+    var harness_turn: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness_turn.deinit();
+    const turned = try harness_turn.openWindow(Sheeted, .{ .on = &still, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 40px; height: 20px; offset-path: path("M 100 100 L 200 0"); offset-distance: 0px; }
+    });
+    try expectNear(Mat4.translation(.{ .x = 80, .y = 90, .z = 0 }).times(.rotationZ(-std.math.pi / 4.0)), try swatchPlane(turned));
 }

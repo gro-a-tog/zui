@@ -710,6 +710,9 @@ pub const Animatable = enum(u6) {
     /// element's view.
     filter,
     clip_path,
+    /// `Individual.distance`, how far along its motion path the element
+    /// stands, which moves its plane.
+    offset_distance,
 
     pub const Set = std.EnumSet(Animatable);
 
@@ -735,13 +738,13 @@ pub const Animatable = enum(u6) {
     /// sets the plane's matrix and paints nothing.
     pub fn isPlane(property: Animatable) bool {
         return switch (property) {
-            .transform, .translate, .rotate, .scale => true,
+            .transform, .translate, .rotate, .scale, .offset_distance => true,
             else => false,
         };
     }
 
     /// The properties that move an element's plane.
-    pub const planes: Set = .initMany(&.{ .transform, .translate, .rotate, .scale });
+    pub const planes: Set = .initMany(&.{ .transform, .translate, .rotate, .scale, .offset_distance });
 };
 
 /// How an element moves to new values of the properties it names instead
@@ -975,13 +978,19 @@ pub const Individual = struct {
     rotate: ?Rotate = null,
     scale: ?Scale = null,
     box: TransformBox = .view_box,
+    /// The motion path the element follows, applied after the scale, or
+    /// null for none (css-motion-1).
+    offset: ?*const Offset = null,
+    /// How far along the path: CSS's `offset-distance`, a share of the
+    /// path's length, which a motion moves.
+    distance: paint.Distance = .{},
 
     pub const none: Individual = .{};
 
-    /// Whether any of the three transforms the element, which makes it a
+    /// Whether any of them transforms the element, which makes it a
     /// containing block and a stacking context as a transform does.
     pub fn isSet(individual: Individual) bool {
-        return individual.translate != null or individual.rotate != null or individual.scale != null;
+        return individual.translate != null or individual.rotate != null or individual.scale != null or individual.offset != null;
     }
 
     /// The matrix of the three in their order, the first applied last, for a
@@ -993,6 +1002,50 @@ pub const Individual = struct {
         if (individual.scale) |scale| result = result.times(.scaling(.{ .x = scale.x, .y = scale.y, .z = scale.z }));
         return result;
     }
+};
+
+/// A path that an element follows, as css-motion-1's `offset-path`,
+/// `offset-rotate`, `offset-anchor` and `offset-position` give it, which
+/// `offset-distance` places the element along. The path is in the
+/// coordinates of the border box of the element's parent.
+pub const Offset = struct {
+    path: Path,
+    rotate: Rotation = .{},
+    /// The point of the element's border box that goes on the path, or
+    /// null for `auto`, its transform origin.
+    anchor: ?paint.Position = null,
+    /// Where a ray or a shape with no center of its own starts, or null for
+    /// `normal`, the middle of the parent (css-motion-1 §offset-position).
+    position: ?paint.Position = null,
+
+    /// CSS's `offset-path`.
+    pub const Path = union(enum) {
+        /// `ray()`: a line from the start at `angle` degrees clockwise from
+        /// up, as long as `size` says, a share of which `distance` is.
+        ray: struct { angle: f32, size: RaySize = .closest_side, at: ?paint.Position = null },
+        /// `path()`: the points of its lines, its curves made lines, in
+        /// pixels, and whether it closes.
+        points: struct { points: []const Point, is_closed: bool },
+        /// `circle()`, from its rightmost point clockwise, around `at` or
+        /// else the start.
+        circle: struct { radius: paint.ShapeRadius = .closest_side, at: ?paint.Position = null },
+    };
+
+    pub const Point = struct { x: f32, y: f32 };
+
+    /// How long a ray is: to the nearest or the farthest side or corner of
+    /// the parent's box (css-motion-1 §ray-function).
+    pub const RaySize = enum(u3) { closest_side, closest_corner, farthest_side, farthest_corner, sides };
+
+    /// CSS's `offset-rotate`: along the path's direction, `auto`, or the
+    /// other way, `reverse`, turned on by `angle` degrees, or by `angle`
+    /// alone.
+    pub const Rotation = struct {
+        follows: Follows = .auto,
+        angle: f32 = 0,
+
+        pub const Follows = enum(u2) { fixed, auto, reverse };
+    };
 };
 
 /// One keyframe of `Keyframes`: where it stands in an iteration, the easing
@@ -1029,6 +1082,7 @@ pub const Keyframe = struct {
     max_height: ?Length = null,
     filter: ?[]const Filter = null,
     clip_path: ?ClipPath = null,
+    offset_distance: ?paint.Distance = null,
 
     /// Whether it sets `property`.
     pub fn sets(keyframe: *const Keyframe, property: Animatable) bool {

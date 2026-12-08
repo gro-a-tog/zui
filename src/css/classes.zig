@@ -90,6 +90,7 @@ const query = @import("query.zig");
 const selector = @import("selector.zig");
 const Sheet = @import("Sheet.zig");
 const tokenizer = @import("tokenizer.zig");
+const svg2tvg = @import("svg2tvg");
 const css_values = @import("values.zig");
 const Color = geometry.Color;
 const Token = tokenizer.Token;
@@ -481,6 +482,11 @@ pub const Longhands = struct {
     rotate: ??style.Rotate = null,
     scale: ??style.Scale = null,
     transform_box: ?style.TransformBox = null,
+    offset_path: ??*const style.Offset.Path = null,
+    offset_distance: ?style.Distance = null,
+    offset_rotate: ?style.Offset.Rotation = null,
+    offset_anchor: ??style.paint.Position = null,
+    offset_position: ??style.paint.Position = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
@@ -493,7 +499,7 @@ pub const Longhands = struct {
 
     /// The longhands of the individual transforms and the motion path,
     /// which no class composes.
-    pub const of_motion = [_]Name{ .translate, .rotate, .scale, .transform_box };
+    pub const of_motion = [_]Name{ .translate, .rotate, .scale, .transform_box, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
 
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
@@ -1876,6 +1882,17 @@ const Builder = struct {
                 .{ "content-box", .content_box }, .{ "border-box", .border_box }, .{ "fill-box", .fill_box },
                 .{ "stroke-box", .stroke_box },   .{ "view-box", .view_box },
             }) orelse return false, at);
+        } else if (eql(u8, property, "offset-path")) {
+            setLonghand(entry, .offset_path, if (values.isKeyword("none")) null else values.offsetPath() orelse return false, at);
+        } else if (eql(u8, property, "offset-distance")) {
+            setLonghand(entry, .offset_distance, values.lengthPercentage() orelse return false, at);
+        } else if (eql(u8, property, "offset-rotate")) {
+            setLonghand(entry, .offset_rotate, values.offsetRotate() orelse return false, at);
+        } else if (eql(u8, property, "offset-anchor")) {
+            setLonghand(entry, .offset_anchor, if (values.isKeyword("auto")) null else values.position() orelse return false, at);
+        } else if (eql(u8, property, "offset-position")) {
+            // `auto`, the element's own place, reads as `normal`.
+            setLonghand(entry, .offset_position, if (values.isKeyword("normal") or values.isKeyword("auto")) null else values.position() orelse return false, at);
         } else return null;
         return values.isEnd();
     }
@@ -2574,6 +2591,11 @@ const motion_longhands = std.StaticStringMap([]const Longhands.Name).initComptim
     .{ "rotate", &[_]Longhands.Name{.rotate} },
     .{ "scale", &[_]Longhands.Name{.scale} },
     .{ "transform-box", &[_]Longhands.Name{.transform_box} },
+    .{ "offset-path", &[_]Longhands.Name{.offset_path} },
+    .{ "offset-distance", &[_]Longhands.Name{.offset_distance} },
+    .{ "offset-rotate", &[_]Longhands.Name{.offset_rotate} },
+    .{ "offset-anchor", &[_]Longhands.Name{.offset_anchor} },
+    .{ "offset-position", &[_]Longhands.Name{.offset_position} },
 });
 
 /// The longhands that the properties of the spacing and the case of text
@@ -3716,6 +3738,146 @@ const Values = struct {
         _ = v.isKeyword("border-box");
         if (!v.isEnd()) return null;
         return v.builder.keepOne(style.ClipPath, shape) orelse null;
+    }
+
+    /// A value of `offset-path` but `none`: `ray()`, `path()` or `circle()`
+    /// (css-motion-1 §offset-path-property). A path's curves are made
+    /// lines, and its arcs read as null.
+    fn offsetPath(v: *Values) ?*const style.Offset.Path {
+        const token = v.next() orelse return null;
+        if (token.tag != .function) return null;
+        const name = v.textOf(token);
+        var path: style.Offset.Path = undefined;
+        if (tokenizer.eqlKeyword(name, "ray(")) {
+            var degrees: ?f32 = null;
+            var size: style.Offset.RaySize = .closest_side;
+            var at: ?style.paint.Position = null;
+            while (!v.isClose()) {
+                if (degrees == null) if (v.angle()) |found| {
+                    degrees = found;
+                    continue;
+                };
+                if (v.isKeyword("contain")) continue;
+                if (v.isKeyword("at")) {
+                    at = v.position() orelse return null;
+                    continue;
+                }
+                size = v.keyword(style.Offset.RaySize, &.{
+                    .{ "closest-side", .closest_side },       .{ "closest-corner", .closest_corner }, .{ "farthest-side", .farthest_side },
+                    .{ "farthest-corner", .farthest_corner }, .{ "sides", .sides },
+                }) orelse return null;
+            }
+            path = .{ .ray = .{ .angle = degrees orelse return null, .size = size, .at = at } };
+        } else if (tokenizer.eqlKeyword(name, "path(")) {
+            const data = v.next() orelse return null;
+            if (data.tag != .string or !v.isClose()) return null;
+            const quoted = v.textOf(data);
+            if (quoted.len < 2) return null;
+            path = v.pathPoints(quoted[1 .. quoted.len - 1]) orelse return null;
+        } else if (tokenizer.eqlKeyword(name, "circle(")) {
+            var circle: @FieldType(style.Offset.Path, "circle") = .{};
+            if (!v.isAtKeyword("at")) if (v.shapeRadius()) |radius| {
+                circle.radius = radius;
+            };
+            if (v.isKeyword("at")) circle.at = v.position() orelse return null;
+            if (!v.isClose()) return null;
+            path = .{ .circle = circle };
+        } else return null;
+        return v.builder.keepOne(style.Offset.Path, path);
+    }
+
+    /// The points of the SVG path data `data`, as `path()` gives them, its
+    /// curves split into lines, read with svg2tvg's reader of path data.
+    fn pathPoints(v: *Values, data: []const u8) ?style.Offset.Path {
+        if (@inComptime()) return null;
+        // The reader takes no data without a command first.
+        const first = std.mem.trimStart(u8, data, " \t\n\r");
+        if (first.len == 0 or (first[0] != 'M' and first[0] != 'm')) return null;
+        var arena: std.heap.ArenaAllocator = .init(v.builder.data);
+        defer arena.deinit();
+        const commands = svg2tvg.svg_ut.parse_path_data(arena.allocator(), first) catch return null;
+        var points: std.ArrayList(style.Offset.Point) = .empty;
+        const scratch = arena.allocator();
+        var pen: style.Offset.Point = .{ .x = 0, .y = 0 };
+        var start = pen;
+        var is_closed = false;
+        for (commands) |command| {
+            const values = command.values;
+            switch (command.node_type) {
+                .move_to, .line_to => {
+                    if (values.len % 2 != 0) return null;
+                    var i: usize = 0;
+                    while (i < values.len) : (i += 2) {
+                        const anchor: style.Offset.Point = if (command.rel) pen else .{ .x = 0, .y = 0 };
+                        pen = .{ .x = anchor.x + values[i], .y = anchor.y + values[i + 1] };
+                        // A path that moves again starts a new part, which
+                        // zui joins to the last with a line.
+                        if (command.node_type == .move_to and i == 0 and points.items.len == 0) start = pen;
+                        points.append(scratch, pen) catch return null;
+                    }
+                },
+                .horizontal_line_to, .vertical_line_to => for (values) |value| {
+                    if (command.node_type == .horizontal_line_to) {
+                        pen.x = (if (command.rel) pen.x else 0) + value;
+                    } else {
+                        pen.y = (if (command.rel) pen.y else 0) + value;
+                    }
+                    points.append(scratch, pen) catch return null;
+                },
+                .curve_to, .quadratic_bezier_curve_to => {
+                    const each: usize = if (command.node_type == .curve_to) 6 else 4;
+                    if (values.len % each != 0) return null;
+                    var i: usize = 0;
+                    while (i < values.len) : (i += each) {
+                        const from = pen;
+                        const from_pen: style.Offset.Point = if (command.rel) pen else .{ .x = 0, .y = 0 };
+                        var controls: [3]style.Offset.Point = undefined;
+                        for (0..each / 2) |c| controls[c] = .{ .x = from_pen.x + values[i + c * 2], .y = from_pen.y + values[i + c * 2 + 1] };
+                        const steps = 16;
+                        for (1..steps + 1) |step| {
+                            const t: f32 = @as(f32, @floatFromInt(step)) / steps;
+                            const u = 1 - t;
+                            const point: style.Offset.Point = if (each == 6) .{
+                                .x = u * u * u * from.x + 3 * u * u * t * controls[0].x + 3 * u * t * t * controls[1].x + t * t * t * controls[2].x,
+                                .y = u * u * u * from.y + 3 * u * u * t * controls[0].y + 3 * u * t * t * controls[1].y + t * t * t * controls[2].y,
+                            } else .{
+                                .x = u * u * from.x + 2 * u * t * controls[0].x + t * t * controls[1].x,
+                                .y = u * u * from.y + 2 * u * t * controls[0].y + t * t * controls[1].y,
+                            };
+                            points.append(scratch, point) catch return null;
+                        }
+                        pen = controls[each / 2 - 1];
+                    }
+                },
+                .close_path => {
+                    is_closed = true;
+                    pen = start;
+                },
+                else => return null,
+            }
+        }
+        if (points.items.len < 2) return null;
+        return .{ .points = .{ .points = v.builder.keep(style.Offset.Point, points.items) orelse return null, .is_closed = is_closed } };
+    }
+
+    /// A value of `offset-rotate`: `auto` or `reverse`, with an angle or
+    /// not, or an angle alone (css-motion-1 §offset-rotate-property).
+    fn offsetRotate(v: *Values) ?style.Offset.Rotation {
+        var result: style.Offset.Rotation = .{ .follows = .fixed };
+        var has_follows = false;
+        var has_angle = false;
+        while (!v.isEnd()) {
+            if (!has_angle) if (v.angle()) |degrees| {
+                result.angle = degrees;
+                has_angle = true;
+                continue;
+            };
+            if (has_follows) return null;
+            has_follows = true;
+            result.follows = v.keyword(style.Offset.Rotation.Follows, &.{ .{ "auto", .auto }, .{ "reverse", .reverse } }) orelse return null;
+        }
+        if (!has_angle and !has_follows) return null;
+        return result;
     }
 
     /// A radius of a circle or an ellipse of a shape, or null with nothing

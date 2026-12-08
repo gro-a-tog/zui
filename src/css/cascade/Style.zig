@@ -196,6 +196,14 @@ pub const Transforms = struct {
     rotate: ?style.Rotate = null,
     scale: ?style.Scale = null,
     transform_box: style.TransformBox = .view_box,
+    /// The motion path and where along it, which `style.Offset` and
+    /// `style.Individual.distance` hold: null for `none`, `auto` and
+    /// `normal`.
+    offset_path: ?*const style.Offset.Path = null,
+    offset_distance: style.Distance = .{},
+    offset_rotate: style.Offset.Rotation = .{},
+    offset_anchor: ?style.paint.Position = null,
+    offset_position: ?style.paint.Position = null,
 };
 
 /// The background and mask layers, as their longhands give them, the
@@ -401,6 +409,11 @@ pub const Property = enum(u8) {
     rotate,
     scale,
     transform_box,
+    offset_path,
+    offset_distance,
+    offset_rotate,
+    offset_anchor,
+    offset_position,
     overflow_x,
     overflow_y,
     position,
@@ -777,6 +790,9 @@ pub const Value = union(enum) {
     rotate: ?style.Rotate,
     scale: ?style.Scale,
     transform_box: style.TransformBox,
+    offset_path: ?*const style.Offset.Path,
+    offset_rotate: style.Offset.Rotation,
+    offset_anchor: ?style.paint.Position,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -855,7 +871,8 @@ pub const Value = union(enum) {
             .{ ?style.text_spacing.TabSize, .tab_size },                        .{ ?style.text_spacing.Transform, .text_transform },
             .{ ?text.Family, .font_family },                                    .{ ?style.Translate, .translate },
             .{ ?style.Rotate, .rotate },                                        .{ ?style.Scale, .scale },
-            .{ style.TransformBox, .transform_box },
+            .{ style.TransformBox, .transform_box },                            .{ ?*const style.Offset.Path, .offset_path },
+            .{ style.Offset.Rotation, .offset_rotate },                         .{ ?style.paint.Position, .offset_anchor },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1249,7 +1266,20 @@ pub const Records = struct {
         return std.meta.eql(x.matrix, y.matrix) and std.meta.eql(x.origin, y.origin) and x.style == y.style and
             std.meta.eql(x.perspective, y.perspective) and std.meta.eql(x.perspective_origin, y.perspective_origin) and
             x.backface == y.backface and x.transition == y.transition and x.animation == y.animation and
-            std.meta.eql(x.individual, y.individual);
+            eqlIndividual(x.individual, y.individual);
+    }
+
+    /// Whether two elements' individual transforms are the same, their
+    /// motion paths by value, since the cascade keeps a new copy of each.
+    fn eqlIndividual(a: style.Individual, b: style.Individual) bool {
+        var x = a;
+        var y = b;
+        x.offset = null;
+        y.offset = null;
+        if (!std.meta.eql(x, y)) return false;
+        const p = a.offset orelse return b.offset == null;
+        const q = b.offset orelse return false;
+        return std.meta.eql(p.*, q.*);
     }
 
     fn eqlClip(a: ?*const Tape.Clip, b: ?*const Tape.Clip) bool {
@@ -1360,6 +1390,11 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
             .rotate = transform.individual.rotate,
             .scale = transform.individual.scale,
             .transform_box = transform.individual.box,
+            .offset_path = if (transform.individual.offset) |offset| &offset.path else null,
+            .offset_distance = transform.individual.distance,
+            .offset_rotate = if (transform.individual.offset) |offset| offset.rotate else .{},
+            .offset_anchor = if (transform.individual.offset) |offset| offset.anchor else null,
+            .offset_position = if (transform.individual.offset) |offset| offset.position else null,
         });
     }
     if (records.position) |record| {
@@ -1615,6 +1650,15 @@ fn gridLonghands(s: *const Style) classes.Longhands {
 /// declared records back never adds one. A grid's template that this
 /// style composes anew is one of `rules`, which keeps it while the sheet
 /// stands.
+/// The motion path that the longhands of `transforms` give, kept in
+/// `arena`, or null for none.
+fn offsetOf(arena: Allocator, transforms: *const Transforms) Allocator.Error!?*const style.Offset {
+    const path = transforms.offset_path orelse return null;
+    const offset = try arena.create(style.Offset);
+    offset.* = .{ .path = path.*, .rotate = transforms.offset_rotate, .anchor = transforms.offset_anchor, .position = transforms.offset_position };
+    return offset;
+}
+
 pub fn nextRecords(
     s: *const Style,
     gpa: Allocator,
@@ -1710,7 +1754,14 @@ pub fn nextRecords(
         .backface = transforms.backface_visibility,
         .transition = if (declared_records.transform) |own| own.transition else null,
         .animation = if (declared_records.transform) |own| own.animation else null,
-        .individual = .{ .translate = transforms.translate, .rotate = transforms.rotate, .scale = transforms.scale, .box = transforms.transform_box },
+        .individual = .{
+            .translate = transforms.translate,
+            .rotate = transforms.rotate,
+            .scale = transforms.scale,
+            .box = transforms.transform_box,
+            .offset = try offsetOf(arena, transforms),
+            .distance = transforms.offset_distance,
+        },
     };
     if (current.transform) |held| {
         transform.role = held.role;
@@ -1723,7 +1774,7 @@ pub fn nextRecords(
     // A style that sets no property of the group has zui's defaults, which
     // transform nothing, so most elements stop at the first test.
     const is_transformed = s.transforms != null and (transforms.transform != null or transforms.transform_style != .flat or transforms.perspective != null or transforms.backface_visibility != .visible or
-        transforms.translate != null or transforms.rotate != null or transforms.scale != null or transforms.transform_box != .view_box or
+        transforms.translate != null or transforms.rotate != null or transforms.scale != null or transforms.transform_box != .view_box or transforms.offset_path != null or
         !std.meta.eql(transforms.transform_origin, style.Origin{}) or !std.meta.eql(transforms.perspective_origin, style.Origin{}));
     if (declared_records.transform != null or (is_transformed and has_box)) result.transform = try Records.copyOne(arena, transform);
 

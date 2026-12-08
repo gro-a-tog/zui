@@ -222,6 +222,13 @@ pub const mapped = [_]Mapping{
     .{ .property = "min-height", .target = .box, .fields = &.{"min_height"} },
     .{ .property = "min-width", .target = .box, .fields = &.{"min_width"} },
     .{ .property = "mix-blend-mode", .target = .box, .fields = &.{"blend"} },
+    // The motion path, which no field of the box holds and the cascade
+    // composes into the element's 3D record.
+    .{ .property = "offset-anchor", .target = .box, .fields = &.{} },
+    .{ .property = "offset-distance", .target = .box, .fields = &.{} },
+    .{ .property = "offset-path", .target = .box, .fields = &.{} },
+    .{ .property = "offset-position", .target = .box, .fields = &.{} },
+    .{ .property = "offset-rotate", .target = .box, .fields = &.{} },
     .{ .property = "opacity", .target = .box, .fields = &.{"opacity"} },
     .{ .property = "order", .target = .box, .fields = &.{"order"} },
     .{ .property = "outline", .target = .box, .fields = &.{"outline"} },
