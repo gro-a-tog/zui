@@ -27,6 +27,12 @@ pub const Blob = struct {
         blob.* = undefined;
     }
 
+    /// How many faces the file holds: one for a lone font, and each of a
+    /// collection's. HarfBuzz gives a lone font's face for any index.
+    pub fn faceCount(blob: Blob) u32 {
+        return c.hb_face_count(blob.handle);
+    }
+
     /// The file's bytes, which live until `close`.
     pub fn bytes(blob: Blob) []const u8 {
         var len: c_uint = 0;
@@ -69,8 +75,70 @@ pub const Font = struct {
     /// `wght`. Every other axis goes to its default, and a font without
     /// the axis stays as it is.
     pub fn setVariation(font: Font, tag: [4]u8, value: f32) void {
-        const variation: c.hb_variation_t = .{ .tag = std.mem.readInt(u32, &tag, .big), .value = value };
-        c.hb_font_set_variations(font.handle, &variation, 1);
+        font.setVariations(&.{.{ .tag = tag, .value = value }});
+    }
+
+    /// One setting of a variable font's axis.
+    pub const Variation = struct {
+        tag: [4]u8,
+        value: f32,
+    };
+
+    /// Moves a variable font along each axis `variations` names, and every
+    /// other axis to its default. Asserts that there are at most eight.
+    pub fn setVariations(font: Font, variations: []const Variation) void {
+        var settings: [8]c.hb_variation_t = undefined;
+        std.debug.assert(variations.len <= settings.len);
+        for (variations, settings[0..variations.len]) |variation, *setting| {
+            setting.* = .{ .tag = std.mem.readInt(u32, &variation.tag, .big), .value = variation.value };
+        }
+        c.hb_font_set_variations(font.handle, &settings, @intCast(variations.len));
+    }
+
+    /// The range of a variable font's axis.
+    pub const Axis = struct {
+        min: f32,
+        default: f32,
+        max: f32,
+    };
+
+    /// The range of the axis the font names `tag`, or null for a font
+    /// without it.
+    pub fn axis(font: Font, tag: [4]u8) ?Axis {
+        var info: c.hb_ot_var_axis_info_t = undefined;
+        if (c.hb_ot_var_find_axis_info(c.hb_font_get_face(font.handle), std.mem.readInt(u32, &tag, .big), &info) == 0) return null;
+        return .{ .min = info.min_value, .default = info.default_value, .max = info.max_value };
+    }
+
+    /// What the font says of its own style, by the tags of
+    /// `hb_style_tag_t`: `wght` for its weight from 1 to 1000, `wdth` for
+    /// its width in percent, `ital` as 1 for an italic, and `slnt` for an
+    /// oblique's angle, counterclockwise.
+    pub fn style(font: Font, tag: [4]u8) f32 {
+        return c.hb_style_get_value(font.handle, std.mem.readInt(u32, &tag, .big));
+    }
+
+    /// Writes into `buffer` the font's family name in English, the
+    /// typographic one where the font has it, as UTF-8, and returns what it
+    /// wrote, which is empty for a font that names no family. A name longer
+    /// than `buffer` is cut.
+    pub fn familyName(font: Font, buffer: []u8) []const u8 {
+        const face = c.hb_font_get_face(font.handle);
+        for ([_]c.hb_ot_name_id_t{ c.HB_OT_NAME_ID_TYPOGRAPHIC_FAMILY, c.HB_OT_NAME_ID_FONT_FAMILY }) |id| {
+            var len: c_uint = @intCast(buffer.len);
+            // No language asks HarfBuzz for the English name.
+            const total = c.hb_ot_name_get_utf8(face, id, null, &len, buffer.ptr);
+            if (total != 0) return buffer[0..len];
+        }
+        return buffer[0..0];
+    }
+
+    /// Whether the font's substitutions offer the feature `tag` in any
+    /// script.
+    pub fn hasSubstitution(font: Font, tag: [4]u8) bool {
+        const face = c.hb_font_get_face(font.handle);
+        var index: c_uint = 0;
+        return c.hb_ot_layout_table_find_feature(face, c.HB_OT_TAG_GSUB, std.mem.readInt(u32, &tag, .big), &index) != 0;
     }
 
     /// Sets the font size, in sixty-fourths of a pixel. Positions and
@@ -101,6 +169,25 @@ pub const Font = struct {
         var result: c.hb_font_extents_t = .{};
         c.hb_font_get_extents_for_direction(font.handle, c.HB_DIRECTION_LTR, &result);
         return .{ .ascender = result.ascender, .descender = result.descender, .line_gap = result.line_gap };
+    }
+};
+
+/// One OpenType feature to turn on or off as a run is shaped, laid out as
+/// `hb_feature_t`: over the whole run when `start` is 0 and `end` the
+/// largest value.
+pub const Feature = extern struct {
+    tag: u32,
+    value: u32,
+    start: c_uint = 0,
+    end: c_uint = std.math.maxInt(c_uint),
+
+    comptime {
+        assertSameLayout(Feature, c.hb_feature_t, &.{ "tag", "value", "start", "end" });
+    }
+
+    /// The feature `tag` at `value` over the whole run.
+    pub fn of(tag: [4]u8, value: u32) Feature {
+        return .{ .tag = std.mem.readInt(u32, &tag, .big), .value = value };
     }
 };
 
@@ -174,6 +261,12 @@ pub const Buffer = struct {
     /// and the direction too when `forced` is null. Bytes that are not
     /// UTF-8 shape as the replacement character.
     pub fn shape(buffer: Buffer, font: Font, line: []const u8, start: usize, end: usize, forced: ?Direction) error{OutOfMemory}!void {
+        return buffer.shapeWith(font, line, start, end, forced, &.{});
+    }
+
+    /// Shapes as `shape` does, with each of `features` turned on or off
+    /// over the font's own.
+    pub fn shapeWith(buffer: Buffer, font: Font, line: []const u8, start: usize, end: usize, forced: ?Direction, features: []const Feature) error{OutOfMemory}!void {
         std.debug.assert(start <= end);
         std.debug.assert(end <= line.len);
         c.hb_buffer_clear_contents(buffer.handle);
@@ -183,7 +276,8 @@ pub const Buffer = struct {
             .right_to_left => c.HB_DIRECTION_RTL,
         });
         c.hb_buffer_guess_segment_properties(buffer.handle);
-        c.hb_shape(font.handle, buffer.handle, null, 0);
+        const settings: [*c]const c.hb_feature_t = if (features.len == 0) null else @ptrCast(features.ptr);
+        c.hb_shape(font.handle, buffer.handle, settings, @intCast(features.len));
         if (c.hb_buffer_allocation_successful(buffer.handle) == 0) return error.OutOfMemory;
     }
 

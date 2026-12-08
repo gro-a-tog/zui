@@ -57,6 +57,11 @@ pub fn System(comptime Stack: type) type {
         ellipses: std.AutoHashMapUnmanaged(EllipsisKey, wrap.Ellipsis) = .empty,
         /// The text a transform shows, for the text being shaped.
         transformed: std.ArrayList(u8) = .empty,
+        /// How much larger the user asked text to be, which multiplies
+        /// every size and line height a text is shaped and measured at, as
+        /// the desktop's `text-scaling-factor` asks. A window that changes
+        /// it forgets its lines and lays out again.
+        text_scale: f32 = 1,
 
         const Self = @This();
 
@@ -67,7 +72,8 @@ pub fn System(comptime Stack: type) type {
         /// named so that a caller which recurses, as layout does, can state
         /// its own errors.
         pub const Error = Allocator.Error || error{AtlasFull} ||
-            ErrorSet(Stack.matchFont) || ErrorSet(Stack.shape) || ErrorSet(Stack.rasterize);
+            ErrorSet(Stack.matchFont) || ErrorSet(Stack.shape) || ErrorSet(Stack.rasterize) ||
+            OptionalErrorSet(Stack, "matchVariant") || OptionalErrorSet(Stack, "shapeWith");
 
         pub const Options = struct {
             stack: Stack.Options = .{},
@@ -137,8 +143,8 @@ pub fn System(comptime Stack: type) type {
             line_height: ?f32,
             properties: bidi.Properties,
         ) Error!text.LineRef {
-            const size = text.GlyphKey.sizeFromPixels(px);
-            const row_distance = rowDistance(line_height);
+            const size = text.GlyphKey.sizeFromPixels(px * system.text_scale);
+            const row_distance = system.rowDistance(line_height);
             if (system.lines.touch(ref)) {
                 if (builtin.mode.runtimeSafety()) assert(system.lines.at(ref).isFor(bytes, font, size, row_distance, @as(u8, @bitCast(properties))));
                 return ref;
@@ -177,12 +183,12 @@ pub fn System(comptime Stack: type) type {
             properties: bidi.Properties,
             device: spacing.Device,
         ) Error!text.LineRef {
-            const size = text.GlyphKey.sizeFromPixels(px);
+            const size = text.GlyphKey.sizeFromPixels(px * system.text_scale);
             const reading: u64 = @as(u8, @bitCast(properties)) | (device.hash() << 8);
-            const key: LineCache.Key = .init(bytes, font, size, rowDistance(line_height), reading);
+            const key: LineCache.Key = .init(bytes, font, size, system.rowDistance(line_height), reading);
             if (system.lines.find(key, bytes)) |found| return found;
 
-            const face = try system.matchFont(gpa, font);
+            const face = try system.matchVariant(gpa, font, &device.variant);
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
             const space: spacing.Space = if (spacing.needsSpace(bytes, device)) try system.spaceOf(gpa, face, shaped_px) else .{};
             system.opportunities.clearRetainingCapacity();
@@ -274,13 +280,13 @@ pub fn System(comptime Stack: type) type {
             levels: []const bidi.Level,
             device: ?spacing.Device,
         ) Error!text.LineRef {
-            const size = text.GlyphKey.sizeFromPixels(px);
+            const size = text.GlyphKey.sizeFromPixels(px * system.text_scale);
             const levels_hash: u64 = if (levels.len == 0) 0 else std.hash.Wyhash.hash(1, levels);
             const reading = if (device) |found| levels_hash ^ found.hash() else levels_hash;
             const key: LineCache.Key = .init(bytes, font, size, LineCache.paragraph_item, reading);
             if (system.lines.find(key, bytes)) |found| return found;
 
-            const face = try system.matchFont(gpa, font);
+            const face = if (device) |found| try system.matchVariant(gpa, font, &found.variant) else try system.matchFont(gpa, font);
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
             const spaced: ?Spaced = if (device) |found| .{
                 .device = found,
@@ -398,25 +404,26 @@ pub fn System(comptime Stack: type) type {
         /// yet, and whose rows then have none.
         const no_ellipsis: wrap.Ellipsis = .fromGlyphs(&.{});
 
-        /// A line height in device pixels as a line's key holds it.
-        fn rowDistance(line_height: ?f32) u32 {
-            return if (line_height) |distance| text.GlyphKey.sizeFromPixels(distance) else LineCache.font_line_height;
+        /// A line height in device pixels as a line's key holds it, at the
+        /// text scale.
+        fn rowDistance(system: *const Self, line_height: ?f32) u32 {
+            return if (line_height) |distance| text.GlyphKey.sizeFromPixels(distance * system.text_scale) else LineCache.font_line_height;
         }
 
         /// The vertical metrics of `font` at `px` device pixels, as the
         /// stack reports them.
         pub fn fontMetrics(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!text.Metrics {
             const face = try system.matchFont(gpa, font);
-            return system.stack.metrics(face, px);
+            return system.stack.metrics(face, px * system.text_scale);
         }
 
         /// The x-height of `font` at `px` device pixels: what a stack that
         /// declares `xHeight` reports, or half the size, as css-values-4
         /// takes `1ex` to be when a font gives no x-height.
         pub fn xHeight(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!f32 {
-            if (comptime !@hasDecl(Stack, "xHeight")) return px / 2;
+            if (comptime !@hasDecl(Stack, "xHeight")) return px * system.text_scale / 2;
             const face = try system.matchFont(gpa, font);
-            return system.stack.xHeight(face, px);
+            return system.stack.xHeight(face, px * system.text_scale);
         }
 
         /// The height of the capitals of `font` at `px` device pixels: what
@@ -424,10 +431,11 @@ pub fn System(comptime Stack: type) type {
         /// css-values-4 takes `1cap` to be when a font gives none.
         pub fn capHeight(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!f32 {
             const face = try system.matchFont(gpa, font);
+            const scaled = px * system.text_scale;
             if (comptime @hasDecl(Stack, "capHeight")) {
-                if (system.stack.capHeight(face, px)) |height| return height;
+                if (system.stack.capHeight(face, scaled)) |height| return height;
             }
-            return system.stack.metrics(face, px).ascent;
+            return system.stack.metrics(face, scaled).ascent;
         }
 
         /// Where the underline and the strikeout of `font` go at `px` device
@@ -437,7 +445,7 @@ pub fn System(comptime Stack: type) type {
         pub fn decorationMetrics(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!text.DecorationMetrics {
             if (comptime !@hasDecl(Stack, "decorationMetrics")) return .{};
             const face = try system.matchFont(gpa, font);
-            return system.stack.decorationMetrics(face, px);
+            return system.stack.decorationMetrics(face, px * system.text_scale);
         }
 
         fn matchFont(system: *Self, gpa: Allocator, font: text.Font) !text.FontId {
@@ -446,6 +454,79 @@ pub fn System(comptime Stack: type) type {
             const face = try system.stack.matchFont(font);
             system.fonts.putAssumeCapacity(font, face);
             return face;
+        }
+
+        /// The face for `font` and a variant, which a stack that declares
+        /// `matchVariant` chooses and caches. A variant that chooses no face
+        /// of its own, and a stack without it, take the font's face.
+        fn matchVariant(system: *Self, gpa: Allocator, font: text.Font, variant: *const text.Variant) !text.FontId {
+            if (comptime @hasDecl(Stack, "matchVariant")) {
+                if (variant.choosesFace()) return system.stack.matchVariant(font, variant);
+            }
+            return system.matchFont(gpa, font);
+        }
+
+        /// Shapes one run into `glyphs`: with the variant of `spaced` and
+        /// whether it is letter spaced, where the stack declares
+        /// `shapeWith`, and as the stack shapes any run otherwise. Inline,
+        /// so that a run with nothing spaced compiles to the stack's
+        /// `shape` alone.
+        inline fn shapeRun(system: *Self, gpa: Allocator, content: []const u8, face: text.FontId, px: f32, direction: text.Direction, spaced: ?Spaced) !void {
+            if (comptime @hasDecl(Stack, "shapeWith")) {
+                if (spaced) |found| return system.stack.shapeWith(gpa, content, face, px, direction, .{
+                    .variant = &found.device.variant,
+                    .is_letter_spaced = found.device.letter != 0,
+                }, &system.glyphs);
+            }
+            return system.stack.shape(gpa, content, face, px, direction, &system.glyphs);
+        }
+
+        /// Tells the stack the names of the family list `family`, which is
+        /// `text.Family.list(entries)`, where it declares `addFamily`.
+        /// Returns whether it learned something, after which the window
+        /// forgets the lines it shaped, since a font of that family may now
+        /// find another face.
+        pub fn addFamily(system: *Self, gpa: Allocator, family: text.Family, entries: []const text.Family.Entry) !bool {
+            if (comptime !@hasDecl(Stack, "addFamily")) return false;
+            if (!try system.stack.addFamily(family, entries)) return false;
+            system.forgetFonts(gpa);
+            return true;
+        }
+
+        /// Gives the stack a font file the app holds, where it declares
+        /// `addFile`. Returns whether it took it, after which the window
+        /// forgets the lines it shaped.
+        pub fn addFile(system: *Self, gpa: Allocator, file: text.File) !bool {
+            if (comptime !@hasDecl(Stack, "addFile")) return false;
+            try system.stack.addFile(file);
+            system.forgetFonts(gpa);
+            return true;
+        }
+
+        /// Gives the stack a face of a sheet's `@font-face`, where it
+        /// declares `addFaceRule`. Returns whether it learned something,
+        /// after which the window forgets the lines it shaped.
+        pub fn addFaceRule(system: *Self, gpa: Allocator, rule: text.FaceRule) !bool {
+            if (comptime !@hasDecl(Stack, "addFaceRule")) return false;
+            if (!try system.stack.addFaceRule(rule)) return false;
+            system.forgetFonts(gpa);
+            return true;
+        }
+
+        /// Appends the name of each family a font may name, where the
+        /// stack declares `familyNames`, and none otherwise. The names are
+        /// the stack's until the next call.
+        pub fn familyNames(system: *Self, gpa: Allocator, out: *std.ArrayList([]const u8)) !void {
+            if (comptime !@hasDecl(Stack, "familyNames")) return;
+            try system.stack.familyNames(gpa, out);
+        }
+
+        /// Forgets the face of each font, the ellipsis of each and every
+        /// line shaped with one, which the stack may now match anew.
+        fn forgetFonts(system: *Self, gpa: Allocator) void {
+            system.fonts.clearRetainingCapacity();
+            system.ellipses.clearRetainingCapacity();
+            system.lines.clearRetainingCapacity(gpa);
         }
 
         /// Shapes a text into `glyphs`, `breaks` and `glyph_levels`.
@@ -505,10 +586,10 @@ pub fn System(comptime Stack: type) type {
                         .left_to_right => &.{},
                     };
                     if (segment_levels.len == 0) {
-                        try system.stack.shape(gpa, content, face, px, .left_to_right, &system.glyphs);
+                        try system.shapeRun(gpa, content, face, px, .left_to_right, spaced);
                         if (system.glyph_levels.items.len != 0) try system.glyph_levels.appendNTimes(gpa, 0, system.glyphs.items.len - first);
                     } else {
-                        try system.shapeRuns(gpa, content, face, px, segment_levels);
+                        try system.shapeRuns(gpa, content, face, px, segment_levels, spaced);
                     }
                     if (spaced) |found| spacing.apply(content, system.glyphs.items[first..], found.device, found.space);
                 }
@@ -524,7 +605,7 @@ pub fn System(comptime Stack: type) type {
         /// text, each glyph at its pen less the offset the stack gave it, so
         /// that mirroring the run's room puts every glyph where the stack
         /// put it.
-        fn shapeRuns(system: *Self, gpa: Allocator, content: []const u8, face: text.FontId, px: f32, levels: []const bidi.Level) !void {
+        fn shapeRuns(system: *Self, gpa: Allocator, content: []const u8, face: text.FontId, px: f32, levels: []const bidi.Level, spaced: ?Spaced) !void {
             const segment_first = system.glyphs.items.len;
             if (system.glyph_levels.items.len < segment_first) try system.glyph_levels.appendNTimes(gpa, 0, segment_first - system.glyph_levels.items.len);
             var run_pen: f32 = 0;
@@ -535,7 +616,7 @@ pub fn System(comptime Stack: type) type {
                 while (end < content.len and levels[end] == level) end += 1;
                 const first = system.glyphs.items.len;
                 const direction: bidi.Direction = .ofLevel(level);
-                try system.stack.shape(gpa, content[start..end], face, px, direction, &system.glyphs);
+                try system.shapeRun(gpa, content[start..end], face, px, direction, spaced);
                 const run = system.glyphs.items[first..];
                 var width: f32 = 0;
                 switch (direction) {
@@ -805,6 +886,13 @@ const FontContext = struct {
 /// result type of the function it is handed.
 fn ErrorSet(comptime function: anytype) type {
     return @typeInfo(@typeInfo(@TypeOf(function)).@"fn".return_type.?).error_union.error_set;
+}
+
+/// The errors of the function `name` of `Stack`, or none for a stack that
+/// does not declare it.
+fn OptionalErrorSet(comptime Stack: type, comptime name: []const u8) type {
+    if (!@hasDecl(Stack, name)) return error{};
+    return ErrorSet(@field(Stack, name));
 }
 
 const TestStack = @import("../testing/Text.zig");

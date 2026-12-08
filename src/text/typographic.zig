@@ -867,7 +867,7 @@ test "a first letter takes its family, its spacing and its case, and the rest of
     const paragraphs = tape.paragraphScratch().?;
     const declared = paragraphs.declared.items[0];
     const firsts = paragraphs.firstsOf(declared.node).?;
-    try testing.expectEqual(text.Family.serif, runOf(tape, declared, firsts, units[0]).font.family);
+    try testing.expectEqual(text.Family.list(&.{ .{ .name = "Nowhere" }, .{ .generic = .serif } }), runOf(tape, declared, firsts, units[0]).font.family);
     try testing.expectEqual(text.Family.sans, runOf(tape, declared, firsts, units[1]).font.family);
     const glyphs = kept.shaped.glyphs.items;
     try testing.expectEqual(8, glyphs[1].x - glyphs[0].x);

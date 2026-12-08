@@ -6,10 +6,10 @@
 //! The system shapes a segment as it would with no spacing, and `apply`
 //! then moves its glyphs apart before `wrap.place` measures them, so that a
 //! row breaks where the spaced text reaches the edge, and a caret and the
-//! glyphs' records read the spaced positions. The stack shapes with its
-//! ligatures, and a ligature that stands for several units takes the
-//! letter spacing of each of them after it, where css-text-3 asks that
-//! letter spacing turn the optional ligatures off.
+//! glyphs' records read the spaced positions. A stack that declares
+//! `shapeWith` shapes a letter spaced text with its optional ligatures
+//! off, as css-text-3 asks. With any other, a ligature that stands for
+//! several units takes the letter spacing of each of them after it.
 //!
 //! Free functions over a slice of glyphs, as std/mem.zig keeps functions
 //! over slices, beside `wrap.place`, which reads the glyphs next.
@@ -32,6 +32,9 @@ pub const Device = struct {
     /// `tab_spaces` is set, in spaces.
     tab: f32 = 8,
     tab_spaces: bool = true,
+    /// The variant of the text's font, which chooses its face and the
+    /// features it is shaped with.
+    variant: text.Variant = .{},
 
     /// What `spacing` gives a text at `scale` device pixels to the logical
     /// pixel.
@@ -43,6 +46,7 @@ pub const Device = struct {
             .word_share = spacing.word_spacing.percent,
             .tab = if (tab.is_length) tab.amount * scale else tab.amount,
             .tab_spaces = !tab.is_length,
+            .variant = spacing.variant,
         };
     }
 
@@ -56,7 +60,10 @@ pub const Device = struct {
     /// bytes.
     pub fn hash(device: Device) u64 {
         const bits = [_]u32{ @bitCast(device.letter), @bitCast(device.word), @bitCast(device.word_share), @bitCast(device.tab), @intFromBool(device.tab_spaces) };
-        return std.hash.Wyhash.hash(2, std.mem.sliceAsBytes(&bits));
+        var hasher: std.hash.Wyhash = .init(2);
+        hasher.update(std.mem.sliceAsBytes(&bits));
+        if (!device.variant.isNone()) hasher.update(std.mem.asBytes(&device.variant));
+        return hasher.final();
     }
 
     /// How far apart the tab stops are in device pixels, where a space is

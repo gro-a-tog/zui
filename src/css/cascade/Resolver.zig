@@ -44,6 +44,7 @@ const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
 const css_values = @import("../values.zig");
 const geometry = @import("../../geometry.zig");
+const Weight = @import("../../text.zig").Font.Weight;
 const registered = @import("../registered.zig");
 const Customs = @import("Customs.zig");
 const Holes = @import("Holes.zig");
@@ -128,6 +129,9 @@ pub const Context = struct {
     /// `color`.
     color: Color,
     customs: Customs.Map,
+    /// The weight the element inherits, which `bolder` and `lighter` step
+    /// from.
+    weight: Weight = .regular,
 };
 
 pub fn deinit(resolver: *Resolver, gpa: Allocator) void {
@@ -279,7 +283,10 @@ fn fill(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs: *cons
 /// substituted into.
 fn digestOf(source: []const u8, tokens: []const Token, needs: Rules.Needs, context: Context) u64 {
     var hasher: std.hash.Wyhash = .init(0);
-    if (needs.contains(.font)) hashFont(&hasher, context.font);
+    if (needs.contains(.font)) {
+        hashFont(&hasher, context.font);
+        hasher.update(&.{@backingInt(context.weight)});
+    }
     if (needs.contains(.root)) hashFont(&hasher, context.root);
     if (needs.contains(.viewport)) {
         for ([_]css_values.Size{ context.viewport.small, context.viewport.large, context.viewport.dynamic }) |size| {
@@ -374,6 +381,16 @@ fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contex
                 const c = context.color;
                 try writer.print("#{x:0>2}{x:0>2}{x:0>2}{x:0>2}", .{ c.r, c.g, c.b, c.a });
                 continue;
+            } else if (contextual.property == .font_weight) {
+                // The table of css-fonts-4 §2.2.1 over the inherited weight.
+                if (tokenizer.eqlKeyword(raw, "bolder")) {
+                    try writer.print("{d}", .{context.weight.bolder().number()});
+                    continue;
+                }
+                if (tokenizer.eqlKeyword(raw, "lighter")) {
+                    try writer.print("{d}", .{context.weight.lighter().number()});
+                    continue;
+                }
             } else if (contextual.property == .font_size) {
                 // A ratio of 1.2 between sizes, as css-fonts-4
                 // §relative-size-value suggests and WebKit takes.

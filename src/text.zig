@@ -15,29 +15,316 @@ pub const Direction = bidi.Direction;
 /// from shaping, when a glyph comes from a fallback face.
 pub const FontId = enum(u16) { _ };
 
-/// A font family: one of three generic families, or a family named when the
-/// stack was set up.
+/// A font family: one of three generic families, or a list of families by
+/// name, as css-fonts-4's `font-family` (§2.1) gives one, which a text
+/// tries in order.
+///
+/// A list is a hash of its names, so that a value made from the same names
+/// anywhere is the same value and declaring text never calls the stack. The
+/// stack learns the names behind a hash from `System.addFamily`, or from
+/// its options. The two lowest bits of a list name the generic family it
+/// ends in, or `sans`, the default, for one that names none, so that a
+/// stack that was never given the names still serves the list with its
+/// generic family.
 pub const Family = enum(u32) {
     sans,
     serif,
     mono,
     _,
 
-    /// A family by name. The stack must have been given the same name in its
-    /// options.
+    /// One entry of a list: a family by its name, or a generic family.
+    pub const Entry = union(enum) {
+        name: []const u8,
+        generic: Family,
+    };
+
+    /// A list of the one family `name`, which falls back to `sans`.
     pub fn named(name: []const u8) Family {
-        return @fromBackingInt(@as(u32, @truncate(std.hash.Wyhash.hash(0, name))) | (1 << 31));
+        return list(&.{.{ .name = name }});
+    }
+
+    /// The list of `entries`. Names compare without regard to ASCII case,
+    /// as css-fonts-4 §5.1 compares them. Asserts that each generic entry
+    /// is `sans`, `serif` or `mono`.
+    pub fn list(entries: []const Entry) Family {
+        if (entries.len == 1 and entries[0] == .generic) return entries[0].generic;
+        var hasher: std.hash.Wyhash = .init(0);
+        var fallback: ?Family = null;
+        for (entries) |entry| switch (entry) {
+            .name => |name| {
+                var lower: [64]u8 = undefined;
+                var rest = name;
+                while (rest.len != 0) {
+                    const part = rest[0..@min(rest.len, lower.len)];
+                    hasher.update(std.ascii.lowerString(&lower, part));
+                    rest = rest[part.len..];
+                }
+                // A separator, so that "a" "bc" and "ab" "c" differ.
+                hasher.update(&.{0});
+            },
+            .generic => |kind| {
+                std.debug.assert(@backingInt(kind) <= @backingInt(Family.mono));
+                hasher.update(&.{ 1, @intCast(@backingInt(kind)) });
+                if (fallback == null) fallback = kind;
+            },
+        };
+        const hash: u32 = @truncate(hasher.final());
+        const kind: u32 = @backingInt(fallback orelse Family.sans);
+        return @fromBackingInt((1 << 31) | (hash & ~@as(u32, 0b11)) | kind);
+    }
+
+    /// Whether it is a list of families by name rather than a generic
+    /// family.
+    pub fn isList(family: Family) bool {
+        return @backingInt(family) & (1 << 31) != 0;
+    }
+
+    /// The generic family that a list falls back to, and a generic family
+    /// itself.
+    pub fn generic(family: Family) Family {
+        if (!family.isList()) return family;
+        return @fromBackingInt(@backingInt(family) & 0b11);
     }
 };
 
 /// A request for a font. It is a small value, so declaring text never calls
-/// the stack.
+/// the stack. The rest of what a font can ask for, its width and its
+/// OpenType features, is a `Variant`, which few texts set.
 pub const Font = struct {
     family: Family = .sans,
     weight: Weight = .regular,
+    /// Whether the face slants: css-fonts-4's `font-style` of `italic`, or
+    /// of `oblique`, which a `Variant` tells apart.
     italic: bool = false,
 
-    pub const Weight = enum(u8) { regular, medium, semibold, bold };
+    /// How heavy a face is, as css-fonts-4's `font-weight` (§2.2) gives it
+    /// from 1 to 1000, held in steps of four so that a weight takes a byte
+    /// in every group of inherited values and every cached line that keys
+    /// a font. A variable font takes the weight on its `wght` axis to that
+    /// step, finer than a reader sees. Modelled on `std.http.Status`: an
+    /// enum of numbers, with names for those CSS names.
+    pub const Weight = enum(u8) {
+        thin = 25,
+        extra_light = 50,
+        light = 75,
+        regular = 100,
+        medium = 125,
+        semibold = 150,
+        bold = 175,
+        extra_bold = 200,
+        black = 225,
+        _,
+
+        /// The weight of the number CSS gives, from 1 to 1000. A number
+        /// outside that range is clamped to it.
+        pub fn of(value: f32) Weight {
+            const clamped = std.math.clamp(value, 1, 1000);
+            const step: u8 = @intFromFloat(@max(1, @round(clamped / 4)));
+            return @fromBackingInt(step);
+        }
+
+        /// The number CSS gives the weight, from 4 to 1000.
+        pub fn number(weight: Weight) f32 {
+            return @as(f32, @floatFromInt(@backingInt(weight))) * 4;
+        }
+
+        /// The weight of `bolder` over an inherited weight, by the table of
+        /// css-fonts-4 §2.2.1.
+        pub fn bolder(weight: Weight) Weight {
+            const n = weight.number();
+            if (n < 350) return .regular;
+            if (n < 550) return .bold;
+            if (n < 900) return .black;
+            return weight;
+        }
+
+        /// The weight of `lighter` over an inherited weight, by the same
+        /// table.
+        pub fn lighter(weight: Weight) Weight {
+            const n = weight.number();
+            if (n < 100) return weight;
+            if (n < 550) return .thin;
+            if (n < 750) return .regular;
+            return .bold;
+        }
+
+        /// Whether a face this heavy reads as bold, which is where a face
+        /// of a lighter weight gets a bold synthesized, as WebKit's
+        /// `isFontWeightBold` draws the line at 600.
+        pub fn isBold(weight: Weight) bool {
+            return @backingInt(weight) >= @backingInt(Weight.semibold);
+        }
+    };
+};
+
+/// What a font asks of a face and of its shaping beyond its family, its
+/// weight and its slant: css-fonts-4's `font-width` (§2.4), an oblique's
+/// angle (§2.3), `font-synthesis` (§2.8), `font-kerning` (§6.5), the
+/// `font-variant-*` properties (§6) and `font-feature-settings` (§7.1).
+/// Few texts set any of them, so a text holds them in its
+/// `style.TextSpacing`, behind the id it carries, and only a text that
+/// sets one asks the stack for them. Every field at its default is CSS's
+/// initial value.
+///
+/// An extern struct of integers, so that the window's table of spacings
+/// keys it by its bytes.
+pub const Variant = extern struct {
+    /// The features of `font-feature-settings`, in order, of which the
+    /// first `settings_len` count. A later setting of the same tag wins.
+    settings: [max_settings]Setting = @splat(.{}),
+    features: Features = .{},
+    stretch: Stretch = .normal,
+    settings_len: u8 = 0,
+    /// The angle of `oblique` in degrees, or 0 where the font is upright or
+    /// italic. A text whose font is not `italic` ignores it.
+    oblique: i8 = 0,
+    synthesis: Synthesis = .{},
+
+    /// The most features `font-feature-settings` keeps. A sheet that names
+    /// more keeps the first.
+    pub const max_settings = 6;
+
+    pub const none: Variant = .{};
+
+    /// The features of `font-feature-settings` that count.
+    pub fn featureSettings(variant: *const Variant) []const Setting {
+        return variant.settings[0..variant.settings_len];
+    }
+
+    /// Whether it asks for nothing: every property at its initial value.
+    pub fn isNone(variant: Variant) bool {
+        return std.meta.eql(variant, none);
+    }
+
+    /// Whether the face it asks for may differ from the one `Font` alone
+    /// finds: a width other than `normal`, an oblique, or a synthesis it
+    /// turns off.
+    pub fn choosesFace(variant: Variant) bool {
+        return variant.stretch != .normal or variant.oblique != 0 or variant.synthesis != Synthesis{};
+    }
+};
+
+/// One feature of `font-feature-settings`: an OpenType tag and its value,
+/// where 0 turns it off and 1 on, and a larger value picks an alternate.
+pub const Setting = extern struct {
+    tag: [4]u8 = @splat(0),
+    value: u32 = 0,
+};
+
+/// The keyword features of `font-variant-*` and `font-kerning`, each at 0
+/// for `normal`, packed as std/coff.zig packs a section's flags.
+pub const Features = bitpack struct(u32) {
+    common_ligatures: Toggle = .normal,
+    discretionary_ligatures: Toggle = .normal,
+    historical_ligatures: Toggle = .normal,
+    contextual: Toggle = .normal,
+    caps: Caps = .normal,
+    figures: Figures = .normal,
+    figure_spacing: FigureSpacing = .normal,
+    fractions: Fractions = .normal,
+    ordinal: bool = false,
+    slashed_zero: bool = false,
+    east_asian: EastAsian = .normal,
+    east_asian_width: EastAsianWidth = .normal,
+    ruby: bool = false,
+    position: Position = .normal,
+    kerning: Kerning = .auto,
+    unused: u3 = 0,
+
+    /// A feature that `font-variant-ligatures` turns on or off, or leaves
+    /// to the font.
+    pub const Toggle = enum(u2) { normal, on, off };
+    /// `font-variant-caps`.
+    pub const Caps = enum(u3) { normal, small_caps, all_small_caps, petite_caps, all_petite_caps, unicase, titling_caps };
+    /// The figures of `font-variant-numeric`: `lining-nums` or
+    /// `oldstyle-nums`.
+    pub const Figures = enum(u2) { normal, lining, oldstyle };
+    /// `proportional-nums` or `tabular-nums`.
+    pub const FigureSpacing = enum(u2) { normal, proportional, tabular };
+    /// `diagonal-fractions` or `stacked-fractions`.
+    pub const Fractions = enum(u2) { normal, diagonal, stacked };
+    /// The variant of `font-variant-east-asian`.
+    pub const EastAsian = enum(u3) { normal, jis78, jis83, jis90, jis04, simplified, traditional };
+    /// `full-width` or `proportional-width`.
+    pub const EastAsianWidth = enum(u2) { normal, full_width, proportional_width };
+    /// `font-variant-position`.
+    pub const Position = enum(u2) { normal, sub, super };
+    /// `font-kerning`.
+    pub const Kerning = enum(u2) { auto, normal, none };
+};
+
+/// How wide a face is, as css-fonts-4's `font-width` gives it, in percent
+/// of the normal width from 50 to 200, with the names CSS gives the nine
+/// it names and Fontconfig's whole numbers for the three that are not
+/// whole.
+pub const Stretch = enum(u8) {
+    ultra_condensed = 50,
+    extra_condensed = 63,
+    condensed = 75,
+    semi_condensed = 87,
+    normal = 100,
+    semi_expanded = 113,
+    expanded = 125,
+    extra_expanded = 150,
+    ultra_expanded = 200,
+    _,
+
+    /// The width of `percent`, clamped to the range CSS allows.
+    pub fn of(value: f32) Stretch {
+        return @fromBackingInt(@intFromFloat(@round(std.math.clamp(value, 50, 200))));
+    }
+
+    pub fn percent(stretch: Stretch) f32 {
+        return @floatFromInt(@backingInt(stretch));
+    }
+};
+
+/// What a face that lacks a weight, a slant or small capitals may have
+/// made up for it: css-fonts-4's `font-synthesis` (§2.8), each true where
+/// the property says `none`.
+pub const Synthesis = bitpack struct(u8) {
+    no_weight: bool = false,
+    no_style: bool = false,
+    no_small_caps: bool = false,
+    no_position: bool = false,
+    unused: u4 = 0,
+};
+
+/// What the core asks of a stack that shapes with a variant, beyond the
+/// variant itself: whether the run is letter spaced, where css-text-3 §8.2
+/// asks that optional ligatures be off.
+pub const ShapeOptions = struct {
+    variant: *const Variant = &.none,
+    is_letter_spaced: bool = false,
+};
+
+/// A font file that an app hands the stack, by the name a sheet's `src:
+/// url()` gives it in `@font-face`.
+pub const File = struct {
+    name: []const u8 = "",
+    bytes: []const u8,
+};
+
+/// A face that a sheet's `@font-face` rule (css-fonts-4 §4) offers under a
+/// family name: where its font comes from, and the weights, the slant and
+/// the widths it serves, which matching reads in place of the font's own.
+pub const FaceRule = struct {
+    family: []const u8,
+    /// Each source in order, of which the first the stack can load serves.
+    sources: []const Source,
+    /// The range of weights it serves, as `font-weight` with one or two
+    /// values gives it.
+    weight: [2]Font.Weight = .{ .regular, .regular },
+    /// Whether it serves a slanted style, as `font-style` gives it.
+    italic: bool = false,
+    stretch: [2]Stretch = .{ .normal, .normal },
+
+    pub const Source = union(enum) {
+        /// A face installed on the machine, by its full or PostScript name.
+        local: []const u8,
+        /// A file the app handed over, by its name.
+        url: []const u8,
+    };
 };
 
 /// Vertical metrics of a face at one size, in device pixels. `ascent` and
@@ -118,6 +405,25 @@ pub const GlyphImage = struct {
 /// of UAX #9 asks. The core finds the runs and puts them in order.
 /// `rasterize` appends the bitmap row by row: one byte a texel for `a8`,
 /// four for `rgba8`.
+///
+/// A stack that chooses fonts as CSS does declares more, each of which the
+/// core calls only where the stack has it:
+///
+///     matchVariant(stack: *Stack, font: Font, variant: *const Variant) !FontId
+///     shapeWith(stack: *Stack, gpa: Allocator, line: []const u8, font: FontId, px: f32, direction: Direction, options: ShapeOptions, out: *std.ArrayList(ShapedGlyph)) !void
+///     addFamily(stack: *Stack, family: Family, entries: []const Family.Entry) !bool
+///     addFile(stack: *Stack, file: File) !void
+///     addFaceRule(stack: *Stack, rule: FaceRule) !bool
+///     familyNames(stack: *Stack, gpa: Allocator, out: *std.ArrayList([]const u8)) !void
+///
+/// `matchVariant` finds the face for a font and the variant of a text that
+/// sets one, and `shapeWith` shapes a run with the variant's features.
+/// `addFamily` tells the stack the names of a list, `addFile` gives it a
+/// font file the app holds, `addFaceRule` a sheet's `@font-face`, and
+/// `familyNames` lists the families a font may name. The first and the
+/// third return whether the stack learned something, which one it holds
+/// already does not, and each of the three forgets the face it found for
+/// a font it may now match anew.
 pub fn check(comptime Stack: type) void {
     inline for (.{ "Options", "init", "deinit", "matchFont", "metrics", "shape", "rasterize" }) |name| {
         if (!@hasDecl(Stack, name)) @compileError(@typeName(Stack) ++ " is not a text stack: it has no `" ++ name ++ "`");
@@ -167,6 +473,46 @@ test Family {
     try std.testing.expect(Family.named("Inter") != Family.named("Iosevka"));
     try std.testing.expect(Family.named("Inter") != .sans);
     try std.testing.expectEqual(Family.named("Inter"), Family.named("Inter"));
+    try std.testing.expectEqual(Family.named("Inter"), Family.named("INTER"));
+
+    // A list falls back to the first generic family it names, or to sans.
+    const code: Family = .list(&.{ .{ .name = "Iosevka" }, .{ .generic = .mono }, .{ .generic = .serif } });
+    try std.testing.expect(code.isList());
+    try std.testing.expectEqual(Family.mono, code.generic());
+    try std.testing.expectEqual(Family.sans, Family.named("Iosevka").generic());
+    try std.testing.expect(code != Family.list(&.{ .{ .name = "Iosevka" }, .{ .generic = .mono } }));
+    try std.testing.expect(Family.list(&.{ .{ .name = "a" }, .{ .name = "bc" } }) != Family.list(&.{ .{ .name = "ab" }, .{ .name = "c" } }));
+    // A generic family alone is that family, and no list.
+    try std.testing.expectEqual(Family.serif, Family.list(&.{.{ .generic = .serif }}));
+    try std.testing.expect(!Family.serif.isList());
+}
+
+test "Font.Weight" {
+    const Weight = Font.Weight;
+    try std.testing.expectEqual(Weight.regular, Weight.of(400));
+    try std.testing.expectEqual(Weight.bold, Weight.of(700));
+    try std.testing.expectEqual(1000, Weight.of(5000).number());
+    try std.testing.expectEqual(4, Weight.of(1).number());
+    try std.testing.expectEqual(452, Weight.of(450).number());
+    // The table of css-fonts-4 §2.2.1.
+    for ([_][3]f32{ .{ 50, 400, 50 }, .{ 300, 400, 100 }, .{ 400, 700, 100 }, .{ 500, 700, 100 }, .{ 600, 900, 400 }, .{ 800, 900, 700 }, .{ 950, 950, 700 } }) |row| {
+        try std.testing.expectEqual(Weight.of(row[1]), Weight.of(row[0]).bolder());
+        try std.testing.expectEqual(Weight.of(row[2]), Weight.of(row[0]).lighter());
+    }
+    try std.testing.expect(Weight.semibold.isBold());
+    try std.testing.expect(!Weight.medium.isBold());
+}
+
+test Variant {
+    try std.testing.expect(Variant.none.isNone());
+    var small_caps: Variant = .{};
+    small_caps.features.caps = .small_caps;
+    try std.testing.expect(!small_caps.isNone());
+    try std.testing.expect(!small_caps.choosesFace());
+    try std.testing.expect((Variant{ .stretch = .condensed }).choosesFace());
+    try std.testing.expectEqual(Stretch.extra_condensed, Stretch.of(62.5));
+    try std.testing.expectEqual(Stretch.ultra_expanded, Stretch.of(400));
+    try std.testing.expectEqual(4, @sizeOf(Features));
 }
 
 test GlyphKey {

@@ -20,6 +20,7 @@ pub const State = classes.State;
 pub const Unmapped = classes.Unmapped;
 
 pub const cascade = @import("cascade.zig");
+pub const fonts = @import("fonts.zig");
 pub const invalidate = @import("invalidate.zig");
 pub const match = @import("match.zig");
 pub const Motions = @import("Motions.zig");
@@ -36,6 +37,7 @@ test {
     @import("std").testing.refAllDecls(syntax);
     _ = classes;
     _ = cascade;
+    _ = fonts;
     _ = invalidate;
     _ = match;
     _ = Motions;

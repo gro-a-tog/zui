@@ -180,9 +180,21 @@ pub const Face = struct {
 
     pub const VariationError = error{ OutOfMemory, AxisNotFound };
 
+    /// One setting of a variable font's axis, such as `wght` at 600.
+    pub const Variation = struct {
+        tag: [4]u8,
+        value: f32,
+    };
+
     /// Moves a variable font along the axis the font names `tag`, such as
     /// `wght`. Every other axis goes to its default.
     pub fn setVariation(face: Face, tag: [4]u8, value: f32) VariationError!void {
+        return face.setVariations(&.{.{ .tag = tag, .value = value }});
+    }
+
+    /// Moves a variable font along each axis `variations` names, and every
+    /// other axis to its default. Fails when the font has none of them.
+    pub fn setVariations(face: Face, variations: []const Variation) VariationError!void {
         var handle: [*c]c.FT_MM_Var = null;
         switch (c.FT_Get_MM_Var(face.handle, &handle)) {
             c.FT_Err_Ok => {},
@@ -194,18 +206,22 @@ pub const Face = struct {
         const slot: *c.struct_FT_GlyphSlotRec_ = face.handle.glyph;
         defer _ = c.FT_Done_MM_Var(slot.library, axes);
 
-        const wanted = std.mem.readInt(u32, &tag, .big);
         // FreeType takes the axes in the font's order, as far as the last
         // one that leaves its default.
         var coordinates: [16]c.FT_Fixed = undefined;
         const count = @min(axes.num_axis, coordinates.len);
-        const index = for (axes.axis[0..count], coordinates[0..count], 0..) |axis, *coordinate, index| {
-            if (axis.tag == wanted) break index;
+        var used: usize = 0;
+        for (axes.axis[0..count], coordinates[0..count], 0..) |axis, *coordinate, index| {
             coordinate.* = axis.def;
-        } else return error.AxisNotFound;
-        // Sixteen bits of fraction.
-        coordinates[index] = @round(value * 65536);
-        return switch (c.FT_Set_Var_Design_Coordinates(face.handle, @intCast(index + 1), &coordinates)) {
+            for (variations) |variation| {
+                if (axis.tag != std.mem.readInt(u32, &variation.tag, .big)) continue;
+                // Sixteen bits of fraction.
+                coordinate.* = @round(variation.value * 65536);
+                used = index + 1;
+            }
+        }
+        if (used == 0) return error.AxisNotFound;
+        return switch (c.FT_Set_Var_Design_Coordinates(face.handle, @intCast(used), &coordinates)) {
             c.FT_Err_Ok => {},
             c.FT_Err_Out_Of_Memory => error.OutOfMemory,
             else => error.AxisNotFound,
@@ -219,6 +235,12 @@ pub const Face = struct {
         /// Whether a bitmap the face carries for the size replaces the
         /// outline.
         embedded_bitmaps: bool = false,
+        /// How far an outline is emboldened, in sixty-fourths of a pixel,
+        /// for a bold that the face lacks.
+        embolden: i64 = 0,
+        /// How far an outline leans right for each unit up, for a slant
+        /// that the face lacks.
+        slant: f32 = 0,
     };
 
     pub const RenderError = error{ OutOfMemory, GlyphNotRendered };
@@ -234,7 +256,16 @@ pub const Face = struct {
         try check(c.FT_Load_Glyph(face.handle, glyph, flags));
 
         const slot: *c.struct_FT_GlyphSlotRec_ = face.handle.glyph;
-        if (slot.format == c.FT_GLYPH_FORMAT_OUTLINE) c.FT_Outline_Translate(&slot.outline, options.offset_x, 0);
+        if (slot.format == c.FT_GLYPH_FORMAT_OUTLINE) {
+            // Slanted about the baseline, then widened, as Skia makes up a
+            // style and a weight for WebKit.
+            if (options.slant != 0) {
+                var matrix: c.FT_Matrix = .{ .xx = 0x10000, .xy = @round(options.slant * 0x10000), .yx = 0, .yy = 0x10000 };
+                c.FT_Outline_Transform(&slot.outline, &matrix);
+            }
+            if (options.embolden != 0) try check(c.FT_Outline_Embolden(&slot.outline, @intCast(options.embolden)));
+            c.FT_Outline_Translate(&slot.outline, options.offset_x, 0);
+        }
         if (slot.format != c.FT_GLYPH_FORMAT_BITMAP) try check(c.FT_Render_Glyph(slot, c.FT_RENDER_MODE_NORMAL));
 
         const bitmap = &slot.bitmap;

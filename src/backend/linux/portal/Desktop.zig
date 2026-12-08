@@ -1,7 +1,7 @@
 //! zui's desktop on Linux: the XDG desktop portal on the session bus,
 //! spoken over zui's own D-Bus client, as `zui.desktop.check` describes a
-//! desktop. It reads `org.freedesktop.appearance` from
-//! `org.freedesktop.portal.Settings` with `ReadAll` and follows
+//! desktop. It reads `org.freedesktop.appearance` and GNOME's text scale
+//! from `org.freedesktop.portal.Settings` with `ReadAll` and follows
 //! `SettingChanged`, shows a dialog with `FileChooser.OpenFile` or
 //! `SaveFile`, opens a link with `OpenURI.OpenURI`, and hears how a dialog
 //! ended in `Request.Response`. `settings.zig` and `requests.zig` say what
@@ -451,11 +451,12 @@ const Serving = struct {
     fn start(serving: *Serving) !void {
         const session = &serving.session;
         try session.addMatch(settings.changed_rule);
+        try session.addMatch(settings.interface_changed_rule);
         var rule_buffer: [requests.max_path_len + 128]u8 = undefined;
         try session.addMatch(requests.responseRule(&rule_buffer, session.uniqueName()));
         const serial = try session.beginCall(requests.portal_name, requests.portal_path, settings.interface, "ReadAll", "as");
         const namespaces = try session.out.beginArray(.string);
-        try session.out.writeString(settings.namespace);
+        for (settings.namespaces) |name| try session.out.writeString(name);
         session.out.endArray(namespaces);
         try session.send();
         serving.read_serial = serial;
@@ -504,11 +505,11 @@ const Serving = struct {
                 if (message.isSignal(settings.interface, "SettingChanged") and std.mem.eql(u8, message.signature, "ssv")) {
                     var preferences = serving.preferences;
                     var body = message.decoder();
-                    const is_appearance = settings.readChanged(&body, &preferences) catch |err| {
+                    const is_read = settings.readChanged(&body, &preferences) catch |err| {
                         log.info("the portal changed a setting the task cannot read: {t}", .{err});
                         return;
                     };
-                    if (is_appearance) serving.publish(preferences);
+                    if (is_read) serving.publish(preferences);
                 } else if (message.isSignal(requests.request_interface, "Response") and std.mem.eql(u8, message.signature, "ua{sv}")) {
                     try serving.onResponse(message);
                 }

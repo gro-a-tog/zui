@@ -49,6 +49,7 @@ const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const text = @import("../../text.zig");
 const text_decoration = @import("../../scene/text_decoration.zig");
+const fonts = @import("../fonts.zig");
 const Rules = @import("Rules.zig");
 pub const Spacing = @import("Spacing.zig");
 const Color = geometry.Color;
@@ -453,6 +454,16 @@ pub const Property = enum(u8) {
     tab_size,
     text_transform,
     font_family,
+    font_style,
+    font_stretch,
+    font_feature_settings,
+    font_variant_ligatures,
+    font_variant_caps,
+    font_variant_numeric,
+    font_variant_east_asian,
+    font_variant_position,
+    font_kerning,
+    font_synthesis,
     // The parts of a field that a longhand sets on its own, one side of
     // the padding or of a border's widths, after the fields. A part
     // cascades on its own, and goes over its field only where it ranks
@@ -501,7 +512,7 @@ pub const Property = enum(u8) {
         return switch (property) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .caption_side, .empty_cells => true,
             .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => true,
-            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => true,
+            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis => true,
             else => false,
         };
     }
@@ -763,6 +774,16 @@ pub const Value = union(enum) {
     tab_size: ?style.text_spacing.TabSize,
     text_transform: ?style.text_spacing.Transform,
     font_family: ?text.Family,
+    font_style: ?fonts.Slant,
+    font_stretch: ?text.Stretch,
+    font_feature_settings: ?fonts.Settings,
+    font_variant_ligatures: ?fonts.Ligatures,
+    font_variant_caps: ?text.Features.Caps,
+    font_variant_numeric: ?fonts.Numeric,
+    font_variant_east_asian: ?fonts.EastAsian,
+    font_variant_position: ?text.Features.Position,
+    font_kerning: ?text.Features.Kerning,
+    font_synthesis: ?text.Synthesis,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -839,7 +860,12 @@ pub const Value = union(enum) {
             .{ ?style.text_decoration.UnderlinePosition, .underline_position }, .{ ?style.text_decoration.SkipInk, .skip_ink },
             .{ ?style.Distance, .word_spacing },                                .{ ?style.text_spacing.Indent, .text_indent },
             .{ ?style.text_spacing.TabSize, .tab_size },                        .{ ?style.text_spacing.Transform, .text_transform },
-            .{ ?text.Family, .font_family },
+            .{ ?text.Family, .font_family },                                    .{ ?fonts.Slant, .font_style },
+            .{ ?text.Stretch, .font_stretch },                                  .{ ?fonts.Settings, .font_feature_settings },
+            .{ ?fonts.Ligatures, .font_variant_ligatures },                     .{ ?text.Features.Caps, .font_variant_caps },
+            .{ ?fonts.Numeric, .font_variant_numeric },                         .{ ?fonts.EastAsian, .font_variant_east_asian },
+            .{ ?text.Features.Position, .font_variant_position },               .{ ?text.Features.Kerning, .font_kerning },
+            .{ ?text.Synthesis, .font_synthesis },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1391,7 +1417,7 @@ fn distanceOf(length: grid.Length) style.Distance {
 noinline fn getText(s: *const Style, property: Property) Value {
     const group = s.text_spacing orelse return .inherit;
     return switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => |tag| if (@field(group, @tagName(tag)) == null)
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis => |tag| if (@field(group, @tagName(tag)) == null)
             .inherit
         else
             .of(FieldOf(tag), @field(group, @tagName(tag))),
@@ -1403,7 +1429,7 @@ noinline fn getText(s: *const Style, property: Property) Value {
 /// as `set` does. Out of line, as `getText` is.
 noinline fn setText(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
     switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => |tag| {
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis => |tag| {
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (s.text_spacing == null and field == null) return;
             var group = s.rare(.text_spacing).*;
@@ -1425,7 +1451,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .text_direction => if (s.text_direction) |direction| .{ .text_direction = direction } else .inherit,
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => s.getText(property),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis => s.getText(property),
         // A part is known here, so that it reads its side as directly as a
         // field is read and `get` stays small enough to be inlined.
         inline else => |tag| if (comptime tag.whole() != null)
@@ -1455,7 +1481,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             @field(group, @tagName(tag)) = field;
             try s.setRare(arena, .table, group);
         },
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => try s.setText(arena, property, value),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis => try s.setText(arena, property, value),
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));

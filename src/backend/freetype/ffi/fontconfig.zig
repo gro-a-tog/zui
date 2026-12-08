@@ -5,12 +5,49 @@
 const std = @import("std");
 const c = @import("text_c");
 
-/// How heavy a face should be, in Fontconfig's numbers.
+/// How heavy a face is, in Fontconfig's numbers, where 80 is regular and
+/// 200 bold.
 pub const Weight = enum(c_int) {
+    thin = c.FC_WEIGHT_THIN,
+    extra_light = c.FC_WEIGHT_EXTRALIGHT,
+    light = c.FC_WEIGHT_LIGHT,
     regular = c.FC_WEIGHT_REGULAR,
     medium = c.FC_WEIGHT_MEDIUM,
     semibold = c.FC_WEIGHT_SEMIBOLD,
     bold = c.FC_WEIGHT_BOLD,
+    extra_bold = c.FC_WEIGHT_EXTRABOLD,
+    black = c.FC_WEIGHT_BLACK,
+    extra_black = c.FC_WEIGHT_EXTRABLACK,
+    _,
+
+    /// The weight Fontconfig is asked for to find a face of the CSS weight
+    /// `number`, by the bands of `fontWeightToFontconfigWeight` in WebKit's
+    /// FontCacheFreeType.cpp, so that both choose the same face.
+    pub fn ofCss(number: f32) Weight {
+        if (number < 150) return .thin;
+        if (number < 250) return .extra_light;
+        if (number < 350) return .light;
+        if (number < 450) return .regular;
+        if (number < 550) return .medium;
+        if (number < 650) return .semibold;
+        if (number < 750) return .bold;
+        if (number < 850) return .extra_bold;
+        return .extra_black;
+    }
+
+    /// The CSS weight from 1 to 1000 of a face of this weight, as
+    /// `FcWeightToOpenTypeDouble` gives it.
+    pub fn css(weight: Weight) f32 {
+        return @floatCast(c.FcWeightToOpenTypeDouble(@floatFromInt(@backingInt(weight))));
+    }
+};
+
+/// How a face slants, in Fontconfig's numbers.
+pub const Slant = enum(c_int) {
+    roman = c.FC_SLANT_ROMAN,
+    italic = c.FC_SLANT_ITALIC,
+    oblique = c.FC_SLANT_OBLIQUE,
+    _,
 };
 
 /// What to ask Fontconfig for.
@@ -19,7 +56,9 @@ pub const Request = struct {
     /// `sans-serif`.
     family: [:0]const u8,
     weight: Weight = .regular,
-    italic: bool = false,
+    slant: Slant = .roman,
+    /// The width in percent of the normal width.
+    width: c_int = c.FC_WIDTH_NORMAL,
 };
 
 /// The installed fonts and the rules that rank them.
@@ -46,10 +85,10 @@ pub const Config = struct {
         const pattern = c.FcPatternCreate() orelse return error.OutOfMemory;
         defer c.FcPatternDestroy(pattern);
 
-        const slant = if (request.italic) c.FC_SLANT_ITALIC else c.FC_SLANT_ROMAN;
         if (c.FcPatternAddString(pattern, c.FC_FAMILY, request.family.ptr) == 0) return error.OutOfMemory;
         if (c.FcPatternAddInteger(pattern, c.FC_WEIGHT, @backingInt(request.weight)) == 0) return error.OutOfMemory;
-        if (c.FcPatternAddInteger(pattern, c.FC_SLANT, slant) == 0) return error.OutOfMemory;
+        if (c.FcPatternAddInteger(pattern, c.FC_SLANT, @backingInt(request.slant)) == 0) return error.OutOfMemory;
+        if (request.width != c.FC_WIDTH_NORMAL and c.FcPatternAddInteger(pattern, c.FC_WIDTH, request.width) == 0) return error.OutOfMemory;
         if (c.FcConfigSubstitute(config.handle, pattern, c.FcMatchPattern) == 0) return error.OutOfMemory;
         c.FcDefaultSubstitute(pattern);
 
@@ -60,7 +99,79 @@ pub const Config = struct {
         const set: ?*c.FcFontSet = c.FcFontSort(config.handle, pattern, 0, null, &result);
         return .{ .handle = set orelse return error.OutOfMemory };
     }
+
+    /// Returns every installed font whose full name or PostScript name is
+    /// `name`, as css-fonts-4 §4.3 finds the face of `local()`. The caller
+    /// owns the set.
+    pub fn findNamed(config: Config, name: [:0]const u8) error{OutOfMemory}!FontSet {
+        var found: FontSet = try config.list(c.FC_FULLNAME, name);
+        if (found.len() != 0) return found;
+        found.deinit();
+        return config.list(c.FC_POSTSCRIPT_NAME, name);
+    }
+
+    fn list(config: Config, property: [*:0]const u8, value: [:0]const u8) error{OutOfMemory}!FontSet {
+        const pattern = c.FcPatternCreate() orelse return error.OutOfMemory;
+        defer c.FcPatternDestroy(pattern);
+        if (c.FcPatternAddString(pattern, property, value.ptr) == 0) return error.OutOfMemory;
+        const objects = try objectSet(&.{ c.FC_FILE, c.FC_INDEX, c.FC_FAMILY, c.FC_WEIGHT, c.FC_SLANT, c.FC_WIDTH, c.FC_VARIABLE, c.FC_CHARSET });
+        defer c.FcObjectSetDestroy(objects);
+        return .{ .handle = c.FcFontList(config.handle, pattern, objects) orelse return error.OutOfMemory };
+    }
+
+    /// Whether Fontconfig's rules make `family` a strong alias of `name`:
+    /// one of the families a request of `name` prefers up to the last that
+    /// the rules bind strongly, such as a face whose metrics match those of
+    /// a family that is not installed. Modelled on `strongAliasesForFamily`
+    /// of WebKit's FontCacheFreeType.cpp, which accepts such a face for a
+    /// family by name.
+    pub fn isStrongAlias(config: Config, name: [:0]const u8, family: []const u8) error{OutOfMemory}!bool {
+        const pattern = c.FcPatternCreate() orelse return error.OutOfMemory;
+        defer c.FcPatternDestroy(pattern);
+        if (c.FcPatternAddString(pattern, c.FC_FAMILY, name.ptr) == 0) return error.OutOfMemory;
+        if (c.FcConfigSubstitute(config.handle, pattern, c.FcMatchPattern) == 0) return error.OutOfMemory;
+        c.FcDefaultSubstitute(pattern);
+
+        var last_strong: ?c_int = null;
+        var id: c_int = 0;
+        var value: c.FcValue = undefined;
+        var binding: c.FcValueBinding = undefined;
+        while (c.FcPatternGetWithBinding(pattern, c.FC_FAMILY, id, &value, &binding) == c.FcResultMatch) : (id += 1) {
+            if (binding == c.FcValueBindingStrong) last_strong = id;
+        }
+        const last = last_strong orelse return false;
+        id = 0;
+        while (id <= last) : (id += 1) {
+            var alias: [*c]c.FcChar8 = null;
+            if (c.FcPatternGetString(pattern, c.FC_FAMILY, id, &alias) != c.FcResultMatch or alias == null) continue;
+            if (std.ascii.eqlIgnoreCase(std.mem.span(alias), family)) return true;
+        }
+        return false;
+    }
+
+    /// Returns one font of every installed family, whose patterns hold the
+    /// family names alone. The caller owns the set.
+    pub fn families(config: Config) error{OutOfMemory}!FontSet {
+        const pattern = c.FcPatternCreate() orelse return error.OutOfMemory;
+        defer c.FcPatternDestroy(pattern);
+        const objects = try objectSet(&.{c.FC_FAMILY});
+        defer c.FcObjectSetDestroy(objects);
+        return .{ .handle = c.FcFontList(config.handle, pattern, objects) orelse return error.OutOfMemory };
+    }
 };
+
+/// The properties of a pattern that a listing keeps, which the caller
+/// destroys.
+fn objectSet(names: []const [*:0]const u8) error{OutOfMemory}!*c.FcObjectSet {
+    const objects = c.FcObjectSetCreate() orelse return error.OutOfMemory;
+    for (names) |name| {
+        if (c.FcObjectSetAdd(objects, name) == 0) {
+            c.FcObjectSetDestroy(objects);
+            return error.OutOfMemory;
+        }
+    }
+    return objects;
+}
 
 /// Fonts in the order `Config.sort` ranked them.
 pub const FontSet = struct {
@@ -110,6 +221,47 @@ pub const Pattern = struct {
         var value: c.FcBool = 0;
         if (c.FcPatternGetBool(pattern.handle, c.FC_VARIABLE, 0, &value) != c.FcResultMatch) return false;
         return value != 0;
+    }
+
+    /// The font's family name at `position`, of the several a font may
+    /// give, such as "DejaVu Sans" and "DejaVu Sans Condensed", or null
+    /// past the last. The pattern owns it.
+    pub fn family(pattern: Pattern, position: u32) ?[:0]const u8 {
+        var name: [*c]c.FcChar8 = null;
+        if (c.FcPatternGetString(pattern.handle, c.FC_FAMILY, @intCast(position), &name) != c.FcResultMatch) return null;
+        if (name == null) return null;
+        return std.mem.span(name);
+    }
+
+    /// Whether one of the font's family names is `name`, compared without
+    /// regard to ASCII case, as WebKit's FontCacheFreeType.cpp accepts the
+    /// face Fontconfig matched for a family only when it is of that family.
+    pub fn isOfFamily(pattern: Pattern, name: []const u8) bool {
+        var position: u32 = 0;
+        while (pattern.family(position)) |found| : (position += 1) {
+            if (std.ascii.eqlIgnoreCase(found, name)) return true;
+        }
+        return false;
+    }
+
+    /// How heavy the font is, or the heaviest it goes for a variable font,
+    /// whose weight is a range.
+    pub fn weight(pattern: Pattern) Weight {
+        var value: c_int = 0;
+        if (c.FcPatternGetInteger(pattern.handle, c.FC_WEIGHT, 0, &value) == c.FcResultMatch) return @fromBackingInt(value);
+        var range: ?*c.FcRange = null;
+        if (c.FcPatternGetRange(pattern.handle, c.FC_WEIGHT, 0, &range) == c.FcResultMatch) {
+            var low: f64 = 0;
+            var high: f64 = 0;
+            if (c.FcRangeGetDouble(range, &low, &high) != 0) return @fromBackingInt(@intFromFloat(high));
+        }
+        return .regular;
+    }
+
+    pub fn slant(pattern: Pattern) Slant {
+        var value: c_int = 0;
+        if (c.FcPatternGetInteger(pattern.handle, c.FC_SLANT, 0, &value) != c.FcResultMatch) return .roman;
+        return @fromBackingInt(value);
     }
 
     /// Whether the font has a glyph for `code_point`, by Fontconfig's

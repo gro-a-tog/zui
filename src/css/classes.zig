@@ -91,6 +91,7 @@ const selector = @import("selector.zig");
 const Sheet = @import("Sheet.zig");
 const tokenizer = @import("tokenizer.zig");
 const css_values = @import("values.zig");
+const fonts = @import("fonts.zig");
 const Color = geometry.Color;
 const Token = tokenizer.Token;
 
@@ -473,6 +474,20 @@ pub const Longhands = struct {
     /// cascade keeps beside the spacing, since no field of the box holds it
     /// either.
     font_family: ?text.Family = null,
+    /// The rest of a font that no field of the box holds, as `fonts.zig`
+    /// reads them: css-fonts-4's `font-style` (§2.3), `font-width` (§2.4),
+    /// `font-feature-settings` (§7.1), the `font-variant-*` properties
+    /// (§6), `font-kerning` (§6.5) and `font-synthesis` (§2.8).
+    font_style: ?fonts.Slant = null,
+    font_stretch: ?text.Stretch = null,
+    font_feature_settings: ?fonts.Settings = null,
+    font_variant_ligatures: ?fonts.Ligatures = null,
+    font_variant_caps: ?text.Features.Caps = null,
+    font_variant_numeric: ?fonts.Numeric = null,
+    font_variant_east_asian: ?fonts.EastAsian = null,
+    font_variant_position: ?text.Features.Position = null,
+    font_kerning: ?text.Features.Kerning = null,
+    font_synthesis: ?text.Synthesis = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
@@ -481,7 +496,12 @@ pub const Longhands = struct {
 
     /// The longhands of the spacing and the case of text, which no class
     /// composes.
-    pub const of_spacing = [_]Name{ .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family };
+    pub const of_spacing = [_]Name{
+        .letter_spacing,    .word_spacing,         .text_indent,             .tab_size,              .text_transform,
+        .font_family,       .font_style,           .font_stretch,            .font_feature_settings, .font_variant_ligatures,
+        .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning,
+        .font_synthesis,
+    };
 
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
@@ -1630,10 +1650,17 @@ const Builder = struct {
         } else if (eql(u8, property, "font-size")) {
             inherited.size = values.length() orelse return false;
         } else if (eql(u8, property, "font-weight")) {
-            inherited.weight = values.keyword(text.Font.Weight, &.{
-                .{ "normal", .regular }, .{ "400", .regular }, .{ "500", .medium },
-                .{ "600", .semibold },   .{ "bold", .bold },   .{ "700", .bold },
-            }) orelse return false;
+            // `bolder` and `lighter` step from the inherited weight, which
+            // the cascade resolves for each element.
+            var r = values.fontReader();
+            defer values.index = r.index;
+            inherited.weight = switch (fonts.readWeight(&r) orelse return false) {
+                .weight => |weight| weight,
+                .bolder, .lighter => {
+                    values.context = true;
+                    return false;
+                },
+            };
         } else if (eql(u8, property, "line-height")) {
             inherited.line_height = if (values.isKeyword("normal")) 0 else values.lineHeight() orelse return false;
         } else if (applySpacing(entry, property, values)) |done| {
@@ -1864,8 +1891,50 @@ const Builder = struct {
             setLonghand(entry, .text_transform, values.textTransform() orelse return false, at);
         } else if (eql(u8, property, "font-family")) {
             setLonghand(entry, .font_family, values.fontFamily() orelse return false, at);
+        } else if (applyFont(entry, property, values)) |done| {
+            return done;
         } else return null;
         return values.isEnd();
+    }
+
+    /// Reads a property of a font past its family, size and weight, as
+    /// `fonts.zig` reads it, into the longhands. Returns null when
+    /// `property` is none of them, and false when zui cannot read the
+    /// value.
+    fn applyFont(entry: *Entry, property: []const u8, values: *Values) ?bool {
+        const eql = std.mem.eql;
+        const at = values.declaration;
+        var r = values.fontReader();
+        defer values.index = r.index;
+        if (eql(u8, property, "font-style")) {
+            setLonghand(entry, .font_style, fonts.readStyle(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-stretch") or eql(u8, property, "font-width")) {
+            setLonghand(entry, .font_stretch, fonts.readStretch(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-feature-settings")) {
+            setLonghand(entry, .font_feature_settings, fonts.readSettings(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-variant")) {
+            const variants = fonts.readVariants(&r) orelse return false;
+            setLonghand(entry, .font_variant_ligatures, variants.ligatures, at);
+            setLonghand(entry, .font_variant_caps, variants.caps, at);
+            setLonghand(entry, .font_variant_numeric, variants.numeric, at);
+            setLonghand(entry, .font_variant_east_asian, variants.east_asian, at);
+            setLonghand(entry, .font_variant_position, variants.position, at);
+        } else if (eql(u8, property, "font-variant-ligatures")) {
+            setLonghand(entry, .font_variant_ligatures, fonts.readLigatures(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-variant-caps")) {
+            setLonghand(entry, .font_variant_caps, fonts.readCaps(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-variant-numeric")) {
+            setLonghand(entry, .font_variant_numeric, fonts.readNumeric(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-variant-east-asian")) {
+            setLonghand(entry, .font_variant_east_asian, fonts.readEastAsian(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-variant-position")) {
+            setLonghand(entry, .font_variant_position, fonts.readPosition(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-kerning")) {
+            setLonghand(entry, .font_kerning, fonts.readKerning(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-synthesis")) {
+            setLonghand(entry, .font_synthesis, fonts.readSynthesis(&r) orelse return false, at);
+        } else return null;
+        return r.isEnd();
     }
 
     /// Reads a property of layout, 3D or overflow, and sets the fields or
@@ -2538,6 +2607,18 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "tab-size", &[_]Longhands.Name{.tab_size} },
     .{ "text-transform", &[_]Longhands.Name{.text_transform} },
     .{ "font-family", &[_]Longhands.Name{.font_family} },
+    .{ "font-style", &[_]Longhands.Name{.font_style} },
+    .{ "font-stretch", &[_]Longhands.Name{.font_stretch} },
+    .{ "font-width", &[_]Longhands.Name{.font_stretch} },
+    .{ "font-feature-settings", &[_]Longhands.Name{.font_feature_settings} },
+    .{ "font-variant", &[_]Longhands.Name{ .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position } },
+    .{ "font-variant-ligatures", &[_]Longhands.Name{.font_variant_ligatures} },
+    .{ "font-variant-caps", &[_]Longhands.Name{.font_variant_caps} },
+    .{ "font-variant-numeric", &[_]Longhands.Name{.font_variant_numeric} },
+    .{ "font-variant-east-asian", &[_]Longhands.Name{.font_variant_east_asian} },
+    .{ "font-variant-position", &[_]Longhands.Name{.font_variant_position} },
+    .{ "font-kerning", &[_]Longhands.Name{.font_kerning} },
+    .{ "font-synthesis", &[_]Longhands.Name{.font_synthesis} },
 });
 
 /// Sets longhand `name` of `entry` from the declaration at `declaration`.
@@ -2880,6 +2961,12 @@ const Values = struct {
 
     fn textOf(v: *const Values, token: Token) []const u8 {
         return token.loc.slice(v.sheet.source);
+    }
+
+    /// A reader of `fonts.zig` from where this one stands, whose place the
+    /// caller copies back.
+    fn fontReader(v: *const Values) fonts.Reader {
+        return .{ .tokens = v.all(), .source = v.sheet.source, .index = v.index, .end = v.end };
     }
 
     /// The URL of an unquoted `url(...)` token: what lies between its
@@ -3287,56 +3374,17 @@ const Values = struct {
     }
 
     /// The family that a list of `font-family` (css-fonts-4 §2.1) gives a
-    /// text: the first in the list that every stack has, which is a generic
-    /// family or Inter, which the stack carries. A family by any other name
-    /// is skipped, as one the machine lacks, since a stack knows only the
-    /// names it was given and the sheet cannot ask it. A list with none of
-    /// them gives `sans-serif`, the family a text has by default. Null when
-    /// the list does not read: a name of no identifiers and no string, or
-    /// no comma between two names.
+    /// text: the list itself, by the hash of its names, as `fonts.zig`
+    /// reads it, which the window tells its text stack when it takes the
+    /// sheet. A list of one generic family is that family. Null when the
+    /// list does not read: a name of no identifiers and no string, or no
+    /// comma between two names.
     fn fontFamily(v: *Values) ?text.Family {
-        var found: ?text.Family = null;
-        while (true) {
-            const first = v.next() orelse return null;
-            const named: ?text.Family = switch (first.tag) {
-                .string => if (unquoted(v.textOf(first))) |name| familyOf(name, false) else null,
-                .ident => named: {
-                    // A name of several identifiers, as `Liberation Serif`,
-                    // is no generic family, and names a family only as one
-                    // identifier does.
-                    var is_one = true;
-                    while (v.peek()) |token| {
-                        if (token.tag != .ident) break;
-                        v.index += 1;
-                        is_one = false;
-                    }
-                    break :named if (is_one) familyOf(v.textOf(first), true) else null;
-                },
-                else => return null,
-            };
-            if (found == null) found = named;
-            if (v.isEnd()) break;
-            if (!v.isAtComma()) return null;
-            v.index += 1;
-        }
-        return found orelse .sans;
-    }
-
-    /// The family `name` gives a stack, or null for one only a stack that
-    /// was given the name could find. A keyword, unquoted, may name a
-    /// generic family, and a quoted name never does (css-fonts-4 §2.1.1).
-    fn familyOf(name: []const u8, is_keyword: bool) ?text.Family {
-        if (std.ascii.eqlIgnoreCase(name, "Inter")) return .named("Inter");
-        if (!is_keyword) return null;
-        const generics = [_]struct { []const u8, text.Family }{
-            .{ "serif", .serif },    .{ "sans-serif", .sans },    .{ "monospace", .mono },
-            .{ "ui-serif", .serif }, .{ "ui-sans-serif", .sans }, .{ "ui-monospace", .mono },
-            .{ "system-ui", .sans },
-        };
-        for (generics) |generic| {
-            if (tokenizer.eqlKeyword(name, generic[0])) return generic[1];
-        }
-        return null;
+        var r = v.fontReader();
+        var families: fonts.FamilyList = .{};
+        if (!fonts.readFamilies(&r, &families)) return null;
+        v.index = r.index;
+        return families.family();
     }
 
     /// Whether the next token is a length, a percentage or a math function,

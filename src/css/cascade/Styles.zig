@@ -2752,7 +2752,7 @@ fn attach(declared: *Style, arena: Allocator, attached: style.Inherited) Allocat
 fn ownOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, attached: style.Inherited, computed: *const Style) Allocator.Error!style.Inherited {
     const text_group = computed.text_spacing;
     return .{
-        .font = if (text_group != null and text_group.?.font_family != null) fontInFamily(core, outer, attached.font, text_group.?.font_family.?) else attached.font,
+        .font = if (text_group != null and (text_group.?.font_family != null or text_group.?.font_style != null)) fontInGroup(core, outer, attached.font, text_group.?) else attached.font,
         .weight = computed.font_weight,
         .size = computed.font_size,
         .line_height = computed.line_height,
@@ -2761,14 +2761,16 @@ fn ownOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inhe
     };
 }
 
-/// The font that an element whose sheet gives it the family `family` hands
-/// down over its parent's group `outer`: the font it declared itself, or
-/// else the one it inherits, in that family. A sheet's family ranks over
-/// the body's, as each property of a sheet ranks over what the element
-/// declared. Out of line, as few sheets set a family.
-noinline fn fontInFamily(core: *const Core, outer: inherit.Group, declared: ?Font, family: @FieldType(Font, "family")) Font {
+/// The font that an element whose sheet gives it a family or a slant in
+/// the text group `group` hands down over its parent's group `outer`: the
+/// font it declared itself, or else the one it inherits, in that family
+/// and slant. A sheet's ranks over the body's, as each property of a sheet
+/// ranks over what the element declared. Out of line, as few sheets set
+/// either.
+noinline fn fontInGroup(core: *const Core, outer: inherit.Group, declared: ?Font, group: *const Style.Spacing) Font {
     var font = declared orelse core.groups.get(outer).font;
-    font.family = family;
+    if (group.font_family) |family| font.family = family;
+    if (group.font_style) |slant| font.italic = slant.italic;
     return font;
 }
 
@@ -2922,6 +2924,7 @@ pub const Parent = struct {
             .viewport = .init(.{ .width = window.w, .height = window.h }),
             .color = if (property == .color) around.color else parent.own_color orelse around.color,
             .customs = parent.customs,
+            .weight = around.font.weight,
         };
     }
 
