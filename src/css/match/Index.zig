@@ -329,7 +329,8 @@ pub fn hasDeclarations(index: *const Index, rule: u32) bool {
 /// directly inside it to what that style rule matches: a nested
 /// `@starting-style` hands them on for the style an element's transitions
 /// start from. Every other group rule there waits for the lanes that decide
-/// it, and `@scope` is not filed.
+/// it. `@scope` hands its own to its scoping roots, which `findParents`
+/// files apart.
 fn isNestingGroup(at: Sheet.AtRule) bool {
     return switch (at) {
         .media, .supports, .container, .layer => true,
@@ -696,6 +697,34 @@ const Builder = struct {
             b.owners[i] = b.parents[i];
             b.parents[i] = b.parents[b.parents[i]];
         }
+        // The declarations straight inside `@scope` apply as a rule of
+        // `:where(:scope)` would (css-cascade-6 §scoped-declarations): to
+        // each scoping root, which is what the scope's start matches in the
+        // scope around it. Its entries take the start's selectors and the
+        // scope itself as their scope.
+        for (rules, 0..) |rule, i| {
+            if (rule.kind != .at or rule.at != .scope or !b.holdsDeclarations(@intCast(i))) continue;
+            const k = std.sort.binarySearch(scope.Scope, b.scopes, @as(u32, @intCast(i)), orderScope) orelse continue;
+            if (b.scopes[k].is_invalid or b.scopes[k].start.len() == 0) continue;
+            b.nested_groups.set(i);
+            b.owners[i] = scope_owner;
+            b.scope_of[i] = @intCast(k);
+        }
+    }
+
+    /// What `owners` holds for a `@scope` rule whose declarations apply to
+    /// its scoping roots.
+    const scope_owner = none - 1;
+
+    /// The selectors whose entries rule `i` takes: its own, or for a group
+    /// rule in `nested_groups`, those of the style rule around it, or of
+    /// the start of its scope.
+    fn selectorsOf(b: *const Builder, i: usize) ?Sheet.Range {
+        const rule = b.sheet.rules[i];
+        if (rule.kind == .style) return rule.selectors;
+        if (!b.nested_groups.isSet(i)) return null;
+        if (b.owners[i] == scope_owner) return b.scopes[b.scope_of[i]].start;
+        return b.sheet.rules[b.owners[i]].selectors;
     }
 
     /// Whether rule `r` holds declarations directly inside it: at the start
@@ -839,13 +868,8 @@ const Builder = struct {
     /// can match.
     fn addEntries(b: *Builder) Allocator.Error!void {
         const parts = b.sheet.selectors;
-        for (b.sheet.rules, 0..) |rule, i| {
-            const selectors = if (rule.kind == .style)
-                rule.selectors
-            else if (b.nested_groups.isSet(i))
-                b.sheet.rules[b.owners[i]].selectors
-            else
-                continue;
+        for (0..b.sheet.rules.len) |i| {
+            const selectors = b.selectorsOf(i) orelse continue;
             var at = selectors.start;
             while (at < selectors.end) : (at = parts[at].complex.end) {
                 const index: u32 = @intCast(b.entries.items.len);

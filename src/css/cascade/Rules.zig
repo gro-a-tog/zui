@@ -1003,7 +1003,10 @@ const Builder = struct {
         }
         b.ranks = try b.gpa.alloc(Ranks, b.index.entries.len);
         for (b.index.entries, b.ranks) |entry, *ranks| {
-            const specificity = packSpecificity(b.specificityOf(entry.rule, entry.selector));
+            // The declarations straight inside `@scope` are of
+            // `:where(:scope)`, whose specificity is zero.
+            const is_scope = rules[entry.rule].kind == .at and rules[entry.rule].at == .scope;
+            const specificity = if (is_scope) 0 else packSpecificity(b.specificityOf(entry.rule, entry.selector));
             const layer = b.layers[entry.rule];
             ranks.* = .{
                 .normal = .{ .band = .author, .layer = Rank.placeOf(layer), .specificity = specificity },
