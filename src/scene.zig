@@ -3101,7 +3101,7 @@ pub fn repaint(
     _ = appendDecorated(&next, rect, look, shadow, gradient, true);
     if (first >= segment.records.items.len or segment.records.items.len - first < next.items.len) return false;
     if (segment.effect_looks.items.len != 0) {
-        if (effectLookOf(segment, first, shadow)) |found| return repaintEffect(segment, first, found, next.items, rect, look, shadow, gradient, alpha);
+        if (repaintEffectLook(segment, first, next.items, rect, look, shadow, gradient, alpha)) |changed| return changed;
     }
     if (shadow) |cast| if (cast.inset) return repaintApart(segment, first, next.items, alpha);
     const records = segment.records.items[first..][0..next.items.len];
@@ -3111,6 +3111,26 @@ pub fn repaint(
     }
     if (is_changed) segment.generation +%= 1;
     return is_changed;
+}
+
+/// `repaintEffect` for the element whose records start at `first` in
+/// `segment`, when it has an effect look, and else null. Out of line, so
+/// that `repaint` in a segment that holds such looks pays a call for an
+/// element with none, and in one that holds none a test: inlined, the
+/// search cost a frame of the benchmark's `sheet hover` about 26
+/// instructions more.
+noinline fn repaintEffectLook(
+    segment: *Segment,
+    first: u32,
+    next: []Record,
+    rect: Rect,
+    look: Tape.Paint,
+    shadow: ?style.Shadow,
+    gradient: ?style.Gradient,
+    alpha: f32,
+) ?bool {
+    const found = effectLookOf(segment, first, shadow) orelse return null;
+    return repaintEffect(segment, first, found, next, rect, look, shadow, gradient, alpha);
 }
 
 /// The effect look of the element whose records start at `first` in
