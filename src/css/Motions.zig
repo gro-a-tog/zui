@@ -631,6 +631,9 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "opacity", &.{.opacity} },
         .{ "padding", &.{.padding} },
         .{ "row-gap", &.{.gap} },
+        .{ "text-decoration", &.{.text_decoration_color} },
+        .{ "text-decoration-color", &.{.text_decoration_color} },
+        .{ "text-shadow", &.{.text_shadow} },
         .{ "transform", &.{.transform} },
         .{ "width", &.{.width} },
     };
@@ -1095,6 +1098,7 @@ const Builder = struct {
             if (target.class >= compiled.classes.len) continue;
             const box = compiled.classes[target.class].class.box;
             const inherited = compiled.classes[target.class].class.text;
+            const longhands = compiled.classes[target.class].longhands;
             const frame = &frames[target.frame];
             switch (target.property) {
                 .background => frame.background = box.background orelse frame.background,
@@ -1113,6 +1117,17 @@ const Builder = struct {
                 .padding => frame.padding = box.padding orelse frame.padding,
                 .gap => frame.gap = box.gap orelse frame.gap,
                 .color => frame.color = inherited.color orelse frame.color,
+                // A decoration's `currentcolor` names no color a keyframe
+                // holds, and sets none.
+                .text_decoration_color => if (longhands.text_decoration_color) |color| {
+                    frame.text_decoration_color = color orelse frame.text_decoration_color;
+                },
+                // One shadow moves, and `none` is a transparent one, as a
+                // box's is.
+                .text_shadow => if (longhands.text_shadow) |held| if (held) |list| {
+                    if (list.len == 0) frame.text_shadow = .{ .color = .transparent };
+                    if (list.len == 1) frame.text_shadow = list[0];
+                },
                 .transform => {},
             }
         }
