@@ -1872,6 +1872,9 @@ fn sizingShown(sizing: style.Sizing) Shown {
         .percent => |fraction| .{ .vector = numbers(1, .{fraction}).vector, .class = .percent },
         .fit => |bounds| .{ .vector = numbers(3, .{ 0, bounds.min, bounds.max }).vector, .class = .discrete },
         .grow => |weight| .{ .vector = numbers(2, .{ 1, weight }).vector, .class = .discrete },
+        .min_content => .{ .vector = numbers(1, .{2}).vector, .class = .discrete },
+        .max_content => .{ .vector = numbers(1, .{3}).vector, .class = .discrete },
+        .fit_content => |limit| .{ .vector = numbers(3, .{ 4, limit.px, limit.percent }).vector, .class = .discrete },
     };
 }
 
@@ -1880,7 +1883,16 @@ fn sizingOf(shown: Shown) style.Sizing {
     return switch (shown.class) {
         .fixed, .number => .{ .fixed = @max(v[0], 0) },
         .percent => .{ .percent = @max(v[0], 0) },
-        .discrete => if (v[0] == 0) .{ .fit = .{ .min = v[1], .max = v[2] } } else .{ .grow = v[1] },
+        .discrete => if (v[0] == 0)
+            .{ .fit = .{ .min = v[1], .max = v[2] } }
+        else if (v[0] == 1)
+            .{ .grow = v[1] }
+        else if (v[0] == 2)
+            .min_content
+        else if (v[0] == 3)
+            .max_content
+        else
+            .{ .fit_content = .{ .px = v[1], .percent = v[2] } },
     };
 }
 

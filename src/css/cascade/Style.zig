@@ -75,8 +75,10 @@ comptime {
 direction: style.Direction = .column,
 align_main: style.AlignMain = .start,
 align_cross: style.AlignCross = .start,
-width: Size = .{},
-height: Size = .{},
+/// The width and the height, whose `Size` the cascade takes as one value
+/// with what a percent adds, which `lengths` holds.
+width: style.Sizing = .auto,
+height: style.Sizing = .auto,
 /// The padding alone, inside the border.
 padding: geometry.Edges = .{},
 /// CSS's `row-gap` and `column-gap`, which a flex container's direction
@@ -161,6 +163,14 @@ layers: ?*const Layers = null,
 placement: ?*const Placement = null,
 table: ?*const Table = null,
 text_spacing: ?*const Spacing = null,
+/// What a percentage of each margin, limit and the basis adds, and the
+/// shares of the padding, as `style.Lengths` holds them, or null while
+/// every one is zero. It is no rare group of properties of its own: each
+/// part goes with the property whose field holds the rest, which `get`
+/// and `set` take together as one `style.Mixed` value or `Size`, so that a
+/// sheet that mixes no percentage with a length sets these properties as
+/// it did before they could.
+lengths: ?*const style.Lengths = null,
 
 /// The template of a grid container, which its longhands set one by one:
 /// CSS's `grid-template-*` and `grid-auto-*`.
@@ -259,11 +269,17 @@ pub const Layers = struct {
 /// properties and `z-index`.
 pub const Placement = struct {
     position: style.Position = .static,
-    inset_top: style.Length = .auto,
-    inset_right: style.Length = .auto,
-    inset_bottom: style.Length = .auto,
-    inset_left: style.Length = .auto,
+    /// Each inset with what a percentage of it adds.
+    inset_top: style.Mixed(style.Length) = .{ .length = .auto },
+    inset_right: style.Mixed(style.Length) = .{ .length = .auto },
+    inset_bottom: style.Mixed(style.Length) = .{ .length = .auto },
+    inset_left: style.Mixed(style.Length) = .{ .length = .auto },
     z_index: ?i32 = null,
+
+    /// What each inset adds to its percentage, as `style.Lengths` holds it.
+    fn offsets(p: *const Placement) geometry.Edges {
+        return .{ .top = p.inset_top.offset, .right = p.inset_right.offset, .bottom = p.inset_bottom.offset, .left = p.inset_left.offset };
+    }
 };
 
 /// What a table, a part of one or a caption reads, as the fields of
@@ -301,8 +317,22 @@ pub fn rareOf(comptime property: Property) ?Rare {
 /// another field.
 pub fn FieldOf(comptime property: Property) type {
     const name = @tagName(property);
-    return if (rareOf(property)) |group| @FieldType(Group(group), name) else @FieldType(Style, name);
+    return switch (property) {
+        .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => style.Mixed(style.Length),
+        .flex_basis => style.Mixed(style.Basis),
+        .width, .height => Size,
+        .padding => Padding,
+        else => if (rareOf(property)) |group| @FieldType(Group(group), name) else @FieldType(Style, name),
+    };
 }
+
+/// The padding as one declaration gives it: the length of each side, which
+/// the field `padding` holds, and the share of the containing block's width
+/// that each adds, which `lengths` holds.
+pub const Padding = struct {
+    px: geometry.Edges = .{},
+    share: geometry.Edges = .{},
+};
 
 /// The rare group `name` of this style, at zui's defaults where the style
 /// sets none of it.
@@ -323,11 +353,19 @@ pub fn setRare(s: *Style, arena: Allocator, comptime name: Rare, group: Group(na
 }
 
 /// A width or a height as the cascade holds it: its sizing, and what a
-/// `percent` adds, as `style.Box.width_offset` says, which one declaration
+/// `percent` adds, as `style.Lengths.width` says, which one declaration
 /// sets together, as `calc(50% - 20px)` computes to both.
 pub const Size = struct {
     sizing: style.Sizing = .auto,
     offset: f32 = 0,
+};
+
+/// An aspect ratio as one declaration gives it: the ratio, which the field
+/// `aspect_ratio` holds, and whether it came with `auto`, which
+/// `style.Lengths` holds (css-sizing-4 §5.1).
+pub const Ratio = struct {
+    ratio: f32 = 0,
+    is_auto: bool = false,
 };
 
 /// A property the cascade sets, one for each field.
@@ -557,7 +595,7 @@ comptime {
         std.debug.assert(holders == 1);
     }
     for (@typeInfo(Style).@"struct".field_names) |field| {
-        std.debug.assert(@hasField(Property, field) or @hasField(Rare, field));
+        std.debug.assert(@hasField(Property, field) or @hasField(Rare, field) or std.mem.eql(u8, field, "lengths"));
     }
     for (std.enums.values(Rare)) |name| {
         for (@typeInfo(Group(name)).@"struct".field_names) |field| std.debug.assert(@hasField(Property, field));
@@ -750,8 +788,15 @@ pub const Value = union(enum) {
     empty_cells: style.EmptyCells,
     text_direction: text.bidi.Direction,
     unicode_bidi: text.bidi.UnicodeBidi,
-    /// A gap: a length and a share of the content box.
+    /// A gap: a length and a share of the content box. A side of the
+    /// padding takes one too, with a share of the containing block's width.
     gap: style.Distance,
+    /// A margin, a limit or an inset, with what a percentage adds.
+    mixed: style.Mixed(style.Length),
+    /// A flex basis, with what a percentage adds.
+    mixed_basis: style.Mixed(style.Basis),
+    padding: Padding,
+    ratio: Ratio,
     decoration_lines: style.text_decoration.Lines,
     decoration_style: style.text_decoration.LineStyle,
     decoration_thickness: style.text_decoration.Thickness,
@@ -839,7 +884,9 @@ pub const Value = union(enum) {
             .{ ?style.text_decoration.UnderlinePosition, .underline_position }, .{ ?style.text_decoration.SkipInk, .skip_ink },
             .{ ?style.Distance, .word_spacing },                                .{ ?style.text_spacing.Indent, .text_indent },
             .{ ?style.text_spacing.TabSize, .tab_size },                        .{ ?style.text_spacing.Transform, .text_transform },
-            .{ ?text.Family, .font_family },
+            .{ ?text.Family, .font_family },                                    .{ style.Mixed(style.Length), .mixed },
+            .{ style.Mixed(style.Basis), .mixed_basis },                        .{ Padding, .padding },
+            .{ Ratio, .ratio },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -901,8 +948,8 @@ pub fn fromColumns(arena: Allocator, layout: Tape.Layout, paint: Tape.Paint, dec
         .direction = layout.direction,
         .align_main = layout.align_main,
         .align_cross = layout.align_cross,
-        .width = .{ .sizing = layout.width },
-        .height = .{ .sizing = layout.height },
+        .width = layout.width,
+        .height = layout.height,
         .padding = inside(layout.padding, paint.border_widths),
         .background = paint.background,
         .border_widths = paint.border_widths,
@@ -1286,8 +1333,12 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
         result.box_sizing = flexbox.box_sizing;
         result.float = flexbox.float;
         result.clear = flexbox.clear;
-        result.width.offset = flexbox.width_offset;
-        result.height.offset = flexbox.height_offset;
+        var lengths = flexbox.lengths;
+        lengths.inset = .{};
+        // Layout puts the shares of the padding into the column, which the
+        // body declared without them.
+        result.padding = inside(result.padding, flexbox.padding_added);
+        try result.setLengths(arena, lengths);
         try result.setRare(arena, .table, .{
             .table_layout = flexbox.table_layout,
             .border_collapse = flexbox.border_collapse,
@@ -1342,12 +1393,13 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
         });
     }
     if (records.position) |record| {
+        const offsets: geometry.Edges = if (records.flexbox) |flexbox| flexbox.lengths.inset else .{};
         try result.setRare(arena, .placement, .{
             .position = record.position,
-            .inset_top = record.inset.top,
-            .inset_right = record.inset.right,
-            .inset_bottom = record.inset.bottom,
-            .inset_left = record.inset.left,
+            .inset_top = .{ .length = record.inset.top, .offset = offsets.top },
+            .inset_right = .{ .length = record.inset.right, .offset = offsets.right },
+            .inset_bottom = .{ .length = record.inset.bottom, .offset = offsets.bottom },
+            .inset_left = .{ .length = record.inset.left, .offset = offsets.left },
             .z_index = record.z_index,
         });
     }
@@ -1381,7 +1433,8 @@ fn distanceOf(length: grid.Length) style.Distance {
     return switch (length) {
         .fixed => |pixels| .pixels(pixels),
         .percent => |fraction| .share(fraction),
-        .auto => .{},
+        .mixed => |mixed| .{ .px = mixed.px, .percent = mixed.percent },
+        .auto, .min_content, .max_content, .fit_content => .{},
     };
 }
 
@@ -1414,6 +1467,95 @@ noinline fn setText(s: *Style, arena: Allocator, property: Property, value: Valu
     }
 }
 
+/// The sides of the margin and of the padding, by the properties that set
+/// them one by one.
+const margin_sides = .{ .{ .margin_top, "top" }, .{ .margin_right, "right" }, .{ .margin_bottom, "bottom" }, .{ .margin_left, "left" } };
+const padding_sides = .{ .{ .padding_top, "top" }, .{ .padding_right, "right" }, .{ .padding_bottom, "bottom" }, .{ .padding_left, "left" } };
+
+/// The value of `property`, whose field holds a length and `lengths` what
+/// a percentage adds, the padding's share or the ratio's `auto`, as `get`
+/// reads it. Out of line, as `getText` is.
+noinline fn getLength(s: *const Style, property: Property) Value {
+    const lengths: *const style.Lengths = s.lengths orelse &.{};
+    switch (property) {
+        inline .width, .height => |tag| return .{ .extent = .{ .sizing = @field(s, @tagName(tag)), .offset = @field(lengths, @tagName(tag)) } },
+        .flex_basis => return .{ .mixed_basis = .{ .length = s.flex_basis, .offset = lengths.basis } },
+        .padding => return .{ .padding = .{ .px = s.padding, .share = lengths.padding } },
+        .aspect_ratio => return .{ .ratio = .{ .ratio = s.aspect_ratio, .is_auto = lengths.is_ratio_auto } },
+        inline .min_width, .max_width, .min_height, .max_height => |tag| return .{ .mixed = .{ .length = @field(s, @tagName(tag)), .offset = @field(lengths, @tagName(tag)) } },
+        else => {},
+    }
+    inline for (margin_sides) |side| {
+        if (property == side[0]) return .{ .mixed = .{ .length = @field(s, @tagName(side[0])), .offset = @field(lengths.margin, side[1]) } };
+    }
+    inline for (padding_sides) |side| {
+        if (property == side[0]) return .{ .gap = .{ .px = @field(s.padding, side[1]), .percent = @field(lengths.padding, side[1]) } };
+    }
+    unreachable;
+}
+
+/// Sets `property`, whose field holds a length and `lengths` what a
+/// percentage adds, the padding's share or the ratio's `auto`, to
+/// `value`, as `set` does. A
+/// value that adds nothing to a style with no `lengths` writes its field
+/// alone.
+noinline fn setLength(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
+    var lengths: style.Lengths = if (s.lengths) |found| found.* else .{};
+    switch (property) {
+        inline .width, .height => |tag| {
+            @field(s, @tagName(tag)) = value.extent.sizing;
+            if (s.lengths == null and value.extent.offset == 0) return;
+            @field(lengths, @tagName(tag)) = value.extent.offset;
+        },
+        .flex_basis => {
+            s.flex_basis = value.mixed_basis.length;
+            if (s.lengths == null and value.mixed_basis.offset == 0) return;
+            lengths.basis = value.mixed_basis.offset;
+        },
+        .padding => {
+            s.padding = value.padding.px;
+            if (s.lengths == null and std.meta.eql(value.padding.share, geometry.Edges{})) return;
+            lengths.padding = value.padding.share;
+        },
+        .aspect_ratio => {
+            s.aspect_ratio = value.ratio.ratio;
+            if (s.lengths == null and !value.ratio.is_auto) return;
+            lengths.is_ratio_auto = value.ratio.is_auto;
+        },
+        inline .min_width, .max_width, .min_height, .max_height => |tag| {
+            @field(s, @tagName(tag)) = value.mixed.length;
+            if (s.lengths == null and value.mixed.offset == 0) return;
+            @field(lengths, @tagName(tag)) = value.mixed.offset;
+        },
+        else => {
+            inline for (margin_sides) |side| if (property == side[0]) {
+                @field(s, @tagName(side[0])) = value.mixed.length;
+                if (s.lengths == null and value.mixed.offset == 0) return;
+                @field(lengths.margin, side[1]) = value.mixed.offset;
+            };
+            inline for (padding_sides) |side| if (property == side[0]) {
+                @field(s.padding, side[1]) = value.gap.px;
+                if (s.lengths == null and value.gap.percent == 0) return;
+                @field(lengths.padding, side[1]) = value.gap.percent;
+            };
+        },
+    }
+    try s.setLengths(arena, lengths);
+}
+
+/// Gives this style `lengths`, written into `arena`, or none when every
+/// part of it is zero.
+fn setLengths(s: *Style, arena: Allocator, lengths: style.Lengths) Allocator.Error!void {
+    if (std.meta.eql(lengths, style.Lengths{})) {
+        s.lengths = null;
+        return;
+    }
+    if (s.lengths) |found| if (std.meta.eql(found.*, lengths)) return;
+    const made = try arena.create(style.Lengths);
+    made.* = lengths;
+    s.lengths = made;
+}
+
 /// The value of `property` in this style.
 pub fn get(s: *const Style, property: Property) Value {
     return switch (property) {
@@ -1426,6 +1568,8 @@ pub fn get(s: *const Style, property: Property) Value {
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => s.getText(property),
+        .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => s.getLength(property),
+        .width, .height, .flex_basis, .padding, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => s.getLength(property),
         // A part is known here, so that it reads its side as directly as a
         // field is read and `get` stays small enough to be inlined.
         inline else => |tag| if (comptime tag.whole() != null)
@@ -1456,6 +1600,8 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             try s.setRare(arena, .table, group);
         },
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => try s.setText(arena, property, value),
+        .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
+        .width, .height, .flex_basis, .padding, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => try s.setLength(arena, property, value),
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
@@ -1526,8 +1672,8 @@ pub fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
     column.direction = s.direction;
     column.align_main = s.align_main;
     column.align_cross = s.align_cross;
-    column.width = s.width.sizing;
-    column.height = s.height.sizing;
+    column.width = s.width;
+    column.height = s.height;
     column.padding = .{
         .top = s.border_widths.top + s.padding.top,
         .right = s.border_widths.right + s.padding.right,
@@ -1587,6 +1733,14 @@ fn gridLonghands(s: *const Style) classes.Longhands {
     };
 }
 
+/// What the flexbox record of an element of this style holds past its
+/// fields, with the insets of `placement`.
+fn recordLengths(s: *const Style, placement: *const Placement) style.Lengths {
+    var result: style.Lengths = if (s.lengths) |found| found.* else .{};
+    result.inset = placement.offsets();
+    return result;
+}
+
 /// The records an element of this style keeps, over `declared`, what its
 /// body declared, and `current`, what the tape holds now, whose fields
 /// that layout and paint write it keeps. A record the element declared
@@ -1637,8 +1791,9 @@ pub fn nextRecords(
         .box_sizing = s.box_sizing,
         .float = s.float,
         .clear = s.clear,
-        .width_offset = s.width.offset,
-        .height_offset = s.height.offset,
+        .lengths = s.recordLengths(placement),
+        .has_padding_share = if (s.lengths) |lengths| lengths.hasPaddingShare() else false,
+        .is_clipping = s.overflow_x != .visible or s.overflow_y != .visible,
         .table_layout = table.table_layout,
         .border_collapse = table.border_collapse,
         .border_spacing = table.border_spacing,
@@ -1650,7 +1805,7 @@ pub fn nextRecords(
         // keeps a record for it.
         .vertical_align = if (s.display == .table_cell) classes.cellAlignOf(s.vertical_align) else .baseline,
     };
-    if (declared_records.flexbox != null or !std.meta.eql(flexbox, Tape.Flexbox{ .node = node })) result.flexbox = flexbox;
+    if (declared_records.flexbox != null or s.width.isIntrinsic() or s.height.isIntrinsic() or !std.meta.eql(flexbox, Tape.Flexbox{ .node = node })) result.flexbox = flexbox;
 
     var record: Tape.Grid = .{
         .node = node,
@@ -1726,7 +1881,7 @@ pub fn nextRecords(
     const placed: Tape.Position = .{
         .node = node,
         .position = placement.position,
-        .inset = .{ .top = placement.inset_top, .right = placement.inset_right, .bottom = placement.inset_bottom, .left = placement.inset_left },
+        .inset = .{ .top = placement.inset_top.length, .right = placement.inset_right.length, .bottom = placement.inset_bottom.length, .left = placement.inset_left.length },
         .z_index = placement.z_index,
     };
     if (declared_records.position != null or placement.position != .static or placement.z_index != null) result.position = try Records.copyOne(arena, placed);

@@ -143,7 +143,7 @@ test "custom properties in a cycle are guaranteed-invalid (css-variables-1 examp
     try testing.expectEqual(style.Length{ .fixed = 9 }, a.margin_top);
     // A fallback stands in for a guaranteed-invalid custom property.
     try testing.expectEqual(7, a.row_gap.px);
-    try testing.expectEqual(style.Sizing.auto, a.width.sizing);
+    try testing.expectEqual(style.Sizing.auto, a.width);
 }
 
 test "the name a var() looks up may come from a var() (css-variables-1 example 10)" {

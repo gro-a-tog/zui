@@ -291,10 +291,23 @@ pub const Flexbox = struct {
     contain: Contain = .none,
     float: style.Float = .none,
     clear: style.Clear = .none,
-    /// What a `percent` width and height add, as `style.Box.width_offset`
-    /// and `height_offset` say.
-    width_offset: f32 = 0,
-    height_offset: f32 = 0,
+    /// What its lengths hold past their fields, as `style.Box.lengths`
+    /// says, in line, since the record is out of line already.
+    lengths: style.Lengths = .{},
+    /// Whether its padding has a share of its containing block's width in
+    /// `lengths`, which layout asks of every record.
+    has_padding_share: bool = false,
+    /// Whether it clips its children, as `style.Box.clip` and a sheet's
+    /// `overflow` other than `visible` say, which makes it a scroll
+    /// container to flexbox's automatic minimum, as CSS's `overflow:
+    /// hidden` does (css-flexbox-1 §4.5). zui's `clip` stands for `hidden`
+    /// and `clip` alike, and takes the first, which sheets mostly mean.
+    is_clipping: bool = false,
+    /// Written by layout: what the shares of its padding in `lengths` added
+    /// to the padding in its `Layout`, which layout takes away before it
+    /// resolves them again, and which the cascade takes away to read what
+    /// the body declared.
+    padding_added: geometry.Edges = .{},
     /// The fractions of its content box that its gaps add, as
     /// `style.Box.gap_percent` and `line_gap_percent` say.
     gap_percent: f32 = 0,
@@ -346,8 +359,9 @@ pub const Flexbox = struct {
             .box_sizing = box.box_sizing,
             .float = box.float,
             .clear = box.clear,
-            .width_offset = box.width_offset,
-            .height_offset = box.height_offset,
+            .lengths = if (box.lengths) |lengths| lengths.* else .{},
+            .has_padding_share = if (box.lengths) |lengths| lengths.hasPaddingShare() else false,
+            .is_clipping = box.clip,
             .gap_percent = box.gap_percent,
             .line_gap_percent = box.line_gap_percent,
             .table_layout = box.table_layout,
@@ -1481,6 +1495,7 @@ fn writtenBy(comptime T: type) []const []const u8 {
         Decor => &.{ "alpha", "parent" },
         Transform => &.{ "role", "outer", "plane" },
         Grid => &.{ "role", "layout", "first", "last" },
+        Flexbox => &.{"padding_added"},
         Clip => &.{ "rect", "content" },
         else => &.{},
     };
@@ -1627,6 +1642,10 @@ pub const LayoutScratch = struct {
     /// Written by layout: whether a flex or a grid container of the last
     /// layout has items that their `order` moves, which paint follows too.
     is_ordered: bool = false,
+    /// Written by layout: whether an element of the tape it laid out last
+    /// has a share of its containing block's width in its padding, which a
+    /// copy of a tape then hands back with its rectangles.
+    has_padding_share: bool = false,
 
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;

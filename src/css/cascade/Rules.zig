@@ -1591,8 +1591,10 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .font_size => .{ .length = text.size orelse return null },
         .font_weight => .{ .weight = text.weight orelse return null },
         .line_height => .{ .length = text.line_height orelse return null },
-        .width => .{ .extent = .{ .sizing = box.width orelse return null, .offset = box.width_offset orelse 0 } },
-        .height => .{ .extent = .{ .sizing = box.height orelse return null, .offset = box.height_offset orelse 0 } },
+        .width => .{ .extent = .{ .sizing = box.width orelse return null, .offset = classes.lengthsOf(box).width } },
+        .height => .{ .extent = .{ .sizing = box.height orelse return null, .offset = classes.lengthsOf(box).height } },
+        .padding => .{ .padding = .{ .px = box.padding orelse return null, .share = classes.lengthsOf(box).padding } },
+        .aspect_ratio => .{ .ratio = .{ .ratio = box.aspect_ratio orelse return null, .is_auto = classes.lengthsOf(box).is_ratio_auto } },
         .text_align => .{ .text_align = named.class.line.text_align orelse return null },
         .vertical_align => .{ .vertical_align = named.class.line.vertical_align orelse return null },
         .text_direction => .{ .text_direction = named.class.line.direction orelse return null },
@@ -1600,10 +1602,10 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .caption_side => if (box.caption_side orelse return null) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (box.empty_cells orelse return null) |cells| .{ .empty_cells = cells } else .inherit,
         .unicode_bidi => .{ .unicode_bidi = named.class.line.unicode_bidi orelse return null },
-        .padding_top => .{ .length = (box.padding orelse return null).top },
-        .padding_right => .{ .length = (box.padding orelse return null).right },
-        .padding_bottom => .{ .length = (box.padding orelse return null).bottom },
-        .padding_left => .{ .length = (box.padding orelse return null).left },
+        .padding_top => .{ .gap = .{ .px = (box.padding orelse return null).top, .percent = classes.lengthsOf(box).padding.top } },
+        .padding_right => .{ .gap = .{ .px = (box.padding orelse return null).right, .percent = classes.lengthsOf(box).padding.right } },
+        .padding_bottom => .{ .gap = .{ .px = (box.padding orelse return null).bottom, .percent = classes.lengthsOf(box).padding.bottom } },
+        .padding_left => .{ .gap = .{ .px = (box.padding orelse return null).left, .percent = classes.lengthsOf(box).padding.left } },
         .border_top_width => .{ .length = (box.border.widths orelse return null).top },
         .border_right_width => .{ .length = (box.border.widths orelse return null).right },
         .border_bottom_width => .{ .length = (box.border.widths orelse return null).bottom },
@@ -1796,7 +1798,7 @@ test "declarations read into values, keywords stay keywords, values that need th
         .background_size, .background_position, .background_repeat, .background_clip, .background_origin, .color,
         .cursor,          .display,             .margin_top,        .margin_right,    .margin_bottom,     .margin_left,
     }, &found);
-    try testing.expectEqual(Style.Value{ .edges = .symmetric(4, 2) }, rules.values[apps[0].value]);
+    try testing.expectEqual(Style.Value{ .padding = .{ .px = .symmetric(4, 2) } }, rules.values[apps[0].value]);
     try testing.expectEqual(Style.Value{ .gradient = null }, rules.values[apps[4].value]);
     try testing.expectEqual(Style.Value.initial, rules.values[apps[5].value]);
     try testing.expectEqual(Style.Value.revert_layer, rules.values[apps[11].value]);
@@ -1809,7 +1811,7 @@ test "declarations read into values, keywords stay keywords, values that need th
     try testing.expect(rules.contextualOf(apps[14].value).needs.contains(.font));
     const c = rules.applicationsOf(3);
     // `border-color` sets the color of each side too.
-    try testing.expectEqual(8, c.len);
+    try testing.expectEqual(9, c.len);
     try testing.expect(rules.contextualOf(c[0].value).needs.contains(.font));
     try testing.expectEqual(Style.Value.unset, rules.values[c[1].value]);
     try testing.expect(rules.contextualOf(c[2].value).needs.contains(.viewport));
@@ -1818,8 +1820,10 @@ test "declarations read into values, keywords stay keywords, values that need th
     var reasons: std.ArrayList(Skipped.Reason) = .empty;
     defer reasons.deinit(testing.allocator);
     for (rules.skipped) |skipped| try reasons.append(testing.allocator, skipped.reason);
-    // A percentage of padding waits for layout, which zui's field cannot.
-    try testing.expectEqualSlices(Skipped.Reason, &.{ .custom, .context }, reasons.items);
+    // A percentage of padding is a share of the containing block's width,
+    // which the padding keeps for layout.
+    try testing.expectEqual(Style.Value{ .padding = .{ .share = .all(0.1) } }, rules.values[c[8].value]);
+    try testing.expectEqualSlices(Skipped.Reason, &.{.custom}, reasons.items);
 }
 
 test "rules inside @media and @container apply behind gates, and @supports is decided as the sheet is read" {
@@ -1884,7 +1888,7 @@ test "declarations directly inside a group rule nested in a style rule apply beh
     var found: [2]Style.Property = undefined;
     for (rules.applicationsOf(1), &found) |app, *property| property.* = app.property;
     try testing.expectEqualSlices(Style.Property, &.{ .grid_auto_flow, .padding }, &found);
-    try testing.expectEqual(Style.Value{ .edges = .all(2) }, rules.values[rules.applicationsOf(1)[1].value]);
+    try testing.expectEqual(Style.Value{ .padding = .{ .px = .all(2) } }, rules.values[rules.applicationsOf(1)[1].value]);
     // zui lays out no columns, so the `@supports` rule applies nothing.
     try testing.expectEqual(0, rules.applicationsOf(3).len);
     // The same selector, and so the same specificity, in the layer `top`.

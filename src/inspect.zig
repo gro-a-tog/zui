@@ -230,6 +230,9 @@ fn writeSizing(w: *Writer, sizing: style.Sizing) Writer.Error!void {
         .grow => |weight| try w.print("grow({d})", .{weight}),
         .fixed => |length| try w.print("fixed({d})", .{length}),
         .percent => |fraction| try w.print("percent({d})", .{fraction}),
+        .min_content => try w.writeAll("min-content"),
+        .max_content => try w.writeAll("max-content"),
+        .fit_content => |limit| try w.print("fit-content({d}px+{d}%)", .{ limit.px, limit.percent * 100 }),
     }
 }
 

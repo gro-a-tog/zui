@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* CSS 2.2 §8.3 and §8.4: a percentage of a margin or of padding, on any
+   side, is of the containing block's width. The page's content box is
+   380px wide, the block's 300px, the row's 200px. */
+.page { width: 400px; height: 300px; padding: 10px; gap: 8px; }
+.pad { padding: 5% 10%; background-color: #3b82f6; }
+.dot { width: 20px; height: 20px; background-color: #fde047; }
+.block { display: block; width: 300px; background-color: #e5e7eb; }
+.inner { display: block; height: 40px; padding-left: 10%; padding-top: 5%; margin-left: 5%; margin-top: 10%; margin-bottom: calc(4% + 2px); background-color: #22c55e; }
+.after { display: block; height: 10px; width: 50%; padding-right: 20%; background-color: #ef4444; }
+.row { flex-direction: row; width: 200px; height: 60px; padding: 0 5%; gap: 4px; background-color: #f3f4f6; }
+.cell { width: 50px; padding: calc(5% + 2px) 5%; background-color: #8b5cf6; }
+.fixed { width: 80px; height: 30px; padding-left: 15%; box-sizing: content-box; background-color: #f59e0b; }
+</style>
+<div class="page">
+  <div class="pad"><div class="dot"></div></div>
+  <div class="block"><div class="inner"><div class="dot"></div></div><div class="after"></div></div>
+  <div class="row"><div class="cell"><div class="dot"></div></div><div class="fixed"></div></div>
+</div>

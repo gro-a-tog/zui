@@ -1474,8 +1474,11 @@ fn imageBox(box: style.Box, w: f32, h: f32) style.Box {
     switch (box.width) {
         .fit => |limits| sized.width = .{ .fixed = std.math.clamp(switch (box.height) {
             .fixed => |length| @max(length - extra_h, 0) * w / h,
-            .fit, .grow, .percent => w,
+            .fit, .grow, .percent, .min_content, .max_content, .fit_content => w,
         } + extra_w, limits.min, limits.max) },
+        // A picture's min-content and max-content widths are its natural
+        // width (css-sizing-3 §5.1).
+        .min_content, .max_content, .fit_content => sized.width = .{ .fixed = w + extra_w },
         .fixed => |length| if (box.height == .fit) {
             const limits = box.height.fit;
             sized.height = .{ .fixed = std.math.clamp(@max(length - extra_w, 0) * h / w + extra_h, limits.min, limits.max) };
@@ -1487,7 +1490,7 @@ fn imageBox(box: style.Box, w: f32, h: f32) style.Box {
             sized.box_sizing = .content_box;
         },
     }
-    if (box.width == .fit and box.height == .fit) {
+    if ((box.width == .fit or box.width.isIntrinsic()) and box.height == .fit) {
         const limits = box.height.fit;
         sized.height = .{ .fixed = std.math.clamp(h + extra_h, limits.min, limits.max) };
     }
