@@ -19,9 +19,10 @@
 //! dashes twice as long with gaps as long, and a wave is WebKit's chain of
 //! cubic curves, drawn as one quad for each column of device pixels.
 //!
-//! An underline skips the ink of the glyphs it crosses by the ink boxes
-//! their records cover, which leaves a gap the width of a glyph where its
-//! outline would leave a narrower one, as the probe's README says.
+//! An underline and an overline skip the ink of the glyphs they cross by
+//! the ink boxes their records cover, which leaves a gap the width of a
+//! glyph where its outline would leave a narrower one, as the probe's
+//! README says. A line through skips none, as WebKit draws them.
 //!
 //! Each text takes its lines where paint draws it: the underlines and
 //! overlines of every element around it whose lines reach it just before
@@ -609,7 +610,7 @@ const Painter = struct {
         // Both strokes of a double line leave the gaps that the ink leaves
         // in the first, as WebKit cuts them.
         const band = placed;
-        const skips = kind == .underline and look.inherited.skip_ink != .none;
+        const skips = kind != .line_through and look.inherited.skip_ink != .none;
         const strokes: usize = if (is_double) 2 else 1;
         for (0..strokes) |stroke| {
             const top = placed.top + 2 * placed.thickness * @as(f32, @floatFromInt(stroke));
@@ -1032,6 +1033,28 @@ test "an underline raised into the glyphs skips their ink" {
     defer testing.allocator.free(crossed);
     try testing.expectEqual(1, crossed.len);
     try testing.expectEqual(Rect{ .x = 10, .y = 20, .w = 24, .h = 1 }, crossed[0].rect);
+}
+
+test "an overline skips the ink of the glyphs that rise into it, as WebKit skips it, and a line through skips none" {
+    // The testing font's glyphs are boxes as tall as its ascent, whose top
+    // the overline sits on, at 10.
+    const over: TextDecoration = .{ .line = .{ .overline = true } };
+    const quads = try quadsOf(.{ .decoration = over, .bytes = "a b" });
+    defer testing.allocator.free(quads);
+    try testing.expectEqual(1, quads.len);
+    try testing.expectEqual(Rect{ .x = 19, .y = 10, .w = 6, .h = 1 }, quads[0].rect);
+
+    const crossing: TextDecoration = .{ .line = .{ .overline = true }, .skip_ink = .none };
+    const crossed = try quadsOf(.{ .decoration = crossing, .bytes = "a b" });
+    defer testing.allocator.free(crossed);
+    try testing.expectEqual(1, crossed.len);
+    try testing.expectEqual(Rect{ .x = 10, .y = 10, .w = 24, .h = 1 }, crossed[0].rect);
+
+    const through: TextDecoration = .{ .line = .{ .line_through = true } };
+    const struck = try quadsOf(.{ .decoration = through, .bytes = "a b" });
+    defer testing.allocator.free(struck);
+    try testing.expectEqual(1, struck.len);
+    try testing.expectEqual(24, struck[0].rect.w);
 }
 
 test "a sheet's text-decoration draws as Ui.decorateText does, in the element's color, and its underline takes the offset an element around sets" {
