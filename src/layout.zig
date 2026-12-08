@@ -103,7 +103,8 @@
 //!   smaller than its content, where CSS stretches it to a line that may be
 //!   smaller. A minimum of `fixed` 0 gives CSS's behavior.
 //! - A leaf reports no baseline, so it has one at its bottom edge, as CSS
-//!   synthesizes one for a box with none. A box takes its first child's.
+//!   synthesizes one for a box with none. A box takes its first child's,
+//!   and a block container that of its first child with a line box.
 //! - A column that wraps fits its width to its widest child, as WebKit and
 //!   Blink do, where the specification sums its lines.
 //! - An aspect ratio gives a width only from a `fixed` height, since widths
@@ -1682,6 +1683,7 @@ fn Pass(
             var e = c;
             var offset: f32 = 0;
             while (columns.kind[e] == .box and columns.end[e] > e + 1) {
+                if (flexible and columns.isBlock(e)) return offset + (pass.blockBaseline(e, .first) orelse columns.rect[e].h);
                 const layout = &columns.layout[e];
                 const first = e + 1;
                 const margin = columns.flexboxOf(first).margin;
@@ -1719,6 +1721,10 @@ fn Pass(
             var e = c;
             var offset: f32 = 0;
             while (columns.kind[e] == .box and columns.end[e] > e + 1) {
+                if (flexible and columns.isBlock(e)) {
+                    const found = pass.blockBaseline(e, .last) orelse return offset;
+                    return offset + @max(columns.rect[e].h - found, 0);
+                }
                 const layout = &columns.layout[e];
                 var last = e + 1;
                 while (columns.end[last] < columns.end[e]) last = columns.end[last];
@@ -1738,6 +1744,46 @@ fn Pass(
             }
             const found = pass.baselinesOf(e) orelse return offset;
             return offset + @max(columns.rect[e].h - columns.layout[e].padding.top - found.last, 0);
+        }
+
+        /// How far below the top edge of block container `n` its first or
+        /// its last baseline lies: that of the first or the last of its
+        /// children in flow that has one, where `block.Stack` puts the
+        /// child, as css-align-3 section 9.1 takes the baselines of a block
+        /// container from its line boxes. Null when no child has one, as a
+        /// block container with no line box has none, so that the box
+        /// around it looks on to the next child.
+        fn blockBaseline(pass: Self, n: usize, comptime which: enum { first, last }) ?f32 {
+            const columns = pass.columns;
+            const layout = &columns.layout[n];
+            const width = @max(columns.rect[n].w - layout.padding.left - layout.padding.right, 0);
+            var stack: block.Stack = .init(pass.blockJoins(n).top, .empty);
+            var found: ?f32 = null;
+            var c = n + 1;
+            while (c < columns.end[n]) : (c = columns.end[c]) {
+                if (pass.isFloat(c)) continue;
+                const top = stack.place(pass.marginsOf(c, width), columns.rect[c].h);
+                const own = pass.childBaseline(c, which == .first) orelse continue;
+                found = layout.padding.top + top + own;
+                if (which == .first) break;
+            }
+            return found;
+        }
+
+        /// How far below the top edge of child `c` of a block container its
+        /// first baseline lies, or its last where `is_first` is false, or
+        /// null when it has none: a text has one from its lines, a block
+        /// container from a child, and any other box with children from
+        /// its first or last child as `ascentOf` and `descentOf` find it.
+        fn childBaseline(pass: Self, c: usize, comptime is_first: bool) ?f32 {
+            const columns = pass.columns;
+            if (columns.kind[c] != .box) {
+                const found = pass.baselinesOf(c) orelse return null;
+                return columns.layout[c].padding.top + if (is_first) found.first else found.last;
+            }
+            if (columns.end[c] == c + 1) return null;
+            if (columns.isBlock(c)) return pass.blockBaseline(c, if (is_first) .first else .last);
+            return if (is_first) pass.ascentOf(c) else columns.rect[c].h - pass.descentOf(c);
         }
 
         /// Sets the root's place and extent along `axis` in `available`,
@@ -2365,9 +2411,20 @@ fn Pass(
                 }
                 const c = cell.node;
                 const adjust = (cell.used.top + cell.used.bottom) - (cell.insets.top + cell.insets.bottom);
-                cell.content = try pass.contentOf(.vertical, c) + adjust;
-                cell.ascent = if (columns.end[c] > c + 1) pass.ascentOf(c) + (cell.used.top - cell.insets.top) else null;
+                const content = try pass.contentOf(.vertical, c);
+                cell.content = content + adjust;
+                cell.ascent = if (columns.end[c] > c + 1) pass.cellAscent(c, content) + (cell.used.top - cell.insets.top) else null;
             }
+        }
+
+        /// How far below the top edge of table cell `c` its baseline lies:
+        /// that of its first line box, or the bottom of its content edge
+        /// where it has none, as CSS 2.2 section 17.5.3 says. `content` is
+        /// the height of its content and its padding.
+        fn cellAscent(pass: Self, c: usize, content: f32) f32 {
+            const columns = pass.columns;
+            if (!columns.isBlock(c)) return pass.ascentOf(c);
+            return pass.blockBaseline(c, .first) orelse (content - columns.layout[c].padding.bottom);
         }
 
         /// The height the captions of `table` take, with their margins.
