@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  span { white-space: pre; flex-shrink: 0; }
+  ::before, ::after { white-space: nowrap; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* open-quote and close-quote take the pair of quotes of their depth, which
+   each open-quote makes one deeper and each close-quote one shallower,
+   no-open-quote and no-close-quote move the depth and show nothing, and
+   quotes: auto takes the quotes of the element's language (css-content-3
+   sections 1.1 and 2.1). */
+.page { padding: 16px; gap: 10px }
+.q { flex-direction: row }
+.q::before { content: open-quote; color: #1d4ed8 }
+.q::after { content: close-quote; color: #b91c1c }
+.custom { quotes: "\AB" "\BB" "\2039" "\203A" }
+.skip { flex-direction: row }
+.skip::before { content: no-open-quote }
+.skip::after { content: no-close-quote }
+.none { quotes: none }
+.de { quotes: auto }
+</style>
+<div class="page">
+  <div class="q"><span>she said </span><div class="q"><span>no</span></div><span> twice</span></div>
+  <div class="q custom"><span>outer </span><div class="q"><span>inner</span></div><span> outer</span></div>
+  <div class="skip"><div class="q"><span>skipped a level</span></div></div>
+  <div class="q none"><span>no quotes at all</span></div>
+  <div class="de" lang="de"><div class="q"><span>sagte </span><div class="q"><span>nein</span></div></div></div>
+  <div class="q"><div class="q"><div class="q"><span>three deep</span></div></div></div>
+</div>

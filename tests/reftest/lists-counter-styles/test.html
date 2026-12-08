@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  ::marker { box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* @counter-style rules of each system, with a prefix, a suffix, a pad, a
+   negative sign, a range whose fallback writes the values past it, and a
+   rule that extends another (css-counter-styles-3 sections 3 and 4). */
+@counter-style paren { system: extends lower-roman; prefix: "("; suffix: ") " }
+@counter-style few { system: fixed; symbols: one two; suffix: ": "; fallback: upper-alpha }
+@counter-style ab { system: alphabetic; symbols: a b; suffix: ") " }
+@counter-style marks { system: cyclic; symbols: "*" "+"; suffix: " " }
+@counter-style padded { system: extends decimal; pad: 3 "0" }
+@counter-style coins { system: additive; additive-symbols: 10 X, 5 V, 1 I; suffix: " " }
+@counter-style signed { system: extends decimal; negative: "(" ")" }
+@counter-style stars { system: symbolic; symbols: "*" "#"; suffix: " " }
+@counter-style low { system: extends decimal; range: 1 2; fallback: lower-greek }
+.page { padding: 10px 8px; gap: 8px }
+.row { flex-direction: row; gap: 4px }
+.ol { display: block; counter-reset: list-item; padding-left: 40px; width: 124px }
+.li { display: list-item }
+.li::marker { font-variant-numeric: normal }
+.paren .li { list-style-type: paren }
+.few .li { list-style-type: few }
+.ab .li { list-style-type: ab }
+.marks .li { list-style-type: marks }
+.padded .li { list-style-type: padded }
+.padded { counter-reset: list-item 7 }
+.coins .li { list-style-type: coins }
+.coins { counter-reset: list-item 13 }
+.signed .li { list-style-type: signed }
+.signed { counter-reset: list-item -2 }
+.stars .li { list-style-type: stars }
+.low .li { list-style-type: low }
+</style>
+<div class="page">
+<div class="row">
+  <div class="ol paren"><p class="li">one</p><p class="li">two</p><p class="li">three</p></div>
+  <div class="ol few"><p class="li">one</p><p class="li">two</p><p class="li">three</p></div>
+  <div class="ol ab"><p class="li">one</p><p class="li">two</p><p class="li">three</p></div>
+</div>
+<div class="row">
+  <div class="ol marks"><p class="li">one</p><p class="li">two</p><p class="li">three</p></div>
+  <div class="ol padded"><p class="li">eight</p><p class="li">nine</p><p class="li">ten</p></div>
+  <div class="ol coins"><p class="li">14</p><p class="li">15</p><p class="li">16</p></div>
+</div>
+<div class="row">
+  <div class="ol signed"><p class="li">-1</p><p class="li">0</p><p class="li">1</p></div>
+  <div class="ol stars"><p class="li">one</p><p class="li">two</p><p class="li">three</p></div>
+  <div class="ol low"><p class="li">one</p><p class="li">two</p><p class="li">three</p></div>
+</div>
+</div>

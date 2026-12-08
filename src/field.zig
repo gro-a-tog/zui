@@ -155,12 +155,14 @@ pub const keymap = input.keymap(.{
     .{ "ctrl+backspace", actions.delete(.word_backward), context_name },
     .{ "ctrl+delete", actions.delete(.word_forward), context_name },
     .{ "ctrl+a", actions.select_all, context_name },
-    .{ "ctrl+c", input.actions.copy, context_name },
+    // Of two bindings of one action, a shortcut shows the later, so the
+    // usual keys come last.
     .{ "ctrl+insert", input.actions.copy, context_name },
-    .{ "ctrl+x", input.actions.cut, context_name },
+    .{ "ctrl+c", input.actions.copy, context_name },
     .{ "shift+delete", input.actions.cut, context_name },
-    .{ "ctrl+v", input.actions.paste, context_name },
+    .{ "ctrl+x", input.actions.cut, context_name },
     .{ "shift+insert", input.actions.paste, context_name },
+    .{ "ctrl+v", input.actions.paste, context_name },
     .{ "enter", actions.submit, context_name },
     .{ "space", .none, context_name },
 });

@@ -53,6 +53,9 @@ pub const Delivery = union(enum) {
     wake: ?u32,
     /// A timer that a view declared came due.
     timer: timer.Fired,
+    /// A keystroke, for the views whose bodies watch every keystroke, as
+    /// Keyboard.zig shows them.
+    keystroke: input.Watched,
 };
 
 /// Runs the bodies on the path from the root to view `target` in event
