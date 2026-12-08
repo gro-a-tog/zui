@@ -83,6 +83,10 @@ asked: std.AutoHashMapUnmanaged(Asked, u32) = .empty,
 /// The size of `asked` at which the next sweep forgets the views that are
 /// gone.
 asked_limit: u32 = 64,
+/// The views whose bodies asked what the focus can do, with `isAvailable`
+/// or `shortcutOf`, as they rendered, each with its `renders` then. A move
+/// of the focus runs them again.
+focus_askers: std.ArrayList(Asker) = .empty,
 /// The views whose bodies watch every keystroke.
 watchers: std.ArrayList(Watcher) = .empty,
 /// The views that a watch runs, kept for their memory.
@@ -119,6 +123,8 @@ const Typed = struct {
 
 const Asked = struct { view: Tape.Key, action: input.Action };
 
+const Asker = struct { view: Tape.Key, renders: u32 };
+
 const Watcher = struct {
     view: Tape.Key,
     /// The stages its body watches.
@@ -148,6 +154,7 @@ pub fn deinit(keyboard: *Keyboard, gpa: Allocator) void {
     keyboard.contexts.deinit(gpa);
     keyboard.path.deinit(gpa);
     keyboard.asked.deinit(gpa);
+    keyboard.focus_askers.deinit(gpa);
     keyboard.watchers.deinit(gpa);
     keyboard.targets.deinit(gpa);
     keyboard.layout_name.deinit(gpa);
@@ -177,7 +184,10 @@ pub fn keyDown(core: *Core, keystroke: input.Keystroke, is_repeat: bool) Allocat
             return;
         }
     }
-    if (try show(core, .{ .keystroke = keystroke, .stage = .before })) {
+    // A modifier on its way to a keystroke is no keystroke to watch, as
+    // gpui reports it as a change of the modifiers.
+    const is_watched = keystroke.key != input.Key.unidentified;
+    if (is_watched and try show(core, .{ .keystroke = keystroke, .stage = .before })) {
         keyboard.press = .took;
         return focus.settle(core);
     }
@@ -340,7 +350,7 @@ fn sendOn(core: *Core, typed: Typed) Allocator.Error!void {
             noteTyping(core);
         }
     };
-    _ = try show(core, .{ .keystroke = typed.keystroke, .stage = .after });
+    if (typed.keystroke.key != input.Key.unidentified) _ = try show(core, .{ .keystroke = typed.keystroke, .stage = .after });
 }
 
 /// The key contexts on the way out from the focused element, outermost
@@ -439,6 +449,44 @@ pub fn noteAsked(core: *Core, index: u32, action: input.Action) Allocator.Error!
         if (!core.by_key.contains(each.key_ptr.view)) keyboard.asked.removeByPtr(each.key_ptr);
     }
     keyboard.asked_limit = @max(64, 2 * keyboard.asked.count());
+}
+
+/// Notes that the body of view `index` asked what the focus can do as it
+/// rendered, so that a move of the focus runs it again.
+pub fn noteFocusAsked(core: *Core, index: u32) Allocator.Error!void {
+    const views = core.views.slice();
+    const view = views.items(.key)[index];
+    const renders = views.items(.renders)[index];
+    for (core.keyboard.focus_askers.items) |*asker| {
+        if (asker.view == view) {
+            asker.renders = renders;
+            return;
+        }
+    }
+    try core.keyboard.focus_askers.append(core.gpa, .{ .view = view, .renders = renders });
+}
+
+/// Runs again the bodies that asked what the focus can do as they last
+/// rendered, since the focus moved, and forgets the views that are gone and
+/// those whose last render did not ask.
+pub fn wakeFocusAskers(core: *Core) void {
+    const askers = &core.keyboard.focus_askers;
+    if (askers.items.len == 0) return;
+    const renders = core.views.items(.renders);
+    var i: usize = 0;
+    while (i < askers.items.len) {
+        const asker = askers.items[i];
+        const index = core.by_key.get(asker.view) orelse {
+            _ = askers.swapRemove(i);
+            continue;
+        };
+        if (renders[index] != asker.renders) {
+            _ = askers.swapRemove(i);
+            continue;
+        }
+        core.invalidate(index);
+        i += 1;
+    }
 }
 
 /// Whether `action` does something from the focus now: zui handles it, a
@@ -561,6 +609,10 @@ const Log = struct {
     /// it again when the modifiers change, as `Ui.shortcut` says.
     asks_shortcut: bool = false,
     shortcut: Bounded = .{},
+    /// Whether the root's body asks if `duplicate` is available, and what
+    /// it heard.
+    asks_available: bool = false,
+    is_duplicate_available: ?bool = null,
 };
 
 const Bounded = struct {
@@ -611,6 +663,7 @@ const Page = struct {
         if (log.asks_shortcut) if (ui.shortcut(rename)) |found| {
             log.shortcut.len = (std.mem.print(&log.shortcut.buffer, "{f}", .{found}) catch unreachable).len;
         };
+        if (log.asks_available) log.is_duplicate_available = ui.isActionAvailable(duplicate);
     }
 
     const Panel = struct {
@@ -749,6 +802,12 @@ test "a body sees each keystroke before the keymap and after it, and may stop on
     try testing.expectEqual(input.Watched{ .keystroke = .{ .key = .char('y') }, .stage = .after, .action = null }, log.observed[1]);
     try testing.expectEqualStrings("y", log.text.slice());
 
+    // A modifier's own press, on its way to a keystroke, is none to watch.
+    const intercepted = log.intercepted;
+    try window.act(&.{.{ .key = .{ .keystroke = .{ .key = input.Key.unidentified, .mods = .{ .ctrl = true } }, .pressed = true, .repeat = false } }});
+    try testing.expectEqual(intercepted, log.intercepted);
+    try testing.expectEqual(2, log.observed_len);
+
     // A body that stops asking is no longer run for a keystroke.
     log.is_watching = false;
     try window.key("z");
@@ -774,6 +833,31 @@ test "an action is available from the focus where a binding or a body takes it" 
     try testing.expect(try isAvailable(core, duplicate, false));
     try testing.expect(try isAvailable(core, rename, false));
     try testing.expect(try isAvailable(core, comment, false));
+}
+
+test "a body that asks what the focus can do runs again when the focus moves, until it stops asking" {
+    var log: Log = .{ .asks_available = true };
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const window = try openPage(&harness, &log, .{});
+
+    try window.focus(box_a);
+    try testing.expectEqual(false, log.is_duplicate_available);
+    // Ctrl+D is bound in the panel, which holds box b.
+    try window.focus(box_b);
+    try testing.expectEqual(true, log.is_duplicate_available);
+    try window.focus(box_a);
+    try testing.expectEqual(false, log.is_duplicate_available);
+
+    // A body whose last render did not ask runs no more for a move.
+    log.asks_available = false;
+    window.window.invalidate();
+    try window.settle();
+    const runs = log.runs;
+    try window.focus(box_b);
+    try window.focus(box_a);
+    try testing.expectEqual(runs, log.runs);
+    try testing.expectEqual(0, window.window.core.keyboard.focus_askers.items.len);
 }
 
 test "a shortcut shows the keys of the keyboard's layout, and a key the layout lacks binds at its place" {

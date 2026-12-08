@@ -46,6 +46,7 @@ const event_pass = @import("event_pass.zig");
 const hit = @import("hit.zig");
 const position = @import("layout/position.zig");
 const input = @import("input.zig");
+const Keyboard = @import("Keyboard.zig");
 const looks = @import("looks.zig");
 const Layer = @import("overlay/Layer.zig");
 const Pointer = @import("Pointer.zig");
@@ -85,6 +86,7 @@ pub noinline fn set(core: *Core, to: ?Ref) void {
     if (std.meta.eql(before, to)) return;
     core.focused = to;
     TextInput.focusChanged(core);
+    Keyboard.wakeFocusAskers(core);
     for ([_]?Ref{ before, to }) |changed| {
         const ref = changed orelse continue;
         looks.refresh(core, ref);

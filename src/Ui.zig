@@ -1909,10 +1909,10 @@ pub fn knownActions(ui: *const Ui) []const input.Known {
 /// binding of it applies in a key context on the focus path, or a body on
 /// the way from the root to the focused element's view asked about it as it
 /// last rendered, as gpui's `is_action_available` asks whether a listener
-/// is on the focus path. A body that asks does not run again when the
-/// focus moves, so a palette asks once as it opens.
+/// is on the focus path. A body that asks runs again when the focus moves.
 pub fn isActionAvailable(ui: *Ui, action: input.Action) bool {
     if (ui.err != null) return false;
+    ui.askFocus();
     return Keyboard.isAvailable(ui.core, action, ui.mode != .event) catch |err| {
         ui.err = err;
         return false;
@@ -1922,14 +1922,25 @@ pub fn isActionAvailable(ui: *Ui, action: input.Action) bool {
 /// The keys that send `action` from the focus now, as a menu shows them
 /// beside the item on this keyboard's layout: print it with `{f}`, as in
 /// `ui.print("{f}", .{shortcut}, .{})`. Null when no binding sends it from
-/// here. A body that asks runs again when the keyboard's layout changes,
-/// and when the window's other state does, as `modifiers` says.
+/// here. A body that asks runs again when the focus moves, when the
+/// keyboard's layout changes, and when the window's other state does, as
+/// `modifiers` says.
 pub fn shortcut(ui: *Ui, action: input.Action) ?input.Shortcut {
     if (ui.err != null) return null;
     ui.watchWindow(.{ .window = true });
+    ui.askFocus();
     return Keyboard.shortcutOf(ui.core, action, ui.mode != .event) catch |err| {
         ui.err = err;
         return null;
+    };
+}
+
+/// Notes, as the body renders, that it asked what the focus can do, so
+/// that a move of the focus runs it again.
+fn askFocus(ui: *Ui) void {
+    if (ui.mode == .event) return;
+    Keyboard.noteFocusAsked(ui.core, ui.current) catch |err| {
+        ui.err = err;
     };
 }
 
