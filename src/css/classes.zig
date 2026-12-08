@@ -469,6 +469,10 @@ pub const Longhands = struct {
     text_indent: ?style.text_spacing.Indent = null,
     tab_size: ?style.text_spacing.TabSize = null,
     text_transform: ?style.text_spacing.Transform = null,
+    /// The family of a font, css-fonts-4's `font-family` (§2.1), which the
+    /// cascade keeps beside the spacing, since no field of the box holds it
+    /// either.
+    font_family: ?text.Family = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
@@ -477,7 +481,7 @@ pub const Longhands = struct {
 
     /// The longhands of the spacing and the case of text, which no class
     /// composes.
-    pub const of_spacing = [_]Name{ .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform };
+    pub const of_spacing = [_]Name{ .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family };
 
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
@@ -1842,8 +1846,9 @@ const Builder = struct {
     /// Reads a property of the spacing and the case of text, as css-text-3
     /// writes them, into the longhands: `letter-spacing` (§8.2),
     /// `word-spacing` (§8.1), `text-indent` (§9.1), `tab-size` (§4.2) and
-    /// `text-transform` (§2.1). Returns null when `property` is none of
-    /// them, and false when zui cannot read the value.
+    /// `text-transform` (§2.1), and css-fonts-4's `font-family` (§2.1),
+    /// which the cascade keeps with them. Returns null when `property` is
+    /// none of them, and false when zui cannot read the value.
     fn applySpacing(entry: *Entry, property: []const u8, values: *Values) ?bool {
         const eql = std.mem.eql;
         const at = values.declaration;
@@ -1857,6 +1862,8 @@ const Builder = struct {
             setLonghand(entry, .tab_size, values.tabSize() orelse return false, at);
         } else if (eql(u8, property, "text-transform")) {
             setLonghand(entry, .text_transform, values.textTransform() orelse return false, at);
+        } else if (eql(u8, property, "font-family")) {
+            setLonghand(entry, .font_family, values.fontFamily() orelse return false, at);
         } else return null;
         return values.isEnd();
     }
@@ -2530,6 +2537,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-indent", &[_]Longhands.Name{.text_indent} },
     .{ "tab-size", &[_]Longhands.Name{.tab_size} },
     .{ "text-transform", &[_]Longhands.Name{.text_transform} },
+    .{ "font-family", &[_]Longhands.Name{.font_family} },
 });
 
 /// Sets longhand `name` of `entry` from the declaration at `declaration`.
@@ -3276,6 +3284,59 @@ const Values = struct {
             read.full_width = true;
         }
         return if (read.isNone()) null else read;
+    }
+
+    /// The family that a list of `font-family` (css-fonts-4 §2.1) gives a
+    /// text: the first in the list that every stack has, which is a generic
+    /// family or Inter, which the stack carries. A family by any other name
+    /// is skipped, as one the machine lacks, since a stack knows only the
+    /// names it was given and the sheet cannot ask it. A list with none of
+    /// them gives `sans-serif`, the family a text has by default. Null when
+    /// the list does not read: a name of no identifiers and no string, or
+    /// no comma between two names.
+    fn fontFamily(v: *Values) ?text.Family {
+        var found: ?text.Family = null;
+        while (true) {
+            const first = v.next() orelse return null;
+            const named: ?text.Family = switch (first.tag) {
+                .string => if (unquoted(v.textOf(first))) |name| familyOf(name, false) else null,
+                .ident => named: {
+                    // A name of several identifiers, as `Liberation Serif`,
+                    // is no generic family, and names a family only as one
+                    // identifier does.
+                    var is_one = true;
+                    while (v.peek()) |token| {
+                        if (token.tag != .ident) break;
+                        v.index += 1;
+                        is_one = false;
+                    }
+                    break :named if (is_one) familyOf(v.textOf(first), true) else null;
+                },
+                else => return null,
+            };
+            if (found == null) found = named;
+            if (v.isEnd()) break;
+            if (!v.isAtComma()) return null;
+            v.index += 1;
+        }
+        return found orelse .sans;
+    }
+
+    /// The family `name` gives a stack, or null for one only a stack that
+    /// was given the name could find. A keyword, unquoted, may name a
+    /// generic family, and a quoted name never does (css-fonts-4 §2.1.1).
+    fn familyOf(name: []const u8, is_keyword: bool) ?text.Family {
+        if (std.ascii.eqlIgnoreCase(name, "Inter")) return .named("Inter");
+        if (!is_keyword) return null;
+        const generics = [_]struct { []const u8, text.Family }{
+            .{ "serif", .serif },    .{ "sans-serif", .sans },    .{ "monospace", .mono },
+            .{ "ui-serif", .serif }, .{ "ui-sans-serif", .sans }, .{ "ui-monospace", .mono },
+            .{ "system-ui", .sans },
+        };
+        for (generics) |generic| {
+            if (tokenizer.eqlKeyword(name, generic[0])) return generic[1];
+        }
+        return null;
     }
 
     /// Whether the next token is a length, a percentage or a math function,

@@ -631,6 +631,8 @@ fn buildParagraph(
     kept.floats.clearRetainingCapacity();
     kept.atomics.clearRetainingCapacity();
     var floated_end: u32 = 0;
+    const firsts: ?inline_layout.Firsts = if (paragraphs.firsts.items.len != 0) paragraphs.firstsOf(first) else null;
+    const is_transforming = firsts != null and typographic.isTransforming(firsts.?);
     // The anchor is the first element inside, and is no run.
     for (first + 2..ends[first]) |c| {
         const n: u32 = @intCast(c);
@@ -654,7 +656,9 @@ fn buildParagraph(
                     .text_start = offset,
                     .text_end = offset + run.len,
                 });
-                if (run.spacing != .none) {
+                if (is_transforming) {
+                    try typographic.appendRun(own_gpa, tape, declared, firsts.?, n, shaped, typographic.lineEnd(kept, firsts.?));
+                } else if (run.spacing != .none) {
                     try appendShown(own_gpa, tape, run, shaped);
                 } else {
                     try shaped.text.appendSlice(own_gpa, tape.textBytes(run));
@@ -720,7 +724,6 @@ fn buildParagraph(
         }
     }
     try closeBoxes(own_gpa, shaped, edges, open, ends, first, ends[first]);
-    const firsts: ?inline_layout.Firsts = if (paragraphs.firsts.items.len != 0) paragraphs.firstsOf(first) else null;
     if (firsts) |given| try typographic.splitUnits(system, gpa, tape, paragraphs, p, given, scale);
     try resolveLevels(tape, paragraphs, p);
     const byte_levels = paragraphs.byte_levels.items;
@@ -752,8 +755,8 @@ fn buildParagraph(
         if (item_end > unit.text_start) {
             const levels = if (byte_levels.len == 0) byte_levels else byte_levels[unit.text_start..item_end];
             const bytes = shaped.text.items[unit.text_start..item_end];
-            const ref = if (run.spacing != .none)
-                try system.spacedItem(gpa, bytes, run.font, run.size * scale, opportunities.items, unit.text_start, levels, .of(tape.spacings.?.get(run.spacing), scale))
+            const ref = if (run.spacing != .none or unit.pseudo != .none)
+                try shapeSpaced(system, gpa, tape, declared, firsts, unit, run, bytes, scale, opportunities.items, levels)
             else
                 try system.item(gpa, bytes, run.font, run.size * scale, opportunities.items, unit.text_start, levels);
             try builder.addItem(own_gpa, unit.text_start, system.lines.at(ref).glyphs);
@@ -768,6 +771,30 @@ fn buildParagraph(
         try shaped.levels.resize(own_gpa, shaped.glyphs.items.len);
         for (shaped.levels.items, shaped.glyphs.items) |*level, glyph| level.* = byte_levels[glyph.cluster];
     }
+}
+
+/// Shapes `bytes`, the text of unit `unit` of the paragraph `declared` and
+/// of those joined to it, which shape as `run`, with the spacing it takes:
+/// its run's, under the look of its pseudo-element. A unit whose spacing is
+/// none shapes as `System.item` shapes it. Out of line, as few runs set a
+/// spacing and few paragraphs have a first line or a first letter.
+noinline fn shapeSpaced(
+    system: anytype,
+    gpa: Allocator,
+    tape: *const Tape,
+    declared: Tape.Paragraph,
+    firsts: ?inline_layout.Firsts,
+    unit: inline_layout.Unit,
+    run: Tape.Text,
+    bytes: []const u8,
+    scale: f32,
+    opportunities: []const line_break.Break,
+    levels: []const bidi.Level,
+) @TypeOf(system.*).Error!text.LineRef {
+    const value = if (unit.pseudo != .none) typographic.spacingOf(tape, declared, firsts.?, unit) else tape.spacings.?.get(run.spacing);
+    const device: spacing.Device = .of(value, scale);
+    if (device.isNone()) return system.item(gpa, bytes, run.font, run.size * scale, opportunities, unit.text_start, levels);
+    return system.spacedItem(gpa, bytes, run.font, run.size * scale, opportunities, unit.text_start, levels, device);
 }
 
 /// Appends to the text of `shaped` what `run` shows with its transform, and

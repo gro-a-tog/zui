@@ -99,15 +99,19 @@ pub const Iterator = struct {
 pub fn append(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8, transform: Transform) Allocator.Error!void {
     try out.ensureUnusedCapacity(gpa, bytes.len);
     var it: Iterator = .init(bytes, transform);
-    while (it.next()) |mapped| {
-        for (mapped.slice()) |code_point| {
-            var encoded: [4]u8 = undefined;
-            const len = std.unicode.utf8Encode(code_point, &encoded) catch blk: {
-                encoded[0..3].* = "\u{fffd}".*;
-                break :blk 3;
-            };
-            try out.appendSlice(gpa, encoded[0..len]);
-        }
+    while (it.next()) |mapped| try appendMapped(gpa, out, &mapped);
+}
+
+/// Appends to `out` what one code point maps to, as `Iterator.next` gave
+/// it.
+pub fn appendMapped(gpa: Allocator, out: *std.ArrayList(u8), mapped: *const Mapped) Allocator.Error!void {
+    for (mapped.slice()) |code_point| {
+        var encoded: [4]u8 = undefined;
+        const len = std.unicode.utf8Encode(code_point, &encoded) catch blk: {
+            encoded[0..3].* = "\u{fffd}".*;
+            break :blk 3;
+        };
+        try out.appendSlice(gpa, encoded[0..len]);
     }
 }
 

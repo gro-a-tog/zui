@@ -164,6 +164,9 @@ pub const mapped = [_]Mapping{
     .{ .property = "flex-shrink", .target = .box, .fields = &.{"flex"} },
     .{ .property = "flex-wrap", .target = .box, .fields = &.{"wrap"} },
     .{ .property = "float", .target = .box, .fields = &.{"float"} },
+    // The family of a font is no field of the box: the cascade keeps it
+    // beside the spacing of text, and hands it down in the font.
+    .{ .property = "font-family", .target = .box, .fields = &.{} },
     .{ .property = "font-size", .target = .inherited, .fields = &.{"size"} },
     .{ .property = "font-weight", .target = .inherited, .fields = &.{"weight"} },
     .{ .property = "gap", .target = .box, .fields = &.{ "gap", "line_gap", "gap_percent", "line_gap_percent", "grid" } },

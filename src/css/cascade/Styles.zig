@@ -136,6 +136,7 @@ const position = @import("../../layout/position.zig");
 const text_element = @import("../../text/element.zig");
 const inline_layout = @import("../../layout/inline.zig");
 const bidi = @import("../../text/bidi.zig");
+const Font = @import("../../text.zig").Font;
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
@@ -2744,18 +2745,30 @@ fn attach(declared: *Style, arena: Allocator, attached: style.Inherited) Allocat
 
 /// What the element `element` hands down over its parent's group `outer`:
 /// the inherited properties the cascade computed for it, null where it
-/// inherits, and the font it declared itself, which no sheet sets. A
-/// spacing it computed is written into `arena`, which outlives the step of
-/// the groups that takes it.
+/// inherits, and the font it declared itself, in the family a sheet gives
+/// it. A spacing it computed is written into `arena`, which outlives the
+/// step of the groups that takes it.
 fn ownOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, attached: style.Inherited, computed: *const Style) Allocator.Error!style.Inherited {
+    const text_group = computed.text_spacing;
     return .{
-        .font = attached.font,
+        .font = if (text_group != null and text_group.?.font_family != null) fontInFamily(core, outer, attached.font, text_group.?.font_family.?) else attached.font,
         .weight = computed.font_weight,
         .size = computed.font_size,
         .line_height = computed.line_height,
         .color = computed.color,
-        .spacing = if (computed.text_spacing) |group| try spacingOf(arena, core, element, outer, group) else null,
+        .spacing = if (text_group != null and text_group.?.isSpacing()) try spacingOf(arena, core, element, outer, text_group.?) else null,
     };
+}
+
+/// The font that an element whose sheet gives it the family `family` hands
+/// down over its parent's group `outer`: the font it declared itself, or
+/// else the one it inherits, in that family. A sheet's family ranks over
+/// the body's, as each property of a sheet ranks over what the element
+/// declared. Out of line, as few sheets set a family.
+noinline fn fontInFamily(core: *const Core, outer: inherit.Group, declared: ?Font, family: @FieldType(Font, "family")) Font {
+    var font = declared orelse core.groups.get(outer).font;
+    font.family = family;
+    return font;
 }
 
 /// The spacing that the element `element` of the spacing group `group`

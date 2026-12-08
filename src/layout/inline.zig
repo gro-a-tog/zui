@@ -138,29 +138,52 @@ pub const FirstLook = struct {
     /// for what the font's metrics give.
     line_height: ?f32 = null,
     color: ?geometry.Color = null,
+    family: ?text.Family = null,
+    /// The spacing and the case of the text, in logical pixels, as
+    /// `style.TextSpacing` holds them.
+    letter_spacing: ?f32 = null,
+    word_spacing: ?style.Distance = null,
+    text_transform: ?style.text_spacing.Transform = null,
 
     /// Whether it changes where a glyph goes, and not only its color.
     pub fn isSized(look: FirstLook) bool {
-        return look.size != null or look.weight != null or look.line_height != null;
+        var colored: FirstLook = .{};
+        colored.color = look.color;
+        return !std.meta.eql(look, colored);
+    }
+
+    /// Whether it changes the case of the text.
+    pub fn isTransforming(look: FirstLook) bool {
+        return look.text_transform != null;
     }
 
     /// `look` with what `over` sets put over it.
     pub fn with(look: FirstLook, over: FirstLook) FirstLook {
-        return .{
-            .size = over.size orelse look.size,
-            .weight = over.weight orelse look.weight,
-            .line_height = over.line_height orelse look.line_height,
-            .color = over.color orelse look.color,
-        };
+        var made = look;
+        inline for (@typeInfo(FirstLook).@"struct".field_names) |name| {
+            if (@field(over, name)) |value| @field(made, name) = value;
+        }
+        return made;
     }
 
     /// The font, size and line height of `run` with the look put over it.
+    /// The spacing goes over the run's with `spacingOver`.
     pub fn apply(look: FirstLook, run: Tape.Text) Tape.Text {
         var made = run;
         if (look.size) |size| made.size = size;
         if (look.weight) |weight| made.font.weight = weight;
         if (look.line_height) |line_height| made.line_height = line_height;
         if (look.color) |color| made.color = color;
+        if (look.family) |family| made.font.family = family;
+        return made;
+    }
+
+    /// `spacing` with the spacing and the case of the look put over it.
+    pub fn spacingOver(look: FirstLook, spacing: style.TextSpacing) style.TextSpacing {
+        var made = spacing;
+        if (look.letter_spacing) |letter| made.letter_spacing = letter;
+        if (look.word_spacing) |word| made.word_spacing = word;
+        if (look.text_transform) |transform| made.text_transform = transform;
         return made;
     }
 };

@@ -452,6 +452,7 @@ pub const Property = enum(u8) {
     text_indent,
     tab_size,
     text_transform,
+    font_family,
     // The parts of a field that a longhand sets on its own, one side of
     // the padding or of a border's widths, after the fields. A part
     // cascades on its own, and goes over its field only where it ranks
@@ -496,7 +497,7 @@ pub const Property = enum(u8) {
         return switch (property) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .caption_side, .empty_cells => true,
             .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => true,
-            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform => true,
+            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => true,
             else => false,
         };
     }
@@ -753,6 +754,7 @@ pub const Value = union(enum) {
     text_indent: ?style.text_spacing.Indent,
     tab_size: ?style.text_spacing.TabSize,
     text_transform: ?style.text_spacing.Transform,
+    font_family: ?text.Family,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -829,6 +831,7 @@ pub const Value = union(enum) {
             .{ ?style.text_decoration.UnderlinePosition, .underline_position }, .{ ?style.text_decoration.SkipInk, .skip_ink },
             .{ ?style.Distance, .word_spacing },                                .{ ?style.text_spacing.Indent, .text_indent },
             .{ ?style.text_spacing.TabSize, .tab_size },                        .{ ?style.text_spacing.Transform, .text_transform },
+            .{ ?text.Family, .font_family },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1380,7 +1383,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .text_direction => if (s.text_direction) |direction| .{ .text_direction = direction } else .inherit,
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform => |tag| if (@field(s.rare(.text_spacing), @tagName(tag)) == null)
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => |tag| if (@field(s.rare(.text_spacing), @tagName(tag)) == null)
             .inherit
         else
             .of(FieldOf(tag), @field(s.rare(.text_spacing), @tagName(tag))),
@@ -1413,7 +1416,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             @field(group, @tagName(tag)) = field;
             try s.setRare(arena, .table, group);
         },
-        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform => |tag| {
+        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (@field(s, @tagName(name)) == null and field == null) return;

@@ -3,7 +3,8 @@
 //! read at run time, and where layout put their texts. A unitless
 //! `line-height` (CSS 2.2 §10.8.1), `letter-spacing` and `word-spacing`
 //! (css-text-3 §8), `text-indent` (§8.1), `tab-size` (§4.2) and
-//! `text-transform` (§2.1).
+//! `text-transform` (§2.1), and `font-family` (css-fonts-4 §2.1), which
+//! the cascade keeps with them.
 
 const std = @import("std");
 const testing = std.testing;
@@ -125,4 +126,35 @@ test "a spacing a body declares stands over a sheet's normal rules, and a sheet'
     // goes over its `none` only with `!important`, as an element's own
     // field stands over a normal rule.
     try testing.expectEqual(style.TextSpacing{ .letter_spacing = 4 }, spacing(&window, .named("p")));
+}
+
+test "a font family is the first of its list that every stack has, and inherits in the font" {
+    const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("serif"), .classes = classes(&.{"serif"}) }, .text = "a" },
+        .{ .box = .{ .id = .named("inter"), .classes = classes(&.{"inter"}) }, .text = "b" },
+        .{ .box = .{ .id = .named("unknown"), .classes = classes(&.{"unknown"}) }, .text = "c" },
+        .{ .box = .{ .id = .named("quoted"), .classes = classes(&.{"quoted"}) }, .text = "d" },
+        .{ .box = .{ .id = .named("bad"), .classes = classes(&.{"bad"}) }, .text = "e" },
+    } };
+    var window = try examples.open(&root,
+        \\.outer { font-family: monospace; font-weight: bold }
+        \\.serif { font-family: "Liberation Serif", Liberation Serif, serif, monospace }
+        \\.inter { font-family: inter, serif }
+        \\.unknown { font-family: Nowhere }
+        \\.quoted { font-family: "serif", monospace }
+        \\.bad { font-family: serif 2px }
+    );
+    defer window.deinit();
+    const Font = @import("../../text.zig").Font;
+    try testing.expectEqual(Font{ .family = .mono, .weight = .bold }, examples.inherited(&window, .named("outer")).font);
+    try testing.expectEqual(Font{ .family = .serif, .weight = .bold }, examples.inherited(&window, .named("serif")).font);
+    try testing.expectEqual(Font{ .family = .named("Inter"), .weight = .bold }, examples.inherited(&window, .named("inter")).font);
+    // A list whose families no stack is sure to have gives the family a
+    // text has by default, and a quoted generic name is a family's name.
+    try testing.expectEqual(Font{ .family = .sans, .weight = .bold }, examples.inherited(&window, .named("unknown")).font);
+    try testing.expectEqual(Font{ .family = .mono, .weight = .bold }, examples.inherited(&window, .named("quoted")).font);
+    // A value that does not read is dropped, and the family inherits.
+    try testing.expectEqual(Font{ .family = .mono, .weight = .bold }, examples.inherited(&window, .named("bad")).font);
+    // A family sets no spacing.
+    try testing.expectEqual(style.text_spacing.Id.none, examples.inherited(&window, .named("serif")).spacing);
 }
