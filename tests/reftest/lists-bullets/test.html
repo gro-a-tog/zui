@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  ::marker { box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* The bullets of disc, circle and square drawn as shapes outside their
+   items, sized and placed from the ascent of the marker's font, at three
+   sizes and in a color (css-counter-styles-3 section 6.1). */
+.page { padding: 10px 8px; gap: 10px }
+.row { flex-direction: row; gap: 8px }
+.ul { display: block; padding-left: 30px; width: 120px }
+.li { display: list-item }
+.circle .li { list-style-type: circle }
+.square .li { list-style-type: square }
+.small { font-size: 11px }
+.large { font-size: 24px; width: 120px }
+.blue { color: #1d4ed8 }
+</style>
+<div class="page">
+<div class="row">
+  <div class="ul small"><p class="li">small disc</p><p class="li">and again</p></div>
+  <div class="ul small circle"><p class="li">small circle</p></div>
+  <div class="ul small square"><p class="li">small square</p></div>
+</div>
+<div class="row">
+  <div class="ul large blue"><p class="li">disc</p></div>
+  <div class="ul large circle"><p class="li">ring</p></div>
+  <div class="ul large square"><p class="li">box</p></div>
+</div>
+</div>

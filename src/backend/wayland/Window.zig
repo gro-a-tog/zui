@@ -99,6 +99,9 @@ exported: ?*zxdg.ExportedV2 = null,
 identifier: std.ArrayList(u8) = .empty,
 /// The shape the pointer takes over the window.
 cursor: zui.backend.Cursor = .default,
+/// Whether the window's user types, which hides the pointer over it until
+/// it moves.
+is_cursor_hidden: bool = false,
 /// What the window asks of the input method. Null keeps it off.
 text_input: ?input.TextInput = null,
 /// What the window asks of the compositor behind its page.
@@ -412,6 +415,15 @@ pub fn wake(window: *Window) void {
 /// compositor without that protocol keeps its own image.
 pub fn setCursor(window: *Window, shape: zui.backend.Cursor) void {
     window.cursor = shape;
+    // A hidden pointer takes the shape when it shows again.
+    if (!window.is_cursor_hidden) window.connection.seat.showCursor(window);
+}
+
+/// Hides the pointer while it is over the window, as a text field does
+/// while its user types, or shows it again in the shape `setCursor` gave
+/// it.
+pub fn setCursorHidden(window: *Window, is_hidden: bool) void {
+    window.is_cursor_hidden = is_hidden;
     window.connection.seat.showCursor(window);
 }
 

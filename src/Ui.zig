@@ -38,6 +38,7 @@ const query = @import("css/query.zig");
 const images = @import("image.zig");
 const inherit = @import("inherit.zig");
 const input = @import("input.zig");
+const Keyboard = @import("Keyboard.zig");
 const trace = @import("trace.zig");
 const Layer = @import("overlay/Layer.zig");
 const layers = @import("scene/layers.zig");
@@ -1796,9 +1797,17 @@ fn pointerEvent(ui: *const Ui, node: Node) ?Pointer.Event {
 
 /// Whether the event this body runs for is a key binding that matched
 /// `action`. Every body on the way to the focused element's view sees it,
-/// or the root's body alone when nothing is focused.
-pub fn wasAction(ui: *const Ui, action: input.Action) bool {
-    if (ui.mode != .event or ui.err != null) return false;
+/// or the root's body alone when nothing is focused. A body that asks this
+/// as it renders makes the action available, as `isActionAvailable` says,
+/// while the focus is in its view or below it.
+pub fn wasAction(ui: *Ui, action: input.Action) bool {
+    if (ui.err != null) return false;
+    if (ui.mode != .event) {
+        Keyboard.noteAsked(ui.core, ui.current, action) catch |err| {
+            ui.err = err;
+        };
+        return false;
+    }
     return switch (ui.core.delivery.?) {
         .action => |matched| matched == action,
         else => false,
@@ -1817,6 +1826,133 @@ pub fn takeAction(ui: *const Ui, node: Node) ?input.Action {
         else => return null,
     };
     return if (Layer.isBound(ui.core, ui.current, ui.keyOf(node), action)) action else null;
+}
+
+/// The data of the action of type `T` that the event this body runs for
+/// delivers, when a binding of that action matched: the fields its binding
+/// gave, or their defaults. Every body on the way to the focused element's
+/// view sees it, as `wasAction` does, and a body that asks makes the action
+/// available as `wasAction` does. Null for any other event, and whenever
+/// the body runs to render.
+pub fn actionData(ui: *Ui, comptime T: type) ?T {
+    if (!ui.wasAction(.of(T))) return null;
+    const data = ui.core.keyboard.data;
+    if (@sizeOf(T) == 0) return T{};
+    if (data.len != @sizeOf(T)) return null;
+    return std.mem.bytesToValue(T, data);
+}
+
+/// The id of the key context `context`, which an element declares as its
+/// `key_context`: `.key_context = ui.keyContext(.init("editor mode=full"))`.
+/// The window keeps a context of more than one name or value until it
+/// closes, so that a predicate of a binding can read what it sets.
+pub fn keyContext(ui: *Ui, context: input.Context) Tape.Id {
+    if (ui.err != null) return context.id();
+    return Keyboard.declareContext(ui.core, context) catch |err| {
+        ui.err = err;
+        return context.id();
+    };
+}
+
+/// The keystroke the event this body runs for shows before the keymap
+/// takes it. A body that asks this as it renders runs in an event pass of
+/// its own before each keystroke the window takes, where it may stop the
+/// keystroke with `stopKeystroke`, as gpui's `intercept_keystrokes` runs
+/// its callback, until it stops asking. Null for any other event, and
+/// whenever the body runs to render.
+pub fn interceptedKeystroke(ui: *Ui) ?input.Keystroke {
+    const watched = ui.watchKeystrokes(.before) orelse return null;
+    return watched.keystroke;
+}
+
+/// Stops the keystroke that `interceptedKeystroke` reports: no binding
+/// takes it and no element sees it, and the text it typed goes nowhere.
+pub fn stopKeystroke(ui: *Ui) void {
+    if (ui.mode != .event or ui.err != null) return;
+    switch (ui.core.delivery.?) {
+        .keystroke => |watched| if (watched.stage == .before) {
+            ui.core.keyboard.is_stopped = true;
+        },
+        else => {},
+    }
+}
+
+/// The keystroke the event this body runs for shows once the keymap is
+/// done with it, with the action it ran or none when it went on to the
+/// focused element as typed. A body that asks this as it renders runs in
+/// an event pass of its own after each keystroke, as gpui's
+/// `observe_keystrokes` runs its callback, until it stops asking. The
+/// keystrokes of a chord show once it runs or breaks off, so a chord that
+/// waits runs no body. Null for any other event, and whenever the body runs
+/// to render.
+pub fn observedKeystroke(ui: *Ui) ?input.Watched {
+    return ui.watchKeystrokes(.after);
+}
+
+fn watchKeystrokes(ui: *Ui, stage: input.Watched.Stage) ?input.Watched {
+    if (ui.err != null) return null;
+    Keyboard.watch(ui.core, ui.current, stage, ui.mode == .render) catch |err| {
+        ui.err = err;
+        return null;
+    };
+    if (ui.mode != .event) return null;
+    return switch (ui.core.delivery.?) {
+        .keystroke => |watched| if (watched.stage == stage) watched else null,
+        else => null,
+    };
+}
+
+/// The actions the window knows, as `Core.Options.actions` listed them,
+/// for a command palette to show.
+pub fn knownActions(ui: *const Ui) []const input.Known {
+    return ui.core.keyboard.known;
+}
+
+/// Whether `action` does something from the focus now: zui handles it, a
+/// binding of it applies in a key context on the focus path, or a body on
+/// the way from the root to the focused element's view asked about it as it
+/// last rendered, as gpui's `is_action_available` asks whether a listener
+/// is on the focus path. A body that asks runs again when the focus moves.
+pub fn isActionAvailable(ui: *Ui, action: input.Action) bool {
+    if (ui.err != null) return false;
+    ui.askFocus();
+    return Keyboard.isAvailable(ui.core, action, ui.mode != .event) catch |err| {
+        ui.err = err;
+        return false;
+    };
+}
+
+/// The keys that send `action` from the focus now, as a menu shows them
+/// beside the item on this keyboard's layout: print it with `{f}`, as in
+/// `ui.print("{f}", .{shortcut}, .{})`. Null when no binding sends it from
+/// here. A body that asks runs again when the focus moves, when the
+/// keyboard's layout changes, and when the window's other state does, as
+/// `modifiers` says.
+pub fn shortcut(ui: *Ui, action: input.Action) ?input.Shortcut {
+    if (ui.err != null) return null;
+    ui.watchWindow(.{ .window = true });
+    ui.askFocus();
+    return Keyboard.shortcutOf(ui.core, action, ui.mode != .event) catch |err| {
+        ui.err = err;
+        return null;
+    };
+}
+
+/// Notes, as the body renders, that it asked what the focus can do, so
+/// that a move of the focus runs it again.
+fn askFocus(ui: *Ui) void {
+    if (ui.mode == .event) return;
+    Keyboard.noteFocusAsked(ui.core, ui.current) catch |err| {
+        ui.err = err;
+    };
+}
+
+/// The keyboard's layout, as the platform last reported it. A body that
+/// asks runs again when it changes, as `shortcut` does. The layout is good
+/// until the next event.
+pub fn keyboardLayout(ui: *Ui) *const input.Layout {
+    ui.watchWindow(.{ .window = true });
+    return &ui.core.keyboard.layout;
 }
 
 /// Whether the event this body runs for dismisses `node`, an anchored
@@ -2533,10 +2669,16 @@ noinline fn generate(ui: *Ui, index: u32) Allocator.Error!void {
             try ui.appendGenerated(index, .before, before);
         }
     }
-    const after = plan.after orelse return;
+    var after = plan.after orelse return;
     if (!ui.has_afters) styles.afters.clearRetainingCapacity();
     ui.has_afters = true;
-    try styles.afters.append(ui.core.gpa, .{
+    try styles.afters.ensureUnusedCapacity(ui.core.gpa, 1);
+    // The box's text takes its record and its bytes now. Put in when the
+    // box is, they would go in during the append of what follows the
+    // element, which may be a text that took its own index and wrote its
+    // bytes already.
+    if (after.text) |text| after.record = try ui.appendGeneratedText(text);
+    styles.afters.appendAssumeCapacity(.{
         .view = ui.current,
         .node = index,
         .depth = @intCast(ui.core.open.items.len),
@@ -2595,15 +2737,26 @@ fn appendGenerated(ui: *Ui, parent: u32, which: Tape.Generated, box: Generated.P
     ui.nodes.len += 1;
     ui.nodes.set(index, defaultElement(.box, parent, index, key));
     const text = box.text orelse return;
+    const record = if (box.record != Generated.Plan.Box.no_record) box.record else try ui.appendGeneratedText(text);
+    const child = index + 1;
+    ui.nodes.len += 1;
+    ui.nodes.set(child, defaultElement(.text, index, child, Tape.hashKey(key, .none, 0)));
+    ui.nodes.items(.payload)[child] = record;
+    ui.nodes.items(.end)[index] = child + 1;
+}
+
+/// Puts in the record and the bytes of the text child of a generated box,
+/// which holds `text` and takes what an element that sets nothing
+/// declares, and returns the record's index.
+fn appendGeneratedText(ui: *Ui, text: []const u8) Allocator.Error!u32 {
+    const gpa = ui.core.gpa;
+    const tape = ui.tape;
     try tape.texts.ensureUnusedCapacity(gpa, 1);
     const start: u32 = @intCast(tape.bytes.items.len);
     try tape.bytes.appendSlice(gpa, text);
     const outer: style.Inherited.Resolved = if (ui.scope_depth != 0) ui.textStyle() else .{};
     const look: style.Text = .{};
-    const child = index + 1;
-    ui.nodes.len += 1;
-    ui.nodes.set(child, defaultElement(.text, index, child, Tape.hashKey(key, .none, 0)));
-    ui.nodes.items(.payload)[child] = tape.appendTextAssumeCapacity(.{
+    return tape.appendTextAssumeCapacity(.{
         .start = start,
         .len = @intCast(text.len),
         .font = outer.font,
@@ -2616,7 +2769,6 @@ fn appendGenerated(ui: *Ui, parent: u32, which: Tape.Generated, box: Generated.P
         .overflow = look.overflow,
         .max_lines = look.max_lines,
     });
-    ui.nodes.items(.end)[index] = child + 1;
 }
 
 /// The columns of an element of `kind` at `index`, inside `parent`, that

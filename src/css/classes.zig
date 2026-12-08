@@ -91,6 +91,7 @@ const selector = @import("selector.zig");
 const Sheet = @import("Sheet.zig");
 const tokenizer = @import("tokenizer.zig");
 const css_values = @import("values.zig");
+const TextShadow = @import("../scene/text_shadow.zig").Shadow;
 const Color = geometry.Color;
 const Token = tokenizer.Token;
 
@@ -502,6 +503,11 @@ pub const Longhands = struct {
     text_underline_offset: ?style.text_decoration.Offset = null,
     text_underline_position: ?style.text_decoration.UnderlinePosition = null,
     text_decoration_skip_ink: ?style.text_decoration.SkipInk = null,
+    /// The shadows of css-text-decor-3's `text-shadow`, which no field of
+    /// the box holds, so the cascade takes them, as it composes a
+    /// decoration. A list is empty for `none`, and a shadow's color is null
+    /// for `currentcolor`.
+    text_shadow: ??[]const TextShadow = null,
     /// The spacing and the case of text, which CSS inherits: css-text-3's
     /// `letter-spacing` (§8.2), `word-spacing` (§8.1), `text-indent`
     /// (§9.1), `tab-size` (§4.2) and `text-transform` (§2.1). No field of
@@ -1829,7 +1835,32 @@ const Builder = struct {
             if (eql(u8, property, "filter")) box.filter = functions else box.backdrop_filter = functions;
             return true;
         }
-        return applyDecoration(entry, property, values);
+        return applyDecoration(entry, property, values) orelse b.applyTextShadow(entry, property, values);
+    }
+
+    /// Reads `text-shadow`, as css-text-decor-3 §4.1 writes it, into its
+    /// longhand: `none`, or a list of shadows apart by commas. Returns null
+    /// when `property` is not `text-shadow`, and false when zui cannot read
+    /// the value.
+    fn applyTextShadow(b: *Builder, entry: *Entry, property: []const u8, values: *Values) ?bool {
+        if (!std.mem.eql(u8, property, "text-shadow")) return null;
+        const at = values.declaration;
+        if (values.isKeyword("none")) {
+            if (!values.isEnd()) return false;
+            setLonghand(entry, .text_shadow, @as(?[]const TextShadow, &.{}), at);
+            return true;
+        }
+        var read: [16]TextShadow = undefined;
+        var len: usize = 0;
+        while (true) {
+            if (len == read.len) return false;
+            read[len] = values.textShadow() orelse return false;
+            len += 1;
+            if (values.isEnd()) break;
+            if (!values.isDelim(',')) return false;
+        }
+        setLonghand(entry, .text_shadow, @as(?[]const TextShadow, b.keep(TextShadow, read[0..len]) orelse return false), at);
+        return true;
     }
 
     /// Reads `text-decoration`, its longhands, and the properties of an
@@ -2336,6 +2367,8 @@ const Builder = struct {
         for (Longhands.of_decoration ++ Longhands.of_spacing) |name| switch (name) {
             inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
         };
+        // Nor a text's shadows.
+        if (l.text_shadow != null) b.skipLonghand(entry, .text_shadow);
     }
 
     fn isPlaceItems(b: *const Builder, declaration_index: u32) bool {
@@ -2606,6 +2639,7 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "text-underline-offset", &[_]Longhands.Name{.text_underline_offset} },
     .{ "text-underline-position", &[_]Longhands.Name{.text_underline_position} },
     .{ "text-decoration-skip-ink", &[_]Longhands.Name{.text_decoration_skip_ink} },
+    .{ "text-shadow", &[_]Longhands.Name{.text_shadow} },
 });
 
 /// The longhands that the properties of the spacing and the case of text
@@ -4110,6 +4144,44 @@ const Values = struct {
             .color = shadow_color,
             .inset = inset,
         };
+    }
+
+    /// One shadow of a `text-shadow` list, up to the comma after it or the
+    /// end: two offsets and a blur radius that is not negative, and a color
+    /// before or after them. A shadow with no color, or with
+    /// `currentcolor`, keeps none, so that it takes the color of the text
+    /// it shadows, which CSS computes `currentcolor` to where it uses it
+    /// (css-color-4 §currentcolor-color).
+    fn textShadow(v: *Values) ?TextShadow {
+        var measures: [3]f32 = undefined;
+        var count: usize = 0;
+        var tint: ?Color = null;
+        var has_color = false;
+        // Whether a color came after the lengths, which no length may
+        // follow.
+        var is_closed = false;
+        while (v.peek()) |token| {
+            if (token.tag == .comma) break;
+            v.index += 1;
+            if (token.tag == .ident and tokenizer.eqlKeyword(v.textOf(token), "currentcolor")) {
+                if (has_color) return null;
+                has_color = true;
+                is_closed = count != 0;
+            } else if (v.signedLengthOf(token)) |measure| {
+                if (count == measures.len or is_closed) return null;
+                measures[count] = measure;
+                count += 1;
+            } else {
+                if (has_color) return null;
+                tint = v.colorOf(token) orelse return null;
+                has_color = true;
+                is_closed = count != 0;
+            }
+        }
+        if (count < 2) return null;
+        const blur = if (count > 2) measures[2] else 0;
+        if (blur < 0) return null;
+        return .{ .offset = .{ .x = measures[0], .y = measures[1] }, .blur = blur, .color = tint };
     }
 
     /// A value of `display` zui lays out: one keyword, or the two of

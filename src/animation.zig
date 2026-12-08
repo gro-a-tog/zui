@@ -70,6 +70,7 @@ const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const text_decoration = @import("scene/text_decoration.zig");
+const text_shadow = @import("scene/text_shadow.zig");
 const Core = @import("Window.zig");
 const Color = geometry.Color;
 const Mat4 = space.Mat4;
@@ -516,17 +517,21 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
 
     var needs_decor = false;
     var needs_color = false;
+    var needs_text: Property.Set = .empty;
     if (transition) |list| {
         needs_decor = list.moves(.shadow) or list.moves(.opacity);
         needs_color = list.moves(.color);
+        needs_text = list.properties.intersectWith(text_properties);
     }
     var item_at = animated;
     while (item_at) |item| : (item_at = item.next) {
         const sets = item.keyframes.properties();
         if (sets.contains(.shadow) or sets.contains(.opacity)) needs_decor = true;
         if (sets.contains(.color)) needs_color = true;
+        needs_text = needs_text.unionWith(sets.intersectWith(text_properties));
     }
     if (needs_decor) try ensureDecor(tape, gpa, node);
+    if (needs_text.count() != 0) try ownText(tape, gpa, node, needs_text);
     const moves_transform = (if (transition) |list| list.moves(.transform) else false) or
         (if (animated) |list| list.sets(.transform) else false);
     if (moves_transform) try giveMotion(tape, gpa, node, transition, animated);
@@ -548,11 +553,15 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
     };
     var fresh: [property_count]Shown = undefined;
     for (std.enums.values(Property)) |property| {
-        if (property != .transform and property != .color) fresh[@backingInt(property)] = read(tape, node, property);
+        if (property != .transform and property != .color and !text_properties.contains(property)) fresh[@backingInt(property)] = read(tape, node, property);
     }
     // Finding the color walks what is inside the element, which only a
-    // motion of the color needs.
+    // motion of the color needs, and so does finding what the element
+    // gives its text.
     fresh[@backingInt(Property.color)] = if (needs_color) read(tape, node, .color) else .{ .class = .discrete };
+    for (text_list) |property| {
+        fresh[@backingInt(property)] = if (needs_text.contains(property)) read(tape, node, property) else .{ .class = .discrete };
+    }
 
     if (transition) |list| for (std.enums.values(Property)) |property| {
         if (property == .transform) continue;
@@ -819,8 +828,15 @@ pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.
     const tape = &core.views.items(.tape)[row];
     const key = tape.nodes.items(.key)[node];
     var is_hidden: ?bool = null;
-    for (std.enums.values(Property)) |property| {
-        if (!list.moves(property) or table.entries.contains(.{ .element = key, .property = property })) continue;
+    // The properties some item of the list moves, gathered once, so that a
+    // list of custom properties alone walks none, and a property that no
+    // item names costs nothing however many properties can move.
+    var moved: Property.Set = .empty;
+    var item: ?*const style.Transition = list;
+    while (item) |at| : (item = at.next) moved.setUnion(at.properties);
+    var each = moved.iterator();
+    while (each.next()) |property| {
+        if (table.entries.contains(.{ .element = key, .property = property })) continue;
         const hidden = is_hidden orelse isHidden(tape, node);
         is_hidden = hidden;
         const value: Before.Showed = if (hidden) .none else switch (property) {
@@ -1484,6 +1500,7 @@ fn recolorTexts(core: *Core, view: u32, node: u32) bool {
     const segment = &core.scene.segments.items[views.items(.segment)[view]];
     const records = segment.records.items;
     const nodes = tape.nodes.slice();
+    const casts = tape.text_shadows != null;
     var changed = false;
     for (node + 1..nodes.items(.end)[node]) |n| {
         const payload = nodes.items(.payload)[n];
@@ -1493,6 +1510,7 @@ fn recolorTexts(core: *Core, view: u32, node: u32) bool {
                 const run = tape.texts.items[payload];
                 if (run.color_source > node) continue;
                 changed = looks.recolor(records, run.first_record, run.end_record, run.color, looks.alphaOf(tape, n)) or changed;
+                if (casts) changed = text_shadow.recolor(tape, records, @intCast(n), run.color, looks.alphaOf(tape, n)) or changed;
             },
             .icon => {
                 const drawn = tape.icons.items[payload];
@@ -1704,7 +1722,71 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
         .gap => numbers(1, .{layout.gap}),
         .border_widths => edgesShown(paint.border_widths),
         .color => textColorShown(tape, node),
+        .text_decoration_color => decorationColorShown(tape, node),
+        .text_shadow => textShadowShown(tape, node),
     };
+}
+
+/// What an element gives its text that its decor does not hold: the color
+/// of its decoration's lines and its text's shadows. A take-in reads them
+/// only for a motion that moves them, as it reads the color.
+const text_list = [_]Property{ .text_decoration_color, .text_shadow };
+const text_properties: Property.Set = .initMany(&text_list);
+
+/// Gives element `node` of `tape` what a motion of `moved`, some of
+/// `text_properties`, writes into: a decoration of its own, which no other
+/// element shares, and an entry among the text shadows, which holds what it
+/// takes from around it until the motion writes. A restyle gives the
+/// element what the cascade gives it again, after which the take-in calls
+/// this again.
+fn ownText(tape: *Tape, gpa: Allocator, node: u32, moved: Property.Set) Allocator.Error!void {
+    if (moved.contains(.text_decoration_color)) own: {
+        const index = tape.decorOf(node) orelse break :own;
+        const at = tape.decors.items[index].effect.text_decoration;
+        if (at == 0) break :own;
+        const is_shared = for (tape.decors.items, 0..) |decor, other| {
+            if (other != index and decor.effect.text_decoration == at) break true;
+        } else false;
+        if (!is_shared) break :own;
+        const declared = tape.decorations.?;
+        if (declared.entries.items.len >= text_decoration.Declared.capacity) break :own;
+        try declared.entries.append(gpa, declared.entries.items[at - 1]);
+        tape.decors.items[index].effect.text_decoration = @intCast(declared.entries.items.len);
+    }
+    // Only a tape that a sheet gave shadows has any to move.
+    if (moved.contains(.text_shadow)) if (tape.text_shadows) |declared| {
+        if (declared.find(node) == null) _ = try declared.put(gpa, node, declared.around(tape, node).list());
+    };
+}
+
+/// The color of the lines that element `node` of `tape` draws, or a value
+/// that does not move for an element that draws none.
+fn decorationColorShown(tape: *const Tape, node: u32) Shown {
+    const index = tape.decorOf(node) orelse return .{ .class = .discrete };
+    const entry = text_decoration.Declared.get(tape, index) orelse return .{ .class = .discrete };
+    return colorShown(entry.declared.color orelse entry.color);
+}
+
+/// The shadow that element `node` of `tape` gives the texts inside it, as
+/// CSS interpolates one, where `none` is a transparent shadow with no
+/// offset or blur (css-text-decor-3 §4), or a value that does not move for
+/// a list of more than one. A shadow in `currentcolor` moves from the
+/// color of the element's text.
+fn textShadowShown(tape: *const Tape, node: u32) Shown {
+    const declared = tape.text_shadows orelse return .{ .is_none = true };
+    const list = declared.around(tape, node).list();
+    if (list.len == 0) return .{ .is_none = true };
+    if (list.len > 1) return .{ .class = .discrete };
+    return textShadowVector(list[0], colorOf(textColorShown(tape, node).vector, 0));
+}
+
+fn textShadowVector(shadow: style.TextShadow, current: Color) Shown {
+    var vector: Vector = @splat(0);
+    vector[0] = shadow.offset.x;
+    vector[1] = shadow.offset.y;
+    vector[2] = shadow.blur;
+    writeColor(&vector, 3, shadow.color orelse current);
+    return .{ .vector = vector };
 }
 
 /// The color that the texts and icons inside element `node` of `tape` take
@@ -1786,6 +1868,22 @@ fn write(tape: *Tape, node: u32, property: Property, shown: Shown) bool {
             layout.padding = plus(paint.border_widths, padding);
         },
         .color => if (shown.class != .discrete) writeTextColor(tape, node, colorOf(v, 0)),
+        // What an element gives its text paints its view again.
+        .text_decoration_color => {
+            if (shown.class == .discrete) return false;
+            const index = tape.decorOf(node) orelse return false;
+            const at = tape.decors.items[index].effect.text_decoration;
+            if (at == 0) return false;
+            tape.decorations.?.entries.items[at - 1].declared.color = colorOf(v, 0);
+            return true;
+        },
+        .text_shadow => {
+            if (shown.class == .discrete) return false;
+            const declared = tape.text_shadows orelse return false;
+            const entry = declared.find(node) orelse return false;
+            entry.moved = if (shown.is_none) null else .{ .offset = .{ .x = v[0], .y = v[1] }, .blur = @max(v[2], 0), .color = colorOf(v, 3) };
+            return true;
+        },
     }
     return false;
 }
@@ -1927,6 +2025,10 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property) Shown {
         .gap => numbers(1, .{keyframe.gap.?}),
         .border_widths => edgesShown(keyframe.border_widths.?),
         .color => colorShown(keyframe.color.?),
+        .text_decoration_color => colorShown(keyframe.text_decoration_color.?),
+        // A keyframe knows no element, so a shadow in `currentcolor` takes
+        // the initial color, black.
+        .text_shadow => textShadowVector(keyframe.text_shadow.?, .rgb(0x000000)),
     };
 }
 

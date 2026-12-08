@@ -37,8 +37,8 @@
             .lazy = true,
         },
         .svg2tvg = .{
-            .url = "git+https://github.com/gro-a-tog/svg2tvg#8a1f3d5044f5d4e7f21a61d0f4a5d22f1e708545",
-            .hash = "svg2tvg-0.0.0-3iq7BTL9BQCdkCY3VQMb43-K6XNFOupPDch_0GEOkdXI",
+            .url = "git+https://github.com/gro-a-tog/svg2tvg#0aa2789e250756536b95940287a29d8a2c5fd75d",
+            .hash = "svg2tvg-0.0.0-3iq7BSv9BQAPBM9Gypc_E8o5zDuOIiWiW_8oKV129I5w",
         },
     },
     .paths = .{
