@@ -25,6 +25,7 @@ pub const autoscroll = @import("autoscroll.zig");
 pub const backend = @import("backend.zig");
 pub const color = @import("color.zig");
 pub const css = @import("css/root.zig");
+pub const debug = @import("debug/root.zig");
 pub const desktop = @import("desktop.zig");
 pub const edit = @import("edit.zig");
 pub const element_rect = @import("element_rect.zig");

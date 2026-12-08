@@ -20,6 +20,7 @@
 //! for debugging, so a mark needs no `io` from its caller.
 
 const std = @import("std");
+const hang = @import("debug/hang.zig");
 const options = @import("trace_options");
 const tracy = if (enabled) @import("trace/ffi/tracy.zig") else struct {};
 
@@ -42,6 +43,7 @@ pub const Zone = struct {
     };
 
     pub inline fn begin(comptime zone_options: Options) Zone {
+        if (hang.is_compiled) hang.enter((zone_options.name orelse zone_options.src.fn_name).ptr);
         if (!enabled) return .{ .context = {} };
         return .{ .context = tracy.zoneBegin(tracy.location(zone_options.name, zone_options.src, zone_options.color)) };
     }
@@ -49,11 +51,13 @@ pub const Zone = struct {
     /// As `begin`, named as the program runs: the viewer tells zones apart
     /// by their names.
     pub inline fn beginNamed(comptime zone_options: Options, name: []const u8) Zone {
+        if (hang.is_compiled) hang.enter((zone_options.name orelse zone_options.src.fn_name).ptr);
         if (!enabled) return .{ .context = {} };
         return .{ .context = tracy.zoneBeginNamed(zone_options.src, name, zone_options.color) };
     }
 
     pub inline fn end(zone: Zone) void {
+        if (hang.is_compiled) hang.leave();
         if (enabled) tracy.zoneEnd(zone.context);
     }
 
@@ -137,6 +141,7 @@ pub inline fn setThreadName(comptime name: [:0]const u8) void {
 /// viewer's log, and with `-Dtrace-marks` the line `zui-stage <name> <ns>`
 /// on stderr.
 pub inline fn mark(comptime name: []const u8) void {
+    if (hang.is_compiled) hang.note(std.fmt.comptimePrint("{s}", .{name}));
     if (enabled) tracy.message(name);
     if (marks) writeLine(writeMark, .{ name, now() });
 }

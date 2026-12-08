@@ -97,6 +97,7 @@ const windowing = @import("windowing.zig");
 const Core = @import("Window.zig");
 const Session = @import("inspect/Session.zig");
 const FilterElement = @import("style/paint.zig").FilterElement;
+const hang = @import("debug/hang.zig");
 
 /// What `App.run` has done since `init`.
 pub const Stats = struct {
@@ -147,6 +148,8 @@ pub fn App(comptime Backend: type) type {
         stats: Stats = .{},
         /// The loop's waits, for the profiler and the probes.
         waits: trace.Waits = .{},
+        /// The watch on a loop that hangs, in a build that has it.
+        hang: hang.Watch = .{},
         /// The number of the platform's list of displays that the windows
         /// were last given.
         displays_generation: u32 = 0,
@@ -454,12 +457,21 @@ pub fn App(comptime Backend: type) type {
             var providers: ProviderContext = if (ProviderContext == void) {} else try .init(gpa, io);
             errdefer if (ProviderContext != void) providers.deinit();
             const the_desktop: Desktop = try .init(gpa, io);
-            return .{ .gpa = gpa, .io = io, .platform = platform, .renderers = renderers, .providers = providers, .desktop = the_desktop };
+            return .{
+                .gpa = gpa,
+                .io = io,
+                .platform = platform,
+                .renderers = renderers,
+                .providers = providers,
+                .desktop = the_desktop,
+                .hang = .start(gpa, io, .{}),
+            };
         }
 
         /// Closes every window that is still open, then what the providers
         /// and the renderers share, and the platform.
         pub fn deinit(app: *Self) void {
+            app.hang.stop();
             while (app.windows.items.len != 0) {
                 app.closeWindow(app.windows.items[app.windows.items.len - 1]);
             }
@@ -575,6 +587,7 @@ pub fn App(comptime Backend: type) type {
         /// runs the views that workers woke, and draws the windows that need
         /// a frame when the platform takes one.
         pub fn poll(app: *Self, timeout: Io.Timeout) !void {
+            app.hang.busy();
             // What the caller marked since the last turn must not wait for
             // an event.
             for (app.windows.items) |window| try window.receiveDesktop();
@@ -584,9 +597,11 @@ pub fn App(comptime Backend: type) type {
             // to wait for.
             if (try app.flushAll() and app.windows.items.len == 0) return;
             var envelopes: [64]input.Envelope = undefined;
+            app.hang.idle();
             app.waits.begin();
             const count = try app.platform.wait(app.untilTimer(timeout), &envelopes);
             app.waits.end();
+            app.hang.busy();
             app.stats.wakeups += 1;
             app.syncDisplays();
             try app.runTimers();
@@ -676,6 +691,7 @@ pub fn App(comptime Backend: type) type {
                 const undrawn = window.content.undrawn_frames;
                 if (app.stats.frames == 0) trace.mark("frame-start");
                 if (window.inspector) |session| try window.content.frameInspected(session) else try window.content.frame();
+                app.hang.busy();
                 if (app.stats.frames == 0) trace.mark("frame-end");
                 window.showCursor();
                 const drawn = window.content.core.stats;

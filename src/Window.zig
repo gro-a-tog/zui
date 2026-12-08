@@ -45,6 +45,7 @@ const Session = @import("inspect/Session.zig");
 const css_values = @import("css/values.zig");
 const fonts = @import("css/fonts.zig");
 const Scene = @import("scene.zig").Scene;
+const stale_views = @import("debug/stale.zig");
 const FilterElement = @import("style/paint.zig").FilterElement;
 const paintSegment = @import("scene.zig").paint;
 const moveClip = @import("scene.zig").moveClip;
@@ -241,6 +242,8 @@ kept: std.ArrayList(Kept) = .empty,
 keep_marks: u32 = 0,
 /// Whether the last `render` gave a view back the tape it kept.
 has_kept: bool = false,
+/// What the stale-view check keeps, which only a build that has it has.
+stale_check: stale_views.State = .{},
 
 /// The root view is always row 0.
 pub const root = 0;
@@ -399,6 +402,7 @@ pub fn deinit(core: *Self) void {
     core.accessible.deinit(gpa);
     core.picked.deinit(gpa);
     core.exchange.deinit(gpa);
+    if (stale_views.is_compiled) core.stale_check.deinit(gpa);
     if (comptime Runs.is_hooked) core.runs.deinit(gpa);
     core.* = undefined;
 }
@@ -407,6 +411,7 @@ pub fn deinit(core: *Self) void {
 /// reaches a view through the bodies that mount it, so every view above it
 /// is marked as well.
 pub fn invalidate(core: *Self, index: u32) void {
+    if (stale_views.is_compiled) stale_views.noteMark(core, index);
     if (comptime Runs.is_hooked) core.runs.noteMarked(core, index);
     const views = core.views.slice();
     const dirty = views.items(.dirty);
@@ -609,7 +614,13 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
 /// `stages`, a pointer to a `hud.Stages` that the frame overlay began, or
 /// on nothing when it is `{}`, which compiles every mark out. What follows
 /// paint is compose's, until the caller marks it.
-pub fn updateMarked(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).Error!bool {
+///
+/// In a build with the stale-view check, a frame that ran a body ends with
+/// the check, as `updateChecked` says.
+pub const updateMarked = if (stale_views.is_compiled) updateChecked else updateScene;
+
+/// `updateMarked` as every build has it.
+fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).Error!bool {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "update" });
     defer zone.end();
     core.stats = .{};
@@ -671,6 +682,14 @@ pub fn updateMarked(core: *Self, system: anytype, stages: anytype) @TypeOf(syste
     core.takePending();
     core.is_stale = false;
     return true;
+}
+
+/// `updateMarked`, and then, after a frame that ran a body, the stale-view
+/// check of `debug/stale.zig`, which runs every body that the frame skipped.
+fn updateChecked(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).Error!bool {
+    const is_changed = try core.updateScene(system, stages);
+    if (core.stats.views_rendered != 0) stale_views.afterFrame(core);
+    return is_changed;
 }
 
 /// Marks the end of `stage` on `stages`, as `updateMarked` takes them.
@@ -1746,6 +1765,7 @@ fn reserveView(core: *Self) Allocator.Error!u32 {
 }
 
 fn commitView(core: *Self, index: u32, header: *align(view.max_align) view.Header, key: Tape.Key, parent: u32, slot: u32) void {
+    if (stale_views.is_compiled) stale_views.forget(core, index);
     const views = core.views.slice();
     views.items(.header)[index] = header;
     views.items(.key)[index] = key;

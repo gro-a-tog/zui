@@ -59,6 +59,7 @@ const tooltips = @import("overlay/tooltip.zig");
 const view = @import("view.zig");
 const Core = @import("Window.zig");
 const Generated = @import("css/cascade/Generated.zig");
+const stale_views = @import("debug/stale.zig");
 const Ui = @This();
 
 pub const Node = Tape.Node;
@@ -637,7 +638,7 @@ pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
         const runs = ui.handDown(child, props_hash, views.items(.dirty)[child].render) catch |err| return ui.fail(err);
         if (runs) {
             const state = view.Instance(V).stateOf(views.items(.header)[child]);
-            ui.run(V, state, child, props) catch |err| return ui.fail(err);
+            ui.run(V, state, child, props) catch |err| return ui.failMount(err);
         }
     }
     return @fromBackingInt(slot.index);
@@ -1628,7 +1629,7 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
         // store nothing.
         if (ui.directions != directions_before) text_element.assignDirections(ui.tapeOfCurrent());
         core.endRender(index);
-    }
+    } else if (stale_views.is_compiled) stale_views.endBody(core, index, @typeName(V), ui.depth - 1);
 
     ui.current = outer_view;
     ui.key = outer_key;
@@ -2619,6 +2620,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box, payload: u32) Al
         .payload = if (kind == .box) @backingInt(hit.Handle.init(box)) else payload,
         .rect = undefined,
     });
+    if (stale_views.is_compiled and ui.mode == .event) try stale_views.noteBox(core, ui.depth - 1, index, box);
     if (box.isTarget()) {
         var target: Tape.Target = .init(index, box);
         // A slot's payload is its view, not a `hit.Handle`.
@@ -2939,6 +2941,23 @@ fn reserveOpen(ui: *Ui) Allocator.Error!void {
 fn fail(ui: *Ui, err: Allocator.Error) Node {
     if (ui.err == null) ui.err = err;
     return .root;
+}
+
+/// Fails a mount whose body failed with `err` after `mount` kept the hash
+/// of its new props. A body that ran for new props was not marked, so it is
+/// marked here, or the next frame would skip it. A failed `run` leaves
+/// `ui.current` at the view it ran or at a view under it whose body failed,
+/// and marking that view marks every view above it.
+///
+/// Here and not in `run`, so that `run` holds no call, as `beginRender` of
+/// Window.zig needs: in `run`, the mark cost a frame of the benchmark's
+/// table past 32 instructions inline and 11 out of line. It takes no view,
+/// since keeping the view's index for it cost a frame of the sheet's class
+/// scene an instruction.
+fn failMount(ui: *Ui, err: Allocator.Error) Node {
+    @branchHint(.cold);
+    ui.core.invalidate(ui.current);
+    return ui.fail(err);
 }
 
 const testing = std.testing;
