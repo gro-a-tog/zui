@@ -441,3 +441,59 @@ test "a steady frame of a window that hides elements allocates nothing" {
     try driver.settle();
     try testing.expectEqual(0, driver.lastFrame().allocations);
 }
+
+/// The bands of `Bands`, hidden and shown again by a sheet's classes.
+const Sheeted = struct {
+    pub const Props = struct { log: *Log };
+
+    const Log = struct {
+        hides: bool = true,
+        clicks: u32 = 0,
+    };
+
+    const sheet = ".hidden { visibility: hidden } .shown { visibility: visible } .inherits { visibility: inherit }";
+
+    pub fn render(_: *Sheeted, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const hidden: []const Tape.Class = &.{.fromName("hidden")};
+        const band = ui.open(.{ .id = .named("band"), .width = .fill, .background = Bands.green, .padding = .all(2), .classes = if (props.log.hides) hidden else &.{} });
+        defer ui.close(band);
+        ui.close(ui.open(.{ .id = .named("shown"), .width = .{ .fixed = 50 }, .height = .{ .fixed = 10 }, .background = Bands.blue, .classes = &.{.fromName("shown")} }));
+        const button = ui.open(.{ .id = .named("button"), .width = .{ .fixed = 50 }, .height = .{ .fixed = 10 }, .background = Bands.yellow, .clickable = true, .classes = &.{.fromName("inherits")} });
+        if (ui.wasClicked(button)) props.log.clicks += 1;
+        ui.close(button);
+    }
+};
+
+test "a sheet hides an element with visibility, and a child it makes visible shows" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Sheeted.Log = .{};
+    const driver = try harness.openWindow(Sheeted, .{ .log = &log }, .{ .size = .{ .w = 200, .h = 200 }, .sheet = Sheeted.sheet });
+    const gpa = testing.allocator;
+    {
+        const records = try driver.records(gpa);
+        defer gpa.free(records);
+        try testing.expectEqual(0, countColor(records, Bands.green));
+        try testing.expectEqual(0, countColor(records, Bands.yellow));
+        try testing.expectEqual(1, countColor(records, Bands.blue));
+    }
+    // `inherit` takes the hidden band's visibility, so the button takes no
+    // click.
+    try driver.click(.{ .id = .named("button") });
+    try testing.expectEqual(0, log.clicks);
+    const band = (try driver.find(.{ .id = .named("band") })).rect;
+
+    // Without the class, everything shows where it stood.
+    log.hides = false;
+    driver.window.invalidate();
+    try driver.settle();
+    const records = try driver.records(gpa);
+    defer gpa.free(records);
+    try testing.expectEqual(1, countColor(records, Bands.green));
+    try testing.expectEqual(1, countColor(records, Bands.yellow));
+    try testing.expectEqual(band, (try driver.find(.{ .id = .named("band") })).rect);
+    try driver.click(.{ .id = .named("button") });
+    try testing.expectEqual(1, log.clicks);
+}

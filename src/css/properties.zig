@@ -272,6 +272,9 @@ pub const mapped = [_]Mapping{
     .{ .property = "transform-style", .target = .box, .fields = &.{"transform_style"} },
     .{ .property = "unicode-bidi", .target = .line, .fields = &.{"unicode_bidi"} },
     .{ .property = "vertical-align", .target = .line, .fields = &.{"vertical_align"} },
+    // Visibility is no field of the box: the cascade writes it into the
+    // tape's inherited records, as `Ui.styleVisibility` declares it.
+    .{ .property = "visibility", .target = .box, .fields = &.{} },
     .{ .property = "width", .target = .box, .fields = &.{"width"} },
     .{ .property = "word-spacing", .target = .box, .fields = &.{} },
     .{ .property = "z-index", .target = .box, .fields = &.{"z_index"} },
