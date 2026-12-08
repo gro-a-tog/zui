@@ -37,7 +37,6 @@ const classes = @import("../classes.zig");
 const registered = @import("../registered.zig");
 const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
-const css_values = @import("../values.zig");
 const geometry = @import("../../geometry.zig");
 const Resolver = @import("Resolver.zig");
 const Customs = @import("Customs.zig");
@@ -147,7 +146,7 @@ pub fn find(buffer: *[max_holes]Hole, sheet: *const Sheet, customs: *const Custo
         if (registration.syntax == .universal) return null;
         i = closing(tokens, i);
         const is_known = for (buffer[0..len]) |hole| {
-            if (css_values.eqlCustomName(hole.name, name)) break true;
+            if (Customs.eqlName(hole.name, name)) break true;
         } else false;
         if (is_known) continue;
         if (len == max_holes) return null;
@@ -332,7 +331,7 @@ const Prober = struct {
             if (isVar(token, sheet.source)) {
                 const name = nameOf(tokens, i, sheet.source).?;
                 const at = for (prober.holes, 0..) |hole, h| {
-                    if (css_values.eqlCustomName(hole.name, name)) break h;
+                    if (Customs.eqlName(hole.name, name)) break h;
                 } else unreachable;
                 try values[at].format(writer);
                 i = closing(tokens, i);

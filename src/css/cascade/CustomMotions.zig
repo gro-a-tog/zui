@@ -67,8 +67,14 @@ const CustomTransition = Motions.CustomTransition;
 const Token = tokenizer.Token;
 const CustomMotions = @This();
 
-/// The transitions under way, by element and in the order they started.
+/// The transitions under way, in the order their elements first started
+/// one, and those of each element together, in the order they started.
 running: std.ArrayList(Running) = .empty,
+/// Where in `running` the transitions of the element after the last that
+/// `follow` reached begin, as they do when the cascade reaches the elements
+/// in the order of `running`, as `Styles.stepCustomMotions` does, so that
+/// `spanOf` finds them with no search.
+cursor: usize = 0,
 /// The animations through keyframes that declare custom properties, of
 /// each element that declares one.
 animated: std.ArrayList(Animated) = .empty,
@@ -179,6 +185,9 @@ pub const Showed = struct {
     /// The pass of the cascade that reached it last.
     stamp: u32,
 };
+
+/// Where the transitions of one element lie in `running`.
+const Span = struct { start: usize, end: usize };
 
 /// An element the cascade reaches, and the pass that reaches it.
 pub const Place = struct {
@@ -313,12 +322,14 @@ pub fn follow(
 ) Allocator.Error![]const Shown {
     motions.shown.clearRetainingCapacity();
     try motions.animate(gpa, customs, sheet_source, place, animations, target, now);
-    const source = customs.sourceOf(sheet_source);
-    var i: usize = 0;
-    while (i < motions.running.items.len) {
-        const running = &motions.running.items[i];
-        if (running.element == place.element and !try change(gpa, customs, source, running, list, target, now)) {
+    var span = motions.spanOf(place.element);
+    // `start` and `show` find the element's transitions here again.
+    motions.cursor = span.start;
+    var i = span.start;
+    while (i < span.end) {
+        if (!try change(gpa, customs, sheet_source, &motions.running.items[i], list, target, now)) {
             motions.remove(gpa, customs, i);
+            span.end -= 1;
             continue;
         }
         i += 1;
@@ -326,25 +337,39 @@ pub fn follow(
     if (list.len != 0) if (motions.showed.get(place.element)) |before| {
         for (list) |item| {
             if (item.name) |name| {
-                if (!motions.animates(place.element, animations, name)) try motions.start(gpa, customs, source, place, list, name, before.map, target, now);
+                if (!motions.animates(place.element, animations, name)) try motions.start(gpa, customs, sheet_source, place, list, name, before.map, target, now);
                 continue;
             }
             // `all` moves each property whose values interpolate, and with
             // discrete motion allowed, every one.
             for (customs.registrations) |registration| {
                 if (motions.animates(place.element, animations, registration.name)) continue;
-                try motions.start(gpa, customs, source, place, list, registration.name, before.map, target, now);
+                try motions.start(gpa, customs, sheet_source, place, list, registration.name, before.map, target, now);
             }
             if (!item.allows_discrete) continue;
             for ([_]Customs.Map{ before.map, target }) |map| {
                 for (customs.get(map)) |property| {
                     if (motions.animates(place.element, animations, property.name)) continue;
-                    try motions.start(gpa, customs, source, place, list, property.name, before.map, target, now);
+                    try motions.start(gpa, customs, sheet_source, place, list, property.name, before.map, target, now);
                 }
             }
         }
     };
     return motions.show(gpa, customs, sheet_source, place, now);
+}
+
+/// Where the transitions of `element` lie in `running`: at `cursor` when
+/// they begin there, or where a search finds them, or an empty span at the
+/// end when it has none.
+fn spanOf(motions: *const CustomMotions, element: Tape.Key) Span {
+    const items = motions.running.items;
+    const at = motions.cursor;
+    const first = if (at < items.len and items[at].element == element and (at == 0 or items[at - 1].element != element)) at else for (items, 0..) |running, i| {
+        if (running.element == element) break i;
+    } else return .{ .start = items.len, .end = items.len };
+    var end = first + 1;
+    while (end < items.len and items[end].element == element) end += 1;
+    return .{ .start = first, .end = end };
 }
 
 /// Ends the transition at `i` of `running`, and leaves its live value.
@@ -361,8 +386,8 @@ fn remove(motions: *CustomMotions, gpa: Allocator, customs: *Customs, i: usize) 
 /// takes a value it cannot move to.
 fn change(
     gpa: Allocator,
-    customs: *const Customs,
-    source: []const u8,
+    customs: *Customs,
+    sheet_source: []const u8,
     running: *Running,
     list: []const CustomTransition,
     target: Customs.Map,
@@ -370,10 +395,11 @@ fn change(
 ) Allocator.Error!bool {
     const name = running.nameOf();
     const after = valueOf(customs, target, name) orelse return false;
+    const source = customs.sourceOf(sheet_source);
     switch (running.way) {
         .typed => |*typed| {
             const item = CustomTransition.of(list, name, true) orelse return false;
-            const next = switch (registered.compute(typed.syntax, after, source)) {
+            const next = switch (try customs.computedOf(gpa, sheet_source, typed.syntax, after)) {
                 .typed => |value| value.vector(),
                 .kept, .invalid => return false,
             };
@@ -409,8 +435,8 @@ fn change(
 fn start(
     motions: *CustomMotions,
     gpa: Allocator,
-    customs: *const Customs,
-    source: []const u8,
+    customs: *Customs,
+    sheet_source: []const u8,
     place: Place,
     list: []const CustomTransition,
     name: []const u8,
@@ -418,13 +444,15 @@ fn start(
     target: Customs.Map,
     now: Io.Timestamp,
 ) Allocator.Error!void {
-    for (motions.running.items) |running| {
-        if (running.element == place.element and values.eqlCustomName(running.nameOf(), name)) return;
+    const span = motions.spanOf(place.element);
+    for (motions.running.items[span.start..span.end]) |running| {
+        if (Customs.eqlName(running.nameOf(), name)) return;
     }
     // A property in neither map, or with a guaranteed-invalid value on
     // either side, has nothing to move between.
     const from = valueOf(customs, before, name) orelse return;
     const to = valueOf(customs, target, name) orelse return;
+    const source = customs.sourceOf(sheet_source);
     if (Customs.eqlTokens(source, from, to)) return;
     const registration = customs.registrationOf(name);
     const syntax: registered.Syntax = if (registration) |found| found.syntax else .universal;
@@ -432,16 +460,16 @@ fn start(
     const item = CustomTransition.of(list, name, is_typed) orelse return;
     try motions.running.ensureUnusedCapacity(gpa, 1);
     if (is_typed) {
-        const start_value = switch (registered.compute(syntax, from, source)) {
+        const start_value = switch (try customs.computedOf(gpa, sheet_source, syntax, from)) {
             .typed => |value| value.vector(),
             .kept, .invalid => return,
         };
-        const end_value = switch (registered.compute(syntax, to, source)) {
+        const end_value = switch (try customs.computedOf(gpa, sheet_source, syntax, to)) {
             .typed => |value| value.vector(),
             .kept, .invalid => return,
         };
         const transition = motion.css.Transition.init(start_value, end_value, now, item.timing, item.delay) orelse return;
-        motions.running.appendAssumeCapacity(.{
+        motions.running.insertAssumeCapacity(span.end, .{
             .element = place.element,
             .view = place.view,
             .text = try gpa.dupe(u8, name),
@@ -457,7 +485,7 @@ fn start(
     @memcpy(text[0..name.len], name);
     @memcpy(text[name.len..][0..from_text.len], from_text);
     @memcpy(text[name.len + from_text.len ..], to_text);
-    motions.running.appendAssumeCapacity(.{
+    motions.running.insertAssumeCapacity(span.end, .{
         .element = place.element,
         .view = place.view,
         .text = text,
@@ -533,7 +561,7 @@ fn animate(
         animated.applied = true;
         for (item.frames, 0..) |frame, f| {
             const is_first = for (item.frames[0..f]) |earlier| {
-                if (values.eqlCustomName(earlier.name, frame.name)) break false;
+                if (Customs.eqlName(earlier.name, frame.name)) break false;
             } else true;
             if (!is_first) continue;
             const run = try motions.animatedValue(gpa, customs, sheet_source, item, frame.name, target, at);
@@ -553,7 +581,7 @@ fn animates(motions: *const CustomMotions, element: Tape.Key, animations: []cons
         for (animations) |item| {
             if (item.place != animated.place) continue;
             for (item.frames) |frame| {
-                if (values.eqlCustomName(frame.name, name)) return true;
+                if (Customs.eqlName(frame.name, name)) return true;
             }
         }
     }
@@ -587,7 +615,7 @@ fn animatedValue(
     var len: usize = 0;
     const base = valueOf(customs, target, name);
     for (item.frames) |frame| {
-        if (!values.eqlCustomName(frame.name, name)) continue;
+        if (!Customs.eqlName(frame.name, name)) continue;
         if (len == 0 and frame.offset > 0) {
             stops[0] = .{ .offset = 0, .easing = item.easing };
             tokens[0] = base;
@@ -640,7 +668,7 @@ fn typedOf(customs: *Customs, gpa: Allocator, sheet_source: []const u8, syntax: 
         .tokens => |substituted| substituted,
         .invalid, .context => return null,
     };
-    return switch (registered.compute(syntax, value, source)) {
+    return switch (try customs.computedOf(gpa, sheet_source, syntax, value)) {
         .typed => |typed| typed.vector(),
         .kept, .invalid => null,
     };
@@ -650,15 +678,14 @@ fn typedOf(customs: *Customs, gpa: Allocator, sheet_source: []const u8, syntax: 
 /// and returns the value each other one shows, kept in `customs`: a typed
 /// one's in its live value, written over in each frame.
 fn show(motions: *CustomMotions, gpa: Allocator, customs: *Customs, sheet_source: []const u8, place: Place, now: Io.Timestamp) Allocator.Error![]const Shown {
-    var i: usize = 0;
-    while (i < motions.running.items.len) {
+    var span = motions.spanOf(place.element);
+    defer motions.cursor = span.end;
+    var i = span.start;
+    while (i < span.end) {
         const running = &motions.running.items[i];
-        if (running.element != place.element) {
-            i += 1;
-            continue;
-        }
         if (running.isDone(now)) {
             motions.remove(gpa, customs, i);
+            span.end -= 1;
             continue;
         }
         const value: []const u8 = switch (running.way) {
@@ -697,7 +724,7 @@ fn show(motions: *CustomMotions, gpa: Allocator, customs: *Customs, sheet_source
 /// guaranteed-invalid value.
 fn valueOf(customs: *const Customs, map: Customs.Map, name: []const u8) ?[]const Token {
     for (customs.get(map)) |property| {
-        if (values.eqlCustomName(property.name, name)) return property.value;
+        if (Customs.eqlName(property.name, name)) return property.value;
     }
     const registration = customs.registrationOf(name) orelse return null;
     return customs.tokensOf(registration.initial orelse return null);
