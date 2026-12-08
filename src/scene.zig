@@ -1409,7 +1409,85 @@ noinline fn paintPositioned(
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
     try paintPositionedTape(scene, gpa, system, frame, tape, index, segments);
+    if (tape.bullets != null) try paintBullets(scene, gpa, system, tape, index);
     if (tape.declaredParagraphs().len != 0) try orderParagraphLines(tape, &scene.segments.items[index]);
+}
+
+/// Draws each bullet of `tape` as a shape in the place of the glyph that
+/// its text painted, of the size and at the place WebKit's
+/// `RenderListMarker` gives the bullet of disc, circle and square, which
+/// css-counter-styles-3 §6.1 lets a user agent draw. A tape with bullets
+/// has a list of transforms, so only `paintPositioned` calls it, and a
+/// tape that transforms an element shows the bullets' glyphs.
+noinline fn paintBullets(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, index: u32) @TypeOf(system.*).Error!void {
+    const bullets = tape.bullets orelse return;
+    const segment = &scene.segments.items[index];
+    const records = segment.records.items;
+    const nodes = tape.nodes.slice();
+    for (bullets.items) |bullet| {
+        const n = bullet.node;
+        if (n >= nodes.len or nodes.items(.kind)[n] != .text) continue;
+        const run = tape.texts.items[nodes.items(.payload)[n]];
+        if (run.first_record >= run.end_record or run.end_record > records.len) continue;
+        const glyph = records[run.first_record];
+        if (glyph.kind != .glyph) continue;
+        const metrics = try text_element.boxMetrics(system, gpa, run, scene.scale);
+        const box = nodes.items(.parent)[n];
+        const rect = nodes.items(.rect)[box];
+        // An outside marker hangs before its item's content box, and an
+        // inside one stands in it.
+        const item = nodes.items(.parent)[box];
+        const content_x = nodes.items(.rect)[item].x + nodes.items(.layout)[item].padding.left;
+        const drawn = bulletRecord(bullet.shape, .{
+            .rect = rect,
+            .text = nodes.items(.rect)[n],
+            .is_inside = rect.x + rect.w > content_x + 0.5,
+            .metrics = metrics,
+            .scale = scene.scale,
+        }, glyph.color);
+        records[run.first_record] = drawn;
+        for (records[run.first_record + 1 .. run.end_record]) |*record| record.* = .quad(.{ .rect = .{ .x = drawn.rect.x, .y = drawn.rect.y, .w = 0, .h = 0 } });
+        segment.bounds = hull(segment.bounds, drawn.rect);
+    }
+}
+
+/// Where a bullet goes: its `::marker` box, the box's text, whether the
+/// marker is inside its item, the metrics of the text's font as a line
+/// rounds them in device pixels, and the scale they are at.
+const BulletPlace = struct {
+    rect: Rect,
+    text: Rect,
+    is_inside: bool,
+    metrics: inline_layout.Box,
+    scale: f32,
+};
+
+/// The record of a bullet of `shape` in `color` at `place`. WebKit sizes it
+/// from the ascent of the marker's font in whole pixels, A: a square whose
+/// side is half of two thirds of A and a pixel, (A×2/3+1)/2, 3×(A−A×2/3)/2
+/// below the top of the marker's line box, both with their fractions, and
+/// before the item's content by two thirds of A in whole pixels and seven
+/// more, or at the start of the line for a marker inside its item.
+fn bulletRecord(shape: Tape.Bullet.Shape, place: BulletPlace, color: Color) Record {
+    const metrics = place.metrics;
+    const ascent = @round(metrics.ascent / place.scale);
+    const offset = ascent * 2 / 3;
+    const side = (offset + 1) / 2;
+    const baseline = (place.text.y * place.scale + (metrics.line_height - metrics.ascent - metrics.descent) / 2 + metrics.ascent) / place.scale;
+    const top = baseline - ascent + 3 * (ascent - offset) / 2;
+    const x = if (place.is_inside) place.rect.x else place.rect.x + place.rect.w - (@floor(offset) + 7);
+    const rect: Rect = .{ .x = x, .y = top, .w = side, .h = side };
+    return switch (shape) {
+        .square => .quad(.{ .rect = rect, .background = color }),
+        // A ring stroked one pixel wide across the edge of the square.
+        .circle => .quad(.{
+            .rect = .{ .x = x - 0.5, .y = top - 0.5, .w = side + 1, .h = side + 1 },
+            .border_color = color,
+            .border_widths = .all(1),
+            .corner_radii = .all((side + 1) / 2),
+        }),
+        .disc => .quad(.{ .rect = rect, .background = color, .corner_radii = .all(side / 2) }),
+    };
 }
 
 /// The paint of `paintPositioned`, in its line.

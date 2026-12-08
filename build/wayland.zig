@@ -22,6 +22,7 @@ const protocols = [_][]const u8{
     "unstable/xdg-output/xdg-output-unstable-v1.xml",
     "unstable/xdg-foreign/xdg-foreign-unstable-v2.xml",
     "staging/ext-background-effect/ext-background-effect-v1.xml",
+    "stable/presentation-time/presentation-time.xml",
 };
 
 /// Protocols that wayland-protocols does not have, each a path from the
@@ -66,6 +67,9 @@ const globals = [_]Global{
     .{ .interface = "zwp_text_input_manager_v3", .version = 1 },
     .{ .interface = "ext_background_effect_manager_v1", .version = 1 },
     .{ .interface = "org_kde_kwin_blur_manager", .version = 1 },
+    // Version 2 lets a compositor say that a frame showed later than its
+    // refresh. The window reads only when it showed.
+    .{ .interface = "wp_presentation", .version = 1 },
 };
 
 pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {

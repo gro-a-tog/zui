@@ -8,6 +8,12 @@
 # GPUI_BENCH and ZUI_BENCH name the two binaries. They default to
 # bench/gpui/target/release/gpui-bench and zig-out/bin/zui-bench.
 #
+# Each run starts with an environment of one variable and with address space
+# randomization off, so that where its memory lies, and with it its count of
+# instructions, does not depend on who runs the script or from where.
+# zui-bench starts itself again that way too (bench/zui/steady.zig), so it
+# counts the same when run by hand.
+#
 # A binary older than its source measures code that is gone, and twice such
 # a run went unnoticed until a scene was missing. So with the default
 # binaries, the script builds zui's first, and refuses gpui's when a file of
@@ -70,7 +76,7 @@ run_one() {
     esac
     eval "binary=\$$lib"
     code=0
-    line=$("$binary" "$@") || code=$?
+    line=$(env -i ZUI_BENCH=steady setarch "$(uname -m)" -R "$binary" "$@") || code=$?
     case $code in
         0) printf '%s\n' "$line" ;;
         3)

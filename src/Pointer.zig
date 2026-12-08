@@ -1106,7 +1106,7 @@ test "a view that renders again keeps the look of the element under the pointer"
     window.invalidate();
     try window.frame();
     try testing.expectEqual(2, bench.runs);
-    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 1, .records_patched = 1 }, window.core.stats);
+    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .elements_laid_out = 5, .segments_painted = 1, .placements = 1, .records_patched = 1 }, window.core.stats);
     try testing.expectEqual(pressed, try bench.records());
 }
 

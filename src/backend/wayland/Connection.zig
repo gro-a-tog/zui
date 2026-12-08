@@ -42,6 +42,7 @@ const InputMethod = @import("InputMethod.zig");
 const listen = @import("listen.zig").listen;
 const Outputs = @import("Outputs.zig");
 const Popup = @import("Popup.zig");
+const Presentation = @import("Presentation.zig");
 const Seat = @import("Seat.zig");
 const Selections = @import("Selections.zig");
 const Transfers = @import("Transfers.zig");
@@ -81,6 +82,12 @@ background_effect_manager: ?*ext.BackgroundEffectManagerV1 = null,
 background_effects: ext.BackgroundEffectManagerV1.Capability = .{},
 /// KDE's blur behind a window.
 blur_manager: ?*org.KdeKwinBlurManager = null,
+/// Says when each frame of a window reached the screen. Without it a
+/// window reports no `presented` event.
+presentation: ?*wp.Presentation = null,
+/// The clock the times of `presentation` are on, as its `clock_id` named
+/// it, a clock id of `clock_gettime`.
+presentation_clock: ?u32 = null,
 /// The displays.
 outputs: Outputs,
 /// The generation of the displays when `wait` last returned.
@@ -224,6 +231,7 @@ fn destroyGlobals(connection: *Connection) void {
     connection.input_method.deinit(connection.gpa);
     connection.seat.deinit();
     connection.outputs.deinit();
+    if (connection.presentation) |presentation| presentation.destroy();
     if (connection.blur_manager) |manager| manager.destroy();
     if (connection.background_effect_manager) |manager| manager.destroy();
     if (connection.exporter) |exporter| exporter.destroy();
@@ -524,6 +532,8 @@ fn bind(connection: *Connection, global: Global) Allocator.Error!void {
         connection.background_effect_manager = manager;
     } else if (offers(global, org.KdeKwinBlurManager)) {
         if (connection.blur_manager == null) connection.blur_manager = try registry.bind(global.name, org.KdeKwinBlurManager, global.version);
+    } else if (offers(global, wp.Presentation)) {
+        try Presentation.bind(connection, global.name, global.version);
     } else if (offers(global, wl.Output)) {
         try connection.outputs.add(registry, global.name, global.version);
     } else if (offers(global, zxdg.OutputManagerV1)) {
