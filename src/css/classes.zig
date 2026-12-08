@@ -459,11 +459,25 @@ pub const Longhands = struct {
     text_underline_offset: ?style.text_decoration.Offset = null,
     text_underline_position: ?style.text_decoration.UnderlinePosition = null,
     text_decoration_skip_ink: ?style.text_decoration.SkipInk = null,
+    /// The spacing and the case of text, which CSS inherits: css-text-3's
+    /// `letter-spacing` (§8.2), `word-spacing` (§8.1), `text-indent`
+    /// (§9.1), `tab-size` (§4.2) and `text-transform` (§2.1). No field of
+    /// the box holds them, and `style.TextSpacing` holds them whole, so the
+    /// cascade composes them, as it composes a decoration.
+    letter_spacing: ?f32 = null,
+    word_spacing: ?style.Distance = null,
+    text_indent: ?style.text_spacing.Indent = null,
+    tab_size: ?style.text_spacing.TabSize = null,
+    text_transform: ?style.text_spacing.Transform = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
     /// The longhands of a decoration, which no class composes.
     pub const of_decoration = [_]Name{ .text_decoration_line, .text_decoration_style, .text_decoration_color, .text_decoration_thickness, .text_underline_offset, .text_underline_position, .text_decoration_skip_ink };
+
+    /// The longhands of the spacing and the case of text, which no class
+    /// composes.
+    pub const of_spacing = [_]Name{ .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform };
 
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
@@ -1618,6 +1632,8 @@ const Builder = struct {
             }) orelse return false;
         } else if (eql(u8, property, "line-height")) {
             inherited.line_height = if (values.isKeyword("normal")) 0 else values.lineHeight() orelse return false;
+        } else if (applySpacing(entry, property, values)) |done| {
+            return done;
         } else unreachable;
         return true;
     }
@@ -1819,6 +1835,28 @@ const Builder = struct {
             setLonghand(entry, .text_decoration_skip_ink, values.keyword(style.text_decoration.SkipInk, &.{
                 .{ "auto", .auto }, .{ "none", .none }, .{ "all", .all },
             }) orelse return false, at);
+        } else return null;
+        return values.isEnd();
+    }
+
+    /// Reads a property of the spacing and the case of text, as css-text-3
+    /// writes them, into the longhands: `letter-spacing` (§8.2),
+    /// `word-spacing` (§8.1), `text-indent` (§9.1), `tab-size` (§4.2) and
+    /// `text-transform` (§2.1). Returns null when `property` is none of
+    /// them, and false when zui cannot read the value.
+    fn applySpacing(entry: *Entry, property: []const u8, values: *Values) ?bool {
+        const eql = std.mem.eql;
+        const at = values.declaration;
+        if (eql(u8, property, "letter-spacing")) {
+            setLonghand(entry, .letter_spacing, if (values.isKeyword("normal")) 0 else values.signedLength() orelse return false, at);
+        } else if (eql(u8, property, "word-spacing")) {
+            setLonghand(entry, .word_spacing, if (values.isKeyword("normal")) .{} else values.lengthPercentage() orelse return false, at);
+        } else if (eql(u8, property, "text-indent")) {
+            setLonghand(entry, .text_indent, values.textIndent() orelse return false, at);
+        } else if (eql(u8, property, "tab-size")) {
+            setLonghand(entry, .tab_size, values.tabSize() orelse return false, at);
+        } else if (eql(u8, property, "text-transform")) {
+            setLonghand(entry, .text_transform, values.textTransform() orelse return false, at);
         } else return null;
         return values.isEnd();
     }
@@ -2213,7 +2251,7 @@ const Builder = struct {
         };
         // No field of the box holds a decoration, so the cascade composes
         // it, as `Ui.decorateText` declares one.
-        for (Longhands.of_decoration) |name| switch (name) {
+        for (Longhands.of_decoration ++ Longhands.of_spacing) |name| switch (name) {
             inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
         };
     }
@@ -2387,6 +2425,7 @@ pub fn cellAlignOf(vertical_align: inline_layout.VerticalAlign) style.VerticalAl
 /// the box alone.
 pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (paint_longhands.get(property)) |names| return names;
+    if (spacing_longhands.get(property)) |names| return names;
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
     return switch (layout) {
         .display => &.{.display},
@@ -2481,6 +2520,16 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "text-underline-offset", &[_]Longhands.Name{.text_underline_offset} },
     .{ "text-underline-position", &[_]Longhands.Name{.text_underline_position} },
     .{ "text-decoration-skip-ink", &[_]Longhands.Name{.text_decoration_skip_ink} },
+});
+
+/// The longhands that the properties of the spacing and the case of text
+/// set, as `longhandsOf` reads them.
+const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initComptime(.{
+    .{ "letter-spacing", &[_]Longhands.Name{.letter_spacing} },
+    .{ "word-spacing", &[_]Longhands.Name{.word_spacing} },
+    .{ "text-indent", &[_]Longhands.Name{.text_indent} },
+    .{ "tab-size", &[_]Longhands.Name{.tab_size} },
+    .{ "text-transform", &[_]Longhands.Name{.text_transform} },
 });
 
 /// Sets longhand `name` of `entry` from the declaration at `declaration`.
@@ -3179,6 +3228,54 @@ const Values = struct {
         const numeric = v.numericOf(.length_percentage, null) orelse return null;
         if (numeric.unit == .percent) return .share(@floatCast(numeric.value / 100));
         return .pixels(@floatCast(numeric.value));
+    }
+
+    /// A `text-indent`: a length or a percentage, with `hanging` and
+    /// `each-line` before or after it, each at most once (css-text-3
+    /// §9.1).
+    fn textIndent(v: *Values) ?style.text_spacing.Indent {
+        var indent: style.text_spacing.Indent = .{};
+        var has_length = false;
+        while (!v.isEnd()) {
+            if (!indent.hanging and v.isKeyword("hanging")) {
+                indent.hanging = true;
+            } else if (!indent.each_line and v.isKeyword("each-line")) {
+                indent.each_line = true;
+            } else {
+                if (has_length) return null;
+                indent.length = v.lengthPercentage() orelse return null;
+                has_length = true;
+            }
+        }
+        return if (has_length) indent else null;
+    }
+
+    /// A `tab-size`: a number of spaces or a length, neither negative
+    /// (css-text-3 §4.2).
+    fn tabSize(v: *Values) ?style.text_spacing.TabSize {
+        _ = v.next() orelse return null;
+        const accepts: css_values.Accepts = .{ .numbers = true, .dimension = .length, .min = 0 };
+        const numeric = v.numericOf(accepts, null) orelse return null;
+        return .{ .amount = @floatCast(numeric.value), .is_length = numeric.unit != .number };
+    }
+
+    /// A `text-transform`: `none`, or a case and `full-width`, each at most
+    /// once and in either order (css-text-3 §2.1). zui reads no
+    /// `full-size-kana` and no `math-auto`.
+    fn textTransform(v: *Values) ?style.text_spacing.Transform {
+        if (v.isKeyword("none")) return .{};
+        var read: style.text_spacing.Transform = .{};
+        while (!v.isEnd()) {
+            if (read.case == .none) if (v.maybeKeyword(style.text_spacing.Case, &.{
+                .{ "uppercase", .uppercase }, .{ "lowercase", .lowercase }, .{ "capitalize", .capitalize },
+            })) |case| {
+                read.case = case;
+                continue;
+            };
+            if (read.full_width or !v.isKeyword("full-width")) return null;
+            read.full_width = true;
+        }
+        return if (read.isNone()) null else read;
     }
 
     /// Whether the next token is a length, a percentage or a math function,

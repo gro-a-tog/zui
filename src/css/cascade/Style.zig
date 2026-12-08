@@ -50,6 +50,7 @@ const Tape = @import("../../Tape.zig");
 const text = @import("../../text.zig");
 const text_decoration = @import("../../scene/text_decoration.zig");
 const Rules = @import("Rules.zig");
+pub const Spacing = @import("Spacing.zig");
 const Color = geometry.Color;
 const Style = @This();
 
@@ -134,11 +135,6 @@ border_top_color: ?Color = null,
 border_right_color: ?Color = null,
 border_bottom_color: ?Color = null,
 border_left_color: ?Color = null,
-/// The parts of an outline, which draws only with a style.
-outline_width: f32 = 3,
-outline_style: style.BorderStyle = .none,
-outline_color: Color = .rgb(0x000000),
-outline_offset: f32 = 0,
 float: style.Float = .none,
 clear: style.Clear = .none,
 /// The shape of the pointer over the element, which its target and its
@@ -164,6 +160,7 @@ transforms: ?*const Transforms = null,
 layers: ?*const Layers = null,
 placement: ?*const Placement = null,
 table: ?*const Table = null,
+text_spacing: ?*const Spacing = null,
 
 /// The template of a grid container, which its longhands set one by one:
 /// CSS's `grid-template-*` and `grid-auto-*`.
@@ -197,7 +194,8 @@ pub const Transforms = struct {
 
 /// The background and mask layers, as their longhands give them, the
 /// effects of `style/paint.zig` that draw an element into a texture first,
-/// and the lines of a decoration, which few elements draw either.
+/// its outline, and the lines of a decoration, which few elements draw
+/// either.
 pub const Layers = struct {
     /// The background layers the element's body declared, which no sheet
     /// sets: a sheet's layers come from the longhands after it, and stand
@@ -222,6 +220,11 @@ pub const Layers = struct {
     mask_position: []const style.paint.Position = &.{},
     mask_repeat: []const classes.Repeats = &.{},
     blend: style.Blend = .normal,
+    /// The parts of an outline, which draws only with a style.
+    outline_width: f32 = 3,
+    outline_style: style.BorderStyle = .none,
+    outline_color: Color = .rgb(0x000000),
+    outline_offset: f32 = 0,
     /// The lines the element draws across the text inside it, as
     /// `style.TextDecoration` holds them. A color that is null is
     /// `currentcolor`, which the cascade makes the element's color once it
@@ -277,7 +280,7 @@ pub const Table = struct {
 };
 
 /// The rare groups, by the names of their fields.
-pub const Rare = enum { grid_template, grid_lines, transforms, layers, placement, table };
+pub const Rare = enum { grid_template, grid_lines, transforms, layers, placement, table, text_spacing };
 
 /// The struct of the rare group `name`.
 pub fn Group(comptime name: Rare) type {
@@ -444,6 +447,11 @@ pub const Property = enum(u8) {
     text_underline_offset,
     text_underline_position,
     text_decoration_skip_ink,
+    letter_spacing,
+    word_spacing,
+    text_indent,
+    tab_size,
+    text_transform,
     // The parts of a field that a longhand sets on its own, one side of
     // the padding or of a border's widths, after the fields. A part
     // cascades on its own, and goes over its field only where it ranks
@@ -488,6 +496,7 @@ pub const Property = enum(u8) {
         return switch (property) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .caption_side, .empty_cells => true,
             .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => true,
+            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform => true,
             else => false,
         };
     }
@@ -740,6 +749,10 @@ pub const Value = union(enum) {
     underline_offset: ?style.text_decoration.Offset,
     underline_position: ?style.text_decoration.UnderlinePosition,
     skip_ink: ?style.text_decoration.SkipInk,
+    word_spacing: ?style.Distance,
+    text_indent: ?style.text_spacing.Indent,
+    tab_size: ?style.text_spacing.TabSize,
+    text_transform: ?style.text_spacing.Transform,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -814,6 +827,8 @@ pub const Value = union(enum) {
             .{ style.text_decoration.Lines, .decoration_lines },                .{ style.text_decoration.LineStyle, .decoration_style },
             .{ style.text_decoration.Thickness, .decoration_thickness },        .{ ?style.text_decoration.Offset, .underline_offset },
             .{ ?style.text_decoration.UnderlinePosition, .underline_position }, .{ ?style.text_decoration.SkipInk, .skip_ink },
+            .{ ?style.Distance, .word_spacing },                                .{ ?style.text_spacing.Indent, .text_indent },
+            .{ ?style.text_spacing.TabSize, .tab_size },                        .{ ?style.text_spacing.Transform, .text_transform },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -839,6 +854,7 @@ pub const agent: Style = .{};
 pub const initial: Style = .{
     .table = &.{ .caption_side = .top, .empty_cells = .show },
     .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto },
+    .text_spacing = &Spacing.initial,
     .direction = .row,
     .align_main = .start,
     .align_cross = .stretch,
@@ -920,14 +936,14 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
     s.border_right_style = effect.border_styles.right;
     s.border_bottom_style = effect.border_styles.bottom;
     s.border_left_style = effect.border_styles.left;
-    if (effect.outline) |outline| {
-        s.outline_width = outline.width;
-        s.outline_style = outline.style;
-        s.outline_color = outline.color;
-        s.outline_offset = outline.offset;
-    }
-    if (effect.backgrounds.len == 0 and effect.more_shadows_len == 0 and !effect.isGroup()) return;
+    if (effect.outline == null and effect.backgrounds.len == 0 and effect.more_shadows_len == 0 and !effect.isGroup()) return;
     var layers = s.rare(.layers).*;
+    if (effect.outline) |outline| {
+        layers.outline_width = outline.width;
+        layers.outline_style = outline.style;
+        layers.outline_color = outline.color;
+        layers.outline_offset = outline.offset;
+    }
     layers.backgrounds = effect.backgrounds;
     layers.more_shadows = effect.moreShadows();
     layers.clip_path = effect.clip_path;
@@ -960,7 +976,7 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
     decor.effect = .{
         .border_styles = .{ .top = s.border_top_style, .right = s.border_right_style, .bottom = s.border_bottom_style, .left = s.border_left_style },
         .border_colors = classes.sideColors(s.border_color, .{ s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color }),
-        .outline = if (s.outline_style.isNone()) null else .{ .width = s.outline_width, .style = s.outline_style, .color = s.outline_color, .offset = s.outline_offset },
+        .outline = if (l.outline_style.isNone()) null else .{ .width = l.outline_width, .style = l.outline_style, .color = l.outline_color, .offset = l.outline_offset },
         .backgrounds = l.backgrounds,
         .more_shadows_ptr = l.more_shadows.ptr,
         .more_shadows_len = @intCast(l.more_shadows.len),
@@ -1001,13 +1017,13 @@ fn decorationIndex(gpa: Allocator, tape: *Tape, computed: *const Layers, declare
 }
 
 /// Whether an element of this style paints as one of `other`: the same
-/// shadow, gradient, opacity and everything of `style/paint.zig`.
+/// shadow, gradient, opacity and everything of `style/paint.zig`, whose
+/// outline the layers hold.
 pub fn paintsAs(s: *const Style, other: *const Style) bool {
     if (!std.meta.eql(s.shadow, other.shadow) or !std.meta.eql(s.gradient, other.gradient) or s.opacity != other.opacity) return false;
     inline for (.{
         "border_top_style", "border_right_style", "border_bottom_style", "border_left_style",
         "border_top_color", "border_right_color", "border_bottom_color", "border_left_color",
-        "outline_width",    "outline_style",      "outline_color",       "outline_offset",
     }) |name| {
         if (!eqlDeep(@field(s, name), @field(other, name))) return false;
     }
@@ -1364,6 +1380,10 @@ pub fn get(s: *const Style, property: Property) Value {
         .text_direction => if (s.text_direction) |direction| .{ .text_direction = direction } else .inherit,
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform => |tag| if (@field(s.rare(.text_spacing), @tagName(tag)) == null)
+            .inherit
+        else
+            .of(FieldOf(tag), @field(s.rare(.text_spacing), @tagName(tag))),
         // A part is known here, so that it reads its side as directly as a
         // field is read and `get` stays small enough to be inlined.
         inline else => |tag| if (comptime tag.whole() != null)
@@ -1393,12 +1413,13 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             @field(group, @tagName(tag)) = field;
             try s.setRare(arena, .table, group);
         },
-        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => |tag| {
+        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform => |tag| {
+            const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
-            if (s.layers == null and field == null) return;
-            var group = s.rare(.layers).*;
+            if (@field(s, @tagName(name)) == null and field == null) return;
+            var group = s.rare(name).*;
             @field(group, @tagName(tag)) = field;
-            try s.setRare(arena, .layers, group);
+            try s.setRare(arena, name, group);
         },
         inline else => |tag| if (comptime tag.whole() != null) {
             @field(@field(s, @tagName(tag.whole().?)), @tagName(tag.side())) = value.length;

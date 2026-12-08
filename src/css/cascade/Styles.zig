@@ -1799,7 +1799,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 const slot = styles.sharing.alone();
                 slot.declared = try declared.style(styles.rare.allocator());
                 slot.pointer = null;
-                attach(&slot.declared, attached);
+                try attach(&slot.declared, styles.rare.allocator(), attached);
                 if (takes_align and slot.declared.text_align == .start) slot.declared.text_align = outer_align;
                 break :shared slot;
             } else shared: {
@@ -1823,7 +1823,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                     try view.followers.append(gpa, .{ .node = node, .states = shared.styled.follows });
                     styles.has_followers = true;
                 }
-                own = ownOf(attached, computed);
+                own = try ownOf(styles.rare.allocator(), core, element, outer, attached, computed);
                 const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items);
                 if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list);
                 if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform, .starting = moves.starting });
@@ -1960,7 +1960,7 @@ fn shareOrCascade(
     slot.writes_no_record = false;
     slot.declared = try declared.style(styles.rare.allocator());
     if (extended) slot.declared.cursor = cursor;
-    attach(&slot.declared, attached);
+    try attach(&slot.declared, styles.rare.allocator(), attached);
     var up: Parent = .init(styles, core, element, core.groups.get(outer), customs);
     var own: Own = undefined;
     if (extended) {
@@ -2027,7 +2027,7 @@ fn styleGenerated(
     const slot = styles.sharing.alone();
     slot.generation = Sharing.Shared.never;
     slot.declared = try declared.style(styles.rare.allocator());
-    attach(&slot.declared, attached);
+    try attach(&slot.declared, styles.rare.allocator(), attached);
     const conditional = conditionalOf(index, entries);
     const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(.{ .view = element.view, .node = parent });
     slot.applicable.clearRetainingCapacity();
@@ -2526,7 +2526,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     const fields: style.Box.Attached = if (record) |own| own.attached else .empty;
     var declared_style = try declared.style(styles.rare.allocator());
     if (styles.rules.sets.contains(.cursor)) declared_style.cursor = hit.handleOf(tape, node).cursor;
-    attach(&declared_style, attached);
+    try attach(&declared_style, styles.rare.allocator(), attached);
     const parent = nodes.items(.parent)[node];
     const outer = if (parent == node) core.handed.items[row].group else view.groups.items[parent];
 
@@ -2556,7 +2556,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         applicable = made.shared.applicable.items;
         content = made.content;
         use = made.use;
-        own = ownOf(attached, &styled.computed);
+        own = try ownOf(styles.rare.allocator(), core, element, outer, attached, &styled.computed);
     } else if (entries.len != 0) {
         const conditional = conditionalOf(&styles.rules.index, entries);
         const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(element);
@@ -2572,7 +2572,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         // The markers of the list items inside read the list style that a
         // state's rule sets.
         if (styles.counters.is_active and styles.counters.hasStatedListStyle(&styles.rules, entries)) return styles.restyleView(core, row);
-        own = ownOf(attached, &styled.computed);
+        own = try ownOf(styles.rare.allocator(), core, element, outer, attached, &styled.computed);
         // An alignment that changed reaches what is inside the element.
         if (view.aligns.items.len > node and styled.computed.text_align != view.aligns.items[node]) return styles.restyleView(core, row);
     } else {
@@ -2733,24 +2733,40 @@ fn hasRun(styles: *const Styles, core: *const Core, row: u32) bool {
 /// Puts over `declared` the inherited properties an element declared
 /// itself, with `Ui.styleText`, which rank as its own fields do. A font's
 /// weight is the weight it declares when it declares no weight of its own.
-fn attach(declared: *Style, attached: style.Inherited) void {
+/// A spacing goes to its rare group, written into `arena`.
+fn attach(declared: *Style, arena: Allocator, attached: style.Inherited) Allocator.Error!void {
     declared.color = attached.color;
     declared.font_size = attached.size;
     declared.font_weight = attached.weight orelse if (attached.font) |font| font.weight else null;
     declared.line_height = attached.line_height;
+    if (attached.spacing) |spacing| try declared.setRare(arena, .text_spacing, .of(spacing.*));
 }
 
-/// What an element hands down over its parent's group: the inherited
-/// properties the cascade computed for it, null where it inherits, and the
-/// font it declared itself, which no sheet sets.
-fn ownOf(attached: style.Inherited, computed: *const Style) style.Inherited {
+/// What the element `element` hands down over its parent's group `outer`:
+/// the inherited properties the cascade computed for it, null where it
+/// inherits, and the font it declared itself, which no sheet sets. A
+/// spacing it computed is written into `arena`, which outlives the step of
+/// the groups that takes it.
+fn ownOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, attached: style.Inherited, computed: *const Style) Allocator.Error!style.Inherited {
     return .{
         .font = attached.font,
         .weight = computed.font_weight,
         .size = computed.font_size,
         .line_height = computed.line_height,
         .color = computed.color,
+        .spacing = if (computed.text_spacing) |group| try spacingOf(arena, core, element, outer, group) else null,
     };
+}
+
+/// The spacing that the element `element` of the spacing group `group`
+/// hands down over its parent's group `outer`, written into `arena`. A
+/// transform it sets follows the case rules of its language. Out of line,
+/// as few elements set a spacing.
+noinline fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, group: *const Style.Spacing) Allocator.Error!*const style.TextSpacing {
+    const made = try arena.create(style.TextSpacing);
+    made.* = group.over(core.groups.spacingOf(core.groups.get(outer).spacing));
+    if (group.text_transform != null and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
+    return made;
 }
 
 /// What the parent of an element computed, which `inherit` takes: the
