@@ -584,7 +584,7 @@ pub fn simpleGradient(layers: []const style.Background) ?style.Gradient {
         .linear => |line| line,
         else => return null,
     };
-    if (linear.repeating or linear.stops.len != 2) return null;
+    if (linear.repeating or linear.stops.len != 2 or linear.to_corner != null or linear.interpolation.space != .srgb) return null;
     if (!std.meta.eql(layer.size, style.paint.LayerSize.auto) or !std.meta.eql(layer.position, style.paint.Position.top_left) or
         layer.repeat_x != .repeat or layer.repeat_y != .repeat or layer.clip != .border_box or layer.origin != .padding_box) return null;
     const first = linear.stops[0];
@@ -3406,22 +3406,31 @@ const Values = struct {
         } else return null;
         switch (kind) {
             .linear => {
-                var direction: f32 = 180;
-                if (v.angle()) |degrees| {
-                    direction = degrees;
-                    if (!v.isDelim(',')) return null;
-                } else if (v.isKeyword("to")) {
-                    direction = v.keyword(f32, &.{ .{ "top", 0 }, .{ "right", 90 }, .{ "bottom", 180 }, .{ "left", 270 } }) orelse return null;
-                    if (!v.isDelim(',')) return null;
+                var linear: style.paint.Linear = .{ .stops = &.{}, .repeating = repeating };
+                var method: ?style.paint.Interpolation = null;
+                var said_direction = false;
+                while (true) {
+                    if (method == null and v.isKeyword("in")) {
+                        method = v.interpolationMethod() orelse return null;
+                    } else if (!said_direction and v.lineDirection(&linear)) {
+                        said_direction = true;
+                    } else break;
                 }
-                return .{ .linear = .{ .angle = direction, .stops = v.stops(.length) orelse return null, .repeating = repeating } };
+                if ((method != null or said_direction) and !v.isDelim(',')) return null;
+                var is_modern = false;
+                linear.stops = v.stops(.length, &is_modern) orelse return null;
+                linear.interpolation = method orelse if (is_modern) .oklab else .srgb;
+                return .{ .linear = linear };
             },
             .radial => {
                 var radial: style.paint.Radial = .{ .stops = &.{}, .repeating = repeating };
                 var said = false;
                 var sized = false;
+                var method: ?style.paint.Interpolation = null;
                 while (true) {
-                    if (v.isKeyword("circle")) {
+                    if (method == null and v.isKeyword("in")) {
+                        method = v.interpolationMethod() orelse return null;
+                    } else if (v.isKeyword("circle")) {
                         radial.circle = true;
                     } else if (v.isKeyword("ellipse")) {
                         radial.circle = false;
@@ -3442,13 +3451,18 @@ const Values = struct {
                     radial.center = v.position() orelse return null;
                     said = true;
                 }
-                if (said and !v.isDelim(',')) return null;
-                radial.stops = v.stops(.length) orelse return null;
+                if (method == null and v.isKeyword("in")) method = v.interpolationMethod() orelse return null;
+                if ((said or method != null) and !v.isDelim(',')) return null;
+                var is_modern = false;
+                radial.stops = v.stops(.length, &is_modern) orelse return null;
+                radial.interpolation = method orelse if (is_modern) .oklab else .srgb;
                 return .{ .radial = radial };
             },
             .conic => {
                 var conic: style.paint.Conic = .{ .stops = &.{}, .repeating = repeating };
                 var said = false;
+                var method: ?style.paint.Interpolation = null;
+                if (v.isKeyword("in")) method = v.interpolationMethod() orelse return null;
                 if (v.isKeyword("from")) {
                     conic.from = v.angle() orelse return null;
                     said = true;
@@ -3457,8 +3471,11 @@ const Values = struct {
                     conic.center = v.position() orelse return null;
                     said = true;
                 }
-                if (said and !v.isDelim(',')) return null;
-                conic.stops = v.stops(.angle) orelse return null;
+                if (method == null and v.isKeyword("in")) method = v.interpolationMethod() orelse return null;
+                if ((said or method != null) and !v.isDelim(',')) return null;
+                var is_modern = false;
+                conic.stops = v.stops(.angle, &is_modern) orelse return null;
+                conic.interpolation = method orelse if (is_modern) .oklab else .srgb;
                 return .{ .conic = conic };
             },
         }
@@ -3467,27 +3484,29 @@ const Values = struct {
     /// The color stops of a gradient up to its closing parenthesis, kept:
     /// each a color and up to two places, as css-images-3
     /// §color-stop-syntax reads them, a place a length or a percentage of a
-    /// line, or an angle or a percentage of a turn. A hint between two
-    /// stops reads as null.
-    fn stops(v: *Values, places: enum { length, angle }) ?[]const style.Stop {
+    /// line, a `calc()` of both, or an angle or a percentage of a turn, and
+    /// between two of them a transition hint of css-images-4
+    /// §color-transition-hint, a place alone. Sets `is_modern` when a color
+    /// is written in a syntax past sRGB's legacy ones, which mixes the
+    /// gradient's colors in Oklab by default.
+    fn stops(v: *Values, places: StopPlaces, is_modern: *bool) ?[]const style.Stop {
         var read: [32]style.Stop = undefined;
         var len: usize = 0;
         while (true) {
+            if (len == read.len) return null;
+            // A hint stands between two color stops, alone.
+            if (len != 0 and !read[len - 1].is_hint and v.isAtStopPlace(places)) {
+                read[len] = .hint(v.stopPlace(places) orelse return null);
+                len += 1;
+                if (!v.isDelim(',')) return null;
+                continue;
+            }
+            if (v.isModernColor()) is_modern.* = true;
             const stop_color = v.color() orelse return null;
             var count: usize = 0;
             while (count < 2 and !v.isAtDelimOrClose()) : (count += 1) {
                 if (len == read.len) return null;
-                const at: style.Distance = switch (places) {
-                    .length => v.lengthPercentage() orelse return null,
-                    .angle => place: {
-                        if (v.peek()) |token| if (token.tag == .percentage) {
-                            v.index += 1;
-                            break :place .share(@floatCast(tokenizer.numberValue(v.textOf(token)) / 100));
-                        };
-                        break :place .pixels(v.angle() orelse return null);
-                    },
-                };
-                read[len] = .{ .color = stop_color, .at = at };
+                read[len] = .{ .color = stop_color, .at = v.stopPlace(places) orelse return null };
                 len += 1;
             }
             if (count == 0) {
@@ -3498,8 +3517,120 @@ const Values = struct {
             if (v.isClose()) break;
             if (!v.isDelim(',')) return null;
         }
-        if (len < 2) return null;
+        if (len < 2 or read[len - 1].is_hint) return null;
         return v.builder.keep(style.Stop, read[0..len]);
+    }
+
+    /// What a stop's place is: a length-percentage along a line, or an
+    /// angle-percentage around a conic gradient.
+    const StopPlaces = enum { length, angle };
+
+    /// Whether the next token starts a stop's place: a length, a
+    /// percentage or a math function, or for a conic gradient an angle.
+    fn isAtStopPlace(v: *Values, places: StopPlaces) bool {
+        if (v.isAtDistance()) return true;
+        if (places == .length) return false;
+        const token = v.peek() orelse return false;
+        return token.tag == .dimension;
+    }
+
+    /// The place of a stop or a hint: a length-percentage along a line,
+    /// with a `calc()` that sums a length and a percentage kept as both,
+    /// or an angle or a percentage of a turn around a conic gradient.
+    fn stopPlace(v: *Values, places: StopPlaces) ?style.Distance {
+        switch (places) {
+            .length => {
+                const token = v.peek() orelse return null;
+                if (token.tag == .function) {
+                    v.index += 1;
+                    if (v.calcSum()) |sum| return .{ .px = @floatCast(sum.length), .percent = @floatCast(sum.fraction) };
+                    v.index -= 1;
+                }
+                return v.lengthPercentage();
+            },
+            .angle => {
+                if (v.peek()) |token| if (token.tag == .percentage) {
+                    v.index += 1;
+                    return .share(@floatCast(tokenizer.numberValue(v.textOf(token)) / 100));
+                };
+                return .pixels(v.angle() orelse return null);
+            },
+        }
+    }
+
+    /// Whether the next token is a color written in a syntax past the
+    /// legacy ones of sRGB, which css-color-4 §12.1 names: hex, a name,
+    /// `rgb()`, `hsl()` and `hwb()`.
+    fn isModernColor(v: *Values) bool {
+        const token = v.peek() orelse return false;
+        if (token.tag != .function) return false;
+        for ([_][]const u8{ "lab(", "lch(", "oklab(", "oklch(", "color(", "color-mix(" }) |name| {
+            if (tokenizer.eqlKeyword(v.textOf(token), name)) return true;
+        }
+        return false;
+    }
+
+    /// The rest of a `<color-interpolation-method>` after `in`: a color
+    /// space, and for a polar one a way round for its hue (css-color-4
+    /// §12.1).
+    fn interpolationMethod(v: *Values) ?style.paint.Interpolation {
+        const token = v.next() orelse return null;
+        if (token.tag != .ident) return null;
+        const named = colors.Space.parse(v.textOf(token)) orelse return null;
+        var method: style.paint.Interpolation = .{ .space = switch (named) {
+            inline else => |tag| @field(style.paint.ColorSpace, @tagName(tag)),
+        } };
+        if (method.space.isPolar()) {
+            if (v.maybeKeyword(style.paint.HueMethod, &.{ .{ "shorter", .shorter }, .{ "longer", .longer }, .{ "increasing", .increasing }, .{ "decreasing", .decreasing } })) |hue| {
+                if (!v.isKeyword("hue")) return null;
+                method.hue = hue;
+            }
+        }
+        return method;
+    }
+
+    /// The direction of a linear gradient's line, an angle or `to` and a
+    /// side or a corner, into `linear`. False, with nothing read, when the
+    /// next token starts none.
+    fn lineDirection(v: *Values, linear: *style.paint.Linear) bool {
+        if (v.angle()) |degrees| {
+            linear.angle = degrees;
+            return true;
+        }
+        if (!v.isAtKeyword("to")) return false;
+        const start = v.index;
+        v.index += 1;
+        const sides = [_]struct { []const u8, Side }{ .{ "top", .top }, .{ "right", .right }, .{ "bottom", .bottom }, .{ "left", .left } };
+        const first = v.maybeKeyword(Side, &sides) orelse {
+            v.index = start;
+            return false;
+        };
+        const second = v.maybeKeyword(Side, &sides);
+        const is_vertical = struct {
+            fn of(side: Side) bool {
+                return side == .top or side == .bottom;
+            }
+        }.of;
+        if (second) |other| {
+            if (is_vertical(first) == is_vertical(other)) {
+                v.index = start;
+                return false;
+            }
+            const vertical = if (is_vertical(first)) first else other;
+            const horizontal = if (is_vertical(first)) other else first;
+            linear.to_corner = if (vertical == .top)
+                (if (horizontal == .left) .top_left else .top_right)
+            else
+                (if (horizontal == .left) .bottom_left else .bottom_right);
+            return true;
+        }
+        linear.angle = switch (first) {
+            .top => 0,
+            .right => 90,
+            .bottom => 180,
+            .left => 270,
+        };
+        return true;
     }
 
     /// Whether the next token is a comma or the closing parenthesis, which
@@ -5047,9 +5178,49 @@ test "linear-gradient maps two stops at any angle or side as a background, more 
     }
     try std.testing.expectEqual(3, app.class("three").box.backgrounds.?[0].image.linear.stops.len);
     try std.testing.expect(app.class("repeat").box.backgrounds.?[0].image.linear.repeating);
-    // A corner, a hint and a space to mix in stay unmapped.
+    // A corner, a hint and a space to mix in are layers too
+    // (css-images-4 §linear-gradients), and nothing stays unmapped.
+    try std.testing.expectEqual(style.paint.Corner.top_right, app.class("corner").box.backgrounds.?[0].image.linear.to_corner.?);
+    try std.testing.expect(app.class("hint").box.backgrounds.?[0].image.linear.stops[1].is_hint);
+    try std.testing.expectEqual(style.paint.ColorSpace.oklab, app.class("oklab").box.backgrounds.?[0].image.linear.interpolation.space);
+    try std.testing.expectEqual(0, app.unmapped.len);
+}
+
+test "a gradient reads its color space and hue, corners, hints and stops of a calc() as css-images-4 writes them" {
+    const app = comptime sheet(
+        \\.hue { background-image: linear-gradient(to bottom left in oklch longer hue, red, blue) }
+        \\.after { background-image: linear-gradient(45deg in hsl, red, blue) }
+        \\.modern { background-image: linear-gradient(oklch(70% 0.1 30), blue) }
+        \\.legacy { background-image: linear-gradient(90deg, hsl(0 100% 50%), rgb(0 0 255), #fff) }
+        \\.calc { background-image: linear-gradient(red calc(50% - 10px), blue calc(10px + 25%)) }
+        \\.radial { background-image: radial-gradient(circle in lab, red, 20%, blue) }
+        \\.conic { background-image: conic-gradient(in srgb-linear from 90deg, red, 25%, blue) }
+        \\.bad { background-image: linear-gradient(in oklab longer hue, red, blue) }
+        \\.twohints { background-image: linear-gradient(red, 20%, 30%, blue) }
+        \\.lasthint { background-image: linear-gradient(red, blue, 30%) }
+    );
+    const hue = app.class("hue").box.backgrounds.?[0].image.linear;
+    try std.testing.expectEqual(style.paint.Corner.bottom_left, hue.to_corner.?);
+    try std.testing.expectEqual(style.paint.Interpolation{ .space = .oklch, .hue = .longer }, hue.interpolation);
+    try std.testing.expectEqual(45, app.class("after").box.backgrounds.?[0].image.linear.angle);
+    try std.testing.expectEqual(style.paint.ColorSpace.hsl, app.class("after").box.backgrounds.?[0].image.linear.interpolation.space);
+    // A color past sRGB's legacy syntax mixes in Oklab by default, and
+    // legacy colors in sRGB.
+    try std.testing.expectEqual(style.paint.Interpolation.oklab, app.class("modern").box.backgrounds.?[0].image.linear.interpolation);
+    try std.testing.expectEqual(style.paint.Interpolation.srgb, app.class("legacy").box.backgrounds.?[0].image.linear.interpolation);
+    const calc = app.class("calc").box.backgrounds.?[0].image.linear.stops;
+    try std.testing.expectEqual(style.Distance{ .px = -10, .percent = 0.5 }, calc[0].at.?);
+    try std.testing.expectEqual(style.Distance{ .px = 10, .percent = 0.25 }, calc[1].at.?);
+    const radial = app.class("radial").box.backgrounds.?[0].image.radial;
+    try std.testing.expectEqual(style.paint.ColorSpace.lab, radial.interpolation.space);
+    try std.testing.expectEqual(style.Stop.hint(.share(0.2)), radial.stops[1]);
+    const conic = app.class("conic").box.backgrounds.?[0].image.conic;
+    try std.testing.expectEqual(90, conic.from);
+    try std.testing.expectEqual(style.paint.ColorSpace.srgb_linear, conic.interpolation.space);
+    try std.testing.expect(conic.stops[1].is_hint);
+    // A hue method needs a polar space, a hint stands alone between two
+    // color stops, and none comes last.
     try std.testing.expectEqual(3, app.unmapped.len);
-    for (app.unmapped) |entry| try std.testing.expectEqual(Unmapped.Reason.value, entry.reason);
 }
 
 test "background takes a color or none, and resets a gradient under it" {

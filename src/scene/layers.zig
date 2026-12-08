@@ -25,6 +25,7 @@ const scene = @import("../scene.zig");
 const style = @import("../style.zig");
 const Atlas = @import("../text/Atlas.zig");
 const Store = @import("../image/Store.zig");
+const css_color = @import("../css/color.zig");
 const Tape = @import("../Tape.zig");
 const Wake = @import("../input/Wake.zig");
 const Rect = geometry.Rect;
@@ -207,13 +208,19 @@ pub fn appendLayer(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pi
     const down = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);
 
     var level: Store.Level = undefined;
+    var expanded: Expanded = undefined;
+    var expansion: ?*const Expanded = null;
     if (picture != null) {
         const scale = pictures.target.scale;
         level = try pictures.target.images.uploadFor(gpa, pictures.atlas, picture_index, tile.w * scale, tile.h * scale, pictures.target) orelse return null;
         const columns, const rows = level.tileCounts();
         try records.ensureTotalCapacity(gpa, records.items.len + @as(usize, across.count) * down.count * columns * rows);
     } else {
-        const stops = stopsOf(layer.image).len;
+        if (Expanded.isNeeded(layer.image)) {
+            expanded.fill(layer.image, .{ .x = 0, .y = 0, .w = tile.w, .h = tile.h });
+            expansion = &expanded;
+        }
+        const stops = if (expansion) |found| found.len else stopsOf(layer.image).len;
         try records.ensureTotalCapacity(gpa, records.items.len + @as(usize, across.count) * down.count * @max(stops, 2));
     }
 
@@ -231,7 +238,7 @@ pub fn appendLayer(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pi
                 appendPicture(records, level, rect, shown, painted, radii);
             } else {
                 var pieces: [4]Piece = undefined;
-                try appendGradient(gpa, records, layer.image, rect, piecesOf(shown, painted, radii, &pieces));
+                try appendGradient(gpa, records, layer.image, rect, piecesOf(shown, painted, radii, &pieces), expansion);
             }
             drawn = if (drawn) |inside| hull(inside, shown) else shown;
         }
@@ -451,16 +458,18 @@ pub fn place(stops: []const style.Stop, basis: f32, out: []f32) []f32 {
 }
 
 /// Appends the ramps of a gradient whose tile is `tile`, drawn in
-/// `pieces`, as `piecesOf` gives them. Room for the ramps of one piece is
-/// there already.
-fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.paint.Image, tile: Rect, pieces: []const Piece) Allocator.Error!void {
+/// `pieces`, as `piecesOf` gives them, between the stops of `expansion`
+/// when the gradient has one, and between its own otherwise. Room for the
+/// ramps of one piece is there already.
+fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.paint.Image, tile: Rect, pieces: []const Piece, expansion: ?*const Expanded) Allocator.Error!void {
     const stops = stopsOf(image);
     if (stops.len == 0) return;
+    const count = if (expansion) |found| found.len else stops.len;
     // `appendLayer` makes room for one piece of each tile. A tile split in
     // pieces needs more, and this asks with the call `appendLayer` makes,
     // since a new call of `ensureUnusedCapacity` took it out of line in
     // `paintText` and cost the benchmark's `small text` 1.8%.
-    if (pieces.len > 1) try records.ensureTotalCapacity(gpa, records.items.len + pieces.len * @max(stops.len, 2));
+    if (pieces.len > 1) try records.ensureTotalCapacity(gpa, records.items.len + pieces.len * @max(count, 2));
     var positions: [max_stops]f32 = undefined;
     var shape: Record.Ramp.Shape = undefined;
     var origin: geometry.Point = undefined;
@@ -473,9 +482,10 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
         .linear => |g| {
             shape = .linear;
             repeating = g.repeating;
-            const radians = g.angle * (std.math.tau / 360.0);
+            angle = g.angleIn(tile.w, tile.h);
+            const radians = angle * (std.math.tau / 360.0);
             const direction: geometry.Point = .{ .x = @sin(radians), .y = -@cos(radians) };
-            const line = @max(@abs(tile.w * direction.x) + @abs(tile.h * direction.y), 1e-3);
+            const line = lineLength(direction, tile);
             placed = place(stops, line, &positions);
             const first, const period = periodOf(placed, repeating);
             if (repeating) {
@@ -488,7 +498,6 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
                 origin = .{ .x = tile.x, .y = tile.y };
                 size = .{ tile.w, tile.h };
             }
-            angle = g.angle;
         },
         .radial => |g| {
             shape = .radial;
@@ -512,48 +521,281 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
         },
         .none, .picture, .url => unreachable,
     }
-    if (repeating) {
-        const first, const period = periodOf(placed, true);
-        for (placed) |*at| at.* = (at.* - first) / period;
+    const first, const period = periodOf(placed, repeating);
+    const ramp: RampOf = .{ .shape = shape, .repeating = repeating, .origin = origin, .size = size, .angle = angle, .first = first, .period = period };
+    if (expansion) |found| {
+        ramp.append(records, pieces, found.at[0..found.len], found.colors[0..found.len]);
+    } else {
+        ramp.append(records, pieces, placed, stops);
     }
-    for (pieces) |piece| {
-        const relative: geometry.Point = .{ .x = origin.x - piece.rect.x, .y = origin.y - piece.rect.y };
-        if (placed.len == 1) {
-            records.appendAssumeCapacity(.ramp(piece.rect, piece.radii, .{
-                .shape = shape,
-                .extends_before = true,
-                .extends_after = true,
-                .origin = relative,
-                .size = size,
-                .angle = angle,
-                .range = .{ placed[0], placed[0] },
-                .from = stops[0].color,
-                .to = stops[0].color,
-                .cut = piece.cut,
-            }));
-            continue;
-        }
-        const last = placed.len - 2;
-        for (0..placed.len - 1) |i| {
-            const extends_before = i == 0 and !repeating;
-            const extends_after = i == last and !repeating;
-            // A span between two stops at one place draws nothing.
-            if (placed[i + 1] <= placed[i] and !extends_before and !extends_after) continue;
-            records.appendAssumeCapacity(.ramp(piece.rect, piece.radii, .{
-                .shape = shape,
-                .repeating = repeating,
-                .extends_before = extends_before,
-                .extends_after = extends_after,
-                .origin = relative,
-                .size = size,
-                .angle = angle,
-                .range = .{ clampRange(placed[i]), clampRange(placed[i + 1]) },
-                .from = stops[i].color,
-                .to = stops[i + 1].color,
-                .cut = piece.cut,
-            }));
+}
+
+/// The parts of every ramp of one tile of a gradient: its shape, where it
+/// is, and its period when it repeats.
+const RampOf = struct {
+    shape: Record.Ramp.Shape,
+    repeating: bool,
+    /// As `Record.Ramp.origin` has it, from the segment's origin.
+    origin: geometry.Point,
+    size: [2]f32,
+    angle: f32,
+    first: f32,
+    period: f32,
+
+    /// Appends the ramps between each two of the stops at `placed`, whose
+    /// colors are `colors`, a slice of `style.Stop` or of colors, to each
+    /// of `pieces`. A repeating gradient's places are taken into its
+    /// period.
+    fn append(ramp: RampOf, records: *std.ArrayList(Record), pieces: []const Piece, placed: []const f32, colors: anytype) void {
+        for (pieces) |piece| {
+            const relative: geometry.Point = .{ .x = ramp.origin.x - piece.rect.x, .y = ramp.origin.y - piece.rect.y };
+            if (placed.len == 1) {
+                records.appendAssumeCapacity(.ramp(piece.rect, piece.radii, .{
+                    .shape = ramp.shape,
+                    .extends_before = true,
+                    .extends_after = true,
+                    .origin = relative,
+                    .size = ramp.size,
+                    .angle = ramp.angle,
+                    .range = .{ ramp.at(placed[0]), ramp.at(placed[0]) },
+                    .from = colorOf(colors[0]),
+                    .to = colorOf(colors[0]),
+                    .cut = piece.cut,
+                }));
+                continue;
+            }
+            const last = placed.len - 2;
+            for (0..placed.len - 1) |i| {
+                const extends_before = i == 0 and !ramp.repeating;
+                const extends_after = i == last and !ramp.repeating;
+                // A span between two stops at one place draws nothing.
+                if (placed[i + 1] <= placed[i] and !extends_before and !extends_after) continue;
+                records.appendAssumeCapacity(.ramp(piece.rect, piece.radii, .{
+                    .shape = ramp.shape,
+                    .repeating = ramp.repeating,
+                    .extends_before = extends_before,
+                    .extends_after = extends_after,
+                    .origin = relative,
+                    .size = ramp.size,
+                    .angle = ramp.angle,
+                    .range = .{ clampRange(ramp.at(placed[i])), clampRange(ramp.at(placed[i + 1])) },
+                    .from = colorOf(colors[i]),
+                    .to = colorOf(colors[i + 1]),
+                    .cut = piece.cut,
+                }));
+            }
         }
     }
+
+    /// A stop's place in the ramp's period, for a repeating gradient.
+    fn at(ramp: RampOf, placed: f32) f32 {
+        return if (ramp.repeating) (placed - ramp.first) / ramp.period else placed;
+    }
+
+    fn colorOf(item: anytype) geometry.Color {
+        return if (@TypeOf(item) == style.Stop) item.color else item;
+    }
+};
+
+/// How long a linear gradient's line is across `tile` when it points along
+/// `direction`, a unit vector: as long as the corners farthest along it
+/// need, as css-images-3 §linear-gradient-syntax measures it.
+fn lineLength(direction: geometry.Point, tile: Rect) f32 {
+    return @max(@abs(tile.w * direction.x) + @abs(tile.h * direction.y), 1e-3);
+}
+
+/// The stops a gradient paints between when it mixes colors in another way
+/// than a ramp draws them, which is straight in sRGB with alpha multiplied
+/// in: in another color space (css-color-4 §12), or past a transition hint
+/// (css-images-4 §color-transition-hint). Between two of its stops it puts
+/// stops as close as a ramp's straight line needs to follow the curve the
+/// colors take within `tolerance` of a step of 255 in each channel, as
+/// WebKit and Blink turn a hint into nine stops, but as many as the curve
+/// asks for. The places are as `place` gives them, from 0 to 1 along the
+/// gradient.
+const Expanded = struct {
+    colors: [max_expanded]geometry.Color,
+    at: [max_expanded]f32,
+    len: usize,
+
+    /// The most stops one gradient expands to, which `fill` keeps to by
+    /// halving each span fewer times when there are many.
+    const max_expanded = 256;
+    /// How many times a span is halved at most.
+    const max_depth = 6;
+    /// How far a ramp's straight line may stray from the curve, in steps of
+    /// 255 in a channel.
+    const tolerance = 0.5;
+
+    /// Whether the gradient needs its stops expanded: it mixes in another
+    /// space than sRGB, or it has a hint.
+    fn isNeeded(image: style.paint.Image) bool {
+        const space = switch (image) {
+            .linear => |g| g.interpolation.space,
+            .radial => |g| g.interpolation.space,
+            .conic => |g| g.interpolation.space,
+            .none, .picture, .url => return false,
+        };
+        if (space != .srgb) return true;
+        for (stopsOf(image)) |stop| {
+            if (stop.is_hint) return true;
+        }
+        return false;
+    }
+
+    /// Expands the stops of `image`, a gradient, over a tile the size of
+    /// `tile`, whose size gives a place in pixels its share.
+    fn fill(expanded: *Expanded, image: style.paint.Image, tile: Rect) void {
+        const stops = stopsOf(image);
+        const interpolation: style.paint.Interpolation, const basis: f32 = switch (image) {
+            .linear => |g| linear: {
+                const radians = g.angleIn(tile.w, tile.h) * (std.math.tau / 360.0);
+                break :linear .{ g.interpolation, lineLength(.{ .x = @sin(radians), .y = -@cos(radians) }, tile) };
+            },
+            .radial => |g| .{ g.interpolation, radiiOf(g, .{ .x = tile.x + g.center.x.resolve(tile.w), .y = tile.y + g.center.y.resolve(tile.h) }, tile)[0] },
+            .conic => |g| .{ g.interpolation, 360 },
+            .none, .picture, .url => unreachable,
+        };
+        var positions: [max_stops]f32 = undefined;
+        const placed = place(stops, basis, &positions);
+        const method: css_color.Method = .{ .space = spaceOf(interpolation.space), .hue = @fromBackingInt(@backingInt(interpolation.hue)) };
+        // Each span may be halved as often as leaves room for every span.
+        const spans = @max(placed.len, 2) - 1;
+        const room = (max_expanded - placed.len) / spans;
+        const depth: u32 = @min(max_depth, std.math.log2_int(usize, @max(room, 1)));
+        expanded.len = 0;
+        var previous: ?usize = null;
+        var hint: ?f32 = null;
+        for (stops[0..placed.len], placed, 0..) |stop, at, i| {
+            if (stop.is_hint) {
+                hint = at;
+                continue;
+            }
+            if (previous) |p| if (at > placed[p]) {
+                const mix: Mix = .{ .from = .fromColor(stops[p].color), .to = .fromColor(stop.color), .method = method, .hint = if (hint) |h| (h - placed[p]) / (at - placed[p]) else null };
+                expanded.between(mix, placed[p], at, depth);
+            };
+            expanded.add(stop.color, at);
+            previous = i;
+            hint = null;
+        }
+    }
+
+    /// Puts the stops between two color stops at `start` and `end`, as
+    /// `mix` mixes their colors, past a stop at `start` already there,
+    /// halving the span at most `depth` times.
+    fn between(expanded: *Expanded, mix: Mix, start: f32, end: f32, depth: u32) void {
+        if (mix.hint) |h| {
+            // A hint at a stop changes color sharply there.
+            if (h <= 0) {
+                expanded.add(mix.at(1), start);
+                return;
+            }
+            if (h >= 1) {
+                expanded.add(mix.at(0), end);
+                return;
+            }
+        }
+        expanded.halve(mix, start, end, 0, mix.exact(0), 1, mix.exact(1), depth);
+    }
+
+    /// Puts the stops strictly between `low` and `high` of the span from
+    /// `start` to `end`, whose exact colors there are `c0` and `c1`,
+    /// halving the span where a straight line strays from the curve, at
+    /// most `depth` times more.
+    fn halve(expanded: *Expanded, mix: Mix, start: f32, end: f32, low: f32, c0: Premultiplied, high: f32, c1: Premultiplied, depth: u32) void {
+        if (depth == 0) return;
+        const q0 = premultiply(quantize(c0));
+        const q1 = premultiply(quantize(c1));
+        var is_close = true;
+        for ([_]f32{ 0.25, 0.5, 0.75 }) |q| {
+            const curve = mix.exact(low + (high - low) * q);
+            const line = q0 + (q1 - q0) * @as(Premultiplied, @splat(q));
+            if (@reduce(.Max, @abs(curve - line)) * 255 > tolerance) {
+                is_close = false;
+                break;
+            }
+        }
+        if (is_close) return;
+        const middle = (low + high) / 2;
+        const color = mix.exact(middle);
+        expanded.halve(mix, start, end, low, c0, middle, color, depth - 1);
+        expanded.add(quantize(color), start + (end - start) * middle);
+        expanded.halve(mix, start, end, middle, color, high, c1, depth - 1);
+    }
+
+    fn add(expanded: *Expanded, color: geometry.Color, at: f32) void {
+        if (expanded.len == max_expanded) return;
+        expanded.colors[expanded.len] = color;
+        expanded.at[expanded.len] = at;
+        expanded.len += 1;
+    }
+
+    /// A color from 0 to 1 in each channel with its alpha multiplied in.
+    const Premultiplied = @Vector(4, f32);
+
+    fn premultiply(color: geometry.Color) Premultiplied {
+        const alpha: f32 = @as(f32, @floatFromInt(color.a)) / 255;
+        return .{ @as(f32, @floatFromInt(color.r)) / 255 * alpha, @as(f32, @floatFromInt(color.g)) / 255 * alpha, @as(f32, @floatFromInt(color.b)) / 255 * alpha, alpha };
+    }
+
+    /// The nearest color of 8 bits a channel to `color`.
+    fn quantize(color: Premultiplied) geometry.Color {
+        const alpha = color[3];
+        if (!(alpha > 0)) return .transparent;
+        const byte = struct {
+            fn of(v: f32) u8 {
+                return @round(std.math.clamp(v, 0, 1) * 255);
+            }
+        }.of;
+        return .{ .r = byte(color[0] / alpha), .g = byte(color[1] / alpha), .b = byte(color[2] / alpha), .a = byte(alpha) };
+    }
+
+    /// How two stops' colors mix along the span between them.
+    const Mix = struct {
+        from: css_color.Absolute,
+        to: css_color.Absolute,
+        method: css_color.Method,
+        /// Where a hint stands, as a share of the span, or null.
+        hint: ?f32,
+
+        /// The color at `u` of the span, mixed in the method's space and
+        /// cut into sRGB's gamut a channel at a time, with its alpha
+        /// multiplied in.
+        fn exact(mix: Mix, u: f32) Premultiplied {
+            const mixed = css_color.interpolate(mix.from, mix.to, mix.method, mix.weight(u));
+            const srgb = mixed.convert(.srgb);
+            const alpha: f32 = @floatCast(std.math.clamp(mixed.alpha, 0, 1));
+            const channel = struct {
+                fn of(v: f64) f32 {
+                    return @floatCast(std.math.clamp(v, 0, 1));
+                }
+            }.of;
+            const c = srgb.components;
+            return .{ channel(c[0]) * alpha, channel(c[1]) * alpha, channel(c[2]) * alpha, alpha };
+        }
+
+        fn at(mix: Mix, u: f32) geometry.Color {
+            return quantize(mix.exact(u));
+        }
+
+        /// How much of the second color there is at `u`, as a hint bends
+        /// the line: `u` raised to the power that takes the hint to one
+        /// half (css-images-4 §coloring-gradient-line).
+        fn weight(mix: Mix, u: f32) f64 {
+            const h = mix.hint orelse return u;
+            if (!(u > 0)) return 0;
+            if (!(u < 1)) return 1;
+            return std.math.pow(f64, u, @log(0.5) / @log(@as(f64, h)));
+        }
+    };
+};
+
+/// The color space of css/color.zig that a gradient's space names.
+fn spaceOf(space: style.paint.ColorSpace) css_color.Space {
+    return switch (space) {
+        inline else => |tag| @field(css_color.Space, @tagName(tag)),
+    };
 }
 
 /// Where a repeating gradient's period starts and how long it is, or 0 and
@@ -696,6 +938,78 @@ test tilesAlong {
     // `space` puts whole tiles at both ends with the space between them.
     try testing.expectEqual(Tiles{ .first = 0, .step = 35, .count = 3 }, tilesAlong(.space, 0, 100, 0, 30, 0, 100));
     try testing.expectEqual(Tiles{ .first = 30, .step = 20, .count = 1 }, tilesAlong(.no_repeat, 0, 100, 30, 20, 0, 100));
+}
+
+/// The color the ramps of `records`, a gradient drawn across one tile from
+/// left to right, give at `t` along it, mixed as a renderer mixes a ramp's
+/// two colors, straight in sRGB with alpha multiplied in.
+fn rampColorAt(records: []const Record, t: f32) [4]f32 {
+    for (records) |record| {
+        const ramp = record.rampOf();
+        if (t < ramp.range[0] or t > ramp.range[1]) continue;
+        const share = if (ramp.range[1] > ramp.range[0]) (t - ramp.range[0]) / (ramp.range[1] - ramp.range[0]) else 0;
+        const from = Expanded.premultiply(ramp.from);
+        const to = Expanded.premultiply(ramp.to);
+        const mixed = from + (to - from) * @as(Expanded.Premultiplied, @splat(share));
+        return .{ mixed[0] * 255, mixed[1] * 255, mixed[2] * 255, mixed[3] * 255 };
+    }
+    return @splat(-1);
+}
+
+/// The records of one layer of `image` over a box of 100 by 10.
+fn gradientRecords(records: *std.ArrayList(Record), image: style.paint.Image) !void {
+    var target: scene.Scene = .{};
+    const box: Rect = .{ .x = 0, .y = 0, .w = 100, .h = 10 };
+    _ = try appendLayer(testing.allocator, records, .{ .target = &target, .atlas = undefined }, .of(box, .{}, .{}, .{}), .{ .image = image });
+}
+
+test "a gradient in oklch mixes its colors in Oklch, round the hue the shorter way, and one in sRGB straight" {
+    const stops = [_]style.Stop{ .{ .color = .rgb(0xff0000) }, .{ .color = .rgb(0x0000ff) } };
+    var in_oklch: std.ArrayList(Record) = .empty;
+    defer in_oklch.deinit(testing.allocator);
+    try gradientRecords(&in_oklch, .{ .linear = .{ .angle = 90, .stops = &stops, .interpolation = .{ .space = .oklch } } });
+    var in_srgb: std.ArrayList(Record) = .empty;
+    defer in_srgb.deinit(testing.allocator);
+    try gradientRecords(&in_srgb, .{ .linear = .{ .angle = 90, .stops = &stops } });
+    try testing.expectEqual(1, in_srgb.items.len);
+
+    // css-color-4 §12 gives each color as Oklch's mix of the two, its hue
+    // the shorter way round, from 29 degrees down through 326, cut into
+    // sRGB's gamut a channel at a time.
+    for ([_]f32{ 0.5, 0.25, 0.8 }) |t| {
+        const want = css_color.interpolate(.fromColor(.rgb(0xff0000)), .fromColor(.rgb(0x0000ff)), .{ .space = .oklch }, t).convert(.srgb);
+        const got = rampColorAt(in_oklch.items, t);
+        for (0..3) |i| try testing.expectApproxEqAbs(@as(f32, @floatCast(std.math.clamp(want.components[i], 0, 1) * 255)), got[i], 1.5);
+    }
+    // The middle is a magenta far from sRGB's purple, half of each.
+    const middle = rampColorAt(in_oklch.items, 0.5);
+    try testing.expectApproxEqAbs(186, middle[0], 1);
+    try testing.expectApproxEqAbs(0, middle[1], 1);
+    try testing.expectApproxEqAbs(194, middle[2], 1);
+    // sRGB's middle is half of each.
+    try testing.expectApproxEqAbs(127.5, rampColorAt(in_srgb.items, 0.5)[0], 0.01);
+
+    // The longer way round goes through green.
+    var longer: std.ArrayList(Record) = .empty;
+    defer longer.deinit(testing.allocator);
+    try gradientRecords(&longer, .{ .linear = .{ .angle = 90, .stops = &stops, .interpolation = .{ .space = .oklch, .hue = .longer } } });
+    const green = rampColorAt(longer.items, 0.5);
+    try testing.expect(green[1] > green[0] and green[1] > green[2]);
+}
+
+test "a transition hint bends the mix so that the two colors are half and half at the hint" {
+    const stops = [_]style.Stop{ .{ .color = .rgb(0x000000) }, .hint(.share(0.2)), .{ .color = .rgb(0xffffff) } };
+    var records: std.ArrayList(Record) = .empty;
+    defer records.deinit(testing.allocator);
+    try gradientRecords(&records, .{ .linear = .{ .angle = 90, .stops = &stops } });
+    try testing.expect(records.items.len > 2);
+    // At the hint, half of each; past it, the curve css-images-4
+    // §coloring-gradient-line gives, t raised to log(0.5) over log(0.2).
+    try testing.expectApproxEqAbs(127.5, rampColorAt(records.items, 0.2)[0], 1.5);
+    const exponent = @log(0.5) / @log(0.2);
+    for ([_]f32{ 0.05, 0.5, 0.9 }) |t| {
+        try testing.expectApproxEqAbs(std.math.pow(f32, t, exponent) * 255, rampColorAt(records.items, t)[0], 1.5);
+    }
 }
 
 test tileSize {

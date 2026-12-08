@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Gradients from a sheet read at run time with the parts css-images-3 and
+   -4 add to a line's stops: a line to each corner of a box twice as wide
+   as tall, transition hints, stops at a calc() of a length and a
+   percentage, and the repeating forms of all three kinds with hints. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 10px; gap: 10px; width: 400px }
+.tile { width: 120px; height: 60px }
+.corner-tr { background-image: linear-gradient(to top right, #1e3a8a 50%, #fbbf24 50%) }
+.corner-bl { background-image: linear-gradient(to left bottom, #be123c, #fef3c7) }
+.hint { background-image: linear-gradient(90deg, #000000, 20%, #ffffff) }
+.hints { background-image: linear-gradient(90deg, #dc2626, 80%, #2563eb 50%, 60%, #16a34a) }
+.calc { background-image: linear-gradient(90deg, #7c3aed calc(50% - 20px), #f59e0b calc(50% + 20px)) }
+.radial-hint { background-image: radial-gradient(circle closest-side, #0f172a, 25%, #e2e8f0) }
+.repeat-line { background-image: repeating-linear-gradient(90deg in oklch, #ef4444, 3px, #3b82f6 20px) }
+.repeat-radial { background-image: repeating-radial-gradient(circle, #14b8a6, 4px, #fafafa 16px) }
+.repeat-conic { background-image: repeating-conic-gradient(from 10deg, #f43f5e 0deg, 20deg, #fde68a 45deg) }
+</style>
+<div class="page">
+  <div class="tile corner-tr"></div>
+  <div class="tile corner-bl"></div>
+  <div class="tile hint"></div>
+  <div class="tile hints"></div>
+  <div class="tile calc"></div>
+  <div class="tile radial-hint"></div>
+  <div class="tile repeat-line"></div>
+  <div class="tile repeat-radial"></div>
+  <div class="tile repeat-conic"></div>
+</div>

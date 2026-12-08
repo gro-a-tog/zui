@@ -143,10 +143,69 @@ pub const Position = struct {
 /// A color of a gradient, and where along it the color is. A stop with no
 /// position goes half way between its neighbors, the first at the start and
 /// the last at the end, as css-images-3 §color-stop-fixup places it.
+///
+/// A stop that `is_hint` is a transition hint of css-images-4
+/// §color-transition-hint, made with `hint`: no color of its own, and where
+/// between the color stops on each side of it their colors mix half and
+/// half. It always has a place, and never comes first or last.
 pub const Stop = struct {
     color: Color,
     at: ?Distance = null,
+    is_hint: bool = false,
+
+    /// A transition hint at `at`.
+    pub fn hint(at: Distance) Stop {
+        return .{ .color = .transparent, .at = at, .is_hint = true };
+    }
 };
+
+/// A color space that a gradient mixes its colors in, as css-color-4 §12.1
+/// names the spaces of `<color-interpolation-method>`.
+pub const ColorSpace = enum(u4) {
+    srgb,
+    srgb_linear,
+    display_p3,
+    display_p3_linear,
+    a98_rgb,
+    prophoto_rgb,
+    rec2020,
+    xyz_d50,
+    xyz_d65,
+    lab,
+    lch,
+    oklab,
+    oklch,
+    hsl,
+    hwb,
+
+    /// Whether one of its components is a hue, which `HueMethod` turns.
+    pub fn isPolar(color_space: ColorSpace) bool {
+        return switch (color_space) {
+            .lch, .oklch, .hsl, .hwb => true,
+            else => false,
+        };
+    }
+};
+
+/// Which way a hue goes round between two colors, as css-color-4 §12.4
+/// names the ways.
+pub const HueMethod = enum(u2) { shorter, longer, increasing, decreasing };
+
+/// How a gradient mixes the colors between two stops: in a color space,
+/// premultiplied by alpha, a hue going round as `hue` says, as css-color-4
+/// §12 interpolates. A gradient whose colors are all of sRGB's legacy
+/// syntax mixes them in sRGB, and one with any other in Oklab, as
+/// css-images-4 §coloring-gradient-line has it.
+pub const Interpolation = struct {
+    space: ColorSpace = .srgb,
+    hue: HueMethod = .shorter,
+
+    pub const srgb: Interpolation = .{};
+    pub const oklab: Interpolation = .{ .space = .oklab };
+};
+
+/// A corner of a box, which a linear gradient may point to.
+pub const Corner = enum(u2) { top_left, top_right, bottom_right, bottom_left };
 
 /// A gradient along a line, as `linear-gradient()` of css-images-3: the
 /// line runs through the center of its box at `angle`, and is as long as it
@@ -156,10 +215,30 @@ pub const Linear = struct {
     /// Where the line points, in degrees clockwise from up, as
     /// `style.Gradient.angle`.
     angle: f32 = 180,
+    /// The corner the line points to, as `to top right` names one, in
+    /// place of `angle`, or null.
+    to_corner: ?Corner = null,
     stops: []const Stop,
     /// Whether the stops repeat past the last one, as
     /// `repeating-linear-gradient()`.
     repeating: bool = false,
+    interpolation: Interpolation = .srgb,
+
+    /// Where the line points in a box of `width` by `height`, in degrees
+    /// clockwise from up: `angle`, or for a corner the angle that points
+    /// into the corner's quarter at right angles to the line through the
+    /// two corners beside it, as css-images-3 §linear-gradient-syntax
+    /// turns `to top right`.
+    pub fn angleIn(linear: Linear, width: f32, height: f32) f32 {
+        const corner = linear.to_corner orelse return linear.angle;
+        const across = std.math.radiansToDegrees(std.math.atan2(height, width));
+        return switch (corner) {
+            .top_right => across,
+            .bottom_right => 180 - across,
+            .bottom_left => 180 + across,
+            .top_left => 360 - across,
+        };
+    }
 };
 
 /// How far a radial gradient's ending shape reaches, as css-images-3
@@ -181,6 +260,7 @@ pub const Radial = struct {
     center: Position = .center,
     stops: []const Stop,
     repeating: bool = false,
+    interpolation: Interpolation = .srgb,
 };
 
 /// A gradient around a point, as `conic-gradient()` of css-images-4: the
@@ -190,6 +270,7 @@ pub const Conic = struct {
     center: Position = .center,
     stops: []const Stop,
     repeating: bool = false,
+    interpolation: Interpolation = .srgb,
 };
 
 /// What a background layer or a mask draws.
@@ -405,6 +486,20 @@ pub const Blend = enum(u4) {
     difference,
     exclusion,
 };
+
+test "a line to a corner points into its quarter at right angles to the diagonal through the corners beside it" {
+    const stops = [_]Stop{ .{ .color = .rgb(0) }, .{ .color = .rgb(0) } };
+    // In a square, the corners are at 45 degrees from the sides.
+    try std.testing.expectApproxEqAbs(45, (Linear{ .to_corner = .top_right, .stops = &stops }).angleIn(100, 100), 1e-4);
+    // In a box twice as wide as it is tall, the line to the top right is
+    // closer to up than the diagonal is.
+    const across = std.math.radiansToDegrees(std.math.atan2(@as(f32, 1), 2));
+    try std.testing.expectApproxEqAbs(across, (Linear{ .to_corner = .top_right, .stops = &stops }).angleIn(200, 100), 1e-4);
+    try std.testing.expectApproxEqAbs(180 - across, (Linear{ .to_corner = .bottom_right, .stops = &stops }).angleIn(200, 100), 1e-4);
+    try std.testing.expectApproxEqAbs(180 + across, (Linear{ .to_corner = .bottom_left, .stops = &stops }).angleIn(200, 100), 1e-4);
+    try std.testing.expectApproxEqAbs(360 - across, (Linear{ .to_corner = .top_left, .stops = &stops }).angleIn(200, 100), 1e-4);
+    try std.testing.expectEqual(30, (Linear{ .angle = 30, .stops = &stops }).angleIn(200, 100));
+}
 
 test "a distance adds its pixels to its share of the basis" {
     try std.testing.expectEqual(30, (Distance{ .px = 10, .percent = 0.25 }).resolve(80));

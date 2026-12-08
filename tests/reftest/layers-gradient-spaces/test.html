@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Gradients from a sheet read at run time that mix their colors in a color
+   space of css-color-4: Oklch the shorter and the longer way round, Oklab,
+   Lab, HSL and linear sRGB, a radial and a conic one, and a color past
+   sRGB's legacy syntax, which mixes in Oklab by default. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 10px; gap: 10px; width: 400px }
+.tile { width: 120px; height: 60px }
+.oklch { background-image: linear-gradient(90deg in oklch, #ff0000, #0000ff) }
+.longer { background-image: linear-gradient(90deg in oklch longer hue, #ff0000, #0000ff) }
+.oklab { background-image: linear-gradient(in oklab 90deg, #ffff00, #0000ff) }
+.lab { background-image: linear-gradient(90deg in lab, #00ff00, #ff00ff, #000000) }
+.hsl { background-image: linear-gradient(90deg in hsl increasing hue, #ff0000, #00ffff) }
+.linear { background-image: linear-gradient(90deg in srgb-linear, #000000, #ffffff) }
+.radial { background-image: radial-gradient(circle in oklch, #fde047, #7c3aed 70%) }
+.conic { background-image: conic-gradient(in oklch from 0deg, #ef4444, #22c55e, #3b82f6, #ef4444) }
+.modern { background-image: linear-gradient(90deg, oklch(0.7 0.2 30), #0000ff) }
+</style>
+<div class="page">
+  <div class="tile oklch"></div>
+  <div class="tile longer"></div>
+  <div class="tile oklab"></div>
+  <div class="tile lab"></div>
+  <div class="tile hsl"></div>
+  <div class="tile linear"></div>
+  <div class="tile radial"></div>
+  <div class="tile conic"></div>
+  <div class="tile modern"></div>
+</div>
