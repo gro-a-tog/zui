@@ -80,6 +80,7 @@ const classes = @import("../classes.zig");
 const Diagnostics = @import("../Diagnostics.zig");
 const grid = @import("../../layout/grid.zig");
 const Index = @import("../match/Index.zig");
+const MovingLayers = @import("MovingLayers.zig");
 const scope = @import("../match/scope.zig");
 const properties = @import("../properties.zig");
 const query = @import("../query.zig");
@@ -150,6 +151,9 @@ templates: std.ArrayList(*const grid.Template) = .empty,
 /// The background layers and masks that styles composed from their
 /// longhands, kept while the sheet stands, as `templates` keeps grids.
 painted: std.ArrayList([]const style.Background) = .empty,
+/// The layers of elements whose layers change after the first ones they
+/// painted, each element's in a pair of lists of its own.
+moving: MovingLayers = .{},
 /// The `@media` and `@container` rules, and the innermost of them around
 /// each rule.
 gates: query.Gates = .{},
@@ -498,6 +502,7 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     rules.templates.deinit(gpa);
     for (rules.painted.items) |layers| gpa.free(layers);
     rules.painted.deinit(gpa);
+    rules.moving.deinit(gpa);
     if (rules.one_class) |*one| one.deinit(gpa);
     gpa.free(rules.ranks);
     gpa.free(rules.runs);

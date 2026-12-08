@@ -1013,6 +1013,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     if (!motions.isMoving(now)) return;
     const gpa = core.gpa;
     styles.pass +%= 1;
+    styles.resolver.trim();
     if (styles.customs.isFull() or styles.resolver.isFull()) {
         try styles.forgetCustoms(core);
         try styles.restyleAll(core);
@@ -1024,7 +1025,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
         const running = motions.running.items[i];
         const hint = if (motions.showed.get(running.element)) |showed| showed.node else null;
         const element = movingElement(core, running.element, running.view, hint) orelse {
-            motions.dropElement(gpa, running.element);
+            motions.dropElement(gpa, &styles.customs, running.element);
             i = 0;
             continue;
         };
@@ -1041,7 +1042,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
             continue;
         }
         const element = movingElement(core, animated.element, animated.view, animated.node) orelse {
-            motions.dropElement(gpa, animated.element);
+            motions.dropElement(gpa, &styles.customs, animated.element);
             i = 0;
             continue;
         };

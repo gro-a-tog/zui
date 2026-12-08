@@ -282,6 +282,11 @@ pub fn compute(syntax: Syntax, tokens: []const Token, source: []const u8) Comput
     if (!reader.isEnd()) return .invalid;
     const resolved = value.resolve(table.nodes[0..table.len], .{}, accepts) orelse {
         if (syntax == .length_percentage) {
+            // A percentage alone computes to itself, which needs no basis.
+            switch (value) {
+                .numeric => |numeric| if (numeric.unit == .percent) return .{ .typed = .{ .length_percentage = .{ .px = 0, .percent = @floatCast(numeric.value) } } },
+                .calc => {},
+            }
             if (value.lengthPercentage(table.nodes[0..table.len], .{})) |mixed| {
                 return .{ .typed = .{ .length_percentage = .{ .px = @floatCast(mixed.length), .percent = @floatCast(mixed.fraction * 100) } } };
             }
@@ -342,6 +347,7 @@ test "a registered property's value computes to its canonical unit, and one its 
     try expectComputed(.integer, "1.5", null);
     try expectComputed(.percentage, "25%", "25%");
     try expectComputed(.length_percentage, "calc(50% - 4px)", "calc(-4px + 50%)");
+    try expectComputed(.length_percentage, "4e1%", "40%");
     try expectComputed(.color, "#ff000080", "#ff000080");
     try expectComputed(.color, "rgb(0 0 255)", "#0000ffff");
     try expectComputed(.color, "currentcolor", "currentcolor");
