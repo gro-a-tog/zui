@@ -130,9 +130,9 @@ const Board = struct {
 };
 
 fn printEnvelope(out: *Io.Writer, envelope: input.Envelope) Io.Writer.Error!void {
-    // What the compositor says of the window's state and displays prints on
-    // lines of their own, which the recipes that read the `window` lines
-    // leave out.
+    // What the compositor says of the window's state and displays, and the
+    // keyboard's layout, print on lines of their own, which the recipes that
+    // read the `window` lines leave out.
     switch (envelope.event) {
         .state => |state| return printState(out, envelope.window, state),
         .displays => |on| {
@@ -140,6 +140,7 @@ fn printEnvelope(out: *Io.Writer, envelope: input.Envelope) Io.Writer.Error!void
             for (on.slice()) |display| try out.print(" {d}", .{@backingInt(display)});
             return out.writeByte('\n');
         },
+        .keyboard_layout => |layout| return out.print("keyboard_layout {d}: {s}\n", .{ @backingInt(envelope.window), layout.name }),
         else => {},
     }
     try out.print("window {d}: ", .{@backingInt(envelope.window)});
@@ -210,7 +211,7 @@ fn printEnvelope(out: *Io.Writer, envelope: input.Envelope) Io.Writer.Error!void
         },
         .frame_ready => try out.writeAll("frame_ready"),
         .close_requested => try out.writeAll("close_requested"),
-        .state, .displays => unreachable,
+        .state, .displays, .keyboard_layout => unreachable,
     }
     try out.writeByte('\n');
 }
