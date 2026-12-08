@@ -123,9 +123,16 @@ viewport_rules: std.bit_set.Dynamic = .{},
 has_viewport: bool = false,
 /// The rules with a contextual application whose value may need the
 /// element's color scheme or the desktop's accent, which a change of the
-/// preferences restyles, and whether there is one.
+/// preferences restyles.
 scheme_rules: std.bit_set.Dynamic = .{},
-has_scheme: bool = false,
+/// Whether a custom property's value holds a system color or
+/// `light-dark()`, so that a `var()` may need the scheme.
+has_scheme_customs: bool = false,
+/// The rules of `viewport_rules` and of `scheme_rules`, whose values a
+/// change of the window's environment may change, which one bit for each
+/// element tests, and whether there is one.
+environment_rules: std.bit_set.Dynamic = .{},
+has_environment: bool = false,
 /// The rules with an application that a record of the element holds, such
 /// as a margin, a flex field or a containment, which a restyle of one
 /// element writes only through a restyle of its view.
@@ -485,9 +492,13 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     builder.viewport_rules = .{};
     errdefer rules.viewport_rules.deinit(gpa);
     rules.scheme_rules = builder.scheme_rules;
-    rules.has_scheme = builder.scheme_rules.count() != 0;
+    rules.has_scheme_customs = builder.has_scheme_customs;
     builder.scheme_rules = .{};
     errdefer rules.scheme_rules.deinit(gpa);
+    rules.environment_rules = try rules.viewport_rules.clone(gpa);
+    errdefer rules.environment_rules.deinit(gpa);
+    rules.environment_rules.setUnion(rules.scheme_rules);
+    rules.has_environment = rules.environment_rules.count() != 0;
     rules.record_rules = builder.record_rules;
     builder.record_rules = .{};
     errdefer rules.record_rules.deinit(gpa);
@@ -534,6 +545,7 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     gpa.free(rules.contextual);
     rules.viewport_rules.deinit(gpa);
     rules.scheme_rules.deinit(gpa);
+    rules.environment_rules.deinit(gpa);
     rules.record_rules.deinit(gpa);
     rules.starting_rules.deinit(gpa);
     gpa.free(rules.skipped);
@@ -606,6 +618,13 @@ pub fn needsViewport(rules: *const Rules, entry: u32) bool {
 /// of the preferences changes.
 pub fn needsScheme(rules: *const Rules, entry: u32) bool {
     return rules.contextual.len != 0 and rules.scheme_rules.isSet(rules.index.entries[entry].rule);
+}
+
+/// Whether entry `entry` has a contextual application whose value may
+/// need the size of the window, the element's color scheme or the
+/// desktop's accent.
+pub fn needsEnvironment(rules: *const Rules, entry: u32) bool {
+    return rules.contextual.len != 0 and rules.environment_rules.isSet(rules.index.entries[entry].rule);
 }
 
 /// Whether entry `entry` sets what a record of the element holds.

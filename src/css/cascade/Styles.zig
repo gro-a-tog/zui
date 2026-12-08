@@ -1100,7 +1100,7 @@ pub fn noteEnvironment(styles: *Styles, core: *Core) void {
     // A container query unit with no container measures the window, which
     // needs no layout to know, and so does a viewport length, and a color
     // that the preferred scheme or the accent picks.
-    if (styles.rules.scaled.len != 0 or styles.rules.has_viewport or styles.rules.has_scheme) _ = styles.requeryElements(core) catch core.invalidate(Core.root);
+    if (styles.rules.scaled.len != 0 or styles.rules.has_environment) _ = styles.requeryElements(core) catch core.invalidate(Core.root);
     styles.takeInMotions(core) catch core.invalidate(Core.root);
 }
 
@@ -1215,11 +1215,28 @@ fn requeryElements(styles: *Styles, core: *Core) Allocator.Error!bool {
     return has_restyled;
 }
 
-/// `hash` with what a color that follows the preferences reads of them:
-/// the color scheme the user prefers and the accent color.
-fn schemeHash(hash: u64, preferences: query.Preferences) u64 {
-    const accent = preferences.accent_color orelse Color.transparent;
-    return std.hash.Wyhash.hash(hash, &.{ @backingInt(preferences.color_scheme), @intFromBool(preferences.accent_color != null), accent.r, accent.g, accent.b, accent.a });
+/// `hash` with what the contextual values of `entries` read of the
+/// window's environment: its size, where one may need it, and the color
+/// scheme the user prefers and the accent, where one may need them, so
+/// that a change of one alone restyles none of the others.
+fn environmentHash(hash: u64, core: *const Core, entries: []const u32) u64 {
+    const rules = &core.styles.?.rules;
+    var result = hash;
+    for (entries) |entry| {
+        if (rules.needsViewport(entry)) {
+            result = std.hash.Wyhash.hash(result, std.mem.asBytes(&core.scene.viewport));
+            break;
+        }
+    }
+    for (entries) |entry| {
+        if (rules.needsScheme(entry)) {
+            const preferences = core.preferences;
+            const accent = preferences.accent_color orelse Color.transparent;
+            result = std.hash.Wyhash.hash(result, &.{ @backingInt(preferences.color_scheme), @intFromBool(preferences.accent_color != null), accent.r, accent.g, accent.b, accent.a });
+            break;
+        }
+    }
+    return result;
 }
 
 /// The size of the content box of element `node` of `tape` at its last
@@ -1245,16 +1262,13 @@ const Opened = struct {
     is_queried: bool = false,
     has_units: bool = false,
     /// Whether an open one has a contextual value that may need the size
-    /// of the window.
-    needs_viewport: bool = false,
-    /// Whether an open one has a contextual value that may need the color
-    /// scheme the user prefers or the accent color.
-    needs_scheme: bool = false,
+    /// of the window, the color scheme the user prefers or the accent.
+    needs_environment: bool = false,
 
     /// Whether a change of a container's size, of the window's, or of the
     /// preferences may change what they give the element.
     fn isQueried(opened: Opened) bool {
-        return opened.is_queried or opened.has_units or opened.needs_viewport or opened.needs_scheme;
+        return opened.is_queried or opened.has_units or opened.needs_environment;
     }
 };
 
@@ -1262,8 +1276,7 @@ const Opened = struct {
 /// what their container query units resolve to, changed.
 fn queryHash(core: *const Core, element: tree.Element, opened: Opened) u64 {
     var hash = hashOf(opened.entries);
-    if (opened.needs_viewport) hash = std.hash.Wyhash.hash(hash, std.mem.asBytes(&core.scene.viewport));
-    if (opened.needs_scheme) hash = schemeHash(hash, core.preferences);
+    if (opened.needs_environment) hash = environmentHash(hash, core, opened.entries);
     if (!opened.has_units) return hash;
     return std.hash.Wyhash.hash(hash, std.mem.asBytes(&unitsOf(core, element).sizes));
 }
@@ -1295,14 +1308,13 @@ fn unitsOf(core: *const Core, element: tree.Element) query.Units {
 /// hold until the next call. A sheet with no gate opens them all.
 fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32) Allocator.Error!Opened {
     const gates = &styles.rules.gates;
-    if (gates.gates.len == 0) return .{ .entries = entries, .has_units = styles.hasUnits(entries), .needs_viewport = styles.needsViewport(entries), .needs_scheme = styles.needsScheme(entries) };
+    if (gates.gates.len == 0) return .{ .entries = entries, .has_units = styles.hasUnits(entries), .needs_environment = styles.needsEnvironment(entries) };
     styles.open.clearRetainingCapacity();
     try styles.open.ensureTotalCapacity(core.gpa, entries.len);
     var finder: Finder = .{ .styles = styles, .core = core, .element = element };
     var reach: u64 = 0;
     var has_units = false;
-    var needs_viewport = false;
-    var needs_scheme = false;
+    var needs_environment = false;
     for (entries) |entry| {
         const gate = styles.rules.gateOf(entry);
         if (gate != query.Gates.none) {
@@ -1310,29 +1322,18 @@ fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []
             if (!gates.isOpen(gate, styles.media_open, &finder)) continue;
         }
         has_units = has_units or styles.rules.hasScaled(entry);
-        needs_viewport = needs_viewport or styles.rules.needsViewport(entry);
-        needs_scheme = needs_scheme or styles.rules.needsScheme(entry);
+        needs_environment = needs_environment or styles.rules.needsEnvironment(entry);
         styles.open.appendAssumeCapacity(entry);
     }
-    return .{ .entries = styles.open.items, .reach = reach, .is_queried = finder.has_asked, .has_units = has_units, .needs_viewport = needs_viewport, .needs_scheme = needs_scheme };
-}
-
-/// Whether one of `entries` has a contextual value that may need the color
-/// scheme the user prefers or the accent color.
-fn needsScheme(styles: *const Styles, entries: []const u32) bool {
-    if (!styles.rules.has_scheme) return false;
-    for (entries) |entry| {
-        if (styles.rules.needsScheme(entry)) return true;
-    }
-    return false;
+    return .{ .entries = styles.open.items, .reach = reach, .is_queried = finder.has_asked, .has_units = has_units, .needs_environment = needs_environment };
 }
 
 /// Whether one of `entries` has a contextual value that may need the size
-/// of the window.
-fn needsViewport(styles: *const Styles, entries: []const u32) bool {
-    if (!styles.rules.has_viewport) return false;
+/// of the window, the color scheme the user prefers or the accent.
+fn needsEnvironment(styles: *const Styles, entries: []const u32) bool {
+    if (!styles.rules.has_environment) return false;
     for (entries) |entry| {
-        if (styles.rules.needsViewport(entry)) return true;
+        if (styles.rules.needsEnvironment(entry)) return true;
     }
     return false;
 }
@@ -2913,7 +2914,7 @@ pub const Parent = struct {
         const index = value & ~Rules.contextual_value;
         var context = parent.contextOf(styles, rules.contextual[index].property);
         const needs = rules.contextual[index].needs;
-        if (needs.contains(.scheme) or needs.contains(.customs)) {
+        if (needs.contains(.scheme) or (needs.contains(.customs) and rules.has_scheme_customs)) {
             context.scheme = parent.schemeOf(styles);
             context.accent = parent.core.preferences.accent_color;
         }
