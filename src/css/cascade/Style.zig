@@ -1506,10 +1506,48 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
     }
 }
 
-/// Whether two styles hold the same value of `property`.
+/// Whether two styles hold the same value of `property`. The values of a
+/// font's variant compare out of line, as few elements set one, so that
+/// their structs and their list of features leave the comparison of every
+/// other value as short as it was.
 pub fn eqlProperty(a: *const Style, b: *const Style, property: Property) bool {
+    const value_a = a.get(property);
+    const value_b = b.get(property);
+    if (std.meta.activeTag(value_a) != std.meta.activeTag(value_b)) return false;
+    return switch (value_a) {
+        .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis => eqlApart(a, b, property),
+        inline else => |value, tag| eqlDeep(value, @field(value_b, @tagName(tag))),
+    };
+}
+
+/// `eqlProperty` out of line. It takes the styles again rather than the
+/// values, since a pointer to a value made both into copies on the stack.
+noinline fn eqlApart(a: *const Style, b: *const Style, property: Property) bool {
     return eqlDeep(a.get(property), b.get(property));
 }
+
+/// Whether `s` holds the value of `property` that `agent` holds, which is
+/// how a property an element left reads: `eqlProperty` against `agent`,
+/// with the agent's value read from a table made at compile time, since a
+/// second `get` cost each comparison about ten instructions in the
+/// benchmark's sheet scenes.
+pub fn hasAgentValue(s: *const Style, property: Property) bool {
+    const value = s.get(property);
+    const held = &agent_values[@backingInt(property)];
+    if (std.meta.activeTag(value) != std.meta.activeTag(held.*)) return false;
+    return switch (value) {
+        .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis => eqlApart(s, &agent, property),
+        inline else => |own, tag| eqlDeep(own, @field(held.*, @tagName(tag))),
+    };
+}
+
+/// The value `agent` holds of each property, by its backing integer.
+const agent_values: [Property.count]Value = values: {
+    @setEvalBranchQuota(1_000_000);
+    var values: [Property.count]Value = undefined;
+    for (&values, 0..) |*value, index| value.* = agent.get(@fromBackingInt(index));
+    break :values values;
+};
 
 /// Whether `a` and `b` hold the same, with what each slice holds compared,
 /// so that a list a sheet read equals the same list declared in Zig.

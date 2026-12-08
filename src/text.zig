@@ -103,11 +103,16 @@ pub const Font = struct {
     /// a font. A variable font takes the weight on its `wght` axis to that
     /// step, finer than a reader sees. Modelled on `std.http.Status`: an
     /// enum of numbers, with names for those CSS names.
+    ///
+    /// `regular` alone is 0 and not its step, so that the default font is
+    /// all zero bytes: a text's record stored a weight of 100 as a constant
+    /// that took a register, and the spill cost each label of the
+    /// benchmark's grid three instructions.
     pub const Weight = enum(u8) {
+        regular = 0,
         thin = 25,
         extra_light = 50,
         light = 75,
-        regular = 100,
         medium = 125,
         semibold = 150,
         bold = 175,
@@ -115,17 +120,21 @@ pub const Font = struct {
         black = 225,
         _,
 
+        /// The step of `regular`, which no other weight takes.
+        const regular_step = 100;
+
         /// The weight of the number CSS gives, from 1 to 1000. A number
         /// outside that range is clamped to it.
         pub fn of(value: f32) Weight {
             const clamped = std.math.clamp(value, 1, 1000);
             const step: u8 = @intFromFloat(@max(1, @round(clamped / 4)));
-            return @fromBackingInt(step);
+            return if (step == regular_step) .regular else @fromBackingInt(step);
         }
 
         /// The number CSS gives the weight, from 4 to 1000.
         pub fn number(weight: Weight) f32 {
-            return @as(f32, @floatFromInt(@backingInt(weight))) * 4;
+            const step: u8 = if (weight == .regular) regular_step else @backingInt(weight);
+            return @as(f32, @floatFromInt(step)) * 4;
         }
 
         /// The weight of `bolder` over an inherited weight, by the table of
@@ -490,6 +499,10 @@ test Family {
 test "Font.Weight" {
     const Weight = Font.Weight;
     try std.testing.expectEqual(Weight.regular, Weight.of(400));
+    try std.testing.expectEqual(400, Weight.regular.number());
+    // The default font's fields are all zero.
+    try std.testing.expectEqual(0, @backingInt((Font{}).weight));
+    try std.testing.expectEqual(0, @backingInt((Font{}).family));
     try std.testing.expectEqual(Weight.bold, Weight.of(700));
     try std.testing.expectEqual(1000, Weight.of(5000).number());
     try std.testing.expectEqual(4, Weight.of(1).number());

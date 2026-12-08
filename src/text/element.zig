@@ -400,7 +400,10 @@ fn shapeParagraph(
     }
     kept.is_shaped = false;
     kept.limit = std.math.nan(f32);
-    try buildParagraph(system, gpa, tape, paragraphs, p, scale);
+    // Out of line: it runs only when the paragraph changed, and inlined it
+    // left the comparison above too few registers, which cost a paragraph
+    // that did not change about twenty-five instructions a frame.
+    try @call(.never_inline, buildParagraph, .{ system, gpa, tape, paragraphs, p, scale });
     kept.inputs.clearRetainingCapacity();
     var note: Note = .{ .gpa = paragraphs.gpa, .inputs = &kept.inputs };
     visitInputs(tape, paragraphs, p, scale, &note);
@@ -674,7 +677,7 @@ fn buildParagraph(
                     .box = box,
                     .first = 0,
                     .end = 0,
-                    .size = text.GlyphKey.sizeFromPixels(run.size * scale * system.text_scale),
+                    .size = system.keySize(run.size * scale),
                     .ascent = metrics.ascent,
                     .descent = metrics.descent,
                     .line_height = metrics.line_height,

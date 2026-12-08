@@ -60,8 +60,14 @@ pub fn System(comptime Stack: type) type {
         /// How much larger the user asked text to be, which multiplies
         /// every size and line height a text is shaped and measured at, as
         /// the desktop's `text-scaling-factor` asks. A window that changes
-        /// it forgets its lines and lays out again.
+        /// it with `setTextScale` forgets its lines and lays out again.
         text_scale: f32 = 1,
+        /// The size a line's key holds for each pixel of a size before the
+        /// text scale: 64 times `text_scale`, so that a line's size takes
+        /// one multiplication, as it did before a text scale, which the
+        /// benchmark's grid of labels counted. Kept with `text_scale` as
+        /// std/hash_map.zig keeps `available` with what it counts.
+        key_scale: f32 = 64,
 
         const Self = @This();
 
@@ -109,6 +115,20 @@ pub fn System(comptime Stack: type) type {
             system.* = undefined;
         }
 
+        /// Sets the text scale. The lines kept at the old scale stay until
+        /// the caller forgets them.
+        pub fn setTextScale(system: *Self, scale: f32) void {
+            system.text_scale = scale;
+            system.key_scale = 64 * scale;
+        }
+
+        /// The size a line's or a glyph's key holds for a size of `px` device
+        /// pixels before the text scale: `text.GlyphKey.sizeFromPixels` at the
+        /// scale, the same to the bit, since 64 multiplies exactly.
+        pub fn keySize(system: *const Self, px: f32) u32 {
+            return @round(px * system.key_scale);
+        }
+
         /// Finds or shapes a text in a font at a size of `px` device pixels,
         /// with its rows `line_height` device pixels apart, or as far apart
         /// as the font's metrics put them when that is null, and read as a
@@ -143,7 +163,7 @@ pub fn System(comptime Stack: type) type {
             line_height: ?f32,
             properties: bidi.Properties,
         ) Error!text.LineRef {
-            const size = text.GlyphKey.sizeFromPixels(px * system.text_scale);
+            const size = system.keySize(px);
             const row_distance = system.rowDistance(line_height);
             if (system.lines.touch(ref)) {
                 if (builtin.mode.runtimeSafety()) assert(system.lines.at(ref).isFor(bytes, font, size, row_distance, @as(u8, @bitCast(properties))));
@@ -183,7 +203,7 @@ pub fn System(comptime Stack: type) type {
             properties: bidi.Properties,
             device: spacing.Device,
         ) Error!text.LineRef {
-            const size = text.GlyphKey.sizeFromPixels(px * system.text_scale);
+            const size = system.keySize(px);
             const reading: u64 = @as(u8, @bitCast(properties)) | (device.hash() << 8);
             const key: LineCache.Key = .init(bytes, font, size, system.rowDistance(line_height), reading);
             if (system.lines.find(key, bytes)) |found| return found;
@@ -280,7 +300,7 @@ pub fn System(comptime Stack: type) type {
             levels: []const bidi.Level,
             device: ?spacing.Device,
         ) Error!text.LineRef {
-            const size = text.GlyphKey.sizeFromPixels(px * system.text_scale);
+            const size = system.keySize(px);
             const levels_hash: u64 = if (levels.len == 0) 0 else std.hash.Wyhash.hash(1, levels);
             const reading = if (device) |found| levels_hash ^ found.hash() else levels_hash;
             const key: LineCache.Key = .init(bytes, font, size, LineCache.paragraph_item, reading);
@@ -407,7 +427,7 @@ pub fn System(comptime Stack: type) type {
         /// A line height in device pixels as a line's key holds it, at the
         /// text scale.
         fn rowDistance(system: *const Self, line_height: ?f32) u32 {
-            return if (line_height) |distance| text.GlyphKey.sizeFromPixels(distance * system.text_scale) else LineCache.font_line_height;
+            return if (line_height) |distance| system.keySize(distance) else LineCache.font_line_height;
         }
 
         /// The vertical metrics of `font` at `px` device pixels, as the

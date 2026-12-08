@@ -1837,7 +1837,7 @@ pub fn Window(comptime Backend: type) type {
             var system: text.System(Backend.Text) = try .init(gpa, io, text_options);
             errdefer system.deinit(gpa);
             trace.mark("text-init");
-            system.text_scale = core.preferences.text_scale;
+            system.setTextScale(core.preferences.text_scale);
             if (core.styles) |styles| {
                 core.font_proportions = proportionsOf(&system, gpa);
                 _ = try tellFonts(&system, gpa, &styles.rules.sheet);
@@ -1932,7 +1932,7 @@ pub fn Window(comptime Backend: type) type {
         fn followTextScale(window: *@This()) void {
             const scale = window.core.preferences.text_scale;
             if (window.text.text_scale == scale) return;
-            window.text.text_scale = scale;
+            window.text.setTextScale(scale);
             window.core.relayoutText();
         }
 

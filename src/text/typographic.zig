@@ -293,7 +293,7 @@ pub noinline fn splitUnits(
         if (unit.pseudo == .none or unit.is_atomic) continue;
         const run = runOf(tape, declared, firsts, unit.*);
         const metrics = try element.boxMetrics(system, gpa, run, scale);
-        unit.size = text.GlyphKey.sizeFromPixels(run.size * scale * system.text_scale);
+        unit.size = system.keySize(run.size * scale);
         unit.ascent = metrics.ascent;
         unit.descent = metrics.descent;
         unit.line_height = metrics.line_height;
@@ -360,7 +360,7 @@ fn floatLetter(
     const glyphs = system.lines.at(ref).glyphs;
     if (glyphs.len == 0) return;
     try typographic.letter_glyphs.appendSlice(own_gpa, glyphs);
-    typographic.letter_size = text.GlyphKey.sizeFromPixels(px * system.text_scale);
+    typographic.letter_size = system.keySize(px);
     var advance: f32 = 0;
     for (glyphs) |glyph| advance += glyph.advance;
     const metrics = try element.boxMetrics(system, gpa, run, scale);
