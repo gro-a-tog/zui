@@ -1813,10 +1813,10 @@ test "declarations read into values, keywords stay keywords, values that need th
     // `background` names a color alone, and sets the lists of its layers
     // to their initial values.
     try testing.expectEqualSlices(Style.Property, &.{
-        .padding,           .row_gap,               .column_gap,            .background,      .gradient,          .background_image,
-        .background_size,   .background_position,   .background_repeat,     .background_clip, .background_origin, .background_attachment,
+        .padding,               .row_gap,               .column_gap,        .background,      .gradient,          .background_image,
+        .background_size,       .background_position,   .background_repeat, .background_clip, .background_origin, .background_attachment,
         .background_position_x, .background_position_y, .color,             .cursor,          .display,           .margin_top,
-        .margin_right,      .margin_bottom,         .margin_left,
+        .margin_right,          .margin_bottom,         .margin_left,
     }, &found);
     try testing.expectEqual(Style.Value{ .edges = .symmetric(4, 2) }, rules.values[apps[0].value]);
     try testing.expectEqual(Style.Value{ .gradient = null }, rules.values[apps[4].value]);

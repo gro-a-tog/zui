@@ -4229,11 +4229,6 @@ const Values = struct {
         return null;
     }
 
-    fn isAtNumber(v: *Values) bool {
-        const token = v.peek() orelse return false;
-        return token.tag == .number;
-    }
-
     /// The image of `border-image-source` or `mask-border-source`, `none`
     /// or one image.
     fn borderSource(v: *Values) ?style.paint.Image {
