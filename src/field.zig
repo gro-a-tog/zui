@@ -281,9 +281,14 @@ pub const State = struct {
     /// The input method hides the caret while it composes.
     hides_caret: bool,
     caret_width: f32,
-    /// What the caret and a selection paint while they show.
+    /// What the caret and a selection paint while they show, where a sheet
+    /// gives neither a `caret-color` nor an `accent-color`
+    /// (`colorsOf`).
     caret_color: Color,
     selection_color: Color,
+    /// The text's color, which `currentcolor` in a sheet's `caret-color`
+    /// or `accent-color` names.
+    text_color: Color,
     blink: Blink,
     /// The text is empty and the placeholder shows.
     is_placeholder: bool,
@@ -430,6 +435,7 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
         .caret_width = look.caret_width,
         .caret_color = look.caret,
         .selection_color = look.selection,
+        .text_color = look.color,
         .blink = look.blink,
         .is_placeholder = is_placeholder,
     });
@@ -635,10 +641,34 @@ pub fn showFocus(core: *Core, key: Tape.Key) void {
     }
     const shows_caret = is_focused and !state.hides_caret and !state.hasSelection() and
         state.blink.isShownAfter(nanosOf(core.now) - store.blink_start);
-    repaintMark(core, state, state.caret, if (shows_caret) state.caret_color else .transparent);
-    const selection_color: Color = if (is_focused and state.selected.len() != 0) state.selection_color else .transparent;
+    const colors = colorsOf(core, state);
+    repaintMark(core, state, state.caret, if (shows_caret) colors.caret else .transparent);
+    const selection_color: Color = if (is_focused and state.selected.len() != 0) colors.selection else .transparent;
     for (state.selection..state.selection + state.selection_slots) |node| repaintMark(core, state, @intCast(node), selection_color);
 }
+
+/// What the caret and a selection of the field `state` describes paint:
+/// the `caret-color` a sheet gives the field, and its `accent-color` at
+/// the selection's alpha, which a light selection over a light field
+/// shows the accent at, or else what its look gives them. A sheet's
+/// `light-dark()` or `AccentColor` follows the desktop with no body run,
+/// since this reads the cascade each time the field shows its focus.
+fn colorsOf(core: *const Core, state: *const State) struct { caret: Color, selection: Color } {
+    const styles = core.styles orelse return .{ .caret = state.caret_color, .selection = state.selection_color };
+    const sheet = styles.controlColorsOf(core, state.view, state.box, state.text_color);
+    const selection: Color = if (sheet.accent) |accent| .{
+        .r = accent.r,
+        .g = accent.g,
+        .b = accent.b,
+        .a = @intCast(@as(u16, accent.a) * selection_alpha / 255),
+    } else state.selection_color;
+    return .{ .caret = sheet.caret orelse state.caret_color, .selection = selection };
+}
+
+/// The alpha of a selection in a sheet's `accent-color`, 30%, at which the
+/// default look's accent, `#2563eb`, over white is about its selection,
+/// `#bfdbfe`.
+const selection_alpha = 77;
 
 /// Shows or hides the caret of the focused field as its blink says on the
 /// window's clock, and runs no body. The window calls this each time it
@@ -2132,4 +2162,31 @@ test "a warm frame with a focused field allocates nothing" {
         try testing.expectEqual(1, window.lastFrame().frames);
         try testing.expectEqual(0, window.lastFrame().allocations);
     }
+}
+
+test "a sheet's caret-color and accent-color paint the caret and the selection, and follow the desktop's scheme with no body run" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try harness.openWindow(Form, .{ .log = &log }, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet = ":root { color-scheme: light dark; caret-color: light-dark(#ff0000, #00ff00); accent-color: light-dark(#0000ff, AccentColor) }",
+    });
+    try window.click(name_field);
+    try window.typeText("abc");
+    try testing.expect(try quadOf(window, .rgb(0xff0000)) != null);
+    try testing.expectEqual(null, try quadOf(window, (Look{}).caret));
+    try window.key("shift+left");
+    try testing.expect(try quadOf(window, .{ .r = 0, .g = 0, .b = 0xff, .a = selection_alpha }) != null);
+
+    // The desktop turns dark, with an accent: the selection takes the
+    // accent, and no body runs.
+    const runs = log.form_runs;
+    window.window.setDesktopPreferences(.{ .color_scheme = .dark, .accent_color = .rgb(0x1c71d8) });
+    try window.settle();
+    try testing.expectEqual(runs, log.form_runs);
+    try testing.expect(try quadOf(window, .{ .r = 0x1c, .g = 0x71, .b = 0xd8, .a = selection_alpha }) != null);
+    try window.key("right");
+    try testing.expect(try quadOf(window, .rgb(0x00ff00)) != null);
 }

@@ -92,6 +92,7 @@ const Tape = @import("../../Tape.zig");
 const tokenizer = @import("../tokenizer.zig");
 const color_scheme = @import("../color_scheme.zig");
 const css_color = @import("../color.zig");
+const logical = @import("../logical.zig");
 const css_values = @import("../values.zig");
 const Token = tokenizer.Token;
 const Rules = @This();
@@ -128,6 +129,13 @@ scheme_rules: std.bit_set.Dynamic = .{},
 /// Whether a custom property's value holds a system color or
 /// `light-dark()`, so that a `var()` may need the scheme.
 has_scheme_customs: bool = false,
+/// Whether a declaration sets `caret-color` or `accent-color`, which a
+/// control reads when it shows itself (`isControlColor`).
+has_control_colors: bool = false,
+/// Whether a value measures the element's own font with `cap` or `lh`, so
+/// that the cascade computes the element's font family and weight before
+/// its other values.
+has_font_metrics: bool = false,
 /// The rules of `viewport_rules` and of `scheme_rules`, whose values a
 /// change of the window's environment may change, which one bit for each
 /// element tests, and whether there is one.
@@ -145,6 +153,10 @@ starting_rules: std.bit_set.Dynamic = .{},
 /// by `url()`, which a restyle then asks the window's store to load: one
 /// that a value names, or any that waits for its element.
 has_pictures: bool = false,
+/// Whether a declaration sets a side that follows `direction`, which
+/// `Application.flow` marks, so that the cascade tracks each element's
+/// direction and mirrors the side under `rtl`.
+has_flow_relative: bool = false,
 /// Every property a declaration of the sheet sets. The cascade reads an
 /// element's own `cursor` only when one sets it, and hands `text-align`
 /// and `direction` down only when one sets either.
@@ -399,6 +411,33 @@ pub const Application = struct {
     order: u22,
     /// Its value in `values`.
     value: u32,
+    /// How it follows the element's direction (`css.logical`).
+    flow: Flow = .none,
+
+    pub const Flow = enum(u2) {
+        /// It names a property whatever the direction.
+        none,
+        /// It names the side or the corner a flow-relative property names
+        /// under `ltr`, and the mirrored one (`Style.mirrored`) where the
+        /// element's direction is `rtl`.
+        side,
+        /// It is the `inline-start` or `inline-end` of `float` or `clear`,
+        /// whose value names the side under `ltr`, and the value after it
+        /// in `values` the side where the direction the element inherits
+        /// is `rtl`.
+        value,
+    };
+
+    /// The property and the value it applies to an element whose own
+    /// direction and whose containing block's are `rtl` where the bits
+    /// say so.
+    pub fn flowing(application: Application, is_rtl: bool, is_outer_rtl: bool) struct { Style.Property, u32 } {
+        return switch (application.flow) {
+            .none => .{ application.property, application.value },
+            .side => .{ if (is_rtl) Style.mirrored(application.property) else application.property, application.value },
+            .value => .{ application.property, if (is_outer_rtl) application.value + 1 else application.value },
+        };
+    }
 };
 
 /// A declaration that applies nothing.
@@ -493,6 +532,7 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     errdefer rules.viewport_rules.deinit(gpa);
     rules.scheme_rules = builder.scheme_rules;
     rules.has_scheme_customs = builder.has_scheme_customs;
+    rules.has_control_colors = builder.has_control_colors;
     builder.scheme_rules = .{};
     errdefer rules.scheme_rules.deinit(gpa);
     rules.environment_rules = try rules.viewport_rules.clone(gpa);
@@ -512,6 +552,46 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.skipped = try builder.skipped.toOwnedSlice(gpa);
     rules.has_pictures = hasPictures(rules.values, rules.contextual);
     for (rules.applications) |application| rules.sets.insert(application.property);
+    rules.has_flow_relative = noteFlow(rules);
+    rules.has_font_metrics = measuresFonts(rules);
+}
+
+/// Whether a contextual value, or a custom property a `var()` may take,
+/// holds `cap` or `lh`, which measure the element's own font.
+fn measuresFonts(rules: *const Rules) bool {
+    const sheet = &rules.sheet;
+    for (rules.contextual) |contextual| {
+        const d = sheet.declarations[contextual.declaration];
+        if (hasFontUnit(sheet.tokens[d.value.start..d.value.end], sheet.source)) return true;
+    }
+    for (rules.custom_applications) |custom| {
+        if (hasFontUnit(sheet.tokens[custom.value.start..custom.value.end], sheet.source)) return true;
+    }
+    return false;
+}
+
+fn hasFontUnit(tokens: []const Token, source: []const u8) bool {
+    for (tokens) |token| {
+        if (token.tag != .dimension) continue;
+        const unit = css_values.Unit.parse(tokenizer.unit(token.loc.slice(source))) orelse continue;
+        if (unit == .cap or unit == .lh) return true;
+    }
+    return false;
+}
+
+/// Adds to `rules.sets` the property each application that follows the
+/// direction sets under `rtl`, and returns whether there is any.
+fn noteFlow(rules: *Rules) bool {
+    var has_any = false;
+    for (rules.applications) |application| switch (application.flow) {
+        .none => {},
+        .side => {
+            rules.sets.insert(Style.mirrored(application.property));
+            has_any = true;
+        },
+        .value => has_any = true,
+    };
+    return has_any;
 }
 
 /// Whether `values` name a picture by `url()`, or one of `contextual` sets
@@ -642,6 +722,7 @@ fn isRecordProperty(property: Style.Property) bool {
         .padding_top, .padding_right, .padding_bottom, .padding_left => false,
         .background, .gradient, .border_widths, .border_color, .radius, .shadow => false,
         .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => false,
+        .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left => false,
         .color, .font_size, .font_weight, .line_height => false,
         else => true,
     };
@@ -835,6 +916,7 @@ const Builder = struct {
     /// Whether a custom property's value holds a system color or
     /// `light-dark()`, which a `var()` may take.
     has_scheme_customs: bool = false,
+    has_control_colors: bool = false,
     record_rules: std.bit_set.Dynamic = .{},
     skipped: std.ArrayList(Skipped) = .empty,
     one_class: ?OneClass = null,
@@ -1268,6 +1350,11 @@ const Builder = struct {
             const is_valid = is_keyword or css_values.hasVar(value, b.sheet.source) or color_scheme.isValid(value, b.sheet.source);
             return .{ .skip = if (is_valid) .custom else .value };
         }
+        if (isControlColor(d)) {
+            const is_valid = isValidControlColor(b.sheet.tokens[d.value.start..d.value.end], b.sheet.source);
+            if (is_valid) b.has_control_colors = true;
+            return .{ .skip = if (is_valid) .custom else .value };
+        }
         if (containerOf(b.sheet, d)) |found| return found;
         if (d.property.text()) |name| if (std.mem.eql(u8, name, "all")) {
             // `all` takes only the CSS-wide keywords, and resets every
@@ -1380,6 +1467,7 @@ const Builder = struct {
         for (range.start..range.end) |d| {
             const declaration = b.sheet.declarations[d];
             const order: u22 = @intCast(@min(d, std.math.maxInt(u22)));
+            const first = b.applications.items.len;
             switch (plans[d]) {
                 .skip => |reason| {
                     try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = reason });
@@ -1457,7 +1545,34 @@ const Builder = struct {
                     if (!applied) try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = .context });
                 },
             }
+            try b.markFlow(declaration, first);
         }
+    }
+
+    /// Marks how the applications from `first` on, all of declaration `d`,
+    /// follow the element's direction (`Application.flow`): those of a
+    /// flow-relative property whose sides swap under `rtl`, and the one of
+    /// a `float` or a `clear` whose value names an inline side, after whose
+    /// value goes the side it names under `rtl`.
+    fn markFlow(b: *Builder, d: Sheet.Declaration, first: usize) Allocator.Error!void {
+        const added = b.applications.items[first..];
+        if (added.len == 0) return;
+        const name = d.property.text() orelse return;
+        if (logical.isMirrored(name)) {
+            for (added) |*application| application.flow = .side;
+            return;
+        }
+        if (!logical.isFloatSide(name)) return;
+        const value = b.sheet.tokens[d.value.start..d.value.end];
+        if (value.len != 1 or value[0].tag != .ident or !logical.isInlineSide(value[0].loc.slice(b.sheet.source))) return;
+        const application = &added[0];
+        if (added.len != 1 or application.value != b.values.items.len - 1) return;
+        try b.values.append(b.gpa, switch (b.values.items[application.value]) {
+            .float => |side| .{ .float = if (side == .left) .right else .left },
+            .clear => |side| .{ .clear = if (side == .left) .right else .left },
+            else => return,
+        });
+        application.flow = .value;
     }
 
     /// Appends the application of `property` that `choice` plans, with a
@@ -1539,6 +1654,35 @@ const Builder = struct {
 pub fn isColorScheme(d: Sheet.Declaration) bool {
     const name = d.property.text() orelse return false;
     return std.mem.eql(u8, name, "color-scheme");
+}
+
+/// Whether declaration `d` sets `caret-color` or `accent-color` (css-ui-4
+/// §caret-color, §widget-accent). zui keeps no field for either: each
+/// inherits, and only a control reads it, the text field its caret and its
+/// selection, when it shows them (`Styles.controlColorsOf`). So each goes
+/// with the custom properties, as `color-scheme` does (`isColorScheme`).
+pub fn isControlColor(d: Sheet.Declaration) bool {
+    const name = d.property.text() orelse return false;
+    return std.mem.eql(u8, name, "caret-color") or std.mem.eql(u8, name, "accent-color");
+}
+
+/// Whether `tokens` are a value `caret-color` or `accent-color` takes:
+/// `auto`, a CSS-wide keyword, a color, or a value with a `var()`, which
+/// its element decides.
+fn isValidControlColor(tokens: []const tokenizer.Token, source: []const u8) bool {
+    var start: usize = 0;
+    var end = tokens.len;
+    while (start < end and tokens[start].tag == .whitespace) start += 1;
+    while (end > start and tokens[end - 1].tag == .whitespace) end -= 1;
+    const value = tokens[start..end];
+    if (value.len == 1 and value[0].tag == .ident) {
+        const word = value[0].loc.slice(source);
+        if (Style.Value.keyword(word) != null or tokenizer.eqlKeyword(word, "auto")) return true;
+    }
+    if (css_values.hasVar(value, source)) return true;
+    var reader: css_values.Reader = .{ .tokens = value, .source = source };
+    _ = css_color.parse(&reader, .{}) orelse return false;
+    return reader.isEnd();
 }
 
 /// What a declaration of `container-type`, `container-name`, `container`
@@ -1684,6 +1828,7 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .border_right_width => .{ .length = (box.border.widths orelse return null).right },
         .border_bottom_width => .{ .length = (box.border.widths orelse return null).bottom },
         .border_left_width => .{ .length = (box.border.widths orelse return null).left },
+        inline .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left => |tag| .{ .length = @field(box.radius orelse return null, @tagName(tag)["radius_".len..]) },
         inline else => |tag| {
             const name = @tagName(tag);
             const T = Style.FieldOf(tag);

@@ -39,6 +39,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const classes = @import("../classes.zig");
+const logical = @import("../logical.zig");
 const properties = @import("../properties.zig");
 const geometry = @import("../../geometry.zig");
 const grid = @import("../../layout/grid.zig");
@@ -467,13 +468,20 @@ pub const Property = enum(u8) {
     border_right_width,
     border_bottom_width,
     border_left_width,
+    // The corners of the radius, in the order of `geometry.Corners`, which
+    // `border-top-left-radius` and the flow-relative corners set.
+    radius_top_left,
+    radius_top_right,
+    radius_bottom_right,
+    radius_bottom_left,
 
     pub const count = @typeInfo(Property).@"enum".field_names.len;
 
     /// The property that sets this one whole, of which it is a part, or
     /// null for a property of a field of its own. The parts are the last
-    /// properties, the sides of the padding and then those of the border's
-    /// widths, so that this compares the property with the first of each,
+    /// properties, the sides of the padding, those of the border's widths
+    /// and the corners of the radius, so that this compares the property
+    /// with the first of each,
     /// as `Constant.unwrap` of std/zig/llvm/Builder.zig tells a global from
     /// a constant, at a cost that no property added before them changes. A
     /// switch over the parts cost the cascade about a hundred instructions
@@ -481,16 +489,22 @@ pub const Property = enum(u8) {
     pub fn whole(property: Property) ?Property {
         const index = @backingInt(property);
         if (index < @backingInt(Property.padding_top)) return null;
-        return if (index < @backingInt(Property.border_top_width)) .padding else .border_widths;
+        if (index < @backingInt(Property.border_top_width)) return .padding;
+        return if (index < @backingInt(Property.radius_top_left)) .border_widths else .radius;
     }
 
-    /// The side of its field that a part sets.
-    fn side(property: Property) enum { top, right, bottom, left } {
+    /// The side or the corner of its field that a part sets, named as the
+    /// field of `geometry.Edges` or `geometry.Corners` that holds it.
+    fn side(property: Property) enum { top, right, bottom, left, top_left, top_right, bottom_right, bottom_left } {
         return switch (property) {
             .padding_top, .border_top_width => .top,
             .padding_right, .border_right_width => .right,
             .padding_bottom, .border_bottom_width => .bottom,
             .padding_left, .border_left_width => .left,
+            .radius_top_left => .top_left,
+            .radius_top_right => .top_right,
+            .radius_bottom_right => .bottom_right,
+            .radius_bottom_left => .bottom_left,
             else => unreachable,
         };
     }
@@ -527,6 +541,10 @@ pub const Property = enum(u8) {
             .inset_left => "left",
             .blend => "mix-blend-mode",
             .text_direction => "direction",
+            .radius_top_left => "border-top-left-radius",
+            .radius_top_right => "border-top-right-radius",
+            .radius_bottom_right => "border-bottom-right-radius",
+            .radius_bottom_left => "border-bottom-left-radius",
             inline else => |tag| comptime name: {
                 var name: [@tagName(tag).len]u8 = @tagName(tag).*;
                 std.mem.replaceScalar(u8, &name, '_', '-');
@@ -543,7 +561,11 @@ pub const Property = enum(u8) {
 // reads them.
 comptime {
     @setEvalBranchQuota(100_000);
-    const parts = [_]Property{ .padding_top, .padding_right, .padding_bottom, .padding_left, .border_top_width, .border_right_width, .border_bottom_width, .border_left_width };
+    const parts = [_]Property{
+        .padding_top,      .padding_right,      .padding_bottom,      .padding_left,
+        .border_top_width, .border_right_width, .border_bottom_width, .border_left_width,
+        .radius_top_left,  .radius_top_right,   .radius_bottom_right, .radius_bottom_left,
+    };
     for (parts, Property.count - parts.len..) |part, index| std.debug.assert(@backingInt(part) == index);
     for (std.enums.values(Property)) |property| {
         if (property.whole()) |whole| {
@@ -567,6 +589,12 @@ comptime {
 /// The properties each mapped CSS property sets, by its name as
 /// `css.properties.mapped` has it.
 pub fn propertiesOf(name: []const u8) []const Property {
+    if (logicalPropertiesOf(name)) |found| return found;
+    return physicalPropertiesOf(name);
+}
+
+/// `propertiesOf` for a physical property.
+fn physicalPropertiesOf(name: []const u8) []const Property {
     const table = [_]struct { []const u8, []const Property }{
         .{ "border-top", &.{ .border_top_width, .border_top_style, .border_top_color } },
         .{ "border-right", &.{ .border_right_width, .border_right_style, .border_right_color } },
@@ -649,6 +677,66 @@ pub fn propertiesOf(name: []const u8) []const Property {
         if (std.mem.eql(u8, entry[0], name)) return entry[1];
     }
     return longhands.get(name) orelse &.{};
+}
+
+/// The properties that a flow-relative property sets, or a corner of the
+/// radius, as `propertiesOf` gives them: those of the physical property it
+/// names under `ltr` (`css.logical`), whose sides the cascade mirrors under
+/// `rtl`. Null for any other property.
+fn logicalPropertiesOf(name: []const u8) ?[]const Property {
+    if (logical.physicalOf(name)) |physical| return propertiesOf(physical);
+    if (pair_properties.get(name)) |both| return both;
+    const corners = [_]struct { []const u8, []const Property }{
+        .{ "border-top-left-radius", &.{.radius_top_left} },
+        .{ "border-top-right-radius", &.{.radius_top_right} },
+        .{ "border-bottom-right-radius", &.{.radius_bottom_right} },
+        .{ "border-bottom-left-radius", &.{.radius_bottom_left} },
+    };
+    for (corners) |entry| {
+        if (std.mem.eql(u8, entry[0], name)) return entry[1];
+    }
+    return null;
+}
+
+/// The properties of the start and then of the end of each flow-relative
+/// shorthand of both sides of an axis, such as `border-inline-width`.
+const pair_properties = std.StaticStringMap([]const Property).initComptime(list: {
+    @setEvalBranchQuota(1_000_000);
+    var entries: [logical.pair_list.len]struct { []const u8, []const Property } = undefined;
+    for (logical.pair_list, &entries) |pair, *entry| {
+        const start = physicalPropertiesOf(pair[1].start);
+        const end = physicalPropertiesOf(pair[1].end);
+        const both = start[0..start.len].* ++ end[0..end.len].*;
+        const final = both;
+        entry.* = .{ pair[0], &final };
+    }
+    break :list entries;
+});
+
+/// The property that `property` names under `rtl` where it is the side or
+/// the corner a flow-relative property names under `ltr`: the left and the
+/// right sides swap, and so do the corners at each end of a side
+/// (css-logical-1 §box). Any other property is itself.
+pub fn mirrored(property: Property) Property {
+    return switch (property) {
+        .margin_left => .margin_right,
+        .margin_right => .margin_left,
+        .padding_left => .padding_right,
+        .padding_right => .padding_left,
+        .inset_left => .inset_right,
+        .inset_right => .inset_left,
+        .border_left_width => .border_right_width,
+        .border_right_width => .border_left_width,
+        .border_left_style => .border_right_style,
+        .border_right_style => .border_left_style,
+        .border_left_color => .border_right_color,
+        .border_right_color => .border_left_color,
+        .radius_top_left => .radius_top_right,
+        .radius_top_right => .radius_top_left,
+        .radius_bottom_left => .radius_bottom_right,
+        .radius_bottom_right => .radius_bottom_left,
+        else => property,
+    };
 }
 
 /// The properties of each CSS property that sets longhands, as

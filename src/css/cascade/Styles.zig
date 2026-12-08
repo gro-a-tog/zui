@@ -130,6 +130,7 @@ const Style = @import("Style.zig");
 const firsts_cascade = @import("typographic.zig");
 const classes = @import("../classes.zig");
 const color_scheme = @import("../color_scheme.zig");
+const system_colors = @import("../system_colors.zig");
 const css_color = @import("../color.zig");
 const geometry = @import("../../geometry.zig");
 const hit = @import("../../hit.zig");
@@ -192,6 +193,10 @@ scratch: std.ArrayList(u32) = .empty,
 /// `restyleView` sets for `shareOrCascade` only while it tracks one, so as
 /// not to pass it to every element.
 outer_align: inline_layout.TextAlign = .start,
+/// The direction that the element being restyled inherits, which
+/// `restyleView` sets for `shareOrCascade` only while it tracks one, as it
+/// sets `outer_align`.
+outer_direction: bidi.Direction = .left_to_right,
 /// What the last run of each body read with `Ui.inherited` inside its own
 /// elements, which each restyle of its view compares with what it computes.
 reads: std.ArrayList(Read) = .empty,
@@ -223,6 +228,9 @@ resolver: Resolver = .{},
 /// The root's font size and line height, which `rem` and `rlh` measure,
 /// from its last restyle.
 root_font: style.Inherited.Resolved = .{},
+/// The proportions of the fonts other than the window's own that `cap`
+/// and `lh` measured.
+fonts: Fonts = .{},
 /// Room for the custom properties the element being restyled declares,
 /// and the rank of each.
 own_customs: std.ArrayList(Customs.Own) = .empty,
@@ -749,6 +757,7 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.customs.deinit(gpa);
     styles.custom_motions.deinit(gpa);
     styles.resolver.deinit(gpa);
+    styles.fonts.list.deinit(gpa);
     styles.own_customs.deinit(gpa);
     styles.own_ranks.deinit(gpa);
     styles.sharing.deinit(gpa);
@@ -1665,6 +1674,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 fn isExtended(styles: *const Styles, core: *const Core, row: u32) bool {
     const sets = styles.rules.sets;
     if (sets.contains(.cursor) or sets.contains(.text_align) or sets.contains(.text_direction)) return true;
+    if (styles.rules.has_flow_relative) return true;
     if (styles.makesBoxes() or firsts_cascade.isStyling(styles)) return true;
     if (core.views.items(.tape)[row].paragraphScratch()) |paragraphs| {
         if (paragraphs.firsts.items.len != 0) return true;
@@ -1723,7 +1733,9 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // `text-align` and `direction` inherit: each element's goes down to
     // the elements inside it and through a slot to the view it mounts.
     const tracks_align = extended and (styles.rules.sets.contains(.text_align) or view.handed_align != .start);
-    const tracks_direction = extended and (styles.rules.sets.contains(.text_direction) or view.handed_direction != .left_to_right);
+    // A side that follows the direction reads each element's, which may
+    // be one declared in Zig.
+    const tracks_direction = extended and (styles.rules.sets.contains(.text_direction) or view.handed_direction != .left_to_right or styles.rules.has_flow_relative);
     if (tracks_align) try view.aligns.resize(gpa, nodes.len) else view.aligns.clearRetainingCapacity();
     if (tracks_direction) try view.directions.resize(gpa, nodes.len) else view.directions.clearRetainingCapacity();
     const tracks_line = tracks_align or tracks_direction;
@@ -1833,6 +1845,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 break :shared slot;
             } else shared: {
                 if (tracks_align) styles.outer_align = outer_align;
+                if (tracks_direction) styles.outer_direction = if (parent == node) view.handed_direction else view.directions.items[parent];
                 break :shared try styles.shareOrCascade(extended, core, element, parent, outer, entries, own_customs, declared, attached, fields);
             };
             const is_styled = entries.len != 0 or generated != null;
@@ -1994,6 +2007,7 @@ fn shareOrCascade(
     var own: Own = undefined;
     if (extended) {
         own = .init(fields, styles.outer_align);
+        own.direction = styles.outer_direction;
         up.own = &own;
     }
     const applicable = try styles.styleOne(core, entries, conditional, now, has_view_inside, &slot.declared, &up, &slot.styled);
@@ -2591,9 +2605,11 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(element);
         var up: Parent = .init(styles, core, element, core.groups.get(outer), own_customs);
         const tracks_align = view.aligns.items.len > node;
+        const tracks_direction = view.directions.items.len > node;
         var asked: Own = undefined;
-        if (tracks_align or !fields.eql(.empty)) {
+        if (tracks_align or tracks_direction or !fields.eql(.empty)) {
             asked = .init(fields, if (!tracks_align) .start else if (parent == node) view.handed_align else view.aligns.items[parent]);
+            if (tracks_direction) asked.direction = if (parent == node) view.handed_direction else view.directions.items[parent];
             up.own = &asked;
         }
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and hasViewInside(core, element), &declared_style, &up, &styled);
@@ -2820,6 +2836,72 @@ noinline fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element
 /// which hold over a normal rule even at zui's default, and the
 /// `text-align` it inherits. Behind one pointer of `Parent`, so that the
 /// cascade of an element that asks none of it tests one pointer.
+/// The proportions of each font other than the window's own that an
+/// element's `cap` or `lh` measured, which the text stack alone can give.
+/// A restyle that meets a font this does not hold adds it and measures
+/// the window's font meanwhile, and `Window.update` measures what it added
+/// with the text stack before layout and restyles again, with no body.
+pub const Fonts = struct {
+    list: std.ArrayList(Entry) = .empty,
+    /// Whether an entry waits to be measured.
+    is_wanting: bool = false,
+
+    pub const Entry = struct {
+        font: Font,
+        /// Null for a font the text stack could not measure.
+        proportions: ?css_values.Proportions = null,
+        is_measured: bool = false,
+    };
+};
+
+/// The colors a sheet gives the controls inside element `node` of view
+/// `row` through `caret-color` and `accent-color`, which inherit with the
+/// custom properties (`Rules.isControlColor`), each null where none or
+/// `auto` reaches the element.
+pub const ControlColors = struct {
+    caret: ?Color = null,
+    accent: ?Color = null,
+};
+
+/// The `ControlColors` of element `node` of view `row`, with `current` as
+/// `currentcolor`, and the system colors and `light-dark()` of the color
+/// scheme the element is shown in. A control reads them when it shows
+/// itself, so that neither a sheet's value nor the desktop's scheme or
+/// accent runs a body.
+pub fn controlColorsOf(styles: *const Styles, core: *const Core, row: u32, node: u32, current: Color) ControlColors {
+    if (!styles.rules.has_control_colors or row >= styles.views.items.len) return .{};
+    const maps = styles.views.items[row].customs.items;
+    if (node >= maps.len) return .{};
+    const properties = styles.customs.get(maps[node]);
+    const source = styles.customs.sourceOf(styles.rules.sheet.source);
+    const preferred: css_color.Scheme = switch (core.preferences.color_scheme) {
+        .light => .light,
+        .dark => .dark,
+    };
+    var scheme: css_color.Scheme = .light;
+    for (properties) |property| {
+        if (tokenizer.eqlKeyword(property.name, "color-scheme")) scheme = color_scheme.used(property.value orelse &.{}, source, preferred);
+    }
+    const system = system_colors.palette(scheme, core.preferences.accent_color);
+    const context: css_color.Context = .{ .current = .fromColor(current), .system = &system, .scheme = scheme };
+    var colors: ControlColors = .{};
+    for (properties) |property| {
+        const field: *?Color = if (tokenizer.eqlKeyword(property.name, "caret-color")) &colors.caret else if (tokenizer.eqlKeyword(property.name, "accent-color")) &colors.accent else continue;
+        var reader: css_values.Reader = .{ .tokens = trimmed(property.value orelse &.{}), .source = source };
+        field.* = css_color.parseColor(&reader, context);
+    }
+    return colors;
+}
+
+/// `tokens` without the whitespace at either end.
+fn trimmed(tokens: []const tokenizer.Token) []const tokenizer.Token {
+    var start: usize = 0;
+    var end = tokens.len;
+    while (start < end and tokens[start].tag == .whitespace) start += 1;
+    while (end > start and tokens[end - 1].tag == .whitespace) end -= 1;
+    return tokens[start..end];
+}
+
 pub const Own = struct {
     attached: attached_fields.Properties = .empty,
     /// Whether the element put its gap along its direction, or across it,
@@ -2827,6 +2909,16 @@ pub const Own = struct {
     keeps_gap: bool = false,
     keeps_line_gap: bool = false,
     text_align: inline_layout.TextAlign = .start,
+    /// The direction the element inherits, which the inline sides of
+    /// `float` and `clear` follow, as do the sides of the flow-relative
+    /// properties where the element sets none of its own.
+    direction: bidi.Direction = .left_to_right,
+    /// Where the cascade mirrors what follows the direction, for its second
+    /// pass over an element whose direction or containing block is `rtl`
+    /// (`mirrorFlow`), or null for the first pass.
+    flowing: ?Flowing = null,
+
+    const Flowing = struct { is_rtl: bool, is_outer_rtl: bool };
 
     fn init(fields: style.Box.Attached, text_align: inline_layout.TextAlign) Own {
         if (fields.eql(.empty)) return .{ .text_align = text_align };
@@ -2865,6 +2957,9 @@ pub const Parent = struct {
     font_size: ?f32 = null,
     line_height: ?f32 = null,
     own_color: ?Color = null,
+    /// The element's font, once the cascade computed it, where the sheet's
+    /// values measure fonts (`Rules.has_font_metrics`).
+    font: ?Font = null,
     /// The element's used color scheme, once a contextual value asked for
     /// it.
     scheme: ?css_color.Scheme = null,
@@ -2934,20 +3029,23 @@ pub const Parent = struct {
     /// whose `lh` is the parent's, as css-values-4 §font-relative-lengths
     /// has it. `rem` in the root's `font-size` is the initial font size.
     /// `currentcolor` in `color` is the parent's color.
-    fn contextOf(parent: *const Parent, styles: *const Styles, property: Style.Property) Resolver.Context {
+    fn contextOf(parent: *Parent, styles: *Styles, property: Style.Property) Resolver.Context {
         const around = parent.around;
         const size = parent.font_size orelse around.size;
         const line_height = parent.line_height orelse around.line_height;
-        const proportions = parent.core.font_proportions;
+        // `em` and `cap` in `font-size` measure the parent's font, and
+        // elsewhere the element's.
+        const own_font = if (property == .font_size) around.font else parent.font orelse around.font;
+        const proportions = parent.proportionsOf(styles, own_font);
         const font: css_values.Font = switch (property) {
             .font_size => fontOf(around.size, around.line_height, proportions),
             .line_height => fontOf(size, style.line_height.of(around.line_height, around.size), proportions),
             else => fontOf(size, line_height, proportions),
         };
         const root: css_values.Font = if (!parent.isRoot())
-            fontOf(styles.root_font.size, styles.root_font.line_height, proportions)
+            fontOf(styles.root_font.size, styles.root_font.line_height, parent.proportionsOf(styles, styles.root_font.font))
         else if (property == .font_size)
-            fontOf(Style.initial.font_size.?, 0, proportions)
+            fontOf(Style.initial.font_size.?, 0, parent.core.font_proportions)
         else
             font;
         const window = parent.core.scene.viewport;
@@ -2975,6 +3073,24 @@ pub const Parent = struct {
         } else .light;
         parent.scheme = scheme;
         return scheme;
+    }
+
+    /// The proportions of `font`: the window's own for the window's font,
+    /// and for another what `styles.fonts` measured of it. A font it holds
+    /// none of yet it adds for `Window.update` to measure, and measures
+    /// the window's font meanwhile.
+    fn proportionsOf(parent: *Parent, styles: *Styles, font: Font) ?css_values.Proportions {
+        const window = parent.core.font_proportions;
+        if (std.meta.eql(font, Font{})) return window;
+        for (styles.fonts.list.items) |entry| {
+            if (std.meta.eql(entry.font, font)) return if (entry.is_measured) entry.proportions else window;
+        }
+        styles.fonts.list.append(parent.core.gpa, .{ .font = font }) catch |err| {
+            parent.failure = err;
+            return window;
+        };
+        styles.fonts.is_wanting = true;
+        return window;
     }
 
     fn units(parent: *Parent) query.Units {
@@ -3504,7 +3620,7 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style
     // cost that grows with each property.
     var winners: Winners = undefined;
     winners.set = .empty;
-    if (rules.index.scopes.len == 0) {
+    if (rules.index.scopes.len == 0 and !rules.has_flow_relative) {
         for (entries) |entry| {
             const ranks = rules.ranks[entry];
             for (rules.applicationsOf(entry)) |application| winners.offer(application.property, ranks.of(application), application.value);
@@ -3518,6 +3634,7 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style
     // `lh` and `currentcolor` in the rest read them, as the initial
     // `currentcolor` of `border-color` does.
     var order = winners.set;
+    if (rules.has_font_metrics) try resolveFont(rules, entries, &winners, &order, declared, parent, computed);
     for ([_]Style.Property{ .font_size, .line_height, .color }) |property| {
         if (order.contains(property)) {
             order.remove(property);
@@ -3550,15 +3667,76 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style
         group.text_decoration_color = computed.color orelse parent.color;
         try computed.setRare(parent.arena, .layers, group);
     };
+    if (rules.has_flow_relative) try mirrorFlow(rules, entries, declared, parent, computed);
+}
+
+/// Resolves the element's font family and weight first, and notes its
+/// font in `parent`, for a sheet whose `cap` or `lh` measure the element's
+/// font (`Rules.has_font_metrics`), which `order` then leaves out. Out of
+/// line, as few sheets measure a font.
+noinline fn resolveFont(rules: *const Rules, entries: []const u32, winners: *const Winners, order: *std.EnumSet(Style.Property), declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
+    for ([_]Style.Property{ .font_family, .font_weight }) |property| {
+        if (!order.contains(property)) continue;
+        order.remove(property);
+        if (resolve(rules, entries, winners, property, declared, parent, parent.color)) |value| try computed.set(parent.arena, property, value);
+    }
+    var font = parent.around.font;
+    if (computed.font_weight) |weight| font.weight = weight;
+    switch (computed.get(.font_family)) {
+        .font_family => |family| if (family) |named| {
+            font.family = named;
+        },
+        else => {},
+    }
+    parent.font = font;
+}
+
+/// Cascades again an element whose direction, or whose containing block's,
+/// is `rtl`, where one of `entries` follows the direction, with each such
+/// application offered to the side it names there
+/// (`Rules.Application.flowing`). The first pass computed the direction,
+/// which no flow-relative property sets. Out of line, as few sheets hold
+/// a flow-relative property.
+noinline fn mirrorFlow(rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
+    const own = parent.own orelse return;
+    if (own.flowing != null) return;
+    const is_outer_rtl = own.direction == .right_to_left;
+    const is_rtl = (computed.text_direction orelse own.direction) == .right_to_left;
+    if (!is_rtl and !is_outer_rtl) return;
+    for (entries) |entry| {
+        for (rules.applicationsOf(entry)) |application| {
+            if (application.flow != .none) break;
+        } else continue;
+        break;
+    } else return;
+    var mirrored = own.*;
+    mirrored.flowing = .{ .is_rtl = is_rtl, .is_outer_rtl = is_outer_rtl };
+    parent.own = &mirrored;
+    defer parent.own = own;
+    try cascade(rules, entries, declared, parent, computed);
+}
+
+/// The property and the value that `application` gives the element of
+/// `parent`, mirrored where its pass of the cascade mirrors what follows
+/// the direction.
+fn flowingOf(application: Rules.Application, parent: *const Parent) struct { Style.Property, u32 } {
+    const own = parent.own orelse return .{ application.property, application.value };
+    const flowing = own.flowing orelse return .{ application.property, application.value };
+    return application.flowing(flowing.is_rtl, flowing.is_outer_rtl);
 }
 
 /// Offers the declarations of `entries` to `winners`, those of a rule
 /// inside `@scope` with the proximity of the scoping root that the element
-/// of `parent` matched it under. Out of line, as few sheets hold `@scope`.
+/// of `parent` matched it under, and each that follows the direction to the
+/// side it names for the element. Out of line, as few sheets hold `@scope`
+/// or a flow-relative property.
 noinline fn offerScoped(rules: *const Rules, entries: []const u32, parent: *const Parent, winners: *Winners) void {
     for (entries) |entry| {
         const ranks = ranksFor(rules, entry, parent);
-        for (rules.applicationsOf(entry)) |application| winners.offer(application.property, ranks.of(application), application.value);
+        for (rules.applicationsOf(entry)) |application| {
+            const property, const value = flowingOf(application, parent);
+            winners.offer(property, ranks.of(application), value);
+        }
     }
 }
 
@@ -3691,9 +3869,10 @@ fn winnerBelow(rules: *const Rules, entries: []const u32, property: Style.Proper
         if (outside) |rule| if (rules.index.entries[entry].rule == rule) continue;
         const ranks = ranksFor(rules, entry, parent);
         for (rules.applicationsOf(entry)) |application| {
-            if (application.property != property) continue;
+            const named, const value = flowingOf(application, parent);
+            if (named != property) continue;
             const candidate = ranks.of(application);
-            if (candidate.isBelow(ceiling)) below.offer(property, candidate, application.value);
+            if (candidate.isBelow(ceiling)) below.offer(property, candidate, value);
         }
     }
     if (!below.set.contains(property)) return null;
@@ -3707,7 +3886,8 @@ fn ruleOf(rules: *const Rules, entries: []const u32, property: Style.Property, r
     for (entries) |entry| {
         const ranks = ranksFor(rules, entry, parent);
         for (rules.applicationsOf(entry)) |application| {
-            if (application.property == property and @backingInt(ranks.of(application)) == @backingInt(rank)) return rules.index.entries[entry].rule;
+            const named, _ = flowingOf(application, parent);
+            if (named == property and @backingInt(ranks.of(application)) == @backingInt(rank)) return rules.index.entries[entry].rule;
         }
     }
     return null;
