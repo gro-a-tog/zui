@@ -152,11 +152,6 @@ text_direction: ?text.bidi.Direction = null,
 /// What CSS's `unicode-bidi` asks of the paragraph the element opens, or
 /// of its inline box when it opens none (css-writing-modes-4 §2.2).
 unicode_bidi: text.bidi.UnicodeBidi = .normal,
-/// What css-display-3's `visibility` (§4) gives the element, as
-/// `Ui.styleVisibility` declares it, or null for what the elements around
-/// hand down: it inherits, as `direction` does. It sits in the padding
-/// after the other fields, so the style keeps its size.
-visibility: ?style.Visibility = null,
 /// The rare groups, each null while every field of it is at zui's
 /// default. `rare` reads one.
 grid_template: ?*const GridTemplate = null,
@@ -243,6 +238,12 @@ pub const Layers = struct {
     text_underline_offset: ?style.text_decoration.Offset = null,
     text_underline_position: ?style.text_decoration.UnderlinePosition = null,
     text_decoration_skip_ink: ?style.text_decoration.SkipInk = null,
+    /// What css-display-3's `visibility` (§4) gives the element, as
+    /// `Ui.styleVisibility` declares it, or null for what the elements
+    /// around hand down, as it inherits. It is here and not a field of the
+    /// style's own, since a field more there moves the others, and the
+    /// cascade read them slower for it.
+    visibility: ?style.Visibility = null,
 
     /// The decoration these fields declare, or null when they declare none
     /// and hand down nothing.
@@ -871,7 +872,7 @@ pub const agent: Style = .{};
 /// which zui lays out as its default until inline flow lands.
 pub const initial: Style = .{
     .table = &.{ .caption_side = .top, .empty_cells = .show },
-    .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto },
+    .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .visibility = .visible },
     .text_spacing = &Spacing.initial,
     .direction = .row,
     .align_main = .start,
@@ -881,7 +882,6 @@ pub const initial: Style = .{
     .font_weight = .regular,
     .line_height = 0,
     .text_direction = .left_to_right,
-    .visibility = .visible,
     .flex_shrink = 1,
     .box_sizing = .content_box,
     .border_top_style = .none,
@@ -1377,7 +1377,7 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
     if (records.vertical_align) |vertical_align| result.vertical_align = vertical_align;
     if (records.direction) |direction| result.text_direction = direction;
     if (records.paragraph_bidi orelse records.inline_bidi) |unicode_bidi| result.unicode_bidi = unicode_bidi;
-    if (records.visibility) |visibility| result.visibility = visibility;
+    if (records.visibility) |visibility| try result.set(arena, .visibility, .{ .visibility = visibility });
 }
 
 /// The `vertical-align` that puts an element on its line where a cell's
@@ -1440,7 +1440,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .font_weight => if (s.font_weight) |weight| .{ .weight = weight } else .inherit,
         .line_height => if (s.line_height) |height| .{ .length = height } else .inherit,
         .text_direction => if (s.text_direction) |direction| .{ .text_direction = direction } else .inherit,
-        .visibility => if (s.visibility != null) .{ .visibility = s.visibility } else .inherit,
+        .visibility => if (s.rare(.layers).visibility) |visibility| .{ .visibility = visibility } else .inherit,
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => s.getText(property),
@@ -1466,7 +1466,6 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         .font_weight => s.font_weight = if (value == .inherit) null else value.weight,
         .line_height => s.line_height = if (value == .inherit) null else value.length,
         .text_direction => s.text_direction = if (value == .inherit) null else value.text_direction,
-        .visibility => s.visibility = if (value == .inherit) null else value.visibility,
         inline .caption_side, .empty_cells => |tag| {
             const field: FieldOf(tag) = if (value == .inherit) null else @field(value, @tagName(tag));
             if (s.table == null and field == null) return;
@@ -1475,7 +1474,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             try s.setRare(arena, .table, group);
         },
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => try s.setText(arena, property, value),
-        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => |tag| {
+        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (@field(s, @tagName(name)) == null and field == null) return;
@@ -1765,7 +1764,7 @@ pub fn nextRecords(
         result.inline_bidi = inline_bidi;
     }
     result.direction = s.text_direction;
-    result.visibility = s.visibility;
+    result.visibility = s.rare(.layers).visibility;
     return result;
 }
 
