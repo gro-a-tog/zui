@@ -2815,18 +2815,12 @@ fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, ta
             continue;
         }
         defer m += 1;
-        if (kinds[m] != .text) continue;
-        if (paragraphs.find(m)) |p| {
-            const paragraph = paragraphs.declared[p].node;
-            // The first text of a paragraph paints nothing of its own, as
-            // `paintInlineText` says.
-            if (m == paragraph + 1) continue;
-            const box = nodes.items(.rect)[paragraph];
-            const padding = nodes.items(.layout)[paragraph].padding;
-            try text_element.paintRun(system, gpa, tape, p, @intCast(m), .{ .x = box.x + padding.left, .y = box.y + padding.top }, scene, &segment.records);
-        } else {
-            _ = try text_element.paint(system, gpa, tape, nodes.items(.payload)[m], nodes.items(.rect)[m], frame, scene, &segment.records);
-        }
+        // Through the calls the walk makes, since a second caller of
+        // `text_element.paint` kept LLVM from inlining it into
+        // `paintText`, which cost the benchmark's `grid small text` 2.8%.
+        // What they note of the text's records the text's own paint later
+        // writes again.
+        if (kinds[m] == .text) _ = try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, m);
     }
     const white: Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
     for (segment.records.items[first..]) |*record| {
