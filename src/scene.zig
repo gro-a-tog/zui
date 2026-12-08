@@ -1236,6 +1236,8 @@ pub fn paint(
     defer zone.end();
     // A view that stopped drawing paths lets go of their rasters.
     if (scene.paths.is_used and !path.Declared.drawsAny(tape.paths, tape.decors.items)) scene.paths.forget(&system.atlas, index);
+    // The lines the last paint drew go with its records.
+    if (tape.decorations) |declared| declared.drawn.clearRetainingCapacity();
     // A tape with no decor walks as it did before decors existed: no group
     // of elements under an opacity to track, and no alpha to apply. Each
     // has a copy of the walk, as `std/crypto/tls/Client.zig` has one of its
@@ -5742,6 +5744,7 @@ test {
     _ = @import("scene/shadows_test.zig");
     _ = @import("scene/gradients_test.zig");
     _ = @import("scene/layers_test.zig");
+    _ = @import("scene/text_decoration_test.zig");
     _ = @import("scene/text_decoration.zig");
 }
 

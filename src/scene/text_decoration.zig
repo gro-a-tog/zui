@@ -29,6 +29,14 @@
 //! first, as CSS 2.2 Appendix E and css-text-decor-3 §2.6 order them. An
 //! element painted in its own stacking order, as a positioned one is,
 //! draws its lines there.
+//!
+//! A line whose color is `currentcolor` takes the color of the text it
+//! crosses where that text takes its color from the decorating element or
+//! from one around it, so that it shows what a transition of the color
+//! shows of the text. Paint keeps where it put each such line in
+//! `Declared.drawn`, and a look that colors the element, a fade of its
+//! opacity and a transition of its color rewrite those records with the
+//! glyphs' and run no body (css-text-decor-3 §2.3).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -78,21 +86,27 @@ pub fn paintAround(
     if (around.len == 0) return null;
     var painter: Painter = .{ .target = target, .segment = segment, .gpa = gpa, .scale = target.scale, .part = part, .look = undefined };
     var paragraphs: Paragraphs = .{ .declared = tape.declaredParagraphs(), .ends = tape.nodes.items(.end) };
+    const declared = tape.decorations.?;
     var i = around.len;
     while (i > 0) {
         i -= 1;
-        painter.look = lookOf(tape, around[i], part) orelse continue;
+        painter.look = lookOf(tape, around[i], n, part) orelse continue;
         paragraphs.next = 0;
+        const first = segment.records.items.len;
         try painter.paintText(system, tape, &paragraphs, n);
+        const end = segment.records.items.len;
+        if (painter.look.follows and end != first) {
+            try declared.drawn.append(gpa, .{ .decor = around[i], .text = n, .first = @intCast(first), .end = @intCast(end), .color = painter.look.color });
+        }
     }
     // The walk gave each element after this one room for its records.
     if (painter.drawn != null) try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + tape.nodes.len + tape.decors.items.len);
     return painter.drawn;
 }
 
-/// What the element of decor `decor` in `tape` draws of `part`, or null
-/// when it draws none of it.
-fn lookOf(tape: *const Tape, decor: u32, part: Part) ?Look {
+/// What the element of decor `decor` in `tape` draws of `part` across
+/// text element `n`, or null when it draws none of it.
+fn lookOf(tape: *const Tape, decor: u32, n: u32, part: Part) ?Look {
     const entry = Declared.get(tape, decor) orelse return null;
     const declared = entry.declared;
     const lines = declared.line;
@@ -101,10 +115,64 @@ fn lookOf(tape: *const Tape, decor: u32, part: Part) ?Look {
         .over => lines.line_through,
     };
     if (!draws) return null;
-    const color = declared.color orelse entry.color;
+    const color = declared.color orelse restColor(tape, decor, n);
     if (color.a == 0) return null;
-    return .{ .declared = declared, .inherited = inheritedOf(tape, decor), .color = color };
+    return .{ .declared = declared, .inherited = inheritedOf(tape, decor), .color = color, .follows = declared.color == null };
 }
+
+/// The color of the lines in `currentcolor` that the element of decor
+/// `decor` in `tape` draws across text element `n` as its columns hold it:
+/// the text's color where the text takes it from that element or from one
+/// around it, which a transition of the element's color moves, and else
+/// the color the element gave its text where it declared the decoration.
+pub fn restColor(tape: *const Tape, decor: u32, n: u32) Color {
+    const run = tape.texts.items[tape.nodes.items(.payload)[n]];
+    if (run.color_source <= tape.decors.items[decor].node) return run.color;
+    return Declared.get(tape, decor).?.color;
+}
+
+/// The lines in `currentcolor` that the last paint of `tape` drew, in the
+/// order it drew them, or none.
+pub fn drawnOf(tape: *const Tape) []Drawn {
+    const declared = tape.decorations orelse return &.{};
+    return declared.drawn.items;
+}
+
+/// The lines in `currentcolor` that one element drew across one text, where
+/// paint put them, so that what changes the element's color rewrites them.
+pub const Drawn = struct {
+    /// The decorating element's decor, as an index into the tape's decors.
+    decor: u32,
+    /// The text, as an index into the tape's elements.
+    text: u32,
+    /// The records of the lines in the segment of the tape's view, from
+    /// `first` up to `end`.
+    first: u32,
+    end: u32,
+    /// The color they show, before the opacity around them fades it.
+    color: Color,
+
+    /// Gives the records of the lines among `records` the color `color`,
+    /// faded by `alpha` as paint fades them, as `looks.recolor` colors the
+    /// glyphs, and returns whether a record changed. A range that no longer
+    /// holds the lines, as that of a plane's segment, changes nothing.
+    pub fn recolor(drawn: *Drawn, records: []Record, color: Color, alpha: f32) bool {
+        if (drawn.first > drawn.end or drawn.end > records.len) return false;
+        const lines = records[drawn.first..drawn.end];
+        for (lines) |record| {
+            if (record.kind != .quad or record.color.r != drawn.color.r or record.color.g != drawn.color.g or record.color.b != drawn.color.b) return false;
+        }
+        drawn.color = color;
+        const shown: Color = .{ .r = color.r, .g = color.g, .b = color.b, .a = @round(@as(f32, @floatFromInt(color.a)) * alpha) };
+        var changed = false;
+        for (lines) |*record| {
+            if (std.meta.eql(record.color, shown)) continue;
+            record.color = shown;
+            changed = true;
+        }
+        return changed;
+    }
+};
 
 /// The decors of the elements around text element `n` of `tape` whose
 /// lines reach it, innermost first, in `out`: each element up to the first
@@ -144,6 +212,9 @@ fn decoratingAround(tape: *const Tape, n: u32, out: []u32) []u32 {
 /// no more than the last time allocates nothing.
 pub const Declared = struct {
     entries: std.ArrayList(Entry) = .empty,
+    /// The lines in `currentcolor` that the last paint drew, which each
+    /// paint empties, keeping their capacity.
+    drawn: std.ArrayList(Drawn) = .empty,
     /// The decor of the element that declared the last decoration, as an
     /// index into the tape's decors, which tells this render's decorations
     /// from an earlier one's.
@@ -162,11 +233,13 @@ pub const Declared = struct {
 
     pub fn deinit(declared: *Declared, gpa: Allocator) void {
         declared.entries.deinit(gpa);
+        declared.drawn.deinit(gpa);
         declared.* = undefined;
     }
 
     pub fn clearRetainingCapacity(declared: *Declared) void {
         declared.entries.clearRetainingCapacity();
+        declared.drawn.clearRetainingCapacity();
         declared.last_decor = Tape.Decor.none;
     }
 
@@ -269,6 +342,8 @@ const Look = struct {
     declared: TextDecoration,
     inherited: Inherited,
     color: Color,
+    /// Whether the color is `currentcolor`, which paint notes in `drawn`.
+    follows: bool,
 };
 
 /// What the element of decor `decor` inherits of a decoration, from its
