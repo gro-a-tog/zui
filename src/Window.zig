@@ -25,6 +25,8 @@ const classes = @import("css/classes.zig");
 const desktop = @import("desktop.zig");
 const element_rect = @import("element_rect.zig");
 const element_state = @import("element_state.zig");
+const scrollbar = @import("scrollbar.zig");
+const autoscroll = @import("autoscroll.zig");
 const geometry = @import("geometry.zig");
 const image = @import("image.zig");
 const inherit = @import("inherit.zig");
@@ -167,6 +169,13 @@ lists: measured_list.Store = .empty,
 element_states: element_state.Store = .empty,
 /// The rectangles the bodies read with `Ui.elementRect`.
 element_rects: element_rect.Store = .empty,
+/// The scrollbars that show, and the colors the containers ask of theirs.
+scrollbars: scrollbar.Store = .empty,
+/// Where an autoscroll under a drag stands.
+autoscrolling: autoscroll.State = .{},
+/// What `update` does once paint has placed every view, beyond the frame
+/// it always makes.
+after_paint: AfterPaint = .{},
 /// The timers the views declared.
 timers: timer.Queue = .empty,
 /// The window's clock, as whoever drives the window last set it. Its
@@ -364,6 +373,7 @@ pub fn deinit(core: *Self) void {
     core.lists.deinit(gpa);
     core.element_states.deinit(gpa);
     core.element_rects.deinit(gpa);
+    core.scrollbars.deinit(gpa);
     core.timers.deinit(gpa);
     core.text_input.deinit(gpa);
     core.accessible.deinit(gpa);
@@ -412,6 +422,8 @@ pub fn scrollTo(core: *Self, index: u32, clip: u32, offset: geometry.Point) bool
         core.is_stale = true;
     }
     core.wakeWatching(views.items(.key)[index], .{ .scroll = true });
+    // A container that asks for no bar pays this test, and no call.
+    if (entry.scrollbar != .none) scrollbar.show(core, index, clip);
     if (core.styles) |styles| styles.noteScroll(core);
     if (entry.list) |list| {
         if (!list.covers(next.y, entry.rect.h)) core.invalidate(index);
@@ -578,16 +590,12 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     try core.paint(system);
     if (core.frame == 1) trace.mark("paint");
     // A virtual list that paint found taller, or scrolled while it
-    // rendered, declares the rows it shows now, and a view whose body read
-    // where an element stands that moved reads it again. Should it still
-    // lack rows, or the element move again, the next frame tries again.
-    _ = element_rect.check(core);
-    if (core.views.items(.dirty)[root].render) {
-        try core.render();
-        _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
-        if (core.overlays.is_active) try Layer.sync(core);
-        try core.paint(system);
-        _ = element_rect.check(core);
+    // rendered, declares the rows it shows now. Should it still lack rows,
+    // the next frame tries again.
+    if (@as(u8, @bitCast(core.after_paint)) != 0) {
+        try core.finishPaint(system);
+    } else if (core.views.items(.dirty)[root].render) {
+        try core.paintAgain(system);
     }
     // An element may have moved out from under the pointer, and paint left
     // every element at rest.
@@ -608,6 +616,48 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     core.takePending();
     core.is_stale = false;
     return true;
+}
+
+/// The earlier of two times, either of which may be none.
+fn earlier(a: ?Io.Timestamp, b: ?Io.Timestamp) ?Io.Timestamp {
+    const first = a orelse return b;
+    const second = b orelse return first;
+    return if (first.nanoseconds <= second.nanoseconds) first else second;
+}
+
+/// What `update` does after paint for a window that asks for more than a
+/// frame, each bit for one feature, so that a window that asks for none
+/// pays one test for all of them.
+pub const AfterPaint = bitpack struct(u8) {
+    /// A body read where an element stands, which `element_rect.check`
+    /// finds again.
+    has_rects: bool = false,
+    /// A scrollbar shows, which `scrollbar.place` draws.
+    has_bars: bool = false,
+    unused: u6 = 0,
+};
+
+/// The end of `update`'s paint for a window that asks for more, as
+/// `AfterPaint` says: a view whose body read where an element stands that
+/// moved reads it again, in the same frame, and the scrollbars that show
+/// take their places. Should the element move again, the next frame tries
+/// again. Out of line, so that a frame of a window that asks for none
+/// stays as it was.
+noinline fn finishPaint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    if (core.after_paint.has_rects) _ = element_rect.check(core);
+    if (core.views.items(.dirty)[root].render) {
+        try core.paintAgain(system);
+        if (core.after_paint.has_rects) _ = element_rect.check(core);
+    }
+    if (core.after_paint.has_bars) try scrollbar.place(core);
+}
+
+/// Runs the bodies that paint marked, and lays out and paints again.
+fn paintAgain(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    try core.render();
+    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    if (core.overlays.is_active) try Layer.sync(core);
+    try core.paint(system);
 }
 
 /// Lays out the root view in the window, and then what the sheet's
@@ -1897,18 +1947,20 @@ pub fn Window(comptime Backend: type) type {
             switch (event) {
                 .resize => |to| try window.resize(to.size, to.scale),
                 .pointer_move => |to| {
-                    try Pointer.move(core, to);
+                    if (core.scene.has_scroller) try scrollbar.move(core, to) else try Pointer.move(core, to);
                     try tooltip.follow(core, event);
                 },
                 .pointer_leave => {
-                    try Pointer.leave(core);
+                    if (core.scene.has_scroller) try scrollbar.leave(core) else try Pointer.leave(core);
                     try tooltip.follow(core, event);
                 },
                 .pointer_button => |button| {
                     if (button.pressed) {
-                        if (core.overlays.open.items.len == 0 or !try Layer.pressOutside(core, button.position)) try Pointer.press(core, button.position, button.button);
+                        if (core.overlays.open.items.len == 0 or !try Layer.pressOutside(core, button.position)) {
+                            if (!core.scene.has_scroller or !scrollbar.press(core, button.position, button.button)) try Pointer.press(core, button.position, button.button);
+                        }
                     } else {
-                        try Pointer.release(core, button.position, button.button);
+                        if (!core.scene.has_scroller or !try scrollbar.release(core, button.position, button.button)) try Pointer.release(core, button.position, button.button);
                     }
                     try tooltip.follow(core, event);
                 },
@@ -1987,6 +2039,8 @@ pub fn Window(comptime Backend: type) type {
             try timer.runDue(&window.core, now);
             window.core.scene.animations.now = now;
             field.blinkCaret(&window.core);
+            if (window.core.after_paint.has_bars) scrollbar.tick(&window.core);
+            if (window.core.pointer.held != null or window.core.autoscrolling.last != null) autoscroll.step(&window.core);
         }
 
         /// Runs the views that asked to run at the next frame, and moves
@@ -2000,21 +2054,23 @@ pub fn Window(comptime Backend: type) type {
             if (window.core.styles) |styles| try styles.stepCustomMotions(&window.core);
         }
 
-        /// When the first timer that has a time comes due, or the focused
-        /// field's caret next shows or hides, on the clock `runTimers`
-        /// reads. An app sleeps no longer than this.
+        /// When the first timer that has a time comes due, the focused
+        /// field's caret next shows or hides, or a scrollbar starts to
+        /// fade, on the clock `runTimers` reads. An app sleeps no longer
+        /// than this.
         pub fn nextDeadline(window: *const @This()) ?Io.Timestamp {
-            const due = timer.nextDeadline(&window.core);
+            const due = earlier(timer.nextDeadline(&window.core), scrollbar.nextFade(&window.core));
             const blink = field.nextBlink(&window.core) orelse return due;
             const first = due orelse return blink;
             return if (first.nanoseconds <= blink.nanoseconds) first else blink;
         }
 
         /// Whether a view waits for the next frame, or a transition is
-        /// under way and moves at it.
+        /// under way, a scrollbar fades or a drag may autoscroll, and moves
+        /// at it.
         pub fn hasFrameTimers(window: *@This()) bool {
             const moves_customs = if (window.core.styles) |styles| styles.isMovingCustoms(window.core.scene.animations.now) else false;
-            return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations) or moves_customs;
+            return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations) or moves_customs or scrollbar.isFading(&window.core) or autoscroll.isPending(&window.core);
         }
 
         /// Whether the next `frame` may have anything to draw, or anything

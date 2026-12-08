@@ -980,6 +980,14 @@ pub const Clip = struct {
     /// `none`.
     parent: u32,
     scroll: style.Scroll,
+    /// What css-scrollbars-1's `scrollbar-width` asks of the bars the
+    /// window draws over the clip, which `Ui.styleScrollbar` sets. It sits
+    /// in the padding after `scroll`, so a clip keeps its size: at 96 bytes
+    /// with the colors too, a frame of the benchmark's table that scrolls
+    /// cost 2% more, in hit tests that walk the clips. A scroll reads it
+    /// with the clip, so a container that asks for no bar costs a scroll
+    /// one test.
+    scrollbar: style.ScrollbarWidth = .auto,
     /// How far the children are moved up and to the left, in logical
     /// pixels. Paint keeps it between zero and what `content` allows.
     offset: geometry.Point = .{},

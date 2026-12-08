@@ -20,6 +20,7 @@ pub const Window = @import("Window.zig").Window;
 
 pub const accessibility = @import("accessibility.zig");
 pub const animation = @import("animation.zig");
+pub const autoscroll = @import("autoscroll.zig");
 pub const backend = @import("backend.zig");
 pub const color = @import("color.zig");
 pub const css = @import("css/root.zig");
@@ -48,6 +49,7 @@ pub const paragraph = @import("layout/inline.zig");
 pub const path = @import("path.zig");
 pub const position = @import("layout/position.zig");
 pub const scene = @import("scene.zig");
+pub const scrollbar = @import("scrollbar.zig");
 pub const software = @import("software/root.zig");
 pub const space = @import("space.zig");
 pub const style = @import("style.zig");

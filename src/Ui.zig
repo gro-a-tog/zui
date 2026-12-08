@@ -31,6 +31,7 @@ const desktop = @import("desktop.zig");
 const edit = @import("edit.zig");
 const element_rect = @import("element_rect.zig");
 const element_state = @import("element_state.zig");
+const scrollbar = @import("scrollbar.zig");
 const field = @import("field.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
@@ -1936,6 +1937,11 @@ pub fn scrollTo(ui: *Ui, node: Node, offset: geometry.Point) void {
         // Paint keeps it within the content once layout has measured it.
         .render => {
             const clip = &located.tape.clips.items[located.clip];
+            // A body that moves the content shows the bars, as a scroll
+            // from the window does. Before layout has measured the content,
+            // any offset but the one it has moves it.
+            const next = if (clip.content.w > 0 or clip.content.h > 0) clip.clamp(offset) else offset;
+            if (clip.scrollbar != .none and !std.meta.eql(next, clip.offset)) scrollbar.show(ui.core, ui.current, located.clip);
             clip.offset = offset;
             if (clip.list) |list| if (list.row_height == 0) measured_list.scrollTo(ui.core, clip.key, offset.y);
         },
@@ -2048,6 +2054,30 @@ pub fn styleVisibility(ui: *Ui, visibility: style.Visibility) void {
     const opened = ui.core.open.items;
     assert(opened.len > ui.base);
     ui.tape.declareVisibility(ui.core.gpa, opened[opened.len - 1].node, visibility) catch |err| {
+        ui.err = err;
+    };
+}
+
+/// Asks `look` of the scrollbars of the element open innermost, a scroll
+/// container: css-scrollbars-1's `scrollbar-width` and `scrollbar-color`.
+/// Its bars draw as the look says while they show, and `none` shows none,
+/// though the container still scrolls. A render of the view that asks for
+/// no look gives the bars zui's. An element that clips nothing has no bars,
+/// and the call does nothing for it.
+///
+/// The element must belong to the body that is running. Its clip keeps the
+/// width, and the window keeps the colors by its key until a render of the
+/// view asks for none, so an element that asks for colors has an `id` or a
+/// key of its own.
+pub fn styleScrollbar(ui: *Ui, look: style.Scrollbar) void {
+    if (ui.err != null or ui.mode == .event) return;
+    const opened = ui.core.open.items;
+    assert(opened.len > ui.base);
+    const node = opened[opened.len - 1].node;
+    const clip = ui.tape.clipOf(node) orelse return;
+    ui.tape.clips.items[clip].scrollbar = look.width;
+    if (look.thumb == null and look.track == null) return;
+    scrollbar.ask(ui.core, ui.nodes.items(.key)[node], ui.current, .{ .thumb = look.thumb, .track = look.track }) catch |err| {
         ui.err = err;
     };
 }

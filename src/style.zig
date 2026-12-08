@@ -32,6 +32,12 @@ pub const line_height = @import("style/line_height.zig");
 pub const text_spacing = @import("style/text_spacing.zig");
 /// Whether an element shows, as CSS's `visibility` says.
 pub const Visibility = @import("visibility.zig").Visibility;
+/// What a scroll container asks of the bars over it, as CSS's
+/// `scrollbar-width` and `scrollbar-color` say.
+pub const Scrollbar = @import("scrollbar.zig").Look;
+/// How wide the bars over a scroll container are, as CSS's
+/// `scrollbar-width` says.
+pub const ScrollbarWidth = @import("scrollbar.zig").Width;
 pub const TextSpacing = text_spacing.TextSpacing;
 
 /// How an element sizes along one axis.

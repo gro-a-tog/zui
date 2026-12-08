@@ -62,6 +62,7 @@ pub fn read(core: *Core, key: Tape.Key, index: u32, node: u32, is_render: bool) 
     const views = core.views.slice();
     const result = try core.element_rects.reads.getOrPut(core.gpa, key);
     if (!result.found_existing) result.value_ptr.rect = null;
+    core.after_paint.has_rects = true;
     const entry = result.value_ptr;
     entry.view = index;
     entry.view_key = views.items(.key)[index];
@@ -75,14 +76,9 @@ pub fn read(core: *Core, key: Tape.Key, index: u32, node: u32, is_render: bool) 
 /// gone and those that the last render of their view did not make, here
 /// and not at the end of each body, so that a render pays nothing for
 /// them. Returns whether it marked a view.
-/// Inline, with the work out of line, as `field.place` is, so that a frame
-/// of a window whose bodies read none pays one test of a length.
-pub inline fn check(core: *Core) bool {
-    if (core.element_rects.reads.count() == 0) return false;
-    return checkAll(core);
-}
-
-noinline fn checkAll(core: *Core) bool {
+/// `Window.update` calls it only while `Window.AfterPaint.has_rects` says
+/// that a body reads one, which it clears once none does.
+pub fn check(core: *Core) bool {
     var is_marked = false;
     const reads = &core.element_rects.reads;
     const views = core.views.slice();
@@ -101,6 +97,7 @@ noinline fn checkAll(core: *Core) bool {
         core.invalidate(entry.view);
         is_marked = true;
     }
+    if (reads.count() == 0) core.after_paint.has_rects = false;
     return is_marked;
 }
 
