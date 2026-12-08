@@ -2034,6 +2034,24 @@ pub fn elementRect(ui: *Ui, node: Node) ?geometry.Rect {
     };
 }
 
+/// Sets whether the innermost open element and the elements inside it show,
+/// from here to its `close`, as CSS's `visibility` does (CSS 2.2 §11.2). A
+/// hidden element keeps its place in layout, paints nothing of its own,
+/// takes no pointer, and leaves the focus order and the accessibility tree,
+/// and an element inside it that sets `visible` shows. A view mounted inside
+/// a hidden element hides whole. `collapse` acts as `hidden`.
+///
+/// The element must belong to the body that is running. A second call for
+/// the same element goes over the first.
+pub fn styleVisibility(ui: *Ui, visibility: style.Visibility) void {
+    if (ui.err != null or ui.mode == .event) return;
+    const opened = ui.core.open.items;
+    assert(opened.len > ui.base);
+    ui.tape.declareVisibility(ui.core.gpa, opened[opened.len - 1].node, visibility) catch |err| {
+        ui.err = err;
+    };
+}
+
 /// Whether the event this body runs for is a worker's post of this view's
 /// `Invalidator`. When the window's queue overflowed, every view is woken.
 /// The views above it run too, and are not woken.

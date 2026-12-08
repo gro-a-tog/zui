@@ -54,6 +54,7 @@ const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const view = @import("view.zig");
+const visibility = @import("visibility.zig");
 const Core = @import("Window.zig");
 const Point = geometry.Point;
 const Rect = geometry.Rect;
@@ -234,6 +235,19 @@ const Views = struct {
 /// With `inlined`, the tape declares a paragraph, and each inline box takes
 /// the pointer on every line it reaches.
 fn findIn(comptime is_flat: bool, comptime inlined: bool, noalias views: *const Views, noalias drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+    return @call(.always_inline, findAmongShown, .{ is_flat, inlined, false, views, drawn, index, point, wanted, scale });
+}
+
+/// `findIn` for a view that hides elements, which take no pointer, nor does
+/// anything in a view mounted in one. It hits in declaration order, as a
+/// view with no positioned element is hit. Out of line, as `findStacked`
+/// is, so that a view that hides nothing pays for none of it.
+noinline fn findHidden(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+    return findAmongShown(false, false, true, views, drawn, index, point, wanted, scale);
+}
+
+/// `findIn`, and with `hiding`, among the elements that show.
+inline fn findAmongShown(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool, noalias views: *const Views, noalias drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     // A tape that changed since its layout has no rectangles yet.
     if (views.dirty[index].layout) return null;
     const tape = &views.tape[index];
@@ -241,13 +255,14 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, noalias views: *const 
     // tape with neither pays for one test. So does a tape with a paragraph.
     // A view drawn flat inside a plane is hit in the order of its stacking
     // contexts too, but none of its own 3D contexts is drawn.
-    if (!inlined and tape.transforms != null) {
+    if (!inlined and !hiding and tape.transforms != null) {
         if (!is_flat) {
             const segment = views.segment[index];
             if (segment < drawn.spatial.items.len and drawn.spatial.items[segment].planes.items.len != 0) {
                 return findSpatial(views, drawn, index, point, wanted, scale);
             }
         }
+        if (visibility.hasHidden(tape)) return findHidden(views, drawn, index, point, wanted, scale);
         if (isStacked(tape)) return findStacked(views, drawn, index, point, wanted, scale);
         if (!is_flat and tape.declaredParagraphs().len != 0) return findInline(views, drawn, index, point, wanted, scale);
     }
@@ -261,6 +276,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, noalias views: *const 
     while (i != 0) {
         i -= 1;
         if (!targets[i].flags.hasAny(wanted)) continue;
+        if (hiding and visibility.isHidden(tape, targets[i].node)) continue;
         const at = reacher.reach(targets[i].node) orelse continue;
         if (contains(rects[targets[i].node], at) or (inlined and isOnFragment(tape, targets[i].node, at, scale))) {
             own = @intCast(i);
@@ -281,6 +297,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, noalias views: *const 
     for (children[index].items) |child| {
         const slot = slots[child];
         if (slot < lowest_slot) continue;
+        if (hiding and visibility.isHidden(tape, slot)) continue;
         const at = reacher.reach(slot) orelse continue;
         if (tape.clipOf(slot)) |clip| {
             if (!contains(tape.clips.items[clip].rect, at)) continue;

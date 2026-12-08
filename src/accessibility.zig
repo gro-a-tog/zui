@@ -36,6 +36,7 @@ const input = @import("input.zig");
 const Pointer = @import("Pointer.zig");
 const Tape = @import("Tape.zig");
 const view = @import("view.zig");
+const visibility = @import("visibility.zig");
 const Core = @import("Window.zig");
 
 /// The identity of a node: the key of the element it stands for, of the slot
@@ -686,12 +687,19 @@ pub const Recorder = struct {
         const own = viewNode(core, index);
         try recorder.open(gpa, own, len);
         if (mode == .whole) recorder.slots.clearRetainingCapacity();
+        const hides = visibility.hasHidden(tape);
         var record: usize = 0;
         var n: u32 = 0;
         while (n < len) {
             try recorder.closeBefore(gpa, n);
             // A walk that skips what is inside a node skips its records.
             while (record < records.len and records[record].node < n) record += 1;
+            // A hidden element is no node, and what shows inside it goes to
+            // the node around it.
+            if (hides and visibility.isHidden(tape, n)) {
+                n += 1;
+                continue;
+            }
             switch (kinds[n]) {
                 .slot => {
                     try recorder.found.append(gpa, keys[n]);

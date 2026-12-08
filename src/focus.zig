@@ -56,6 +56,7 @@ const Pointer = @import("Pointer.zig");
 const Tape = @import("Tape.zig");
 const TextInput = @import("TextInput.zig");
 const view = @import("view.zig");
+const visibility = @import("visibility.zig");
 const Core = @import("Window.zig");
 const Ref = Pointer.Ref;
 
@@ -325,13 +326,15 @@ const Walk = struct {
         const targets = tape.targets.items;
         var next_target: usize = 0;
         while (next_target < targets.len and targets[next_target].node < first) next_target += 1;
+        const hides = visibility.hasHidden(tape);
         for (first..end) |n| {
+            const is_hidden = hides and visibility.isHidden(tape, @intCast(n));
             if (next_target < targets.len and targets[next_target].node == n) {
                 const target = targets[next_target];
-                if (target.flags.focusable) walk.see(.{ .view = views.items(.key)[index], .element = keys[n] }, target.tab_index);
+                if (target.flags.focusable and !is_hidden) walk.see(.{ .view = views.items(.key)[index], .element = keys[n] }, target.tab_index);
                 next_target += 1;
             }
-            if (kinds[n] != .slot) continue;
+            if (kinds[n] != .slot or is_hidden) continue;
             const child = payloads[n];
             // A body that failed in a mount leaves a slot that names no view.
             if (child == Core.root or child >= views.len or views.items(.parent)[child] != index) continue;
@@ -363,8 +366,15 @@ pub fn afterPaint(core: *Core) void {
     defer TextInput.afterPaint(core);
     const ref = core.focused orelse return;
     const at = Pointer.locate(core, ref);
-    if (at == null or !targetAt(core, at.?).flags.focusable) return set(core, null);
+    if (at == null or !targetAt(core, at.?).flags.focusable or isHiddenAt(core, at.?)) return set(core, null);
     looks.refresh(core, ref);
+}
+
+/// Whether the element at `at` is hidden, or inside a view mounted in a
+/// hidden element, as `visibility` says, which takes it out of the focus.
+fn isHiddenAt(core: *const Core, at: hit.Hit) bool {
+    const tape = &core.views.items(.tape)[at.view];
+    return visibility.isHidden(tape, tape.targets.items[at.target].node) or visibility.isViewHidden(core, at.view);
 }
 
 /// A press of the pointer's left button: focuses the innermost focusable
@@ -372,7 +382,9 @@ pub fn afterPaint(core: *Core) void {
 /// to hear of the move.
 pub fn pointerPressed(core: *Core) Allocator.Error!void {
     const to: ?Ref = for (core.pointer.hovered.items) |over| {
-        if (over.flags.focusable) break over.ref;
+        if (!over.flags.focusable) continue;
+        const at = Pointer.locate(core, over.ref) orelse continue;
+        if (!isHiddenAt(core, at)) break over.ref;
     } else null;
     set(core, to);
     try settle(core);

@@ -533,6 +533,10 @@ pub const Inherited = struct {
     /// zui's default. A list of its own cost every view that keeps its
     /// tape, sheet or none, which the benchmark's text scene showed.
     attached: style.Box.Attached = .empty,
+    /// The visibility it declared with `Ui.styleVisibility` or a sheet gave
+    /// it, or null for what the elements around it hand down. It sits where
+    /// the record had padding.
+    visibility: ?style.Visibility = null,
 };
 
 /// An element that input can reach: what it declared past layout and paint.
@@ -2074,6 +2078,20 @@ pub fn customsOf(tape: *const Tape, node: u32) []const CustomValues.Entry {
 pub fn declareDirection(tape: *Tape, gpa: Allocator, node: u32, direction: text.bidi.Direction) Allocator.Error!void {
     const record = try tape.inheritedRecord(gpa, node);
     record.direction = direction;
+}
+
+/// Keeps the visibility element `node` declared, in its record of what it
+/// hands down, as `declareDirection` keeps a direction. A tape that declares
+/// one has a list of transforms, as one with custom properties has, so that
+/// what tests for a hidden element tests behind the test for transforms.
+pub fn declareVisibility(tape: *Tape, gpa: Allocator, node: u32, visibility: ?style.Visibility) Allocator.Error!void {
+    if (tape.transforms == null) {
+        const made = try gpa.create(std.ArrayList(Transform));
+        made.* = .empty;
+        tape.transforms = made;
+    }
+    const record = try tape.inheritedRecord(gpa, node);
+    record.visibility = visibility;
 }
 
 /// The record of element `node` in `inherited`, made empty when it has

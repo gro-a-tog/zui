@@ -28,6 +28,7 @@ const Tape = @import("Tape.zig");
 const trace = @import("trace.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_element = @import("text/element.zig");
+const visibility = @import("visibility.zig");
 const Color = geometry.Color;
 const Point = geometry.Point;
 const Rect = geometry.Rect;
@@ -1158,6 +1159,9 @@ pub const Scene = struct {
     /// than it handed before, which the window then paints again, and
     /// cleared by the window.
     is_lift_changed: bool = false,
+    /// What paint keeps while it paints a tape that hides elements, as
+    /// `visibility.Scratch` says.
+    hiding: visibility.Scratch = .empty,
 
     pub const empty: Scene = .{};
 
@@ -1208,6 +1212,7 @@ pub const Scene = struct {
         scene.effects.deinit(gpa);
         for (scene.lifted.items) |*lifted| lifted.deinit(gpa);
         scene.lifted.deinit(gpa);
+        scene.hiding.deinit(gpa);
         scene.* = undefined;
     }
 };
@@ -1255,6 +1260,7 @@ pub fn paint(
     // more.
     if (tape.decors.items.len == 0 and tape.transforms == null) return @call(.always_inline, paintTape, .{ false, false, false, false, scene, gpa, system, frame, tape, index, segments });
     if (tape.transforms) |transforms| {
+        if (visibility.hasHidden(tape)) return paintHidden(scene, gpa, system, frame, tape, index, segments);
         if (transforms.items.len != 0) {
             forgetTops(tape);
             return paintSpatial(scene, gpa, system, frame, tape, index, segments);
@@ -1262,6 +1268,28 @@ pub fn paint(
         return paintPositioned(scene, gpa, system, frame, tape, index, segments);
     }
     return paintDecoratedTape(scene, gpa, system, frame, tape, index, segments);
+}
+
+/// `paint` for a tape that hides elements, which `visibility` says how it
+/// paints: the walk its layout asks for, with the hidden elements' own
+/// paint muted around it. Out of line, so that a tape with transforms and
+/// no hidden element pays one test of its records for it.
+noinline fn paintHidden(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    try visibility.mute(&scene.hiding, gpa, tape);
+    defer visibility.unmute(&scene.hiding, tape, &scene.segments.items[index], segments);
+    if (tape.transforms.?.items.len != 0) {
+        forgetTops(tape);
+        return paintSpatial(scene, gpa, system, frame, tape, index, segments);
+    }
+    return paintPositioned(scene, gpa, system, frame, tape, index, segments);
 }
 
 /// `paintTape` for a tape with a decor, out of line, so that what it does
