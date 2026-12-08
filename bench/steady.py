@@ -92,7 +92,9 @@ def main():
 
     ways = list(runs)
     names = list(runs[ways[0]])
-    lines = [f"binary: {binary}", ""]
+    # Relative to the checkout, so that a table kept under .audit/probes/
+    # names no directory of one machine.
+    lines = [f"binary: {os.path.relpath(binary, ROOT)}", ""]
     lines.append(f"{'scene':<28} {'fewest':>10} {'most':>10} {'spread':>8}  " + " ".join(f"{way:>10}" for way in ways))
     widest = 0.0
     for name in names:
