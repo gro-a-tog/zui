@@ -1,0 +1,52 @@
+/* The window of examples/layers.zig: a heading whose gradient is clipped
+   to its text, a card framed by a border image of a gradient, and the
+   photo cut by a mask of two layers and fitted by object-fit, all from
+   this sheet. */
+
+.page {
+  width: 100%;
+  height: 100%;
+  padding: 24px;
+  gap: 20px;
+  background-color: #f8fafc;
+  color: #334155;
+  font-size: 15px;
+}
+
+.heading {
+  font-size: 44px;
+  font-weight: 700;
+  background-image: linear-gradient(90deg in oklch, #e11d48, #7c3aed, #0891b2);
+  background-clip: text;
+  color: transparent;
+}
+
+.row {
+  flex-direction: row;
+  gap: 24px;
+  align-items: flex-start;
+}
+
+.card {
+  width: 300px;
+  padding: 18px;
+  gap: 8px;
+  border: 14px solid #0f172a;
+  border-image: repeating-linear-gradient(45deg, #f59e0b 0px, #f59e0b 10px, #0f172a 10px, #0f172a 20px) 14 round;
+  background-color: #ffffff;
+}
+
+.card-title {
+  font-size: 20px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.photo {
+  width: 260px;
+  height: 180px;
+  object-fit: cover;
+  object-position: right center;
+  mask: radial-gradient(closest-side, #000000 70%, transparent) center / 100% 100% no-repeat, linear-gradient(transparent 40%, #000000 40%, #000000 60%, transparent 60%);
+  mask-composite: add;
+}
