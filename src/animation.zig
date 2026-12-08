@@ -828,8 +828,15 @@ pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.
     const tape = &core.views.items(.tape)[row];
     const key = tape.nodes.items(.key)[node];
     var is_hidden: ?bool = null;
-    for (std.enums.values(Property)) |property| {
-        if (!list.moves(property) or table.entries.contains(.{ .element = key, .property = property })) continue;
+    // The properties some item of the list moves, gathered once, so that a
+    // list of custom properties alone walks none, and a property that no
+    // item names costs nothing however many properties can move.
+    var moved: Property.Set = .empty;
+    var item: ?*const style.Transition = list;
+    while (item) |at| : (item = at.next) moved.setUnion(at.properties);
+    var each = moved.iterator();
+    while (each.next()) |property| {
+        if (table.entries.contains(.{ .element = key, .property = property })) continue;
         const hidden = is_hidden orelse isHidden(tape, node);
         is_hidden = hidden;
         const value: Before.Showed = if (hidden) .none else switch (property) {
