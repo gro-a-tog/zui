@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""usage: compare.py [--top N] <commit-a> <commit-b> <scene>...
+"""usage: compare.py [--top N] [--patch FILE] <commit-a> <commit-b> <scene>...
 
 Says by function what a change costs a frame of the benchmark between two
 commits. It builds zui-bench of each commit into a directory of its own,
 runs each scene under callgrind, and prints the instructions per frame of
 each function on each side, its own and with what it calls, sorted by how
 much its own count changed.
+
+With --patch, the second side is commit-b with FILE applied, as a probe's
+patch applies to the commit it was made on, so that a commit can be set
+against itself with a change on top that no commit holds.
 
 A scene is named as bench-check names it, such as "sheet hover", "grid
 small one-cell styled", "paragraph cold" or "gradients radius", and "table"
@@ -32,6 +36,7 @@ installed.
 
 import argparse
 import concurrent.futures
+import hashlib
 import os
 import re
 import shutil
@@ -66,10 +71,14 @@ def git(*args):
     return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def build(commit):
-    """Builds zui-bench of `commit` once, and returns its path."""
+def build(commit, patch=None):
+    """Builds zui-bench of `commit`, with `patch` applied when it names
+    one, once, and returns the name of that side and its binary's path."""
     sha = git("rev-parse", "--verify", f"{commit}^{{commit}}")
     short = sha[:12]
+    if patch:
+        with open(patch, "rb") as file:
+            short += "+" + hashlib.sha256(file.read()).hexdigest()[:8]
     home = os.path.join(OUT, short)
     binary = os.path.join(home, "out", "bin", "zui-bench")
     if os.path.exists(binary):
@@ -81,6 +90,8 @@ def build(commit):
     subprocess.run(["tar", "-x", "-C", tree], stdin=archive.stdout, check=True)
     if archive.wait() != 0:
         raise SystemExit(f"compare.py: git archive {sha} failed")
+    if patch and subprocess.run(["git", "apply", os.path.abspath(patch)], cwd=tree).returncode != 0:
+        raise SystemExit(f"compare.py: {patch} does not apply to {sha}")
     print(f"compare.py: building zui-bench of {short}", file=sys.stderr)
     with open(os.path.join(home, "build.log"), "w") as log:
         built = subprocess.run(["zig", "build", "bench", "--prefix", os.path.join(home, "out")], cwd=tree, stdout=log, stderr=subprocess.STDOUT)
@@ -212,6 +223,7 @@ def report(scene, side_a, side_b, files, frames, top):
 def main():
     parser = argparse.ArgumentParser(usage=__doc__.split("\n\n")[0].removeprefix("usage: "))
     parser.add_argument("--top", type=int, default=25)
+    parser.add_argument("--patch")
     parser.add_argument("commit_a")
     parser.add_argument("commit_b")
     parser.add_argument("scenes", nargs="+")
@@ -224,7 +236,7 @@ def main():
     os.makedirs(OUT, exist_ok=True)
 
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        built = list(pool.map(build, (options.commit_a, options.commit_b)))
+        built = list(pool.map(build, (options.commit_a, options.commit_b), (None, options.patch)))
     (side_a, binary_a), (side_b, binary_b) = built
     if side_a == side_b:
         raise SystemExit("compare.py: both commits are the same")
