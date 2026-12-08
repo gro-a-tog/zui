@@ -5737,6 +5737,29 @@ test "texts line up their last baselines in a row" {
     }, tape);
 }
 
+test "a block container takes its baselines from its line boxes, past a child that holds none (css-align-3 §9.1)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .direction = .row, .width = .{ .fixed = 300 }, .align_cross = .baseline });
+    const small = try append(&tape, .text, root, .{});
+    const container = try append(&tape, .box, root, .{ .display = .block, .width = .{ .fixed = 100 } });
+    _ = try append(&tape, .box, container, .{ .display = .block, .height = .{ .fixed = 18 } });
+    const inside = try append(&tape, .text, container, .{});
+    const lined: Lined = .{
+        .texts = &.{ .{ .width = 40, .height = 17, .ascent = 13 }, .{ .width = 30, .height = 20, .ascent = 15 } },
+        .nodes = &.{ @backingInt(small), @backingInt(inside) },
+    };
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, lined, Lined.size);
+
+    // The bar holds no line, so the block's baseline is its text's, 18 +
+    // 15 below its top, and the small text stands 33 - 13 below the row's.
+    const rects = tape.nodes.items(.rect);
+    try std.testing.expectEqual(20, rects[@backingInt(small)].y);
+    try std.testing.expectEqual(0, rects[@backingInt(container)].y);
+    try std.testing.expectEqual(18, rects[@backingInt(inside)].y);
+}
+
 test "a percentage gap is of the content box along the direction, and of nothing while measured (css-align-3 §8.1)" {
     var tape: Tape = .empty;
     defer tape.deinit(std.testing.allocator);
