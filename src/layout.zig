@@ -180,6 +180,9 @@ pub fn run(
 pub const Baselines = struct {
     first: f32,
     last: f32,
+    /// How far apart its rows are, for a text that cuts every row at one
+    /// line height, or 0 where it says nothing of them.
+    row_height: f32 = 0,
 };
 
 /// What `context` answers for the baselines of leaf `node` with a content
@@ -188,6 +191,19 @@ pub const Baselines = struct {
 pub fn leafBaselines(context: anytype, node: Tape.Node, width: f32) ?Baselines {
     if (comptime !std.meta.hasMethod(@TypeOf(context), "baseline")) return null;
     return context.baseline(node, width);
+}
+
+/// The margin box of a float, as a text cut around floats is handed them.
+pub const FloatArea = css_float.Area;
+
+/// What `context` answers for the size of leaf `node` with a content box
+/// `width` wide, with each of its rows cut in the room that the floats of
+/// `around` leave beside it, from the corner of the content box in device
+/// pixels. Null when the context has no `sizeAround` method, as `leafSize`
+/// alone does not cut so, or cuts the leaf at one width.
+pub fn leafSizeAround(comptime Error: type, context: anytype, node: Tape.Node, width: f32, around: []const FloatArea) Error!?geometry.Size {
+    if (comptime !std.meta.hasMethod(@TypeOf(context), "sizeAround")) return null;
+    return context.sizeAround(node, width, around);
 }
 
 /// `run` with every element in flow where it stands, its position aside,
@@ -227,18 +243,38 @@ inline fn runWith(
         }
         if (positioned and tape.declaredPositions().len != 0) {
             @branchHint(.unlikely);
-            return @call(.never_inline, css_position.run, .{ Error, tape, space, context, leafSize });
+            return @call(.never_inline, runPositioned, .{ Error, tape, space, context, leafSize });
         }
         if (tape.grids.items.len != 0) {
             @branchHint(.unlikely);
-            return runScratch(true, Error, tape, space, context, leafSize);
+            return runScratch(positioned, true, Error, tape, space, context, leafSize);
         }
         if (tape.flexboxes.items.len != 0) {
             @branchHint(.unlikely);
-            return runScratch(false, Error, tape, space, context, leafSize);
+            return runScratch(positioned, false, Error, tape, space, context, leafSize);
         }
     }
     return runAs(false, false, Error, tape, space, context, leafSize);
+}
+
+/// `run` for a tape that positions an element, once it forgets the texts its
+/// last layout cut around floats.
+fn runPositioned(
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
+    forgetAroundTexts(tape);
+    return css_position.run(Error, tape, space, context, leafSize);
+}
+
+/// Forgets the texts that the last layout of `tape` cut around floats, as a
+/// layout of the whole tape starts, so that the parts it lays out note
+/// them again and paint finds none that no float stands beside any more.
+fn forgetAroundTexts(tape: *Tape) void {
+    if (tape.layout_scratch.?.floats) |floats| floats.forgetTexts();
 }
 
 /// `run` for a tape with a flexbox or a grid. An element whose `display`
@@ -248,6 +284,7 @@ inline fn runWith(
 /// instructions more for each view a frame of the benchmark's table lays
 /// out.
 noinline fn runScratch(
+    comptime is_whole: bool,
     comptime gridded: bool,
     comptime Error: type,
     tape: *Tape,
@@ -255,6 +292,7 @@ noinline fn runScratch(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
+    if (is_whole) forgetAroundTexts(tape);
     if (hasBoxless(tape.flexboxes.items)) return runBoxes(Error, tape, space, context, leafSize);
     tape.layout_scratch.?.block.hidden.clearRetainingCapacity();
     return runAs(true, gridded, Error, tape, space, context, leafSize);
@@ -1517,9 +1555,10 @@ fn Pass(
         /// from the top of the root's content box, and leaves its new
         /// width and height in its rectangle.
         ///
-        /// Where zui departs from CSS: the lines below the floats keep the
-        /// width of those beside them, where CSS widens each line box that
-        /// no float stands beside.
+        /// A context that can cut each row of a text in its own room does
+        /// so, by `textAround`. With any other, the lines below the floats
+        /// keep the width of those beside them, where CSS widens each line
+        /// box that no float stands beside.
         fn textBesideFloats(pass: Self, c: usize, flow: f32, content: f32, floats: *css_float.Scratch) Error!f32 {
             const columns = pass.columns;
             const rect = &columns.rect[c];
@@ -1537,6 +1576,7 @@ fn Pass(
                 return flow;
             }
             const least = (try leafSize(pass.context, node, 0)).w;
+            if (try pass.textAround(c, flow, least, floats)) |top| return top;
             // Each turn narrows the room or moves past a float, so a few
             // turns settle it; the last stands where floats keep narrowing.
             for (0..8) |_| {
@@ -1557,6 +1597,48 @@ fn Pass(
             rect.x = left - padding.left;
             rect.w = right - left + padding.left + padding.right;
             rect.h = pass.flowExtent(c, height);
+            return y;
+        }
+
+        /// Places text `c` as `textBesideFloats` does, but with each of its
+        /// rows cut in the room the floats beside that row leave, as CSS
+        /// 2.2 section 9.5 shortens each line box beside a float and
+        /// leaves the line boxes below them whole. Where the room beside
+        /// its first row holds less than `least`, the width of its widest
+        /// piece that no break cuts, the text moves down past the floats
+        /// beside that row, as a line box with no room for its content
+        /// does. Returns where its top border edge goes, and leaves its
+        /// height in its rectangle, or null where the context cuts a text
+        /// at one width.
+        ///
+        /// Where zui departs from CSS: a row after the first beside a
+        /// float that leaves it less room than its content stays where it
+        /// is and runs past the room, where CSS moves that line box down.
+        fn textAround(pass: Self, c: usize, flow: f32, least: f32, floats: *css_float.Scratch) Error!?f32 {
+            if (comptime !std.meta.hasMethod(Context, "sizeAround")) return null;
+            const columns = pass.columns;
+            const rect = &columns.rect[c];
+            const padding = columns.layout[c].padding;
+            const node: Tape.Node = @fromBackingInt(@intCast(c));
+            const start = rect.x + padding.left;
+            const width = @max(rect.w - padding.left - padding.right, 0);
+            const above = padding.top;
+            const baselines = leafBaselines(pass.context, node, width) orelse return null;
+            if (baselines.row_height <= 0) return null;
+            const row = baselines.row_height;
+            var y = flow;
+            for (0..8) |_| {
+                const first = css_float.room(floats.current(), y + above, y + above + row, start, start + width);
+                if (!first.has_beside or first.width() + css_float.tolerance >= least) break;
+                y = (css_float.below(floats.current(), y + above, y + above + row) orelse break) - above;
+            }
+            const top = y + above;
+            floats.asked.clearRetainingCapacity();
+            for (floats.current()) |area| {
+                if (area.bottom > top) try floats.asked.append(pass.scratch.gpa, area.seenFrom(start, top, pass.scale));
+            }
+            const size = (try leafSizeAround(Error, pass.context, node, width, floats.asked.items)) orelse return null;
+            rect.h = pass.flowExtent(c, size.h);
             return y;
         }
 
@@ -2941,6 +3023,7 @@ fn runParagraphs(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
+    if (positioned) forgetAroundTexts(tape);
     if (positioned and tape.declaredPositions().len != 0) return css_position.run(Error, tape, space, context, leafSize);
     const paragraphs = tape.paragraphScratch().?;
     try gatherParagraphs(paragraphs, tape);
@@ -3221,6 +3304,10 @@ fn FloatLeaf(
         pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?Baselines {
             return leafBaselines(leaf.context, @fromBackingInt(leaf.first + @backingInt(node)), width);
         }
+
+        pub fn sizeAround(leaf: @This(), node: Tape.Node, width: f32, around: []const FloatArea) Error!?geometry.Size {
+            return leafSizeAround(Error, leaf.context, @fromBackingInt(leaf.first + @backingInt(node)), width, around);
+        }
     };
 }
 
@@ -3316,6 +3403,14 @@ fn ParagraphLeaf(
             const leaf_node: u32 = if (leaf.kinds[at] == .box) at + 1 else at;
             return leafBaselines(leaf.context, @fromBackingInt(leaf_node), width);
         }
+
+        /// A paragraph lays its lines out around floats as `size` asks
+        /// it, so only a text is asked here.
+        pub fn sizeAround(leaf: @This(), node: Tape.Node, width: f32, around: []const FloatArea) Error!?geometry.Size {
+            const at = leaf.nodes[@backingInt(node)];
+            if (leaf.kinds[at] == .box) return null;
+            return leafSizeAround(Error, leaf.context, @fromBackingInt(at), width, around);
+        }
     };
 }
 
@@ -3327,8 +3422,8 @@ fn runCopy(
     leaf: anytype,
     comptime leafSize: fn (@TypeOf(leaf), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
-    if (copy.grids.items.len != 0) return runScratch(true, Error, copy, space, leaf, leafSize);
-    if (copy.flexboxes.items.len != 0) return runScratch(false, Error, copy, space, leaf, leafSize);
+    if (copy.grids.items.len != 0) return runScratch(false, true, Error, copy, space, leaf, leafSize);
+    if (copy.flexboxes.items.len != 0) return runScratch(false, false, Error, copy, space, leaf, leafSize);
     return runAs(false, false, Error, copy, space, leaf, leafSize);
 }
 
@@ -3633,6 +3728,10 @@ fn BoxLeaf(
 
         pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?Baselines {
             return leafBaselines(leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]), width);
+        }
+
+        pub fn sizeAround(leaf: @This(), node: Tape.Node, width: f32, around: []const FloatArea) Error!?geometry.Size {
+            return leafSizeAround(Error, leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]), width, around);
         }
     };
 }

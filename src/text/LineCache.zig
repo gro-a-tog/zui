@@ -137,6 +137,9 @@ pub const Line = struct {
     limit: f32,
     /// What the rows were cut with besides the limit.
     rule: wrap.Cut,
+    /// Whether `cutAround` cut the rows, each in its own band, so that a
+    /// row's `x` is its pen less how far into the rows it starts.
+    is_around: bool = false,
     /// The size of the rows for `limit` and `rule`.
     wrapped: geometry.Size,
     /// The size with no row cut by wrapping.
@@ -180,7 +183,28 @@ pub const Line = struct {
     /// text that reads left to right, and so that it ends where the widest
     /// row ends in text that reads right to left.
     pub fn rowOffset(line: *const Line, row: wrap.Row) f32 {
+        if (line.is_around) return line.bandLeft(row);
         return if (line.isRightToLeft()) line.wrapped.w - row.width else 0;
+    }
+
+    /// How far right of the left of the rows a row that `cutAround` cut
+    /// starts, since the row's `x` is its pen less that.
+    fn bandLeft(line: *const Line, row: wrap.Row) f32 {
+        return line.rowPen(row) - row.x;
+    }
+
+    /// The pen on the line where `row` starts. A row that `cutAround` cut
+    /// keeps its pen less the left of its band in its `x`, so its pen comes
+    /// from the break it starts at.
+    fn rowPen(line: *const Line, row: wrap.Row) f32 {
+        if (!line.is_around) return row.x;
+        if (row.first == 0) return 0;
+        const found = std.sort.binarySearch(wrap.Break, line.breaks, row.first, orderBreak) orelse return row.x;
+        return line.breaks[found].x;
+    }
+
+    fn orderBreak(glyph: u32, b: wrap.Break) std.math.Order {
+        return std.math.order(glyph, b.glyph);
     }
 
     /// Fills `xs` with where each glyph of `row` stands from the left of
@@ -247,6 +271,40 @@ pub const Line = struct {
         line.rule = rule;
         line.wrapped = line.sizeOf(cut_rows);
         line.records_scale = 0;
+        line.is_around = false;
+    }
+
+    /// Cuts the rows for a box `width` wide that wrap by `rule`, as `cut`
+    /// does, but each of the first rows in its own band of `bands`: no
+    /// longer than the band where a break lets it be, and starting at the
+    /// band's left. A row past the last band takes the whole width. CSS 2.2
+    /// section 9.5 shortens each line box beside a float so. The rows
+    /// stand as the cut for `width` until `forgetCut`, so that `emit` and
+    /// `measure` for that width find them, and the size of the rows holds
+    /// each band's start.
+    ///
+    /// Asserts that the rule cuts nothing but by wrapping, and that the
+    /// text reads left to right.
+    pub fn cutAround(line: *Line, width: f32, rule: wrap.Cut, bands: []const Band) void {
+        assert(rule.wrap);
+        assert(rule.max_rows == wrap.Cut.unlimited);
+        assert(!rule.ellipsis);
+        assert(!line.isRightToLeft());
+        const rows = rowsAround(line.breaks, width, bands, line.rows);
+        var right: f32 = 0;
+        for (rows, 0..) |row, i| right = @max(right, row.width + if (i < bands.len) bands[i].left else 0);
+        line.row_count = @intCast(rows.len);
+        line.limit = line.limitFor(width);
+        line.rule = rule;
+        line.wrapped = .{ .w = right, .h = line.line_height * @as(f32, @floatFromInt(rows.len)) };
+        line.records_scale = 0;
+        line.is_around = true;
+    }
+
+    /// Has the next `cut` cut the rows again whatever it asks, after a
+    /// `cutAround` whose rows no other text should find.
+    pub fn forgetCut(line: *Line) void {
+        line.limit = std.math.nan(f32);
     }
 
     /// The size of the text cut by `rule` for a box `width` wide, or of no
@@ -277,6 +335,53 @@ pub const Line = struct {
         return .{ .w = width, .h = line.line_height * @as(f32, @floatFromInt(of.len)) };
     }
 };
+
+/// The room one row of a text has beside the floats around it: how far
+/// right of the left of the rows it starts, and how long it may be, in
+/// device pixels.
+pub const Band = struct {
+    left: f32,
+    width: f32,
+};
+
+/// `wrap.rows` with row `i` cut no longer than `bands[i].width` where
+/// `bands` has it and than `limit` past them, and its `x` less
+/// `bands[i].left`, so that a glyph's place in the rows is its pen less the
+/// row's `x`, as it is in any row.
+///
+/// Asserts what `wrap.rows` asserts.
+fn rowsAround(breaks: []const wrap.Break, limit: f32, bands: []const Band, out: []wrap.Row) []wrap.Row {
+    assert(breaks[breaks.len - 1].mandatory);
+    assert(out.len >= breaks.len);
+    var row: usize = 0;
+    var first: u32 = 0;
+    var x: f32 = 0;
+    var candidate: ?wrap.Break = null;
+    for (breaks) |b| {
+        if (candidate) |cut| {
+            const room = if (row < bands.len) bands[row].width else limit;
+            if (b.content_end - x > room + wrap.tolerance) {
+                const left = if (row < bands.len) bands[row].left else 0;
+                out[row] = .{ .first = first, .end = cut.glyph, .x = x - left, .width = @max(0, cut.content_end - x) };
+                row += 1;
+                first = cut.glyph;
+                x = cut.x;
+                candidate = null;
+            }
+        }
+        if (b.mandatory) {
+            const left = if (row < bands.len) bands[row].left else 0;
+            out[row] = .{ .first = first, .end = b.glyph, .x = x - left, .width = b.x - x };
+            row += 1;
+            first = b.glyph;
+            x = b.x;
+            candidate = null;
+        } else {
+            candidate = b;
+        }
+    }
+    return out[0..row];
+}
 
 /// What a text stack made of one text.
 pub const Shaped = struct {
