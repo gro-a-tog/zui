@@ -26,6 +26,10 @@ pub const checkFrameAllocationFailures = @import("testing/allocation_failures.zi
 /// picks, and `checkSeeds` runs a test under many seeds.
 pub const schedule = @import("testing/schedule.zig");
 
+/// Random trees, sheets and edits that a window applies frame by frame and
+/// a fresh window builds at once, which must show the same.
+pub const random_trees = @import("testing/random_trees.zig");
+
 test Backend {
     comptime backend.check(Backend);
     std.testing.refAllDecls(Backend.Platform);
@@ -38,5 +42,6 @@ test {
     // leaves them out.
     _ = @import("testing/Harness.zig");
     _ = @import("testing/allocation_failures.zig");
+    _ = random_trees;
     _ = schedule;
 }
