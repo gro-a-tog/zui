@@ -2038,15 +2038,23 @@ pub fn appendSelectable(
 
 /// Adds `popover_open` to the states of the element at `node`, the last
 /// element appended, which is anchored and so open in the top layer, as
-/// `:popover-open` reads it (HTML §popover). An element that declared
-/// nothing else for selectors gets a record of its own.
+/// `:popover-open` reads it (HTML §popover).
 pub fn declarePopoverOpen(tape: *Tape, gpa: Allocator, node: u32) Allocator.Error!void {
+    try tape.declareStates(gpa, node, .initOne(.popover_open));
+}
+
+/// Adds `states` to the states of the element at `node`, the last element
+/// appended, as an element that learns them only once it is open declares
+/// them. An element that declared nothing else for selectors gets a record
+/// of its own.
+pub fn declareStates(tape: *Tape, gpa: Allocator, node: u32, states: Selectable.States) Allocator.Error!void {
+    if (states.count() == 0) return;
     const records = tape.selectables.items;
     if (records.len != 0 and records[records.len - 1].node == node) {
-        records[records.len - 1].states.insert(.popover_open);
+        records[records.len - 1].states.setUnion(states);
         return;
     }
-    try tape.appendSelectable(gpa, node, .none, &.{}, &.{}, .initOne(.popover_open));
+    try tape.appendSelectable(gpa, node, .none, &.{}, &.{}, states);
 }
 
 /// The record of the element at `node`, as an index into `selectables`, or

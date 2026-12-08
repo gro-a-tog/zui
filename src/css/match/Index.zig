@@ -852,6 +852,8 @@ const Builder = struct {
         return switch (last.pseudo_element.kind) {
             .first_line => .first_line,
             .first_letter => .first_letter,
+            .placeholder => .placeholder,
+            .selection => .selection,
             else => null,
         };
     }
