@@ -316,6 +316,7 @@ test "the preludes of the at-rules whose grammar is short" {
         \\@import "b.css" layer(base) supports(display: grid) screen and (min-width: 600px);
         \\@namespace svg url(http://www.w3.org/2000/svg);
         \\@namespace "http://www.w3.org/1999/xhtml";
+        \\@namespace math url("http://www.w3.org/1998/Math/MathML");
         \\@layer base { .a { color: red } }
         \\@layer { .b { color: blue } }
         \\@media { .c { color: red } }
@@ -329,6 +330,7 @@ test "the preludes of the at-rules whose grammar is short" {
     try expectFailure(.invalid_prelude, 1, 1, "@layer;");
     try expectFailure(.invalid_prelude, 1, 9, "@import 1;");
     try expectFailure(.invalid_prelude, 1, 16, "@namespace svg x y;");
+    try expectFailure(.invalid_prelude, 1, 20, "@namespace svg url(\"x\" y);");
     try expectFailure(.invalid_prelude, 1, 19, "@keyframes spin { 50 { } }");
     try expectFailure(.invalid_prelude, 1, 11, "@property angle { }");
     try expectFailure(.invalid_prelude, 1, 12, "@font-face x { }");

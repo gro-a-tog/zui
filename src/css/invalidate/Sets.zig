@@ -392,6 +392,19 @@ const Builder = struct {
                 try b.visitList(arguments, rule, Reach.siblings.then(reach), target, null);
             },
             .has => try b.visitList(arguments, rule, .everywhere, target, null),
+            // The language and the direction come from the element or the
+            // nearest one around it that declares them.
+            .lang, .dir => {
+                const name: Tape.Attribute.Name = .fromName(if (pseudo.kind == .lang) "lang" else "dir");
+                const feature: Feature = .{ .kind = .attribute, .atom = @backingInt(name) };
+                try b.add(feature, reach, target);
+                try b.add(feature, Reach.descendants.then(reach), target);
+            },
+            .user_valid, .user_invalid => {
+                try b.add(.declaredState(.interacted), reach, target);
+                try b.add(.declaredState(.invalid), reach, target);
+            },
+            .target_within => try b.add(.declaredState(.target), .everywhere, target),
             else => {},
         }
     }

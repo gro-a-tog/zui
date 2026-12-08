@@ -84,6 +84,9 @@ const NoDecider = struct {
 
 const Kind = enum { media, container, supports };
 
+/// How deep custom media queries may refer to one another.
+const max_custom_depth = 16;
+
 const Op = enum { lt, le, gt, ge, eq };
 
 fn Parser(comptime Decider: type) type {
@@ -103,6 +106,15 @@ fn Parser(comptime Decider: type) type {
         /// Whether the parser is inside `style()` or `scroll-state()`,
         /// each of which reads features of its own.
         inside: Inside = .query,
+        /// The names of the custom media queries being read in place of
+        /// their references, the outermost first, and the level of the
+        /// outermost one that a reference led back to, which is then
+        /// false.
+        expanding: [max_custom_depth][]const u8 = undefined,
+        expanding_len: u8 = 0,
+        cycle_at: u8 = no_cycle,
+
+        const no_cycle = std.math.maxInt(u8);
 
         const Inside = enum { query, style, scroll_state };
 
@@ -343,6 +355,9 @@ fn Parser(comptime Decider: type) type {
             p.at = inner.start;
             p.end = inner.end;
             p.skip();
+            if (p.kind == .media and p.inside == .query and p.at < p.end and p.tag(p.at) == .ident and std.mem.startsWith(u8, p.text(p.at), "--") and p.after(p.at) >= p.end) {
+                return p.customMedia(p.text(p.at));
+            }
             if (p.at < p.end and (p.tag(p.at) == .l_paren or p.tag(p.at) == .function or p.isIdent("not"))) {
                 if (p.condition(true)) |node| {
                     if (p.isAtEnd()) return node;
@@ -360,6 +375,54 @@ fn Parser(comptime Decider: type) type {
             }
             p.nodes.len = mark;
             return p.unknown();
+        }
+
+        /// A reference to the custom media query `name` (mediaqueries-5
+        /// §custom-mq): the media query list that the last `@custom-media`
+        /// rule of the sheet that defines it gives, or what its `true` or
+        /// `false` says, or unknown where none defines it. A name whose
+        /// definition leads back to it is false.
+        fn customMedia(p: *Self, name: []const u8) u32 {
+            const definition = p.customDefinition(name) orelse return p.unknown();
+            for (p.expanding[0..p.expanding_len], 0..) |outer, level| {
+                if (!std.mem.eql(u8, outer, name)) continue;
+                p.cycle_at = @min(p.cycle_at, @as(u8, @intCast(level)));
+                return p.add(.{ .tag = .known, .data = .{ .known = false } });
+            }
+            if (p.expanding_len == max_custom_depth) return p.add(.{ .tag = .known, .data = .{ .known = false } });
+            if (p.after(definition.start) >= definition.end and p.tag(definition.start) == .ident) {
+                const word = p.text(definition.start);
+                if (std.ascii.eqlIgnoreCase(word, "true")) return p.add(.{ .tag = .known, .data = .{ .known = true } });
+                if (std.ascii.eqlIgnoreCase(word, "false")) return p.add(.{ .tag = .known, .data = .{ .known = false } });
+            }
+            const level = p.expanding_len;
+            p.expanding[level] = name;
+            p.expanding_len += 1;
+            defer p.expanding_len -= 1;
+            const mark = p.nodes.len;
+            p.at = definition.start;
+            p.end = definition.end;
+            const root = p.list(mediaQuery);
+            if (p.cycle_at != level) return root;
+            p.cycle_at = no_cycle;
+            p.nodes.len = mark;
+            return p.add(.{ .tag = .known, .data = .{ .known = false } });
+        }
+
+        /// The tokens after the name in the last top-level `@custom-media`
+        /// rule that defines `name`, or null for none.
+        fn customDefinition(p: *const Self, name: []const u8) ?Sheet.Range {
+            var found: ?Sheet.Range = null;
+            var at: u32 = 0;
+            const rules = p.sheet.rules;
+            while (at < rules.len) : (at = rules[at].end) {
+                const rule = rules[at];
+                if (rule.kind != .at or rule.at != .custom_media or rule.prelude.start >= rule.prelude.end) continue;
+                if (p.tag(rule.prelude.start) != .ident or !std.mem.eql(u8, p.text(rule.prelude.start), name)) continue;
+                const start = p.after(rule.prelude.start);
+                if (start < rule.prelude.end) found = .{ .start = start, .end = rule.prelude.end };
+            }
+            return found;
         }
 
         /// A function where a condition may stand.

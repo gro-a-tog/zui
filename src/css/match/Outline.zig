@@ -35,6 +35,8 @@ pub const Line = struct {
     tag: []const u8 = "",
     id: []const u8 = "",
     classes: []const []const u8 = &.{},
+    /// The custom states it declares, as `:state()` names them.
+    custom_states: []const []const u8 = &.{},
     attributes: []const [2][]const u8 = &.{},
     states: Tape.Selectable.States = .empty,
     /// A text in place of an element.
@@ -163,12 +165,13 @@ const View = struct {
         if (line.text) |text| return ui.write(text, .{});
         var classes: [8]Tape.Class = undefined;
         for (line.classes, 0..) |class, i| classes[i] = .fromName(class);
+        for (line.custom_states, line.classes.len..) |state, i| classes[i] = Tape.custom_state.fromName(state);
         var attributes: [8]style.Attribute = undefined;
         for (line.attributes, 0..) |attribute, i| attributes[i] = .{ .name = .fromName(attribute[0]), .value = attribute[1] };
         const box: style.Box = .{
             .id = if (line.id.len == 0) .none else Index.idFromName(line.id),
             .tag = if (line.tag.len == 0) .none else .fromName(line.tag),
-            .classes = classes[0..line.classes.len],
+            .classes = classes[0 .. line.classes.len + line.custom_states.len],
             .attributes = attributes[0..line.attributes.len],
             .states = line.states,
         };

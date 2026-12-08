@@ -162,9 +162,10 @@ pub const Kind = enum {
     discrete,
 };
 
-/// The features of mediaqueries-5 that zui evaluates, and the size features
-/// of css-conditional-5 §size-container. A feature of neither, such as
-/// `scan` or `display-mode`, is unknown.
+/// The features of mediaqueries-5 that zui evaluates, with `scan` of
+/// mediaqueries-4 and `display-mode` of the Web Application Manifest, and
+/// the size features of css-conditional-5 §size-container. A feature of
+/// none of them is unknown.
 pub const Name = enum(u8) {
     width,
     height,
@@ -197,6 +198,14 @@ pub const Name = enum(u8) {
     inverted_colors,
     dynamic_range,
     scripting,
+    scan,
+    display_mode,
+    environment_blending,
+    nav_controls,
+    video_color_gamut,
+    video_dynamic_range,
+    horizontal_viewport_segments,
+    vertical_viewport_segments,
     /// The features of a `scroll-state()` query (css-conditional-5
     /// §scroll-state-container).
     scrollable,
@@ -208,7 +217,7 @@ pub const Name = enum(u8) {
             .width, .height, .inline_size, .block_size, .device_width, .device_height => .length,
             .aspect_ratio, .device_aspect_ratio => .ratio,
             .resolution => .resolution,
-            .color, .color_index, .monochrome, .grid => .integer,
+            .color, .color_index, .monochrome, .grid, .horizontal_viewport_segments, .vertical_viewport_segments => .integer,
             else => .discrete,
         };
     }
@@ -218,7 +227,7 @@ pub const Name = enum(u8) {
     pub fn keywords(name: Name) []const []const u8 {
         return switch (name) {
             .orientation => &.{ "portrait", "landscape" },
-            .color_gamut => &.{ "srgb", "p3", "rec2020" },
+            .color_gamut, .video_color_gamut => &.{ "srgb", "p3", "rec2020" },
             .update => &.{ "none", "slow", "fast" },
             .hover, .any_hover => &.{ "none", "hover" },
             .pointer, .any_pointer => &.{ "none", "coarse", "fine" },
@@ -229,7 +238,11 @@ pub const Name = enum(u8) {
             .prefers_contrast => &.{ "no-preference", "more", "less", "custom" },
             .forced_colors => &.{ "none", "active" },
             .inverted_colors => &.{ "none", "inverted" },
-            .dynamic_range => &.{ "standard", "high" },
+            .dynamic_range, .video_dynamic_range => &.{ "standard", "high" },
+            .scan => &.{ "interlace", "progressive" },
+            .display_mode => &.{ "fullscreen", "standalone", "minimal-ui", "browser", "picture-in-picture" },
+            .environment_blending => &.{ "opaque", "additive", "subtractive" },
+            .nav_controls => &.{ "none", "back" },
             .scripting => &.{ "none", "initial-only", "enabled" },
             .scrollable => &.{ "none", "top", "right", "bottom", "left", "block-start", "inline-start", "block-end", "inline-end", "x", "y", "block", "inline" },
             .stuck => &.{ "none", "top", "right", "bottom", "left", "block-start", "inline-start", "block-end", "inline-end" },
@@ -242,7 +255,7 @@ pub const Name = enum(u8) {
     /// orientation nor a color scheme has a value that means none.
     pub fn hasNone(name: Name) bool {
         return switch (name) {
-            .orientation, .prefers_color_scheme, .color_gamut, .dynamic_range => false,
+            .orientation, .prefers_color_scheme, .color_gamut, .dynamic_range, .video_color_gamut, .video_dynamic_range, .scan, .display_mode => false,
             else => true,
         };
     }
@@ -293,6 +306,7 @@ pub const Name = enum(u8) {
 test "feature names are read as CSS writes them" {
     try std.testing.expectEqual(Name.prefers_color_scheme, Name.lookup("prefers-color-scheme"));
     try std.testing.expectEqual(Name.width, Name.lookup("WIDTH"));
-    try std.testing.expectEqual(null, Name.lookup("scan"));
+    try std.testing.expectEqual(Name.horizontal_viewport_segments, Name.lookup("horizontal-viewport-segments"));
+    try std.testing.expectEqual(null, Name.lookup("device-posture"));
     try std.testing.expectEqual(null, Name.lookup("min-width"));
 }

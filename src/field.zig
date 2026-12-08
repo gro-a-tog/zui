@@ -87,6 +87,9 @@ const TextInput = @import("TextInput.zig");
 const text = @import("text.zig");
 const bidi = @import("text/bidi.zig");
 const caret = @import("text/caret.zig");
+const Styles = @import("css/cascade/Styles.zig");
+const pseudo_cascade = @import("css/cascade/typographic.zig");
+const tree = @import("css/tree.zig");
 const text_element = @import("text/element.zig");
 const Ui = @import("Ui.zig");
 const view = @import("view.zig");
@@ -246,6 +249,14 @@ pub const Options = struct {
     placeholder: []const u8 = "",
     width: style.Sizing = .fill,
     look: Look = .{},
+    /// The classes a sheet styles the field's box by.
+    classes: []const Tape.Class = &.{},
+    /// Whether the field must not be left empty, which makes an empty
+    /// field invalid, as HTML's `required` does.
+    required: bool = false,
+    /// Whether the author finds the text invalid, as HTML's
+    /// `setCustomValidity` makes a field.
+    invalid: bool = false,
 };
 
 /// What happened to a field in the pass that declared it. Every field is
@@ -289,6 +300,16 @@ pub const State = struct {
     blink: Blink,
     /// The text is empty and the placeholder shows.
     is_placeholder: bool,
+    /// What the selection paints by the field's `Look`, which a sheet's
+    /// `::selection` stands over in `selection_color`.
+    look_selection_color: Color = .transparent,
+    /// Whether the field had the focus when its body last ran, and whether
+    /// the user has left it since or submitted it: HTML's user validity,
+    /// which `:user-valid` and `:user-invalid` read. Only a field that is
+    /// required or invalid keeps them, since keeping them runs its body
+    /// when the focus comes and goes.
+    had_focus: bool = false,
+    is_interacted: bool = false,
     /// How far the text is scrolled to the left of where it aligns, in
     /// logical pixels.
     scroll: f32 = 0,
@@ -355,6 +376,7 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
     const look = options.look;
     const box = ui.open(.{
         .id = id,
+        .classes = options.classes,
         .direction = .row,
         .width = options.width,
         .padding = look.padding,
@@ -376,6 +398,7 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
     const composing = ui.preedit(box);
     const shown: Shown = .of(model.*, bytes, composing);
     const is_placeholder = bytes.len == 0 and composing == null;
+    const validity = validityOf(ui, box, options, result, is_placeholder);
     const area = ui.open(.{ .direction = .row, .width = .{ .percent = 1 }, .clip = true });
     // The focus look of the selection and the caret is never theirs to
     // show, since neither takes the focus, but it gives each a record that
@@ -434,8 +457,45 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
         .selection_color = look.selection,
         .blink = look.blink,
         .is_placeholder = is_placeholder,
+        .look_selection_color = look.selection,
+        .had_focus = validity.had_focus,
+        .is_interacted = validity.is_interacted,
     });
     return result;
+}
+
+/// What a field knows of its validity in this pass, and the states it
+/// declares on its box for selectors to read: `:placeholder-shown`,
+/// `:blank`, `:required`, `:invalid`, and `interacted` for `:user-valid` and
+/// `:user-invalid` (HTML §the-input-element, Selectors 4 §input-pseudos).
+const Validity = struct {
+    had_focus: bool = false,
+    is_interacted: bool = false,
+};
+
+fn validityOf(ui: *Ui, box: Ui.Node, options: Options, result: Result, is_empty: bool) Validity {
+    const key = ui.nodes.items(.key)[@backingInt(box)];
+    var validity: Validity = if (ui.core.text_fields.states.getPtr(key)) |kept| .{ .had_focus = kept.had_focus, .is_interacted = kept.is_interacted } else .{};
+    const is_invalid = options.invalid or (options.required and is_empty);
+    if (options.required or options.invalid) {
+        // The user leaves the field, or submits it.
+        if (ui.isFocused(box)) {
+            validity.had_focus = true;
+        } else if (validity.had_focus) {
+            validity.is_interacted = true;
+        }
+        if (result.submitted) validity.is_interacted = true;
+    }
+    var states: Tape.Selectable.States = .empty;
+    if (is_empty) states.insert(.blank);
+    if (is_empty and options.placeholder.len != 0) states.insert(.placeholder_shown);
+    if (options.required) states.insert(.required);
+    if (is_invalid) states.insert(.invalid);
+    if (validity.is_interacted) states.insert(.interacted);
+    ui.tape.declareStates(ui.core.gpa, @backingInt(box), states) catch |err| {
+        ui.err = err;
+    };
+    return validity;
 }
 
 /// The caret, the selection and what an input method composes, in offsets
@@ -982,6 +1042,7 @@ fn placeOne(core: *Core, system: anytype, key: Tape.Key, state: *State) @TypeOf(
     const scale = core.scene.scale;
     const nodes = tape.nodes.slice();
     const payload = nodes.items(.payload)[state.text];
+    if (core.styles) |styles| try followSheet(core, styles, tape, payload, state);
     const base_level = try text_element.caretEdges(system, gpa, tape, payload, scale, core.frame, &state.clusters, &state.edges);
     state.is_rtl = base_level & 1 == 1;
     // The ends of the line, which the start and the end of the text are.
@@ -1050,6 +1111,21 @@ fn placeOne(core: *Core, system: anytype, key: Tape.Key, state: *State) @TypeOf(
     underline.h = underline_width;
     rects[state.underline] = underline;
     reportCaret(core, key, state);
+}
+
+/// Gives the placeholder of the field of `state` the color a sheet's
+/// `::placeholder` sets, and its selection the one `::selection` sets
+/// behind it, over what its `Look` says, as a page's sheet stands over a
+/// browser's own look of a field. The color of selected text stays the
+/// text's, since a text paints in one color.
+fn followSheet(core: *Core, styles: *Styles, tape: *Tape, payload: u32, state: *State) Allocator.Error!void {
+    const element: tree.Element = .{ .view = state.view, .node = state.box };
+    if (state.is_placeholder) {
+        const placeholder = try pseudo_cascade.fieldLookOf(styles, core, element, .placeholder);
+        if (placeholder.color) |color| tape.texts.items[payload].color = color;
+    }
+    const selection = try pseudo_cascade.fieldLookOf(styles, core, element, .selection);
+    state.selection_color = selection.background orelse state.look_selection_color;
 }
 
 /// Puts each element of the selection of the field of `state` over one
@@ -2134,4 +2210,83 @@ test "a warm frame with a focused field allocates nothing" {
         try testing.expectEqual(1, window.lastFrame().frames);
         try testing.expectEqual(0, window.lastFrame().allocations);
     }
+}
+
+/// A page with a required field that a sheet styles by its class, and a
+/// button to move the focus to.
+const RequiredForm = struct {
+    pub const Props = struct { log: *Log };
+
+    pub fn render(_: *RequiredForm, ui: *Ui, props: Props) !void {
+        const log = props.log;
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10), .gap = 4 });
+        defer ui.close(page);
+        _ = ui.textField(.named("name"), &log.model, .{
+            .text = &log.text,
+            .gpa = log.gpa,
+            .placeholder = "Your name",
+            .width = .{ .fixed = 200 },
+            .classes = &.{.named("name")},
+            .required = true,
+        });
+        const button = ui.open(.{ .id = .named("ok"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .clickable = true, .focusable = true });
+        ui.close(button);
+    }
+};
+
+const required_sheet =
+    \\.name:user-invalid { background-color: #ffe4e6 !important }
+    \\.name:placeholder-shown:required:invalid { border-color: #a16207 !important }
+    \\.name::placeholder { color: #15803d }
+    \\.name::selection { background-color: #f0abfc }
+;
+
+/// How many glyphs are drawn in `color`.
+fn glyphsIn(driver: *const Harness.Driver, color: Color) !usize {
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var count: usize = 0;
+    for (records) |record| {
+        if (record.kind == .glyph and std.meta.eql(record.color, color)) count += 1;
+    }
+    return count;
+}
+
+/// Whether a record is drawn in `color`.
+fn hasRecordIn(driver: *const Harness.Driver, color: Color) !bool {
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    for (records) |record| {
+        if (std.meta.eql(record.color, color) or std.meta.eql(record.border_color, color)) return true;
+    }
+    return false;
+}
+
+test "a required field shows :user-invalid once the user leaves it empty, and a sheet colors its placeholder and selection" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try harness.openWindow(RequiredForm, .{ .log = &log }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = required_sheet });
+    const invalid_background: Color = .rgb(0xffe4e6);
+    // The placeholder takes the sheet's color, and the empty required
+    // field is invalid from the start, but not yet to the user.
+    try testing.expectEqual("Your name".len - 1, try glyphsIn(window, .rgb(0x15803d)));
+    try testing.expect(try hasRecordIn(window, .rgb(0xa16207)));
+    try testing.expect(!try hasRecordIn(window, invalid_background));
+
+    try window.click(name_field);
+    try testing.expect(!try hasRecordIn(window, invalid_background));
+    // Leaving it empty makes it invalid to the user.
+    try window.click(.{ .id = .named("ok") });
+    try testing.expect(try hasRecordIn(window, invalid_background));
+
+    // Text makes it valid, and the selection paints the sheet's color.
+    try window.click(name_field);
+    try window.typeText("Ada");
+    try testing.expect(!try hasRecordIn(window, invalid_background));
+    try testing.expect(!try hasRecordIn(window, .rgb(0xa16207)));
+    try window.key("shift+left");
+    try testing.expect((try quadOf(window, .rgb(0xf0abfc))) != null);
+    try testing.expectEqual(null, try quadOf(window, (Look{}).selection));
 }

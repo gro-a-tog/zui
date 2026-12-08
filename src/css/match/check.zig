@@ -25,6 +25,7 @@ const tree = @import("../tree.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
 const view = @import("../../view.zig");
+const bidi = @import("../../text/bidi.zig");
 const Rows = std.MultiArrayList(view.Record);
 
 /// The siblings of the element being matched, counted when a selector first
@@ -461,9 +462,125 @@ pub const Context = struct {
             .nth_of_type, .first_of_type => isNth(if (pseudo.kind == .first_of_type) first else pseudo.nth, context.placeAmong(element, false, .type)),
             .nth_last_of_type, .last_of_type => isNth(if (pseudo.kind == .last_of_type) first else pseudo.nth, context.placeAmong(element, true, .type)),
             .only_of_type => context.placeAmong(element, false, .type) == 1 and context.placeAmong(element, true, .type) == 1,
+            .lang => context.matchesLang(context.index.prepared[i], element),
+            .dir => context.directionOf(element) == @as(Index.Dir, @fromBackingInt(@as(u2, @intCast(context.index.prepared[i].atom)))),
+            .user_valid, .user_invalid => {
+                const validity = Index.userValidityOf(pseudo.kind).?;
+                const states = context.declaredOf(element).states;
+                return validity.has.subsetOf(states) and states.intersectWith(validity.lacks).count() == 0;
+            },
+            .target_within => context.isTargetWithin(element),
             else => false,
         };
     }
+
+    /// Whether the language of `element` matches one of the ranges that
+    /// `prepared` keeps for `:lang()`, by the extended filtering of RFC
+    /// 4647 §3.3.2 that selectors-4 §the-lang-pseudo names. An element
+    /// takes the `lang` attribute of the nearest element from it up that
+    /// has one, as HTML gives an element its language. One with none has
+    /// no language, which no range matches.
+    fn matchesLang(context: *Context, prepared: Index.Prepared, element: tree.Element) bool {
+        const language = context.languageOf(element) orelse return false;
+        var ranges = std.mem.splitScalar(u8, context.index.values[prepared.value.start..prepared.value.end], ',');
+        while (ranges.next()) |range| {
+            if (ranges.index == null and range.len == 0) break;
+            if (isLanguageMatch(range, language)) return true;
+        }
+        return false;
+    }
+
+    /// The value of the `lang` attribute of `element` or of the nearest
+    /// element around it that has one, or null.
+    fn languageOf(context: *const Context, element: tree.Element) ?[]const u8 {
+        const name: Tape.Attribute.Name = .named("lang");
+        var at: ?tree.Element = element;
+        while (at) |found| : (at = context.parentOf(found)) {
+            if (context.declaredOf(found).attribute(name)) |value| return value;
+        }
+        return null;
+    }
+
+    /// The directionality of `element`, as HTML's `dir` gives it and
+    /// `:dir()` reads it (selectors-4 §the-dir-pseudo): its `dir`
+    /// attribute, `ltr` or `rtl`, or with `auto` the direction of the first
+    /// strong character of its texts; else the direction its body declared
+    /// with `Ui.styleDirection`; else its parent's. The root reads left to
+    /// right. A sheet's `direction` is no part of it, since a selector
+    /// cannot read what the cascade computes.
+    fn directionOf(context: *const Context, element: tree.Element) Index.Dir {
+        const name: Tape.Attribute.Name = .named("dir");
+        var at: ?tree.Element = element;
+        while (at) |found| : (at = context.parentOf(found)) {
+            if (context.declaredOf(found).attribute(name)) |value| {
+                if (std.ascii.eqlIgnoreCase(value, "ltr")) return .ltr;
+                if (std.ascii.eqlIgnoreCase(value, "rtl")) return .rtl;
+                if (std.ascii.eqlIgnoreCase(value, "auto")) return context.firstStrongOf(found);
+            }
+            const tape = &context.views.items(.tape)[found.view];
+            if (tape.declaredDirection(found.node)) |direction| return switch (direction) {
+                .left_to_right => .ltr,
+                .right_to_left => .rtl,
+            };
+        }
+        return .ltr;
+    }
+
+    /// The direction of the first strong character in the texts inside
+    /// `element`, in its own view, past the elements inside it that declare
+    /// a `dir` of their own, as HTML's `dir="auto"` finds it. Left to right
+    /// when there is none.
+    fn firstStrongOf(context: *const Context, element: tree.Element) Index.Dir {
+        const tape = &context.views.items(.tape)[element.view];
+        const nodes = tape.nodes.slice();
+        const ends = nodes.items(.end);
+        const name: Tape.Attribute.Name = .named("dir");
+        var at = element.node + 1;
+        while (at < ends[element.node]) {
+            if (nodes.items(.kind)[at] != .text) {
+                const has_own = context.declaredOf(.{ .view = element.view, .node = at }).attribute(name) != null;
+                at = if (has_own) ends[at] else at + 1;
+                continue;
+            }
+            const text = tape.texts.items[nodes.items(.payload)[at]];
+            var code_points = std.unicode.Utf8View.initUnchecked(tape.bytes.items[text.start..][0..text.len]).iterator();
+            while (code_points.nextCodepoint()) |c| switch (bidi.classOf(c)) {
+                .left_to_right => return .ltr,
+                .right_to_left, .right_to_left_arabic => return .rtl,
+                else => {},
+            };
+            at += 1;
+        }
+        return .ltr;
+    }
+
+    /// Whether `element` or an element inside it, in its view or a view
+    /// mounted inside it, declares the state `target`, as `:target-within`
+    /// of Selectors Level 5 asks.
+    fn isTargetWithin(context: *const Context, element: tree.Element) bool {
+        if (context.declaredOf(element).states.contains(.target)) return true;
+        return context.declaresInside(element.view, element.node, .target);
+    }
+
+    /// Whether an element inside the one at `node` of view `index`, or in a
+    /// view mounted there, declares `state`.
+    fn declaresInside(context: *const Context, index: u32, node: u32, state: Tape.Selectable.State) bool {
+        const tape = &context.views.items(.tape)[index];
+        const nodes = tape.nodes.slice();
+        const end = if (node == none_node) @as(u32, @intCast(nodes.len)) else nodes.items(.end)[node];
+        for (tape.selectables.items) |record| {
+            const inside = if (node == none_node) true else record.node > node and record.node < end;
+            if (inside and record.states.contains(state)) return true;
+        }
+        const kinds = nodes.items(.kind);
+        const from = if (node == none_node) 0 else node;
+        for (from..end) |i| {
+            if (kinds[i] == .slot and context.declaresInside(nodes.items(.payload)[i], none_node, state)) return true;
+        }
+        return false;
+    }
+
+    const none_node = std.math.maxInt(u32);
 
     const first: selector.Nth = .{ .a = 0, .b = 1 };
 
@@ -720,4 +837,54 @@ test isNth {
         try std.testing.expectEqual(i % 10 == 9, isNth(nines, index));
         try std.testing.expectEqual(i <= 3, isNth(first_three, index));
     }
+}
+
+/// Whether the language tag `tag` matches the language range `range` by the
+/// extended filtering of RFC 4647 §3.3.2, comparing ASCII letters without
+/// case: the first subtags match, or the range's is `*`, and each later
+/// subtag of the range matches a later subtag of the tag in order, where a
+/// tag's subtag may be passed over unless it is a singleton, and a `*` in
+/// the range matches any run. An empty range matches only an empty tag,
+/// which says that the language is not known (selectors-4
+/// §the-lang-pseudo).
+pub fn isLanguageMatch(range: []const u8, tag: []const u8) bool {
+    if (range.len == 0 or tag.len == 0) return range.len == 0 and tag.len == 0;
+    var wanted = std.mem.splitScalar(u8, range, '-');
+    var have = std.mem.splitScalar(u8, tag, '-');
+    const first_wanted = wanted.next().?;
+    const first_have = have.next().?;
+    if (!std.mem.eql(u8, first_wanted, "*") and !std.ascii.eqlIgnoreCase(first_wanted, first_have)) return false;
+    var subtag = have.next();
+    while (wanted.next()) |part| {
+        if (std.mem.eql(u8, part, "*")) continue;
+        while (true) {
+            const found = subtag orelse return false;
+            if (std.ascii.eqlIgnoreCase(part, found)) {
+                subtag = have.next();
+                break;
+            }
+            if (found.len == 1) return false;
+            subtag = have.next();
+        }
+    }
+    return true;
+}
+
+test isLanguageMatch {
+    // The examples of RFC 4647 §3.3.2, for the range `de-*-DE` and so for
+    // `de-DE`, which extended filtering reads alike.
+    for ([_][]const u8{ "de-DE", "de-*-DE" }) |range| {
+        for ([_][]const u8{ "de-DE", "de-de", "de-Latn-DE", "de-Latf-DE", "de-DE-x-goethe", "de-Latn-DE-1996", "de-Deva-DE" }) |tag| {
+            try std.testing.expect(isLanguageMatch(range, tag));
+        }
+        for ([_][]const u8{ "de", "de-x-DE", "de-Deva" }) |tag| try std.testing.expect(!isLanguageMatch(range, tag));
+    }
+    try std.testing.expect(isLanguageMatch("*-CH", "fr-CH"));
+    try std.testing.expect(isLanguageMatch("*-CH", "de-Latn-CH"));
+    try std.testing.expect(!isLanguageMatch("*-CH", "de"));
+    try std.testing.expect(isLanguageMatch("fr", "fr-BE"));
+    try std.testing.expect(!isLanguageMatch("fr", "en"));
+    try std.testing.expect(isLanguageMatch("", ""));
+    try std.testing.expect(!isLanguageMatch("", "en"));
+    try std.testing.expect(!isLanguageMatch("en", ""));
 }

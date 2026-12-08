@@ -21,6 +21,7 @@ pub const Unmapped = classes.Unmapped;
 
 pub const cascade = @import("cascade.zig");
 pub const fonts = @import("fonts.zig");
+pub const imports = @import("imports.zig");
 pub const invalidate = @import("invalidate.zig");
 pub const match = @import("match.zig");
 pub const Motions = @import("Motions.zig");
@@ -38,6 +39,7 @@ test {
     _ = classes;
     _ = cascade;
     _ = fonts;
+    _ = imports;
     _ = invalidate;
     _ = match;
     _ = Motions;

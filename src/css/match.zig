@@ -9,7 +9,10 @@
 //!
 //!   - Type, universal, class and id selectors, and attribute selectors with
 //!     every matcher and the `i` and `s` flags. Names and values compare
-//!     exactly, as XML compares them, since zui has no HTML.
+//!     exactly, as XML compares them, since zui has no HTML. Every element
+//!     is in the sheet's default namespace, or in none when `@namespace`
+//!     declares no default, so `ns|a` matches when `ns` stands for the
+//!     default's name and `|a` when there is no default.
 //!   - The descendant, child, next-sibling and subsequent-sibling
 //!     combinators.
 //!   - `:is()`, `:where()`, `:not()` and `:has()`, and `&` in nested rules,
@@ -21,11 +24,23 @@
 //!   - `:scope`, which with no scoping root is `:root`, and `:defined`,
 //!     which every element is.
 //!   - The declared states of `Tape.Selectable.State`: `:disabled`,
-//!     `:checked`, `:open`, `:invalid`, `:read-only` and
-//!     `:placeholder-shown`, and the negatives `:enabled`, `:closed`,
-//!     `:valid` and `:read-write`. zui knows no element that lacks such a
-//!     state, so a negative matches every element that does not declare its
-//!     positive, where HTML matches only the elements that have the state.
+//!     `:checked`, `:open`, `:invalid`, `:read-only`,
+//!     `:placeholder-shown`, `:required`, `:indeterminate`, `:default`,
+//!     `:autofill`, `:in-range`, `:out-of-range`, `:blank`, `:link` and
+//!     `:any-link`, `:target`, `:modal`, `:fullscreen` and `:popover-open`,
+//!     which every anchored element declares, and the negatives
+//!     `:enabled`, `:closed`, `:valid`, `:read-write` and `:optional`. zui
+//!     knows no element that lacks such a state, so a negative matches
+//!     every element that does not declare its positive, where HTML
+//!     matches only the elements that have the state. `:user-valid` and
+//!     `:user-invalid` match an element that declares `interacted`, HTML's
+//!     user validity, and is valid or invalid. `:target-within` matches an
+//!     element that declares `target` or holds one that does.
+//!   - `:lang()`, by the `lang` attribute of the element or of the nearest
+//!     one around it that has one, and `:dir()`, by its `dir` attribute,
+//!     the direction its body declared, or its parent's, as `check` says.
+//!   - `:state()`, by the custom states an element declares among its
+//!     classes with `Tape.custom_state`.
 //!   - `::before` and `::after`, which `Generated` files for the boxes the
 //!     sheet makes, and `::first-line` and `::first-letter`, which
 //!     `Typographic` files for the cascade of a block's first line and
@@ -42,19 +57,16 @@
 //!
 //! What matches nothing yet:
 //!
-//!   - `:dir()`, `:lang()`, `:any-link`, `:link`, `:visited`,
-//!     `:local-link`, `:target`, `:target-within`, `:current`, `:past`,
-//!     `:future`, the resource states such as `:playing`, `:modal`,
-//!     `:fullscreen`, `:picture-in-picture`, `:popover-open`, `:autofill`,
-//!     `:default`, `:indeterminate`, `:blank`, `:in-range`,
-//!     `:out-of-range`, `:required`, `:optional`, `:user-valid`,
-//!     `:user-invalid`, `:nth-col()`, `:nth-last-col()`, `:host`,
-//!     `:host-context()`, `:state()` and a vendor's pseudo-classes. The
-//!     element tree holds nothing they read.
+//!   - `:visited`, since zui keeps no history of links; `:local-link`,
+//!     `:current`, `:past` and `:future`, since zui has no address and no
+//!     timeline; the resource states such as
+//!     `:playing`; `:picture-in-picture`; `:nth-col()` and
+//!     `:nth-last-col()`; `:host` and `:host-context()`, since a view is no
+//!     shadow tree; and a vendor's pseudo-classes. The element tree holds
+//!     nothing they read.
 //!   - A selector with any other pseudo-element, or with a pseudo-element
-//!     before its last part, a type or an attribute with a namespace
-//!     prefix, since zui's elements are in no namespace, and the column
-//!     combinator.
+//!     before its last part, an attribute with a namespace prefix, since
+//!     zui's attributes are in no namespace, and the column combinator.
 //!   - Rules inside `@scope`, which the cascade adds with its scoping roots.
 //!
 //! A pseudo-class that matches nothing makes `:not()` around it match

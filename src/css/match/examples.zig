@@ -397,15 +397,102 @@ test "pseudo-classes the tree cannot answer, pseudo-elements, namespaces and col
     // No pointer and no key reached the window, so no element is hovered,
     // active or focused.
     const never = [_][:0]const u8{
-        ":hover {}",                                                 ":active {}",                                                    ":focus {}",    ":focus-visible {}",   ":focus-within {}",
-        ":lang(en) {}",                                              ":dir(ltr) {}",                                                  ":link {}",     ":visited {}",         ":any-link {}",
-        ":target {}",                                                ":modal {}",                                                     ":playing {}",  ":required {}",        ":nth-col(1) {}",
-        ":host {}",                                                  ":state(on) {}",                                                 ":-moz-any {}", "td::before {}",       "td::part(x) {}",
-        "@namespace svg url(http://www.w3.org/2000/svg); svg|td {}", "@namespace svg url(http://www.w3.org/2000/svg); [svg|lang] {}", "col || td {}", "td:indeterminate {}",
+        ":hover {}",                                                 ":active {}",                                                    ":focus {}",         ":focus-visible {}",         ":focus-within {}",
+        ":lang(fr) {}",                                              ":dir(rtl) {}",                                                  ":link {}",          ":visited {}",               ":any-link {}",
+        ":target {}",                                                ":modal {}",                                                     ":playing {}",       ":required {}",              ":nth-col(1) {}",
+        ":host {}",                                                  ":state(on) {}",                                                 ":-moz-any {}",      "td::before {}",             "td::part(x) {}",
+        "@namespace svg url(http://www.w3.org/2000/svg); svg|td {}", "@namespace svg url(http://www.w3.org/2000/svg); [svg|lang] {}", "col || td {}",      "td:indeterminate {}",       ":local-link {}",
+        ":user-invalid {}",                                          ":popover-open {}",                                              ":target-within {}", "@namespace url(a); |td {}", "@namespace url(a); @namespace b url(b); b|td {}",
     };
     for (never) |source| try outline.expect(source, &.{});
     try outline.expect("*|td, |td {}", &.{"td"});
+    // selectors-4 §type-nmsp: every element is in the default namespace,
+    // which a prefix names when it stands for the same name.
+    try outline.expect("@namespace url(x); @namespace x url(\"x\"); :is(x|td, *|col) {}", &.{ "col", "td" });
+    try outline.expect("@namespace url(a); :is([*|lang], [|lang]) {}", &.{"?"});
+    try outline.expect(":optional:dir(ltr):lang(en) {}", &.{ "?", "col", "td" });
     try outline.expect(":not(:hover) > td {}", &.{"td"});
+}
+
+test ":lang() and :dir() read the language and the direction an element takes from the elements around it" {
+    var outline: Outline = try .init(testing.allocator, &.{
+        .{ .depth = 0, .name = "root" },
+        .{ .depth = 1, .attributes = &.{.{ "lang", "de-Latn-CH" }}, .name = "swiss" },
+        .{ .depth = 2, .name = "inside-swiss" },
+        .{ .depth = 2, .attributes = &.{.{ "lang", "fr" }}, .name = "french" },
+        .{ .depth = 1, .attributes = &.{.{ "lang", "" }}, .name = "unknown" },
+        .{ .depth = 1, .attributes = &.{.{ "dir", "rtl" }}, .name = "rtl" },
+        .{ .depth = 2, .name = "inside-rtl" },
+        .{ .depth = 2, .attributes = &.{.{ "dir", "ltr" }}, .name = "back" },
+        .{ .depth = 2, .attributes = &.{.{ "dir", "auto" }}, .name = "auto-latin" },
+        .{ .depth = 3, .text = "123 abc" },
+        .{ .depth = 1, .attributes = &.{.{ "dir", "auto" }}, .name = "auto-hebrew" },
+        .{ .depth = 2, .text = "1 \u{5e9}\u{5dc}\u{5d5}\u{5dd}" },
+        .{ .depth = 1, .attributes = &.{.{ "dir", "sideways" }}, .name = "bad-dir" },
+    });
+    defer outline.deinit(testing.allocator);
+    // selectors-4 §the-lang-pseudo: extended filtering, with an implicit
+    // wildcard after the first subtag, and the inherited language.
+    try outline.expect(":lang(de) {}", &.{ "swiss", "inside-swiss" });
+    try outline.expect(":lang(de-CH) {}", &.{ "swiss", "inside-swiss" });
+    try outline.expect(":lang(\\*-CH) {}", &.{ "swiss", "inside-swiss" });
+    try outline.expect(":lang(\"*-Latn\") {}", &.{ "swiss", "inside-swiss" });
+    try outline.expect(":lang(fr, en) {}", &.{"french"});
+    try outline.expect(":lang(\"\") {}", &.{"unknown"});
+    try outline.expect(":not(:lang(de)) {}", &.{ "root", "french", "unknown", "rtl", "inside-rtl", "back", "auto-latin", "auto-hebrew", "bad-dir" });
+    // selectors-4 §the-dir-pseudo, with HTML's `dir`: inherited, `auto`
+    // from the first strong character, and a value it does not know read
+    // as none.
+    try outline.expect(":dir(rtl) {}", &.{ "rtl", "inside-rtl", "auto-hebrew" });
+    try outline.expect(":dir(ltr) {}", &.{ "root", "swiss", "inside-swiss", "french", "unknown", "back", "auto-latin", "bad-dir" });
+    try outline.expect(":dir(up) {}", &.{});
+}
+
+test "the declared states answer the input, display and location pseudo-classes" {
+    var outline: Outline = try .init(testing.allocator, &.{
+        .{ .depth = 0, .name = "form" },
+        .{ .depth = 1, .states = .init(.{ .required = true, .blank = true, .invalid = true }), .name = "untouched" },
+        .{ .depth = 1, .states = .init(.{ .required = true, .invalid = true, .interacted = true }), .name = "left-empty" },
+        .{ .depth = 1, .states = .init(.{ .interacted = true }), .name = "filled" },
+        .{ .depth = 1, .states = .init(.{ .indeterminate = true, .default = true }), .name = "mixed" },
+        .{ .depth = 1, .states = .initOne(.out_of_range), .name = "too-big" },
+        .{ .depth = 1, .states = .initOne(.in_range), .name = "fits" },
+        .{ .depth = 1, .states = .initOne(.link), .name = "link" },
+        .{ .depth = 1, .name = "section" },
+        .{ .depth = 2, .states = .initOne(.target), .name = "target" },
+        .{ .depth = 1, .states = .init(.{ .modal = true, .popover_open = true }), .name = "dialog" },
+        .{ .depth = 1, .classes = &.{"switch"}, .name = "plain-switch" },
+    });
+    defer outline.deinit(testing.allocator);
+    try outline.expect(":required {}", &.{ "untouched", "left-empty" });
+    try outline.expect(":optional:not(:root) {}", &.{ "filled", "mixed", "too-big", "fits", "link", "section", "target", "dialog", "plain-switch" });
+    try outline.expect(":invalid {}", &.{ "untouched", "left-empty" });
+    // HTML §selector-user-invalid: only once the user has interacted.
+    try outline.expect(":user-invalid {}", &.{"left-empty"});
+    try outline.expect(":user-valid {}", &.{"filled"});
+    try outline.expect(":blank {}", &.{"untouched"});
+    try outline.expect(":indeterminate:default {}", &.{"mixed"});
+    try outline.expect(":in-range {}", &.{"fits"});
+    try outline.expect(":out-of-range {}", &.{"too-big"});
+    try outline.expect(":link, :any-link {}", &.{"link"});
+    try outline.expect(":visited {}", &.{});
+    try outline.expect(":target {}", &.{"target"});
+    try outline.expect(":target-within {}", &.{ "form", "section", "target" });
+    try outline.expect(":modal:popover-open {}", &.{"dialog"});
+}
+
+test ":state() matches a custom state, which no class selector names" {
+    var outline: Outline = try .init(testing.allocator, &.{
+        .{ .depth = 0, .name = "root" },
+        .{ .depth = 1, .classes = &.{"loading"}, .name = "class" },
+        .{ .depth = 1, .custom_states = &.{"loading"}, .name = "state" },
+        .{ .depth = 2, .name = "inside" },
+    });
+    defer outline.deinit(testing.allocator);
+    try outline.expect(":state(loading) {}", &.{"state"});
+    try outline.expect(".loading {}", &.{"class"});
+    try outline.expect(":state(loading) > * {}", &.{"inside"});
+    try outline.expect(":state(done) {}", &.{});
 }
 
 test "a nested rule matches through the rule around it, as CSS Nesting reads it" {
@@ -492,4 +579,27 @@ test "the user action pseudo-classes match what the pointer and the keyboard do"
     // A focus that a click gave an element that is no field shows no ring.
     input.is_focus_visible = false;
     try outline.expectInput(":focus-visible {}", &input, &.{});
+}
+
+test "a change of the language, the direction or the validity reaches what reads it" {
+    const Sheet = @import("../Sheet.zig");
+    const Index = @import("Index.zig");
+    const Sets = @import("../invalidate/Sets.zig");
+    const Tape = @import("../../Tape.zig");
+    const gpa = testing.allocator;
+    var sheet = try Sheet.parse(gpa, ".a:lang(fr) { } .b:dir(rtl) { } .c:user-invalid { } .d:target-within { }", null);
+    defer sheet.deinit(gpa);
+    var index: Index = try .init(gpa, &sheet);
+    defer index.deinit(gpa);
+    var sets: Sets = try .init(gpa, &index);
+    defer sets.deinit(gpa);
+    const lang = sets.get(.{ .kind = .attribute, .atom = @backingInt(Tape.Attribute.Name.fromName("lang")) }).?;
+    try testing.expect(lang.is_self);
+    try testing.expectEqual(1, lang.descendants.keys.len());
+    const dir = sets.get(.{ .kind = .attribute, .atom = @backingInt(Tape.Attribute.Name.fromName("dir")) }).?;
+    try testing.expect(dir.is_self);
+    try testing.expectEqual(1, dir.descendants.keys.len());
+    try testing.expect(sets.get(.declaredState(.interacted)).?.is_self);
+    try testing.expect(sets.get(.declaredState(.invalid)).?.is_self);
+    try testing.expectEqual(1, sets.get(.declaredState(.target)).?.everywhere.keys.len());
 }

@@ -351,23 +351,25 @@ pub fn deinit(motions: *Motions, gpa: Allocator) void {
 }
 
 /// The transition and the animation that the rules of `rules` whose index
-/// entries are `entries` give the element they match. Inline, so that in a
-/// sheet that declares no motion an element pays the test alone, as
+/// entries are `entries` give the element they match, `subject`, which
+/// ranks the entries of rules inside `@scope`. Inline, so that in a sheet
+/// that declares no motion an element pays the test alone, as
 /// `Window.beginRender` keeps its common path inline.
-pub inline fn resolve(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32) Allocator.Error!Built {
+pub inline fn resolve(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) Allocator.Error!Built {
     if (motions.reads.len == 0) return .{};
-    return motions.resolveReads(gpa, rules, entries);
+    return motions.resolveReads(gpa, rules, entries, subject);
 }
 
-noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32) Allocator.Error!Built {
+noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) Allocator.Error!Built {
     var key: Key = .{ .winners = @splat(none), .starting = undefined };
     const winners = &key.winners;
     var ranks: [longhand_count]Rules.Rank = undefined;
     for (entries) |entry| {
         const rule = rules.index.entries[entry].rule;
         const run = motions.runs[rule];
+        const entry_ranks = rules.ranksAt(entry, subject);
         for (motions.reads[run.start..run.end], run.start..) |read, r| {
-            var rank = if (read.important) rules.ranks[entry].important else rules.ranks[entry].normal;
+            var rank = if (read.important) entry_ranks.important else entry_ranks.normal;
             rank.order = @intCast(@min(read.declaration, std.math.maxInt(u22)));
             var longhands = read.sets.iterator();
             while (longhands.next()) |longhand| {
@@ -385,7 +387,7 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
         winners[@backingInt(Longhand.transform)] = none;
     } else if (motions.startings.len != 0) {
         key.starting = @splat(none);
-        key.has_starting = motions.startingWinners(rules, entries, &key.starting);
+        key.has_starting = motions.startingWinners(rules, entries, subject, &key.starting);
     }
     const found = try motions.built.getOrPut(gpa, key);
     if (!found.found_existing) {
@@ -403,13 +405,14 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
 /// `@starting-style` applied as well (css-transitions-2
 /// §defining-before-change-style). What the element sets itself is not
 /// weighed.
-fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []const u32, winners: *StartingWinners) bool {
+fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject, winners: *StartingWinners) bool {
     var ranks: [animatable_count]Rules.Rank = undefined;
     var has_any = false;
     for (entries) |entry| {
         const run = motions.starting_runs[rules.index.entries[entry].rule];
+        const entry_ranks = rules.ranksAt(entry, subject);
         for (motions.startings[run.start..run.end], run.start..) |read, r| {
-            var rank = if (read.important) rules.ranks[entry].important else rules.ranks[entry].normal;
+            var rank = if (read.important) entry_ranks.important else entry_ranks.normal;
             rank.order = @intCast(@min(read.declaration, std.math.maxInt(u22)));
             for (std.enums.values(style.Animatable)) |property| {
                 if (!read.values.sets(property)) continue;
@@ -426,7 +429,7 @@ fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []cons
         for (rules.applicationsOf(entry)) |application| {
             const property = animatableOf(application.property) orelse continue;
             const at = @backingInt(property);
-            if (winners[at] != none and ranks[at].isBelow(rules.ranks[entry].of(application))) winners[at] = none;
+            if (winners[at] != none and ranks[at].isBelow(rules.ranksAt(entry, subject).of(application))) winners[at] = none;
         }
     }
     return true;
@@ -971,7 +974,7 @@ const Builder = struct {
     /// the declarations of every rule that does not apply.
     skipped: []const Rules.Skipped,
     /// For each rule of the sheet, its layer's place in the layer order.
-    layers: []const u16,
+    layers: []const u32,
     /// The rules inside `@starting-style`, whose declarations give only the
     /// style an element's transitions start from.
     starting_rules: *const std.bit_set.Dynamic,
@@ -986,7 +989,7 @@ const Builder = struct {
     sets_sizes: bool = false,
     keyframes: std.ArrayList(style.Keyframes) = .empty,
     /// For each of `keyframes`, its rule's layer's place.
-    keyframe_layers: std.ArrayList(u16) = .empty,
+    keyframe_layers: std.ArrayList(u32) = .empty,
     frames: std.ArrayList(style.Keyframe) = .empty,
     custom_frames: std.ArrayList(CustomFrame) = .empty,
     custom_runs: std.ArrayList(Sheet.Range) = .empty,
@@ -1879,7 +1882,7 @@ test "a transition shorthand and its longhands cascade one by one and pair up by
     // The entries of `.a` and of `.a.b`, as the index files them.
     var entries: [2]u32 = undefined;
     for (rules.index.entries, 0..) |entry, i| entries[entry.rule] = @intCast(i);
-    const built = try motions.resolve(testing.allocator, &rules, &entries);
+    const built = try motions.resolve(testing.allocator, &rules, &entries, null);
     const first = built.transition.?;
     try testing.expect(first.properties.eql(.initOne(.opacity)));
     try testing.expectEqual(std.Io.Duration.fromSeconds(3), first.timing.eased.duration);
@@ -1891,7 +1894,7 @@ test "a transition shorthand and its longhands cascade one by one and pair up by
     try testing.expectEqual(motion.Easing.ease, second.timing.eased.easing);
     try testing.expectEqual(null, second.next);
     // The same winners find what was built, and allocate nothing.
-    try testing.expectEqual(built, try motions.resolve(testing.failing_allocator, &rules, &entries));
+    try testing.expectEqual(built, try motions.resolve(testing.failing_allocator, &rules, &entries, null));
 }
 
 test "a transition names custom properties one by one and as all, and allow-discrete lets it move those whose values interpolate only discretely" {
@@ -1905,7 +1908,7 @@ test "a transition names custom properties one by one and as all, and allow-disc
     try testing.expect(motions.moves_customs);
     var entries: [2]u32 = undefined;
     for (rules.index.entries, 0..) |entry, i| entries[entry.rule] = @intCast(i);
-    const a = try motions.resolve(testing.allocator, &rules, entries[0..1]);
+    const a = try motions.resolve(testing.allocator, &rules, entries[0..1], null);
     // An item that names a custom property moves no other.
     try testing.expect(a.transition.?.properties.eql(.empty));
     try testing.expect(a.transition.?.next.?.properties.eql(.initOne(.opacity)));
@@ -1923,7 +1926,7 @@ test "a transition names custom properties one by one and as all, and allow-disc
     try testing.expectEqual(&a.customs[1], CustomTransition.of(a.customs, "--flag", false).?);
     try testing.expectEqual(null, CustomTransition.of(a.customs, "--other", true));
 
-    const b = try motions.resolve(testing.allocator, &rules, entries[1..2]);
+    const b = try motions.resolve(testing.allocator, &rules, entries[1..2], null);
     try testing.expectEqual(2, b.customs.len);
     try testing.expectEqual(null, b.customs[0].name);
     try testing.expect(!b.customs[0].allows_discrete);
@@ -1940,7 +1943,7 @@ test "a sheet whose transitions name no custom property and allow no discrete mo
     defer motions.deinit(testing.allocator);
     try testing.expect(motions.has_transitions);
     try testing.expect(!motions.moves_customs);
-    const built = try motions.resolve(testing.allocator, &rules, &.{0});
+    const built = try motions.resolve(testing.allocator, &rules, &.{0}, null);
     try testing.expectEqual(0, built.customs.len);
 }
 
@@ -1968,7 +1971,7 @@ test "a keyframe's custom properties are kept by offset with its easing, an impo
     try testing.expectEqual(motion.Easing.linear, grow[0].easing.?);
     try testing.expectEqual(null, grow[3].easing);
 
-    const built = try motions.resolve(testing.allocator, &rules, &.{0});
+    const built = try motions.resolve(testing.allocator, &rules, &.{0}, null);
     try testing.expectEqual(1, built.custom_animations.len);
     const animated = built.custom_animations[0];
     try testing.expectEqual(1, animated.place);
@@ -1990,7 +1993,7 @@ test "an animation shorthand reads its parts in any order, with a keyword of a l
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     const entries = [_]u32{0};
-    const built = try motions.resolve(testing.allocator, &rules, &entries);
+    const built = try motions.resolve(testing.allocator, &rules, &entries, null);
     const spin = built.animation.?;
     try testing.expectEqualStrings("spin", spin.keyframes.name);
     try testing.expectEqual(std.math.inf(f32), spin.iterations);
@@ -2078,7 +2081,7 @@ test "of two keyframes of one name, the one in the later layer wins, css-cascade
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     const entries = [_]u32{0};
-    const built = try motions.resolve(testing.allocator, &rules, &entries);
+    const built = try motions.resolve(testing.allocator, &rules, &entries, null);
     const sets = built.animation.?.keyframes.properties();
     try testing.expect(sets.contains(.width));
     try testing.expect(!sets.contains(.height));
@@ -2103,7 +2106,7 @@ test "a transition straight inside a group rule nested in a style rule is read b
             len += 1;
         }
     }
-    const built = try motions.resolve(testing.allocator, &rules, entries[0..len]);
+    const built = try motions.resolve(testing.allocator, &rules, entries[0..len], null);
     try testing.expectEqual(std.Io.Duration.fromSeconds(2), built.transition.?.timing.eased.duration);
 }
 
@@ -2125,15 +2128,15 @@ test "a transform is read as its functions only in a sheet that declares a trans
     defer motions.deinit(testing.allocator);
     var of_rule: [3]u32 = undefined;
     for (rules.index.entries, 0..) |entry, i| of_rule[entry.rule] = @intCast(i);
-    const a = try motions.resolve(testing.allocator, &rules, of_rule[0..1]);
+    const a = try motions.resolve(testing.allocator, &rules, of_rule[0..1], null);
     const list = a.transform.?;
     try testing.expectEqualSlices(style.TransformList.Kind, &.{ .translate, .rotate_z }, list.kindsOf());
     try testing.expectEqual(@as(f32, 5), list.functions.translate.x);
     try testing.expectEqual(@as(f32, 360), list.functions.rotate.z);
     // `matrix()` wins over the rule below it, and gives no list.
-    try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, of_rule[0..2])).transform);
+    try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, of_rule[0..2], null)).transform);
     // A transition that does not move the transform hands no list.
-    try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, of_rule[2..3])).transform);
+    try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, of_rule[2..3], null)).transform);
 }
 
 test "@starting-style gives a value where its declaration wins the cascade among the rules that match, css-transitions-2 §defining-before-change-style" {
@@ -2152,19 +2155,19 @@ test "@starting-style gives a value where its declaration wins the cascade among
     for (rules.index.entries, 0..) |entry, i| of_rule[entry.rule] = @intCast(i);
     // `.a`: the later `opacity: 1` wins over the starting style's, and its
     // width, which no other rule sets, starts from 10.
-    const a = (try motions.resolve(testing.allocator, &rules, &.{ of_rule[1], of_rule[2] })).starting.?;
+    const a = (try motions.resolve(testing.allocator, &rules, &.{ of_rule[1], of_rule[2] }, null)).starting.?;
     try testing.expectEqual(null, a.values.opacity);
     try testing.expectEqual(style.Sizing{ .fixed = 10 }, a.values.width.?);
     // `.b`: its nested `@starting-style` gives an opacity and a transform
     // with its functions.
-    const b = (try motions.resolve(testing.allocator, &rules, &.{ of_rule[3], of_rule[4] })).starting.?;
+    const b = (try motions.resolve(testing.allocator, &rules, &.{ of_rule[3], of_rule[4] }, null)).starting.?;
     try testing.expectEqual(@as(f32, 0.25), b.values.opacity.?);
     try testing.expectEqualSlices(style.TransformList.Kind, &.{.rotate_z}, b.transform.?.kindsOf());
     // A later rule outside `@starting-style` wins over `.b`'s.
-    const c = try motions.resolve(testing.allocator, &rules, &.{ of_rule[3], of_rule[4], of_rule[5] });
+    const c = try motions.resolve(testing.allocator, &rules, &.{ of_rule[3], of_rule[4], of_rule[5] }, null);
     try testing.expectEqual(null, c.starting.?.values.opacity);
     // An element with no transition takes no starting style.
-    try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, &.{of_rule[1]})).starting);
+    try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, &.{of_rule[1]}, null)).starting);
 }
 
 test "a spring() easing reads as WebKit's and runs over its transition's or its animation's duration" {
@@ -2187,7 +2190,7 @@ test "a spring() easing reads as WebKit's and runs over its transition's or its 
     for (rules.index.entries, 0..) |entry, i| {
         if (entry.rule == 0) entries[0] = @intCast(i);
     }
-    const built = try motions.resolve(testing.allocator, &rules, &entries);
+    const built = try motions.resolve(testing.allocator, &rules, &entries, null);
     const press = built.transition.?.timing.eased.easing.spring;
     try testing.expectEqual(motion.Spring{ .stiffness = 199.25, .damping = 11 }, press.spring);
     try testing.expectEqual(@as(f32, 5.5), press.velocity);

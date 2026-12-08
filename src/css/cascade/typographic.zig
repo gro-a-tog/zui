@@ -35,10 +35,12 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Input = @import("../match/Input.zig");
+const Typographic = @import("../match/Typographic.zig");
 const tree = @import("../tree.zig");
 const Customs = @import("Customs.zig");
 const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
+const geometry = @import("../../geometry.zig");
 const inherit = @import("../../inherit.zig");
 const inline_layout = @import("../../layout/inline.zig");
 const style = @import("../../style.zig");
@@ -190,7 +192,7 @@ pub fn isReached(styles: *Styles, core: *const Core, tape: *const Tape, element:
     }
     const scratch = &styles.firsts;
     const index = &styles.rules.index;
-    for ([_]@import("../match/Typographic.zig").Which{ .first_line, .first_letter }) |which| {
+    for ([_]Typographic.Which{ .first_line, .first_letter }) |which| {
         scratch.entries.clearRetainingCapacity();
         try styles.matched.matchPseudo(core.gpa, core, index, element, which, &scratch.entries);
         if (scratch.entries.items.len != 0) return true;
@@ -358,5 +360,44 @@ fn fixedOf(length: style.Length) f32 {
     return switch (length) {
         .fixed => |value| value,
         else => 0,
+    };
+}
+
+/// What a sheet gives the placeholder or the selection of a text field
+/// with `::placeholder` or `::selection` (css-pseudo-4 §4.1 and §3.1): the
+/// color of its text, and the color behind the selection, each null where
+/// no rule that matches sets it.
+pub const FieldLook = struct {
+    color: ?geometry.Color = null,
+    background: ?geometry.Color = null,
+};
+
+/// What the sheet gives the pseudo-element `which`, `.placeholder` or
+/// `.selection`, of the text field whose box is `element`, which its view
+/// has restyled, as `field` asks before it paints. The rules match against
+/// the box and inherit from it.
+pub fn fieldLookOf(styles: *Styles, core: *const Core, element: tree.Element, which: Typographic.Which) Allocator.Error!FieldLook {
+    const index = &styles.rules.index;
+    if (!index.typographic.has(which)) return .{};
+    const scratch = &styles.firsts;
+    scratch.entries.clearRetainingCapacity();
+    try styles.matched.matchPseudo(core.gpa, core, index, element, which, &scratch.entries);
+    if (scratch.entries.items.len == 0) return .{};
+    var sets_color = false;
+    var sets_background = false;
+    for (scratch.entries.items) |entry| {
+        for (styles.rules.applicationsOf(entry)) |application| {
+            sets_color = sets_color or application.property == .color;
+            sets_background = sets_background or application.property == .background;
+        }
+    }
+    const kept = if (element.view < styles.views.items.len) &styles.views.items[element.view] else null;
+    const group = if (kept) |view| (if (element.node < view.groups.items.len) view.groups.items[element.node] else .defaults) else .defaults;
+    const customs = if (kept) |view| (if (element.node < view.customs.items.len) view.customs.items[element.node] else .empty) else .empty;
+    var follows: Input.States = .empty;
+    const computed = try cascadeOf(styles, core, element, core.groups.get(group), customs, &follows);
+    return .{
+        .color = if (sets_color) computed.color else null,
+        .background = if (sets_background) computed.background else null,
     };
 }

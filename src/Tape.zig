@@ -75,6 +75,23 @@ pub const Tag = Atom(2);
 /// A class of an element, as `.card` names it in a selector.
 pub const Class = Atom(3);
 
+/// A custom state of an element, as `:state(loading)` names it
+/// (css-custom-state §state-pseudo). An element declares one among its
+/// classes, as an atom of a seed of its own that no class selector gives:
+/// `.classes = &.{ .named("card"), Tape.custom_state.named("loading") }`.
+/// The tape, the index and the invalidation sets then treat it as they
+/// treat a class.
+pub const custom_state = struct {
+    pub fn named(comptime name: []const u8) Class {
+        return comptime fromName(name);
+    }
+
+    pub fn fromName(name: []const u8) Class {
+        // The lowest bit keeps every name off `none`, as `Atom` does.
+        return @fromBackingInt(std.hash.Wyhash.hash(5, name) | 1);
+    }
+};
+
 /// A name that selectors match, as a hash of the name, as `Id` names an
 /// element. `named` takes the hash in the compiler from a literal, and
 /// `fromName` at run time from bytes, so a body's literal, a string the app
@@ -914,12 +931,48 @@ pub const Selectable = struct {
     /// Its attributes in `attributes`.
     attributes: Run,
 
-    /// A state an element declares, as an input or a display pseudo-class
-    /// reads it: `:disabled` and `:enabled`, `:checked`, `:open` and
-    /// `:closed`, `:invalid` and `:valid`, `:read-only` and `:read-write`,
-    /// `:placeholder-shown`. Hover, press and focus are no declared states:
-    /// the pointer and the focus know them by the element's key.
-    pub const State = enum { disabled, checked, open, invalid, read_only, placeholder_shown };
+    /// A state an element declares, as an input, a display or a location
+    /// pseudo-class reads it: `:disabled` and `:enabled`, `:checked`,
+    /// `:open` and `:closed`, `:invalid` and `:valid`, `:read-only` and
+    /// `:read-write`, `:placeholder-shown`, `:required` and `:optional`,
+    /// `:indeterminate`, `:default`, `:autofill`, `:in-range`,
+    /// `:out-of-range`, `:blank`, `:link` and `:any-link`, `:target`,
+    /// `:modal`, `:fullscreen` and `:popover-open`. Hover, press and focus
+    /// are no declared states: the pointer and the focus know them by the
+    /// element's key.
+    pub const State = enum {
+        disabled,
+        checked,
+        open,
+        invalid,
+        read_only,
+        placeholder_shown,
+        required,
+        indeterminate,
+        default,
+        autofill,
+        /// It has a range its value must lie in, and its value does.
+        in_range,
+        /// It has a range its value must lie in, and its value does not.
+        out_of_range,
+        /// It takes input, and its value is empty, as `:blank` of
+        /// Selectors Level 5 reads it.
+        blank,
+        /// The user has changed its value and moved on, or the app asked
+        /// to show its validity, as HTML's user validity says: `:user-valid`
+        /// and `:user-invalid` match only an element in this state.
+        interacted,
+        /// It is a hyperlink, which `:link` and `:any-link` match.
+        /// `:visited` matches no element, as browsers keep it for privacy.
+        link,
+        /// It is the target of the link the app last followed.
+        target,
+        modal,
+        fullscreen,
+        /// It is open in the top layer: an anchored element declares it
+        /// with no word from its body, as `declarePopoverOpen` does.
+        popover_open,
+    };
 
     /// The states an element declares, one bit each.
     pub const States = std.EnumSet(State);
@@ -2050,6 +2103,42 @@ pub fn appendSelectable(
     });
 }
 
+/// Adds `popover_open` to the states of the element at `node`, the last
+/// element appended, which is anchored and so open in the top layer, as
+/// `:popover-open` reads it (HTML §popover).
+pub fn declarePopoverOpen(tape: *Tape, gpa: Allocator, node: u32) Allocator.Error!void {
+    try tape.declareStates(gpa, node, .initOne(.popover_open));
+}
+
+/// Adds `states` to the states of the element at `node`, the last element
+/// appended, as an element that learns them only once it is open declares
+/// them. An element that declared nothing else for selectors gets a record
+/// of its own, with no classes and no attributes. It appends that record
+/// itself and leaves `appendSelectable` one caller, which inlines it into
+/// `Ui.appendSelectable`, where every element that declares a class goes.
+pub fn declareStates(tape: *Tape, gpa: Allocator, node: u32, states: Selectable.States) Allocator.Error!void {
+    if (states.count() == 0) return;
+    const records = tape.selectables.items;
+    if (records.len != 0 and records[records.len - 1].node == node) {
+        records[records.len - 1].states.setUnion(states);
+        return;
+    }
+    if (records.len == 0) {
+        tape.classes.clearRetainingCapacity();
+        tape.attributes.clearRetainingCapacity();
+        tape.values.clearRetainingCapacity();
+    }
+    const classes: u32 = @intCast(tape.classes.items.len);
+    const attributes: u32 = @intCast(tape.attributes.items.len);
+    try tape.selectables.append(gpa, .{
+        .node = node,
+        .tag = .none,
+        .states = states,
+        .classes = .{ .start = classes, .end = classes },
+        .attributes = .{ .start = attributes, .end = attributes },
+    });
+}
+
 /// The record of the element at `node`, as an index into `selectables`, or
 /// null when the element declares nothing that selectors read.
 pub fn selectableOf(tape: *const Tape, node: u32) ?u32 {
@@ -2194,6 +2283,13 @@ pub fn inheritedOf(tape: *const Tape, node: u32) ?style.Inherited {
 
 fn orderInherited(node: u32, record: Inherited) std.math.Order {
     return std.math.order(node, record.node);
+}
+
+/// The direction that element `node` declared with `Ui.styleDirection`, or
+/// null when it declared none, as `:dir()` reads it.
+pub fn declaredDirection(tape: *const Tape, node: u32) ?text.bidi.Direction {
+    const index = std.sort.binarySearch(Inherited, tape.inherited.items, node, orderInherited) orelse return null;
+    return tape.inherited.items[index].direction;
 }
 
 /// Keeps the fields that element `node` put over its box with

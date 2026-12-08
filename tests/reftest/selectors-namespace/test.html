@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* With a default namespace, a type selector and a prefix that stands for
+   the default's name match every element, a prefix for another name and
+   the empty prefix match none, and *| matches any. */
+@namespace url(http://www.w3.org/1999/xhtml);
+@namespace h url(http://www.w3.org/1999/xhtml);
+@namespace s url(http://www.w3.org/2000/svg);
+.page { padding: 20px; gap: 12px; flex-direction: row; }
+.box { width: 40px; height: 40px; background-color: #e5e7eb; }
+div.a { background-color: #3b82f6; }
+h|div.b { background-color: #10b981; }
+s|div.c { background-color: #ef4444; }
+|div.d { background-color: #ef4444; }
+*|div.e { background-color: #f59e0b; }
+h|*.f { background-color: #8b5cf6; }
+s|*.g { background-color: #ef4444; }
+</style>
+<div class="page">
+  <div class="box a"></div>
+  <div class="box b"></div>
+  <div class="box c"></div>
+  <div class="box d"></div>
+  <div class="box e"></div>
+  <div class="box f"></div>
+  <div class="box g"></div>
+</div>

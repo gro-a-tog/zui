@@ -545,7 +545,7 @@ pub const Registry = struct {
     /// last (css-cascade-5 §layering). `layers` gives the place of each
     /// rule's layer, as `Rules.layers` does. A rule inside a condition
     /// defines nothing.
-    pub fn init(gpa: Allocator, sheet: *const Sheet, layers: []const u16) Allocator.Error!Registry {
+    pub fn init(gpa: Allocator, sheet: *const Sheet, layers: []const u32) Allocator.Error!Registry {
         var found: std.ArrayList(u32) = .empty;
         defer found.deinit(gpa);
         try findRules(gpa, sheet, sheet.topLevel(), &found);
@@ -554,10 +554,10 @@ pub const Registry = struct {
         } else false;
         if (found.items.len == 0 and !has_symbols) return .empty;
         const Order = struct {
-            layers: []const u16,
+            layers: []const u32,
             fn before(order: @This(), x: u32, y: u32) bool {
-                const lx = if (x < order.layers.len) order.layers[x] else std.math.maxInt(u16);
-                const ly = if (y < order.layers.len) order.layers[y] else std.math.maxInt(u16);
+                const lx = if (x < order.layers.len) order.layers[x] else std.math.maxInt(u32);
+                const ly = if (y < order.layers.len) order.layers[y] else std.math.maxInt(u32);
                 if (lx != ly) return lx < ly;
                 return x < y;
             }

@@ -26,8 +26,10 @@ filings: []const Filing = &.{},
 
 pub const empty: Typographic = .{};
 
-/// Which pseudo-element an entry styles.
-pub const Which = enum(u8) { first_line, first_letter };
+/// Which pseudo-element an entry styles: the typographic ones of
+/// css-pseudo-4 §2, or the placeholder or the selection of a text field
+/// (§4.1 and §3.1), which `field` asks the cascade for.
+pub const Which = enum(u8) { first_line, first_letter, placeholder, selection };
 
 /// An entry of the index that styles a first line or a first letter, and
 /// where it is filed.
@@ -62,7 +64,10 @@ pub fn deinit(typographic: *Typographic, gpa: Allocator) void {
 
 /// Whether the sheet styles no first line and no first letter.
 pub fn isEmpty(typographic: *const Typographic) bool {
-    return typographic.filings.len == 0;
+    for (typographic.filings) |filing| {
+        if (filing.which == .first_line or filing.which == .first_letter) return false;
+    }
+    return true;
 }
 
 /// Whether the sheet styles the pseudo-element `which` of some element.
