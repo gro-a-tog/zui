@@ -2436,7 +2436,9 @@ noinline fn appendPosition(ui: *Ui, record: Tape.Position, dismiss: style.Dismis
     // An event pass lays nothing out and paints nothing.
     if (ui.mode == .event) return;
     try ui.tape.appendPosition(ui.core.gpa, record);
-    if (record.position == .anchored) try Layer.declare(ui.core, ui.current, record.node, dismiss, autofocus);
+    if (record.position != .anchored) return;
+    try Layer.declare(ui.core, ui.current, record.node, dismiss, autofocus);
+    try ui.tape.declarePopoverOpen(ui.core.gpa, record.node);
 }
 
 /// Keeps the shadow, the gradient and the opacity of an element. Out of

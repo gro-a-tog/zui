@@ -338,6 +338,14 @@ fn isNestingGroup(at: Sheet.AtRule) bool {
     };
 }
 
+/// What the argument `text` of `:dir()` names, compared as CSS compares
+/// keywords.
+pub fn dirOf(text: []const u8) Dir {
+    if (tokenizer.eqlKeyword(text, "ltr")) return .ltr;
+    if (tokenizer.eqlKeyword(text, "rtl")) return .rtl;
+    return .other;
+}
+
 /// The atom of an id as a `#` selector names it, the value `Tape.Id.named`
 /// gives in the compiler. `Tape.Id` has no way to take one from bytes at run
 /// time, so this repeats its hash.
@@ -355,7 +363,8 @@ pub fn filterBit(atom: u64) u16 {
 pub const filter_bits = 8192;
 
 /// The positive pseudo-class of a declared state, or null for another
-/// pseudo-class.
+/// pseudo-class. `:link` and `:any-link` read one state, since zui keeps no
+/// history of the links followed and so no element is visited.
 pub fn stateOf(kind: selector.PseudoClass) ?Tape.Selectable.State {
     return switch (kind) {
         .disabled => .disabled,
@@ -364,6 +373,18 @@ pub fn stateOf(kind: selector.PseudoClass) ?Tape.Selectable.State {
         .invalid => .invalid,
         .read_only => .read_only,
         .placeholder_shown => .placeholder_shown,
+        .required => .required,
+        .indeterminate => .indeterminate,
+        .default => .default,
+        .autofill => .autofill,
+        .in_range => .in_range,
+        .out_of_range => .out_of_range,
+        .blank => .blank,
+        .link, .any_link => .link,
+        .target => .target,
+        .modal => .modal,
+        .fullscreen => .fullscreen,
+        .popover_open => .popover_open,
         else => null,
     };
 }
@@ -376,6 +397,19 @@ pub fn negativeStateOf(kind: selector.PseudoClass) ?Tape.Selectable.State {
         .closed => .open,
         .valid => .invalid,
         .read_write => .read_only,
+        .optional => .required,
+        else => null,
+    };
+}
+
+/// The declared states that an element must have for `:user-valid` or
+/// `:user-invalid` to match it, and the declared state it must not have,
+/// or null for another pseudo-class: HTML's user validity is the state
+/// `interacted`.
+pub fn userValidityOf(kind: selector.PseudoClass) ?struct { has: Tape.Selectable.States, lacks: Tape.Selectable.States } {
+    return switch (kind) {
+        .user_invalid => .{ .has = .init(.{ .interacted = true, .invalid = true }), .lacks = .empty },
+        .user_valid => .{ .has = .initOne(.interacted), .lacks = .initOne(.invalid) },
         else => null,
     };
 }
@@ -383,16 +417,20 @@ pub fn negativeStateOf(kind: selector.PseudoClass) ?Tape.Selectable.State {
 /// Whether the element tree can answer a pseudo-class. The rest match
 /// nothing, as `match.zig` lists.
 pub fn isAnswered(kind: selector.PseudoClass) bool {
+    if (stateOf(kind) != null or negativeStateOf(kind) != null or userValidityOf(kind) != null) return true;
     return switch (kind) {
         .is, .not, .where, .has, .scope, .root, .empty => true,
         .nth_child, .nth_last_child, .first_child, .last_child, .only_child => true,
         .nth_of_type, .nth_last_of_type, .first_of_type, .last_of_type, .only_of_type => true,
-        .enabled, .disabled, .checked, .open, .closed, .invalid, .valid => true,
-        .read_only, .read_write, .placeholder_shown, .defined => true,
+        .defined, .lang, .dir, .state, .target_within => true,
         .hover, .active, .focus, .focus_visible, .focus_within => true,
         else => false,
     };
 }
+
+/// What `:dir()` names: its argument read as `ltr` or `rtl`. Any other
+/// value matches nothing, and is no error (selectors-4 §the-dir-pseudo).
+pub const Dir = enum(u2) { ltr, rtl, other };
 
 /// The innermost `@scope` rule among the open rules `open`, as an index
 /// into `scopes`, or `none` when `scopes` does not have it.
@@ -477,6 +515,13 @@ const Builder = struct {
                 .attribute => |attribute| try b.prepareAttribute(attribute, next),
                 .pseudo_class => |pseudo| if (!isAnswered(pseudo.kind))
                     .{ .next = next, .kind = .never }
+                else if (pseudo.kind == .state)
+                    // A custom state is kept among the classes.
+                    .{ .next = next, .kind = .class, .atom = @backingInt(Tape.custom_state.fromName(try b.decode(std.mem.trim(u8, pseudo.argument.slice(source), whitespace)))) }
+                else if (pseudo.kind == .lang)
+                    try b.prepareLang(pseudo.argument, next)
+                else if (pseudo.kind == .dir)
+                    .{ .next = next, .kind = .pseudo, .atom = @backingInt(dirOf(std.mem.trim(u8, pseudo.argument.slice(source), whitespace))) }
                 else if (stateOf(pseudo.kind)) |state|
                     .{ .next = next, .kind = .state, .state = state }
                 else if (negativeStateOf(pseudo.kind)) |state|
@@ -493,6 +538,25 @@ const Builder = struct {
                 .complex => .{ .next = next, .kind = .any },
             };
         }
+    }
+
+    /// Keeps the language ranges of `:lang()` in `values`, decoded, each
+    /// followed by a comma, which no range holds.
+    fn prepareLang(b: *Builder, argument: tokenizer.Token.Loc, next: u32) Allocator.Error!Prepared {
+        const start: u32 = @intCast(b.values.items.len);
+        var t: tokenizer.Tokenizer = .initRange(b.sheet.source, argument);
+        while (true) {
+            const token = t.next();
+            switch (token.tag) {
+                .eof => break,
+                .ident, .string => {
+                    try decodeValue(b.gpa, &b.values, token.loc.slice(b.sheet.source));
+                    try b.values.append(b.gpa, ',');
+                },
+                else => {},
+            }
+        }
+        return .{ .value = .{ .start = start, .end = @intCast(b.values.items.len) }, .next = next, .kind = .pseudo };
     }
 
     fn prepareAttribute(b: *Builder, attribute: selector.Attribute, next: u32) Allocator.Error!Prepared {
@@ -759,7 +823,14 @@ const Builder = struct {
                 .class => .{ .kind = .class, .atom = atom },
                 .attribute => .{ .kind = .attribute, .atom = atom },
                 .type => if (atom != 0) .{ .kind = .tag, .atom = atom } else null,
-                .pseudo_class => |pseudo| if (stateOf(pseudo.kind)) |state| .{ .kind = .state, .atom = @backingInt(state) } else null,
+                .pseudo_class => |pseudo| if (stateOf(pseudo.kind)) |state|
+                    .{ .kind = .state, .atom = @backingInt(state) }
+                else if (userValidityOf(pseudo.kind) != null)
+                    .{ .kind = .state, .atom = @backingInt(Tape.Selectable.State.interacted) }
+                else if (pseudo.kind == .state and b.prepared[i].kind == .class)
+                    .{ .kind = .class, .atom = atom }
+                else
+                    null,
                 else => null,
             };
             if (candidate) |key| {
@@ -821,8 +892,10 @@ const Builder = struct {
                 .type => |t| if (t.name.start != t.name.end) {
                     tests += 1;
                 },
-                // A value to compare is more than the name it is filed by.
+                // A value to compare is more than the name it is filed by,
+                // and a user validity more than the state.
                 .attribute => |attribute| tests += if (attribute.matcher == .exists) 1 else 2,
+                .pseudo_class => |pseudo| tests += if (userValidityOf(pseudo.kind) != null) 2 else 1,
                 else => tests += 1,
             }
         }
