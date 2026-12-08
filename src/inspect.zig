@@ -22,8 +22,60 @@ const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const view = @import("view.zig");
 const Core = @import("Window.zig");
+const css_tree = @import("css/tree.zig");
 const Rows = std.MultiArrayList(view.Record);
 const Elements = std.MultiArrayList(Tape.Element);
+
+pub const Runs = @import("inspect/Runs.zig");
+pub const origins = @import("inspect/origins.zig");
+pub const outlines = @import("inspect/outlines.zig");
+pub const Session = @import("inspect/Session.zig");
+pub const SheetFile = @import("inspect/SheetFile.zig");
+
+test {
+    _ = Runs;
+    _ = origins;
+    _ = SheetFile;
+    _ = @import("inspect/runs_test.zig");
+    _ = @import("inspect/origins_test.zig");
+    _ = @import("inspect/session_test.zig");
+}
+
+/// What `ZUI_INSPECT` in `environ` asks of an inspector, or null when it is
+/// unset, empty or `0`. Its value is a list of words split by commas:
+/// `pick` starts with picking on and `outline` with every box outlined,
+/// and any other value starts the inspector with both off, for F12 and
+/// shift+F12 to turn on. `ZUI_INSPECT_SHEET` names a sheet file for the
+/// inspector to read the window's sheet from, over the one the app names.
+/// The options hold slices of `environ`.
+pub fn requested(environ: *const std.process.Environ.Map) ?Session.Options {
+    const value = environ.get("ZUI_INSPECT") orelse return null;
+    if (value.len == 0 or std.mem.eql(u8, value, "0")) return null;
+    var options: Session.Options = .{ .sheet_path = environ.get("ZUI_INSPECT_SHEET") };
+    var words = std.mem.tokenizeScalar(u8, value, ',');
+    while (words.next()) |word| {
+        if (std.mem.eql(u8, word, "pick")) options.is_picking = true;
+        if (std.mem.eql(u8, word, "outline")) options.is_outlined = true;
+    }
+    return options;
+}
+
+test requested {
+    var environ: std.process.Environ.Map = .init(std.testing.allocator);
+    defer environ.deinit();
+    try std.testing.expectEqual(null, requested(&environ));
+    try environ.put("ZUI_INSPECT", "0");
+    try std.testing.expectEqual(null, requested(&environ));
+    try environ.put("ZUI_INSPECT", "pick,outline");
+    const both = requested(&environ).?;
+    try std.testing.expect(both.is_picking and both.is_outlined);
+    try environ.put("ZUI_INSPECT", "1");
+    const neither = requested(&environ).?;
+    try std.testing.expect(!neither.is_picking and !neither.is_outlined);
+    try std.testing.expectEqual(null, neither.sheet_path);
+    try environ.put("ZUI_INSPECT_SHEET", "app.css");
+    try std.testing.expectEqualStrings("app.css", requested(&environ).?.sheet_path.?);
+}
 
 /// What `Tree` prints. Fields with defaults, as `std.json.Stringify.Options`
 /// has them.
@@ -37,6 +89,14 @@ pub const Options = struct {
     /// or a mounted view is one level below what holds it. `null` prints
     /// every level.
     max_depth: ?u32 = null,
+    /// Whether each view's line ends with why its body last ran, as the
+    /// window's `runs` keeps it.
+    runs: bool = false,
+    /// What `origins` explains into: with one, each element's line is
+    /// followed by a line for each value of its style that something set,
+    /// with what set it. The tree frees nothing of it, so an arena suits
+    /// it. Null prints none.
+    origins: ?std.mem.Allocator = null,
 
     pub const Detail = enum {
         /// The kind, the key, the rectangle, the sizing and the paint.
@@ -57,7 +117,7 @@ pub const Tree = struct {
         const index = tree_.options.view orelse Core.root;
         if (!isMounted(core, views, index)) return writer.print("view {d} is not mounted\n", .{index});
         const scale = core.scene.scale;
-        try writeView(tree_.options, writer, views, scale, index, viewOrigin(views, scale, index), 0);
+        try writeView(core, tree_.options, writer, views, scale, index, viewOrigin(views, scale, index), 0);
     }
 };
 
@@ -104,6 +164,60 @@ fn findIn(views: Rows.Slice, scale: f32, index: u32, origin: geometry.Point, que
         }
     }
     return null;
+}
+
+/// An element a person picked, by the keys of its view and of itself,
+/// which hold across frames for as long as the element stays.
+pub const Picked = struct {
+    view: Tape.Key,
+    element: Tape.Key,
+
+    /// Where the element is now, or null when it is gone.
+    pub fn find(picked: Picked, core: *const Core) ?css_tree.Element {
+        const index = core.by_key.get(picked.view) orelse return null;
+        const keys = core.views.items(.tape)[index].nodes.items(.key);
+        const n = std.mem.findScalar(Tape.Key, keys, picked.element) orelse return null;
+        return .{ .view = index, .node = @intCast(n) };
+    }
+};
+
+/// The element at `point`, in window coordinates, that paints last there,
+/// which is the innermost: an element inside a box over the box, and an
+/// element of a mounted view over its slot. A text counts as the box
+/// around it. It reads the last layout, as `find` does, and runs no body.
+/// Null when no element is there.
+pub fn pick(core: *const Core, point: geometry.Point) ?Picked {
+    const views = core.views.slice();
+    if (!isMounted(core, views, Core.root)) return null;
+    var found: ?Picked = null;
+    pickIn(views, core.scene.scale, Core.root, .{}, point, &found);
+    return found;
+}
+
+fn pickIn(views: Rows.Slice, scale: f32, index: u32, origin: geometry.Point, point: geometry.Point, found: *?Picked) void {
+    const tape = &views.items(.tape)[index];
+    const nodes = tape.nodes.slice();
+    for (0..nodes.len) |i| {
+        const n: u32 = @intCast(i);
+        const at = scrolled(tape, scale, n, origin);
+        const rect = windowRect(nodes.items(.rect)[n], at);
+        if (point.x < rect.x or point.y < rect.y or point.x >= rect.x + rect.w or point.y >= rect.y + rect.h) continue;
+        // A text is picked as the box around it, as a browser's tools pick
+        // the element and never its text.
+        if (nodes.items(.kind)[n] == .text) continue;
+        found.* = .{ .view = views.items(.key)[index], .element = nodes.items(.key)[n] };
+        if (nodes.items(.kind)[n] == .slot) pickIn(views, scale, nodes.items(.payload)[n], offset(at, slotOrigin(nodes, n)), point, found);
+    }
+}
+
+/// Where `element` is in window coordinates, from the last layout, moved
+/// by the scroll containers around it.
+pub fn rectOf(core: *const Core, element: css_tree.Element) geometry.Rect {
+    const views = core.views.slice();
+    const scale = core.scene.scale;
+    const tape = &views.items(.tape)[element.view];
+    const at = scrolled(tape, scale, element.node, viewOrigin(views, scale, element.view));
+    return windowRect(tape.nodes.items(.rect)[element.node], at);
 }
 
 /// Whether element `n` was declared with `id`. A named element's key ignores
@@ -173,14 +287,18 @@ fn isTooDeep(options: Options, level: u32) bool {
     return level > max;
 }
 
-fn writeView(options: Options, w: *Writer, views: Rows.Slice, scale: f32, index: u32, origin: geometry.Point, level: u32) Writer.Error!void {
+fn writeView(core: *const Core, options: Options, w: *Writer, views: Rows.Slice, scale: f32, index: u32, origin: geometry.Point, level: u32) Writer.Error!void {
     if (isTooDeep(options, level)) return;
     try w.splatByteAll(' ', 2 * level);
     const size = views.items(.size)[index];
     switch (options.detail) {
-        .full => try w.print("view {d} key={x:0>16} size={d}x{d}\n", .{ index, @backingInt(views.items(.key)[index]), size.w, size.h }),
-        .rects => try w.print("view {d} size={d}x{d}\n", .{ index, size.w, size.h }),
+        .full => try w.print("view {d} key={x:0>16} size={d}x{d}", .{ index, @backingInt(views.items(.key)[index]), size.w, size.h }),
+        .rects => try w.print("view {d} size={d}x{d}", .{ index, size.w, size.h }),
     }
+    if (options.runs) {
+        if (core.runs.of(index)) |run| try w.print(" ran: {f}", .{run}) else try w.writeAll(" ran: not recorded");
+    }
+    try w.writeByte('\n');
 
     const tape = &views.items(.tape)[index];
     const nodes = tape.nodes.slice();
@@ -191,9 +309,10 @@ fn writeView(options: Options, w: *Writer, views: Rows.Slice, scale: f32, index:
         if (isTooDeep(options, element_level)) continue;
         const element_origin = scrolled(tape, scale, n, origin);
         try writeElement(options, w, tape, n, element_origin, element_level);
+        if (options.origins) |arena| try writeOrigins(arena, core, w, .{ .view = index, .node = n }, element_level + 2);
         if (nodes.items(.kind)[n] == .slot) {
             const child_origin = offset(element_origin, slotOrigin(nodes, n));
-            try writeView(options, w, views, scale, nodes.items(.payload)[n], child_origin, element_level + 1);
+            try writeView(core, options, w, views, scale, nodes.items(.payload)[n], child_origin, element_level + 1);
         }
     }
 }
@@ -219,6 +338,18 @@ fn writeElement(options: Options, w: *Writer, tape: *const Tape, n: u32, origin:
         };
     }
     try w.writeByte('\n');
+}
+
+/// Writes a line for each value of `element`'s style that something set,
+/// as `origins.explain` explains it, `level` deep.
+fn writeOrigins(arena: std.mem.Allocator, core: *const Core, w: *Writer, element: css_tree.Element, level: u32) Writer.Error!void {
+    const explained = origins.explain(arena, core, element, .{}) catch return error.WriteFailed;
+    for (explained) |one| {
+        try w.splatByteAll(' ', 2 * level);
+        try w.print("{s} from ", .{origins.nameOf(one.property)});
+        try origins.writeOrigin(w, core, one.origin);
+        try w.writeByte('\n');
+    }
 }
 
 fn writeSizing(w: *Writer, sizing: style.Sizing) Writer.Error!void {

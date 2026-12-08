@@ -73,6 +73,13 @@ pub fn main(init: std.process.Init) !void {
         error.OutOfMemory => return err,
     };
     zui.trace.mark("sheet-set");
+    // With ZUI_INSPECT set, an inspector reads the sheet from its file, run
+    // from the repository's root, and again whenever the file changes.
+    if (zui.inspect.requested(init.environ_map)) |requested| {
+        var options = requested;
+        if (options.sheet_path == null) options.sheet_path = "examples/notes.css";
+        try app.inspect(window, options);
+    }
     if (bench) |run| {
         return run.run(&app, window, &notes, init.gpa, init.io);
     }

@@ -3424,6 +3424,41 @@ fn restore(tape: *Tape, view: *View) bool {
     return had_any;
 }
 
+/// Whether entry `entry` of the index, one of the rules that match
+/// `element`, applies to it now: the element is in every user action state
+/// its subject requires, and the conditions of the `@media` and
+/// `@container` rules around it hold, as a restyle decides. An inspector
+/// asks this of one element; no frame does.
+pub fn isApplying(styles: *const Styles, core: *const Core, element: tree.Element, entry: u32) bool {
+    const rules = &styles.rules;
+    if (!rules.index.entries[entry].requires.subsetOf(styles.matched.input.of(element))) return false;
+    const gate = rules.gateOf(entry);
+    if (gate == query.Gates.none) return true;
+    var finder: Finder = .{ .styles = styles, .core = core, .element = element };
+    return rules.gates.isOpen(gate, styles.media_open, &finder);
+}
+
+/// What `element` declared itself, before the sheet restyled it, with its
+/// rare groups written into `arena`. Its view's tape holds what the sheet
+/// computed for an element the sheet restyled, and what it declared for
+/// any other.
+pub fn bodyDeclared(styles: *const Styles, core: *const Core, arena: Allocator, element: tree.Element) Allocator.Error!Style {
+    const tape = &core.views.items(.tape)[element.view];
+    if (element.view < styles.views.items.len) {
+        const view = &styles.views.items[element.view];
+        if (view.renders == core.views.items(.renders)[element.view]) {
+            for (view.saved.items) |kept| {
+                if (kept.node != element.node) continue;
+                const saved = kept.saved(view.extras.items);
+                var result = try saved.style(arena);
+                result.cursor = hit.handleOf(tape, element.node).cursor;
+                return result;
+            }
+        }
+    }
+    return Style.declared(arena, tape, element.node);
+}
+
 /// Puts back what every view the sheet restyled declared, for a window that
 /// drops its sheet, and marks them for layout.
 fn restoreAll(styles: *Styles, core: *Core) void {
