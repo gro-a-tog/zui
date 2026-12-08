@@ -7,10 +7,8 @@
 //! Each tile is the whole image placed so that its slice lands on the
 //! tile, and cut to the tile, so a picture and a gradient both draw
 //! through `layers.Prepared`. A gradient's own size is the border image
-//! area's, and a gradient drawn larger or smaller than that is drawn at
-//! the size it is drawn at, so a slice of a gradient at an angle that
-//! one axis stretches more than the other keeps its angle where the
-//! stretched picture would turn it.
+//! area's, and a tile stretches it as it would a picture, except that a
+//! conic gradient keeps its angles.
 //!
 //! The image ignores the border's corner radii, as css-backgrounds-3
 //! §border-image says.
@@ -109,7 +107,7 @@ pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: layers.
             // The whole image as each tile places it.
             const placed: geometry.Size = .{ .w = image.w * across.size / slice.w, .h = image.h * down.size / slice.h };
             var prepared: layers.Prepared = undefined;
-            if (!try prepared.init(gpa, records, pictures, border.source, found, placed, @as(usize, across.count) * down.count)) return drawn;
+            if (!try prepared.init(gpa, records, pictures, border.source, found, placed, image, @as(usize, across.count) * down.count)) return drawn;
             for (0..down.count) |tile_row| {
                 for (0..across.count) |tile_column| {
                     const tile: Rect = .{

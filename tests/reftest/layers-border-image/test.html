@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Border images from a sheet read at run time, as css-backgrounds-3 draws
+   them: a gradient sliced at its border's width, a gradient that fills the
+   middle at half its slice, and a picture of 30 by 30 texels, whose
+   corners are red, green, blue and amber and whose sides are striped,
+   stretched, repeated, rounded and spaced, set wider than its border,
+   pushed outside the box, and by the longhands. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 14px; gap: 14px; width: 400px }
+.tile { width: 114px; height: 74px; background: #f1f5f9 }
+.gradient { border: 12px solid #000000; border-image: linear-gradient(45deg, #dc2626, #2563eb) 12 }
+.fill { border: 10px solid #000000; border-image: radial-gradient(circle, #fde68a, #9a3412) 20 fill / 10px }
+.stretch { border: 10px solid #000000; border-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAB4AAAAeCAIAAAC0Ujn1AAAAXElEQVR42mO4o6aGB/GX5SGjmd+eICOxxV54EMOo0aNGjxpNktE1Vm/xoEcvPuBB+PWOGk1Ho+9e+4cH4Tcav95Ro+lotGryazwIf0Y/1cWCB40aPWr0qNEkGQ0AAv8Fw2etwdsAAAAASUVORK5CYII=") 10 }
+.repeat { border: 10px solid #000000; border-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAB4AAAAeCAIAAAC0Ujn1AAAAXElEQVR42mO4o6aGB/GX5SGjmd+eICOxxV54EMOo0aNGjxpNktE1Vm/xoEcvPuBB+PWOGk1Ho+9e+4cH4Tcav95Ro+lotGryazwIf0Y/1cWCB40aPWr0qNEkGQ0AAv8Fw2etwdsAAAAASUVORK5CYII=") 10 repeat }
+.round { border: 10px solid #000000; border-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAB4AAAAeCAIAAAC0Ujn1AAAAXElEQVR42mO4o6aGB/GX5SGjmd+eICOxxV54EMOo0aNGjxpNktE1Vm/xoEcvPuBB+PWOGk1Ho+9e+4cH4Tcav95Ro+lotGryazwIf0Y/1cWCB40aPWr0qNEkGQ0AAv8Fw2etwdsAAAAASUVORK5CYII=") 10 round }
+.space { width: 109px; height: 65px; border: 10px solid #000000; border-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAB4AAAAeCAIAAAC0Ujn1AAAAXElEQVR42mO4o6aGB/GX5SGjmd+eICOxxV54EMOo0aNGjxpNktE1Vm/xoEcvPuBB+PWOGk1Ho+9e+4cH4Tcav95Ro+lotGryazwIf0Y/1cWCB40aPWr0qNEkGQ0AAv8Fw2etwdsAAAAASUVORK5CYII=") 10 space }
+.wide { border: 5px solid #000000; border-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAB4AAAAeCAIAAAC0Ujn1AAAAXElEQVR42mO4o6aGB/GX5SGjmd+eICOxxV54EMOo0aNGjxpNktE1Vm/xoEcvPuBB+PWOGk1Ho+9e+4cH4Tcav95Ro+lotGryazwIf0Y/1cWCB40aPWr0qNEkGQ0AAv8Fw2etwdsAAAAASUVORK5CYII=") 10 / 2 repeat }
+.outset { border: 10px solid #000000; border-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAB4AAAAeCAIAAAC0Ujn1AAAAXElEQVR42mO4o6aGB/GX5SGjmd+eICOxxV54EMOo0aNGjxpNktE1Vm/xoEcvPuBB+PWOGk1Ho+9e+4cH4Tcav95Ro+lotGryazwIf0Y/1cWCB40aPWr0qNEkGQ0AAv8Fw2etwdsAAAAASUVORK5CYII=") 10 / 10px / 6px repeat }
+.longhands { border: 10px solid #000000; border-image-source: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAB4AAAAeCAIAAAC0Ujn1AAAAXElEQVR42mO4o6aGB/GX5SGjmd+eICOxxV54EMOo0aNGjxpNktE1Vm/xoEcvPuBB+PWOGk1Ho+9e+4cH4Tcav95Ro+lotGryazwIf0Y/1cWCB40aPWr0qNEkGQ0AAv8Fw2etwdsAAAAASUVORK5CYII="); border-image-slice: 10 fill; border-image-width: 10px 20px; border-image-repeat: repeat stretch }
+</style>
+<div class="page">
+  <div class="tile gradient"></div>
+  <div class="tile fill"></div>
+  <div class="tile stretch"></div>
+  <div class="tile repeat"></div>
+  <div class="tile round"></div>
+  <div class="tile space"></div>
+  <div class="tile wide"></div>
+  <div class="tile outset"></div>
+  <div class="tile longhands"></div>
+</div>

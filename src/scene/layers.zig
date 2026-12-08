@@ -212,7 +212,7 @@ pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: P
     const down = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);
 
     var prepared: Prepared = undefined;
-    if (!try prepared.init(gpa, records, pictures, layer.image, found, tile, @as(usize, across.count) * down.count)) return null;
+    if (!try prepared.init(gpa, records, pictures, layer.image, found, tile, tile, @as(usize, across.count) * down.count)) return null;
     var drawn: ?Rect = null;
     for (0..down.count) |row| {
         for (0..across.count) |column| {
@@ -267,13 +267,18 @@ pub const Prepared = struct {
     level: Store.Level,
     expanded: Expanded,
     is_expanded: bool,
+    /// The size a gradient is drawn at before it is stretched to its tile.
+    own: geometry.Size,
 
     /// Makes `image`, found as `found`, ready for `count` tiles `tile`
-    /// large, with room in `records` for them. False when the picture has
-    /// no level that fits the atlas.
-    pub fn init(prepared: *Prepared, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: style.paint.Image, found: Found, tile: geometry.Size, count: usize) Allocator.Error!bool {
+    /// large, with room in `records` for them. A gradient is drawn `own`
+    /// large and stretched to the tile, as a border image stretches its
+    /// slices (css-images-3 §sizing). False when the picture has no level
+    /// that fits the atlas.
+    pub fn init(prepared: *Prepared, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: style.paint.Image, found: Found, tile: geometry.Size, own: geometry.Size, count: usize) Allocator.Error!bool {
         prepared.image = image;
         prepared.is_expanded = false;
+        prepared.own = own;
         switch (found) {
             .missing => return false,
             .picture => |picture| {
@@ -284,7 +289,7 @@ pub const Prepared = struct {
             },
             .gradient => {
                 if (Expanded.isNeeded(image)) {
-                    prepared.expanded.fill(image, .{ .x = 0, .y = 0, .w = tile.w, .h = tile.h });
+                    prepared.expanded.fill(image, .{ .x = 0, .y = 0, .w = own.w, .h = own.h });
                     prepared.is_expanded = true;
                 }
                 const stops = if (prepared.is_expanded) prepared.expanded.len else stopsOf(image).len;
@@ -304,7 +309,7 @@ pub const Prepared = struct {
             .picture, .url => appendPicture(records, prepared.level, rect, shown, painted, radii),
             else => {
                 var pieces: [4]Piece = undefined;
-                try appendGradient(gpa, records, prepared.image, rect, piecesOf(shown, painted, radii, &pieces), if (prepared.is_expanded) &prepared.expanded else null);
+                try appendGradient(gpa, records, prepared.image, rect, prepared.own, piecesOf(shown, painted, radii, &pieces), if (prepared.is_expanded) &prepared.expanded else null);
             },
         }
         return shown;
@@ -525,8 +530,13 @@ pub fn place(stops: []const style.Stop, basis: f32, out: []f32) []f32 {
 /// Appends the ramps of a gradient whose tile is `tile`, drawn in
 /// `pieces`, as `piecesOf` gives them, between the stops of `expansion`
 /// when the gradient has one, and between its own otherwise. Room for the
-/// ramps of one piece is there already.
-fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.paint.Image, tile: Rect, pieces: []const Piece, expansion: ?*const Expanded) Allocator.Error!void {
+/// ramps of one piece is there already. The gradient is drawn `own` large
+/// and stretched to the tile. A linear gradient stretched is the linear
+/// gradient of the stretched box whose direction the stretch turns, since
+/// css-images-3 §linear-gradients draws the line's ends through the
+/// corners of any box, and a radial one is the ellipse with its radii
+/// stretched. A conic one keeps its angles.
+fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.paint.Image, tile: Rect, own: geometry.Size, pieces: []const Piece, expansion: ?*const Expanded) Allocator.Error!void {
     const stops = stopsOf(image);
     if (stops.len == 0) return;
     const count = if (expansion) |found| found.len else stops.len;
@@ -542,16 +552,23 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
     var angle: f32 = 0;
     var repeating = false;
     const center: geometry.Point = .{ .x = tile.x + tile.w / 2, .y = tile.y + tile.h / 2 };
+    const own_rect: Rect = .{ .x = 0, .y = 0, .w = own.w, .h = own.h };
+    const is_stretched = own.w != tile.w or own.h != tile.h;
+    const stretch: [2]f32 = .{ tile.w / own.w, tile.h / own.h };
     var placed: []f32 = undefined;
     switch (image) {
         .linear => |g| {
             shape = .linear;
             repeating = g.repeating;
-            angle = g.angleIn(tile.w, tile.h);
-            const radians = angle * (std.math.tau / 360.0);
+            angle = g.angleIn(own.w, own.h);
+            var radians = angle * (std.math.tau / 360.0);
+            placed = place(stops, lineLength(.{ .x = @sin(radians), .y = -@cos(radians) }, own_rect), &positions);
+            if (is_stretched) {
+                radians = std.math.atan2(@sin(radians) / stretch[0], @cos(radians) / stretch[1]);
+                angle = radians * (360.0 / std.math.tau);
+            }
             const direction: geometry.Point = .{ .x = @sin(radians), .y = -@cos(radians) };
             const line = lineLength(direction, tile);
-            placed = place(stops, line, &positions);
             const first, const period = periodOf(placed, repeating);
             if (repeating) {
                 // A repeating line holds where its period starts and how
@@ -567,18 +584,18 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
         .radial => |g| {
             shape = .radial;
             repeating = g.repeating;
-            const c: geometry.Point = .{ .x = tile.x + g.center.x.resolve(tile.w), .y = tile.y + g.center.y.resolve(tile.h) };
-            const radii_xy = radiiOf(g, c, tile);
+            const c: geometry.Point = .{ .x = g.center.x.resolve(own.w), .y = g.center.y.resolve(own.h) };
+            const radii_xy = radiiOf(g, c, own_rect);
             placed = place(stops, radii_xy[0], &positions);
             const first, const period = periodOf(placed, repeating);
-            origin = c;
-            size = .{ radii_xy[0] * period, radii_xy[1] * period };
+            origin = .{ .x = tile.x + c.x * stretch[0], .y = tile.y + c.y * stretch[1] };
+            size = .{ radii_xy[0] * stretch[0] * period, radii_xy[1] * stretch[1] * period };
             angle = if (repeating) first / period - @floor(first / period) else 0;
         },
         .conic => |g| {
             shape = .conic;
             repeating = g.repeating;
-            origin = .{ .x = tile.x + g.center.x.resolve(tile.w), .y = tile.y + g.center.y.resolve(tile.h) };
+            origin = .{ .x = tile.x + g.center.x.resolve(own.w) * stretch[0], .y = tile.y + g.center.y.resolve(own.h) * stretch[1] };
             placed = place(stops, 360, &positions);
             const first, const period = periodOf(placed, repeating);
             size = .{ period, 0 };
