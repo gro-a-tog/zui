@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+  span { white-space: nowrap; flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* Three shadows, of which the first lies on top (css-text-decor-3 §4):
+   red over green over blue, all under the black text. */
+.page { width: 400px; height: 300px; padding: 20px; }
+.t { font-size: 48px; font-weight: 700; text-shadow: 3px 3px #ff0000, 6px 6px #00aa00, 9px 9px #0000ff; }
+</style>
+<div class="page"><div class="t"><span>Stacked</span></div></div>

@@ -291,6 +291,8 @@ pub const mapped = [_]Mapping{
     .{ .property = "text-transform", .target = .box, .fields = &.{} },
     .{ .property = "text-underline-offset", .target = .box, .fields = &.{} },
     .{ .property = "text-underline-position", .target = .box, .fields = &.{} },
+    // Nor is a text's shadow: the cascade takes it to the texts.
+    .{ .property = "text-shadow", .target = .box, .fields = &.{} },
     .{ .property = "top", .target = .box, .fields = &.{"inset"} },
     .{ .property = "transform", .target = .box, .fields = &.{"transform"} },
     .{ .property = "transform-origin", .target = .box, .fields = &.{"transform_origin"} },
