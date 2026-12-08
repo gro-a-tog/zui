@@ -9,9 +9,10 @@
 //! from its block, and the first letter's from the first line's, since the
 //! letter stands on that line (§2.3.3 and §2.4.2). Of what the cascade
 //! computes, it keeps what each pseudo-element takes: for the first line
-//! the font size, weight, line height, color and background (§2.3.2), and
-//! for the first letter those with the border, padding, margins, float and
-//! vertical alignment (§2.4.3). Those go into the paragraph's
+//! the font size, weight, family, line height, color, background, letter
+//! and word spacing and text transform (§2.3.2), and for the first letter
+//! those with the border, padding, margins, float and vertical alignment
+//! (§2.4.3). Those go into the paragraph's
 //! `layout.inline.Firsts`, which layout and paint read.
 //!
 //! A block whose first in-flow child is a block, or a paragraph, hands
@@ -122,8 +123,9 @@ fn changeOf(a: inline_layout.Firsts, b: inline_layout.Firsts) inherit.Change {
     if (std.meta.eql(a, b)) return .none;
     if (a.node != b.node or (a.letter == null) != (b.letter == null)) return .layout;
     const a_line: inline_layout.FirstLine = a.line orelse .{};
-    const b_line: inline_layout.FirstLine = b.line orelse .{};
-    if (a_line.look.size != b_line.look.size or !std.meta.eql(a_line.look.weight, b_line.look.weight) or a_line.look.line_height != b_line.look.line_height) return .layout;
+    var b_look = (b.line orelse inline_layout.FirstLine{}).look;
+    b_look.color = a_line.look.color;
+    if (!std.meta.eql(a_line.look, b_look)) return .layout;
     if (a.letter) |letter| {
         var other = b.letter.?;
         other.look.color = letter.look.color;
@@ -205,6 +207,12 @@ fn sinceBlock(handed: inline_layout.FirstLine, block: style.Inherited.Resolved, 
     if (block.font.weight != paragraph.font.weight) line.look.weight = null;
     if (block.line_height != paragraph.line_height) line.look.line_height = null;
     if (!std.meta.eql(block.color, paragraph.color)) line.look.color = null;
+    if (block.font.family != paragraph.font.family) line.look.family = null;
+    if (block.spacing != paragraph.spacing) {
+        line.look.letter_spacing = null;
+        line.look.word_spacing = null;
+        line.look.text_transform = null;
+    }
     return line;
 }
 
@@ -256,7 +264,7 @@ fn styleOf(styles: *Styles, core: *const Core, element: tree.Element, around: st
     var line_around = around;
     if (scratch.entries.items.len != 0) {
         const computed = try cascadeOf(styles, core, element, around, customs, &styled.follows);
-        const line: inline_layout.FirstLine = .{ .look = lookOf(&computed), .background = computed.background };
+        const line: inline_layout.FirstLine = .{ .look = lookOf(core, element, &computed), .background = computed.background };
         styled.line = line;
         line_around = withLook(around, line.look);
     }
@@ -265,7 +273,7 @@ fn styleOf(styles: *Styles, core: *const Core, element: tree.Element, around: st
     if (scratch.entries.items.len != 0) {
         const computed = try cascadeOf(styles, core, element, line_around, customs, &styled.follows);
         styled.letter = .{
-            .look = lookOf(&computed),
+            .look = lookOf(core, element, &computed),
             .background = computed.background,
             .border_color = computed.border_color,
             .border_widths = computed.border_widths,
@@ -316,14 +324,34 @@ fn cascadeOf(
     return computed;
 }
 
-/// The font and the color `computed` sets.
-fn lookOf(computed: *const Style) inline_layout.FirstLook {
-    return .{ .size = computed.font_size, .weight = computed.font_weight, .line_height = computed.line_height, .color = computed.color };
+/// The font, the color, and the spacing and the case of text that
+/// `computed`, a pseudo-element of `element`, sets. A transform follows the
+/// case rules of the element's language.
+fn lookOf(core: *const Core, element: tree.Element, computed: *const Style) inline_layout.FirstLook {
+    const text_group = computed.rare(.text_spacing);
+    var transform = text_group.text_transform;
+    if (transform) |*found| {
+        if (found.case != .none) found.language = Style.Spacing.languageOf(core, element);
+    }
+    return .{
+        .size = computed.font_size,
+        .weight = computed.font_weight,
+        .line_height = computed.line_height,
+        .color = computed.color,
+        .family = text_group.font_family,
+        .letter_spacing = text_group.letter_spacing,
+        .word_spacing = text_group.word_spacing,
+        .text_transform = transform,
+    };
 }
 
-/// What `around` hands down with `look` put over it.
+/// What `around` hands down with the font and the color of `look` put over
+/// it. The first letter takes the first line's spacing over its own at
+/// layout, so the spacing stays.
 fn withLook(around: style.Inherited.Resolved, look: inline_layout.FirstLook) style.Inherited.Resolved {
-    return around.with(.{ .size = look.size, .weight = look.weight, .line_height = look.line_height, .color = look.color });
+    var font = around.font;
+    if (look.family) |family| font.family = family;
+    return around.with(.{ .font = font, .size = look.size, .weight = look.weight, .line_height = look.line_height, .color = look.color });
 }
 
 fn fixedOf(length: style.Length) f32 {

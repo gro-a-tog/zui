@@ -2,18 +2,20 @@
 //! memo that finds the group an element hands down.
 //!
 //! A group is one value of every inherited property zui maps: the font,
-//! the font size, the line height and the color, which a text takes from
-//! the elements around it when it sets none of its own. Equal values are
-//! one group, so a group is named by an index, `Group`, and two elements
-//! hand down the same values when they hand down the same index. Index 0 is
-//! zui's defaults, which the window's root takes, and is kept by no entry.
+//! the font size, the line height, the color and the spacing, which a text
+//! takes from the elements around it when it sets none of its own. Equal
+//! values are one group, so a group is named by an index, `Group`, and two
+//! elements hand down the same values when they hand down the same index.
+//! Index 0 is zui's defaults, which the window's root takes, and is kept by
+//! no entry.
 //!
 //! An element that declares none of the inherited properties hands down
 //! its parent's group. One that declares some hands down the group that
 //! `step` finds from its parent's group and its declarations: the memo
 //! keys the pair, so a body that declares again what it declared before
 //! finds each group with one lookup, and never computes or interns it
-//! again.
+//! again. One that declares a spacing interns its group each time, past
+//! the memo, whose key would otherwise grow for every element.
 //!
 //! Modelled on std/array_hash_map.zig, whose entries keep the order they
 //! were put in, so that an entry's index names it, which is how a group's
@@ -28,12 +30,18 @@ const Allocator = std.mem.Allocator;
 const Color = @import("../geometry.zig").Color;
 const style = @import("../style.zig");
 const text = @import("../text.zig");
+const text_spacing = style.text_spacing;
 const Groups = @This();
 
 /// Every group past the defaults, whose index is one more than its
 /// entry's.
 values: std.array_hash_map.Auto(Key, void) = .empty,
 memo: std.AutoHashMapUnmanaged(Step, Group) = .empty,
+/// The spacings of the groups, made on the first that is not
+/// `TextSpacing.none`. The tapes whose texts name one point at it, so it
+/// stays where it is, and it keeps its spacings when the groups go, since
+/// a text keeps its spacing's id across frames.
+spacings: ?*text_spacing.Table = null,
 /// How many groups it keeps before the window forgets them all, which
 /// `Window.render` checks as a frame starts. Values that change in every
 /// frame, such as an animated color, would otherwise grow it for as long
@@ -62,7 +70,7 @@ const Key = extern struct {
     color: [4]u8,
     weight: u8,
     is_italic: u8,
-    padding: [2]u8 = @splat(0),
+    spacing: u16,
 
     fn of(resolved: Value) Key {
         return .{
@@ -72,6 +80,7 @@ const Key = extern struct {
             .color = channels(resolved.color),
             .weight = @backingInt(resolved.font.weight),
             .is_italic = @intFromBool(resolved.font.italic),
+            .spacing = @backingInt(resolved.spacing),
         };
     }
 
@@ -85,6 +94,7 @@ const Key = extern struct {
             .size = @bitCast(key.size),
             .line_height = @bitCast(key.line_height),
             .color = .{ .r = key.color[0], .g = key.color[1], .b = key.color[2], .a = key.color[3] },
+            .spacing = @fromBackingInt(key.spacing),
         };
     }
 };
@@ -140,6 +150,10 @@ const Step = extern struct {
 pub fn deinit(groups: *Groups, gpa: Allocator) void {
     groups.values.deinit(gpa);
     groups.memo.deinit(gpa);
+    if (groups.spacings) |table| {
+        table.deinit(gpa);
+        gpa.destroy(table);
+    }
     groups.* = undefined;
 }
 
@@ -149,7 +163,8 @@ pub fn count(groups: *const Groups) usize {
 }
 
 /// Forgets every group past the defaults and every step of the memo, and
-/// keeps their capacity. Every index it handed out names nothing after.
+/// keeps their capacity. Every index it handed out names nothing after,
+/// but the ids of spacings keep their values.
 pub fn clearRetainingCapacity(groups: *Groups) void {
     groups.values.clearRetainingCapacity();
     groups.memo.clearRetainingCapacity();
@@ -175,11 +190,44 @@ pub fn intern(groups: *Groups, gpa: Allocator, value: Value) Allocator.Error!Gro
 /// The group an element hands down when its parent hands down `parent`
 /// and it declares `declared`.
 pub fn step(groups: *Groups, gpa: Allocator, parent: Group, declared: style.Inherited) Allocator.Error!Group {
+    if (declared.spacing) |spacing| return groups.stepSpaced(gpa, parent, declared, spacing.*);
     const key: Step = .of(parent, declared);
     if (groups.memo.get(key)) |found| return found;
     const group = try groups.intern(gpa, groups.get(parent).with(declared));
     try groups.memo.put(gpa, key, group);
     return group;
+}
+
+/// The group an element that declares the spacing `spacing` hands down, as
+/// `step` finds it, with the spacing's id in the table in place of the one
+/// the parent hands down. It interns the group without the memo: the id in
+/// every key of the memo cost the benchmark's paragraph a lookup of four
+/// bytes more for each element that declares a style. Out of line, as few
+/// elements declare a spacing.
+noinline fn stepSpaced(groups: *Groups, gpa: Allocator, parent: Group, declared: style.Inherited, spacing: style.TextSpacing) Allocator.Error!Group {
+    var value = groups.get(parent).with(declared);
+    value.spacing = try groups.internSpacing(gpa, spacing);
+    return groups.intern(gpa, value);
+}
+
+/// The id of `value` in the table of spacings, which it makes for the first
+/// value that is not `TextSpacing.none`. Out of line, as few elements
+/// declare a spacing.
+pub noinline fn internSpacing(groups: *Groups, gpa: Allocator, value: style.TextSpacing) Allocator.Error!text_spacing.Id {
+    if (std.meta.eql(value, style.TextSpacing.none)) return .none;
+    const table = groups.spacings orelse made: {
+        const made = try gpa.create(text_spacing.Table);
+        made.* = .empty;
+        groups.spacings = made;
+        break :made made;
+    };
+    return table.intern(gpa, value);
+}
+
+/// The spacing that `id` names.
+pub fn spacingOf(groups: *const Groups, id: text_spacing.Id) style.TextSpacing {
+    const table = groups.spacings orelse return .none;
+    return table.get(id);
 }
 
 const testing = std.testing;
@@ -212,6 +260,22 @@ test "a weight goes over the font the parent hands down, and a font replaces the
     try testing.expectEqual(text.Font{ .family = .serif, .weight = .bold, .italic = true }, bold.font);
     const mono = groups.get(try groups.step(testing.allocator, serif, .{ .font = .{ .family = .mono } }));
     try testing.expectEqual(text.Font{ .family = .mono }, mono.font);
+}
+
+test "a spacing goes over the one the parent hands down, whole, and keeps its id when the groups go" {
+    var groups: Groups = .empty;
+    defer groups.deinit(testing.allocator);
+    const spaced = try groups.step(testing.allocator, .defaults, .{ .spacing = &.{ .letter_spacing = 2 } });
+    const id = groups.get(spaced).spacing;
+    try testing.expect(id != .none);
+    try testing.expectEqual(2, groups.spacingOf(id).letter_spacing);
+    // A color over it keeps the spacing, and a spacing over it replaces it.
+    const red = groups.get(try groups.step(testing.allocator, spaced, .{ .color = .rgb(0xff0000) }));
+    try testing.expectEqual(id, red.spacing);
+    const upper = groups.get(try groups.step(testing.allocator, spaced, .{ .spacing = &.{ .text_transform = .{ .case = .uppercase } } }));
+    try testing.expectEqual(0, groups.spacingOf(upper.spacing).letter_spacing);
+    groups.clearRetainingCapacity();
+    try testing.expectEqual(2, groups.spacingOf(id).letter_spacing);
 }
 
 test "a frame that finds every group from the frame before allocates nothing" {

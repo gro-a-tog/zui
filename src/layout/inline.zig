@@ -138,29 +138,52 @@ pub const FirstLook = struct {
     /// for what the font's metrics give.
     line_height: ?f32 = null,
     color: ?geometry.Color = null,
+    family: ?text.Family = null,
+    /// The spacing and the case of the text, in logical pixels, as
+    /// `style.TextSpacing` holds them.
+    letter_spacing: ?f32 = null,
+    word_spacing: ?style.Distance = null,
+    text_transform: ?style.text_spacing.Transform = null,
 
     /// Whether it changes where a glyph goes, and not only its color.
     pub fn isSized(look: FirstLook) bool {
-        return look.size != null or look.weight != null or look.line_height != null;
+        var colored: FirstLook = .{};
+        colored.color = look.color;
+        return !std.meta.eql(look, colored);
+    }
+
+    /// Whether it changes the case of the text.
+    pub fn isTransforming(look: FirstLook) bool {
+        return look.text_transform != null;
     }
 
     /// `look` with what `over` sets put over it.
     pub fn with(look: FirstLook, over: FirstLook) FirstLook {
-        return .{
-            .size = over.size orelse look.size,
-            .weight = over.weight orelse look.weight,
-            .line_height = over.line_height orelse look.line_height,
-            .color = over.color orelse look.color,
-        };
+        var made = look;
+        inline for (@typeInfo(FirstLook).@"struct".field_names) |name| {
+            if (@field(over, name)) |value| @field(made, name) = value;
+        }
+        return made;
     }
 
     /// The font, size and line height of `run` with the look put over it.
+    /// The spacing goes over the run's with `spacingOver`.
     pub fn apply(look: FirstLook, run: Tape.Text) Tape.Text {
         var made = run;
         if (look.size) |size| made.size = size;
         if (look.weight) |weight| made.font.weight = weight;
         if (look.line_height) |line_height| made.line_height = line_height;
         if (look.color) |color| made.color = color;
+        if (look.family) |family| made.font.family = family;
+        return made;
+    }
+
+    /// `spacing` with the spacing and the case of the look put over it.
+    pub fn spacingOver(look: FirstLook, spacing: style.TextSpacing) style.TextSpacing {
+        var made = spacing;
+        if (look.letter_spacing) |letter| made.letter_spacing = letter;
+        if (look.word_spacing) |word| made.word_spacing = word;
+        if (look.text_transform) |transform| made.text_transform = transform;
         return made;
     }
 };
@@ -423,6 +446,11 @@ pub const Lines = struct {
     own: std.ArrayList(float.Area) = .empty,
     /// Scratch of `layOutFloating`: the floats of `around` and of `own`.
     areas: std.ArrayList(float.Area) = .empty,
+    /// How far the paragraph's lines start in from its start edge, in
+    /// device pixels and as a share of its width, as `text-indent` gives
+    /// it, which `text/element.zig` sets before it asks for the size. Most
+    /// paragraphs indent no line.
+    indent: style.text_spacing.Indent = .{},
 
     pub const empty: Lines = .{};
 
@@ -470,7 +498,7 @@ pub const Lines = struct {
         @memset(lines.box_rects.items, empty_rect);
         lines.fragments.clearRetainingCapacity();
         const side = text_align.physical(content.isRightToLeft());
-        if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0) return @call(.never_inline, layOutAround, .{ lines, gpa, content, limit, side });
+        if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0 or !lines.indent.isZero()) return @call(.never_inline, layOutAround, .{ lines, gpa, content, limit, side });
         if (content.levels.len != 0) return @call(.never_inline, layOutReordered, .{ lines, gpa, content, limit, side });
         try cut(gpa, content.breaks, limit, &lines.lines);
 
@@ -536,12 +564,13 @@ pub const Lines = struct {
         while (true) {
             const before = cutter;
             const on_before = on;
-            var band = float.room(around, top, top + height, 0, limit);
+            const indent = lines.nextIndent(limit, content.isRightToLeft());
+            var band = indent.of(float.room(around, top, top + height, 0, limit));
             var made = cutter.next(band.width()) orelse break;
             while (made.width > band.width() + wrap.tolerance and band.has_beside) {
                 top = float.below(around, top, top + height) orelse break;
                 cutter = before;
-                band = float.room(around, top, top + height, 0, limit);
+                band = indent.of(float.room(around, top, top + height, 0, limit));
                 made = cutter.next(band.width()).?;
             }
             const is_last = cutter.isDone();
@@ -595,12 +624,13 @@ pub const Lines = struct {
         while (true) {
             const before = cutter;
             const on_before = on;
-            var band = float.room(lines.areas.items, top, top + height, 0, limit);
+            const indent = lines.nextIndent(limit, content.isRightToLeft());
+            var band = indent.of(float.room(lines.areas.items, top, top + height, 0, limit));
             var made = cutter.next(band.width()) orelse break;
             while (made.width > band.width() + wrap.tolerance and band.has_beside) {
                 top = float.below(lines.areas.items, top, top + height) orelse break;
                 cutter = before;
-                band = float.room(lines.areas.items, top, top + height, 0, limit);
+                band = indent.of(float.room(lines.areas.items, top, top + height, 0, limit));
                 made = cutter.next(band.width()).?;
             }
             // The floats on the line that fit beside the content before
@@ -651,6 +681,17 @@ pub const Lines = struct {
         }
         const total = if (lines.is_asked) top else @max(top, float.lowest(lines.own.items));
         lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = total };
+    }
+
+    /// The indent of the line that comes next, as `text-indent` gives the
+    /// first line of a paragraph `limit` wide, the lines after it with
+    /// `hanging`, and with `each-line` each line after a forced break
+    /// (css-text-3 §9.1), from the start edge of a paragraph that reads
+    /// right to left where `is_right_to_left`.
+    fn nextIndent(lines: *const Lines, limit: f32, is_right_to_left: bool) LineIndent {
+        const count = lines.lines.items.len;
+        const is_after_break = count != 0 and !lines.lines.items[count - 1].is_soft;
+        return .{ .by = lines.indent.of(limit, count == 0, is_after_break), .is_right_to_left = is_right_to_left };
     }
 
     /// Places a float of the paragraph whose margin box is `size`, where the
@@ -1157,6 +1198,19 @@ fn cut(gpa: Allocator, breaks: []const wrap.Break, limit: f32, out: *std.ArrayLi
 ///
 /// Modelled on `std.mem.TokenIterator`: `next` returns the next line or
 /// null, and the state is a few fields.
+/// How far a line starts in from its paragraph's start edge.
+const LineIndent = struct {
+    by: f32,
+    is_right_to_left: bool,
+
+    /// `band` with the indent taken from its start edge.
+    fn of(indent: LineIndent, band: float.Room) float.Room {
+        var result = band;
+        if (indent.is_right_to_left) result.right -= indent.by else result.left += indent.by;
+        return result;
+    }
+};
+
 const Cutter = struct {
     breaks: []const wrap.Break,
     /// The next break to look at.
@@ -1482,10 +1536,13 @@ pub const Kept = struct {
     is_shaped: bool = false,
     shaped: Shaped = .empty,
     lines: Lines = .empty,
-    /// What `lines` was laid out for: a content, a limit and an alignment.
+    /// What `lines` was laid out for: a content, a limit, an alignment and
+    /// a spacing.
     laid_contents: u32 = 0,
     limit: f32 = std.math.nan(f32),
     text_align: TextAlign = .start,
+    /// The spacing of the paragraph's anchor, whose indent `lines` took.
+    spacing: style.text_spacing.Id = .none,
     /// How many times `lines` changed, which tells records made from it
     /// that they are stale.
     layouts: u32 = 0,
@@ -1896,7 +1953,8 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, kept: 
     const metrics = try system.fontMetrics(gpa, run.font, px);
     const ascent = @round(metrics.ascent);
     const descent = @round(metrics.descent);
-    const line_height = if (run.line_height > 0) @round(run.line_height * scale) else ascent + descent + @round(metrics.line_gap);
+    const distance = style.line_height.of(run.line_height, run.size);
+    const line_height = if (distance > 0) @round(distance * scale) else ascent + descent + @round(metrics.line_gap);
     const above = (line_height - ascent - descent) / 2 + ascent;
     return if (takes_last) (rect.y + rect.h) * scale - line_height + above else rect.y * scale + above;
 }

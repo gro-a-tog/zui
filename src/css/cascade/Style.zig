@@ -51,6 +51,7 @@ const text = @import("../../text.zig");
 const text_decoration = @import("../../scene/text_decoration.zig");
 const text_shadow = @import("../../scene/text_shadow.zig");
 const Rules = @import("Rules.zig");
+pub const Spacing = @import("Spacing.zig");
 const Color = geometry.Color;
 const Style = @This();
 
@@ -135,11 +136,6 @@ border_top_color: ?Color = null,
 border_right_color: ?Color = null,
 border_bottom_color: ?Color = null,
 border_left_color: ?Color = null,
-/// The parts of an outline, which draws only with a style.
-outline_width: f32 = 3,
-outline_style: style.BorderStyle = .none,
-outline_color: Color = .rgb(0x000000),
-outline_offset: f32 = 0,
 float: style.Float = .none,
 clear: style.Clear = .none,
 /// The shape of the pointer over the element, which its target and its
@@ -165,6 +161,7 @@ transforms: ?*const Transforms = null,
 layers: ?*const Layers = null,
 placement: ?*const Placement = null,
 table: ?*const Table = null,
+text_spacing: ?*const Spacing = null,
 
 /// The template of a grid container, which its longhands set one by one:
 /// CSS's `grid-template-*` and `grid-auto-*`.
@@ -198,8 +195,8 @@ pub const Transforms = struct {
 
 /// The background and mask layers, as their longhands give them, the
 /// effects of `style/paint.zig` that draw an element into a texture first,
-/// and the lines and shadows of the text inside, which few elements draw
-/// either.
+/// its outline, and the lines and shadows of the text inside, which few
+/// elements draw either.
 pub const Layers = struct {
     /// The background layers the element's body declared, which no sheet
     /// sets: a sheet's layers come from the longhands after it, and stand
@@ -224,6 +221,11 @@ pub const Layers = struct {
     mask_position: []const style.paint.Position = &.{},
     mask_repeat: []const classes.Repeats = &.{},
     blend: style.Blend = .normal,
+    /// The parts of an outline, which draws only with a style.
+    outline_width: f32 = 3,
+    outline_style: style.BorderStyle = .none,
+    outline_color: Color = .rgb(0x000000),
+    outline_offset: f32 = 0,
     /// The lines the element draws across the text inside it, as
     /// `style.TextDecoration` holds them. A color that is null is
     /// `currentcolor`, which the decoration keeps, so that its lines take
@@ -287,7 +289,7 @@ pub const Table = struct {
 };
 
 /// The rare groups, by the names of their fields.
-pub const Rare = enum { grid_template, grid_lines, transforms, layers, placement, table };
+pub const Rare = enum { grid_template, grid_lines, transforms, layers, placement, table, text_spacing };
 
 /// The struct of the rare group `name`.
 pub fn Group(comptime name: Rare) type {
@@ -455,6 +457,12 @@ pub const Property = enum(u8) {
     text_underline_position,
     text_decoration_skip_ink,
     text_shadow,
+    letter_spacing,
+    word_spacing,
+    text_indent,
+    tab_size,
+    text_transform,
+    font_family,
     // The parts of a field that a longhand sets on its own, one side of
     // the padding or of a border's widths, after the fields. A part
     // cascades on its own, and goes over its field only where it ranks
@@ -473,13 +481,17 @@ pub const Property = enum(u8) {
     pub const count = @typeInfo(Property).@"enum".field_names.len;
 
     /// The property that sets this one whole, of which it is a part, or
-    /// null for a property of a field of its own.
+    /// null for a property of a field of its own. The parts are the last
+    /// properties, the sides of the padding and then those of the border's
+    /// widths, so that this compares the property with the first of each,
+    /// as `Constant.unwrap` of std/zig/llvm/Builder.zig tells a global from
+    /// a constant, at a cost that no property added before them changes. A
+    /// switch over the parts cost the cascade about a hundred instructions
+    /// for each element once the properties passed 128.
     pub fn whole(property: Property) ?Property {
-        return switch (property) {
-            .padding_top, .padding_right, .padding_bottom, .padding_left => .padding,
-            .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => .border_widths,
-            else => null,
-        };
+        const index = @backingInt(property);
+        if (index < @backingInt(Property.padding_top)) return null;
+        return if (index < @backingInt(Property.border_top_width)) .padding else .border_widths;
     }
 
     /// The side of its field that a part sets.
@@ -499,6 +511,7 @@ pub const Property = enum(u8) {
         return switch (property) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .caption_side, .empty_cells => true,
             .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .text_shadow => true,
+            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => true,
             else => false,
         };
     }
@@ -536,8 +549,12 @@ pub const Property = enum(u8) {
 
 // Each property is a field of the style or of one rare group, or a part
 // that comes after its field, so that the cascade sets the field first.
+// The parts come last, the four sides of each field together, as `whole`
+// reads them.
 comptime {
     @setEvalBranchQuota(100_000);
+    const parts = [_]Property{ .padding_top, .padding_right, .padding_bottom, .padding_left, .border_top_width, .border_right_width, .border_bottom_width, .border_left_width };
+    for (parts, Property.count - parts.len..) |part, index| std.debug.assert(@backingInt(part) == index);
     for (std.enums.values(Property)) |property| {
         if (property.whole()) |whole| {
             std.debug.assert(@backingInt(whole) < @backingInt(property));
@@ -753,6 +770,11 @@ pub const Value = union(enum) {
     skip_ink: ?style.text_decoration.SkipInk,
     /// A list of text shadows, which a parse never leaves null.
     text_shadows: ?[]const text_shadow.Shadow,
+    word_spacing: ?style.Distance,
+    text_indent: ?style.text_spacing.Indent,
+    tab_size: ?style.text_spacing.TabSize,
+    text_transform: ?style.text_spacing.Transform,
+    font_family: ?text.Family,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -827,7 +849,9 @@ pub const Value = union(enum) {
             .{ style.text_decoration.Lines, .decoration_lines },                .{ style.text_decoration.LineStyle, .decoration_style },
             .{ style.text_decoration.Thickness, .decoration_thickness },        .{ ?style.text_decoration.Offset, .underline_offset },
             .{ ?style.text_decoration.UnderlinePosition, .underline_position }, .{ ?style.text_decoration.SkipInk, .skip_ink },
-            .{ ?[]const text_shadow.Shadow, .text_shadows },
+            .{ ?[]const text_shadow.Shadow, .text_shadows },                    .{ ?style.Distance, .word_spacing },
+            .{ ?style.text_spacing.Indent, .text_indent },                      .{ ?style.text_spacing.TabSize, .tab_size },
+            .{ ?style.text_spacing.Transform, .text_transform },                .{ ?text.Family, .font_family },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -853,6 +877,7 @@ pub const agent: Style = .{};
 pub const initial: Style = .{
     .table = &.{ .caption_side = .top, .empty_cells = .show },
     .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{} },
+    .text_spacing = &Spacing.initial,
     .direction = .row,
     .align_main = .start,
     .align_cross = .stretch,
@@ -934,14 +959,14 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
     s.border_right_style = effect.border_styles.right;
     s.border_bottom_style = effect.border_styles.bottom;
     s.border_left_style = effect.border_styles.left;
-    if (effect.outline) |outline| {
-        s.outline_width = outline.width;
-        s.outline_style = outline.style;
-        s.outline_color = outline.color;
-        s.outline_offset = outline.offset;
-    }
-    if (effect.backgrounds.len == 0 and effect.more_shadows_len == 0 and !effect.isGroup()) return;
+    if (effect.outline == null and effect.backgrounds.len == 0 and effect.more_shadows_len == 0 and !effect.isGroup()) return;
     var layers = s.rare(.layers).*;
+    if (effect.outline) |outline| {
+        layers.outline_width = outline.width;
+        layers.outline_style = outline.style;
+        layers.outline_color = outline.color;
+        layers.outline_offset = outline.offset;
+    }
     layers.backgrounds = effect.backgrounds;
     layers.more_shadows = effect.moreShadows();
     layers.clip_path = effect.clip_path;
@@ -975,7 +1000,7 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
     decor.effect = .{
         .border_styles = .{ .top = s.border_top_style, .right = s.border_right_style, .bottom = s.border_bottom_style, .left = s.border_left_style },
         .border_colors = classes.sideColors(s.border_color, .{ s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color }),
-        .outline = if (s.outline_style.isNone()) null else .{ .width = s.outline_width, .style = s.outline_style, .color = s.outline_color, .offset = s.outline_offset },
+        .outline = if (l.outline_style.isNone()) null else .{ .width = l.outline_width, .style = l.outline_style, .color = l.outline_color, .offset = l.outline_offset },
         .backgrounds = l.backgrounds,
         .more_shadows_ptr = l.more_shadows.ptr,
         .more_shadows_len = @intCast(l.more_shadows.len),
@@ -1023,13 +1048,13 @@ fn decorationIndex(gpa: Allocator, tape: *Tape, computed: *const Layers, declare
 }
 
 /// Whether an element of this style paints as one of `other`: the same
-/// shadow, gradient, opacity and everything of `style/paint.zig`.
+/// shadow, gradient, opacity and everything of `style/paint.zig`, whose
+/// outline the layers hold.
 pub fn paintsAs(s: *const Style, other: *const Style) bool {
     if (!std.meta.eql(s.shadow, other.shadow) or !std.meta.eql(s.gradient, other.gradient) or s.opacity != other.opacity) return false;
     inline for (.{
         "border_top_style", "border_right_style", "border_bottom_style", "border_left_style",
         "border_top_color", "border_right_color", "border_bottom_color", "border_left_color",
-        "outline_width",    "outline_style",      "outline_color",       "outline_offset",
     }) |name| {
         if (!eqlDeep(@field(s, name), @field(other, name))) return false;
     }
@@ -1375,6 +1400,35 @@ fn distanceOf(length: grid.Length) style.Distance {
     };
 }
 
+/// The value of `property`, a property of the text's spacing group, in
+/// this style: what it inherits where the group leaves it null. Out of
+/// line, so that `get` stays small enough to be inlined.
+noinline fn getText(s: *const Style, property: Property) Value {
+    const group = s.text_spacing orelse return .inherit;
+    return switch (property) {
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => |tag| if (@field(group, @tagName(tag)) == null)
+            .inherit
+        else
+            .of(FieldOf(tag), @field(group, @tagName(tag))),
+        else => unreachable,
+    };
+}
+
+/// Sets `property`, a property of the text's spacing group, to `value`,
+/// as `set` does. Out of line, as `getText` is.
+noinline fn setText(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
+    switch (property) {
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => |tag| {
+            const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
+            if (s.text_spacing == null and field == null) return;
+            var group = s.rare(.text_spacing).*;
+            @field(group, @tagName(tag)) = field;
+            try s.setRare(arena, .text_spacing, group);
+        },
+        else => unreachable,
+    }
+}
+
 /// The value of `property` in this style.
 pub fn get(s: *const Style, property: Property) Value {
     return switch (property) {
@@ -1387,6 +1441,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => s.getText(property),
         // A part is known here, so that it reads its side as directly as a
         // field is read and `get` stays small enough to be inlined.
         inline else => |tag| if (comptime tag.whole() != null)
@@ -1423,12 +1478,14 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             group.text_shadow = list;
             try s.setRare(arena, .layers, group);
         },
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => try s.setText(arena, property, value),
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => |tag| {
+            const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
-            if (s.layers == null and field == null) return;
-            var group = s.rare(.layers).*;
+            if (@field(s, @tagName(name)) == null and field == null) return;
+            var group = s.rare(name).*;
             @field(group, @tagName(tag)) = field;
-            try s.setRare(arena, .layers, group);
+            try s.setRare(arena, name, group);
         },
         inline else => |tag| if (comptime tag.whole() != null) {
             @field(@field(s, @tagName(tag.whole().?)), @tagName(tag.side())) = value.length;

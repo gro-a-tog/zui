@@ -21,6 +21,9 @@ const std = @import("std");
 /// The bidirectional properties have a table of their own, so that a row of
 /// table "0" stays as small as it was, and a text that is all left to right
 /// never reads table "1" past its first byte at or over 0x80.
+///
+/// `src/text/transform.zig` reads table "2", the case mappings that
+/// `text-transform` needs, which only a text with a transform reads.
 const build_config =
     \\const config = @import("config.zig");
     \\
@@ -42,6 +45,19 @@ const build_config =
     \\        "bidi_class",
     \\        "bidi_paired_bracket",
     \\        "bidi_mirroring",
+    \\    },
+    \\}, .{
+    \\    .stages = .three,
+    \\    .fields = &.{
+    \\        "uppercase_mapping",
+    \\        "lowercase_mapping",
+    \\        "titlecase_mapping",
+    \\        "special_casing_condition",
+    \\        "special_uppercase_mapping_conditional",
+    \\        "special_lowercase_mapping_conditional",
+    \\        "special_titlecase_mapping_conditional",
+    \\        "is_cased",
+    \\        "is_case_ignorable",
     \\    },
     \\} };
     \\

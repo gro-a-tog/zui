@@ -164,6 +164,9 @@ pub const mapped = [_]Mapping{
     .{ .property = "flex-shrink", .target = .box, .fields = &.{"flex"} },
     .{ .property = "flex-wrap", .target = .box, .fields = &.{"wrap"} },
     .{ .property = "float", .target = .box, .fields = &.{"float"} },
+    // The family of a font is no field of the box: the cascade keeps it
+    // beside the spacing of text, and hands it down in the font.
+    .{ .property = "font-family", .target = .box, .fields = &.{} },
     .{ .property = "font-size", .target = .inherited, .fields = &.{"size"} },
     .{ .property = "font-weight", .target = .inherited, .fields = &.{"weight"} },
     .{ .property = "gap", .target = .box, .fields = &.{ "gap", "line_gap", "gap_percent", "line_gap_percent", "grid" } },
@@ -194,6 +197,10 @@ pub const mapped = [_]Mapping{
     .{ .property = "justify-items", .target = .box, .fields = &.{"grid"} },
     .{ .property = "justify-self", .target = .box, .fields = &.{"justify_self"} },
     .{ .property = "left", .target = .box, .fields = &.{"inset"} },
+    // The spacing and the case of text are no field of the box: the
+    // cascade composes them into `style.TextSpacing`, as `Ui.styleText`
+    // declares one.
+    .{ .property = "letter-spacing", .target = .box, .fields = &.{} },
     .{ .property = "line-height", .target = .inherited, .fields = &.{"line_height"} },
     .{ .property = "margin", .target = .box, .fields = &.{"margin"} },
     .{ .property = "margin-block", .target = .box, .fields = &.{"margin"} },
@@ -244,6 +251,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "position", .target = .box, .fields = &.{"position"} },
     .{ .property = "right", .target = .box, .fields = &.{"inset"} },
     .{ .property = "row-gap", .target = .box, .fields = &.{ "gap", "line_gap", "gap_percent", "line_gap_percent", "grid" } },
+    .{ .property = "tab-size", .target = .box, .fields = &.{} },
     .{ .property = "table-layout", .target = .box, .fields = &.{"table_layout"} },
     .{ .property = "text-align", .target = .line, .fields = &.{"text_align"} },
     // A decoration is no field of the box: the cascade composes it, as
@@ -254,6 +262,8 @@ pub const mapped = [_]Mapping{
     .{ .property = "text-decoration-skip-ink", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-style", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-thickness", .target = .box, .fields = &.{} },
+    .{ .property = "text-indent", .target = .box, .fields = &.{} },
+    .{ .property = "text-transform", .target = .box, .fields = &.{} },
     .{ .property = "text-underline-offset", .target = .box, .fields = &.{} },
     .{ .property = "text-underline-position", .target = .box, .fields = &.{} },
     // Nor is a text's shadow: the cascade takes it to the texts.
@@ -265,6 +275,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "unicode-bidi", .target = .line, .fields = &.{"unicode_bidi"} },
     .{ .property = "vertical-align", .target = .line, .fields = &.{"vertical_align"} },
     .{ .property = "width", .target = .box, .fields = &.{"width"} },
+    .{ .property = "word-spacing", .target = .box, .fields = &.{} },
     .{ .property = "z-index", .target = .box, .fields = &.{"z_index"} },
 };
 

@@ -1,0 +1,160 @@
+//! The spacing and the case of text, as tests of what a user of zui sees:
+//! elements declared in a window on the testing backend, styled by a sheet
+//! read at run time, and where layout put their texts. A unitless
+//! `line-height` (CSS 2.2 §10.8.1), `letter-spacing` and `word-spacing`
+//! (css-text-3 §8), `text-indent` (§8.1), `tab-size` (§4.2) and
+//! `text-transform` (§2.1), and `font-family` (css-fonts-4 §2.1), which
+//! the cascade keeps with them.
+
+const std = @import("std");
+const testing = std.testing;
+const style = @import("../../style.zig");
+const Tape = @import("../../Tape.zig");
+const Ui = @import("../../Ui.zig");
+const TestWindow = @import("../../testing.zig").Window;
+const examples = @import("examples.zig");
+const classes = examples.classes;
+const Element = examples.Element;
+
+test "a unitless line height inherits as the number and multiplies each text's own font size" {
+    const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("small"), .classes = classes(&.{"small"}) }, .text = "a" },
+        .{ .box = .{ .id = .named("large"), .classes = classes(&.{"large"}) }, .text = "b" },
+    } };
+    var window = try examples.open(&root, ".outer { font-size: 10px; line-height: 2 } .small { font-size: 12px } .large { font-size: 30px }");
+    defer window.deinit();
+    // Each text is one row as tall as its line height: twice its own size,
+    // and not twice the outer element's 10 pixels.
+    try testing.expectEqual(24, examples.rect(&window, .named("small")).h);
+    try testing.expectEqual(60, examples.rect(&window, .named("large")).h);
+}
+
+test "a percentage line height computes to a length on its element, which the texts inside inherit" {
+    const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("large"), .classes = classes(&.{"large"}) }, .text = "b" },
+    } };
+    var window = try examples.open(&root, ".outer { font-size: 10px; line-height: 200% } .large { font-size: 30px }");
+    defer window.deinit();
+    try testing.expectEqual(20, examples.rect(&window, .named("large")).h);
+}
+
+/// The spacing that the element named `id` computed and hands down.
+fn spacing(window: *const TestWindow, id: Tape.Id) style.TextSpacing {
+    return window.core.groups.spacingOf(examples.inherited(window, id).spacing);
+}
+
+test "the spacing and the case inherit, each property on its own" {
+    const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) }, .text = "a" },
+    } };
+    var window = try examples.open(&root, ".outer { letter-spacing: 2px; text-transform: uppercase; tab-size: 4 } .inner { letter-spacing: normal; word-spacing: 10% }");
+    defer window.deinit();
+    try testing.expectEqual(style.TextSpacing{
+        .letter_spacing = 2,
+        .tab_size = .{ .amount = 4 },
+        .text_transform = .{ .case = .uppercase },
+    }, spacing(&window, .named("outer")));
+    try testing.expectEqual(style.TextSpacing{
+        .word_spacing = .share(0.1),
+        .tab_size = .{ .amount = 4 },
+        .text_transform = .{ .case = .uppercase },
+    }, spacing(&window, .named("inner")));
+}
+
+test "a letter spacing in em computes to pixels of its element's font size, which the elements inside inherit" {
+    const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("large"), .classes = classes(&.{"large"}) }, .text = "b" },
+    } };
+    var window = try examples.open(&root, ".outer { font-size: 10px; letter-spacing: 0.5em } .large { font-size: 30px }");
+    defer window.deinit();
+    try testing.expectEqual(5, spacing(&window, .named("large")).letter_spacing);
+}
+
+test "an indent takes its keywords in either order, and a tab size a length" {
+    const root: Element = .{ .box = .{ .id = .named("p"), .classes = classes(&.{"p"}) }, .text = "a" };
+    var window = try examples.open(&root, ".p { text-indent: each-line 5% hanging; tab-size: 20px }");
+    defer window.deinit();
+    try testing.expectEqual(style.TextSpacing{
+        .text_indent = .{ .length = .share(0.05), .hanging = true, .each_line = true },
+        .tab_size = .{ .amount = 20, .is_length = true },
+    }, spacing(&window, .named("p")));
+}
+
+test "an inherited or an initial keyword sets one property back, and a sheet that sets none hands down none" {
+    const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) }, .children = &.{
+            .{ .box = .{ .id = .named("plain"), .classes = classes(&.{"plain"}) }, .text = "a" },
+        } },
+    } };
+    var window = try examples.open(&root, ".outer { letter-spacing: 3px; text-transform: lowercase } .inner { text-transform: initial; letter-spacing: inherit } .plain { color: red }");
+    defer window.deinit();
+    try testing.expectEqual(style.TextSpacing{ .letter_spacing = 3 }, spacing(&window, .named("inner")));
+    try testing.expectEqual(style.TextSpacing{ .letter_spacing = 3 }, spacing(&window, .named("plain")));
+
+    var bare = try examples.open(&root, ".plain { color: red }");
+    defer bare.deinit();
+    try testing.expectEqual(style.text_spacing.Id.none, examples.inherited(&bare, .named("plain")).spacing);
+}
+
+test "a transform follows the case rules of the language of the nearest lang attribute" {
+    const lang: Tape.Attribute.Name = .fromName("lang");
+    const root: Element = .{ .box = .{ .id = .named("outer"), .attributes = &.{.{ .name = lang, .value = "tr-TR" }} }, .children = &.{
+        .{ .box = .{ .id = .named("upper"), .classes = classes(&.{"upper"}) }, .text = "i" },
+        .{ .box = .{ .id = .named("english"), .classes = classes(&.{"upper"}), .attributes = &.{.{ .name = lang, .value = "en" }} }, .text = "i" },
+    } };
+    var window = try examples.open(&root, ".upper { text-transform: uppercase }");
+    defer window.deinit();
+    try testing.expectEqual(style.text_spacing.Language.turkic, spacing(&window, .named("upper")).text_transform.language);
+    try testing.expectEqual(style.text_spacing.Language.other, spacing(&window, .named("english")).text_transform.language);
+}
+
+test "a spacing a body declares stands over a sheet's normal rules, and a sheet's other properties go over the rest of it" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const node = ui.open(.{ .id = .named("p"), .classes = classes(&.{"p"}) });
+            defer ui.close(node);
+            ui.styleText(.{ .spacing = &.{ .letter_spacing = 4 } });
+            ui.write("a", .{});
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = ".p { letter-spacing: 1px; text-transform: uppercase }" });
+    defer window.deinit();
+    try window.frame();
+    // The body's spacing holds every property, so the sheet's transform
+    // goes over its `none` only with `!important`, as an element's own
+    // field stands over a normal rule.
+    try testing.expectEqual(style.TextSpacing{ .letter_spacing = 4 }, spacing(&window, .named("p")));
+}
+
+test "a font family is the first of its list that every stack has, and inherits in the font" {
+    const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("serif"), .classes = classes(&.{"serif"}) }, .text = "a" },
+        .{ .box = .{ .id = .named("inter"), .classes = classes(&.{"inter"}) }, .text = "b" },
+        .{ .box = .{ .id = .named("unknown"), .classes = classes(&.{"unknown"}) }, .text = "c" },
+        .{ .box = .{ .id = .named("quoted"), .classes = classes(&.{"quoted"}) }, .text = "d" },
+        .{ .box = .{ .id = .named("bad"), .classes = classes(&.{"bad"}) }, .text = "e" },
+    } };
+    var window = try examples.open(&root,
+        \\.outer { font-family: monospace; font-weight: bold }
+        \\.serif { font-family: "Liberation Serif", Liberation Serif, serif, monospace }
+        \\.inter { font-family: inter, serif }
+        \\.unknown { font-family: Nowhere }
+        \\.quoted { font-family: "serif", monospace }
+        \\.bad { font-family: serif 2px }
+    );
+    defer window.deinit();
+    const Font = @import("../../text.zig").Font;
+    try testing.expectEqual(Font{ .family = .mono, .weight = .bold }, examples.inherited(&window, .named("outer")).font);
+    try testing.expectEqual(Font{ .family = .serif, .weight = .bold }, examples.inherited(&window, .named("serif")).font);
+    try testing.expectEqual(Font{ .family = .named("Inter"), .weight = .bold }, examples.inherited(&window, .named("inter")).font);
+    // A list whose families no stack is sure to have gives the family a
+    // text has by default, and a quoted generic name is a family's name.
+    try testing.expectEqual(Font{ .family = .sans, .weight = .bold }, examples.inherited(&window, .named("unknown")).font);
+    try testing.expectEqual(Font{ .family = .mono, .weight = .bold }, examples.inherited(&window, .named("quoted")).font);
+    // A value that does not read is dropped, and the family inherits.
+    try testing.expectEqual(Font{ .family = .mono, .weight = .bold }, examples.inherited(&window, .named("bad")).font);
+    // A family sets no spacing.
+    try testing.expectEqual(style.text_spacing.Id.none, examples.inherited(&window, .named("serif")).spacing);
+}

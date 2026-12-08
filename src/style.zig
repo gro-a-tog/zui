@@ -28,6 +28,9 @@ pub const DropShadow = paint.DropShadow;
 pub const Blend = paint.Blend;
 pub const text_decoration = @import("style/text_decoration.zig");
 pub const TextDecoration = text_decoration.TextDecoration;
+pub const line_height = @import("style/line_height.zig");
+pub const text_spacing = @import("style/text_spacing.zig");
+pub const TextSpacing = text_spacing.TextSpacing;
 
 /// How an element sizes along one axis.
 pub const Sizing = union(enum) {
@@ -1666,8 +1669,9 @@ pub const Text = struct {
     weight: ?text.Font.Weight = null,
     /// The font size in logical pixels.
     size: ?f32 = null,
-    /// The distance from one baseline to the next in logical pixels, or 0
-    /// for what the font's metrics give. Whatever it has beyond the font's
+    /// The distance from one baseline to the next in logical pixels, 0
+    /// for what the font's metrics give, or a number times the font size,
+    /// as `line_height.times` writes it. Whatever it has beyond the font's
     /// ascent and descent goes half above the text and half below.
     line_height: ?f32 = null,
     color: ?Color = null,
@@ -1723,22 +1727,35 @@ pub const Inherited = struct {
     weight: ?text.Font.Weight = null,
     /// The font size in logical pixels.
     size: ?f32 = null,
-    /// The distance from one baseline to the next in logical pixels, or 0
-    /// for what the font's metrics give.
+    /// The distance from one baseline to the next in logical pixels, 0
+    /// for what the font's metrics give, or a number that multiplies the
+    /// font size of each text inside, as `line_height.times` writes it.
     line_height: ?f32 = null,
     color: ?Color = null,
+    /// The spacing and the case of the texts inside, or null to keep what
+    /// the element above hands down. A spacing replaces the one handed down
+    /// whole, as a font does. A pointer, so that elements that set none
+    /// carry no spacing, to a value that outlives the frames until the body
+    /// declares it again, as a constant does: `&.{ .letter_spacing = 2 }`.
+    /// A restyle with no body reads it again.
+    spacing: ?*const TextSpacing = null,
 
     /// Every inherited property with its value. The default is what a text
     /// takes when no element above it sets anything.
     pub const Resolved = struct {
         font: text.Font = .{},
         size: f32 = 14,
-        /// 0 for what the font's metrics give.
+        /// 0 for what the font's metrics give, and below 0 a number, as
+        /// `line_height` says.
         line_height: f32 = 0,
         color: Color = .rgb(0x000000),
+        /// The spacing, as the window's table of spacings names it.
+        spacing: text_spacing.Id = .none,
 
         /// The properties with those that `over` sets put over them. A
-        /// weight goes over the font, whether `over` sets one or not.
+        /// weight goes over the font, whether `over` sets one or not. The
+        /// spacing stays: only the window's table can name a new one,
+        /// which `inherit.Groups.step` puts over it.
         pub inline fn with(resolved: Resolved, over: Inherited) Resolved {
             var font = over.font orelse resolved.font;
             if (over.weight) |weight| font.weight = weight;
@@ -1747,6 +1764,7 @@ pub const Inherited = struct {
                 .size = over.size orelse resolved.size,
                 .line_height = over.line_height orelse resolved.line_height,
                 .color = over.color orelse resolved.color,
+                .spacing = resolved.spacing,
             };
         }
     };
@@ -1889,4 +1907,6 @@ test "resolved text properties take what a text sets over what it inherits" {
 
 test {
     _ = paint;
+    _ = line_height;
+    _ = text_spacing;
 }

@@ -38,6 +38,9 @@ const scene = @import("../scene.zig");
 const text = @import("../text.zig");
 const Tape = @import("../Tape.zig");
 const element = @import("element.zig");
+const style = @import("../style.zig");
+const text_spacing = @import("spacing.zig");
+const transform = @import("transform.zig");
 const text_system = @import("system.zig");
 const Firsts = inline_layout.Firsts;
 const Typographic = inline_layout.Typographic;
@@ -115,7 +118,99 @@ pub fn lineRun(look: inline_layout.FirstLook, anchor: Tape.Text, paragraph: u32,
     if (look.color) |color| {
         if (isColorHanded(run, paragraph)) made.color = color;
     }
+    if (look.family) |family| {
+        if (!run.own.font and run.font.family == anchor.font.family) made.font.family = family;
+    }
     return made;
+}
+
+/// The spacing of `run` as it stands on a first line whose look is `look`,
+/// in a paragraph whose own spacing is `anchor`: each property of the look
+/// where the run holds the paragraph's, as `lineRun` gives the font.
+fn lineSpacing(look: inline_layout.FirstLook, anchor: style.TextSpacing, run: style.TextSpacing) style.TextSpacing {
+    var made = run;
+    if (look.letter_spacing) |letter| {
+        if (run.letter_spacing == anchor.letter_spacing) made.letter_spacing = letter;
+    }
+    if (look.word_spacing) |word| {
+        if (std.meta.eql(run.word_spacing, anchor.word_spacing)) made.word_spacing = word;
+    }
+    if (look.text_transform) |case| {
+        if (std.meta.eql(run.text_transform, anchor.text_transform)) made.text_transform = case;
+    }
+    return made;
+}
+
+/// The spacing and the case that `run`, a run of a tape whose window's
+/// table is `table`, takes from the elements around it.
+fn spacingOfRun(tape: *const Tape, run: Tape.Text) style.TextSpacing {
+    if (run.spacing == .none) return .none;
+    return tape.spacings.?.get(run.spacing);
+}
+
+/// The spacing and the case that unit `unit` of the paragraph `declared`
+/// of `tape` shapes and shows with: its element's run's, with the look of
+/// its pseudo-element put over it as `runOf` puts the font.
+pub noinline fn spacingOf(tape: *const Tape, declared: Tape.Paragraph, firsts: Firsts, unit: Unit) style.TextSpacing {
+    const run = tape.texts.items[tape.nodes.items(.payload)[declared.node + unit.element]];
+    const own = spacingOfRun(tape, run);
+    if (unit.pseudo == .none) return own;
+    const on_line = if (firsts.line) |line| lineSpacing(line.look, spacingOfRun(tape, tape.texts.items[declared.anchor]), own) else own;
+    if (unit.pseudo == .first_line) return on_line;
+    return firsts.letter.?.look.spacingOver(on_line);
+}
+
+/// Whether either pseudo-element of `firsts` changes the case of the text,
+/// which `appendRun` then shows.
+pub fn isTransforming(firsts: Firsts) bool {
+    if (firsts.line) |line| {
+        if (line.look.isTransforming()) return true;
+    }
+    if (firsts.letter) |letter| {
+        if (letter.look.isTransforming()) return true;
+    }
+    return false;
+}
+
+/// Appends to the text of `shaped` what the run at element `n` of the
+/// paragraph `declared` shows, in a paragraph whose first line or first
+/// letter changes the case, and ends the run's unit, the last, there. The
+/// text before byte `line_end` of the paragraph's text stands on the first
+/// line, and takes the case the first line gives the run, and the first
+/// letter of the paragraph's first run the case the letter gives it; the
+/// rest takes the run's own. Lines laid out to find where the first line
+/// ends lay out every run in the first line's case, so the text before
+/// that end is the same in both. Out of line, as `runOf` says.
+pub noinline fn appendRun(gpa: Allocator, tape: *const Tape, declared: Tape.Paragraph, firsts: Firsts, n: u32, shaped: *inline_layout.Shaped, line_end: u32) Allocator.Error!void {
+    const run = tape.texts.items[tape.nodes.items(.payload)[n]];
+    const bytes = tape.textBytes(run);
+    const own = spacingOfRun(tape, run);
+    const anchor = spacingOfRun(tape, tape.texts.items[declared.anchor]);
+    const on_line = if (firsts.line) |line| lineSpacing(line.look, anchor, own) else own;
+    const text_out = &shaped.text;
+    var from: usize = 0;
+    if (text_out.items.len == 0 and firsts.letter != null) {
+        if (letterRange(bytes)) |range| {
+            const letter = firsts.letter.?.look.spacingOver(on_line);
+            try transform.append(gpa, text_out, bytes[0..range[0]], on_line.text_transform);
+            try transform.append(gpa, text_out, bytes[range[0]..range[1]], letter.text_transform);
+            from = range[1];
+        }
+    }
+    if (text_out.items.len < line_end) {
+        var it: transform.Iterator = .init(bytes[from..], on_line.text_transform);
+        var to = bytes.len;
+        while (it.next()) |mapped| {
+            if (text_out.items.len >= line_end) {
+                to = from + mapped.start;
+                break;
+            }
+            try transform.appendMapped(gpa, text_out, &mapped);
+        }
+        from = to;
+    }
+    try transform.append(gpa, text_out, bytes[from..], own.text_transform);
+    shaped.units.items[shaped.units.items.len - 1].text_end = @intCast(text_out.items.len);
 }
 
 /// Whether `run` takes its color from the paragraph at element
@@ -254,9 +349,14 @@ fn floatLetter(
     const unit = &units[typographic.letter_unit];
     const run = runOf(tape, declared, firsts, unit.*);
     const px = run.size * scale;
+    const bytes = kept.shaped.text.items[unit.text_start..unit.text_end];
+    const device: text_spacing.Device = .of(spacingOf(tape, declared, firsts, unit.*), scale);
     // Inlined here, so that `buildParagraph` stays the one caller of
     // `System.item` that LLVM sees, and inlines it there as before.
-    const ref = try @call(.always_inline, @TypeOf(system.*).item, .{ system, gpa, kept.shaped.text.items[unit.text_start..unit.text_end], run.font, px, &.{}, 0, &.{} });
+    const ref = if (!device.isNone())
+        try system.spacedItem(gpa, bytes, run.font, px, &.{}, 0, &.{}, device)
+    else
+        try @call(.always_inline, @TypeOf(system.*).item, .{ system, gpa, bytes, run.font, px, &.{}, 0, &.{} });
     const glyphs = system.lines.at(ref).glyphs;
     if (glyphs.len == 0) return;
     try typographic.letter_glyphs.appendSlice(own_gpa, glyphs);
@@ -445,6 +545,7 @@ pub fn visitInputs(paragraphs: *const inline_layout.Scratch, p: u32, sink: anyty
         lineEnd(kept, firsts),
         @intFromBool(firsts.letter != null),
     });
+    visitSpacing(line.look, sink);
     const letter = firsts.letter orelse return;
     sinkValue(sink, [4]u32{
         @bitCast(letter.look.size orelse no_size),
@@ -452,8 +553,26 @@ pub fn visitInputs(paragraphs: *const inline_layout.Scratch, p: u32, sink: anyty
         @bitCast(letter.look.line_height orelse no_size),
         @backingInt(letter.float),
     });
+    visitSpacing(letter.look, sink);
     const frame = [3]geometry.Edges{ letter.margin, letter.border_widths, letter.padding };
     for (frame) |edges| sinkValue(sink, [4]f32{ edges.top, edges.right, edges.bottom, edges.left });
+}
+
+/// Hands `sink` the family, the spacing and the case of `look`, which move
+/// glyphs too.
+fn visitSpacing(look: inline_layout.FirstLook, sink: anytype) void {
+    const no_size = std.math.nan(f32);
+    const word: style.Distance = look.word_spacing orelse .{ .px = no_size, .percent = no_size };
+    const transform_of: style.text_spacing.Transform = look.text_transform orelse .{};
+    sinkValue(sink, [7]u32{
+        if (look.family) |family| @backingInt(family) else std.math.maxInt(u32),
+        @bitCast(look.letter_spacing orelse no_size),
+        @bitCast(word.px),
+        @bitCast(word.percent),
+        @intFromBool(look.text_transform != null),
+        @backingInt(transform_of.case) | (@as(u32, @intFromBool(transform_of.full_width)) << 8),
+        @backingInt(transform_of.language),
+    });
 }
 
 fn sinkValue(sink: anytype, value: anytype) void {
@@ -712,6 +831,47 @@ test "a first letter that floats is a float of its own that the lines beside it 
     try testing.expectEqual(geometry.Point{ .x = 0, .y = 23 }, typographic.letter_pens.items[0]);
     // The lines start after the letter.
     try testing.expectEqual('n', kept.shaped.text.items[kept.shaped.glyphs.items[lines[0].first + 1].cluster]);
+}
+
+test "a first line in letter spacing and capitals breaks where they break it, and the lines after keep the paragraph's case" {
+    // At 10 pixels a glyph is 5 wide, so "aaa bbb ccc ddd" fits 100 in 75,
+    // and with 2 after each character it is 105 wide, so "ddd" goes to the
+    // second line, in the paragraph's case.
+    var window = try open(testing.allocator, "aaa bbb ccc ddd",
+        \\.para { font-size: 10px; width: 100px }
+        \\.para::first-line { letter-spacing: 2px; text-transform: uppercase }
+    );
+    defer window.deinit();
+    const kept = keptOf(&window);
+    try testing.expectEqualStrings("AAA BBB CCC ddd", kept.shaped.text.items);
+    const lines = kept.lines.lines.items;
+    try testing.expectEqual(2, lines.len);
+    try testing.expectEqual(12, kept.shaped.glyphs.items[lines[0].end].cluster);
+    const glyphs = kept.shaped.glyphs.items;
+    try testing.expectEqual(7, glyphs[1].x - glyphs[0].x);
+    // The second line keeps the paragraph's spacing.
+    try testing.expectEqual(5, glyphs[lines[1].first + 1].x - glyphs[lines[1].first].x);
+}
+
+test "a first letter takes its family, its spacing and its case, and the rest of the text keeps the paragraph's" {
+    var window = try open(testing.allocator, "big words",
+        \\.para { font-size: 10px; width: 200px }
+        \\.para::first-letter { font-family: "Nowhere", serif; letter-spacing: 3px; text-transform: uppercase }
+    );
+    defer window.deinit();
+    const kept = keptOf(&window);
+    try testing.expectEqualStrings("Big words", kept.shaped.text.items);
+    const units = kept.shaped.units.items;
+    try testing.expectEqual(.first_letter, units[0].pseudo);
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const paragraphs = tape.paragraphScratch().?;
+    const declared = paragraphs.declared.items[0];
+    const firsts = paragraphs.firstsOf(declared.node).?;
+    try testing.expectEqual(text.Family.serif, runOf(tape, declared, firsts, units[0]).font.family);
+    try testing.expectEqual(text.Family.sans, runOf(tape, declared, firsts, units[1]).font.family);
+    const glyphs = kept.shaped.glyphs.items;
+    try testing.expectEqual(8, glyphs[1].x - glyphs[0].x);
+    try testing.expectEqual(5, glyphs[2].x - glyphs[1].x);
 }
 
 test "the first line's records take its color and the first letter's its own, and the lines after keep the paragraph's" {

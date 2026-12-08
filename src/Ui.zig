@@ -439,6 +439,7 @@ fn putOver(declared: style.Inherited, over: style.Inherited) style.Inherited {
         .size = over.size orelse declared.size,
         .line_height = over.line_height orelse declared.line_height,
         .color = over.color orelse declared.color,
+        .spacing = over.spacing orelse declared.spacing,
     };
 }
 
@@ -1238,6 +1239,7 @@ pub fn closeParagraph(ui: *Ui, node: Node) void {
         anchor.size = resolved.size;
         anchor.line_height = resolved.line_height;
         anchor.color = resolved.color;
+        anchor.spacing = resolved.spacing;
         if (ui.scope_depth != 0) anchor.color_source = ui.color_source;
     }
     ui.close(node);
@@ -1319,6 +1321,7 @@ inline fn appendTextOver(ui: *Ui, start: usize, look: style.Text, outer: style.I
         .color = resolved.color,
         .color_source = if (look.color != null) Tape.own_color else source,
         .own = .of(look.inherited()),
+        .spacing = resolved.spacing,
         .wrap = look.wrap,
         .overflow = look.overflow,
         .max_lines = look.max_lines,
@@ -1606,8 +1609,11 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     // A mount that failed may have moved the rows and left `ui.tape` behind,
     // and a body that failed further in left its own view in `ui.current`.
     // The view, the depth and the columns are always of one body, so find
-    // the tape again.
-    ui.tapeOfCurrent().nodes.len = ui.nodes.len;
+    // the tape again. A text of the body may name a spacing of the window's
+    // table, which the body may have made.
+    const ran = ui.tapeOfCurrent();
+    ran.nodes.len = ui.nodes.len;
+    ran.spacings = core.groups.spacings;
     // A failed body leaves its view and every view above it marked to run,
     // and sweeps nothing: it may have stopped before a mount it would make.
     if (ui.err) |err| return err;

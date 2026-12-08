@@ -1,0 +1,257 @@
+//! The spacing and the case of the texts inside an element, which they
+//! inherit: CSS's `letter-spacing` and `word-spacing` (css-text-3 §8.2 and
+//! §8.1), `text-indent` (§9.1), `tab-size` (§4.2) and `text-transform`
+//! (§2.1).
+//!
+//! An element declares them with `Ui.styleText`, through a pointer in
+//! `style.Inherited`, or a sheet's rules do, and the texts inside take
+//! them as they take the font. Few elements set any of them, so a text
+//! holds them as an `Id`, two bytes that name a value of the window's
+//! `Table`, where 0 is `TextSpacing.none`.
+//!
+//! `Table` keeps each value once, in the order it met them, so that an
+//! index names it, as `inherit.Groups` keeps the groups of inherited
+//! values, modelled on std/array_hash_map.zig.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Distance = @import("paint.zig").Distance;
+
+/// The spacing and the case of a text. Every field at its default is CSS's
+/// initial value, and a text with `none` is laid out and shaped as it is
+/// with none of these properties.
+pub const TextSpacing = struct {
+    /// The room added after each typographic character unit, in logical
+    /// pixels, which may be negative: CSS's `letter-spacing`, with 0 for
+    /// `normal`. A text that sets it shapes with no optional ligatures, as
+    /// css-text-3 §8.2 asks.
+    letter_spacing: f32 = 0,
+    /// The room added to each word separator, in logical pixels and as a
+    /// share of the separator's own advance: CSS's `word-spacing`, which
+    /// css-text-4 lets take a percentage.
+    word_spacing: Distance = .{},
+    /// How far the first line of a paragraph starts in from its start edge,
+    /// as `Indent` says.
+    text_indent: Indent = .{},
+    /// How far apart the stops of a tab character are.
+    tab_size: TabSize = .{},
+    /// The case the text shows in, and its width.
+    text_transform: Transform = .{},
+
+    pub const none: TextSpacing = .{};
+
+    /// Whether it moves a glyph from where shaping put it: whether its
+    /// letter spacing, its word spacing or its tab size is not the initial
+    /// one. A transform changes the text itself, and an indent the line.
+    pub fn movesGlyphs(spacing: TextSpacing) bool {
+        return spacing.letter_spacing != 0 or spacing.word_spacing.px != 0 or spacing.word_spacing.percent != 0 or
+            !std.meta.eql(spacing.tab_size, TabSize{});
+    }
+};
+
+/// CSS's `text-indent`: a length and a share of the width of the paragraph,
+/// which may be negative, with its two keywords.
+pub const Indent = struct {
+    length: Distance = .{},
+    /// Every line but the first is indented in its place: `hanging`.
+    hanging: bool = false,
+    /// The first line after each forced break is indented too, and not
+    /// only the paragraph's first: `each-line`.
+    each_line: bool = false,
+
+    /// Whether it moves no line.
+    pub fn isZero(indent: Indent) bool {
+        return indent.length.px == 0 and indent.length.percent == 0;
+    }
+
+    /// How far it moves the line that `is_first` says is first, or follows
+    /// a forced break, which `is_after_break` says, in a paragraph `width`
+    /// wide, in the unit of `width`.
+    pub fn of(indent: Indent, width: f32, is_first: bool, is_after_break: bool) f32 {
+        const starts = is_first or (indent.each_line and is_after_break);
+        if (starts == indent.hanging) return 0;
+        return indent.length.px + indent.length.percent * if (std.math.isInf(width)) 0 else width;
+    }
+};
+
+/// CSS's `tab-size`: a number of spaces, the advance of the space with its
+/// letter and word spacing, or a length in logical pixels.
+pub const TabSize = struct {
+    amount: f32 = 8,
+    is_length: bool = false,
+};
+
+/// The case `text-transform` gives a text.
+pub const Case = enum(u8) {
+    none,
+    /// Every letter in its uppercase form, by Unicode's full case mappings.
+    uppercase,
+    /// Every letter in its lowercase form.
+    lowercase,
+    /// The first letter of each word in its titlecase form.
+    capitalize,
+};
+
+/// A language whose case mappings differ from Unicode's default ones, as
+/// SpecialCasing.txt gives them: in Turkish and Azeri the dotted and the
+/// dotless i, and in Lithuanian the dot above an i with an accent.
+pub const Language = enum(u8) {
+    other,
+    turkic,
+    lithuanian,
+
+    /// The language of a BCP 47 tag, as an HTML `lang` attribute gives it,
+    /// from its primary subtag.
+    pub fn ofTag(tag: []const u8) Language {
+        const primary = tag[0 .. std.mem.findAny(u8, tag, "-_") orelse tag.len];
+        if (std.ascii.eqlIgnoreCase(primary, "tr") or std.ascii.eqlIgnoreCase(primary, "az")) return .turkic;
+        if (std.ascii.eqlIgnoreCase(primary, "lt")) return .lithuanian;
+        return .other;
+    }
+};
+
+/// CSS's `text-transform`: a case, and `full-width`, which shows each
+/// character that has one in its full-width form. The language is that of
+/// the element that set the transform, whose rules of case it follows.
+pub const Transform = struct {
+    case: Case = .none,
+    full_width: bool = false,
+    language: Language = .other,
+
+    pub fn isNone(transform: Transform) bool {
+        return transform.case == .none and !transform.full_width;
+    }
+};
+
+/// A spacing of a window's `Table`, by its index, with `none` for
+/// `TextSpacing.none`, which no entry keeps.
+pub const Id = enum(u16) {
+    none = 0,
+    _,
+};
+
+/// The spacings a window has met, each kept once. An index it hands out
+/// names its value for as long as the table lives, so that a text keeps it
+/// across frames and two texts with equal spacing hold equal ids. The
+/// values that bodies and sheets declare are few, and a table that would
+/// pass the largest id gives `none` for each new value past it.
+pub const Table = struct {
+    values: std.array_hash_map.Auto(Key, void) = .empty,
+
+    pub const empty: Table = .{};
+
+    pub fn deinit(table: *Table, gpa: Allocator) void {
+        table.values.deinit(gpa);
+        table.* = undefined;
+    }
+
+    /// The value that `id` names.
+    pub fn get(table: *const Table, id: Id) TextSpacing {
+        if (id == .none) return .none;
+        return table.values.keys()[@backingInt(id) - 1].value();
+    }
+
+    /// The id of `value`, which the table keeps when it is new.
+    pub fn intern(table: *Table, gpa: Allocator, value: TextSpacing) Allocator.Error!Id {
+        const key: Key = .of(value);
+        if (std.meta.eql(key, Key.of(.none))) return .none;
+        const index = table.values.getIndex(key) orelse made: {
+            if (table.values.count() >= std.math.maxInt(u16) - 1) return .none;
+            try table.values.put(gpa, key, {});
+            break :made table.values.count() - 1;
+        };
+        return @fromBackingInt(@as(u16, @intCast(index + 1)));
+    }
+};
+
+/// A value as the table keys it: integers with no padding, so that equal
+/// values hash alike and a length compares by its bits.
+const Key = extern struct {
+    letter_spacing: u32,
+    word_px: u32,
+    word_percent: u32,
+    indent_px: u32,
+    indent_percent: u32,
+    tab_amount: u32,
+    case: u8,
+    language: u8,
+    /// One bit each: `full-width`, a tab size that is a length, `hanging`
+    /// and `each-line`.
+    flags: u8,
+    padding: u8 = 0,
+
+    fn of(spacing: TextSpacing) Key {
+        const indent = spacing.text_indent;
+        const transform = spacing.text_transform;
+        return .{
+            .letter_spacing = bits(spacing.letter_spacing),
+            .word_px = bits(spacing.word_spacing.px),
+            .word_percent = bits(spacing.word_spacing.percent),
+            .indent_px = bits(indent.length.px),
+            .indent_percent = bits(indent.length.percent),
+            .tab_amount = bits(spacing.tab_size.amount),
+            .case = @backingInt(transform.case),
+            .language = @backingInt(transform.language),
+            .flags = @as(u8, @intFromBool(transform.full_width)) | (@as(u8, @intFromBool(spacing.tab_size.is_length)) << 1) |
+                (@as(u8, @intFromBool(indent.hanging)) << 2) | (@as(u8, @intFromBool(indent.each_line)) << 3),
+        };
+    }
+
+    fn value(key: Key) TextSpacing {
+        return .{
+            .letter_spacing = @bitCast(key.letter_spacing),
+            .word_spacing = .{ .px = @bitCast(key.word_px), .percent = @bitCast(key.word_percent) },
+            .text_indent = .{
+                .length = .{ .px = @bitCast(key.indent_px), .percent = @bitCast(key.indent_percent) },
+                .hanging = key.flags & 4 != 0,
+                .each_line = key.flags & 8 != 0,
+            },
+            .tab_size = .{ .amount = @bitCast(key.tab_amount), .is_length = key.flags & 2 != 0 },
+            .text_transform = .{
+                .case = @fromBackingInt(key.case),
+                .full_width = key.flags & 1 != 0,
+                .language = @fromBackingInt(key.language),
+            },
+        };
+    }
+
+    /// The bits of a length, with -0 as 0, so that the two are one value.
+    fn bits(length: f32) u32 {
+        return @bitCast(if (length == 0) 0 else length);
+    }
+};
+
+const testing = std.testing;
+
+test Table {
+    var table: Table = .empty;
+    defer table.deinit(testing.allocator);
+    try testing.expectEqual(Id.none, try table.intern(testing.allocator, .none));
+    const spaced: TextSpacing = .{ .letter_spacing = 2, .text_transform = .{ .case = .uppercase } };
+    const id = try table.intern(testing.allocator, spaced);
+    try testing.expect(id != .none);
+    try testing.expectEqual(id, try table.intern(testing.allocator, spaced));
+    try testing.expectEqual(spaced, table.get(id));
+    const indented: TextSpacing = .{ .text_indent = .{ .length = .share(0.1), .hanging = true }, .tab_size = .{ .amount = 20, .is_length = true } };
+    try testing.expectEqual(indented, table.get(try table.intern(testing.allocator, indented)));
+    try testing.expectEqual(TextSpacing.none, table.get(.none));
+}
+
+test Indent {
+    const first: Indent = .{ .length = .pixels(20) };
+    try testing.expectEqual(20, first.of(300, true, false));
+    try testing.expectEqual(0, first.of(300, false, true));
+    const each: Indent = .{ .length = .share(0.1), .each_line = true };
+    try testing.expectEqual(30, each.of(300, false, true));
+    const hanging: Indent = .{ .length = .pixels(20), .hanging = true };
+    try testing.expectEqual(0, hanging.of(300, true, false));
+    try testing.expectEqual(20, hanging.of(300, false, false));
+}
+
+test "a language's case rules come from the primary subtag of its tag" {
+    try testing.expectEqual(Language.turkic, Language.ofTag("tr"));
+    try testing.expectEqual(Language.turkic, Language.ofTag("az-Latn"));
+    try testing.expectEqual(Language.lithuanian, Language.ofTag("LT"));
+    try testing.expectEqual(Language.other, Language.ofTag("en-US"));
+    try testing.expectEqual(Language.other, Language.ofTag(""));
+}

@@ -413,6 +413,10 @@ pub const Text = struct {
     /// itself. A restyle keeps those and takes the rest from the elements
     /// around it again.
     own: Own = .{},
+    /// The spacing and the case the elements around it hand down, as the
+    /// window's table of spacings names it, which `spacings` of the tape
+    /// points at. A text sets none of its own.
+    spacing: style.text_spacing.Id = .none,
     /// How UAX #9 reads the text: its resolved direction and the
     /// `unicode-bidi` it declared as a block.
     bidi: text.bidi.Properties = .{},
@@ -1146,6 +1150,10 @@ grids: std.ArrayList(Grid) = .empty,
 /// any, and behind a pointer its 160 bytes cost every other tape 8. A tape
 /// larger by as much changed the instructions of no frame of the benchmark.
 layout_scratch: ?*LayoutScratch = null,
+/// The window's spacings, which the `spacing` of a text names, or null
+/// while no text of the tape names one. The window keeps the table where
+/// it is for as long as the tape lives.
+spacings: ?*const style.text_spacing.Table = null,
 /// The elements that paint a shadow, a gradient or an opacity, in
 /// declaration order.
 decors: std.ArrayList(Decor) = .empty,
@@ -1448,9 +1456,9 @@ fn swapSpared(a: *Tape, b: *Tape) bool {
 /// Whether `keepInto` keeps field `name` in the spare. The texts, the bytes
 /// and the clips it keeps in the tape's own lists of the render before, as
 /// every render does, and what layout and the cascade keep stays with the
-/// tape.
+/// tape, as does the window's table of spacings.
 fn isSpared(comptime name: []const u8) bool {
-    const stays = [_][]const u8{ "texts", "bytes", "clips", "last_texts", "last_bytes", "last_clips", "layout_scratch", "text_shadows" };
+    const stays = [_][]const u8{ "texts", "bytes", "clips", "last_texts", "last_bytes", "last_clips", "layout_scratch", "spacings", "text_shadows" };
     // Every field of the tape asks, and each compares its name with each
     // that stays, byte by byte, as `StaticStringMap.initComptime` scales
     // its quota by the work it does.
@@ -1795,9 +1803,12 @@ pub fn appendTextAssumeCapacity(tape: *Tape, run: Text) u32 {
     added.* = run;
     if (index < tape.last_texts.items.len) {
         const last = &tape.last_texts.items[index];
+        // The spacing last, so that a text whose bytes changed, as most
+        // that are declared again did, never reads it.
         if (last.len == run.len and last.size == run.size and last.line_height == run.line_height and
             std.meta.eql(last.font, run.font) and
-            std.mem.eql(u8, tape.last_bytes.items[last.start..][0..last.len], tape.textBytes(run)))
+            std.mem.eql(u8, tape.last_bytes.items[last.start..][0..last.len], tape.textBytes(run)) and
+            last.spacing == run.spacing)
         {
             added.line = last.line;
             added.used = last.used;

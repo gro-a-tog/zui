@@ -22,6 +22,7 @@ const Atlas = @import("Atlas.zig");
 const LineCache = @import("LineCache.zig");
 const bidi = @import("bidi.zig");
 const line_break = @import("line_break.zig");
+const spacing = @import("spacing.zig");
 const wrap = @import("wrap.zig");
 
 pub fn System(comptime Stack: type) type {
@@ -54,6 +55,8 @@ pub fn System(comptime Stack: type) type {
         row_advances: std.ArrayList(f32) = .empty,
         /// The ellipsis of each font at each size that a cut asked for.
         ellipses: std.AutoHashMapUnmanaged(EllipsisKey, wrap.Ellipsis) = .empty,
+        /// The text a transform shows, for the text being shaped.
+        transformed: std.ArrayList(u8) = .empty,
 
         const Self = @This();
 
@@ -96,6 +99,7 @@ pub fn System(comptime Stack: type) type {
             system.row_advances.deinit(gpa);
             system.placed.deinit(gpa);
             system.ellipses.deinit(gpa);
+            system.transformed.deinit(gpa);
             system.* = undefined;
         }
 
@@ -156,6 +160,57 @@ pub fn System(comptime Stack: type) type {
             });
         }
 
+        /// Finds or shapes a text as `line` does, with its glyphs moved apart
+        /// by `device`, as `spacing.apply` moves them, so that its rows break
+        /// where the spaced text reaches the edge. The caller looks for a
+        /// line it kept with `lines.touch` first. A spaced line's key holds a
+        /// hash of the spacing beside how it reads, so that the same bytes
+        /// with no spacing or another are another line. Out of line, as few
+        /// texts set a spacing.
+        pub noinline fn spacedLine(
+            system: *Self,
+            gpa: Allocator,
+            bytes: []const u8,
+            font: text.Font,
+            px: f32,
+            line_height: ?f32,
+            properties: bidi.Properties,
+            device: spacing.Device,
+        ) Error!text.LineRef {
+            const size = text.GlyphKey.sizeFromPixels(px);
+            const reading: u64 = @as(u8, @bitCast(properties)) | (device.hash() << 8);
+            const key: LineCache.Key = .init(bytes, font, size, rowDistance(line_height), reading);
+            if (system.lines.find(key, bytes)) |found| return found;
+
+            const face = try system.matchFont(gpa, font);
+            const shaped_px = @as(f32, @floatFromInt(size)) / 64;
+            const space: spacing.Space = if (spacing.needsSpace(bytes, device)) try system.spaceOf(gpa, face, shaped_px) else .{};
+            system.opportunities.clearRetainingCapacity();
+            try line_break.opportunities(gpa, bytes, &system.opportunities);
+            try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .resolve = properties }, .{ .device = device, .space = space });
+            return system.lines.insert(gpa, key, bytes, .{
+                .glyphs = system.glyphs.items,
+                .breaks = system.breaks.items,
+                .metrics = system.stack.metrics(face, shaped_px),
+                .levels = system.glyph_levels.items,
+                .base_level = system.base_level,
+            });
+        }
+
+        /// A space in `face` at `px` device pixels, which a tab and a word
+        /// spacing's share read: its advance, and the glyph a tab shows.
+        fn spaceOf(system: *Self, gpa: Allocator, face: text.FontId, px: f32) Error!spacing.Space {
+            system.glyphs.clearRetainingCapacity();
+            try system.stack.shape(gpa, " ", face, px, .left_to_right, &system.glyphs);
+            var space: spacing.Space = .{ .font = face };
+            for (system.glyphs.items) |glyph| space.advance += glyph.advance;
+            if (system.glyphs.items.len != 0) {
+                space.glyph = system.glyphs.items[0].glyph;
+                space.font = system.glyphs.items[0].font;
+            }
+            return space;
+        }
+
         /// Finds or shapes a stretch of a paragraph's text, `bytes`, in a
         /// font at a size of `px` device pixels, as `line` does a text, with
         /// the places a line may break that the paragraph found:
@@ -183,13 +238,54 @@ pub fn System(comptime Stack: type) type {
             start: u32,
             levels: []const bidi.Level,
         ) Error!text.LineRef {
+            return system.shapeItem(gpa, bytes, font, px, opportunities, start, levels, null);
+        }
+
+        /// Finds or shapes a stretch of a paragraph's text as `item` does,
+        /// with its glyphs moved apart by `device`, as `spacedLine` moves a
+        /// text's. Its key holds a hash of the spacing beside that of the
+        /// levels. A tab's stops count from the start of the stretch. Out of
+        /// line, as few runs set a spacing.
+        pub noinline fn spacedItem(
+            system: *Self,
+            gpa: Allocator,
+            bytes: []const u8,
+            font: text.Font,
+            px: f32,
+            opportunities: []const line_break.Break,
+            start: u32,
+            levels: []const bidi.Level,
+            device: spacing.Device,
+        ) Error!text.LineRef {
+            return system.shapeItem(gpa, bytes, font, px, opportunities, start, levels, device);
+        }
+
+        /// `item` and `spacedItem`, the first with no spacing, which the
+        /// compiler knows, so that `item` compiles as it did before a
+        /// spacing could move its glyphs.
+        inline fn shapeItem(
+            system: *Self,
+            gpa: Allocator,
+            bytes: []const u8,
+            font: text.Font,
+            px: f32,
+            opportunities: []const line_break.Break,
+            start: u32,
+            levels: []const bidi.Level,
+            device: ?spacing.Device,
+        ) Error!text.LineRef {
             const size = text.GlyphKey.sizeFromPixels(px);
-            const reading: u64 = if (levels.len == 0) 0 else std.hash.Wyhash.hash(1, levels);
+            const levels_hash: u64 = if (levels.len == 0) 0 else std.hash.Wyhash.hash(1, levels);
+            const reading = if (device) |found| levels_hash ^ found.hash() else levels_hash;
             const key: LineCache.Key = .init(bytes, font, size, LineCache.paragraph_item, reading);
             if (system.lines.find(key, bytes)) |found| return found;
 
             const face = try system.matchFont(gpa, font);
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
+            const spaced: ?Spaced = if (device) |found| .{
+                .device = found,
+                .space = if (spacing.needsSpace(bytes, found)) try system.spaceOf(gpa, face, shaped_px) else .{},
+            } else null;
             system.opportunities.clearRetainingCapacity();
             const end = start + @as(u32, @intCast(bytes.len));
             const first = std.sort.lowerBound(line_break.Break, opportunities, start + 1, orderBreak);
@@ -199,9 +295,9 @@ pub fn System(comptime Stack: type) type {
                 try system.opportunities.append(gpa, .{ .offset = opportunity.offset - start, .mandatory = true });
             }
             if (levels.len == 0) {
-                try system.shapeSegments(gpa, bytes, face, shaped_px, .left_to_right);
+                try system.shapeSegments(gpa, bytes, face, shaped_px, .left_to_right, spaced);
             } else {
-                try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .given = levels });
+                try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .given = levels }, spaced);
             }
             return system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
@@ -356,7 +452,7 @@ pub fn System(comptime Stack: type) type {
         fn shape(system: *Self, gpa: Allocator, bytes: []const u8, face: text.FontId, px: f32, properties: bidi.Properties) !void {
             system.opportunities.clearRetainingCapacity();
             try line_break.opportunities(gpa, bytes, &system.opportunities);
-            try system.shapeSegments(gpa, bytes, face, px, .{ .resolve = properties });
+            try system.shapeSegments(gpa, bytes, face, px, .{ .resolve = properties }, null);
         }
 
         /// Where the levels of a text's bytes come from: UAX #9 over each of
@@ -369,6 +465,13 @@ pub fn System(comptime Stack: type) type {
             left_to_right,
         };
 
+        /// What moves the glyphs of a spaced text apart: its spacing, and
+        /// a space in its font, as `spacing.apply` takes them.
+        const Spaced = struct {
+            device: spacing.Device,
+            space: spacing.Space,
+        };
+
         /// Shapes a text into `glyphs`, `breaks` and `glyph_levels`, with the
         /// places a line may break in it that `opportunities` holds. Inline,
         /// so that `shape` compiles as it did before `item` shared this with
@@ -379,7 +482,7 @@ pub fn System(comptime Stack: type) type {
         /// The glyphs of a segment are in the order of its text, run by run,
         /// so that wrapping cuts the logical text, and a row is put in
         /// visual order only when it is painted.
-        inline fn shapeSegments(system: *Self, gpa: Allocator, bytes: []const u8, face: text.FontId, px: f32, levels: Levels) !void {
+        inline fn shapeSegments(system: *Self, gpa: Allocator, bytes: []const u8, face: text.FontId, px: f32, levels: Levels, spaced: ?Spaced) !void {
             system.glyphs.clearRetainingCapacity();
             system.breaks.clearRetainingCapacity();
             system.glyph_levels.clearRetainingCapacity();
@@ -407,6 +510,7 @@ pub fn System(comptime Stack: type) type {
                     } else {
                         try system.shapeRuns(gpa, content, face, px, segment_levels);
                     }
+                    if (spaced) |found| spacing.apply(content, system.glyphs.items[first..], found.device, found.space);
                 }
                 is_first = false;
                 pen = try wrap.place(gpa, bytes, segment, system.glyphs.items[first..], @intCast(first), pen, &system.breaks);
