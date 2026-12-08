@@ -31,6 +31,7 @@ const geometry = @import("geometry.zig");
 const image = @import("image.zig");
 const inherit = @import("inherit.zig");
 const input = @import("input.zig");
+const Keyboard = @import("Keyboard.zig");
 const layout = @import("layout.zig");
 const measured_list = @import("measured_list.zig");
 const Layer = @import("overlay/Layer.zig");
@@ -138,14 +139,9 @@ focused: ?Pointer.Ref = null,
 overlays: Layer = .empty,
 /// The bindings that key presses go through.
 keymap: []const input.Binding,
-/// Whether the last event was a key press that a binding took. A platform
-/// reports the text a press types right after the press, and that text has
-/// done its work when the press triggered an action, so it reaches no
-/// element.
-key_took_action: bool = false,
-/// The key contexts on the way out from the focused element, kept for
-/// their memory.
-contexts: std.ArrayList(Tape.Id) = .empty,
+/// The chord a key press is part of, the bodies that watch keystrokes,
+/// the keyboard's layout, and the rest of what Keyboard.zig keeps.
+keyboard: Keyboard = .{},
 /// The modifier keys held, as the platform last reported them or the last
 /// key showed them.
 modifiers: input.Mods = .{},
@@ -290,6 +286,12 @@ pub const Options = struct {
     /// The bindings that key presses go through. The window keeps the
     /// slice, so it lives as long as the window.
     keymap: []const input.Binding = &input.default_keymap,
+    /// The actions the window knows, which `Ui.knownActions` lists and a
+    /// command palette shows. The window keeps the slice.
+    actions: []const input.Known = &input.actions.known,
+    /// How long the first keystrokes of a chord wait for the next before
+    /// they go on as typed.
+    chord_timeout: Io.Duration = Keyboard.default_timeout,
     /// The queue that the owner of the window drains and hands to `wake`.
     /// A body asks for an `Invalidator` only when the window has one.
     wake: ?*input.Wake = null,
@@ -312,7 +314,14 @@ pub const Options = struct {
 /// Creates a window whose root view is a `Root`. The first frame runs its
 /// body. The app keeps whatever `props` points at alive until `deinit`.
 pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, options: Options) cascade.Styles.Error!Self {
-    var core: Self = .{ .gpa = gpa, .io = io, .renderRootFn = view.Root(Root).render, .keymap = options.keymap, .wake = options.wake };
+    var core: Self = .{
+        .gpa = gpa,
+        .io = io,
+        .renderRootFn = view.Root(Root).render,
+        .keymap = options.keymap,
+        .keyboard = .{ .known = options.actions, .timeout = options.chord_timeout },
+        .wake = options.wake,
+    };
     errdefer core.deinit();
     try accessibility.setWindowName(&core, options.title);
     core.scene.viewport = options.size;
@@ -367,7 +376,7 @@ pub fn deinit(core: *Self) void {
     core.pointer.deinit(gpa);
     for (core.scratch.items) |*tape| tape.deinit(gpa);
     core.scratch.deinit(gpa);
-    core.contexts.deinit(gpa);
+    core.keyboard.deinit(gpa);
     core.overlays.deinit(gpa);
     core.text_fields.deinit(gpa);
     core.lists.deinit(gpa);
@@ -618,13 +627,6 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     return true;
 }
 
-/// The earlier of two times, either of which may be none.
-fn earlier(a: ?Io.Timestamp, b: ?Io.Timestamp) ?Io.Timestamp {
-    const first = a orelse return b;
-    const second = b orelse return first;
-    return if (first.nanoseconds <= second.nanoseconds) first else second;
-}
-
 /// What `update` does after paint for a window that asks for more than a
 /// frame, each bit for one feature, so that a window that asks for none
 /// pays one test for all of them.
@@ -871,6 +873,9 @@ pub fn render(core: *Self) Allocator.Error!void {
     // before they render. Such a move marked them, so a frame that renders
     // nothing has none.
     if (core.focus_change != null) try focus.settle(core);
+    // A body that asks the keymap reads the focus path from here, since its
+    // own tape is half built while it runs.
+    try Keyboard.notePath(core);
     // A frame that failed may have left the entries of the bodies it ran.
     core.kept.clearRetainingCapacity();
     var is_forgetting = core.groups.count() > core.groups.limit;
@@ -1942,11 +1947,11 @@ pub fn Window(comptime Backend: type) type {
         /// it is ready for one.
         pub fn dispatch(window: *@This(), event: input.Event) !void {
             const core = &window.core;
-            const after_action = core.key_took_action;
-            core.key_took_action = false;
+            const press = core.keyboard.takePress();
             switch (event) {
                 .resize => |to| try window.resize(to.size, to.scale),
                 .pointer_move => |to| {
+                    core.keyboard.is_pointer_hidden = false;
                     if (core.scene.has_scroller) try scrollbar.move(core, to) else try Pointer.move(core, to);
                     try tooltip.follow(core, event);
                 },
@@ -1955,6 +1960,7 @@ pub fn Window(comptime Backend: type) type {
                     try tooltip.follow(core, event);
                 },
                 .pointer_button => |button| {
+                    core.keyboard.is_pointer_hidden = false;
                     if (button.pressed) {
                         if (core.overlays.open.items.len == 0 or !try Layer.pressOutside(core, button.position)) {
                             if (!core.scene.has_scroller or !scrollbar.press(core, button.position, button.button)) try Pointer.press(core, button.position, button.button);
@@ -1966,12 +1972,16 @@ pub fn Window(comptime Backend: type) type {
                 },
                 .scroll => |scroll| try Pointer.scroll(core, scroll.position, scroll.delta),
                 .key => |key| if (key.pressed) {
-                    core.key_took_action = try focus.keyDown(core, key.keystroke);
+                    try Keyboard.keyDown(core, key.keystroke, key.repeat);
                     try tooltip.follow(core, event);
                 } else try focus.keyUp(core, key.keystroke),
                 .modifiers => |mods| focus.setModifiers(core, mods),
-                .text => |committed| if (!after_action) try focus.commitText(core, committed),
-                .commit => |committed| try TextInput.commit(core, committed),
+                .keyboard_layout => |layout_now| try Keyboard.setLayout(core, layout_now),
+                .text => |committed| try Keyboard.commitText(core, committed, press),
+                .commit => |committed| {
+                    try TextInput.commit(core, committed);
+                    Keyboard.noteTyping(core);
+                },
                 .preedit => |preedit| try TextInput.setPreedit(core, preedit),
                 .paste => |pasted| try TextInput.paste(core, pasted),
                 .focus => |is_focused| focus.setWindowFocused(core, is_focused),
@@ -2037,6 +2047,7 @@ pub fn Window(comptime Backend: type) type {
         /// the focused field's caret as its blink says, which runs no body.
         pub fn runTimers(window: *@This(), now: Io.Timestamp) !void {
             try timer.runDue(&window.core, now);
+            try Keyboard.runDue(&window.core, now);
             window.core.scene.animations.now = now;
             field.blinkCaret(&window.core);
             if (window.core.after_paint.has_bars) scrollbar.tick(&window.core);
@@ -2054,15 +2065,33 @@ pub fn Window(comptime Backend: type) type {
             if (window.core.styles) |styles| try styles.stepCustomMotions(&window.core);
         }
 
-        /// When the first timer that has a time comes due, the focused
-        /// field's caret next shows or hides, or a scrollbar starts to
-        /// fade, on the clock `runTimers` reads. An app sleeps no longer
-        /// than this.
+        /// When the first timer that has a time comes due, the waiting
+        /// keystrokes of a chord go on, a scrollbar starts to fade, or the
+        /// focused field's caret next shows or hides, on the clock
+        /// `runTimers` reads. An app sleeps no longer than this.
         pub fn nextDeadline(window: *const @This()) ?Io.Timestamp {
-            const due = earlier(timer.nextDeadline(&window.core), scrollbar.nextFade(&window.core));
-            const blink = field.nextBlink(&window.core) orelse return due;
-            const first = due orelse return blink;
-            return if (first.nanoseconds <= blink.nanoseconds) first else blink;
+            const due = earlier(timer.nextDeadline(&window.core), window.core.keyboard.nextDeadline());
+            return earlier(earlier(due, scrollbar.nextFade(&window.core)), field.nextBlink(&window.core));
+        }
+
+        fn earlier(a: ?Io.Timestamp, b: ?Io.Timestamp) ?Io.Timestamp {
+            const first = a orelse return b;
+            const second = b orelse return a;
+            return if (first.nanoseconds <= second.nanoseconds) first else second;
+        }
+
+        /// Takes another keymap, which the window keeps, as it keeps the
+        /// one `Options.keymap` gave. A chord that waits is dropped.
+        pub fn setKeymap(window: *@This(), keymap: []const input.Binding) void {
+            window.core.keymap = keymap;
+            window.core.keyboard.dropWaiting();
+        }
+
+        /// Whether typing into a text field hid the pointer, which shows
+        /// again when it moves. An app tells the platform, as it tells it
+        /// the pointer's shape.
+        pub fn isPointerHidden(window: *const @This()) bool {
+            return window.core.keyboard.is_pointer_hidden;
         }
 
         /// Whether a view waits for the next frame, or a transition is

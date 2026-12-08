@@ -12,6 +12,7 @@ const std = @import("std");
 
 pub const App = @import("app.zig").App;
 pub const CustomValues = @import("CustomValues.zig");
+pub const Keyboard = @import("Keyboard.zig");
 pub const Pointer = @import("Pointer.zig");
 pub const Tape = @import("Tape.zig");
 pub const TextInput = @import("TextInput.zig");

@@ -54,6 +54,12 @@ pointer_serial: u32 = 0,
 cursor_shape: ?*wp.CursorShapeDeviceV1 = null,
 /// What the pointer scrolled since its last frame.
 scroll: geometry.Point = .{},
+/// The pointer was hidden on a compositor with no cursor shape manager,
+/// which leaves it no image until the seat gives it one from the cursor
+/// theme, which it loads then, on a surface of its own.
+is_cursor_themed: bool = false,
+cursor_theme: ?*wl.CursorTheme = null,
+cursor_surface: ?*wl.Surface = null,
 
 keyboard: ?*wl.Keyboard = null,
 /// What the keys mean. Null until the seat first has a keyboard.
@@ -84,6 +90,8 @@ pub fn init(connection: *Connection) Seat {
 pub fn deinit(seat: *Seat) void {
     seat.unbind();
     if (seat.keys) |*keys| keys.deinit();
+    if (seat.cursor_surface) |surface| surface.destroy();
+    if (seat.cursor_theme) |theme| theme.destroy();
     seat.* = undefined;
 }
 
@@ -174,6 +182,7 @@ fn dropPointer(seat: *Seat) void {
     const pointer = seat.pointer orelse return;
     if (seat.cursor_shape) |device| device.destroy();
     seat.cursor_shape = null;
+    seat.is_cursor_themed = false;
     if (pointer.getVersion() >= since.pointer_release) pointer.release() else pointer.destroy();
     seat.pointer = null;
     seat.scroll = .{};
@@ -286,13 +295,59 @@ fn onPointer(seat: *Seat, event: wl.Pointer.Event) void {
     }
 }
 
-/// Gives the pointer the shape `window` wants, if the pointer is over it.
-/// Where the compositor offers no cursor shape manager this does nothing,
-/// and the pointer keeps the image the compositor gave it.
+/// Gives the pointer the shape `window` wants, if the pointer is over it,
+/// or hides it while the window's user types, with `wl_pointer.set_cursor`
+/// and no surface, as the protocol hides a pointer. Where the compositor
+/// offers no cursor shape manager a shape does nothing, and the pointer
+/// keeps the image the compositor gave it, until a hide takes that image
+/// away: from then on the pointer takes its shape's image from the cursor
+/// theme, as a client without the shape protocol shows one.
 pub fn showCursor(seat: *Seat, window: *const Window) void {
     if (seat.pointer_focus != window) return;
-    const device = seat.cursorShape() orelse return;
-    device.setShape(seat.pointer_serial, shapeOf(window.cursor));
+    const pointer = seat.pointer orelse return;
+    const device = seat.cursorShape();
+    if (window.is_cursor_hidden) {
+        if (device == null) seat.is_cursor_themed = true;
+        pointer.setCursor(seat.pointer_serial, null, 0, 0);
+    } else if (device) |shapes| {
+        shapes.setShape(seat.pointer_serial, shapeOf(window.cursor));
+    } else if (seat.is_cursor_themed) {
+        seat.showThemed(pointer, window.cursor);
+    }
+}
+
+/// The size of the cursor theme's images, which is XCursor's default.
+const cursor_size = 24;
+
+/// Gives the pointer the image of `shape` from the default cursor theme,
+/// or the theme's default image where it has none of that name.
+fn showThemed(seat: *Seat, pointer: *wl.Pointer, shape: zui.backend.Cursor) void {
+    const connection = seat.connection;
+    const theme = seat.cursor_theme orelse loaded: {
+        const shm = connection.shm orelse return;
+        seat.cursor_theme = wl.CursorTheme.load(null, cursor_size, shm) catch {
+            log.warn("no cursor theme loads, so the pointer stays hidden until it leaves the window", .{});
+            return;
+        };
+        break :loaded seat.cursor_theme.?;
+    };
+    // The theme names a shape with dashes where the protocol has
+    // underscores: `e-resize` for `e_resize`.
+    var name: [32:0]u8 = @splat(0);
+    const tag = @tagName(shape);
+    for (name[0..@min(tag.len, name.len)], tag[0..@min(tag.len, name.len)]) |*to, from| to.* = if (from == '_') '-' else from;
+    const cursor = theme.getCursor(&name) orelse theme.getCursor("default") orelse theme.getCursor("left_ptr") orelse return;
+    if (cursor.image_count == 0) return;
+    const image = cursor.images[0];
+    const buffer = image.getBuffer() catch |err| return connection.fail(err);
+    const surface = seat.cursor_surface orelse made: {
+        seat.cursor_surface = connection.compositor.?.createSurface() catch |err| return connection.fail(err);
+        break :made seat.cursor_surface.?;
+    };
+    surface.attach(buffer, 0, 0);
+    surface.damage(0, 0, @intCast(image.width), @intCast(image.height));
+    surface.commit();
+    pointer.setCursor(seat.pointer_serial, surface, @intCast(image.hotspot_x), @intCast(image.hotspot_y));
 }
 
 /// The pointer's cursor shape device, made on first use. Null when the seat
@@ -344,6 +399,8 @@ fn onKeyboard(seat: *Seat, event: wl.Keyboard.Event) void {
             seat.serial = enter.serial;
             const target = seat.connection.inputOf(enter.surface);
             seat.setKeyboardFocus(if (target) |found| found.window else null);
+            // Each window keeps the layout it last heard of.
+            seat.pushLayout();
         },
         .leave => {
             seat.repeating = null;
@@ -369,8 +426,10 @@ fn onKeyboard(seat: *Seat, event: wl.Keyboard.Event) void {
         },
         .modifiers => |modifiers| {
             const keys = if (seat.keys) |*keys| keys else return;
+            const group = keys.group;
             keys.updateModifiers(modifiers.mods_depressed, modifiers.mods_latched, modifiers.mods_locked, modifiers.group);
             seat.pushModifiers(keys.modifiers());
+            if (keys.group != group) seat.pushLayout();
         },
         // A held key repeats `rate` times a second, after `delay`
         // milliseconds. A rate of zero turns repeating off.
@@ -389,6 +448,15 @@ fn pushModifiers(seat: *Seat, mods: input.Mods) void {
     if (mods == seat.mods) return;
     seat.mods = mods;
     seat.connection.push(window, .{ .modifiers = mods });
+}
+
+/// Reports the keyboard's layout to the window the keys go to, so that
+/// the text of its shortcuts follows the layout. The event points into the
+/// keyboard, which keeps it until the keymap or the group changes.
+fn pushLayout(seat: *Seat) void {
+    const window = seat.keyboard_focus orelse return;
+    const keys = if (seat.keys) |*keys| keys else return;
+    seat.connection.push(window, .{ .keyboard_layout = keys.keyboardLayout() });
 }
 
 /// Reports a press or a release, and after a press the text it types.
@@ -419,9 +487,10 @@ fn setKeymap(seat: *Seat, format: wl.Keyboard.KeymapFormat, fd: posix.fd_t, size
         return;
     };
     keys.setKeymap(bytes[0..end :0]) catch |err| switch (err) {
-        error.OutOfMemory => seat.connection.fail(error.OutOfMemory),
-        error.InvalidKeymap => log.warn("the keymap does not compile, so keys keep the meaning they had", .{}),
+        error.OutOfMemory => return seat.connection.fail(error.OutOfMemory),
+        error.InvalidKeymap => return log.warn("the keymap does not compile, so keys keep the meaning they had", .{}),
     };
+    seat.pushLayout();
 }
 
 /// The button of a Linux input event code, as linux/input-event-codes.h
@@ -652,4 +721,64 @@ test "a change of the modifiers reaches the window once, and the window the keyb
 
     onKeyboard(seat, .{ .leave = .{ .serial = 0, .surface = window.wl_surface } });
     try std.testing.expectEqual(input.Mods{}, try display_test.expectEvent(&platform, window, .modifiers));
+}
+
+test "the keyboard's layout reaches the window as the keyboard enters it, and again when the group changes" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "layout" });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+    const seat = &platform.connection.seat;
+    if (seat.keys == null) seat.keys = try Keyboard.init(.{});
+    try seat.keys.?.setKeymapFromNames("us,de", ",");
+    var held: wl.Array = .{ .size = 0, .alloc = 0, .data = null };
+    onKeyboard(seat, .{ .enter = .{ .serial = 0, .surface = window.wl_surface, .keys = &held } });
+    try std.testing.expectEqualStrings("English (US)", (try display_test.expectEvent(&platform, window, .keyboard_layout)).name);
+
+    const group: wl.Keyboard.Event = .{ .modifiers = .{ .serial = 0, .mods_depressed = 0, .mods_latched = 0, .mods_locked = 0, .group = 1 } };
+    onKeyboard(seat, group);
+    const german = try display_test.expectEvent(&platform, window, .keyboard_layout);
+    try std.testing.expectEqualStrings("German", german.name);
+    try std.testing.expectEqual(input.Key.char('['), german.standsFor(.char('ü')).?);
+    // The same group again is no change.
+    onKeyboard(seat, group);
+    try display_test.expectNoEvent(&platform, window, .keyboard_layout);
+}
+
+test "caps lock reaches the window as a modifier" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "caps lock" });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+    const seat = try seatWithKeys(&platform, window);
+    const caps_lock = @as(u32, 1) << @intCast(seat.keys.?.layout.?.caps_lock);
+
+    onKeyboard(seat, .{ .modifiers = .{ .serial = 0, .mods_depressed = 0, .mods_latched = 0, .mods_locked = caps_lock, .group = 0 } });
+    try std.testing.expectEqual(input.Mods{ .caps_lock = true }, try display_test.expectEvent(&platform, window, .modifiers));
+}
+
+test "a hidden pointer reaches the compositor while the pointer is over the window" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "hidden" });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+
+    const seat = &platform.connection.seat;
+    if (seat.pointer == null) return error.SkipZigTest;
+    onPointer(seat, .{ .enter = .{ .serial = 0, .surface = window.wl_surface, .surface_x = .fromInt(10), .surface_y = .fromInt(20) } });
+    window.setCursorHidden(true);
+    try std.testing.expect(window.is_cursor_hidden);
+    window.setCursorHidden(false);
+    // A compositor with no cursor shapes gets the pointer back as an image
+    // of the cursor theme on a surface of the seat's.
+    if (platform.connection.cursor_shape_manager == null) {
+        try std.testing.expect(seat.is_cursor_themed);
+        try std.testing.expect(seat.cursor_surface != null);
+    }
+    // The compositor takes both requests without a protocol error.
+    try display_test.drain(&platform);
+    try std.testing.expect(!window.is_cursor_hidden);
 }

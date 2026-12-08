@@ -121,7 +121,8 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
 
 /// Has zig-wayland's scanner write one Zig file for the core protocol and
 /// the ones in `protocols`, and returns it as a module that links
-/// wayland-client. The scanner asks pkg-config where the XML is.
+/// wayland-client and wayland-cursor. The scanner asks pkg-config where the
+/// XML is.
 fn bindings(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) *std.Build.Module {
     const scanner = Scanner.create(b, .{});
     for (protocols) |protocol| scanner.addSystemProtocol(protocol);
@@ -134,5 +135,8 @@ fn bindings(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.
         .optimize = optimize,
     });
     generated.linkSystemLibrary("wayland-client", .{});
+    // The cursor theme that shows a pointer again after a hide, where the
+    // compositor offers no cursor shape manager.
+    generated.linkSystemLibrary("wayland-cursor", .{});
     return generated;
 }
