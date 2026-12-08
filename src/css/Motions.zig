@@ -324,12 +324,12 @@ pub fn deinit(motions: *Motions, gpa: Allocator) void {
 /// ranks the entries of rules inside `@scope`. Inline, so that in a sheet
 /// that declares no motion an element pays the test alone, as
 /// `Window.beginRender` keeps its common path inline.
-pub inline fn resolve(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?Rules.Subject) Allocator.Error!Built {
+pub inline fn resolve(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) Allocator.Error!Built {
     if (motions.reads.len == 0) return .{};
     return motions.resolveReads(gpa, rules, entries, subject);
 }
 
-noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?Rules.Subject) Allocator.Error!Built {
+noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) Allocator.Error!Built {
     var key: Key = .{ .winners = @splat(none), .starting = @splat(none) };
     const winners = &key.winners;
     var ranks: [longhand_count]Rules.Rank = undefined;
@@ -373,7 +373,7 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
 /// `@starting-style` applied as well (css-transitions-2
 /// §defining-before-change-style). What the element sets itself is not
 /// weighed.
-fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []const u32, subject: ?Rules.Subject, winners: *StartingWinners) void {
+fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject, winners: *StartingWinners) void {
     var ranks: [animatable_count]Rules.Rank = undefined;
     var has_any = false;
     for (entries) |entry| {

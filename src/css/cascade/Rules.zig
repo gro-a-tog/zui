@@ -882,9 +882,23 @@ pub const Subject = struct {
 /// keeps, with the proximity of the scoping root for an entry of a rule
 /// inside `@scope` (css-cascade-6 §cascade-proximity). With no subject,
 /// those `ranks` keeps.
-pub fn ranksAt(rules: *const Rules, entry: u32, subject: ?Subject) Ranks {
+///
+/// The cascade asks this for each entry of each element it restyles, and
+/// a sheet with no `@scope` takes the first branch alone, so the function
+/// is inline, as std/bit_set.zig's `capacity` is, and leaves the rest to
+/// `scopedRanksAt`, as std/Io/Writer.zig's `writeByte` leaves a full
+/// buffer to `drain`. That one is never inline, as `Motions.resolveReads`
+/// is not, so that a caller such as `containmentOf` stays small enough to
+/// be inlined in turn. The subject is a pointer, so that a caller builds
+/// it once for an element and no call copies it.
+pub inline fn ranksAt(rules: *const Rules, entry: u32, subject: ?*const Subject) Ranks {
+    if (rules.index.scopes.len == 0) return rules.ranks[entry];
+    return rules.scopedRanksAt(entry, subject);
+}
+
+noinline fn scopedRanksAt(rules: *const Rules, entry: u32, subject: ?*const Subject) Ranks {
     const ranks = rules.ranks[entry];
-    if (rules.index.scopes.len == 0 or rules.index.scopeOf(rules.index.entries[entry].rule) == Index.none) return ranks;
+    if (rules.index.scopeOf(rules.index.entries[entry].rule) == Index.none) return ranks;
     const at = subject orelse return ranks;
     var context: check.Context = .init(at.core, &rules.index);
     const steps = context.proximityOf(entry, at.element) orelse return ranks;

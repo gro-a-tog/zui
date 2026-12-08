@@ -2058,7 +2058,9 @@ pub fn declarePopoverOpen(tape: *Tape, gpa: Allocator, node: u32) Allocator.Erro
 /// Adds `states` to the states of the element at `node`, the last element
 /// appended, as an element that learns them only once it is open declares
 /// them. An element that declared nothing else for selectors gets a record
-/// of its own.
+/// of its own, with no classes and no attributes. It appends that record
+/// itself and leaves `appendSelectable` one caller, which inlines it into
+/// `Ui.appendSelectable`, where every element that declares a class goes.
 pub fn declareStates(tape: *Tape, gpa: Allocator, node: u32, states: Selectable.States) Allocator.Error!void {
     if (states.count() == 0) return;
     const records = tape.selectables.items;
@@ -2066,7 +2068,20 @@ pub fn declareStates(tape: *Tape, gpa: Allocator, node: u32, states: Selectable.
         records[records.len - 1].states.setUnion(states);
         return;
     }
-    try tape.appendSelectable(gpa, node, .none, &.{}, &.{}, states);
+    if (records.len == 0) {
+        tape.classes.clearRetainingCapacity();
+        tape.attributes.clearRetainingCapacity();
+        tape.values.clearRetainingCapacity();
+    }
+    const classes: u32 = @intCast(tape.classes.items.len);
+    const attributes: u32 = @intCast(tape.attributes.items.len);
+    try tape.selectables.append(gpa, .{
+        .node = node,
+        .tag = .none,
+        .states = states,
+        .classes = .{ .start = classes, .end = classes },
+        .attributes = .{ .start = attributes, .end = attributes },
+    });
 }
 
 /// The record of the element at `node`, as an index into `selectables`, or
