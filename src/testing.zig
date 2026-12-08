@@ -22,6 +22,10 @@ pub const Harness = @import("testing/Harness.zig");
 /// `std.testing.checkAllAllocationFailures` checks a function.
 pub const checkFrameAllocationFailures = @import("testing/allocation_failures.zig").checkFrame;
 
+/// Runs a window's tasks, wakes, timers and frames in an order a seed
+/// picks, and `checkSeeds` runs a test under many seeds.
+pub const schedule = @import("testing/schedule.zig");
+
 test Backend {
     comptime backend.check(Backend);
     std.testing.refAllDecls(Backend.Platform);
@@ -34,4 +38,5 @@ test {
     // leaves them out.
     _ = @import("testing/Harness.zig");
     _ = @import("testing/allocation_failures.zig");
+    _ = schedule;
 }
