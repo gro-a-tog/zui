@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* Each box runs its keyframes paused half way through, and each column
+   composes them with the box's own value as animation-composition says
+   (css-animations-2): the first replaces it, the second adds to it, and
+   the third accumulates onto it, which for a length and an opacity is the
+   same as adding. The top row widens from 20 to 100 pixels over a width
+   of 60, so it shows 60, 120 and 120. The middle row moves from 0 to 80
+   pixels right over its own move of 20, so it shows 40, 60 and 60. The
+   bottom row dims to 0.25 over its own opacity of 0.5, so it shows 0.25,
+   0.75 and 0.75. */
+@keyframes widen { from { width: 20px; } to { width: 100px; } }
+@keyframes shift { from { transform: translateX(0px); } to { transform: translateX(80px); } }
+@keyframes dim { from { opacity: 0.25; } to { opacity: 0.25; } }
+.page { width: 400px; height: 300px; padding: 20px; gap: 30px; }
+.row { flex-direction: row; gap: 20px; }
+.cell { width: 120px; height: 60px; background-color: #e5e7eb; }
+.w { width: 60px; height: 60px; background-color: #2563eb; animation: widen 2s linear -1s paused; }
+.t { width: 40px; height: 60px; background-color: #dc2626; transform: translateX(20px); animation: shift 2s linear -1s paused; }
+.o { width: 60px; height: 60px; background-color: #111827; opacity: 0.5; animation: dim 2s linear -1s paused; }
+.add { animation-composition: add; }
+.acc { animation-composition: accumulate; }
+</style>
+<div class="page">
+  <div class="row">
+    <div class="cell"><div class="w"></div></div>
+    <div class="cell"><div class="w add"></div></div>
+    <div class="cell"><div class="w acc"></div></div>
+  </div>
+  <div class="row">
+    <div class="cell"><div class="t"></div></div>
+    <div class="cell"><div class="t add"></div></div>
+    <div class="cell"><div class="t acc"></div></div>
+  </div>
+  <div class="row">
+    <div class="cell"><div class="o"></div></div>
+    <div class="cell"><div class="o add"></div></div>
+    <div class="cell"><div class="o acc"></div></div>
+  </div>
+</div>

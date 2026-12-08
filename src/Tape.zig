@@ -835,6 +835,9 @@ pub const Transform = struct {
     /// The animations it runs through keyframes, which `animation` reads as
     /// it reads `transition`.
     animation: ?*const style.Animation,
+    /// What a sheet's individual transform properties give it, which
+    /// css-transforms-2 §ctm applies before `matrix`.
+    individual: style.Individual = .none,
     /// Written by paint: how the element's plane meets the planes around
     /// it, or `none` when the element draws in the plane around it.
     role: Role = .none,
@@ -881,11 +884,12 @@ pub const Transform = struct {
         };
     }
 
-    /// Whether its transition or its animation moves `transform`, which
-    /// gives the element a plane of its own, at rest too.
+    /// Whether its transition or its animation moves `transform` or an
+    /// individual transform, which gives the element a plane of its own, at
+    /// rest too.
     pub fn movesTransform(transform: *const Transform) bool {
-        if (transform.transition) |transition| if (transition.moves(.transform)) return true;
-        if (transform.animation) |animation| if (animation.sets(.transform)) return true;
+        if (transform.transition) |transition| if (transition.movesPlane()) return true;
+        if (transform.animation) |animation| if (animation.setsPlane()) return true;
         return false;
     }
 };

@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* The top row holds still. Its first box moves 30 pixels right and 10
+   down and then turns, so its move is not turned with it
+   (css-transforms-2 §ctm applies translate, rotate, scale and transform
+   in that order). The second turns, squashes and then moves along its own
+   turned x. The third turns about the top left corner of its content box,
+   which transform-box names, 10 pixels inside its border box.
+
+   A click starts the bottom row, a second of each at an even pace, held
+   500 milliseconds in: the first moves half of its 100 pixels, the second
+   turns 90 of its 180 degrees, and the third scales from 0.5 to 1. Each
+   moves its own property alone. */
+.page { width: 400px; height: 300px; padding: 30px; gap: 70px; }
+.row { flex-direction: row; gap: 60px; }
+.box { width: 60px; height: 60px; background-color: #2563eb; }
+.stripe { width: 60px; height: 15px; background-color: #dc2626; }
+.s0 { translate: 30px 10px; rotate: 30deg; }
+.s1 { rotate: 45deg; scale: 1.5 0.5; transform: translateX(10px); }
+.s2 { padding: 10px; transform-box: content-box; transform-origin: 0 0; rotate: 20deg; }
+.t0 { transition: translate 1s linear; }
+.t1 { transition: rotate 1s linear; }
+.t2 { scale: 0.5; transition: scale 1s linear; }
+.page.on .t0 { translate: 100px; }
+.page.on .t1 { rotate: 180deg; }
+.page.on .t2 { scale: 1.5; }
+</style>
+<meta name="input" content="click 380 280; wait 500">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="row">
+    <div class="box s0"><div class="stripe"></div></div>
+    <div class="box s1"><div class="stripe"></div></div>
+    <div class="box s2"><div class="stripe"></div></div>
+  </div>
+  <div class="row">
+    <div class="box t0"><div class="stripe"></div></div>
+    <div class="box t1"><div class="stripe"></div></div>
+    <div class="box t2"><div class="stripe"></div></div>
+  </div>
+</div>
