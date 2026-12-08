@@ -7,11 +7,6 @@ const zui = @import("zui");
 
 pub const system_fonts = true;
 
-pub const known_difference = "a line whose first letter Liberation Sans kerns with the next, as kaf with lamed in the first and last paragraphs, " ++
-    "stands 0.28 pixels right of WebKit's: HarfBuzz writes the kern of a right-to-left pair into the first glyph's offset as well as its advance, " ++
-    "and bidi.reorderSpans takes a stretch's room from its glyphs' x, offsets included, rather than from their pens " ++
-    "(.audit/probes/edit-finish/README.md, \"A kerned first letter moves a right-to-left line\")";
-
 pub fn declare(ui: *zui.Ui) void {
     const column = ui.open(.{ .padding = .all(10), .gap = 10 });
     defer ui.close(column);

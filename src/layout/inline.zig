@@ -83,12 +83,84 @@ const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
 const wrap = @import("../text/wrap.zig");
 
-/// How a box sits on the line, as CSS's `vertical-align` says.
-pub const VerticalAlign = enum(u8) {
-    baseline,
-    middle,
-    top,
-    bottom,
+/// How a box sits on the line, as CSS's `vertical-align` says (CSS 2.2
+/// §10.8.1, css-inline-3 §4.2): a keyword, or a length or a percentage of
+/// the box's line height that raises its baseline above its parent's. It
+/// is two bytes, so that what holds one, as the cascade's `Style` does,
+/// keeps its size.
+pub const VerticalAlign = bitpack struct(u16) {
+    kind: Kind = .baseline,
+    /// For `length`, the raise in eighths of a logical pixel, and for
+    /// `percent`, in whole percents of the box's line height. Below 0 it
+    /// lowers the box.
+    amount: i12 = 0,
+
+    pub const Kind = enum(u4) {
+        baseline,
+        middle,
+        top,
+        bottom,
+        sub,
+        super,
+        text_top,
+        text_bottom,
+        length,
+        percent,
+    };
+
+    pub const baseline: VerticalAlign = .{};
+    pub const middle: VerticalAlign = .{ .kind = .middle };
+    pub const top: VerticalAlign = .{ .kind = .top };
+    pub const bottom: VerticalAlign = .{ .kind = .bottom };
+    pub const sub: VerticalAlign = .{ .kind = .sub };
+    pub const super: VerticalAlign = .{ .kind = .super };
+    pub const text_top: VerticalAlign = .{ .kind = .text_top };
+    pub const text_bottom: VerticalAlign = .{ .kind = .text_bottom };
+
+    /// The most a length raises or lowers a box, in logical pixels.
+    pub const max_length = @as(f32, std.math.maxInt(i12)) / length_steps;
+    const length_steps = 8;
+
+    /// A raise of `pixels` logical pixels, to the nearest eighth and no
+    /// further than `max_length` either way.
+    pub fn length(pixels: f32) VerticalAlign {
+        const steps = std.math.clamp(@round(pixels * length_steps), std.math.minInt(i12), std.math.maxInt(i12));
+        return .{ .kind = .length, .amount = @intFromFloat(steps) };
+    }
+
+    /// A raise of `percents` percent of the box's line height, to the
+    /// nearest whole percent.
+    pub fn percent(percents: f32) VerticalAlign {
+        const steps = std.math.clamp(@round(percents), std.math.minInt(i12), std.math.maxInt(i12));
+        return .{ .kind = .percent, .amount = @intFromFloat(steps) };
+    }
+
+    /// Whether it puts the box against an edge of the line box, as `top`
+    /// and `bottom` do, rather than against its parent's baseline.
+    pub fn isLineEdge(vertical_align: VerticalAlign) bool {
+        return vertical_align.kind == .top or vertical_align.kind == .bottom;
+    }
+
+    /// How far below its parent's baseline it puts the baseline of a box
+    /// whose layout bounds reach `own` from that baseline, with y growing
+    /// downward, in device pixels at `scale`. `line_height` is the box's
+    /// line height, which a percentage is of. `sub` and `super` move it by
+    /// a fifth and a third of its parent's font size and a pixel more, as
+    /// WebKit moves them. Asserts that it puts the box against its
+    /// parent's baseline.
+    pub fn shiftIn(vertical_align: VerticalAlign, parent: Box, own: [2]f32, line_height: f32, scale: f32) f32 {
+        return switch (vertical_align.kind) {
+            .baseline => 0,
+            .middle => -(parent.x_height / 2 + (own[0] + own[1]) / 2),
+            .sub => parent.size / 5 + scale,
+            .super => -(parent.size / 3 + scale),
+            .text_top => -parent.ascent - own[0],
+            .text_bottom => parent.descent - own[1],
+            .length => -@as(f32, @floatFromInt(vertical_align.amount)) / length_steps * scale,
+            .percent => -@as(f32, @floatFromInt(vertical_align.amount)) / 100 * line_height,
+            .top, .bottom => unreachable,
+        };
+    }
 };
 
 /// Where a line goes within the paragraph's width, as CSS's `text-align`
@@ -300,6 +372,8 @@ pub const Box = struct {
     descent: f32,
     line_height: f32,
     x_height: f32,
+    /// Its font size, which `sub` and `super` move the boxes inside it by.
+    size: f32 = 0,
     /// Its border and padding on each side, which the content area grows by
     /// to make a fragment's border box.
     padding: geometry.Edges = .{},
@@ -345,6 +419,13 @@ pub const Content = struct {
     levels: []const bidi.Level = &.{},
     /// The paragraph's level: odd when it reads right to left.
     base_level: bidi.Level = 0,
+    /// For each glyph when the paragraph has levels, or nothing: how far
+    /// it stands off its pen, its `x` less the pen. The stack's offset of a
+    /// glyph shaped right to left counts against its pen.
+    offsets: []const f32 = &.{},
+    /// Device pixels for each logical pixel, which a `vertical-align` of a
+    /// length is given in.
+    scale: f32 = 1,
 
     fn isRightToLeft(content: Content) bool {
         return content.base_level & 1 == 1;
@@ -735,17 +816,14 @@ pub const Lines = struct {
             if (!is_present[b]) continue;
             const parent = boxes[box.parent];
             const own = box.bounds();
-            switch (box.vertical_align) {
-                .baseline, .middle => {
-                    shifts[b] = shifts[box.parent];
-                    if (box.vertical_align == .middle) shifts[b] -= parent.x_height / 2 + (own[0] + own[1]) / 2;
-                    roots[b] = roots[box.parent];
-                },
-                .top, .bottom => {
-                    shifts[b] = 0;
-                    roots[b] = @intCast(b);
-                    extents[b] = .{ 0, 0 };
-                },
+            if (box.vertical_align.isLineEdge()) {
+                shifts[b] = 0;
+                roots[b] = @intCast(b);
+                extents[b] = .{ 0, 0 };
+            } else {
+                shifts[b] = shifts[box.parent];
+                if (box.vertical_align.kind != .baseline) shifts[b] += box.vertical_align.shiftIn(parent, own, box.line_height, content.scale);
+                roots[b] = roots[box.parent];
             }
             grow(&extents[roots[b]], shifts[b] + own[0], shifts[b] + own[1]);
         }
@@ -758,21 +836,16 @@ pub const Lines = struct {
             }
             const parent = boxes[unit.box];
             const base = shifts[unit.box];
-            // The shift of an atomic inline is that of its own baseline.
-            switch (unit.vertical_align) {
-                .baseline => {
-                    shifts[at] = base;
-                    roots[at] = roots[unit.box];
-                },
-                .middle => {
-                    shifts[at] = base - parent.x_height / 2 - unit.height / 2 + unit.ascent;
-                    roots[at] = roots[unit.box];
-                },
-                .top, .bottom => {
-                    shifts[at] = 0;
-                    roots[at] = @intCast(at);
-                    extents[at] = .{ 0, 0 };
-                },
+            // The shift of an atomic inline is that of its own baseline. It
+            // takes the line height of the box it is in.
+            if (unit.vertical_align.isLineEdge()) {
+                shifts[at] = 0;
+                roots[at] = @intCast(at);
+                extents[at] = .{ 0, 0 };
+            } else {
+                shifts[at] = base;
+                if (unit.vertical_align.kind != .baseline) shifts[at] += unit.vertical_align.shiftIn(parent, .{ -unit.ascent, unit.height - unit.ascent }, parent.line_height, content.scale);
+                roots[at] = roots[unit.box];
             }
             grow(&extents[roots[at]], shifts[at] - unit.ascent, shifts[at] - unit.ascent + unit.height);
         }
@@ -787,7 +860,7 @@ pub const Lines = struct {
             if (!lines.isAlignRoot(content, r, line.*)) continue;
             const height = extents[r][1] - extents[r][0];
             if (low - high >= height) continue;
-            if (alignOf(content, r) == .top) low = high + height else high = low - height;
+            if (alignOf(content, r).kind == .top) low = high + height else high = low - height;
         }
         line.height = low - high;
         line.baseline = -high;
@@ -796,7 +869,7 @@ pub const Lines = struct {
         places = on.places(boxes.len);
         while (places.next()) |r| {
             if (!lines.isAlignRoot(content, r, line.*)) continue;
-            const offset = if (alignOf(content, r) == .top) high - extents[r][0] else low - extents[r][1];
+            const offset = if (alignOf(content, r).kind == .top) high - extents[r][0] else low - extents[r][1];
             extents[r] = .{ offset, offset };
         }
     }
@@ -962,8 +1035,15 @@ pub const Lines = struct {
             x.* = position.x;
             advance.* = glyph.advance;
         }
-        LineCache.lineLevels(content.text, glyphs[line.first..line.end], content.levels[line.first..line.end], content.base_level, lines.row_levels.items);
+        const shaped = content.levels[line.first..line.end];
+        LineCache.lineLevels(content.text, glyphs[line.first..line.end], shaped, content.base_level, lines.row_levels.items);
+        // Each stretch turns within the room of its glyphs' pens, and each
+        // glyph then takes its offset back, as `LineCache.reorderRow` does
+        // for a line with no edges between its glyphs.
+        const offsets = content.offsets[line.first..line.end];
+        for (xs, offsets) |*x, offset| x.* -= offset;
         bidi.reorderSpans(lines.row_levels.items, xs, lines.row_advances.items);
+        for (xs, offsets, shaped) |*x, offset, level| x.* += if (level & 1 == 1) -offset else offset;
         var hang: f32 = 0;
         if (content.isRightToLeft()) {
             for (glyphs[contentEnd(content, line)..line.end]) |glyph| hang += glyph.advance;
@@ -1298,6 +1378,10 @@ pub const Shaped = struct {
     /// paragraph's level.
     levels: std.ArrayList(bidi.Level) = .empty,
     base_level: bidi.Level = 0,
+    /// As `Content.offsets`, which the builder keeps when it is asked to.
+    offsets: std.ArrayList(f32) = .empty,
+    /// Device pixels for each logical pixel, as `Content.scale`.
+    scale: f32 = 1,
 
     pub const empty: Shaped = .{};
 
@@ -1309,6 +1393,7 @@ pub const Shaped = struct {
         shaped.boxes.deinit(gpa);
         shaped.breaks.deinit(gpa);
         shaped.levels.deinit(gpa);
+        shaped.offsets.deinit(gpa);
         shaped.* = undefined;
     }
 
@@ -1321,6 +1406,7 @@ pub const Shaped = struct {
         shaped.boxes.clearRetainingCapacity();
         shaped.breaks.clearRetainingCapacity();
         shaped.levels.clearRetainingCapacity();
+        shaped.offsets.clearRetainingCapacity();
         shaped.base_level = 0;
     }
 
@@ -1334,6 +1420,8 @@ pub const Shaped = struct {
             .breaks = shaped.breaks.items,
             .levels = shaped.levels.items,
             .base_level = shaped.base_level,
+            .offsets = shaped.offsets.items,
+            .scale = shaped.scale,
         };
     }
 };
@@ -1375,6 +1463,9 @@ pub const Builder = struct {
     /// The pen before the start edges since the last glyph, where a line
     /// that ends before the next glyph has its end.
     open_pen: ?f32 = null,
+    /// Whether to keep each glyph's offset in `Shaped.offsets`, which a
+    /// paragraph with levels needs to reorder its lines.
+    keeps_offsets: bool = false,
 
     /// Appends the glyphs of an item that starts at byte `offset` of the
     /// text, as the stack shaped them.
@@ -1434,6 +1525,18 @@ pub const Builder = struct {
         builder.pen = pen;
         builder.content_end = content_end;
         builder.open_pen = open_pen;
+        if (builder.keeps_offsets) try keepOffsets(shaped, gpa, glyphs);
+    }
+
+    /// Appends how far each of `glyphs`, an item as the stack shaped it,
+    /// stands off its pen. An edge moves the pen and the glyph alike.
+    fn keepOffsets(shaped: *Shaped, gpa: Allocator, glyphs: []const text.ShapedGlyph) Allocator.Error!void {
+        const offsets = try shaped.offsets.addManyAsSlice(gpa, glyphs.len);
+        var pen: f32 = 0;
+        for (glyphs, offsets) |glyph, *offset| {
+            offset.* = glyph.x - pen;
+            pen += glyph.advance;
+        }
     }
 
     /// Gives `unit` the glyphs from `glyph_first` to `glyph_end`, which
@@ -1830,7 +1933,7 @@ pub const Scratch = struct {
     pub fn placeOf(scratch: *const Scratch, node: u32) u32 {
         const found = std.sort.binarySearch(Tape.InlineAlign, scratch.alignments.items, node, orderAlignment) orelse return 0;
         const record = scratch.alignments.items[found];
-        return @backingInt(record.vertical_align) | (@as(u32, @backingInt(record.unicode_bidi)) << 8);
+        return @backingInt(record.vertical_align) | (@as(u32, @backingInt(record.unicode_bidi)) << 16);
     }
 
     /// Whether element `n` of `tape` is a float or an atomic inline among

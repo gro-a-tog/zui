@@ -2292,6 +2292,12 @@ fn paintOwn(
             .box => {},
             .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
             .text => {
+                // A text that layout cut around floats is cut so again for
+                // its paint, and its line is put back for other texts after.
+                const around = text_element.aroundOf(tape, n);
+                const index = nodes.items(.payload)[n];
+                if (around) |areas| try text_element.cutAround(system, gpa, tape, index, rect, frame, scene.scale, areas);
+                defer if (around != null) text_element.forgetAround(system, tape, index);
                 var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) };
                 const in_float = isInParagraphFloat(tape, n);
                 const text_rect = if (tape.decorations != null or tape.text_shadows != null)

@@ -23,8 +23,9 @@
 //! its widths are known, placing each float and each block in turn and
 //! laying the paragraphs out around the floats before them, and
 //! src/layout/inline.zig cuts each line box in the room `room` leaves it.
-//! A text written straight into a block cuts every line at one width, so
-//! the walk narrows it to the room beside all its lines.
+//! A text written straight into a block has each of its rows cut in the
+//! room beside it by src/text/element.zig, which `Scratch.texts` keeps for
+//! paint.
 //!
 //! The functions over a list of areas take a slice and are O(n) in it, as
 //! `std.mem.min` and `std.mem.max` are. `Scratch` is modelled on
@@ -218,10 +219,51 @@ pub const Scratch = struct {
     /// The paragraph that took the floats last, as an index into the
     /// paragraphs its tape declares.
     heard: u32 = 0,
+    /// The texts that no paragraph holds and that the last layout of the
+    /// tape cut around the floats beside them, by element of the tape, each
+    /// with the floats from the corner of its content box in device pixels
+    /// in `text_areas`, so that paint cuts each again as layout did.
+    texts: std.ArrayList(Text) = .empty,
+    text_areas: std.ArrayList(Area) = .empty,
+
+    /// A text that layout cut around floats: its element, and its floats as
+    /// a stretch of `text_areas`.
+    pub const Text = struct {
+        node: u32,
+        first: u32,
+        end: u32,
+    };
 
     /// The floats of the walk inside the others.
     pub fn current(scratch: *const Scratch) []const Area {
         return scratch.areas.items[scratch.first..];
+    }
+
+    /// Notes that text `node` is cut around `areas`, over what an earlier
+    /// note of the same layout said of it.
+    pub fn noteText(scratch: *Scratch, gpa: Allocator, node: u32, areas: []const Area) Allocator.Error!void {
+        try scratch.texts.ensureUnusedCapacity(gpa, 1);
+        try scratch.text_areas.appendSlice(gpa, areas);
+        const end: u32 = @intCast(scratch.text_areas.items.len);
+        scratch.texts.appendAssumeCapacity(.{ .node = node, .first = end - @as(u32, @intCast(areas.len)), .end = end });
+    }
+
+    /// The floats that the last layout cut text `node` around, or null
+    /// when it cut the text at one width. O(n) in the texts it cut around.
+    pub fn textAreas(scratch: *const Scratch, node: u32) ?[]const Area {
+        var i = scratch.texts.items.len;
+        while (i > 0) {
+            i -= 1;
+            const text = scratch.texts.items[i];
+            if (text.node == node) return scratch.text_areas.items[text.first..text.end];
+        }
+        return null;
+    }
+
+    /// Forgets the texts cut around floats, as a layout of the tape starts.
+    pub fn forgetTexts(scratch: *Scratch) void {
+        scratch.texts.clearRetainingCapacity();
+        scratch.text_areas.clearRetainingCapacity();
     }
 
     pub fn deinit(scratch: *Scratch, gpa: Allocator) void {
@@ -230,6 +272,8 @@ pub const Scratch = struct {
         scratch.offsets.deinit(gpa);
         scratch.widths.deinit(gpa);
         scratch.asked.deinit(gpa);
+        scratch.texts.deinit(gpa);
+        scratch.text_areas.deinit(gpa);
         scratch.* = undefined;
     }
 };
@@ -442,14 +486,15 @@ test "a text written straight into a block stands beside a float, and one with n
         defer window.deinit();
         try window.frame();
         // The 70 beside the float holds "aaa bbb", and "ccc" wraps to a
-        // second line, which the float still stands beside.
+        // second line, which the float still stands beside. The text's box
+        // takes the whole width, and each row starts beside the float.
         const corners = try glyphCorners(&window);
         defer testing.allocator.free(corners);
         try testing.expectEqualSlices([2]f32, &.{
             .{ 30, 0 },  .{ 38, 0 },  .{ 46, 0 },  .{ 62, 0 }, .{ 70, 0 }, .{ 78, 0 },
             .{ 30, 16 }, .{ 38, 16 }, .{ 46, 16 },
         }, corners);
-        try testing.expectEqual(Rect{ .x = 30, .w = 70, .h = 32 }, rectsOf(&window)[2]);
+        try testing.expectEqual(Rect{ .w = 100, .h = 32 }, rectsOf(&window)[2]);
     }
     {
         var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declarePlainBelow), .{}, .{});
@@ -459,6 +504,28 @@ test "a text written straight into a block stands beside a float, and one with n
         try testing.expectEqual(Rect{ .y = 20, .w = 100, .h = 16 }, rectsOf(&window)[2]);
         try testing.expectEqual(36, rectsOf(&window)[0].h);
     }
+}
+
+fn declarePlainUnder(ui: *Ui) void {
+    ui.close(ui.open(box(30, 20, .{ .float = .left })));
+    ui.write("aaa bbb ccc ddd eee fff ggg", .{ .wrap = .words });
+}
+
+test "a text written straight into a block cuts each row in the room beside it, and the rows below the float take the whole width (CSS 2.2 9.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declarePlainUnder), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    // The float ends at 20, so the rows at 0 and 16 have the 70 beside it,
+    // and the row at 32 has all 100, which holds "eee fff ggg".
+    const corners = try glyphCorners(&window);
+    defer testing.allocator.free(corners);
+    try testing.expectEqualSlices([2]f32, &.{
+        .{ 30, 0 },  .{ 38, 0 },  .{ 46, 0 },  .{ 62, 0 },  .{ 70, 0 },  .{ 78, 0 },
+        .{ 30, 16 }, .{ 38, 16 }, .{ 46, 16 }, .{ 62, 16 }, .{ 70, 16 }, .{ 78, 16 },
+        .{ 0, 32 },  .{ 8, 32 },  .{ 16, 32 }, .{ 32, 32 }, .{ 40, 32 }, .{ 48, 32 },
+        .{ 64, 32 }, .{ 72, 32 }, .{ 80, 32 },
+    }, corners);
+    try testing.expectEqual(Rect{ .w = 100, .h = 48 }, rectsOf(&window)[2]);
 }
 
 fn declareOwnFloat(ui: *Ui) void {
