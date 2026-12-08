@@ -31,6 +31,7 @@ const scene = @import("scene.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const text_decoration = @import("scene/text_decoration.zig");
+const text_shadow = @import("scene/text_shadow.zig");
 const Core = @import("Window.zig");
 
 /// What the pointer and the keyboard are doing to one element.
@@ -304,6 +305,7 @@ fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
         }
     }
     if (tape.decorations != null) changed = tintLines(core, tape, segment, node, node, state) or changed;
+    if (tape.text_shadows != null) changed = tintShadows(core, tape, segment, node, node, state, null, .tint) or changed;
     if (changed) segment.generation +%= 1;
     return changed;
 }
@@ -328,6 +330,40 @@ noinline fn tintLines(core: *const Core, tape: *const Tape, segment: *scene.Segm
         const color = lookColorFrom(core, tape, element, source, looked, state) orelse text_decoration.restColor(tape, drawn.decor, drawn.text);
         changed = drawn.recolor(segment.records.items, color, alphaOf(tape, drawn.text)) or changed;
     }
+    return changed;
+}
+
+/// What `tintShadows` rewrites the shadows for: a look's color, which
+/// reaches the texts that take their color from the element whose look
+/// changed, or an opacity, which reaches every text inside it.
+const Reach = enum { tint, fade };
+
+/// Rewrites the records of the shadows that the texts inside element
+/// `node` of `tape` cast, as `tintInside`, `tintMounted` and `fadeInside`
+/// rewrite those texts: each in its own color or, for `currentcolor`, in
+/// the color its text shows now, with element `looked` in `state` and
+/// `around` what a slot hands the view, and each faded by the opacity
+/// around its text. With `reach` at `tint`, it passes over a text that
+/// takes its color from an element inside `node`. After the walk of the
+/// elements, and out of line, as `tintLines` is, so that a tape whose texts
+/// cast no shadow pays one test for them and none at each text. Returns
+/// whether a record changed, after it moved the segment's generation on.
+noinline fn tintShadows(core: *const Core, tape: *const Tape, segment: *scene.Segment, node: u32, looked: u32, state: State, around: ?Color, comptime reach: Reach) bool {
+    const nodes = tape.nodes.slice();
+    const end = nodes.items(.end)[node];
+    var changed = false;
+    for (tape.text_shadows.?.drawn.items) |drawn| {
+        if (drawn.text <= node or drawn.text >= end) continue;
+        const run = tape.texts.items[nodes.items(.payload)[drawn.text]];
+        if (reach == .tint and run.color_source > node) continue;
+        const color = lookColor(core, tape, drawn.text, run.color_source, looked, state) orelse around orelse run.color;
+        changed = text_shadow.recolorRange(segment.records.items, drawn.first, drawn.end, drawn.color orelse color, alphaOf(tape, drawn.text)) or changed;
+    }
+    // A shadow reaches past the record of the element whose look changed,
+    // which is all that `Window.damageLooks` damages for a look. A second
+    // move of the generation says that something else rewrote the segment
+    // too, so that it damages the segment whole, the shadows among it.
+    if (changed) segment.generation +%= 1;
     return changed;
 }
 
@@ -421,6 +457,7 @@ fn tintMounted(core: *Core, row: u32, around: ?Color) bool {
             },
         }
     }
+    if (tape.text_shadows != null) changed = tintShadows(core, tape, segment, 0, 0, stateOf(core, nodes.items(.key)[0]), around, .tint) or changed;
     if (changed) segment.generation +%= 1;
     return changed;
 }
@@ -491,6 +528,7 @@ pub fn fadeInside(core: *Core, index: u32, node: u32) bool {
         }
     }
     if (tape.decorations != null) changed = tintLines(core, tape, segment, node, none, .{}) or changed;
+    if (tape.text_shadows != null) changed = tintShadows(core, tape, segment, node, none, .{}, null, .fade) or changed;
     if (changed) segment.generation +%= 1;
     return true;
 }
