@@ -90,7 +90,11 @@ def build(commit, patch=None):
     subprocess.run(["tar", "-x", "-C", tree], stdin=archive.stdout, check=True)
     if archive.wait() != 0:
         raise SystemExit(f"compare.py: git archive {sha} failed")
-    if patch and subprocess.run(["git", "apply", os.path.abspath(patch)], cwd=tree).returncode != 0:
+    # The tree lies inside the checkout, and git apply run inside a
+    # repository skips, without a word, each path outside the directory it
+    # runs in. With the repository out of its reach it patches the tree.
+    outside = dict(os.environ, GIT_CEILING_DIRECTORIES=home)
+    if patch and subprocess.run(["git", "apply", os.path.abspath(patch)], cwd=tree, env=outside).returncode != 0:
         raise SystemExit(f"compare.py: {patch} does not apply to {sha}")
     print(f"compare.py: building zui-bench of {short}", file=sys.stderr)
     with open(os.path.join(home, "build.log"), "w") as log:
