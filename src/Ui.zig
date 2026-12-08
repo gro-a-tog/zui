@@ -1913,7 +1913,7 @@ pub fn knownActions(ui: *const Ui) []const input.Known {
 /// focus moves, so a palette asks once as it opens.
 pub fn isActionAvailable(ui: *Ui, action: input.Action) bool {
     if (ui.err != null) return false;
-    return Keyboard.isAvailable(ui.core, action) catch |err| {
+    return Keyboard.isAvailable(ui.core, action, ui.mode != .event) catch |err| {
         ui.err = err;
         return false;
     };
@@ -1927,7 +1927,7 @@ pub fn isActionAvailable(ui: *Ui, action: input.Action) bool {
 pub fn shortcut(ui: *Ui, action: input.Action) ?input.Shortcut {
     if (ui.err != null) return null;
     ui.watchWindow(.{ .window = true });
-    return Keyboard.shortcutOf(ui.core, action) catch |err| {
+    return Keyboard.shortcutOf(ui.core, action, ui.mode != .event) catch |err| {
         ui.err = err;
         return null;
     };

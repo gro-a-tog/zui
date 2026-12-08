@@ -819,6 +819,9 @@ pub fn render(core: *Self) Allocator.Error!void {
     // before they render. Such a move marked them, so a frame that renders
     // nothing has none.
     if (core.focus_change != null) try focus.settle(core);
+    // A body that asks the keymap reads the focus path from here, since its
+    // own tape is half built while it runs.
+    try Keyboard.notePath(core);
     // A frame that failed may have left the entries of the bodies it ran.
     core.kept.clearRetainingCapacity();
     var is_forgetting = core.groups.count() > core.groups.limit;
