@@ -50,8 +50,9 @@ pub fn deinit(stack: *Text) void {
 pub fn matchFont(stack: *Text, font: text.Font) error{}!text.FontId {
     stack.match_calls += 1;
     const family: u16 = @truncate(@backingInt(font.family));
+    // The regular weight is 0, so that the default font is face 0.
     const weight: u16 = @backingInt(font.weight);
-    return @fromBackingInt((family << 3) | (weight << 1) | @intFromBool(font.italic));
+    return @fromBackingInt((family << 9) | (weight << 1) | @intFromBool(font.italic));
 }
 
 /// The ascent is three quarters of the size and the descent is the rest, so

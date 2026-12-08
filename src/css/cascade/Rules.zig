@@ -360,6 +360,8 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                 needs.insert(.color);
             } else if (property == .font_size and (tokenizer.eqlKeyword(raw, "smaller") or tokenizer.eqlKeyword(raw, "larger"))) {
                 needs.insert(.font);
+            } else if (property == .font_weight and (tokenizer.eqlKeyword(raw, "bolder") or tokenizer.eqlKeyword(raw, "lighter"))) {
+                needs.insert(.font);
             },
             .function => if (tokenizer.eqlKeyword(raw[0 .. raw.len - 1], "var")) needs.insert(.customs),
             else => {},
@@ -1220,14 +1222,9 @@ const Builder = struct {
         if (value.len == 1 and value[0].tag == .ident) {
             const word = value[0].loc.slice(b.sheet.source);
             if (Style.Value.keyword(word)) |keyword| return .{ .keyword = keyword };
-            // `bolder` and `lighter` step from the inherited weight by the
-            // table of css-fonts-4 §relative-weights, which takes each of
-            // zui's weights, 400 to 700, to 700 and to 400.
-            if (std.mem.eql(u8, mapping.property, "font-weight")) {
-                if (tokenizer.eqlKeyword(word, "bolder")) return .{ .keyword = .{ .weight = .bold } };
-                if (tokenizer.eqlKeyword(word, "lighter")) return .{ .keyword = .{ .weight = .regular } };
-            }
+            // `bolder` and `lighter` step from the inherited weight, and
             // `smaller` and `larger` are of the parent's font size.
+            if (std.mem.eql(u8, mapping.property, "font-weight") and needsOf(value, b.sheet.source, .font_weight).count() != 0) return .contextual;
             if (std.mem.eql(u8, mapping.property, "font-size") and needsOf(value, b.sheet.source, .font_size).count() != 0) return .contextual;
         }
         if (css_values.hasVar(value, b.sheet.source)) return .contextual;

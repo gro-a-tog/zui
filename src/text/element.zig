@@ -481,7 +481,10 @@ fn shapeParagraph(
     }
     kept.is_shaped = false;
     kept.limit = std.math.nan(f32);
-    try buildParagraph(system, gpa, tape, paragraphs, p, scale);
+    // Out of line: it runs only when the paragraph changed, and inlined it
+    // left the comparison above too few registers, which cost a paragraph
+    // that did not change about twenty-five instructions a frame.
+    try @call(.never_inline, buildParagraph, .{ system, gpa, tape, paragraphs, p, scale });
     kept.inputs.clearRetainingCapacity();
     var note: Note = .{ .gpa = paragraphs.gpa, .inputs = &kept.inputs };
     visitInputs(tape, paragraphs, p, scale, &note);
@@ -663,7 +666,9 @@ pub fn boxMetrics(system: anytype, gpa: Allocator, run: Tape.Text, scale: f32) @
         .parent = 0,
         .ascent = ascent,
         .descent = descent,
-        .line_height = lineHeightOf(run, scale, ascent + descent + @round(metrics.line_gap)),
+        // A line height the run states grows with the text scale, as
+        // its font does.
+        .line_height = lineHeightOf(run, scale * system.text_scale, ascent + descent + @round(metrics.line_gap)),
         .x_height = try system.xHeight(gpa, run.font, px),
         .size = px,
         .first = 0,
@@ -755,7 +760,7 @@ fn buildParagraph(
                     .box = box,
                     .first = 0,
                     .end = 0,
-                    .size = text.GlyphKey.sizeFromPixels(run.size * scale),
+                    .size = system.keySize(run.size * scale),
                     .ascent = metrics.ascent,
                     .descent = metrics.descent,
                     .line_height = metrics.line_height,

@@ -472,6 +472,13 @@ pub fn count(cache: *const LineCache) usize {
     return cache.index.count();
 }
 
+/// Evicts every line, which a window needs when a font may now find another
+/// face. The cache keeps its room, as `clearRetainingCapacity` of std's
+/// hash map does, and a reference to a line it held is to no line.
+pub fn clearRetainingCapacity(cache: *LineCache, gpa: Allocator) void {
+    while (cache.oldest != none) cache.evict(gpa, cache.oldest);
+}
+
 /// Whether `ref` is to a line the cache still holds. It marks nothing as
 /// used.
 pub fn isLive(cache: *const LineCache, ref: text.LineRef) bool {

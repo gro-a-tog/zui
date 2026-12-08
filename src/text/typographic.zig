@@ -293,7 +293,7 @@ pub noinline fn splitUnits(
         if (unit.pseudo == .none or unit.is_atomic) continue;
         const run = runOf(tape, declared, firsts, unit.*);
         const metrics = try element.boxMetrics(system, gpa, run, scale);
-        unit.size = text.GlyphKey.sizeFromPixels(run.size * scale);
+        unit.size = system.keySize(run.size * scale);
         unit.ascent = metrics.ascent;
         unit.descent = metrics.descent;
         unit.line_height = metrics.line_height;
@@ -360,7 +360,7 @@ fn floatLetter(
     const glyphs = system.lines.at(ref).glyphs;
     if (glyphs.len == 0) return;
     try typographic.letter_glyphs.appendSlice(own_gpa, glyphs);
-    typographic.letter_size = text.GlyphKey.sizeFromPixels(px);
+    typographic.letter_size = system.keySize(px);
     var advance: f32 = 0;
     for (glyphs) |glyph| advance += glyph.advance;
     const metrics = try element.boxMetrics(system, gpa, run, scale);
@@ -867,7 +867,7 @@ test "a first letter takes its family, its spacing and its case, and the rest of
     const paragraphs = tape.paragraphScratch().?;
     const declared = paragraphs.declared.items[0];
     const firsts = paragraphs.firstsOf(declared.node).?;
-    try testing.expectEqual(text.Family.serif, runOf(tape, declared, firsts, units[0]).font.family);
+    try testing.expectEqual(text.Family.list(&.{ .{ .name = "Nowhere" }, .{ .generic = .serif } }), runOf(tape, declared, firsts, units[0]).font.family);
     try testing.expectEqual(text.Family.sans, runOf(tape, declared, firsts, units[1]).font.family);
     const glyphs = kept.shaped.glyphs.items;
     try testing.expectEqual(8, glyphs[1].x - glyphs[0].x);

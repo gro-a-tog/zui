@@ -8,15 +8,17 @@
 //! `/org/freedesktop/portal/desktop`:
 //!
 //! - `Settings.ReadAll` and `ReadOne` with the values of
-//!   `org.freedesktop.appearance` it holds,
+//!   `org.freedesktop.appearance` it holds, and the text scale of
+//!   `org.gnome.desktop.interface` once one is set,
 //! - `FileChooser.OpenFile` and `SaveFile` with the path of a request, then
 //!   `Request.Response` from that path with the answer it holds,
 //! - `OpenURI.OpenURI` the same way, with an answer of success,
 //!
 //! and, on the interface `control_interface`, the calls that a test or a
 //! person with `dbus-send` makes to change what it holds: `SetColorScheme`,
-//! `SetContrast` and `SetReducedMotion` with a `u`, and `SetAccentColor`
-//! with three `d`, each of which sends `Settings.SettingChanged`;
+//! `SetContrast` and `SetReducedMotion` with a `u`, `SetAccentColor`
+//! with three `d`, and `SetTextScale` with a `d`, each of which sends
+//! `Settings.SettingChanged`;
 //! `SetAnswer` with a `u` and an `as`, the code and the URIs of the next
 //! dialogs' answers; and `Quit`, which ends `serve`. It writes a line for
 //! each call it answers to `log`, and to `out` when it has one.
@@ -45,6 +47,10 @@ pub const Portal = struct {
     contrast: u32 = 0,
     reduced_motion: ?u32 = null,
     accent_color: ?[3]f64 = null,
+    /// The `text-scaling-factor` of `org.gnome.desktop.interface` it says,
+    /// or null to leave that namespace out, as a portal of another desktop
+    /// does.
+    text_scale: ?f64 = null,
     /// The code of the next dialogs' answers, 0 for success and 1 for
     /// cancelled, and the URIs a success gives.
     answer_code: u32 = 0,
@@ -150,6 +156,16 @@ pub const Portal = struct {
             try connection.out.beginStruct();
             try connection.out.writeString(settings.namespace);
             try portal.writeAppearance();
+            if (portal.text_scale) |scale| {
+                try connection.out.beginStruct();
+                try connection.out.writeString(settings.interface_namespace);
+                const keys = try connection.out.beginArray(.dict_entry_begin);
+                try connection.out.beginStruct();
+                try connection.out.writeString("text-scaling-factor");
+                try connection.out.beginVariant("d");
+                try connection.out.writeDouble(scale);
+                connection.out.endArray(keys);
+            }
             connection.out.endArray(namespaces);
             try connection.send();
             try portal.note("ReadAll", .{});
@@ -188,6 +204,18 @@ pub const Portal = struct {
             portal.accent_color = channels;
             try portal.replyEmpty(call);
             try portal.sendChanged("accent-color");
+        } else if (call.isCall(control_interface, "SetTextScale")) {
+            var body = call.decoder();
+            const scale = try body.readDouble();
+            portal.text_scale = scale;
+            try portal.replyEmpty(call);
+            try portal.connection.beginSignal(requests.portal_path, settings.interface, "SettingChanged", "ssv");
+            try portal.connection.out.writeString(settings.interface_namespace);
+            try portal.connection.out.writeString("text-scaling-factor");
+            try portal.connection.out.beginVariant("d");
+            try portal.connection.out.writeDouble(scale);
+            try portal.connection.send();
+            try portal.note("SettingChanged text-scaling-factor", .{});
         } else if (call.isCall(control_interface, "SetAnswer")) {
             var body = call.decoder();
             const code = try body.readInt(u32);

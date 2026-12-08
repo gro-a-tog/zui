@@ -1,17 +1,32 @@
 //! The native text stack: Fontconfig finds the installed face closest to a
 //! request, HarfBuzz shapes a line with it, and FreeType rasterizes a glyph.
 //!
+//! A font names a list of families, as css-fonts-4's `font-family` does,
+//! and the stack finds a face for each family of the list in order, as
+//! §5 of that specification matches them. The first family that is here
+//! gives the face a run is shaped in, and the later ones give, in order,
+//! the faces a run takes the characters the first one lacks from. A family
+//! is here when a sheet's `@font-face` offers it, when a file the app
+//! handed over holds it, or when Fontconfig finds a face of that family
+//! among the installed fonts, as WebKit's FontCacheFreeType.cpp accepts a
+//! match only of the family it asked for. A generic family is always here.
+//! Among the faces of one family, Fontconfig ranks the installed ones and
+//! `select.zig` the others, by width, style and weight. A face that is
+//! lighter than a bold request, or upright under an italic one, has a bold
+//! or a slant made up for it, as WebKit makes them up with Skia.
+//!
 //! A request is ranked once. Fontconfig sorts every installed font for it,
-//! and the stack keeps that order. The first font it can read is the face
-//! the request gets. The rest is where shaping looks, in order, for a face
-//! that has the characters the first one lacks. A font file is mapped into
-//! memory once, and both HarfBuzz and FreeType read it there.
+//! and the stack keeps that order, where shaping looks last, after the
+//! families of the list, for a face that has a character no family has. A
+//! font file is mapped into memory once, and both HarfBuzz and FreeType
+//! read it there.
 //!
 //! The stack carries the Inter typeface, so a request always gets a face.
 //! Inter serves the family of that name, any request that no installed font
 //! can serve, and every request when the options turn the installed fonts
 //! off. Each weight is one setting of the `wght` axis of a variable font
-//! that the binary holds, upright and italic.
+//! that the binary holds, upright and italic, and a sheet's `src: url()`
+//! finds the two files by their names.
 //!
 //! The stack reads fonts in an OpenType container and no others, as HarfBuzz
 //! does. A run is shaped in the direction the core found for it by UAX #9,
@@ -31,6 +46,7 @@ const freetype = @import("ffi/freetype.zig");
 const harfbuzz = @import("ffi/harfbuzz.zig");
 const Icons = @import("Icons.zig");
 const Paths = @import("Paths.zig");
+const select = @import("select.zig");
 
 const log = std.log.scoped(.text);
 
@@ -44,16 +60,28 @@ library: freetype.Library,
 buffer: harfbuzz.Buffer,
 /// Shapes a run with another face while `buffer` still holds the line.
 fallback_buffer: harfbuzz.Buffer,
-/// The name of each family that `text.Family.named` may ask for.
-families: std.AutoHashMapUnmanaged(text.Family, [:0]const u8),
+/// The entries of each family list the stack was told, by the hash that
+/// `text.Family.list` gives it.
+families: std.AutoHashMapUnmanaged(text.Family, []const Entry),
 /// The face each request got, so that asking again touches no library.
 matches: std.AutoHashMapUnmanaged(text.Font, FontId),
+/// The face each request whose variant chooses a face of its own got.
+variant_matches: std.AutoHashMapUnmanaged(VariantKey, FontId),
 preferences: std.ArrayList(Preference),
 /// Indexed by `FontId`.
 faces: std.ArrayList(Face),
-/// The face of the bundled typeface at each weight, upright and then
-/// italic, once a request loaded it.
-bundled: [2]std.EnumArray(text.Font.Weight, ?FontId),
+/// The face of the bundled typeface for each weight, slant and file,
+/// once a request loaded it.
+bundled: std.AutoHashMapUnmanaged(BundledKey, FontId),
+/// The font files the app handed over.
+files: std.ArrayList(File),
+/// The faces that a sheet's `@font-face` rules offer.
+rules: std.ArrayList(Rule),
+/// What Fontconfig listed for a `local()` source, which the paths of the
+/// faces loaded from it point into.
+named: std.ArrayList(fontconfig.FontSet),
+/// The families `familyNames` listed last, whose names it handed out.
+listed: ?fontconfig.FontSet = null,
 /// Rasterizes icons with the same FreeType.
 icons: Icons = .{},
 /// Rasterizes the paths a view's code builds with the same FreeType.
@@ -63,11 +91,16 @@ is_darkened: bool,
 
 pub const Options = struct {
     /// The names that `text.Family.named` may ask for. `Inter` needs no
-    /// entry: the stack carries that family.
+    /// entry: the stack carries that family. A list of several names
+    /// reaches the stack through `addFamily`.
     families: []const []const u8 = &.{},
+    /// Font files the app hands over from the start, as `addFile` takes
+    /// them later.
+    files: []const text.File = &.{},
     /// Whether Fontconfig finds faces among the fonts installed on the
     /// machine. Without them every family resolves to Inter, listed here or
-    /// not, and the fonts of the machine change nothing about the text.
+    /// not, unless a file the app handed over holds it, and the fonts of
+    /// the machine change nothing about the text.
     system_fonts: bool = true,
     /// Whether FreeType darkens the stems of small glyphs, and a renderer
     /// corrects a glyph's coverage by the luminance of its color, which
@@ -87,19 +120,79 @@ const inter = struct {
     const family: text.Family = .named("Inter");
     const upright = @embedFile("InterVariable.ttf");
     const italic = @embedFile("InterVariable-Italic.ttf");
-    /// The axis of both files that a weight is a setting of.
+    /// The names of the two files, which a sheet's `src: url()` gives.
+    const upright_name = "InterVariable.ttf";
+    const italic_name = "InterVariable-Italic.ttf";
+    /// The axis of both files that a weight is a setting of, and the
+    /// weights it spans.
     const weight_axis = "wght".*;
+    const weights: [2]f32 = .{ 100, 900 };
 };
+
+/// How far a slant the stack makes up leans, as Skia skews a glyph that
+/// WebKit asks to be oblique: a quarter of its height, whatever angle an
+/// `oblique` names.
+const made_slant = 0.25;
+
+/// How much a bold the stack makes up widens an outline at `size`, in
+/// sixty-fourths of a pixel, as Skia's fake bold strokes it for WebKit:
+/// a 24th of the size at 9 pixels and under, a 32nd at 36 and over, and
+/// between them on the line from one to the other.
+fn madeBoldStrength(size: u32) i64 {
+    const px = @as(f32, @floatFromInt(size)) / 64;
+    const at = std.math.clamp((px - 9) / (36 - 9), 0, 1);
+    const ratio = std.math.lerp(@as(f32, 1.0 / 24.0), 1.0 / 32.0, at);
+    return @round(@as(f32, @floatFromInt(size)) * ratio);
+}
 
 comptime {
     text.check(Text);
 }
+
+/// One entry of a family list, as the stack keeps it.
+const Entry = union(enum) {
+    name: [:0]const u8,
+    generic: text.Family,
+};
+
+/// A request whose variant chooses a face, as `matchVariant` keys it.
+const VariantKey = struct {
+    font: text.Font,
+    stretch: text.Stretch,
+    oblique: i8,
+    synthesis: u8,
+
+    fn of(font: text.Font, variant: *const text.Variant) VariantKey {
+        return .{ .font = font, .stretch = variant.stretch, .oblique = variant.oblique, .synthesis = @bitCast(variant.synthesis) };
+    }
+};
+
+/// What a request asks of a face past its `text.Font`.
+const Choice = struct {
+    stretch: text.Stretch = .normal,
+    oblique: i8 = 0,
+    synthesis: text.Synthesis = .{},
+
+    fn of(variant: *const text.Variant) Choice {
+        return .{ .stretch = variant.stretch, .oblique = variant.oblique, .synthesis = variant.synthesis };
+    }
+};
+
+/// A face of the bundled typeface, as `bundled` keys it.
+const BundledKey = struct {
+    italic: bool,
+    weight: text.Font.Weight,
+};
 
 /// Every installed font, in the order Fontconfig prefers for one request.
 const Preference = struct {
     set: fontconfig.FontSet,
     /// What became of each font in `set`.
     slots: []Slot,
+    /// The request the fonts were sorted for, which a face loaded from
+    /// them is set up for.
+    font: text.Font,
+    choice: Choice,
 
     const Slot = union(enum) {
         untried,
@@ -115,6 +208,15 @@ const Preference = struct {
     }
 };
 
+/// What the stack draws that a face's font lacks.
+const Made = struct {
+    /// A bolder weight: the outline widened, and each advance a pixel
+    /// longer, as WebKit's `syntheticBoldOffset` makes it.
+    bold: bool = false,
+    /// A slant, as how far it leans right for each unit up, or 0 for none.
+    slant: f32 = 0,
+};
+
 const Face = struct {
     source: Source,
     blob: harfbuzz.Blob,
@@ -128,6 +230,19 @@ const Face = struct {
     /// renders at that setting, both in sixty-fourths of a pixel.
     raster_size: ?u32 = null,
     rendered_size: u32 = 0,
+    made: Made = .{},
+    /// The settings of the `wght` and `wdth` axes of a variable font that
+    /// the face is, or 0 for an axis it leaves at its default, which tell
+    /// two faces of one file apart.
+    weight: f32 = 0,
+    width: f32 = 0,
+    /// The face whose handles this one shares and whose id its glyphs
+    /// carry, for the face of a family list, which is its first family's
+    /// face with the faces of the later ones. Null for a face of its own.
+    owner: ?FontId = null,
+    /// The faces of the later families of a list, which a run tries in
+    /// order for a character this face lacks, before `preference`.
+    fallbacks: []const FontId = &.{},
 
     /// Where the font of a face comes from.
     const Source = union(enum) {
@@ -135,15 +250,28 @@ const Face = struct {
         /// identify the face. The path is Fontconfig's and lives as long as
         /// `config`.
         file: struct { path: [:0]const u8, index: u32 },
-        /// The typeface the stack carries. `bundled` tells these faces
-        /// apart.
-        bundled,
+        /// The typeface the stack carries, upright or italic.
+        bundled: bool,
+        /// A file the app handed over, by its place in `files`, and which
+        /// face of it this is.
+        app: struct { file: u32, index: u32 },
+
+        fn eql(a: Source, b: Source) bool {
+            return switch (a) {
+                .file => |file| b == .file and b.file.index == file.index and std.mem.eql(u8, b.file.path, file.path),
+                .bundled => |italic| b == .bundled and b.bundled == italic,
+                .app => |app| b == .app and b.app.file == app.file and b.app.index == app.index,
+            };
+        }
     };
 
-    fn deinit(face: *Face) void {
-        face.raster.close();
-        face.font.deinit();
-        face.blob.close();
+    fn deinit(face: *Face, gpa: Allocator) void {
+        gpa.free(face.fallbacks);
+        if (face.owner == null) {
+            face.raster.close();
+            face.font.deinit();
+            face.blob.close();
+        }
         face.* = undefined;
     }
 
@@ -190,23 +318,63 @@ const Face = struct {
     }
 };
 
-pub const InitError = Allocator.Error || fontconfig.Config.InitError || freetype.Library.InitError;
+/// A font file the app handed over, and what each face of it serves.
+const File = struct {
+    /// Both the stack's own copies.
+    name: []const u8,
+    bytes: []const u8,
+    faces: []Described,
+
+    /// One face of a file: its family name, the stack's own copy, and
+    /// what it serves.
+    const Described = struct {
+        index: u32,
+        family: []const u8,
+        serves: select.Face,
+    };
+
+    fn deinit(file: *File, gpa: Allocator) void {
+        for (file.faces) |described| gpa.free(described.family);
+        gpa.free(file.faces);
+        gpa.free(file.bytes);
+        gpa.free(file.name);
+        file.* = undefined;
+    }
+};
+
+/// A sheet's `@font-face` rule, with the stack's own copies of its names.
+const Rule = struct {
+    family: []const u8,
+    sources: []const text.FaceRule.Source,
+    serves: select.Face,
+
+    fn deinit(rule: *Rule, gpa: Allocator) void {
+        for (rule.sources) |source| switch (source) {
+            inline else => |name| gpa.free(name),
+        };
+        gpa.free(rule.sources);
+        gpa.free(rule.family);
+        rule.* = undefined;
+    }
+};
+
+pub const InitError = Allocator.Error || fontconfig.Config.InitError || freetype.Library.InitError || AddFileError;
 
 /// Reads this machine's font configuration, unless the options turn the
 /// installed fonts off. `io` goes unused: the three libraries open and read
 /// font files themselves.
 pub fn init(gpa: Allocator, io: std.Io, options: Options) InitError!Text {
     _ = io;
+    var stack: Text = try .initLibraries(gpa, options);
+    errdefer stack.deinit();
+    for (options.families) |name| _ = try stack.addFamily(.named(name), &.{.{ .name = name }});
+    for (options.files) |file| try stack.addFile(file);
+    return stack;
+}
 
-    var families: std.AutoHashMapUnmanaged(text.Family, [:0]const u8) = .empty;
-    errdefer deinitFamilies(&families, gpa);
-    try families.ensureTotalCapacity(gpa, @intCast(options.families.len));
-    for (options.families) |name| {
-        const family: text.Family = .named(name);
-        if (families.contains(family)) continue;
-        families.putAssumeCapacityNoClobber(family, try gpa.dupeSentinel(u8, name, 0));
-    }
-
+/// Opens the three libraries for a stack of `options`, which holds no
+/// family and no file yet.
+fn initLibraries(gpa: Allocator, options: Options) (Allocator.Error || fontconfig.Config.InitError || freetype.Library.InitError)!Text {
     var config: ?fontconfig.Config = if (options.system_fonts) try .init() else null;
     zui.trace.mark("fc-init");
     errdefer if (config) |*installed| installed.deinit();
@@ -215,7 +383,8 @@ pub fn init(gpa: Allocator, io: std.Io, options: Options) InitError!Text {
     if (options.stem_darkening) darkenStems(library);
     var buffer: harfbuzz.Buffer = try .init();
     errdefer buffer.deinit();
-    const fallback_buffer: harfbuzz.Buffer = try .init();
+    var fallback_buffer: harfbuzz.Buffer = try .init();
+    errdefer fallback_buffer.deinit();
 
     return .{
         .gpa = gpa,
@@ -223,11 +392,15 @@ pub fn init(gpa: Allocator, io: std.Io, options: Options) InitError!Text {
         .library = library,
         .buffer = buffer,
         .fallback_buffer = fallback_buffer,
-        .families = families,
+        .families = .empty,
         .matches = .empty,
+        .variant_matches = .empty,
         .preferences = .empty,
         .faces = .empty,
-        .bundled = @splat(.initFill(null)),
+        .bundled = .empty,
+        .files = .empty,
+        .rules = .empty,
+        .named = .empty,
         .is_darkened = options.stem_darkening,
     };
 }
@@ -252,12 +425,21 @@ pub fn isCoverageCorrected(stack: *const Text) bool {
 pub fn deinit(stack: *Text) void {
     const gpa = stack.gpa;
     // Faces go first. FreeType reads the bytes a face's blob holds, and a
-    // face's path belongs to the configuration.
-    for (stack.faces.items) |*face| face.deinit();
+    // face's path belongs to the configuration or to a listing of it.
+    for (stack.faces.items) |*face| face.deinit(gpa);
     stack.faces.deinit(gpa);
     for (stack.preferences.items) |*preference| preference.deinit(gpa);
     stack.preferences.deinit(gpa);
+    for (stack.named.items) |*set| set.deinit();
+    stack.named.deinit(gpa);
+    if (stack.listed) |*set| set.deinit();
+    for (stack.files.items) |*file| file.deinit(gpa);
+    stack.files.deinit(gpa);
+    for (stack.rules.items) |*rule| rule.deinit(gpa);
+    stack.rules.deinit(gpa);
     stack.matches.deinit(gpa);
+    stack.variant_matches.deinit(gpa);
+    stack.bundled.deinit(gpa);
     deinitFamilies(&stack.families, gpa);
     stack.fallback_buffer.deinit();
     stack.buffer.deinit();
@@ -268,125 +450,474 @@ pub fn deinit(stack: *Text) void {
     stack.* = undefined;
 }
 
-fn deinitFamilies(families: *std.AutoHashMapUnmanaged(text.Family, [:0]const u8), gpa: Allocator) void {
-    var names = families.valueIterator();
-    while (names.next()) |name| gpa.free(name.*);
+fn deinitFamilies(families: *std.AutoHashMapUnmanaged(text.Family, []const Entry), gpa: Allocator) void {
+    var lists = families.valueIterator();
+    while (lists.next()) |entries| freeEntries(gpa, entries.*);
     families.deinit(gpa);
 }
 
+fn freeEntries(gpa: Allocator, entries: []const Entry) void {
+    for (entries) |entry| switch (entry) {
+        .name => |name| gpa.free(name),
+        .generic => {},
+    };
+    gpa.free(entries);
+}
+
+/// Tells the stack the families of the list `family`, which is
+/// `text.Family.list(entries)`, so that a font of that family finds them,
+/// and returns whether it learned something. The stack keeps a copy, and
+/// forgets the face it found for a font of the family before. Telling it
+/// a list it knows changes nothing.
+pub fn addFamily(stack: *Text, family: text.Family, entries: []const text.Family.Entry) Allocator.Error!bool {
+    if (!family.isList() or stack.families.contains(family)) return false;
+    try stack.families.ensureUnusedCapacity(stack.gpa, 1);
+    const kept = try stack.gpa.alloc(Entry, entries.len);
+    var made: usize = 0;
+    errdefer freeEntries(stack.gpa, kept[0..made]);
+    for (entries, kept) |entry, *copy| {
+        copy.* = switch (entry) {
+            .name => |name| .{ .name = try stack.gpa.dupeSentinel(u8, name, 0) },
+            .generic => |generic| .{ .generic = generic },
+        };
+        made += 1;
+    }
+    stack.families.putAssumeCapacityNoClobber(family, kept);
+    stack.forgetMatches();
+    return true;
+}
+
+/// Forgets the face each font found, which a family, a file or a rule the
+/// stack learned may change. The faces stay, so every id handed out still
+/// draws.
+fn forgetMatches(stack: *Text) void {
+    stack.matches.clearRetainingCapacity();
+    stack.variant_matches.clearRetainingCapacity();
+}
+
+pub const AddFileError = Allocator.Error || error{
+    /// HarfBuzz reads no face in the file.
+    UnsupportedFont,
+};
+
+/// Gives the stack a font file the app holds, of which it keeps a copy.
+/// Each face of it serves the family its name table gives it, and a
+/// sheet's `@font-face` finds the file by `file.name`. A font asked for
+/// before takes the file's faces only when it is asked for anew, so a
+/// window adds its files before it draws.
+pub fn addFile(stack: *Text, file: text.File) AddFileError!void {
+    const gpa = stack.gpa;
+    try stack.files.ensureUnusedCapacity(gpa, 1);
+    const bytes = try gpa.dupe(u8, file.bytes);
+    errdefer gpa.free(bytes);
+    const name = try gpa.dupe(u8, file.name);
+    errdefer gpa.free(name);
+
+    var blob: harfbuzz.Blob = try .fixed(bytes);
+    defer blob.close();
+    var described: std.ArrayList(File.Described) = .empty;
+    errdefer {
+        for (described.items) |face| gpa.free(face.family);
+        described.deinit(gpa);
+    }
+    for (0..blob.faceCount()) |position| {
+        const index: u32 = @intCast(position);
+        var font = harfbuzz.Font.init(blob, index, null) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.UnsupportedFont => continue,
+        };
+        defer font.deinit();
+        var name_buffer: [256]u8 = undefined;
+        const family = font.familyName(&name_buffer);
+        if (family.len == 0) continue;
+        try described.ensureUnusedCapacity(gpa, 1);
+        described.appendAssumeCapacity(.{ .index = index, .family = try gpa.dupe(u8, family), .serves = servesOf(font) });
+    }
+    if (described.items.len == 0) return error.UnsupportedFont;
+    stack.files.appendAssumeCapacity(.{ .name = name, .bytes = bytes, .faces = try described.toOwnedSlice(gpa) });
+    stack.forgetMatches();
+}
+
+/// What a face serves by its own account: its weight and width, or their
+/// ranges for a variable font, and whether it is italic.
+fn servesOf(font: harfbuzz.Font) select.Face {
+    var serves: select.Face = .{ .italic = font.style("ital".*) > 0 or font.style("slnt".*) != 0 };
+    const weight = font.style("wght".*);
+    serves.weight = if (font.axis("wght".*)) |axis| .{ axis.min, axis.max } else .{ weight, weight };
+    const width = font.style("wdth".*);
+    serves.stretch = if (font.axis("wdth".*)) |axis| .{ axis.min, axis.max } else .{ width, width };
+    return serves;
+}
+
+/// Gives the stack a face that a sheet's `@font-face` rule offers, of
+/// which it keeps a copy. A rule of a family that is installed too stands
+/// before the installed faces, as css-fonts-4 §4 has a rule's family
+/// hide the installed one. Returns whether it learned something: a rule the
+/// stack holds already changes nothing.
+pub fn addFaceRule(stack: *Text, rule: text.FaceRule) Allocator.Error!bool {
+    const gpa = stack.gpa;
+    const serves: select.Face = .{
+        .weight = .{ rule.weight[0].number(), rule.weight[1].number() },
+        .italic = rule.italic,
+        .stretch = .{ rule.stretch[0].percent(), rule.stretch[1].percent() },
+    };
+    for (stack.rules.items) |held| {
+        if (std.meta.eql(held.serves, serves) and std.ascii.eqlIgnoreCase(held.family, rule.family) and held.sources.len == rule.sources.len) {
+            const same = for (held.sources, rule.sources) |a, b| {
+                if (std.meta.activeTag(a) != std.meta.activeTag(b)) break false;
+                const a_name, const b_name = switch (a) {
+                    inline else => |name, tag| .{ name, @field(b, @tagName(tag)) },
+                };
+                if (!std.mem.eql(u8, a_name, b_name)) break false;
+            } else true;
+            if (same) return false;
+        }
+    }
+    try stack.rules.ensureUnusedCapacity(gpa, 1);
+    const family = try gpa.dupe(u8, rule.family);
+    errdefer gpa.free(family);
+    const sources = try gpa.alloc(text.FaceRule.Source, rule.sources.len);
+    var made: usize = 0;
+    errdefer {
+        for (sources[0..made]) |source| switch (source) {
+            inline else => |name| gpa.free(name),
+        };
+        gpa.free(sources);
+    }
+    for (rule.sources, sources) |source, *copy| {
+        copy.* = switch (source) {
+            .local => |name| .{ .local = try gpa.dupe(u8, name) },
+            .url => |name| .{ .url = try gpa.dupe(u8, name) },
+        };
+        made += 1;
+    }
+    stack.rules.appendAssumeCapacity(.{ .family = family, .sources = sources, .serves = serves });
+    stack.forgetMatches();
+    return true;
+}
+
+/// Appends to `out` the name of each family a font may name: those of the
+/// installed fonts, of the files the app handed over, and Inter. The names
+/// are the stack's and last until the next call. A family may come more
+/// than once.
+pub fn familyNames(stack: *Text, gpa: Allocator, out: *std.ArrayList([]const u8)) Allocator.Error!void {
+    if (stack.listed) |*set| set.deinit();
+    stack.listed = null;
+    try out.append(gpa, "Inter");
+    for (stack.files.items) |file| {
+        for (file.faces) |face| try out.append(gpa, face.family);
+    }
+    const config = stack.config orelse return;
+    stack.listed = try config.families();
+    const set = stack.listed.?;
+    try out.ensureUnusedCapacity(gpa, set.len());
+    for (0..set.len()) |index| {
+        if (set.pattern(index).family(0)) |name| out.appendAssumeCapacity(name);
+    }
+}
+
 pub const MatchError = Allocator.Error || error{
-    /// The font names a family that the options did not list.
-    UnknownFamily,
     /// No installed font serves the request, and the libraries cannot read
     /// Inter either, as a FreeType built without variable fonts cannot.
     FontNotFound,
 };
 
-/// Returns the installed face that Fontconfig ranks closest to `font`. A
-/// family that is not installed gets the face Fontconfig substitutes for
-/// it. Inter comes from the binary: for the family of that name, when no
-/// installed font can be read, and for every family when the options
-/// turned the installed fonts off. The same face always has the same id,
-/// whatever request finds it.
+/// Returns the face for `font`: that of the first family of its list that
+/// is here, with the faces of the later ones to fall back on, or that of
+/// the list's generic family when none is. A family of no name the stack
+/// was told is the list's generic family. Inter comes from the binary: for
+/// the family of that name, when no installed font can be read, and for
+/// every family when the options turned the installed fonts off. The same
+/// face always has the same id, whatever request finds it.
 pub fn matchFont(stack: *Text, font: text.Font) MatchError!FontId {
     if (stack.matches.get(font)) |id| return id;
     try stack.matches.ensureUnusedCapacity(stack.gpa, 1);
     zui.trace.mark("match-start");
-    const id = try stack.match(font);
+    const id = try stack.match(font, .{});
     zui.trace.mark("match-end");
     stack.matches.putAssumeCapacityNoClobber(font, id);
     return id;
 }
 
-/// Finds the face for a request that `matches` does not hold.
-fn match(stack: *Text, font: text.Font) MatchError!FontId {
-    const config = stack.config orelse return stack.bundledFace(font, null);
-    const family: [:0]const u8 = switch (font.family) {
-        .sans => "sans-serif",
-        .serif => "serif",
-        .mono => "monospace",
-        inter.family => "Inter",
-        _ => stack.families.get(font.family) orelse return error.UnknownFamily,
-    };
-    try stack.preferences.ensureUnusedCapacity(stack.gpa, 1);
+/// Returns the face for `font` as `matchFont` does, of the width an
+/// oblique and the synthesis that `variant` asks for.
+pub fn matchVariant(stack: *Text, font: text.Font, variant: *const text.Variant) MatchError!FontId {
+    if (!variant.choosesFace()) return stack.matchFont(font);
+    const key: VariantKey = .of(font, variant);
+    if (stack.variant_matches.get(key)) |id| return id;
+    try stack.variant_matches.ensureUnusedCapacity(stack.gpa, 1);
+    const id = try stack.match(font, .of(variant));
+    stack.variant_matches.putAssumeCapacityNoClobber(key, id);
+    return id;
+}
 
-    var set = try config.sort(.{
-        .family = family,
-        .weight = switch (font.weight) {
-            .regular => .regular,
-            .medium => .medium,
-            .semibold => .semibold,
-            .bold => .bold,
+/// Finds the face for a request that the matches do not hold.
+fn match(stack: *Text, font: text.Font, choice: Choice) MatchError!FontId {
+    var one: [1]Entry = undefined;
+    const entries = stack.entriesOf(font.family, &one);
+    var primary: ?FontId = null;
+    var generic_face: ?FontId = null;
+    var later: std.ArrayList(FontId) = .empty;
+    defer later.deinit(stack.gpa);
+    for (entries) |entry| {
+        const id = try stack.matchEntry(entry, font, choice) orelse continue;
+        if (entry == .generic and generic_face == null) generic_face = id;
+        if (primary == null) {
+            primary = id;
+        } else if (id != primary.? and std.mem.findScalar(FontId, later.items, id) == null) {
+            try later.append(stack.gpa, id);
+        }
+    }
+    // A list none of whose families is here takes its generic family, as
+    // css-fonts-4 §5 takes the default font then.
+    const first = primary orelse (try stack.matchEntry(.{ .generic = font.family.generic() }, font, choice)).?;
+    if (later.items.len == 0) return first;
+    return stack.listFace(first, later.items, generic_face);
+}
+
+/// The entries of the list `family`: those the stack was told, the one
+/// generic family a family that is no list is, or the list's generic
+/// family when the stack was told nothing of it.
+fn entriesOf(stack: *const Text, family: text.Family, one: *[1]Entry) []const Entry {
+    if (!family.isList()) {
+        one[0] = .{ .generic = family };
+        return one;
+    }
+    if (stack.families.get(family)) |entries| return entries;
+    one[0] = if (family == inter.family) .{ .name = "Inter" } else .{ .generic = family.generic() };
+    return one;
+}
+
+/// The face of one entry of a list for `font`, or null when the family is
+/// not here. A generic family is always here.
+fn matchEntry(stack: *Text, entry: Entry, font: text.Font, choice: Choice) MatchError!?FontId {
+    switch (entry) {
+        .generic => |generic| {
+            const config = stack.config orelse return try stack.bundledFace(font, null);
+            const name: [:0]const u8 = switch (generic) {
+                .serif => "serif",
+                .mono => "monospace",
+                else => "sans-serif",
+            };
+            return try stack.matchInstalled(config, name, font, choice, .substitute);
         },
-        .italic = font.italic,
+        .name => |name| {
+            if (try stack.matchRule(name, font, choice)) |id| return id;
+            if (try stack.matchFile(name, font, choice)) |id| return id;
+            if (std.ascii.eqlIgnoreCase(name, "Inter")) {
+                // Inter is the same on every machine, so an installed copy
+                // of it never stands in for the one in the binary. The
+                // installed fonts still say where to look for the
+                // characters Inter lacks.
+                const config = stack.config orelse return try stack.bundledFace(font, null);
+                const preference = try stack.sort(config, "Inter", font, choice);
+                return try stack.bundledFace(font, preference);
+            }
+            const config = stack.config orelse return null;
+            return try stack.matchInstalled(config, name, font, choice, .exact);
+        },
+    }
+}
+
+/// Whether Fontconfig may answer a family with a face of another, as it
+/// does for a generic family, or must find one of that family.
+const Strictness = enum { substitute, exact };
+
+/// The installed face Fontconfig ranks closest to `font` in the family
+/// `name`. A generic family that no installed font serves gets Inter. A
+/// family by name that is not installed is not here, and gives null.
+fn matchInstalled(stack: *Text, config: fontconfig.Config, name: [:0]const u8, font: text.Font, choice: Choice, strictness: Strictness) MatchError!?FontId {
+    const preference = try stack.sort(config, name, font, choice);
+    const set = stack.preferences.items[preference].set;
+    const family: ?[]const u8 = switch (strictness) {
+        .substitute => null,
+        .exact => try acceptedFamily(config, set, name) orelse {
+            // Nothing refers to a preference that gave no face, so it can go.
+            stack.dropLast(preference);
+            return null;
+        },
+    };
+    for (0..set.len()) |index| {
+        if (family) |accepted| {
+            if (!set.pattern(index).isOfFamily(accepted)) continue;
+        }
+        if (try stack.candidate(preference, index)) |id| return id;
+    }
+    if (strictness == .exact) {
+        stack.dropLast(preference);
+        return null;
+    }
+    return try stack.bundledFace(font, preference);
+}
+
+/// The family whose faces may serve a request of the family `name`, of
+/// which `set` holds the installed fonts in Fontconfig's order, or null
+/// when the family is not here. As WebKit's FontCacheFreeType.cpp does, it
+/// takes the family of the first font when that is `name`, when `name` is
+/// one of the generic names a sheet may quote, or when Fontconfig's rules
+/// make it a strong alias of `name`.
+fn acceptedFamily(config: fontconfig.Config, set: fontconfig.FontSet, name: [:0]const u8) Allocator.Error!?[]const u8 {
+    if (set.len() == 0) return null;
+    const first = set.pattern(0);
+    if (first.isOfFamily(name)) return name;
+    const family = first.family(0) orelse return null;
+    const generic_names = [_][]const u8{ "sans", "sans-serif", "serif", "monospace", "fantasy", "cursive" };
+    for (generic_names) |generic| {
+        if (std.ascii.eqlIgnoreCase(name, generic)) return family;
+    }
+    if (try config.isStrongAlias(name, family)) return family;
+    return null;
+}
+
+/// Forgets the preference `preference` when it is the last and no face
+/// was loaded for it.
+fn dropLast(stack: *Text, preference: u32) void {
+    if (preference + 1 != stack.preferences.items.len) return;
+    for (stack.preferences.items[preference].slots) |slot| {
+        if (slot == .loaded) return;
+    }
+    var dropped = stack.preferences.pop().?;
+    dropped.deinit(stack.gpa);
+}
+
+/// Sorts every installed font for `font` in the family `name`, and returns
+/// the index of the preference that keeps the order.
+fn sort(stack: *Text, config: fontconfig.Config, name: [:0]const u8, font: text.Font, choice: Choice) Allocator.Error!u32 {
+    try stack.preferences.ensureUnusedCapacity(stack.gpa, 1);
+    var set = try config.sort(.{
+        .family = name,
+        .weight = .ofCss(font.weight.number()),
+        .slant = if (!font.italic) .roman else if (choice.oblique != 0) .oblique else .italic,
+        .width = @backingInt(choice.stretch),
     });
     errdefer set.deinit();
     const slots = try stack.gpa.alloc(Preference.Slot, set.len());
-    errdefer stack.gpa.free(slots);
     @memset(slots, .untried);
-
-    const preference: u32 = @intCast(stack.preferences.items.len);
-    stack.preferences.appendAssumeCapacity(.{ .set = set, .slots = slots });
-    // Nothing refers to a preference that gave no face, so it can go.
-    errdefer _ = stack.preferences.pop();
-
-    // Inter is the same on every machine, so an installed copy of it never
-    // stands in for the one in the binary. The preference still says where
-    // to look for the characters Inter lacks.
-    if (font.family != inter.family) {
-        for (0..slots.len) |index| {
-            if (try stack.candidate(preference, index)) |id| return id;
-        }
-    }
-    return stack.bundledFace(font, preference);
+    stack.preferences.appendAssumeCapacity(.{ .set = set, .slots = slots, .font = font, .choice = choice });
+    return @intCast(stack.preferences.items.len - 1);
 }
 
 /// Returns the face of Inter at the weight and slant of `font`, loading it
 /// on first use. `preference` is where shaping looks for a character the
-/// face lacks, when this call loads it.
+/// face lacks, when this call loads it. An oblique takes the italic file,
+/// as css-fonts-4 §5.2 has an oblique request take an italic face when the
+/// family has no oblique one.
 fn bundledFace(stack: *Text, font: text.Font, preference: ?u32) MatchError!FontId {
-    const slot = stack.bundled[@intFromBool(font.italic)].getPtr(font.weight);
-    if (slot.*) |id| return id;
+    const key: BundledKey = .{ .italic = font.italic, .weight = font.weight };
+    if (stack.bundled.get(key)) |id| return id;
+    try stack.bundled.ensureUnusedCapacity(stack.gpa, 1);
+    const file = if (font.italic) inter.italic else inter.upright;
+    const id = stack.open(.{ .bundled = font.italic }, file, 0, null, preference, .{
+        .weight = std.math.clamp(font.weight.number(), inter.weights[0], inter.weights[1]),
+    }) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.Unusable => error.FontNotFound,
+    };
+    stack.bundled.putAssumeCapacityNoClobber(key, id);
+    return id;
+}
 
-    const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return error.FontNotFound;
+/// What a face is opened as: the settings of its axes, and what the stack
+/// makes up for it.
+const Settings = struct {
+    weight: f32 = 0,
+    width: f32 = 0,
+    made: Made = .{},
+};
+
+/// Opens face `index` of the font in `bytes`, whose source is `source`,
+/// with `settings`, unless a face of the same source and settings is open,
+/// whose id it returns. `instance` is a named instance of a variable font,
+/// counted from zero.
+fn open(stack: *Text, source: Face.Source, bytes: []const u8, index: u32, instance: ?u32, preference: ?u32, settings: Settings) (Allocator.Error || error{Unusable})!FontId {
+    for (stack.faces.items, 0..) |face, id| {
+        if (face.owner == null and face.source.eql(source) and face.weight == settings.weight and face.width == settings.width and std.meta.eql(face.made, settings.made)) return @fromBackingInt(@intCast(id));
+    }
+    const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return error.Unusable;
     try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
 
-    const file = if (font.italic) inter.italic else inter.upright;
-    const weight: f32 = switch (font.weight) {
-        .regular => 400,
-        .medium => 500,
-        .semibold => 600,
-        .bold => 700,
+    var blob: harfbuzz.Blob = switch (source) {
+        .file => |file| harfbuzz.Blob.openFile(file.path) catch {
+            log.debug("passing over {s}: the file cannot be read", .{file.path});
+            return error.Unusable;
+        },
+        .bundled, .app => try .fixed(bytes),
     };
-    var blob: harfbuzz.Blob = try .fixed(file);
     errdefer blob.close();
-    var shaper = harfbuzz.Font.init(blob, 0, null) catch |err| return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.UnsupportedFont => error.FontNotFound,
+    const font_bytes = blob.bytes();
+    var font = harfbuzz.Font.init(blob, index & 0xffff, instance) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.UnsupportedFont => {
+            log.debug("passing over a font in which HarfBuzz reads no OpenType face", .{});
+            return error.Unusable;
+        },
     };
-    errdefer shaper.deinit();
-    shaper.setVariation(inter.weight_axis, weight);
-    var raster = stack.library.openFace(file, 0) catch |err| return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.UnsupportedFont => error.FontNotFound,
+    errdefer font.deinit();
+    var raster = stack.library.openFace(font_bytes, index) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.UnsupportedFont => {
+            log.debug("passing over a font that FreeType cannot open", .{});
+            return error.Unusable;
+        },
     };
     errdefer raster.close();
-    // The two libraries must agree on the weight, or glyphs would be drawn
+
+    // The two libraries must agree on each axis, or glyphs would be drawn
     // narrower than they are spaced.
-    raster.setVariation(inter.weight_axis, weight) catch |err| return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.AxisNotFound => error.FontNotFound,
-    };
+    var variations: [2]harfbuzz.Font.Variation = undefined;
+    var count: usize = 0;
+    if (settings.weight != 0) {
+        variations[count] = .{ .tag = "wght".*, .value = settings.weight };
+        count += 1;
+    }
+    if (settings.width != 0) {
+        variations[count] = .{ .tag = "wdth".*, .value = settings.width };
+        count += 1;
+    }
+    if (count != 0) {
+        font.setVariations(variations[0..count]);
+        var raster_variations: [2]freetype.Face.Variation = undefined;
+        for (variations[0..count], raster_variations[0..count]) |variation, *setting| setting.* = .{ .tag = variation.tag, .value = variation.value };
+        raster.setVariations(raster_variations[0..count]) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.AxisNotFound => return error.Unusable,
+        };
+    }
 
     stack.faces.appendAssumeCapacity(.{
-        .source = .bundled,
+        .source = source,
         .blob = blob,
-        .font = shaper,
+        .font = font,
         .raster = raster,
         .preference = preference,
+        .made = settings.made,
+        .weight = settings.weight,
+        .width = settings.width,
     });
-    slot.* = @fromBackingInt(id);
     return @fromBackingInt(id);
+}
+
+/// What the stack opens a face that serves `serves` with, for `font` and
+/// `choice`: the setting of each axis of `font_axes` nearest the request
+/// within what the face serves, and a bold or a slant where the face lacks
+/// what is asked for and the request lets them be made up.
+fn settingsFor(font: text.Font, choice: Choice, serves: select.Face, weight_axis: ?harfbuzz.Font.Axis, width_axis: ?harfbuzz.Font.Axis) Settings {
+    var settings: Settings = .{};
+    var heaviest = serves.weight[1];
+    if (weight_axis) |axis| {
+        const low = @max(axis.min, serves.weight[0]);
+        const high = @min(axis.max, serves.weight[1]);
+        settings.weight = std.math.clamp(font.weight.number(), low, @max(low, high));
+        heaviest = @max(low, high);
+    }
+    if (width_axis) |axis| {
+        const low = @max(axis.min, serves.stretch[0]);
+        const high = @min(axis.max, serves.stretch[1]);
+        if (choice.stretch != .normal or axis.default != 100) settings.width = std.math.clamp(choice.stretch.percent(), low, @max(low, high));
+    }
+    if (font.weight.isBold() and !choice.synthesis.no_weight and heaviest < text.Font.Weight.semibold.number()) settings.made.bold = true;
+    if (font.italic and !choice.synthesis.no_style and !serves.italic) settings.made.slant = made_slant;
+    return settings;
 }
 
 /// Returns the face of one font of a preference, loading it on first use,
@@ -399,65 +930,179 @@ fn candidate(stack: *Text, preference: u32, index: usize) Allocator.Error!?FontI
         .unusable => return null,
         .loaded => |id| return id,
     }
-    const id = stack.load(entry.set.pattern(index), preference) catch |err| switch (err) {
+    const id = stack.load(entry.set.pattern(index), preference, entry.font, entry.choice) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Unusable => {
             slot.* = .unusable;
             return null;
         },
     };
-    slot.* = .{ .loaded = id };
+    stack.preferences.items[preference].slots[index] = .{ .loaded = id };
     return id;
 }
 
-/// Returns the face for a font that Fontconfig lists. Loads the face unless
-/// an earlier font named the same file and index.
-fn load(stack: *Text, pattern: fontconfig.Pattern, preference: u32) (Allocator.Error || error{Unusable})!FontId {
-    // Such a pattern stands for every weight of a variable font at once.
-    // Its named instances are listed beside it and load as they are.
-    if (pattern.isVariable()) return error.Unusable;
+/// Returns the face for a font that Fontconfig lists, for `font`. A
+/// variable font is set on its axes to the weight and width asked for.
+/// Loads the face unless one of the same file, index and settings is open.
+fn load(stack: *Text, pattern: fontconfig.Pattern, preference: u32, font: text.Font, choice: Choice) (Allocator.Error || error{Unusable})!FontId {
     const path = pattern.file() orelse return error.Unusable;
-    const index = pattern.index();
-    for (stack.faces.items, 0..) |face, id| switch (face.source) {
-        .file => |file| if (file.index == index and std.mem.eql(u8, file.path, path)) return @fromBackingInt(@intCast(id)),
-        .bundled => {},
-    };
-
-    const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return error.Unusable;
-    try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
-
-    var blob = harfbuzz.Blob.openFile(path) catch {
-        log.debug("passing over {s}: the file cannot be read", .{path});
-        return error.Unusable;
-    };
-    errdefer blob.close();
+    var index = pattern.index();
     // Fontconfig packs the face and a named instance into one number.
-    // HarfBuzz takes them apart and counts instances from zero.
+    // HarfBuzz takes them apart and counts instances from zero. A pattern
+    // that stands for every weight of a variable font at once opens at
+    // its default and is set on its axes.
     const instance = index >> 16;
-    var font = harfbuzz.Font.init(blob, index & 0xffff, if (instance == 0) null else instance - 1) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.UnsupportedFont => {
-            log.debug("passing over {s}: HarfBuzz reads no OpenType font in it", .{path});
-            return error.Unusable;
-        },
-    };
-    errdefer font.deinit();
-    const raster = stack.library.openFace(blob.bytes(), index) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.UnsupportedFont => {
-            log.debug("passing over {s}: FreeType cannot open it", .{path});
-            return error.Unusable;
-        },
-    };
+    var serves: select.Face = .{ .italic = pattern.slant() != .roman };
+    const weight = pattern.weight().css();
+    serves.weight = .{ weight, weight };
+    var settings: Settings = .{};
+    if (pattern.isVariable()) {
+        index &= 0xffff;
+        serves.weight = .{ 1, 1000 };
+        serves.stretch = .{ 50, 200 };
+        var blob = harfbuzz.Blob.openFile(path) catch return error.Unusable;
+        defer blob.close();
+        var probe = harfbuzz.Font.init(blob, index, null) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.UnsupportedFont => return error.Unusable,
+        };
+        defer probe.deinit();
+        settings = settingsFor(font, choice, serves, probe.axis("wght".*), probe.axis("wdth".*));
+    } else {
+        settings = settingsFor(font, choice, serves, null, null);
+    }
+    return stack.open(.{ .file = .{ .path = path, .index = index } }, &.{}, index, if (instance == 0) null else instance - 1, preference, settings);
+}
 
-    stack.faces.appendAssumeCapacity(.{
-        .source = .{ .file = .{ .path = path, .index = index } },
-        .blob = blob,
-        .font = font,
-        .raster = raster,
-        .preference = preference,
-    });
+/// The face that a sheet's `@font-face` rules offer for `font` under the
+/// family `name`, or null when none does or none of the chosen rule's
+/// sources loads.
+fn matchRule(stack: *Text, name: []const u8, font: text.Font, choice: Choice) MatchError!?FontId {
+    var candidates: [32]select.Face = undefined;
+    var rules: [32]u32 = undefined;
+    var count: usize = 0;
+    for (stack.rules.items, 0..) |rule, index| {
+        if (count == candidates.len or !std.ascii.eqlIgnoreCase(rule.family, name)) continue;
+        candidates[count] = rule.serves;
+        rules[count] = @intCast(index);
+        count += 1;
+    }
+    const chosen = select.best(candidates[0..count], .{ .weight = font.weight.number(), .italic = font.italic, .stretch = choice.stretch.percent() }) orelse return null;
+    const rule = stack.rules.items[rules[chosen]];
+    for (rule.sources) |source| {
+        if (try stack.loadSource(source, font, choice, rule.serves)) |id| return id;
+    }
+    log.debug("no source of a @font-face rule of {s} loads", .{name});
+    return null;
+}
+
+/// The face of one source of a `@font-face` rule that serves `serves`, or
+/// null when it does not load.
+fn loadSource(stack: *Text, source: text.FaceRule.Source, font: text.Font, choice: Choice, serves: select.Face) MatchError!?FontId {
+    switch (source) {
+        .url => |name| {
+            if (std.mem.eql(u8, name, inter.upright_name) or std.mem.eql(u8, name, inter.italic_name)) {
+                const italic = std.mem.eql(u8, name, inter.italic_name);
+                const axis: harfbuzz.Font.Axis = .{ .min = inter.weights[0], .default = 400, .max = inter.weights[1] };
+                return stack.openFace(.{ .bundled = italic }, if (italic) inter.italic else inter.upright, 0, settingsFor(font, choice, serves, axis, null));
+            }
+            for (stack.files.items, 0..) |file, index| {
+                if (!std.mem.eql(u8, file.name, name)) continue;
+                const face_index = file.faces[0].index;
+                return try stack.openFile(@intCast(index), face_index, font, choice, serves);
+            }
+            return null;
+        },
+        .local => |name| {
+            const config = stack.config orelse return null;
+            const name_z = try stack.gpa.dupeSentinel(u8, name, 0);
+            defer stack.gpa.free(name_z);
+            var set = try config.findNamed(name_z);
+            if (set.len() == 0) {
+                set.deinit();
+                return null;
+            }
+            try stack.named.ensureUnusedCapacity(stack.gpa, 1);
+            stack.named.appendAssumeCapacity(set);
+            const pattern = set.pattern(0);
+            const path = pattern.file() orelse return null;
+            const index = pattern.index() & 0xffff;
+            var blob = harfbuzz.Blob.openFile(path) catch return null;
+            defer blob.close();
+            var probe = harfbuzz.Font.init(blob, index, null) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.UnsupportedFont => return null,
+            };
+            defer probe.deinit();
+            return stack.openFace(.{ .file = .{ .path = path, .index = index } }, &.{}, index, settingsFor(font, choice, serves, probe.axis("wght".*), probe.axis("wdth".*)));
+        },
+    }
+}
+
+/// Opens a face as `open` does, with no preference, or null when the
+/// stack cannot read it.
+fn openFace(stack: *Text, source: Face.Source, bytes: []const u8, index: u32, settings: Settings) Allocator.Error!?FontId {
+    return stack.open(source, bytes, index, null, null, settings) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.Unusable => null,
+    };
+}
+
+/// The face of a file the app handed over for `font` under the family
+/// `name`, or null when no file holds that family.
+fn matchFile(stack: *Text, name: []const u8, font: text.Font, choice: Choice) MatchError!?FontId {
+    var candidates: [32]select.Face = undefined;
+    var places: [32][2]u32 = undefined;
+    var count: usize = 0;
+    for (stack.files.items, 0..) |file, file_index| {
+        for (file.faces) |face| {
+            if (count == candidates.len or !std.ascii.eqlIgnoreCase(face.family, name)) continue;
+            candidates[count] = face.serves;
+            places[count] = .{ @intCast(file_index), face.index };
+            count += 1;
+        }
+    }
+    const chosen = select.best(candidates[0..count], .{ .weight = font.weight.number(), .italic = font.italic, .stretch = choice.stretch.percent() }) orelse return null;
+    return try stack.openFile(places[chosen][0], places[chosen][1], font, choice, candidates[chosen]);
+}
+
+/// Opens face `index` of the app's file `file` for `font`, as one that
+/// serves `serves`.
+fn openFile(stack: *Text, file: u32, index: u32, font: text.Font, choice: Choice, serves: select.Face) Allocator.Error!?FontId {
+    const bytes = stack.files.items[file].bytes;
+    var blob: harfbuzz.Blob = try .fixed(bytes);
+    defer blob.close();
+    var probe = harfbuzz.Font.init(blob, index, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.UnsupportedFont => return null,
+    };
+    defer probe.deinit();
+    return stack.openFace(.{ .app = .{ .file = file, .index = index } }, bytes, index, settingsFor(font, choice, serves, probe.axis("wght".*), probe.axis("wdth".*)));
+}
+
+/// The face of a family list whose first family that is here has the
+/// face `first` and whose later ones have the faces `later`: a face that
+/// shares the handles of `first` and falls back on `later`, then on the
+/// installed fonts in the order of the list's generic family, or of
+/// `first`. Two lists of the same faces share it.
+fn listFace(stack: *Text, first: FontId, later: []const FontId, generic_face: ?FontId) MatchError!FontId {
+    for (stack.faces.items, 0..) |face, id| {
+        if (face.owner == first and std.mem.eql(FontId, face.fallbacks, later)) return @fromBackingInt(@intCast(id));
+    }
+    const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return first;
+    try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
+    var face = stack.faces.items[@backingInt(first)];
+    face.owner = first;
+    face.fallbacks = try stack.gpa.dupe(FontId, later);
+    if (generic_face) |generic| face.preference = stack.faces.items[@backingInt(generic)].preference;
+    stack.faces.appendAssumeCapacity(face);
     return @fromBackingInt(id);
+}
+
+/// The face that draws the glyphs of `font`: the face itself, or the
+/// face whose handles a list's face shares.
+fn ownerOf(stack: *const Text, font: FontId) FontId {
+    return stack.faces.items[@backingInt(font)].owner orelse font;
 }
 
 /// Returns the line metrics of `font` at `px` device pixels.
@@ -477,11 +1122,7 @@ pub fn metrics(stack: *Text, font: FontId, px: f32) text.Metrics {
 /// face whose table has none, as css-values-4 takes `1ex` then.
 pub fn xHeight(stack: *Text, font: FontId, px: f32) f32 {
     const face = &stack.faces.items[@backingInt(font)];
-    const index: u32 = switch (face.source) {
-        .file => |file| file.index & 0xffff,
-        .bundled => 0,
-    };
-    const units = sfnt.xHeight(face.blob.bytes(), index) orelse return px / 2;
+    const units = sfnt.xHeight(face.blob.bytes(), faceIndex(face)) orelse return px / 2;
     return px * units[0] / units[1];
 }
 
@@ -513,10 +1154,11 @@ pub fn decorationMetrics(stack: *Text, font: FontId, px: f32) text.DecorationMet
     return lines;
 }
 
-fn faceIndex(face: anytype) u32 {
+fn faceIndex(face: *const Face) u32 {
     return switch (face.source) {
         .file => |file| file.index & 0xffff,
         .bundled => 0,
+        .app => |app| app.index,
     };
 }
 
@@ -643,22 +1285,33 @@ test "the x-height of Inter is its OS/2 table's" {
 pub const ShapeError = Allocator.Error;
 
 /// Appends the glyphs of `line`, a run that reads in `direction`, to `out`,
-/// in visual order, shaped with `font` at `px` device pixels. HarfBuzz
-/// guesses the script from the text, and mirrors what rule L4 of UAX #9
-/// mirrors in a run that reads right to left. Where `font` lacks a
-/// character, the run is shaped with the first face Fontconfig prefers that
-/// has it, and its glyphs name that face. A character no installed face has
-/// keeps glyph 0 of `font`, and so does every character `font` lacks when
-/// the installed fonts are off.
+/// in visual order, shaped with `font` at `px` device pixels, as
+/// `shapeWith` shapes it with no variant.
 pub fn shape(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, px: f32, way: text.Direction, out: *std.ArrayList(text.ShapedGlyph)) ShapeError!void {
+    return stack.shapeWith(gpa, line, font, px, way, .{}, out);
+}
+
+/// Appends the glyphs of `line`, a run that reads in `direction`, to `out`,
+/// in visual order, shaped with `font` at `px` device pixels and the
+/// features `options` asks for. HarfBuzz guesses the script from the text,
+/// and mirrors what rule L4 of UAX #9 mirrors in a run that reads right to
+/// left. Where `font` lacks a character, the run is shaped with the first
+/// face that has it, of the later families of the font's list and then of
+/// those Fontconfig prefers, and its glyphs name that face. A character no
+/// face has keeps glyph 0 of `font`, and so does every character `font`
+/// lacks when the installed fonts are off and the list has no later family.
+pub fn shapeWith(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, px: f32, way: text.Direction, options: text.ShapeOptions, out: *std.ArrayList(text.ShapedGlyph)) ShapeError!void {
+    var features: Features = .{};
+    features.collect(options);
     const size = text.GlyphKey.sizeFromPixels(px);
-    const primary = stack.faces.items[@backingInt(font)].font;
-    primary.setSize(size * shape_units);
+    const owner = stack.ownerOf(font);
+    const primary = stack.faces.items[@backingInt(owner)];
+    primary.font.setSize(size * shape_units);
     const direction: harfbuzz.Direction = switch (way) {
         .left_to_right => .left_to_right,
         .right_to_left => .right_to_left,
     };
-    try stack.buffer.shape(primary, line, 0, line.len, direction);
+    try stack.buffer.shapeWith(primary.font, line, 0, line.len, direction, features.slice());
     const glyphs = stack.buffer.glyphs();
     const positions = stack.buffer.positions();
 
@@ -671,48 +1324,154 @@ pub fn shape(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, px: f
         else
             null;
         const id = fallback orelse {
-            try pen.append(gpa, out, font, glyphs[first..cluster.glyph_end], positions[first..cluster.glyph_end]);
+            try pen.append(gpa, out, owner, glyphs[first..cluster.glyph_end], positions[first..cluster.glyph_end]);
             first = cluster.glyph_end;
             continue;
         };
 
         // The run takes in each following cluster that the font lacks and
         // the other face has, so that the face shapes them together.
-        const face = stack.faces.items[@backingInt(id)].font;
+        const face = stack.faces.items[@backingInt(id)];
         var start = cluster.start;
         var end = cluster.end;
         var glyph_end = cluster.glyph_end;
         while (glyph_end < glyphs.len) {
             const next: Cluster = .at(glyphs, glyph_end, line.len, direction);
             if (!isMissing(glyphs[glyph_end..next.glyph_end])) break;
-            if (!hasEvery(face, line[next.start..next.end])) break;
+            if (!hasEvery(face.font, line[next.start..next.end])) break;
             start = @min(start, next.start);
             end = @max(end, next.end);
             glyph_end = next.glyph_end;
         }
 
-        face.setSize(size * shape_units);
-        try stack.fallback_buffer.shape(face, line, start, end, direction);
+        face.font.setSize(size * shape_units);
+        try stack.fallback_buffer.shapeWith(face.font, line, start, end, direction, features.slice());
         try pen.append(gpa, out, id, stack.fallback_buffer.glyphs(), stack.fallback_buffer.positions());
         first = glyph_end;
     }
 }
 
-/// Finds a face for a cluster that `font` cannot draw: the first that
-/// Fontconfig prefers, after `font`, among those that have every character
-/// of `cluster`.
+/// The OpenType features a run is shaped with, in the order of css-fonts-4
+/// §7.2, where a later feature of the same tag wins: kerning, the
+/// ligatures that letter spacing turns off, the `font-variant-*`
+/// properties, and last `font-feature-settings`. Held in place, so that
+/// shaping allocates nothing for them.
+const Features = struct {
+    list: [max]harfbuzz.Feature = undefined,
+    len: usize = 0,
+
+    const max = 32;
+
+    fn slice(features: *const Features) []const harfbuzz.Feature {
+        return features.list[0..features.len];
+    }
+
+    fn add(features: *Features, tag: *const [4]u8, value: u32) void {
+        if (features.len == max) return;
+        features.list[features.len] = .of(tag.*, value);
+        features.len += 1;
+    }
+
+    fn toggle(features: *Features, toggled: text.Features.Toggle, tags: []const *const [4]u8) void {
+        if (toggled == .normal) return;
+        for (tags) |tag| features.add(tag, @intFromBool(toggled == .on));
+    }
+
+    fn collect(features: *Features, options: text.ShapeOptions) void {
+        const variant = options.variant;
+        const keywords = variant.features;
+        switch (keywords.kerning) {
+            .auto => {},
+            .normal => features.add("kern", 1),
+            .none => features.add("kern", 0),
+        }
+        features.toggle(keywords.common_ligatures, &.{ "liga", "clig" });
+        features.toggle(keywords.discretionary_ligatures, &.{"dlig"});
+        features.toggle(keywords.historical_ligatures, &.{"hlig"});
+        features.toggle(keywords.contextual, &.{"calt"});
+        // css-text-3 §8.2 asks that spaced letters take no optional
+        // ligature, and WebKit turns off these five. It comes after the
+        // keywords and before the settings, which an author writes to have
+        // a feature whatever else holds.
+        if (options.is_letter_spaced) {
+            for ([_]*const [4]u8{ "liga", "clig", "dlig", "hlig", "calt" }) |tag| features.add(tag, 0);
+        }
+        switch (keywords.caps) {
+            .normal => {},
+            .small_caps => features.add("smcp", 1),
+            .all_small_caps => {
+                features.add("smcp", 1);
+                features.add("c2sc", 1);
+            },
+            .petite_caps => features.add("pcap", 1),
+            .all_petite_caps => {
+                features.add("pcap", 1);
+                features.add("c2pc", 1);
+            },
+            .unicase => features.add("unic", 1),
+            .titling_caps => features.add("titl", 1),
+        }
+        switch (keywords.figures) {
+            .normal => {},
+            .lining => features.add("lnum", 1),
+            .oldstyle => features.add("onum", 1),
+        }
+        switch (keywords.figure_spacing) {
+            .normal => {},
+            .proportional => features.add("pnum", 1),
+            .tabular => features.add("tnum", 1),
+        }
+        switch (keywords.fractions) {
+            .normal => {},
+            .diagonal => features.add("frac", 1),
+            .stacked => features.add("afrc", 1),
+        }
+        if (keywords.ordinal) features.add("ordn", 1);
+        if (keywords.slashed_zero) features.add("zero", 1);
+        switch (keywords.east_asian) {
+            .normal => {},
+            .jis78 => features.add("jp78", 1),
+            .jis83 => features.add("jp83", 1),
+            .jis90 => features.add("jp90", 1),
+            .jis04 => features.add("jp04", 1),
+            .simplified => features.add("smpl", 1),
+            .traditional => features.add("trad", 1),
+        }
+        switch (keywords.east_asian_width) {
+            .normal => {},
+            .full_width => features.add("fwid", 1),
+            .proportional_width => features.add("pwid", 1),
+        }
+        if (keywords.ruby) features.add("ruby", 1);
+        switch (keywords.position) {
+            .normal => {},
+            .sub => features.add("subs", 1),
+            .super => features.add("sups", 1),
+        }
+        for (variant.featureSettings()) |setting| features.add(&setting.tag, setting.value);
+    }
+};
+
+/// Finds a face for a cluster that `font` cannot draw: the first of the
+/// later families of its list that has every character of `cluster`, or
+/// else the first that Fontconfig prefers, after the face of `font`.
 fn fallbackFor(stack: *Text, font: FontId, cluster: []const u8) Allocator.Error!?FontId {
     var characters: Characters = .init(cluster);
     if (characters.next() == null) return null;
 
-    const preference = stack.faces.items[@backingInt(font)].preference orelse return null;
+    const requested = stack.faces.items[@backingInt(font)];
+    for (requested.fallbacks) |id| {
+        if (hasEvery(stack.faces.items[@backingInt(id)].font, cluster)) return id;
+    }
+    const owner = stack.ownerOf(font);
+    const preference = requested.preference orelse return null;
     const set = stack.preferences.items[preference].set;
     for (0..set.len()) |index| {
         // Fontconfig's record of the file answers first, so that a font
         // loads only when it is likely to serve.
         if (!recordHasEvery(set.pattern(index), cluster)) continue;
         const id = try stack.candidate(preference, index) orelse continue;
-        if (id == font) continue;
+        if (id == owner) continue;
         if (hasEvery(stack.faces.items[@backingInt(id)].font, cluster)) return id;
     }
     return null;
@@ -884,13 +1643,15 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
     // FreeType renders nothing smaller than one pixel and would draw this
     // at that size.
     if (key.size == 0) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = .a8 };
-    const face = &stack.faces.items[@backingInt(key.font)];
+    const face = &stack.faces.items[@backingInt(stack.ownerOf(key.font))];
     const rendered_size = try face.setRasterSize(key.size);
     const bitmap = try face.raster.render(key.glyph, .{
         .offset_x = @as(u8, key.subpixel_x) * (64 / 4),
         // A face with outlines and no color draws from its outlines alone,
         // so that every size of it looks alike.
         .embedded_bitmaps = face.raster.hasColor() or !face.raster.isScalable(),
+        .embolden = if (face.made.bold) madeBoldStrength(key.size) else 0,
+        .slant = face.made.slant,
     });
     const format: zui.scene.AtlasFormat = if (bitmap.format == .bgra) .rgba8 else .a8;
     if (bitmap.width == 0 or bitmap.height == 0) {
@@ -1038,14 +1799,16 @@ test "a second matchFont for the same font returns the same id" {
     try testing.expectEqual(try stack.matchFont(.{}), try stack.matchFont(.{}));
 }
 
-test "a named family reaches Fontconfig only when the options list it" {
+test "a quoted generic name finds the face of its generic family, and an untold name the list's generic" {
     var stack: Text = try .init(testing.allocator, testing.io, .{ .families = &.{"monospace"} });
     defer stack.deinit();
 
     // Fontconfig knows `monospace` on every machine, so the name must find
     // the face that the generic family finds.
     try testing.expectEqual(try stack.matchFont(.{ .family = .mono }), try stack.matchFont(.{ .family = .named("monospace") }));
-    try testing.expectError(error.UnknownFamily, stack.matchFont(.{ .family = .named("serif") }));
+    // The stack was never told this name, so the family is the generic
+    // that `text.Family.named` gives it.
+    try testing.expectEqual(try stack.matchFont(.{ .family = text.Family.named("serif").generic() }), try stack.matchFont(.{ .family = .named("serif") }));
 }
 
 test "a family that is not installed gets a substitute" {
@@ -1892,6 +2655,160 @@ test "a specimen of drawn lines, written when ZUI_TEXT_SPECIMEN names a file" {
 }
 
 /// The sum of the advances of a shaped line.
+/// Roboto cut to printable ASCII less `&` and `@`, with its ligatures,
+/// small capitals and figures, as `testdata/fonts/OFL.txt` says.
+const roboto: text.File = .{ .name = "Roboto-Subset.ttf", .bytes = @embedFile("testdata/fonts/Roboto-Subset.ttf") };
+
+/// A stack with the installed fonts off and Roboto handed over, told the
+/// family of that name.
+fn robotoStack(gpa: Allocator) !Text {
+    var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false, .files = &.{roboto} });
+    errdefer stack.deinit();
+    _ = try stack.addFamily(.named("Roboto"), &.{.{ .name = "Roboto" }});
+    return stack;
+}
+
+test "a list takes the first family that is here, and a character it lacks from the next" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    const entries = [_]text.Family.Entry{ .{ .name = "No Such Family 7f3a" }, .{ .name = "Roboto" }, .{ .name = "Inter" } };
+    const family: text.Family = .list(&entries);
+    try testing.expect(try stack.addFamily(family, &entries));
+    try testing.expect(!try stack.addFamily(family, &entries));
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    // The cut of Roboto has no `@`, which Inter has.
+    try stack.shape(gpa, "a@", try stack.matchFont(.{ .family = family }), 16, .left_to_right, &glyphs);
+    try testing.expectEqual(2, glyphs.items.len);
+    try testing.expectEqual(try stack.matchFont(.{ .family = .named("Roboto") }), glyphs.items[0].font);
+    try testing.expectEqual(try stack.matchFont(.{ .family = .named("Inter") }), glyphs.items[1].font);
+    try testing.expect(glyphs.items[1].glyph != 0);
+}
+
+test "a list none of whose families is here takes its generic family" {
+    var stack: Text = try .init(testing.allocator, testing.io, .{ .system_fonts = false });
+    defer stack.deinit();
+    const entries = [_]text.Family.Entry{ .{ .name = "No Such Family 7f3a" }, .{ .generic = .mono } };
+    const family: text.Family = .list(&entries);
+    _ = try stack.addFamily(family, &entries);
+    try testing.expectEqual(text.Family.mono, family.generic());
+    try testing.expectEqual(try stack.matchFont(.{ .family = .mono }), try stack.matchFont(.{ .family = family }));
+}
+
+test "a weight heavier than every face of a family is made bold, and an italic slanted" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    const family: text.Family = .named("Roboto");
+    const regular = try stack.matchFont(.{ .family = family });
+    const bold = try stack.matchFont(.{ .family = family, .weight = .bold });
+    const italic = try stack.matchFont(.{ .family = family, .italic = true });
+    try testing.expect(regular != bold and regular != italic);
+    // A weight under 600 asks for no bold, and `font-synthesis: none`
+    // keeps the face as it is.
+    try testing.expectEqual(regular, try stack.matchFont(.{ .family = family, .weight = .medium }));
+    const no_synthesis: text.Variant = .{ .synthesis = .{ .no_weight = true, .no_style = true } };
+    try testing.expectEqual(regular, try stack.matchVariant(.{ .family = family, .weight = .bold, .italic = true }, &no_synthesis));
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    var bitmap: std.ArrayList(u8) = .empty;
+    defer bitmap.deinit(gpa);
+    var advances: [3]f32 = undefined;
+    var widths: [3]u16 = undefined;
+    for (&advances, &widths, [_]FontId{ regular, bold, italic }) |*advance, *width, font| {
+        glyphs.clearRetainingCapacity();
+        try stack.shape(gpa, "l", font, 32, .left_to_right, &glyphs);
+        advance.* = glyphs.items[0].advance;
+        bitmap.clearRetainingCapacity();
+        width.* = (try stack.rasterize(gpa, .{ .font = glyphs.items[0].font, .glyph = glyphs.items[0].glyph, .size = text.GlyphKey.sizeFromPixels(32), .subpixel_x = 0 }, &bitmap)).width;
+    }
+    // The bold advances as the regular does and draws wider, as Skia's
+    // fake bold does for WebKit. The slant leans, and advances as the
+    // upright does.
+    try testing.expectEqual(advances[0], advances[1]);
+    try testing.expect(widths[1] > widths[0]);
+    try testing.expectEqual(advances[0], advances[2]);
+    try testing.expect(widths[2] >= widths[0] + 4);
+}
+
+test "a variant's features reach HarfBuzz, and letter spacing turns off ligatures" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    const font = try stack.matchFont(.{ .family = .named("Roboto") });
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    const Case = struct { line: []const u8, options: text.ShapeOptions };
+    const no_ligatures: text.Variant = .{ .features = .{ .common_ligatures = .off } };
+    const forced: text.Variant = .{ .settings = .{ .{ .tag = "liga".*, .value = 1 }, .{}, .{}, .{}, .{}, .{} }, .settings_len = 1 };
+    const small_caps: text.Variant = .{ .features = .{ .caps = .small_caps } };
+    const oldstyle: text.Variant = .{ .features = .{ .figures = .oldstyle } };
+    const cases = [_]struct { Case, usize }{
+        // Roboto joins f and i into one glyph unless something stops it.
+        .{ .{ .line = "fi", .options = .{} }, 1 },
+        .{ .{ .line = "fi", .options = .{ .is_letter_spaced = true } }, 2 },
+        .{ .{ .line = "fi", .options = .{ .variant = &no_ligatures } }, 2 },
+        // A setting is an author's last word, over the spacing too.
+        .{ .{ .line = "fi", .options = .{ .variant = &forced, .is_letter_spaced = true } }, 1 },
+    };
+    for (cases) |case| {
+        glyphs.clearRetainingCapacity();
+        try stack.shapeWith(gpa, case[0].line, font, 16, .left_to_right, case[0].options, &glyphs);
+        try testing.expectEqual(case[1], glyphs.items.len);
+    }
+    // Small capitals and old-style figures are glyphs of their own.
+    for ([_]struct { []const u8, *const text.Variant }{ .{ "a", &small_caps }, .{ "1", &oldstyle } }) |case| {
+        glyphs.clearRetainingCapacity();
+        try stack.shape(gpa, case[0], font, 16, .left_to_right, &glyphs);
+        try stack.shapeWith(gpa, case[0], font, 16, .left_to_right, .{ .variant = case[1] }, &glyphs);
+        try testing.expect(glyphs.items[0].glyph != glyphs.items[1].glyph);
+    }
+}
+
+test "a @font-face rule serves by its descriptors, from a file or the bundled Inter" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    try testing.expect(try stack.addFaceRule(.{ .family = "Face Test", .sources = &.{ .{ .local = "No Such Face" }, .{ .url = "Roboto-Subset.ttf" } } }));
+    try testing.expect(try stack.addFaceRule(.{ .family = "Face Test", .sources = &.{.{ .url = "InterVariable.ttf" }}, .weight = .{ .bold, .bold } }));
+    // The same rule again changes nothing.
+    try testing.expect(!try stack.addFaceRule(.{ .family = "Face Test", .sources = &.{.{ .url = "InterVariable.ttf" }}, .weight = .{ .bold, .bold } }));
+    try testing.expectEqual(2, stack.rules.items.len);
+    const family: text.Family = .named("Face Test");
+    _ = try stack.addFamily(family, &.{.{ .name = "Face Test" }});
+
+    try testing.expectEqual(try stack.matchFont(.{ .family = .named("Roboto") }), try stack.matchFont(.{ .family = family }));
+    const bold = try stack.matchFont(.{ .family = family, .weight = .bold });
+    try testing.expectEqual(Face.Source{ .bundled = false }, stack.faces.items[@backingInt(bold)].source);
+    try testing.expectEqual(700, stack.faces.items[@backingInt(bold)].weight);
+    try testing.expect(!stack.faces.items[@backingInt(bold)].made.bold);
+    // 900 looks heavier first, finds nothing, and takes the heaviest.
+    try testing.expectEqual(bold, try stack.matchFont(.{ .family = family, .weight = .black }));
+    // 300 looks lighter first, finds nothing, and takes the lightest.
+    try testing.expectEqual(try stack.matchFont(.{ .family = family }), try stack.matchFont(.{ .family = family, .weight = .light }));
+}
+
+test "the families a font may name are Inter's, the files' and the installed ones" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .files = &.{roboto} });
+    defer stack.deinit();
+    var names: std.ArrayList([]const u8) = .empty;
+    defer names.deinit(gpa);
+    try stack.familyNames(gpa, &names);
+    try testing.expectEqualStrings("Inter", names.items[0]);
+    try testing.expectEqualStrings("Roboto", names.items[1]);
+}
+
+test "a file in which HarfBuzz reads no face is refused" {
+    var stack: Text = try .init(testing.allocator, testing.io, .{ .system_fonts = false });
+    defer stack.deinit();
+    try testing.expectError(error.UnsupportedFont, stack.addFile(.{ .name = "notes.txt", .bytes = "not a font" }));
+}
+
 fn lineWidth(glyphs: []const text.ShapedGlyph) f32 {
     var sum: f32 = 0;
     for (glyphs) |glyph| sum += glyph.advance;

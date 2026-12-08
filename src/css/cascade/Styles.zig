@@ -2808,7 +2808,15 @@ fn attach(declared: *Style, arena: Allocator, attached: style.Inherited) Allocat
     declared.font_size = attached.size;
     declared.font_weight = attached.weight orelse if (attached.font) |font| font.weight else null;
     declared.line_height = attached.line_height;
-    if (attached.spacing) |spacing| try declared.setRare(arena, .text_spacing, .of(spacing.*));
+    if (attached.spacing) |spacing| try attachSpacing(declared, arena, spacing);
+}
+
+/// Puts the spacing an element declared over `declared`, as its rare
+/// group, written into `arena`. Out of line, as few elements declare a
+/// spacing, so that `attach` stays small enough to be inlined where every
+/// element runs it.
+noinline fn attachSpacing(declared: *Style, arena: Allocator, spacing: *const style.TextSpacing) Allocator.Error!void {
+    try declared.setRare(arena, .text_spacing, .of(spacing.*));
 }
 
 /// What the element `element` hands down over its parent's group `outer`:
@@ -2817,33 +2825,45 @@ fn attach(declared: *Style, arena: Allocator, attached: style.Inherited) Allocat
 /// it. A spacing it computed is written into `arena`, which outlives the
 /// step of the groups that takes it.
 fn ownOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, attached: style.Inherited, computed: *const Style) Allocator.Error!style.Inherited {
-    const text_group = computed.text_spacing;
+    if (computed.text_spacing) |group| return ownWithText(arena, core, element, outer, attached, computed, group);
     return .{
-        .font = if (text_group != null and text_group.?.font_family != null) fontInFamily(core, outer, attached.font, text_group.?.font_family.?) else attached.font,
+        .font = attached.font,
         .weight = computed.font_weight,
         .size = computed.font_size,
         .line_height = computed.line_height,
         .color = computed.color,
-        .spacing = if (text_group != null and text_group.?.isSpacing()) try spacingOf(arena, core, element, outer, text_group.?) else null,
     };
 }
 
-/// The font that an element whose sheet gives it the family `family` hands
-/// down over its parent's group `outer`: the font it declared itself, or
-/// else the one it inherits, in that family. A sheet's family ranks over
-/// the body's, as each property of a sheet ranks over what the element
-/// declared. Out of line, as few sheets set a family.
-noinline fn fontInFamily(core: *const Core, outer: inherit.Group, declared: ?Font, family: @FieldType(Font, "family")) Font {
-    var font = declared orelse core.groups.get(outer).font;
-    font.family = family;
-    return font;
+/// `ownOf` for an element whose text group is `group`: the font it
+/// declared itself, or else the one it inherits, in the family and the
+/// slant a sheet gives it, since a sheet's ranks over the body's, as each
+/// property of a sheet ranks over what the element declared; and the
+/// spacing it computed, written into `arena`, whose transform follows the
+/// case rules of its language. Out of line, as few elements have a text
+/// group, so that `ownOf` stays small enough to be inlined where every
+/// styled element runs it.
+noinline fn ownWithText(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, attached: style.Inherited, computed: *const Style, group: *const Style.Spacing) Allocator.Error!style.Inherited {
+    var font = attached.font;
+    if (group.font_family != null or group.font_style != null) {
+        var chosen = font orelse core.groups.get(outer).font;
+        if (group.font_family) |family| chosen.family = family;
+        if (group.font_style) |slant| chosen.italic = slant.italic;
+        font = chosen;
+    }
+    return .{
+        .font = font,
+        .weight = computed.font_weight,
+        .size = computed.font_size,
+        .line_height = computed.line_height,
+        .color = computed.color,
+        .spacing = if (group.isSpacing()) try spacingOf(arena, core, element, outer, group) else null,
+    };
 }
 
-/// The spacing that the element `element` of the spacing group `group`
-/// hands down over its parent's group `outer`, written into `arena`. A
-/// transform it sets follows the case rules of its language. Out of line,
-/// as few elements set a spacing.
-noinline fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, group: *const Style.Spacing) Allocator.Error!*const style.TextSpacing {
+/// The spacing that the element `element` of the text group `group` hands
+/// down over its parent's group `outer`, written into `arena`.
+fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, group: *const Style.Spacing) Allocator.Error!*const style.TextSpacing {
     const made = try arena.create(style.TextSpacing);
     made.* = group.over(core.groups.spacingOf(core.groups.get(outer).spacing));
     if (group.text_transform != null and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
@@ -2950,7 +2970,7 @@ pub const Parent = struct {
         if (parent.failure != null) return null;
         const index = value & ~Rules.contextual_value;
         const context = parent.contextOf(styles, rules.contextual[index].property);
-        const outcome = styles.resolver.resolve(parent.core.gpa, rules, &styles.customs, index, context) catch |err| {
+        const outcome = styles.resolver.resolve(parent.core.gpa, rules, &styles.customs, index, context, parent.around.font.weight) catch |err| {
             parent.failure = err;
             return null;
         };
@@ -3688,7 +3708,7 @@ fn keepGaps(winners: *const Winners, declared: *const Style, own: *const Own, co
 /// field it did not set reads. `cascade` takes out beforehand every normal
 /// declaration of what the element put over its box.
 fn isLeft(declared: *const Style, property: Style.Property) bool {
-    return declared.eqlProperty(&Style.agent, property);
+    return declared.hasAgentValue(property);
 }
 
 /// Whether the element left `property` to the sheet: it holds zui's

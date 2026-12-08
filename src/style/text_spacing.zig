@@ -1,7 +1,8 @@
 //! The spacing and the case of the texts inside an element, which they
 //! inherit: CSS's `letter-spacing` and `word-spacing` (css-text-3 §8.2 and
 //! §8.1), `text-indent` (§9.1), `tab-size` (§4.2) and `text-transform`
-//! (§2.1).
+//! (§2.1), and with them the variant of their font, `text.Variant`, which
+//! few texts set either.
 //!
 //! An element declares them with `Ui.styleText`, through a pointer in
 //! `style.Inherited`, or a sheet's rules do, and the texts inside take
@@ -16,6 +17,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Distance = @import("paint.zig").Distance;
+const text = @import("../text.zig");
 
 /// The spacing and the case of a text. Every field at its default is CSS's
 /// initial value, and a text with `none` is laid out and shaped as it is
@@ -37,6 +39,9 @@ pub const TextSpacing = struct {
     tab_size: TabSize = .{},
     /// The case the text shows in, and its width.
     text_transform: Transform = .{},
+    /// What the text's font asks of a face and of its shaping past its
+    /// family, weight and slant.
+    variant: text.Variant = .{},
 
     pub const none: TextSpacing = .{};
 
@@ -179,6 +184,7 @@ const Key = extern struct {
     /// and `each-line`.
     flags: u8,
     padding: u8 = 0,
+    variant: text.Variant,
 
     fn of(spacing: TextSpacing) Key {
         const indent = spacing.text_indent;
@@ -194,6 +200,7 @@ const Key = extern struct {
             .language = @backingInt(transform.language),
             .flags = @as(u8, @intFromBool(transform.full_width)) | (@as(u8, @intFromBool(spacing.tab_size.is_length)) << 1) |
                 (@as(u8, @intFromBool(indent.hanging)) << 2) | (@as(u8, @intFromBool(indent.each_line)) << 3),
+            .variant = spacing.variant,
         };
     }
 
@@ -212,6 +219,7 @@ const Key = extern struct {
                 .full_width = key.flags & 1 != 0,
                 .language = @fromBackingInt(key.language),
             },
+            .variant = key.variant,
         };
     }
 
@@ -234,6 +242,10 @@ test Table {
     try testing.expectEqual(spaced, table.get(id));
     const indented: TextSpacing = .{ .text_indent = .{ .length = .share(0.1), .hanging = true }, .tab_size = .{ .amount = 20, .is_length = true } };
     try testing.expectEqual(indented, table.get(try table.intern(testing.allocator, indented)));
+    const small_caps: TextSpacing = .{ .variant = .{ .features = .{ .caps = .small_caps } } };
+    const small_caps_id = try table.intern(testing.allocator, small_caps);
+    try testing.expect(small_caps_id != .none and small_caps_id != id);
+    try testing.expectEqual(small_caps, table.get(small_caps_id));
     try testing.expectEqual(TextSpacing.none, table.get(.none));
 }
 

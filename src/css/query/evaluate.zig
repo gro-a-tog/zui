@@ -71,6 +71,11 @@ pub const Preferences = struct {
     /// none. No media feature reads it, so a change of it alone restyles
     /// nothing.
     accent_color: ?geometry.Color = null,
+    /// How many times its size the user asked text be drawn, which GNOME
+    /// calls `text-scaling-factor`. No media feature reads it, so a change
+    /// of it alone restyles nothing: the window's text system multiplies
+    /// the size of each font by it and lays its text out again.
+    text_scale: f32 = 1,
 
     pub const ColorScheme = enum(u1) { light, dark };
 
@@ -88,6 +93,7 @@ pub const Preferences = struct {
         is_transparency_reduced: ?bool = null,
         contrast: ?Contrast = null,
         accent_color: ?geometry.Color = null,
+        text_scale: ?f32 = null,
 
         /// The choice of every preference that `preferences` holds, so that
         /// a desktop changes none of them. A null accent color still
@@ -99,6 +105,7 @@ pub const Preferences = struct {
                 .is_transparency_reduced = preferences.is_transparency_reduced,
                 .contrast = preferences.contrast,
                 .accent_color = preferences.accent_color,
+                .text_scale = preferences.text_scale,
             };
         }
 
@@ -111,6 +118,7 @@ pub const Preferences = struct {
                 .is_transparency_reduced = choice.is_transparency_reduced orelse desktop.is_transparency_reduced,
                 .contrast = choice.contrast orelse desktop.contrast,
                 .accent_color = choice.accent_color orelse desktop.accent_color,
+                .text_scale = choice.text_scale orelse desktop.text_scale,
             };
         }
     };
@@ -126,8 +134,8 @@ pub const Environment = struct {
     scale: f32 = 1,
     preferences: Preferences = .{},
 
-    /// Whether a media query reads the two as one. The accent color is no
-    /// part of that.
+    /// Whether a media query reads the two as one. The accent color and
+    /// the text scale are no part of that.
     pub fn eql(a: Environment, b: Environment) bool {
         return a.width == b.width and a.height == b.height and a.scale == b.scale and
             a.preferences.color_scheme == b.preferences.color_scheme and
@@ -449,8 +457,10 @@ test "an app's choice holds over the desktop's preferences, field by field" {
     try testing.expectEqual(Preferences{ .accent_color = desktop.accent_color }, all.over(desktop));
 }
 
-test "an accent color alone changes nothing a media query reads" {
+test "an accent color or a text scale alone changes nothing a media query reads" {
     const plain: Environment = .{ .width = 800, .height = 600 };
     const accented: Environment = .{ .width = 800, .height = 600, .preferences = .{ .accent_color = .rgb(0xe01b24) } };
     try testing.expect(plain.eql(accented));
+    const scaled: Environment = .{ .width = 800, .height = 600, .preferences = .{ .text_scale = 1.5 } };
+    try testing.expect(plain.eql(scaled));
 }

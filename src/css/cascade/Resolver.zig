@@ -44,6 +44,7 @@ const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
 const css_values = @import("../values.zig");
 const geometry = @import("../../geometry.zig");
+const Weight = @import("../../text.zig").Font.Weight;
 const registered = @import("../registered.zig");
 const Customs = @import("Customs.zig");
 const Holes = @import("Holes.zig");
@@ -195,8 +196,12 @@ pub fn trim(resolver: *Resolver) void {
 }
 
 /// The value the contextual value at `index` of `rules` computes to for an
-/// element that knows `context`.
-pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs: *Customs, index: u32, context: Context) Allocator.Error!Outcome {
+/// element that knows `context` and inherits the weight `weight`, which
+/// `bolder` and `lighter` step from. The weight is a parameter of its own
+/// and not a field of `context`, which `resolve` copies whole on its way
+/// to `fill`: a byte more made each copy cost seventeen instructions more
+/// in the benchmark's gradients scene.
+pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs: *Customs, index: u32, context: Context, weight: Weight) Allocator.Error!Outcome {
     const contextual = rules.contextual[index];
     const sheet = &rules.sheet;
     const declaration = sheet.declarations[contextual.declaration];
@@ -217,10 +222,10 @@ pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs
         needs = Rules.needsOf(tokens, source, contextual.property);
         needs.insert(.customs);
     }
-    const key: Key = .{ .contextual = index, .digest = digestOf(source, tokens, needs, context) };
+    const key: Key = .{ .contextual = index, .digest = digestOf(source, tokens, needs, context, weight) };
     if (resolver.memo.get(key)) |outcome| return outcome;
     try resolver.memo.ensureUnusedCapacity(gpa, 1);
-    const outcome = try resolver.read(gpa, sheet, source, contextual, tokens, needs.contains(.customs), context);
+    const outcome = try resolver.read(gpa, sheet, source, contextual, tokens, needs.contains(.customs), context, weight);
     resolver.memo.putAssumeCapacity(key, outcome);
     return outcome;
 }
@@ -275,11 +280,14 @@ fn fill(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs: *cons
     return value;
 }
 
-/// A hash of what `needs` reads of `context`, and of the tokens a `var()`
-/// substituted into.
-fn digestOf(source: []const u8, tokens: []const Token, needs: Rules.Needs, context: Context) u64 {
+/// A hash of what `needs` reads of `context` and `weight`, and of the
+/// tokens a `var()` substituted into.
+fn digestOf(source: []const u8, tokens: []const Token, needs: Rules.Needs, context: Context, weight: Weight) u64 {
     var hasher: std.hash.Wyhash = .init(0);
-    if (needs.contains(.font)) hashFont(&hasher, context.font);
+    if (needs.contains(.font)) {
+        hashFont(&hasher, context.font);
+        hasher.update(&.{@backingInt(weight)});
+    }
     if (needs.contains(.root)) hashFont(&hasher, context.root);
     if (needs.contains(.viewport)) {
         for ([_]css_values.Size{ context.viewport.small, context.viewport.large, context.viewport.dynamic }) |size| {
@@ -307,11 +315,11 @@ fn hashFont(hasher: *std.hash.Wyhash, font: css_values.Font) void {
 /// `context` knows put in place, from a sheet of one class.
 /// `has_substituted` says that a `var()` made the tokens, which makes a
 /// value the property does not take invalid at computed-value time.
-fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, has_substituted: bool, context: Context) Allocator.Error!Outcome {
+fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, has_substituted: bool, context: Context, weight: Weight) Allocator.Error!Outcome {
     resolver.text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &resolver.text);
     defer resolver.text = out.toArrayList();
-    const is_written = write(&out.writer, sheet, source, contextual, tokens, context) catch return error.OutOfMemory;
+    const is_written = write(&out.writer, sheet, source, contextual, tokens, context, weight) catch return error.OutOfMemory;
     if (!is_written) return .skip;
     const invalid: Outcome = if (has_substituted) .unset else .skip;
     const written = out.written();
@@ -351,7 +359,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, source: []cons
 /// the place of what they need, and a NUL after it. Returns false when the
 /// element cannot give a unit what it needs, such as `cap` with no metrics
 /// of its font.
-fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, context: Context) std.Io.Writer.Error!bool {
+fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, context: Context, weight: Weight) std.Io.Writer.Error!bool {
     const declaration = sheet.declarations[contextual.declaration];
     const units: css_values.Context = .{ .font = context.font, .root = context.root, .viewport = context.viewport };
     const is_font_percent = contextual.property == .font_size or contextual.property == .line_height;
@@ -374,6 +382,16 @@ fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contex
                 const c = context.color;
                 try writer.print("#{x:0>2}{x:0>2}{x:0>2}{x:0>2}", .{ c.r, c.g, c.b, c.a });
                 continue;
+            } else if (contextual.property == .font_weight) {
+                // The table of css-fonts-4 §2.2.1 over the inherited weight.
+                if (tokenizer.eqlKeyword(raw, "bolder")) {
+                    try writer.print("{d}", .{weight.bolder().number()});
+                    continue;
+                }
+                if (tokenizer.eqlKeyword(raw, "lighter")) {
+                    try writer.print("{d}", .{weight.lighter().number()});
+                    continue;
+                }
             } else if (contextual.property == .font_size) {
                 // A ratio of 1.2 between sizes, as css-fonts-4
                 // §relative-size-value suggests and WebKit takes.

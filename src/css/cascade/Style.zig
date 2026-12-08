@@ -50,6 +50,7 @@ const Tape = @import("../../Tape.zig");
 const text = @import("../../text.zig");
 const text_decoration = @import("../../scene/text_decoration.zig");
 const text_shadow = @import("../../scene/text_shadow.zig");
+const fonts = @import("../fonts.zig");
 const Rules = @import("Rules.zig");
 pub const Spacing = @import("Spacing.zig");
 const Color = geometry.Color;
@@ -493,6 +494,16 @@ pub const Property = enum(u8) {
     text_transform,
     font_family,
     visibility,
+    font_style,
+    font_stretch,
+    font_feature_settings,
+    font_variant_ligatures,
+    font_variant_caps,
+    font_variant_numeric,
+    font_variant_east_asian,
+    font_variant_position,
+    font_kerning,
+    font_synthesis,
     // The parts of a field that a longhand sets on its own, one side of
     // the padding or of a border's widths, after the fields. A part
     // cascades on its own, and goes over its field only where it ranks
@@ -541,7 +552,7 @@ pub const Property = enum(u8) {
         return switch (property) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .caption_side, .empty_cells => true,
             .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .text_shadow => true,
-            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .visibility => true,
+            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .visibility => true,
             else => false,
         };
     }
@@ -805,6 +816,16 @@ pub const Value = union(enum) {
     tab_size: ?style.text_spacing.TabSize,
     text_transform: ?style.text_spacing.Transform,
     font_family: ?text.Family,
+    font_style: ?fonts.Slant,
+    font_stretch: ?text.Stretch,
+    font_feature_settings: ?fonts.Settings,
+    font_variant_ligatures: ?fonts.Ligatures,
+    font_variant_caps: ?text.Features.Caps,
+    font_variant_numeric: ?fonts.Numeric,
+    font_variant_east_asian: ?fonts.EastAsian,
+    font_variant_position: ?text.Features.Position,
+    font_kerning: ?text.Features.Kerning,
+    font_synthesis: ?text.Synthesis,
     translate: ?style.Translate,
     rotate: ?style.Rotate,
     scale: ?style.Scale,
@@ -890,6 +911,11 @@ pub const Value = union(enum) {
             .{ ?[]const text_shadow.Shadow, .text_shadows },                    .{ ?style.Distance, .word_spacing },
             .{ ?style.text_spacing.Indent, .text_indent },                      .{ ?style.text_spacing.TabSize, .tab_size },
             .{ ?style.text_spacing.Transform, .text_transform },                .{ ?text.Family, .font_family },
+            .{ ?fonts.Slant, .font_style },                                     .{ ?text.Stretch, .font_stretch },
+            .{ ?fonts.Settings, .font_feature_settings },                       .{ ?fonts.Ligatures, .font_variant_ligatures },
+            .{ ?text.Features.Caps, .font_variant_caps },                       .{ ?fonts.Numeric, .font_variant_numeric },
+            .{ ?fonts.EastAsian, .font_variant_east_asian },                    .{ ?text.Features.Position, .font_variant_position },
+            .{ ?text.Features.Kerning, .font_kerning },                         .{ ?text.Synthesis, .font_synthesis },
             .{ ?style.Translate, .translate },                                  .{ ?style.Rotate, .rotate },
             .{ ?style.Scale, .scale },                                          .{ style.TransformBox, .transform_box },
             .{ ?*const style.Offset.Path, .offset_path },                       .{ style.Offset.Rotation, .offset_rotate },
@@ -1510,7 +1536,7 @@ fn distanceOf(length: grid.Length) style.Distance {
 noinline fn getText(s: *const Style, property: Property) Value {
     const group = s.text_spacing orelse return .inherit;
     return switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => |tag| if (@field(group, @tagName(tag)) == null)
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis => |tag| if (@field(group, @tagName(tag)) == null)
             .inherit
         else
             .of(FieldOf(tag), @field(group, @tagName(tag))),
@@ -1522,7 +1548,7 @@ noinline fn getText(s: *const Style, property: Property) Value {
 /// as `set` does. Out of line, as `getText` is.
 noinline fn setText(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
     switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => |tag| {
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis => |tag| {
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (s.text_spacing == null and field == null) return;
             var group = s.rare(.text_spacing).*;
@@ -1546,7 +1572,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => s.getText(property),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis => s.getText(property),
         // A part is known here, so that it reads its side as directly as a
         // field is read and `get` stays small enough to be inlined.
         inline else => |tag| if (comptime tag.whole() != null)
@@ -1583,7 +1609,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             group.text_shadow = list;
             try s.setRare(arena, .layers, group);
         },
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => try s.setText(arena, property, value),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis => try s.setText(arena, property, value),
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
@@ -1608,10 +1634,48 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
     }
 }
 
-/// Whether two styles hold the same value of `property`.
+/// Whether two styles hold the same value of `property`. The values of a
+/// font's variant compare out of line, as few elements set one, so that
+/// their structs and their list of features leave the comparison of every
+/// other value as short as it was.
 pub fn eqlProperty(a: *const Style, b: *const Style, property: Property) bool {
+    const value_a = a.get(property);
+    const value_b = b.get(property);
+    if (std.meta.activeTag(value_a) != std.meta.activeTag(value_b)) return false;
+    return switch (value_a) {
+        .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis => eqlApart(a, b, property),
+        inline else => |value, tag| eqlDeep(value, @field(value_b, @tagName(tag))),
+    };
+}
+
+/// `eqlProperty` out of line. It takes the styles again rather than the
+/// values, since a pointer to a value made both into copies on the stack.
+noinline fn eqlApart(a: *const Style, b: *const Style, property: Property) bool {
     return eqlDeep(a.get(property), b.get(property));
 }
+
+/// Whether `s` holds the value of `property` that `agent` holds, which is
+/// how a property an element left reads: `eqlProperty` against `agent`,
+/// with the agent's value read from a table made at compile time, since a
+/// second `get` cost each comparison about ten instructions in the
+/// benchmark's sheet scenes.
+pub fn hasAgentValue(s: *const Style, property: Property) bool {
+    const value = s.get(property);
+    const held = &agent_values[@backingInt(property)];
+    if (std.meta.activeTag(value) != std.meta.activeTag(held.*)) return false;
+    return switch (value) {
+        .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis => eqlApart(s, &agent, property),
+        inline else => |own, tag| eqlDeep(own, @field(held.*, @tagName(tag))),
+    };
+}
+
+/// The value `agent` holds of each property, by its backing integer.
+const agent_values: [Property.count]Value = values: {
+    @setEvalBranchQuota(1_000_000);
+    var values: [Property.count]Value = undefined;
+    for (&values, 0..) |*value, index| value.* = agent.get(@fromBackingInt(index));
+    break :values values;
+};
 
 /// Whether `a` and `b` hold the same, with what each slice holds compared,
 /// so that a list a sheet read equals the same list declared in Zig.

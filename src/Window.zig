@@ -39,9 +39,11 @@ const Layer = @import("overlay/Layer.zig");
 const tooltip = @import("overlay/tooltip.zig");
 const Pointer = @import("Pointer.zig");
 const query = @import("css/query.zig");
+const Sheet = @import("css/Sheet.zig");
 const Runs = @import("inspect/Runs.zig");
 const Session = @import("inspect/Session.zig");
 const css_values = @import("css/values.zig");
+const fonts = @import("css/fonts.zig");
 const Scene = @import("scene.zig").Scene;
 const FilterElement = @import("style/paint.zig").FilterElement;
 const paintSegment = @import("scene.zig").paint;
@@ -503,6 +505,21 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     core.is_stale = true;
     if (core.styles) |styles| styles.noteEnvironment(core);
     core.followPicked();
+}
+
+/// Lays out every view again with no body, as a new scale does, and forgets
+/// the lines each tape shaped, for a text system that now shapes text
+/// otherwise: one with a new text scale, or whose fonts may find other
+/// faces.
+fn relayoutText(core: *Self) void {
+    for (core.views.items(.dirty)) |*marks| {
+        marks.layout = true;
+        marks.has_content = false;
+        marks.has_measured = false;
+    }
+    for (core.views.items(.tape)) |*tape| tape.forgetLines();
+    if (core.scene.has_damage) core.scene.damageAll();
+    core.is_stale = true;
 }
 
 /// Chooses preferences over the desktop's, which a sheet's media queries
@@ -1815,16 +1832,36 @@ fn countsUploads(comptime Renderer: type) bool {
 /// null when the text stack cannot match the font, which leaves a sheet's
 /// `cap` and `lh` to wait as they did.
 fn proportionsOf(system: anytype, gpa: Allocator) ?css_values.Proportions {
-    const size = 100;
     const font: text.Font = .{};
-    const metrics = system.fontMetrics(gpa, font, size) catch return null;
-    const cap_height = system.capHeight(gpa, font, size) catch return null;
+    const metrics = system.fontMetrics(gpa, font, 100) catch return null;
+    const cap_height = system.capHeight(gpa, font, 100) catch return null;
+    // The metrics come at the text scale, and the proportions are the
+    // font's own.
+    const size = 100 * system.text_scale;
     return .{
         .cap_height = cap_height / size,
         .ascent = metrics.ascent / size,
         .descent = metrics.descent / size,
         .line_gap = metrics.line_gap / size,
     };
+}
+
+/// Tells `system` each family list and `@font-face` that `sheet` names, and
+/// returns whether it learned something, after which a window lays out its
+/// text again. A text stack learns them in memory only, so a sheet's fonts
+/// fail it no other way.
+fn tellFonts(system: anytype, gpa: Allocator, sheet: *const Sheet) Allocator.Error!bool {
+    var found: fonts.Found = .init(gpa);
+    defer found.deinit();
+    try fonts.find(sheet, &found);
+    var has_learned = false;
+    for (found.lists.items) |list| {
+        if (try system.addFamily(gpa, list.family, list.entries)) has_learned = true;
+    }
+    for (found.rules.items) |rule| {
+        if (try system.addFaceRule(gpa, rule)) has_learned = true;
+    }
+    return has_learned;
 }
 
 /// The size in device pixels of `size` logical pixels at `scale`.
@@ -1941,7 +1978,11 @@ pub fn Window(comptime Backend: type) type {
             var system: text.System(Backend.Text) = try .init(gpa, io, text_options);
             errdefer system.deinit(gpa);
             trace.mark("text-init");
-            if (core.styles != null) core.font_proportions = proportionsOf(&system, gpa);
+            system.setTextScale(core.preferences.text_scale);
+            if (core.styles) |styles| {
+                core.font_proportions = proportionsOf(&system, gpa);
+                _ = try tellFonts(&system, gpa, &styles.rules.sheet);
+            }
             var provider: Provider = if (AccessibilityContext == void)
                 try .init(gpa, io, options.wake)
             else
@@ -2002,6 +2043,28 @@ pub fn Window(comptime Backend: type) type {
         pub fn setSheet(window: *@This(), source: ?[]const u8, diagnostics: ?*cascade.Diagnostics) cascade.Styles.Error!void {
             if (source != null and window.core.font_proportions == null) window.core.font_proportions = proportionsOf(&window.text, window.core.gpa);
             try window.core.setSheet(source, diagnostics);
+            const styles = window.core.styles orelse return;
+            if (try tellFonts(&window.text, window.core.gpa, &styles.rules.sheet)) window.core.relayoutText();
+        }
+
+        /// Gives the window's text a font file the app holds, whose faces a
+        /// `font-family` may then name by the family each says, as a
+        /// sheet's `@font-face` with a `url` of its name may. The window
+        /// keeps no copy, so `file.bytes` outlives it. The next frame lays
+        /// out every text again and runs no body. Returns whether the text
+        /// stack takes files, and fails when it reads no face in the file.
+        pub fn addFontFile(window: *@This(), file: text.File) !bool {
+            if (!try window.text.addFile(window.core.gpa, file)) return false;
+            window.core.relayoutText();
+            return true;
+        }
+
+        /// Appends the name of each family a `font-family` of this window
+        /// may name: the bundled Inter, the app's files and the installed
+        /// families, or none when the text stack lists none. The names are
+        /// the text stack's until the next call.
+        pub fn familyNames(window: *@This(), out: *std.ArrayList([]const u8)) !void {
+            try window.text.familyNames(window.core.gpa, out);
         }
 
         /// Gives the window a new size in logical pixels and a new scale,
@@ -2017,6 +2080,7 @@ pub fn Window(comptime Backend: type) type {
         /// `choice` follows the desktop's.
         pub fn setPreferences(window: *@This(), choice: query.Preferences.Choice) void {
             window.core.setPreferences(choice);
+            window.followTextScale();
         }
 
         /// Gives the window the preferences the desktop says the user asked
@@ -2025,6 +2089,16 @@ pub fn Window(comptime Backend: type) type {
         /// only the bodies that read them with `Ui.preferences`.
         pub fn setDesktopPreferences(window: *@This(), preferences: query.Preferences) void {
             window.core.setDesktopPreferences(preferences);
+            window.followTextScale();
+        }
+
+        /// Gives the text system the text scale of the preferences, and
+        /// lays out every text again at it with no body when it changed.
+        fn followTextScale(window: *@This()) void {
+            const scale = window.core.preferences.text_scale;
+            if (window.text.text_scale == scale) return;
+            window.text.setTextScale(scale);
+            window.core.relayoutText();
         }
 
         /// Runs the view that asked what `answered` answers in an event

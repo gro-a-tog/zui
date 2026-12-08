@@ -13,6 +13,13 @@
 //! - `reduced-motion` (`u`): 0 for no preference, 1 for less motion, which
 //!   newer portals give and older ones leave out.
 //!
+//! GNOME's portal also says the keys of its own settings, and of the
+//! namespace `org.gnome.desktop.interface` one is read:
+//!
+//! - `text-scaling-factor` (`d`): how many times its size text is drawn,
+//!   from 0.5 to 3 in GNOME's schema. A value out of that range is held to
+//!   it, and one that is no number means no scale.
+//!
 //! `ReadAll` answers with every key of the namespaces it was asked for,
 //! and `SettingChanged` names one key and its new value. Each reader takes
 //! a decoder at the values and moves past them, as `readStatus` of the
@@ -27,19 +34,26 @@ const Preferences = zui.css.query.Preferences;
 
 pub const interface = "org.freedesktop.portal.Settings";
 pub const namespace = "org.freedesktop.appearance";
+/// GNOME's namespace that holds the text scale.
+pub const interface_namespace = "org.gnome.desktop.interface";
 
 /// The rule that routes `SettingChanged` of the appearance namespace to a
 /// connection, in the form of the D-Bus Specification's "Match Rules".
 pub const changed_rule = "type='signal',interface='" ++ interface ++ "',member='SettingChanged',arg0='" ++ namespace ++ "'";
+/// The rule that routes `SettingChanged` of GNOME's interface namespace.
+pub const interface_changed_rule = "type='signal',interface='" ++ interface ++ "',member='SettingChanged',arg0='" ++ interface_namespace ++ "'";
+
+/// The namespaces whose keys a window reads, which `ReadAll` asks for.
+pub const namespaces: []const []const u8 = &.{ namespace, interface_namespace };
 
 /// Reads the reply of `ReadAll`, `a{sa{sv}}`, into `preferences`. A key it
 /// does not know, and a value of another type than its key's, it skips.
 pub fn readAll(body: *Decoder, preferences: *Preferences) Decoder.Error!void {
-    const namespaces = try body.beginArray(.dict_entry_begin);
-    while (body.hasNext(namespaces)) {
+    const all = try body.beginArray(.dict_entry_begin);
+    while (body.hasNext(all)) {
         try body.beginStruct();
         const name = try body.readString();
-        if (!std.mem.eql(u8, name, namespace)) {
+        if (!isRead(name)) {
             try body.skip("a{sv}");
             continue;
         }
@@ -47,25 +61,55 @@ pub fn readAll(body: *Decoder, preferences: *Preferences) Decoder.Error!void {
         while (body.hasNext(keys)) {
             try body.beginStruct();
             const key = try body.readString();
-            try readValue(body, key, preferences);
+            _ = try readValue(body, name, key, preferences);
         }
         try body.endArray(keys);
     }
-    try body.endArray(namespaces);
+    try body.endArray(all);
 }
 
 /// Reads the body of `SettingChanged`, `ssv`, into `preferences`, and
-/// returns whether it named a key of the appearance namespace.
+/// returns whether it named a key that a window reads.
 pub fn readChanged(body: *Decoder, preferences: *Preferences) Decoder.Error!bool {
     const name = try body.readString();
     const key = try body.readString();
-    if (!std.mem.eql(u8, name, namespace)) return false;
-    try readValue(body, key, preferences);
+    if (!isRead(name)) return false;
+    return readValue(body, name, key, preferences);
+}
+
+fn isRead(name: []const u8) bool {
+    return std.mem.eql(u8, name, namespace) or std.mem.eql(u8, name, interface_namespace);
+}
+
+/// Reads one variant, the value of `key` in the namespace `name`, and
+/// returns whether a window reads that key.
+fn readValue(body: *Decoder, name: []const u8, key: []const u8, preferences: *Preferences) Decoder.Error!bool {
+    if (std.mem.eql(u8, name, interface_namespace)) return readInterfaceValue(body, key, preferences);
+    try readAppearanceValue(body, key, preferences);
     return true;
 }
 
-/// Reads one variant, the value of `key`.
-fn readValue(body: *Decoder, key: []const u8, preferences: *Preferences) Decoder.Error!void {
+/// Reads the value of `key` in GNOME's interface namespace, of which only
+/// the text scale is read.
+fn readInterfaceValue(body: *Decoder, key: []const u8, preferences: *Preferences) Decoder.Error!bool {
+    const contents = try body.readVariant();
+    if (!std.mem.eql(u8, key, "text-scaling-factor") or !std.mem.eql(u8, contents, "d")) {
+        try body.skip(contents);
+        return false;
+    }
+    preferences.text_scale = textScale(try body.readDouble());
+    return true;
+}
+
+/// The text scale of a `text-scaling-factor`, held to GNOME's range, or 1
+/// for a value that is no number.
+fn textScale(factor: f64) f32 {
+    if (std.math.isNan(factor)) return 1;
+    return @floatCast(std.math.clamp(factor, 0.5, 3));
+}
+
+/// Reads one variant, the value of `key` in the appearance namespace.
+fn readAppearanceValue(body: *Decoder, key: []const u8, preferences: *Preferences) Decoder.Error!void {
     const contents = try body.readVariant();
     const Key = enum { @"color-scheme", @"accent-color", contrast, @"reduced-motion" };
     const known = std.meta.stringToEnum(Key, key) orelse return body.skip(contents);
@@ -109,6 +153,14 @@ fn writeUint(encoder: *Encoder, key: []const u8, value: u32) !void {
     try encoder.writeInt(u32, value);
 }
 
+/// Writes `{ key: <d value> }` as one entry of an `a{sv}`.
+fn writeDouble(encoder: *Encoder, key: []const u8, value: f64) !void {
+    try encoder.beginStruct();
+    try encoder.writeString(key);
+    try encoder.beginVariant("d");
+    try encoder.writeDouble(value);
+}
+
 fn writeAccent(encoder: *Encoder, channels: [3]f64) !void {
     try encoder.beginStruct();
     try encoder.writeString("accent-color");
@@ -120,13 +172,20 @@ fn writeAccent(encoder: *Encoder, channels: [3]f64) !void {
 test "ReadAll's appearance namespace sets every preference it names, and skips what it does not know" {
     var encoder: Encoder = .init(testing.allocator);
     defer encoder.deinit();
-    const namespaces = try encoder.beginArray(.dict_entry_begin);
-    // Another namespace first, which is skipped whole.
+    const all = try encoder.beginArray(.dict_entry_begin);
+    // A namespace no window reads, which is skipped whole.
     try encoder.beginStruct();
-    try encoder.writeString("org.gnome.desktop.interface");
+    try encoder.writeString("org.gnome.desktop.wm.preferences");
     const other = try encoder.beginArray(.dict_entry_begin);
-    try writeUint(&encoder, "color-scheme", 1);
+    try writeUint(&encoder, "color-scheme", 2);
     encoder.endArray(other);
+    // GNOME's interface namespace, whose text scale alone is read.
+    try encoder.beginStruct();
+    try encoder.writeString(interface_namespace);
+    const interface_keys = try encoder.beginArray(.dict_entry_begin);
+    try writeUint(&encoder, "color-scheme", 2);
+    try writeDouble(&encoder, "text-scaling-factor", 1.25);
+    encoder.endArray(interface_keys);
     try encoder.beginStruct();
     try encoder.writeString(namespace);
     const keys = try encoder.beginArray(.dict_entry_begin);
@@ -145,14 +204,14 @@ test "ReadAll's appearance namespace sets every preference it names, and skips w
     try encoder.beginVariant("s");
     try encoder.writeString("high");
     encoder.endArray(keys);
-    encoder.endArray(namespaces);
+    encoder.endArray(all);
     try encoder.writeByte(42);
 
     var preferences: Preferences = .{};
     var body: Decoder = .init(encoder.bytes.items, .little);
     try readAll(&body, &preferences);
     try testing.expectEqual(42, try body.readByte());
-    try testing.expectEqual(Preferences{ .color_scheme = .dark, .contrast = .more, .is_motion_reduced = true, .accent_color = .rgb(0x3584e4) }, preferences);
+    try testing.expectEqual(Preferences{ .color_scheme = .dark, .contrast = .more, .is_motion_reduced = true, .accent_color = .rgb(0x3584e4), .text_scale = 1.25 }, preferences);
 }
 
 test "SettingChanged sets the key it names, and a value no key has means no preference" {
@@ -169,16 +228,34 @@ test "SettingChanged sets the key it names, and a value no key has means no pref
     }
     try testing.expectEqual(Preferences{}, preferences);
 
-    // A change of another namespace changes nothing.
-    var encoder: Encoder = .init(testing.allocator);
-    defer encoder.deinit();
-    try encoder.writeString("org.gnome.desktop.interface");
-    try encoder.writeString("color-scheme");
-    try encoder.beginVariant("u");
-    try encoder.writeInt(u32, 1);
-    var body: Decoder = .init(encoder.bytes.items, .little);
-    try testing.expect(!try readChanged(&body, &preferences));
-    try testing.expectEqual(Preferences{}, preferences);
+    // A change of a key no window reads changes nothing, in another
+    // namespace or in GNOME's interface namespace.
+    for ([_][]const u8{ "org.gnome.desktop.wm.preferences", interface_namespace }) |name| {
+        var encoder: Encoder = .init(testing.allocator);
+        defer encoder.deinit();
+        try encoder.writeString(name);
+        try encoder.writeString("color-scheme");
+        try encoder.beginVariant("u");
+        try encoder.writeInt(u32, 1);
+        var body: Decoder = .init(encoder.bytes.items, .little);
+        try testing.expect(!try readChanged(&body, &preferences));
+        try testing.expectEqual(Preferences{}, preferences);
+    }
+}
+
+test "a change of the text scale sets it, held to GNOME's range" {
+    var preferences: Preferences = .{};
+    for ([_]struct { f64, f32 }{ .{ 1.5, 1.5 }, .{ 9, 3 }, .{ 0.1, 0.5 }, .{ std.math.nan(f64), 1 } }) |change| {
+        var encoder: Encoder = .init(testing.allocator);
+        defer encoder.deinit();
+        try encoder.writeString(interface_namespace);
+        try encoder.writeString("text-scaling-factor");
+        try encoder.beginVariant("d");
+        try encoder.writeDouble(change[0]);
+        var body: Decoder = .init(encoder.bytes.items, .little);
+        try testing.expect(try readChanged(&body, &preferences));
+        try testing.expectEqual(change[1], preferences.text_scale);
+    }
 }
 
 test "an accent color out of range is no accent color" {

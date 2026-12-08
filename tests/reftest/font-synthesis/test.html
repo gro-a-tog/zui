@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Solo has one face, Roboto's regular. A bold weight makes it bold and an
+   italic or oblique style slants it, as WebKit makes them, unless
+   `font-synthesis` says not to. */
+@font-face { font-family: Solo; src: url("Roboto-Subset.ttf"); }
+.column { padding: 10px; gap: 8px; font-family: Solo; font-size: 20px }
+.bold { font-weight: 700 }
+.italic { font-style: italic }
+.oblique { font-style: oblique 20deg }
+.both { font-weight: 700; font-style: italic }
+.none { font-weight: 700; font-style: italic; font-synthesis: none }
+</style>
+<div class="column">
+<p class="regular">Regular, as the face is</p>
+<p class="bold">Bold, made by emboldening</p>
+<p class="italic">Italic, made by slanting</p>
+<p class="oblique">Oblique at twenty degrees</p>
+<p class="both">Bold and italic, both made</p>
+<p class="none">Neither, as synthesis is none</p>
+</div>

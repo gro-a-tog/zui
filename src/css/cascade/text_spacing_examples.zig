@@ -128,7 +128,7 @@ test "a spacing a body declares stands over a sheet's normal rules, and a sheet'
     try testing.expectEqual(style.TextSpacing{ .letter_spacing = 4 }, spacing(&window, .named("p")));
 }
 
-test "a font family is the first of its list that every stack has, and inherits in the font" {
+test "a font family is its whole list, which falls back to its first generic family, and inherits in the font" {
     const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
         .{ .box = .{ .id = .named("serif"), .classes = classes(&.{"serif"}) }, .text = "a" },
         .{ .box = .{ .id = .named("inter"), .classes = classes(&.{"inter"}) }, .text = "b" },
@@ -147,12 +147,17 @@ test "a font family is the first of its list that every stack has, and inherits 
     defer window.deinit();
     const Font = @import("../../text.zig").Font;
     try testing.expectEqual(Font{ .family = .mono, .weight = .bold }, examples.inherited(&window, .named("outer")).font);
-    try testing.expectEqual(Font{ .family = .serif, .weight = .bold }, examples.inherited(&window, .named("serif")).font);
-    try testing.expectEqual(Font{ .family = .named("Inter"), .weight = .bold }, examples.inherited(&window, .named("inter")).font);
-    // A list whose families no stack is sure to have gives the family a
-    // text has by default, and a quoted generic name is a family's name.
-    try testing.expectEqual(Font{ .family = .sans, .weight = .bold }, examples.inherited(&window, .named("unknown")).font);
-    try testing.expectEqual(Font{ .family = .mono, .weight = .bold }, examples.inherited(&window, .named("quoted")).font);
+    const Family = @import("../../text.zig").Family;
+    const liberation: Family = .list(&.{ .{ .name = "Liberation Serif" }, .{ .name = "Liberation Serif" }, .{ .generic = .serif }, .{ .generic = .mono } });
+    try testing.expectEqual(Font{ .family = liberation, .weight = .bold }, examples.inherited(&window, .named("serif")).font);
+    try testing.expectEqual(Family.serif, liberation.generic());
+    // Names compare without regard to case.
+    try testing.expectEqual(Font{ .family = .list(&.{ .{ .name = "Inter" }, .{ .generic = .serif } }), .weight = .bold }, examples.inherited(&window, .named("inter")).font);
+    // A list of one name falls back to the family a text has by default,
+    // and a quoted generic name is a family's name.
+    try testing.expectEqual(Font{ .family = .named("Nowhere"), .weight = .bold }, examples.inherited(&window, .named("unknown")).font);
+    try testing.expectEqual(Family.sans, examples.inherited(&window, .named("unknown")).font.family.generic());
+    try testing.expectEqual(Font{ .family = .list(&.{ .{ .name = "serif" }, .{ .generic = .mono } }), .weight = .bold }, examples.inherited(&window, .named("quoted")).font);
     // A value that does not read is dropped, and the family inherits.
     try testing.expectEqual(Font{ .family = .mono, .weight = .bold }, examples.inherited(&window, .named("bad")).font);
     // A family sets no spacing.

@@ -33,6 +33,11 @@
 //! gives zui's window that preference, as `pagePreferences` reads it, and
 //! one whose preferences hold `reduce` asks for less motion.
 //!
+//! A test whose page names font files of its own directory in `url()`
+//! declares them in `pub const files`, a slice of `zui.text.File` that it
+//! embeds, which the window's text stack takes, as `reference.py` hands
+//! WebKit the same files.
+//!
 //! A test whose page declares `<filter>` elements that its sheet names with
 //! `url(#id)` declares the same in `pub const filters`, a slice of
 //! `zui.style.paint.FilterElement`, which the window takes as
@@ -103,6 +108,7 @@ fn textOptions(comptime Test: type) zui.text.System(Backend.Text).Options {
     var options = text_options;
     if (@hasDecl(Test, "system_fonts") and Test.system_fonts) options.stack.system_fonts = true;
     if (@hasDecl(Test, "stem_darkening") and Test.stem_darkening) options.stack.stem_darkening = true;
+    if (@hasDecl(Test, "files")) options.stack.files = Test.files;
     return options;
 }
 
