@@ -78,14 +78,22 @@ pub const exe: std.process.ReplaceOptions.Exe = .{ .explicit = .{ .dir = .cwd(),
 
 pub const EnterError = std.process.ReplaceError;
 
+/// Whether the program runs under Valgrind, whose launcher preloads its
+/// core into the program. `std.valgrind.runningOnValgrind` asks Valgrind
+/// itself, which a build without Valgrind's client requests, as a release
+/// build is, cannot do.
+pub fn isUnderValgrind(environ_map: *const Environ.Map) bool {
+    const preload = environ_map.get("LD_PRELOAD") orelse return false;
+    return std.mem.find(u8, preload, "/vgpreload_") != null;
+}
+
 /// Starts the program again with the same arguments in the environment of
 /// a measurement, unless it runs there already. Under Valgrind it carries
-/// on as it is, since Valgrind would start its own tool again from
-/// `/proc/self/exe`, and callgrind counts every instruction the same
-/// wherever memory lies. It returns only then, or with the error of a
-/// start that failed.
+/// on as it is, since `/proc/self/exe` is then Valgrind's tool, and
+/// callgrind counts the same instructions wherever memory lies. It returns
+/// only then, or with the error of a start that failed.
 pub fn enter(io: Io, arena: std.mem.Allocator, argv: []const []const u8, environ_map: *const Environ.Map) EnterError!void {
-    if (isSteady(argv, environ_map) or std.valgrind.runningOnValgrind() != 0) return;
+    if (isSteady(argv, environ_map) or isUnderValgrind(environ_map)) return;
     turnOffRandomization();
     var steady: Environ.Map = .init(arena);
     try putEnviron(&steady);
@@ -110,4 +118,14 @@ test "only the fixed name with the one variable is steady" {
     try putEnviron(&environ_map);
     try environ_map.put(variable, "another");
     try testing.expect(!isSteady(&.{ program_name, "check" }, &environ_map));
+}
+
+test "a preload of Valgrind's core says that the program runs under Valgrind" {
+    var environ_map: Environ.Map = .init(testing.allocator);
+    defer environ_map.deinit();
+    try testing.expect(!isUnderValgrind(&environ_map));
+    try environ_map.put("LD_PRELOAD", "/usr/lib64/libfoo.so");
+    try testing.expect(!isUnderValgrind(&environ_map));
+    try environ_map.put("LD_PRELOAD", "/usr/libexec/valgrind/vgpreload_core-amd64-linux.so:/usr/libexec/valgrind/vgpreload_memcheck-amd64-linux.so");
+    try testing.expect(isUnderValgrind(&environ_map));
 }
