@@ -1,3 +1,4 @@
+mod click;
 mod fit;
 mod gradients;
 mod grid;
@@ -22,6 +23,7 @@ const USAGE: &str = "usage: gpui-bench <small|large> <rebuild|one-cell|text|scro
                      \x20      gpui-bench paragraph <cold|warm|unchanged> <frames> <warmup>\n\
                      \x20      gpui-bench gradients <frames> <warmup>\n\
                      \x20      gpui-bench window <grid-small|grid-large|table>\n\
+                     \x20      gpui-bench click\n\
                      \x20      gpui-bench notes <startup|edits | search|select|edit <frames> <warmup>>\n\
                      text is defined for small only";
 
@@ -589,6 +591,13 @@ fn main() {
             fail(USAGE)
         };
         notes::run(mode);
+        return;
+    }
+    if args.peek().map(String::as_str) == Some("click") {
+        if args.nth(1).is_some() {
+            fail(USAGE)
+        }
+        click::run();
         return;
     }
     if args.peek().map(String::as_str) == Some("window") {
