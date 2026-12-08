@@ -423,6 +423,11 @@ pub const Lines = struct {
     own: std.ArrayList(float.Area) = .empty,
     /// Scratch of `layOutFloating`: the floats of `around` and of `own`.
     areas: std.ArrayList(float.Area) = .empty,
+    /// How far the paragraph's lines start in from its start edge, in
+    /// device pixels and as a share of its width, as `text-indent` gives
+    /// it, which `text/element.zig` sets before it asks for the size. Most
+    /// paragraphs indent no line.
+    indent: style.text_spacing.Indent = .{},
 
     pub const empty: Lines = .{};
 
@@ -470,7 +475,7 @@ pub const Lines = struct {
         @memset(lines.box_rects.items, empty_rect);
         lines.fragments.clearRetainingCapacity();
         const side = text_align.physical(content.isRightToLeft());
-        if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0) return @call(.never_inline, layOutAround, .{ lines, gpa, content, limit, side });
+        if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0 or !lines.indent.isZero()) return @call(.never_inline, layOutAround, .{ lines, gpa, content, limit, side });
         if (content.levels.len != 0) return @call(.never_inline, layOutReordered, .{ lines, gpa, content, limit, side });
         try cut(gpa, content.breaks, limit, &lines.lines);
 
@@ -536,12 +541,13 @@ pub const Lines = struct {
         while (true) {
             const before = cutter;
             const on_before = on;
-            var band = float.room(around, top, top + height, 0, limit);
+            const indent = lines.nextIndent(limit, content.isRightToLeft());
+            var band = indent.of(float.room(around, top, top + height, 0, limit));
             var made = cutter.next(band.width()) orelse break;
             while (made.width > band.width() + wrap.tolerance and band.has_beside) {
                 top = float.below(around, top, top + height) orelse break;
                 cutter = before;
-                band = float.room(around, top, top + height, 0, limit);
+                band = indent.of(float.room(around, top, top + height, 0, limit));
                 made = cutter.next(band.width()).?;
             }
             const is_last = cutter.isDone();
@@ -595,12 +601,13 @@ pub const Lines = struct {
         while (true) {
             const before = cutter;
             const on_before = on;
-            var band = float.room(lines.areas.items, top, top + height, 0, limit);
+            const indent = lines.nextIndent(limit, content.isRightToLeft());
+            var band = indent.of(float.room(lines.areas.items, top, top + height, 0, limit));
             var made = cutter.next(band.width()) orelse break;
             while (made.width > band.width() + wrap.tolerance and band.has_beside) {
                 top = float.below(lines.areas.items, top, top + height) orelse break;
                 cutter = before;
-                band = float.room(lines.areas.items, top, top + height, 0, limit);
+                band = indent.of(float.room(lines.areas.items, top, top + height, 0, limit));
                 made = cutter.next(band.width()).?;
             }
             // The floats on the line that fit beside the content before
@@ -651,6 +658,17 @@ pub const Lines = struct {
         }
         const total = if (lines.is_asked) top else @max(top, float.lowest(lines.own.items));
         lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = total };
+    }
+
+    /// The indent of the line that comes next, as `text-indent` gives the
+    /// first line of a paragraph `limit` wide, the lines after it with
+    /// `hanging`, and with `each-line` each line after a forced break
+    /// (css-text-3 §9.1), from the start edge of a paragraph that reads
+    /// right to left where `is_right_to_left`.
+    fn nextIndent(lines: *const Lines, limit: f32, is_right_to_left: bool) LineIndent {
+        const count = lines.lines.items.len;
+        const is_after_break = count != 0 and !lines.lines.items[count - 1].is_soft;
+        return .{ .by = lines.indent.of(limit, count == 0, is_after_break), .is_right_to_left = is_right_to_left };
     }
 
     /// Places a float of the paragraph whose margin box is `size`, where the
@@ -1157,6 +1175,19 @@ fn cut(gpa: Allocator, breaks: []const wrap.Break, limit: f32, out: *std.ArrayLi
 ///
 /// Modelled on `std.mem.TokenIterator`: `next` returns the next line or
 /// null, and the state is a few fields.
+/// How far a line starts in from its paragraph's start edge.
+const LineIndent = struct {
+    by: f32,
+    is_right_to_left: bool,
+
+    /// `band` with the indent taken from its start edge.
+    fn of(indent: LineIndent, band: float.Room) float.Room {
+        var result = band;
+        if (indent.is_right_to_left) result.right -= indent.by else result.left += indent.by;
+        return result;
+    }
+};
+
 const Cutter = struct {
     breaks: []const wrap.Break,
     /// The next break to look at.
@@ -1482,10 +1513,13 @@ pub const Kept = struct {
     is_shaped: bool = false,
     shaped: Shaped = .empty,
     lines: Lines = .empty,
-    /// What `lines` was laid out for: a content, a limit and an alignment.
+    /// What `lines` was laid out for: a content, a limit, an alignment and
+    /// a spacing.
     laid_contents: u32 = 0,
     limit: f32 = std.math.nan(f32),
     text_align: TextAlign = .start,
+    /// The spacing of the paragraph's anchor, whose indent `lines` took.
+    spacing: style.text_spacing.Id = .none,
     /// How many times `lines` changed, which tells records made from it
     /// that they are stale.
     layouts: u32 = 0,

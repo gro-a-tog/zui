@@ -28,12 +28,15 @@ const inline_layout = @import("../layout/inline.zig");
 const Baselines = @import("../layout.zig").Baselines;
 const scene = @import("../scene.zig");
 const style_line_height = @import("../style/line_height.zig");
+const style_text_spacing = @import("../style/text_spacing.zig");
 const text = @import("../text.zig");
 const Tape = @import("../Tape.zig");
 const bidi = @import("bidi.zig");
 const caret = @import("caret.zig");
 const line_break = @import("line_break.zig");
+const spacing = @import("spacing.zig");
 const text_system = @import("system.zig");
+const transform = @import("transform.zig");
 const typographic = @import("typographic.zig");
 const wrap = @import("wrap.zig");
 
@@ -177,7 +180,27 @@ pub fn caretEdges(
         cluster.left /= scale;
         cluster.right /= scale;
     }
+    if (run.spacing != .none) toSource(tape, run.*, clusters, out);
     return line.base_level;
+}
+
+/// Carries the offsets of the edges and the clusters of a text whose
+/// transform shows other bytes to the bytes the body declared, which a
+/// caret and a selection read, and drops each edge inside what one
+/// character shows as, as between the two S that ß shows as.
+noinline fn toSource(tape: *const Tape, run: Tape.Text, clusters: *std.ArrayList(caret.Cluster), out: *std.ArrayList(caret.Edge)) void {
+    const shown = tape.spacings.?.get(run.spacing).text_transform;
+    if (shown.isNone()) return;
+    const source = tape.textBytes(run);
+    var kept: usize = 0;
+    for (out.items) |edge| {
+        const at = transform.sourceOffset(source, shown, edge.offset);
+        if (transform.mapOffset(source, shown, at) != edge.offset) continue;
+        out.items[kept] = .{ .offset = @intCast(at), .x = edge.x };
+        kept += 1;
+    }
+    out.shrinkRetainingCapacity(kept);
+    for (clusters.items) |*cluster| cluster.start = @intCast(transform.sourceOffset(source, shown, cluster.start));
 }
 
 /// Which way a run of text reads.
@@ -248,6 +271,7 @@ fn find(
     frame: u32,
 ) @TypeOf(system.*).Error!void {
     if (run.used == frame and system.lines.isLive(run.line)) return;
+    if (run.spacing != .none) return findSpaced(system, gpa, tape, run, scale, frame);
     const distance = style_line_height.of(run.line_height, run.size);
     const line_height: ?f32 = if (distance > 0) distance * scale else null;
     // In line: a paragraph shapes its items through `line` too, and with a
@@ -256,6 +280,38 @@ fn find(
     run.line = try @call(.always_inline, @TypeOf(system.*).line, .{ system, gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale, line_height, run.bidi });
     if (run.overflow == .ellipsis) try system.shapeEllipsis(gpa, run.line);
     run.used = frame;
+}
+
+/// Leaves in `run.line` the shaped line of a text whose spacing is not
+/// `none`, as `find` does a plain one: the text its transform shows, with
+/// its glyphs moved apart by its spacing. Out of line, as few texts set a
+/// spacing.
+noinline fn findSpaced(
+    system: anytype,
+    gpa: Allocator,
+    tape: *const Tape,
+    run: *Tape.Text,
+    scale: f32,
+    frame: u32,
+) @TypeOf(system.*).Error!void {
+    if (!system.lines.touch(run.line)) {
+        const value = tape.spacings.?.get(run.spacing);
+        const distance = style_line_height.of(run.line_height, run.size);
+        const line_height: ?f32 = if (distance > 0) distance * scale else null;
+        const bytes = try shownBytes(system, gpa, tape.textBytes(run.*), value.text_transform);
+        run.line = try system.spacedLine(gpa, bytes, run.font, run.size * scale, line_height, run.bidi, .of(value, scale));
+        if (run.overflow == .ellipsis) try system.shapeEllipsis(gpa, run.line);
+    }
+    run.used = frame;
+}
+
+/// The text that `bytes` shows with `shown`: `bytes` with no transform, and
+/// else a copy in the system's room for it, good until the next call.
+fn shownBytes(system: anytype, gpa: Allocator, bytes: []const u8, shown: style_text_spacing.Transform) Allocator.Error![]const u8 {
+    if (shown.isNone()) return bytes;
+    system.transformed.clearRetainingCapacity();
+    try transform.append(gpa, &system.transformed, bytes, shown);
+    return system.transformed.items;
 }
 
 /// The size of a text with only its hard line breaks, in logical pixels. It
@@ -381,10 +437,12 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
         switch (kinds[n]) {
             .text => {
                 const run = tape.texts.items[payloads[n]];
+                // The spacing shares a word with the slant, so that a run
+                // with none notes as many bytes as before it could set one.
                 const look: [6]u32 = .{
                     @backingInt(run.font.family),
                     @backingInt(run.font.weight),
-                    @intFromBool(run.font.italic),
+                    @intFromBool(run.font.italic) | (@as(u32, @backingInt(run.spacing)) << 1),
                     @bitCast(run.size),
                     @bitCast(run.line_height),
                     run.len,
@@ -596,7 +654,11 @@ fn buildParagraph(
                     .text_start = offset,
                     .text_end = offset + run.len,
                 });
-                try shaped.text.appendSlice(own_gpa, tape.textBytes(run));
+                if (run.spacing != .none) {
+                    try appendShown(own_gpa, tape, run, shaped);
+                } else {
+                    try shaped.text.appendSlice(own_gpa, tape.textBytes(run));
+                }
             },
             .box => {
                 const side = inline_layout.floatOf(tape, n);
@@ -689,7 +751,11 @@ fn buildParagraph(
         }
         if (item_end > unit.text_start) {
             const levels = if (byte_levels.len == 0) byte_levels else byte_levels[unit.text_start..item_end];
-            const ref = try system.item(gpa, shaped.text.items[unit.text_start..item_end], run.font, run.size * scale, opportunities.items, unit.text_start, levels);
+            const bytes = shaped.text.items[unit.text_start..item_end];
+            const ref = if (run.spacing != .none)
+                try system.spacedItem(gpa, bytes, run.font, run.size * scale, opportunities.items, unit.text_start, levels, .of(tape.spacings.?.get(run.spacing), scale))
+            else
+                try system.item(gpa, bytes, run.font, run.size * scale, opportunities.items, unit.text_start, levels);
             try builder.addItem(own_gpa, unit.text_start, system.lines.at(ref).glyphs);
         }
         u = end;
@@ -702,6 +768,14 @@ fn buildParagraph(
         try shaped.levels.resize(own_gpa, shaped.glyphs.items.len);
         for (shaped.levels.items, shaped.glyphs.items) |*level, glyph| level.* = byte_levels[glyph.cluster];
     }
+}
+
+/// Appends to the text of `shaped` what `run` shows with its transform, and
+/// ends its last unit, `run`'s, where that text ends. Out of line, as few
+/// runs set a spacing.
+noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, shaped: *inline_layout.Shaped) Allocator.Error!void {
+    try transform.append(gpa, &shaped.text, tape.textBytes(run), tape.spacings.?.get(run.spacing).text_transform);
+    shaped.units.items[shaped.units.items.len - 1].text_end = @intCast(shaped.text.items.len);
 }
 
 /// Appends the unit of box `n`, an atomic inline inside the innermost
@@ -827,9 +901,9 @@ fn canJoin(
     const unit = units[u];
     if (unit.is_atomic or before.text_end != unit.text_start or before.size != unit.size) return false;
     const payloads = tape.nodes.items(.payload);
-    const a = tape.texts.items[payloads[first + before.element]].font;
-    const b = tape.texts.items[payloads[first + unit.element]].font;
-    if (!std.meta.eql(a, b)) return false;
+    const a = tape.texts.items[payloads[first + before.element]];
+    const b = tape.texts.items[payloads[first + unit.element]];
+    if (!std.meta.eql(a.font, b.font) or a.spacing != b.spacing) return false;
     if (std.sort.binarySearch(line_break.Break, opportunities, unit.text_start, orderOpportunity) != null) return false;
     for (edges) |edge| {
         if (edge.offset != unit.text_start) continue;
@@ -856,7 +930,10 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     const own_gpa = paragraphs.gpa;
     const declared = paragraphs.declared.items[p];
     const kept = &paragraphs.kept.items[p];
-    if (kept.laid_contents == kept.contents and kept.limit == limit and kept.text_align == declared.text_align) return;
+    const anchor_spacing = tape.texts.items[declared.anchor].spacing;
+    if (kept.laid_contents == kept.contents and kept.limit == limit and kept.text_align == declared.text_align and kept.spacing == anchor_spacing) return;
+    kept.lines.indent = if (anchor_spacing != .none) indentOf(tape.spacings.?.get(anchor_spacing).text_indent, scale) else .{};
+    kept.spacing = anchor_spacing;
     const content_view = kept.shaped.content();
     if (kept.floats.items.len != 0 or kept.lines.float_sizes.items.len != 0) try setFloatSizes(own_gpa, kept, scale);
     try kept.lines.layOut(own_gpa, content_view, limit, declared.text_align);
@@ -880,6 +957,13 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     if (kept.floats.items.len != 0) placeFloats(tape, kept, declared.node, scale);
     if (kept.atomics.items.len != 0) kept.placeAtomics(tape, declared.node, scale);
     if (paragraphs.firsts.items.len != 0) try placeFirsts(paragraphs, p, scale);
+}
+
+/// `indent` in device pixels at `scale`, with its share as it is.
+fn indentOf(indent: style_text_spacing.Indent, scale: f32) style_text_spacing.Indent {
+    var result = indent;
+    result.length.px *= scale;
+    return result;
 }
 
 /// Places the floating first letter of paragraph `p` and gives each run

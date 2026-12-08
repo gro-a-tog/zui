@@ -159,6 +159,8 @@ pub const Atlas = @import("text/Atlas.zig");
 pub const LineCache = @import("text/LineCache.zig");
 pub const bidi = @import("text/bidi.zig");
 pub const line_break = @import("text/line_break.zig");
+pub const spacing = @import("text/spacing.zig");
+pub const transform = @import("text/transform.zig");
 pub const wrap = @import("text/wrap.zig");
 
 test Family {
@@ -179,6 +181,9 @@ test {
     _ = @import("text/element.zig");
     _ = @import("text/system.zig");
     _ = @import("text/test.zig");
+    _ = @import("text/spacing_test.zig");
+    _ = spacing;
+    _ = transform;
     _ = wrap;
     _ = @import("testing/Text.zig");
 }
