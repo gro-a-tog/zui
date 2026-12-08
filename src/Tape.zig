@@ -442,6 +442,17 @@ pub const Text = struct {
     end_record: u32 = 0,
 };
 
+/// A `::marker` text that a counter style of a bullet shows, which paint
+/// draws as a shape in the place of its glyph, as css-counter-styles-3
+/// §6.1 lets a user agent draw disc, circle and square.
+pub const Bullet = struct {
+    /// The text, as an index into `nodes`.
+    node: u32,
+    shape: Shape,
+
+    pub const Shape = enum(u8) { disc, circle, square };
+};
+
 /// What an element of kind `icon` draws, and in what color.
 pub const Icon = struct {
     /// The picture, whose document outlives every frame that draws it.
@@ -1184,6 +1195,12 @@ inherited: std.ArrayList(Inherited) = .empty,
 /// `clearRetainingCapacity` empties them behind the test it makes for the
 /// transforms.
 customs: ?*CustomValues = null,
+/// The `::marker` texts of the tape that paint draws as shapes, which the
+/// counters walk writes with their texts and keeps across runs of the body
+/// that declare the same markers, or null for a tape that never had one.
+/// It gives the tape a list of transforms too, empty or not, so that only
+/// the walk of a tape that has one paints its bullets.
+bullets: ?*std.ArrayList(Bullet) = null,
 
 pub const empty: Tape = .{};
 
@@ -1225,6 +1242,10 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     if (tape.customs) |customs| {
         customs.deinit(gpa);
         gpa.destroy(customs);
+    }
+    if (tape.bullets) |bullets| {
+        bullets.deinit(gpa);
+        gpa.destroy(bullets);
     }
     tape.* = undefined;
 }
@@ -1449,7 +1470,7 @@ fn swapSpared(a: *Tape, b: *Tape) bool {
 /// every render does, and what layout keeps stays with the tape, as does
 /// the window's table of spacings.
 fn isSpared(comptime name: []const u8) bool {
-    const stays = [_][]const u8{ "texts", "bytes", "clips", "last_texts", "last_bytes", "last_clips", "layout_scratch", "spacings" };
+    const stays = [_][]const u8{ "texts", "bytes", "clips", "last_texts", "last_bytes", "last_clips", "layout_scratch", "spacings", "bullets" };
     @setEvalBranchQuota(2000);
     for (stays) |stay| {
         if (std.mem.eql(u8, stay, name)) return false;
@@ -1657,6 +1678,17 @@ pub const LayoutScratch = struct {
         scratch.* = undefined;
     }
 };
+
+/// The tape's list of bullets, which it makes with `gpa` when it has none,
+/// with a list of transforms beside it, as `markTable` makes one.
+pub fn bulletsOf(tape: *Tape, gpa: Allocator) Allocator.Error!*std.ArrayList(Bullet) {
+    try tape.markTable(gpa);
+    if (tape.bullets) |bullets| return bullets;
+    const made = try gpa.create(std.ArrayList(Bullet));
+    made.* = .empty;
+    tape.bullets = made;
+    return made;
+}
 
 /// Makes the tape's `layout_scratch` with `gpa` when it has none.
 fn ensureLayoutScratch(tape: *Tape, gpa: Allocator) Allocator.Error!void {

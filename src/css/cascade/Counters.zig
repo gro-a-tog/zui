@@ -1,8 +1,10 @@
-//! Counters and list items for the cascade: what a sheet says of
-//! `counter-reset`, `counter-increment`, `counter-set`, `list-style-type`
-//! and `list-style-position`, read once, and the walk in document order
-//! that gives each counter its value (css-lists-3 §4) and writes each text
-//! that shows one into its box of `::before`, `::after` or `::marker`.
+//! Counters, quotes and list items for the cascade: what a sheet says of
+//! `counter-reset`, `counter-increment`, `counter-set`, `list-style-type`,
+//! `list-style-position`, `list-style-image` and `quotes`, read once, and
+//! the walk in document order that gives each counter its value
+//! (css-lists-3 §4) and each quote its depth (css-content-3 §quotes), and
+//! writes each text that shows either into its box of `::before`, `::after`
+//! or `::marker`.
 //!
 //! A counter crosses views, and the cascade restyles one view at a time. So
 //! each restyle of a view writes down its `Step`s: the elements that change
@@ -27,10 +29,18 @@
 //! starts where the elements that count it in its scope make it end, as
 //! §4.4.2 works it out, which takes the walk a second time.
 //!
-//! `list-style-type` and `list-style-position` inherit, and most elements
-//! never read either, so they have no field in `Style`: a marker finds them
-//! from its own rules, then those of its list item and of each element
-//! around it, as `markerOf` walks out.
+//! An `open-quote` shows the quote of the depth the walk has reached and
+//! goes one deeper, and a `close-quote` goes one back, if it can, and shows
+//! the quote of that depth. `no-open-quote` and `no-close-quote` move the
+//! depth and show nothing. A depth past the pairs of `quotes` takes the
+//! last pair. `quotes: auto` takes the quotes of the language of the
+//! nearest element that declares the attribute `lang`, or of English.
+//!
+//! `list-style-type`, `list-style-position`, `list-style-image` and
+//! `quotes` inherit, and most elements never read them, so they have no
+//! field in `Style`: a marker finds them from its own rules, then those of
+//! its list item and of each element around it, as `markerOf` walks out,
+//! and a box that shows a quote finds `quotes` as `quotingOf` does.
 //!
 //! Modelled on `Generated`, and so on std/zig/Ast.zig: lists that index
 //! each other, built once by `init` and freed by `deinit`, and lists for
@@ -60,8 +70,13 @@ runs: []const Sheet.Range = &.{},
 declarations: []const Declaration = &.{},
 /// The counters the declarations of the three counter properties name.
 ops: []const lists.Op = &.{},
-/// The strings of `list-style-type`.
+/// The strings of `list-style-type` and `quotes`.
 bytes: []const u8 = "",
+/// The strings of each `quotes`, in `bytes`, an open and a close quote for
+/// each pair.
+quote_pairs: []const Sheet.Range = &.{},
+/// The counter styles that `list-style-type` names.
+counter_styles: *const lists.Registry = &.empty,
 /// Whether the sheet numbers anything: it declares one of the properties,
 /// may make a list item, or shows a counter in `content`. A sheet that
 /// does neither keeps no step and walks nothing.
@@ -77,6 +92,8 @@ stack: std.ArrayList(Instance) = .empty,
 starts: std.ArrayList(Start) = .empty,
 /// Whether this walk met a reversed counter whose start it works out.
 has_counted: bool = false,
+/// How deep the quotes the walk has passed nest.
+quote_depth: u32 = 0,
 /// One past the last element inside the element that makes no box that
 /// the restyle of a view met last, whose elements change no counter.
 hidden_end: u32 = 0,
@@ -99,6 +116,8 @@ pub const Declaration = struct {
         set: Sheet.Range,
         marker: lists.Marker,
         position: lists.Position,
+        image: lists.Image,
+        quotes: lists.Quotes,
     };
 };
 
@@ -110,6 +129,8 @@ pub const Found = struct {
     set: ?Sheet.Range = null,
     marker: ?lists.Marker = null,
     position: ?lists.Position = null,
+    image: ?lists.Image = null,
+    quotes: ?lists.Quotes = null,
 };
 
 /// What a box of `::before`, `::after` or `::marker` shows that the walk
@@ -156,6 +177,10 @@ pub const View = struct {
     /// same steps gets back with no walk.
     shown: std.ArrayList(Shown) = .empty,
     bytes: std.ArrayList(u8) = .empty,
+    /// The steps of the elements inside one that a restyle of it alone
+    /// gave no box, in order, which it takes back when it makes a box
+    /// again, until the view restyles.
+    hidden: std.ArrayList(Step) = .empty,
 
     fn deinit(view: *View, gpa: Allocator) void {
         view.items.deinit(gpa);
@@ -163,6 +188,7 @@ pub const View = struct {
         view.last.deinit(gpa);
         view.shown.deinit(gpa);
         view.bytes.deinit(gpa);
+        view.hidden.deinit(gpa);
     }
 
     fn clear(view: *View) void {
@@ -171,6 +197,36 @@ pub const View = struct {
         view.items.clearRetainingCapacity();
         view.shown.clearRetainingCapacity();
         view.bytes.clearRetainingCapacity();
+        view.hidden.clearRetainingCapacity();
+    }
+
+    /// The steps of `steps` of the elements inside element `node`, whose
+    /// last element inside is before `end`, as a range of indices.
+    fn inside(steps: []const Step, node: u32, end: u32) struct { usize, usize } {
+        const first = std.sort.upperBound(Step, steps, node, orderStep);
+        const last = std.sort.lowerBound(Step, steps, end, orderStep);
+        return .{ first, @max(first, last) };
+    }
+
+    /// Moves the steps of the elements inside element `node` from `steps`
+    /// to `hidden`, and returns whether there were any.
+    fn hideInside(view: *View, gpa: Allocator, node: u32, end: u32) Allocator.Error!bool {
+        const first, const last = inside(view.steps.items, node, end);
+        if (first == last) return false;
+        try view.hidden.appendSlice(gpa, view.steps.items[first..last]);
+        try view.steps.replaceRange(gpa, first, last - first, &.{});
+        return true;
+    }
+
+    /// Moves the steps of the elements inside element `node` from `hidden`
+    /// back to `steps`, and returns whether there were any.
+    fn showInside(view: *View, gpa: Allocator, node: u32, end: u32) Allocator.Error!bool {
+        const first, const last = inside(view.hidden.items, node, end);
+        if (first == last) return false;
+        const at = std.sort.upperBound(Step, view.steps.items, node, orderStep);
+        try view.steps.insertSlice(gpa, at, view.hidden.items[first..last]);
+        try view.hidden.replaceRange(gpa, first, last - first, &.{});
+        return true;
     }
 
     fn hasUses(view: *const View) bool {
@@ -229,6 +285,7 @@ pub fn init(gpa: Allocator, rules: *const Rules, generated: *const Generated) Al
     var reader: Reader = .{
         .gpa = gpa,
         .rules = rules,
+        .counter_styles = &generated.counter_styles,
     };
     defer reader.deinit();
     const runs = try gpa.alloc(Sheet.Range, sheet.rules.len);
@@ -246,7 +303,7 @@ pub fn init(gpa: Allocator, rules: *const Rules, generated: *const Generated) Al
     }
     var shows = false;
     for (generated.parts) |part| {
-        if (part == .counter or part == .counters) shows = true;
+        if (part == .counter or part == .counters or part == .quote) shows = true;
     }
     const is_active = reader.declarations.items.len != 0 or rules.index.generated.items.len != 0 or shows;
     if (!is_active) {
@@ -257,11 +314,15 @@ pub fn init(gpa: Allocator, rules: *const Rules, generated: *const Generated) Al
     errdefer gpa.free(declarations);
     const ops = try reader.ops.toOwnedSlice(gpa);
     errdefer gpa.free(ops);
+    const quote_pairs = try reader.quote_pairs.toOwnedSlice(gpa);
+    errdefer gpa.free(quote_pairs);
     return .{
         .runs = runs,
         .declarations = declarations,
         .ops = ops,
         .bytes = try reader.bytes.toOwnedSlice(gpa),
+        .quote_pairs = quote_pairs,
+        .counter_styles = &generated.counter_styles,
         .is_active = true,
     };
 }
@@ -271,6 +332,7 @@ pub fn deinit(counters: *Counters, gpa: Allocator) void {
     gpa.free(counters.declarations);
     gpa.free(counters.ops);
     gpa.free(counters.bytes);
+    gpa.free(counters.quote_pairs);
     for (counters.views.items) |*view| view.deinit(gpa);
     counters.views.deinit(gpa);
     counters.stack.deinit(gpa);
@@ -287,20 +349,25 @@ const names = struct {
     const list_style_type = properties.lookup("list-style-type").?;
     const list_style_position = properties.lookup("list-style-position").?;
     const list_style = properties.lookup("list-style").?;
+    const list_style_image = properties.lookup("list-style-image").?;
+    const quotes = properties.lookup("quotes").?;
 };
 
 /// What `init` reads the sheet into.
 const Reader = struct {
     gpa: Allocator,
     rules: *const Rules,
+    counter_styles: *const lists.Registry,
     declarations: std.ArrayList(Declaration) = .empty,
     ops: std.ArrayList(lists.Op) = .empty,
     bytes: std.ArrayList(u8) = .empty,
+    quote_pairs: std.ArrayList(Sheet.Range) = .empty,
 
     fn deinit(reader: *Reader) void {
         reader.declarations.deinit(reader.gpa);
         reader.ops.deinit(reader.gpa);
         reader.bytes.deinit(reader.gpa);
+        reader.quote_pairs.deinit(reader.gpa);
     }
 
     /// Reads the declarations of the properties among those in `range`
@@ -311,23 +378,33 @@ const Reader = struct {
             const declaration = sheet.declarations[d];
             const property = declaration.property;
             if (property != names.counter_reset and property != names.counter_increment and property != names.counter_set and
-                property != names.list_style_type and property != names.list_style_position and property != names.list_style) continue;
+                property != names.list_style_type and property != names.list_style_position and property != names.list_style and
+                property != names.list_style_image and property != names.quotes) continue;
             if (!Generated.isLive(reader.rules, @intCast(d))) continue;
             const tokens = sheet.tokens[declaration.value.start..declaration.value.end];
             const source = sheet.source;
             const order: u22 = @intCast(d);
             const keyword: ?Keyword = if (tokens.len == 1 and tokens[0].tag == .ident) .of(tokens[0].loc.slice(source)) else null;
-            if (property == names.list_style_type or property == names.list_style_position or property == names.list_style) {
-                // Both inherit, so `inherit`, `unset` and the rest leave
+            if (property == names.list_style_type or property == names.list_style_position or property == names.list_style or
+                property == names.list_style_image or property == names.quotes)
+            {
+                // Each inherits, so `inherit`, `unset` and the rest leave
                 // the value of the element around.
                 if (keyword != null and keyword != .initial) continue;
                 if (property == names.list_style) {
-                    const both: lists.ListStyle = if (keyword == .initial) .{} else try lists.ListStyle.read(reader.gpa, source, tokens, &reader.bytes) orelse continue;
-                    try reader.add(declaration, order, .{ .marker = both.marker });
-                    try reader.add(declaration, order, .{ .position = both.position });
+                    const all: lists.ListStyle = if (keyword == .initial) .{} else try lists.ListStyle.read(reader.gpa, reader.counter_styles, source, tokens, declaration.value.start, &reader.bytes) orelse continue;
+                    try reader.add(declaration, order, .{ .marker = all.marker });
+                    try reader.add(declaration, order, .{ .position = all.position });
+                    try reader.add(declaration, order, .{ .image = all.image });
                 } else if (property == names.list_style_type) {
-                    const marker = if (keyword == .initial) lists.Marker.initial else try lists.readMarker(reader.gpa, source, tokens, &reader.bytes) orelse continue;
+                    const marker = if (keyword == .initial) lists.Marker.initial else try lists.readMarker(reader.gpa, reader.counter_styles, source, tokens, &reader.bytes) orelse continue;
                     try reader.add(declaration, order, .{ .marker = marker });
+                } else if (property == names.list_style_image) {
+                    const image = if (keyword == .initial) lists.Image.none else lists.Image.read(source, tokens, declaration.value.start) orelse continue;
+                    try reader.add(declaration, order, .{ .image = image });
+                } else if (property == names.quotes) {
+                    const quotes = if (keyword == .initial) lists.Quotes.initial else try lists.Quotes.read(reader.gpa, source, tokens, &reader.bytes, &reader.quote_pairs) orelse continue;
+                    try reader.add(declaration, order, .{ .quotes = quotes });
                 } else {
                     const position = if (keyword == .initial) lists.Position.outside else lists.Position.read(source, tokens) orelse continue;
                     try reader.add(declaration, order, .{ .position = position });
@@ -401,6 +478,8 @@ fn winnersIn(counters: *const Counters, rules: *const Rules, entries: []const u3
                 .set => |ops| found.set = ops,
                 .marker => |marker| found.marker = marker,
                 .position => |position| found.position = position,
+                .image => |image| found.image = image,
+                .quotes => |quotes| found.quotes = quotes,
             }
         }
     }
@@ -429,7 +508,10 @@ pub fn hasStatedListStyle(counters: *const Counters, rules: *const Rules, entrie
         if (filed.requires.count() == 0) continue;
         const run = counters.runs[filed.rule];
         for (counters.declarations[run.start..run.end]) |declaration| {
-            if (declaration.value == .marker or declaration.value == .position) return true;
+            switch (declaration.value) {
+                .marker, .position, .image, .quotes => return true,
+                .reset, .increment, .set => {},
+            }
         }
     }
     return false;
@@ -447,6 +529,7 @@ pub fn beginView(counters: *Counters, gpa: Allocator, row: u32) Allocator.Error!
     std.mem.swap(std.ArrayList(Step), &view.steps, &view.last);
     view.steps.clearRetainingCapacity();
     view.items.clearRetainingCapacity();
+    view.hidden.clearRetainingCapacity();
 }
 
 /// What a restyle found of an element that the counters read.
@@ -541,6 +624,10 @@ fn restore(view: *const View, generated: *const Generated, tape: *Tape, rooms: *
 pub fn noteAlone(counters: *Counters, gpa: Allocator, rules: *const Rules, row: u32, entries: []const u32, noted: Noted) Allocator.Error!void {
     const view = try counters.viewOf(gpa, row);
     const node = noted.node;
+    // The elements inside one that makes no box change no counter either
+    // (css-lists-3 §4.5), and count again once it makes one.
+    const has_moved = if (noted.has_box) try view.showInside(gpa, node, noted.end) else try view.hideInside(gpa, node, noted.end);
+    if (has_moved) counters.is_stale = true;
     const step = counters.stepOf(rules, entries, noted);
     const at = std.sort.lowerBound(Step, view.steps.items, node, orderStep);
     const is_kept = at < view.steps.items.len and view.steps.items[at].node == node;
@@ -580,35 +667,80 @@ fn orderNode(node: u32, item: u32) std.math.Order {
     return std.math.order(node, item);
 }
 
-/// What a list item's marker takes of `list-style-type` and
-/// `list-style-position`.
+/// What a list item's marker takes of `list-style-type`,
+/// `list-style-position` and `list-style-image`.
 pub const MarkerStyle = struct {
     marker: lists.Marker = .initial,
     position: lists.Position = .outside,
+    image: lists.Image = .none,
 };
 
-/// The `list-style-type` and `list-style-position` of the marker of the
-/// list item `item`, whose own rules that apply are `own`: those of its
-/// own rules, or of the rules of the nearest element around it that sets
-/// them, starting with its list item, since both inherit.
+/// The `list-style-type`, `list-style-position` and `list-style-image` of
+/// the marker of the list item `item`, whose own rules that apply are
+/// `own`: those of its own rules, or of the rules of the nearest element
+/// around it that sets them, starting with its list item, since each
+/// inherits.
 pub fn markerOf(counters: *const Counters, styles: *const Styles, core: *const Core, item: tree.Element, own: []const u32) MarkerStyle {
     var style: MarkerStyle = .{};
     const rules = &styles.rules;
     const first = counters.winnersOf(rules, own);
     var marker = first.marker;
     var position = first.position;
+    var image = first.image;
     var at: ?tree.Element = item;
     while (at) |element| : (at = tree.parent(core, element)) {
-        if (marker != null and position != null) break;
+        if (marker != null and position != null and image != null) break;
         const entries = styles.matched.rulesOf(element);
         if (entries.len == 0) continue;
         const found = counters.winnersIn(rules, entries, styles.matched.input.of(element));
         if (marker == null) marker = found.marker;
         if (position == null) position = found.position;
+        if (image == null) image = found.image;
     }
     if (marker) |value| style.marker = value;
     if (position) |value| style.position = value;
+    if (image) |value| style.image = value;
     return style;
+}
+
+/// What the quotes of a box take: its `quotes`, and the language that
+/// `auto` reads.
+const Quoting = struct {
+    quotes: lists.Quotes = .initial,
+    language: []const u8 = "",
+};
+
+/// The attribute that names an element's language, which `quotes: auto`
+/// reads.
+const lang: Tape.Attribute.Name = .fromName("lang");
+
+/// The `quotes` of the generated box `box`, from its own rules or those of
+/// the nearest element around it that sets it, and the language of the
+/// nearest element that declares one. The box's rules apply in the user
+/// action states of its element, as `Styles` cascades them.
+fn quotingOf(counters: *const Counters, styles: *const Styles, core: *const Core, box: tree.Element) Quoting {
+    var quoting: Quoting = .{};
+    const rules = &styles.rules;
+    var quotes: ?lists.Quotes = null;
+    var has_language = false;
+    var at: ?tree.Element = box;
+    while (at) |element| : (at = tree.parent(core, element)) {
+        if (quotes != null and has_language) break;
+        const tape = &core.views.items(.tape)[element.view];
+        if (!has_language and element.node != box.node) {
+            if (tape.declaredBy(element.node).attribute(lang)) |language| {
+                quoting.language = language;
+                has_language = true;
+            }
+        }
+        if (quotes != null) continue;
+        const entries = styles.matched.rulesOf(element);
+        if (entries.len == 0) continue;
+        const stated = if (element.node == box.node) tree.parent(core, box) orelse box else element;
+        quotes = counters.winnersIn(rules, entries, styles.matched.input.of(stated)).quotes;
+    }
+    if (quotes) |value| quoting.quotes = value;
+    return quoting;
 }
 
 /// Gives every counter its value in document order, across the views from
@@ -632,6 +764,7 @@ pub fn walk(counters: *Counters, styles: *const Styles, core: *Core) Allocator.E
 
 fn walkTree(counters: *Counters, styles: *const Styles, core: *Core) Allocator.Error!void {
     counters.stack.clearRetainingCapacity();
+    counters.quote_depth = 0;
     try counters.walkView(styles, core, Core.root);
     while (counters.stack.pop()) |instance| try counters.finish(core.gpa, instance);
 }
@@ -647,6 +780,7 @@ fn walkView(counters: *Counters, styles: *const Styles, core: *Core, row: u32) A
         view.shown.clearRetainingCapacity();
         view.bytes.clearRetainingCapacity();
     }
+    if (views.items(.tape)[row].bullets) |bullets| bullets.clearRetainingCapacity();
     const children = views.items(.children)[row].items;
     const slots = views.items(.slot);
     var s: usize = 0;
@@ -742,7 +876,7 @@ fn apply(counters: *Counters, styles: *const Styles, core: *Core, row: u32, step
     }
     for (counters.ops[step.set.start..step.set.end]) |op| try counters.set(gpa, row, node, parent, end, op);
     if (step.use == .none) return false;
-    return counters.write(gpa, styles, tape, row, step);
+    return counters.write(gpa, styles, core, tape, row, step);
 }
 
 fn reset(counters: *Counters, gpa: Allocator, row: u32, node: u32, parent: u32, end: u32, op: lists.Op) Allocator.Error!void {
@@ -799,9 +933,11 @@ fn set(counters: *Counters, gpa: Allocator, row: u32, node: u32, parent: u32, en
     }
 }
 
-/// What `Generated.writeParts` reads of the counters in scope.
+/// What `Generated.writeParts` reads of the counters in scope, and of the
+/// quotes of the box it writes.
 const Values = struct {
-    walk: *const Counters,
+    walk: *Counters,
+    quoting: Quoting = .{},
     buffer: [32]i32 = undefined,
 
     pub fn counter(values: *Values, name: lists.Name) i32 {
@@ -822,12 +958,48 @@ const Values = struct {
         }
         return values.buffer[0..len];
     }
+
+    pub fn quote(values: *Values, which: Generated.Part.Quote) []const u8 {
+        const depth = &values.walk.quote_depth;
+        switch (which) {
+            .open => {
+                const text = values.quoteAt(depth.*, 0);
+                depth.* +|= 1;
+                return text;
+            },
+            .close => {
+                if (depth.* == 0) return "";
+                depth.* -= 1;
+                return values.quoteAt(depth.*, 1);
+            },
+            .no_open => depth.* +|= 1,
+            .no_close => depth.* -|= 1,
+        }
+        return "";
+    }
+
+    /// The open quote, at `side` 0, or the close quote, at 1, of the pair
+    /// at `depth`, or of the last pair where there are fewer.
+    fn quoteAt(values: *const Values, depth: u32, side: u1) []const u8 {
+        switch (values.quoting.quotes) {
+            .none => return "",
+            .auto => {
+                const pairs = lists.quotesOf(values.quoting.language);
+                return pairs[@min(depth, pairs.len - 1)][side];
+            },
+            .pairs => |range| {
+                const pair = @min(depth, range.len() / 2 - 1);
+                const string = values.walk.quote_pairs[range.start + (2 * pair) + side];
+                return values.walk.bytes[string.start..string.end];
+            },
+        }
+    }
 };
 
 /// Writes the text that the box at `step.node` of view `row` shows, within
 /// the room its body declared, keeps it for a run of the body that declares
 /// the same steps, and returns whether it changed.
-fn write(counters: *Counters, gpa: Allocator, styles: *const Styles, tape: *Tape, row: u32, step: Step) Allocator.Error!bool {
+fn write(counters: *Counters, gpa: Allocator, styles: *const Styles, core: *const Core, tape: *Tape, row: u32, step: Step) Allocator.Error!bool {
     const nodes = tape.nodes.slice();
     const child = step.node + 1;
     if (nodes.items(.end)[step.node] <= child or nodes.items(.kind)[child] != .text) return false;
@@ -839,13 +1011,14 @@ fn write(counters: *Counters, gpa: Allocator, styles: *const Styles, tape: *Tape
         .none => return false,
         .marker => |marker| switch (marker) {
             .style => |style| {
-                style.write(values.counter(.list_item), &w) catch {};
-                w.writeAll(style.suffix()) catch {};
+                counters.counter_styles.writeMarker(style, values.counter(.list_item), &w) catch {};
+                if (bulletOf(style)) |shape| try (try tape.bulletsOf(gpa)).append(gpa, .{ .node = child, .shape = shape });
             },
             .string => |string| w.writeAll(counters.bytes[string.start..string.end]) catch {},
         },
         .parts => |range| {
             const element = nodes.items(.parent)[step.node];
+            if (styles.generated.hasQuotes(range)) values.quoting = counters.quotingOf(styles, core, .{ .view = row, .node = step.node });
             styles.generated.writeParts(range, tape.declaredBy(element), &values, &w) catch {};
         },
     }
@@ -855,4 +1028,217 @@ fn write(counters: *Counters, gpa: Allocator, styles: *const Styles, tape: *Tape
     try view.bytes.appendSlice(gpa, w.buffered());
     try view.shown.append(gpa, .{ .node = step.node, .start = start, .len = @intCast(w.buffered().len) });
     return Generated.writeText(tape, step.node, w.buffered(), room);
+}
+
+/// The shape paint draws for the marker of `style`, a bullet of
+/// css-counter-styles-3 §6.1, which no `@counter-style` rule redefines.
+/// The disclosure styles keep their glyphs, where WebKit fills a triangle.
+fn bulletOf(style: lists.Style) ?Tape.Bullet.Shape {
+    return switch (style) {
+        .disc => .disc,
+        .circle => .circle,
+        .square => .square,
+        else => null,
+    };
+}
+
+const testing = std.testing;
+const examples = @import("examples.zig");
+const TestWindow = @import("../../testing.zig").Window;
+const Harness = @import("../../testing/Harness.zig");
+const Ui = @import("../../Ui.zig");
+
+/// The text the box `which` of the element named `id` of the root view
+/// shows.
+fn shownBy(window: *const TestWindow, id: Tape.Id, which: Tape.Generated) []const u8 {
+    const core = &window.core;
+    const tape = &core.views.items(.tape)[Core.root];
+    const nodes = tape.nodes.slice();
+    const box = Tape.generatedBoxes(nodes, examples.find(window, id))[@backingInt(which)].?;
+    std.debug.assert(nodes.items(.kind)[box + 1] == .text);
+    return tape.textBytes(tape.texts.items[nodes.items(.payload)[box + 1]]);
+}
+
+fn listItem(comptime name: []const u8, comptime class: []const []const u8) examples.Element {
+    return .{ .box = .{ .id = .named(name), .classes = examples.classes(class) }, .text = name };
+}
+
+test "a marker and counter() write a @counter-style with its prefix and suffix, and its fallback past its range (css-counter-styles-3 §1, §3)" {
+    const root: examples.Element = .{ .children = &.{
+        .{ .box = .{ .classes = examples.classes(&.{ "list", "paren" }) }, .children = &.{
+            listItem("p1", &.{"li"}), listItem("p2", &.{"li"}), listItem("p3", &.{"li"}),
+        } },
+        .{ .box = .{ .classes = examples.classes(&.{ "list", "few" }) }, .children = &.{
+            listItem("f1", &.{"li"}), listItem("f2", &.{"li"}), listItem("f3", &.{"li"}), listItem("f4", &.{"li"}),
+        } },
+        .{ .box = .{ .classes = examples.classes(&.{ "list", "stars" }) }, .children = &.{
+            listItem("s1", &.{"li"}), listItem("s2", &.{"li"}), listItem("s3", &.{"li"}),
+        } },
+        .{ .box = .{ .classes = examples.classes(&.{"chapters"}) }, .children = &.{
+            listItem("c1", &.{"chapter"}), listItem("c2", &.{"chapter"}),
+        } },
+    } };
+    var window = try examples.open(&root,
+        \\@counter-style paren { system: extends lower-roman; prefix: "("; suffix: ") "; }
+        \\@counter-style few { system: fixed; symbols: one two; suffix: ": "; fallback: upper-alpha; }
+        \\.list { counter-reset: list-item }
+        \\.li { display: list-item }
+        \\.paren { list-style-type: paren }
+        \\.few { list-style-type: few }
+        \\.stars { list-style: symbols(cyclic "*" "+") inside }
+        \\.chapters { counter-reset: chapter }
+        \\.chapter { counter-increment: chapter }
+        \\.chapter::before { content: "Part " counter(chapter, japanese-informal) " / " counter(chapter, paren) }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("(i) ", shownBy(&window, .named("p1"), .marker));
+    try testing.expectEqualStrings("(iii) ", shownBy(&window, .named("p3"), .marker));
+    try testing.expectEqualStrings("one: ", shownBy(&window, .named("f1"), .marker));
+    try testing.expectEqualStrings("two: ", shownBy(&window, .named("f2"), .marker));
+    // Past its two symbols, the fixed style takes its fallback, whose
+    // representation stands between the fixed style's prefix and suffix.
+    try testing.expectEqualStrings("C: ", shownBy(&window, .named("f3"), .marker));
+    try testing.expectEqualStrings("D: ", shownBy(&window, .named("f4"), .marker));
+    try testing.expectEqualStrings("* ", shownBy(&window, .named("s1"), .marker));
+    try testing.expectEqualStrings("+ ", shownBy(&window, .named("s2"), .marker));
+    try testing.expectEqualStrings("* ", shownBy(&window, .named("s3"), .marker));
+    // `counter()` writes no prefix and no suffix.
+    try testing.expectEqualStrings("Part \u{4E00} / i", shownBy(&window, .named("c1"), .before));
+    try testing.expectEqualStrings("Part \u{4E8C} / ii", shownBy(&window, .named("c2"), .before));
+}
+
+test "open-quote and close-quote nest, each depth taking its pair of quotes, and the no- forms move the depth (css-content-3 §quotes)" {
+    const root: examples.Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("outer"), .classes = examples.classes(&.{"q"}) }, .children = &.{
+            .{ .box = .{ .id = .named("inner"), .classes = examples.classes(&.{"q"}) }, .children = &.{
+                .{ .box = .{ .id = .named("deepest"), .classes = examples.classes(&.{"q"}) }, .text = "c" },
+            }, .text = "b" },
+        }, .text = "a" },
+        .{ .box = .{ .id = .named("after"), .classes = examples.classes(&.{"q"}) }, .text = "d" },
+        .{ .box = .{ .id = .named("skip"), .classes = examples.classes(&.{"skip"}) } },
+        .{ .box = .{ .id = .named("skipped"), .classes = examples.classes(&.{"q"}) }, .text = "e" },
+        .{ .box = .{ .id = .named("closing"), .classes = examples.classes(&.{"closing"}) } },
+        .{ .box = .{ .id = .named("bare"), .classes = examples.classes(&.{ "q", "bare" }) }, .text = "f" },
+        .{ .box = .{ .id = .named("german"), .attributes = &.{.{ .name = .named("lang"), .value = "de" }} }, .children = &.{
+            .{ .box = .{ .id = .named("deutsch"), .classes = examples.classes(&.{ "q", "auto" }) }, .text = "g" },
+        } },
+    } };
+    var window = try examples.open(&root,
+        \\:root { quotes: "\AB" "\BB" "\2039" "\203A" }
+        \\.q::before { content: open-quote }
+        \\.q::after { content: close-quote }
+        \\.skip::before { content: no-open-quote }
+        \\.closing::before { content: no-close-quote close-quote "!" }
+        \\.bare { quotes: none }
+        \\.auto { quotes: auto }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("\u{AB}", shownBy(&window, .named("outer"), .before));
+    try testing.expectEqualStrings("\u{2039}", shownBy(&window, .named("inner"), .before));
+    // Past the last pair, the last pair repeats.
+    try testing.expectEqualStrings("\u{2039}", shownBy(&window, .named("deepest"), .before));
+    try testing.expectEqualStrings("\u{203A}", shownBy(&window, .named("deepest"), .after));
+    try testing.expectEqualStrings("\u{203A}", shownBy(&window, .named("inner"), .after));
+    try testing.expectEqualStrings("\u{BB}", shownBy(&window, .named("outer"), .after));
+    try testing.expectEqualStrings("\u{AB}", shownBy(&window, .named("after"), .before));
+    // A no-open-quote goes one deeper and shows nothing, so the element
+    // after it quotes at the second depth.
+    try testing.expectEqualStrings("", shownBy(&window, .named("skip"), .before));
+    try testing.expectEqualStrings("\u{2039}", shownBy(&window, .named("skipped"), .before));
+    try testing.expectEqualStrings("\u{203A}", shownBy(&window, .named("skipped"), .after));
+    // The no-close-quote takes back the no-open-quote's depth, and the
+    // close-quote after it at depth 0 shows nothing.
+    try testing.expectEqualStrings("!", shownBy(&window, .named("closing"), .before));
+    try testing.expectEqualStrings("", shownBy(&window, .named("bare"), .before));
+    try testing.expectEqualStrings("\u{201E}", shownBy(&window, .named("deutsch"), .before));
+    try testing.expectEqualStrings("\u{201C}", shownBy(&window, .named("deutsch"), .after));
+}
+
+/// The texts of the markers of view `row`, in order, into `out`.
+fn markersIn(core: *const Core, row: u32, out: [][]const u8) [][]const u8 {
+    const tape = &core.views.items(.tape)[row];
+    const nodes = tape.nodes.slice();
+    var len: usize = 0;
+    for (0..nodes.len) |n| {
+        if (Tape.generatedOf(nodes, @intCast(n)) != .marker) continue;
+        out[len] = tape.textBytes(tape.texts.items[nodes.items(.payload)[n + 1]]);
+        len += 1;
+    }
+    return out[0..len];
+}
+
+/// A page that the pointer hovers, with a list item, a section of two
+/// list items, a view of two list items mounted in it, and a last list
+/// item.
+const Hovered = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Hovered, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .classes = &.{.named("page")}, .width = .{ .fixed = 200 }, .height = .{ .fixed = 300 }, .clickable = true });
+        defer ui.close(page);
+        item(ui);
+        {
+            const section = ui.open(.{ .classes = &.{.named("section")} });
+            defer ui.close(section);
+            item(ui);
+            item(ui);
+        }
+        _ = ui.mount(Inner, .{}, .{ .id = .named("inner") });
+        item(ui);
+    }
+
+    fn item(ui: *Ui) void {
+        const li = ui.open(.{ .classes = &.{.named("li")} });
+        defer ui.close(li);
+        ui.write("item", .{});
+    }
+
+    const Inner = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Inner, ui: *Ui, _: Inner.Props) !void {
+            const list = ui.open(.{});
+            defer ui.close(list);
+            item(ui);
+            item(ui);
+        }
+    };
+};
+
+test "a state rule's list style reaches the markers in the views mounted inside its element, and a hidden element's counters stop (css-lists-3 §4.5)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Hovered, .{}, .{ .size = .{ .w = 320, .h = 400 }, .sheet =
+        \\.page { counter-reset: list-item; list-style-type: decimal }
+        \\.li { display: list-item }
+        \\.page:hover { list-style-type: upper-roman }
+        \\.page:hover .section { display: none }
+    });
+    const core = &driver.window.core;
+    const inner = core.views.items(.children)[Core.root].items[0];
+    var texts: [8][]const u8 = undefined;
+    var markers = markersIn(core, Core.root, &texts);
+    try testing.expectEqualStrings("1. ", markers[0]);
+    try testing.expectEqualStrings("6. ", markers[3]);
+    try testing.expectEqualStrings("5. ", markersIn(core, inner, &texts)[1]);
+
+    try driver.moveTo(.{ .x = 100, .y = 290 });
+    try harness.advance(.zero);
+    markers = markersIn(core, Core.root, &texts);
+    try testing.expectEqualStrings("I. ", markers[0]);
+    // The section and the items inside it count nothing, so the view
+    // after it starts at 2.
+    try testing.expectEqualStrings("IV. ", markers[3]);
+    markers = markersIn(core, inner, &texts);
+    try testing.expectEqualStrings("II. ", markers[0]);
+    try testing.expectEqualStrings("III. ", markers[1]);
+
+    try driver.moveTo(.{ .x = 300, .y = 380 });
+    try harness.advance(.zero);
+    try testing.expectEqualStrings("6. ", markersIn(core, Core.root, &texts)[3]);
+    try testing.expectEqualStrings("5. ", markersIn(core, inner, &texts)[1]);
+}
+
+test {
+    _ = lists;
 }

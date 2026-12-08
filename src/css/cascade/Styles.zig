@@ -2133,6 +2133,10 @@ const NoCounters = struct {
     pub fn counters(_: NoCounters, _: @import("../lists.zig").Name) []const i32 {
         unreachable;
     }
+
+    pub fn quote(_: NoCounters, _: Generated.Part.Quote) []const u8 {
+        unreachable;
+    }
 };
 
 /// Every user action state that one of `entries` requires.
@@ -2572,8 +2576,8 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and hasViewInside(core, element), &declared_style, &up, &styled);
         if (up.failure) |err| return err;
         // The markers of the list items inside read the list style that a
-        // state's rule sets.
-        if (styles.counters.is_active and styles.counters.hasStatedListStyle(&styles.rules, entries)) return styles.restyleView(core, row);
+        // state's rule sets, those in the views mounted inside among them.
+        if (styles.counters.is_active and styles.counters.hasStatedListStyle(&styles.rules, entries)) return styles.restyleTree(core, row);
         own = try ownOf(styles.rare.allocator(), core, element, outer, attached, &styled.computed);
         // An alignment that changed reaches what is inside the element.
         if (view.aligns.items.len > node and styled.computed.text_align != view.aligns.items[node]) return styles.restyleView(core, row);
