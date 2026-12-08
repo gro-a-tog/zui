@@ -319,6 +319,11 @@ pub const View = struct {
     directions: std.ArrayList(bidi.Direction) = .empty,
     handed_align: inline_layout.TextAlign = .start,
     handed_direction: bidi.Direction = .left_to_right,
+    /// The elements whose rules set `interpolate-size`, in the order of the
+    /// elements, with what they set, from which an element finds what it
+    /// inherits (css-values-5 §interpolate-size). Only an element with a
+    /// transition asks, so an element pays nothing for it.
+    sizes: std.ArrayList(SizesSet) = .empty,
     /// Whether its last restyle weighed each box's own `cursor` against the
     /// sheet's rules, as it does where a rule of the sheet sets one.
     weighs_cursor: bool = false,
@@ -331,6 +336,7 @@ pub const View = struct {
         view.customs.deinit(gpa);
         view.aligns.deinit(gpa);
         view.directions.deinit(gpa);
+        view.sizes.deinit(gpa);
         view.containers.deinit(gpa);
         view.last_containers.deinit(gpa);
         view.queried.deinit(gpa);
@@ -1710,6 +1716,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     const tracks_direction = extended and (styles.rules.sets.contains(.text_direction) or view.handed_direction != .left_to_right);
     if (tracks_align) try view.aligns.resize(gpa, nodes.len) else view.aligns.clearRetainingCapacity();
     if (tracks_direction) try view.directions.resize(gpa, nodes.len) else view.directions.clearRetainingCapacity();
+    view.sizes.clearRetainingCapacity();
     const tracks_line = tracks_align or tracks_direction;
     // Only a sheet that makes boxes for `::before` and `::after` has any
     // in the tape, and the room of their texts is that of the last run.
@@ -1842,8 +1849,16 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 }
                 own = try ownOf(styles.rare.allocator(), core, element, outer, attached, computed);
                 const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items);
+                if (moves.sizes) |own_sizes| try view.sizes.append(gpa, .{ .node = node, .sizes = own_sizes });
                 if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list);
-                if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform, .starting = moves.starting });
+                if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{
+                    .node = node,
+                    .transition = moves.transition,
+                    .animation = moves.animation,
+                    .transform = moves.transform,
+                    .starting = moves.starting,
+                    .sizes = if (styles.motions.sets_sizes) styles.sizesOf(core, row, node) else .numeric_only,
+                });
             }
             const directions = tape.inherited.items.len;
             if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, &has_new_direction)) {
@@ -2668,12 +2683,14 @@ fn setMotions(styles: *Styles, core: *Core, row: u32, node: u32, moves: Motions.
     const list = &view.motions;
     const at = std.sort.lowerBound(animation.Declared, list.items, node, orderMotion);
     const was = at < list.items.len and list.items[at].node == node;
+    if (styles.motions.sets_sizes) try setSizes(gpa, view, node, moves.sizes);
     if (moves.transition) |transition| try animation.keepBefore(core, row, node, transition);
     if (moves.transition == null and moves.animation == null) {
         if (!was) return;
         _ = list.orderedRemove(at);
     } else {
-        const declared: animation.Declared = .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform, .starting = moves.starting };
+        const sizes: style.InterpolateSize = if (styles.motions.sets_sizes) styles.sizesOf(core, row, node) else .numeric_only;
+        const declared: animation.Declared = .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform, .starting = moves.starting, .sizes = sizes };
         if (was) {
             list.items[at] = declared;
         } else {
@@ -2681,6 +2698,17 @@ fn setMotions(styles: *Styles, core: *Core, row: u32, node: u32, moves: Motions.
         }
     }
     try animation.note(&core.scene.animations, gpa, row);
+}
+
+/// Notes in `view` that element `node` sets `interpolate-size` to `sizes`,
+/// or sets none.
+fn setSizes(gpa: Allocator, view: *View, node: u32, sizes: ?style.InterpolateSize) Allocator.Error!void {
+    const set = &view.sizes;
+    const at = std.sort.lowerBound(SizesSet, set.items, node, orderSizes);
+    const was = at < set.items.len and set.items[at].node == node;
+    if (sizes) |own| {
+        if (was) set.items[at].sizes = own else try set.insert(gpa, at, .{ .node = node, .sizes = own });
+    } else if (was) _ = set.orderedRemove(at);
 }
 
 fn orderMotion(node: u32, declared: animation.Declared) std.math.Order {
@@ -3024,6 +3052,35 @@ fn handedLine(styles: *const Styles, core: *const Core, row: u32) struct { inlin
         if (slot < around.aligns.items.len) around.aligns.items[slot] else .start,
         if (slot < around.directions.items.len) around.directions.items[slot] else .left_to_right,
     };
+}
+
+/// An element whose rules set `interpolate-size`, and what they set.
+const SizesSet = struct { node: u32, sizes: style.InterpolateSize };
+
+/// The `interpolate-size` of element `node` of view `row`: what its rules
+/// set, or else what the nearest element around it that sets one sets,
+/// through the slots of the views around, or the initial value.
+fn sizesOf(styles: *const Styles, core: *const Core, row: u32, node: u32) style.InterpolateSize {
+    const views = core.views.slice();
+    var view = row;
+    var at = node;
+    while (view < styles.views.items.len) {
+        const set = styles.views.items[view].sizes.items;
+        const parents = views.items(.tape)[view].nodes.items(.parent);
+        while (true) {
+            if (std.sort.binarySearch(SizesSet, set, at, orderSizes)) |found| return set[found].sizes;
+            if (parents[at] == at) break;
+            at = parents[at];
+        }
+        if (view == Core.root) break;
+        at = views.items(.slot)[view];
+        view = views.items(.parent)[view];
+    }
+    return .numeric_only;
+}
+
+fn orderSizes(node: u32, set: SizesSet) std.math.Order {
+    return std.math.order(node, set.node);
 }
 
 /// Keeps what element `node` of `view`, whose parent is `parent`, hands

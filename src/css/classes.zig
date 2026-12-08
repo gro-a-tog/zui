@@ -90,6 +90,7 @@ const query = @import("query.zig");
 const selector = @import("selector.zig");
 const Sheet = @import("Sheet.zig");
 const tokenizer = @import("tokenizer.zig");
+const svg2tvg = @import("svg2tvg");
 const css_values = @import("values.zig");
 const TextShadow = @import("../scene/text_shadow.zig").Shadow;
 const Color = geometry.Color;
@@ -479,6 +480,19 @@ pub const Longhands = struct {
     /// cascade keeps beside the spacing, since no field of the box holds it
     /// either.
     font_family: ?text.Family = null,
+    /// The individual transforms of css-transforms-2 §individual-transforms,
+    /// each null within for `none`, and css-transforms-1's `transform-box`.
+    /// No field of the box holds them, so the cascade composes them into
+    /// the element's 3D record, where each moves on its own.
+    translate: ??style.Translate = null,
+    rotate: ??style.Rotate = null,
+    scale: ??style.Scale = null,
+    transform_box: ?style.TransformBox = null,
+    offset_path: ??*const style.Offset.Path = null,
+    offset_distance: ?style.Distance = null,
+    offset_rotate: ?style.Offset.Rotation = null,
+    offset_anchor: ??style.paint.Position = null,
+    offset_position: ??style.paint.Position = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
@@ -488,6 +502,10 @@ pub const Longhands = struct {
     /// The longhands of the spacing and the case of text, which no class
     /// composes.
     pub const of_spacing = [_]Name{ .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family };
+
+    /// The longhands of the individual transforms and the motion path,
+    /// which no class composes.
+    pub const of_motion = [_]Name{ .translate, .rotate, .scale, .transform_box, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
 
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
@@ -1644,6 +1662,8 @@ const Builder = struct {
             inherited.line_height = if (values.isKeyword("normal")) 0 else values.lineHeight() orelse return false;
         } else if (applySpacing(entry, property, values)) |done| {
             return done;
+        } else if (applyMotion(entry, property, values)) |done| {
+            return done;
         } else unreachable;
         return true;
     }
@@ -1870,6 +1890,40 @@ const Builder = struct {
             setLonghand(entry, .text_decoration_skip_ink, values.keyword(style.text_decoration.SkipInk, &.{
                 .{ "auto", .auto }, .{ "none", .none }, .{ "all", .all },
             }) orelse return false, at);
+        } else return null;
+        return values.isEnd();
+    }
+
+    /// Reads an individual transform of css-transforms-2
+    /// §individual-transforms, `translate`, `rotate` or `scale`, or
+    /// css-transforms-1's `transform-box`, into the longhands. Returns null
+    /// when `property` is none of them, and false when zui cannot read the
+    /// value.
+    fn applyMotion(entry: *Entry, property: []const u8, values: *Values) ?bool {
+        const eql = std.mem.eql;
+        const at = values.declaration;
+        if (eql(u8, property, "translate")) {
+            setLonghand(entry, .translate, if (values.isKeyword("none")) null else values.translate() orelse return false, at);
+        } else if (eql(u8, property, "rotate")) {
+            setLonghand(entry, .rotate, if (values.isKeyword("none")) null else values.rotate() orelse return false, at);
+        } else if (eql(u8, property, "scale")) {
+            setLonghand(entry, .scale, if (values.isKeyword("none")) null else values.scale() orelse return false, at);
+        } else if (eql(u8, property, "transform-box")) {
+            setLonghand(entry, .transform_box, values.keyword(style.TransformBox, &.{
+                .{ "content-box", .content_box }, .{ "border-box", .border_box }, .{ "fill-box", .fill_box },
+                .{ "stroke-box", .stroke_box },   .{ "view-box", .view_box },
+            }) orelse return false, at);
+        } else if (eql(u8, property, "offset-path")) {
+            setLonghand(entry, .offset_path, if (values.isKeyword("none")) null else values.offsetPath() orelse return false, at);
+        } else if (eql(u8, property, "offset-distance")) {
+            setLonghand(entry, .offset_distance, values.lengthPercentage() orelse return false, at);
+        } else if (eql(u8, property, "offset-rotate")) {
+            setLonghand(entry, .offset_rotate, values.offsetRotate() orelse return false, at);
+        } else if (eql(u8, property, "offset-anchor")) {
+            setLonghand(entry, .offset_anchor, if (values.isKeyword("auto")) null else values.position() orelse return false, at);
+        } else if (eql(u8, property, "offset-position")) {
+            // `auto`, the element's own place, reads as `normal`.
+            setLonghand(entry, .offset_position, if (values.isKeyword("normal") or values.isKeyword("auto")) null else values.position() orelse return false, at);
         } else return null;
         return values.isEnd();
     }
@@ -2289,7 +2343,7 @@ const Builder = struct {
         };
         // No field of the box holds a decoration, so the cascade composes
         // it, as `Ui.decorateText` declares one.
-        for (Longhands.of_decoration ++ Longhands.of_spacing) |name| switch (name) {
+        for (Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion) |name| switch (name) {
             inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
         };
         // Nor a text's shadows.
@@ -2466,6 +2520,7 @@ pub fn cellAlignOf(vertical_align: inline_layout.VerticalAlign) style.VerticalAl
 pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (paint_longhands.get(property)) |names| return names;
     if (spacing_longhands.get(property)) |names| return names;
+    if (motion_longhands.get(property)) |names| return names;
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
     return switch (layout) {
         .display => &.{.display},
@@ -2561,6 +2616,20 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "text-underline-position", &[_]Longhands.Name{.text_underline_position} },
     .{ "text-decoration-skip-ink", &[_]Longhands.Name{.text_decoration_skip_ink} },
     .{ "text-shadow", &[_]Longhands.Name{.text_shadow} },
+});
+
+/// The longhands that the individual transforms and the motion path set,
+/// as `longhandsOf` reads them.
+const motion_longhands = std.StaticStringMap([]const Longhands.Name).initComptime(.{
+    .{ "translate", &[_]Longhands.Name{.translate} },
+    .{ "rotate", &[_]Longhands.Name{.rotate} },
+    .{ "scale", &[_]Longhands.Name{.scale} },
+    .{ "transform-box", &[_]Longhands.Name{.transform_box} },
+    .{ "offset-path", &[_]Longhands.Name{.offset_path} },
+    .{ "offset-distance", &[_]Longhands.Name{.offset_distance} },
+    .{ "offset-rotate", &[_]Longhands.Name{.offset_rotate} },
+    .{ "offset-anchor", &[_]Longhands.Name{.offset_anchor} },
+    .{ "offset-position", &[_]Longhands.Name{.offset_position} },
 });
 
 /// The longhands that the properties of the spacing and the case of text
@@ -3705,6 +3774,146 @@ const Values = struct {
         return v.builder.keepOne(style.ClipPath, shape) orelse null;
     }
 
+    /// A value of `offset-path` but `none`: `ray()`, `path()` or `circle()`
+    /// (css-motion-1 §offset-path-property). A path's curves are made
+    /// lines, and its arcs read as null.
+    fn offsetPath(v: *Values) ?*const style.Offset.Path {
+        const token = v.next() orelse return null;
+        if (token.tag != .function) return null;
+        const name = v.textOf(token);
+        var path: style.Offset.Path = undefined;
+        if (tokenizer.eqlKeyword(name, "ray(")) {
+            var degrees: ?f32 = null;
+            var size: style.Offset.RaySize = .closest_side;
+            var at: ?style.paint.Position = null;
+            while (!v.isClose()) {
+                if (degrees == null) if (v.angle()) |found| {
+                    degrees = found;
+                    continue;
+                };
+                if (v.isKeyword("contain")) continue;
+                if (v.isKeyword("at")) {
+                    at = v.position() orelse return null;
+                    continue;
+                }
+                size = v.keyword(style.Offset.RaySize, &.{
+                    .{ "closest-side", .closest_side },       .{ "closest-corner", .closest_corner }, .{ "farthest-side", .farthest_side },
+                    .{ "farthest-corner", .farthest_corner }, .{ "sides", .sides },
+                }) orelse return null;
+            }
+            path = .{ .ray = .{ .angle = degrees orelse return null, .size = size, .at = at } };
+        } else if (tokenizer.eqlKeyword(name, "path(")) {
+            const data = v.next() orelse return null;
+            if (data.tag != .string or !v.isClose()) return null;
+            const quoted = v.textOf(data);
+            if (quoted.len < 2) return null;
+            path = v.pathPoints(quoted[1 .. quoted.len - 1]) orelse return null;
+        } else if (tokenizer.eqlKeyword(name, "circle(")) {
+            var circle: @FieldType(style.Offset.Path, "circle") = .{};
+            if (!v.isAtKeyword("at")) if (v.shapeRadius()) |radius| {
+                circle.radius = radius;
+            };
+            if (v.isKeyword("at")) circle.at = v.position() orelse return null;
+            if (!v.isClose()) return null;
+            path = .{ .circle = circle };
+        } else return null;
+        return v.builder.keepOne(style.Offset.Path, path);
+    }
+
+    /// The points of the SVG path data `data`, as `path()` gives them, its
+    /// curves split into lines, read with svg2tvg's reader of path data.
+    fn pathPoints(v: *Values, data: []const u8) ?style.Offset.Path {
+        if (@inComptime()) return null;
+        // The reader takes no data without a command first.
+        const first = std.mem.trimStart(u8, data, " \t\n\r");
+        if (first.len == 0 or (first[0] != 'M' and first[0] != 'm')) return null;
+        var arena: std.heap.ArenaAllocator = .init(v.builder.data);
+        defer arena.deinit();
+        const commands = svg2tvg.svg_ut.parse_path_data(arena.allocator(), first) catch return null;
+        var points: std.ArrayList(style.Offset.Point) = .empty;
+        const scratch = arena.allocator();
+        var pen: style.Offset.Point = .{ .x = 0, .y = 0 };
+        var start = pen;
+        var is_closed = false;
+        for (commands) |command| {
+            const values = command.values;
+            switch (command.node_type) {
+                .move_to, .line_to => {
+                    if (values.len % 2 != 0) return null;
+                    var i: usize = 0;
+                    while (i < values.len) : (i += 2) {
+                        const anchor: style.Offset.Point = if (command.rel) pen else .{ .x = 0, .y = 0 };
+                        pen = .{ .x = anchor.x + values[i], .y = anchor.y + values[i + 1] };
+                        // A path that moves again starts a new part, which
+                        // zui joins to the last with a line.
+                        if (command.node_type == .move_to and i == 0 and points.items.len == 0) start = pen;
+                        points.append(scratch, pen) catch return null;
+                    }
+                },
+                .horizontal_line_to, .vertical_line_to => for (values) |value| {
+                    if (command.node_type == .horizontal_line_to) {
+                        pen.x = (if (command.rel) pen.x else 0) + value;
+                    } else {
+                        pen.y = (if (command.rel) pen.y else 0) + value;
+                    }
+                    points.append(scratch, pen) catch return null;
+                },
+                .curve_to, .quadratic_bezier_curve_to => {
+                    const each: usize = if (command.node_type == .curve_to) 6 else 4;
+                    if (values.len % each != 0) return null;
+                    var i: usize = 0;
+                    while (i < values.len) : (i += each) {
+                        const from = pen;
+                        const from_pen: style.Offset.Point = if (command.rel) pen else .{ .x = 0, .y = 0 };
+                        var controls: [3]style.Offset.Point = undefined;
+                        for (0..each / 2) |c| controls[c] = .{ .x = from_pen.x + values[i + c * 2], .y = from_pen.y + values[i + c * 2 + 1] };
+                        const steps = 16;
+                        for (1..steps + 1) |step| {
+                            const t: f32 = @as(f32, @floatFromInt(step)) / steps;
+                            const u = 1 - t;
+                            const point: style.Offset.Point = if (each == 6) .{
+                                .x = u * u * u * from.x + 3 * u * u * t * controls[0].x + 3 * u * t * t * controls[1].x + t * t * t * controls[2].x,
+                                .y = u * u * u * from.y + 3 * u * u * t * controls[0].y + 3 * u * t * t * controls[1].y + t * t * t * controls[2].y,
+                            } else .{
+                                .x = u * u * from.x + 2 * u * t * controls[0].x + t * t * controls[1].x,
+                                .y = u * u * from.y + 2 * u * t * controls[0].y + t * t * controls[1].y,
+                            };
+                            points.append(scratch, point) catch return null;
+                        }
+                        pen = controls[each / 2 - 1];
+                    }
+                },
+                .close_path => {
+                    is_closed = true;
+                    pen = start;
+                },
+                else => return null,
+            }
+        }
+        if (points.items.len < 2) return null;
+        return .{ .points = .{ .points = v.builder.keep(style.Offset.Point, points.items) orelse return null, .is_closed = is_closed } };
+    }
+
+    /// A value of `offset-rotate`: `auto` or `reverse`, with an angle or
+    /// not, or an angle alone (css-motion-1 §offset-rotate-property).
+    fn offsetRotate(v: *Values) ?style.Offset.Rotation {
+        var result: style.Offset.Rotation = .{ .follows = .fixed };
+        var has_follows = false;
+        var has_angle = false;
+        while (!v.isEnd()) {
+            if (!has_angle) if (v.angle()) |degrees| {
+                result.angle = degrees;
+                has_angle = true;
+                continue;
+            };
+            if (has_follows) return null;
+            has_follows = true;
+            result.follows = v.keyword(style.Offset.Rotation.Follows, &.{ .{ "auto", .auto }, .{ "reverse", .reverse } }) orelse return null;
+        }
+        if (!has_angle and !has_follows) return null;
+        return result;
+    }
+
     /// A radius of a circle or an ellipse of a shape, or null with nothing
     /// read when the next token is none.
     fn shapeRadius(v: *Values) ?style.paint.ShapeRadius {
@@ -4686,6 +4895,70 @@ const Values = struct {
             result.z = v.signedLength() orelse return null;
         }
         return result;
+    }
+
+    /// A value of `translate` but `none`: a length or a percentage along x,
+    /// then along y, then a length along z (css-transforms-2 §propdef-translate).
+    fn translate(v: *Values) ?style.Translate {
+        var result: style.Translate = .{ .x = v.lengthPercentage() orelse return null };
+        if (v.isEnd()) return result;
+        result.y = v.lengthPercentage() orelse return null;
+        if (v.isEnd()) return result;
+        result.z = v.signedLength() orelse return null;
+        return result;
+    }
+
+    /// A value of `rotate` but `none`: an angle about z, or an axis, as `x`,
+    /// `y`, `z` or three numbers, and an angle, in either order
+    /// (css-transforms-2 §propdef-rotate).
+    fn rotate(v: *Values) ?style.Rotate {
+        var result: style.Rotate = .{};
+        var has_axis = false;
+        var has_angle = false;
+        while (!v.isEnd()) {
+            if (!has_angle) if (v.angle()) |degrees| {
+                result.angle = degrees;
+                has_angle = true;
+                continue;
+            };
+            if (has_axis) return null;
+            has_axis = true;
+            if (v.isKeyword("x")) {
+                result.axis = .{ .x = 1, .y = 0, .z = 0 };
+            } else if (v.isKeyword("y")) {
+                result.axis = .{ .x = 0, .y = 1, .z = 0 };
+            } else if (v.isKeyword("z")) {
+                result.axis = .{ .x = 0, .y = 0, .z = 1 };
+            } else {
+                result.axis = .{ .x = v.signedNumber() orelse return null, .y = v.signedNumber() orelse return null, .z = v.signedNumber() orelse return null };
+            }
+        }
+        return if (has_angle) result else null;
+    }
+
+    /// A value of `scale` but `none`: one, two or three numbers or
+    /// percentages, x then y then z, with y as x where it is left out
+    /// (css-transforms-2 §propdef-scale).
+    fn scale(v: *Values) ?style.Scale {
+        const x = v.scaleFactor() orelse return null;
+        if (v.isEnd()) return .{ .x = x, .y = x };
+        const y = v.scaleFactor() orelse return null;
+        if (v.isEnd()) return .{ .x = x, .y = y };
+        return .{ .x = x, .y = y, .z = v.scaleFactor() orelse return null };
+    }
+
+    /// A number of either sign, or a math function of one.
+    fn signedNumber(v: *Values) ?f32 {
+        _ = v.next() orelse return null;
+        const numeric = v.numericOf(.number, null) orelse return null;
+        return @floatCast(numeric.value);
+    }
+
+    /// A number or a percentage as a factor, of either sign, where 100% is 1.
+    fn scaleFactor(v: *Values) ?f32 {
+        _ = v.next() orelse return null;
+        const numeric = v.numericOf(.number_percentage, null) orelse return null;
+        return @floatCast(if (numeric.unit == .percent) numeric.value / 100 else numeric.value);
     }
 
     fn signedLength(v: *Values) ?f32 {
@@ -6060,4 +6333,35 @@ test "a var() that fails gives a class's property its initial value, or its inhe
         try std.testing.expectEqual(null, merged.text.color);
         try std.testing.expectEqual(null, merged.text.size);
     }
+}
+
+test "translate, rotate, scale and transform-box read into their longhands, each with none, and a value of none of them reads as nothing (css-transforms-2 §individual-transforms)" {
+    const source =
+        \\.t { translate: 10px 50% 2px; rotate: y 0.25turn; scale: 2 50%; transform-box: content-box }
+        \\.a { translate: -16px; rotate: 1 1 0 45deg; scale: 3 }
+        \\.b { rotate: 30deg z; translate: none; rotate: none; scale: none }
+        \\.bad { translate: 1px 2px 3%; rotate: x y 10deg; scale: 1px; transform-box: padding-box }
+    ;
+    var parsed = try Sheet.parse(std.testing.allocator, source, null);
+    defer parsed.deinit(std.testing.allocator);
+    var compiled = try compile(std.testing.allocator, &parsed);
+    defer compiled.deinit(std.testing.allocator);
+    const t = compiled.classes[0].longhands;
+    try std.testing.expectEqual(style.Translate{ .x = .pixels(10), .y = .share(0.5), .z = 2 }, t.translate.?.?);
+    try std.testing.expectEqual(style.Rotate{ .axis = .{ .x = 0, .y = 1, .z = 0 }, .angle = 90 }, t.rotate.?.?);
+    try std.testing.expectEqual(style.Scale{ .x = 2, .y = 0.5 }, t.scale.?.?);
+    try std.testing.expectEqual(style.TransformBox.content_box, t.transform_box.?);
+    const a = compiled.classes[1].longhands;
+    try std.testing.expectEqual(style.Translate{ .x = .pixels(-16) }, a.translate.?.?);
+    try std.testing.expectEqual(style.Rotate{ .axis = .{ .x = 1, .y = 1, .z = 0 }, .angle = 45 }, a.rotate.?.?);
+    try std.testing.expectEqual(style.Scale{ .x = 3, .y = 3 }, a.scale.?.?);
+    const b = compiled.classes[2].longhands;
+    try std.testing.expectEqual(@as(?style.Translate, null), b.translate.?);
+    try std.testing.expectEqual(@as(?style.Rotate, null), b.rotate.?);
+    try std.testing.expectEqual(@as(?style.Scale, null), b.scale.?);
+    const bad = compiled.classes[3].longhands;
+    try std.testing.expectEqual(null, bad.translate);
+    try std.testing.expectEqual(null, bad.rotate);
+    try std.testing.expectEqual(null, bad.scale);
+    try std.testing.expectEqual(null, bad.transform_box);
 }

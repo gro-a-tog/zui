@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* A click moves three filters and two clip paths, each over a second at
+   an even pace, held 500 milliseconds in, so each stands half way
+   (filter-effects-1 §interpolation-of-filters, css-shapes-1
+   §basic-shape-interpolation). The first box goes gray by half, the
+   second dims to three quarters of its brightness, and the third turns its
+   hue by 90 of 180 degrees, from no filter at all. The fourth box's circle
+   grows from a radius of 10 pixels to 30 of 50, and the fifth box's inset
+   goes from nothing to 10 pixels top and bottom and 20 at the sides, half
+   of 20 and 40. */
+.page { width: 400px; height: 300px; padding: 30px; gap: 30px; }
+.row { flex-direction: row; gap: 30px; }
+.box { width: 80px; height: 80px; background-color: #2563eb; }
+.f0 { background-color: #dc2626; filter: grayscale(0); transition: filter 1s linear; }
+.f1 { filter: brightness(1); transition: filter 1s linear; }
+.f2 { background-color: #16a34a; transition: filter 1s linear; }
+.c0 { background-color: #f59e0b; clip-path: circle(10px at 50% 50%); transition: clip-path 1s linear; }
+.c1 { background-color: #7c3aed; clip-path: inset(0px); transition: clip-path 1s linear; }
+.page.on .f0 { filter: grayscale(1); }
+.page.on .f1 { filter: brightness(0.5); }
+.page.on .f2 { filter: hue-rotate(180deg); }
+.page.on .c0 { clip-path: circle(50px at 50% 50%); }
+.page.on .c1 { clip-path: inset(20px 40px); }
+</style>
+<meta name="input" content="click 390 290; wait 500">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="row">
+    <div class="box f0"></div>
+    <div class="box f1"></div>
+    <div class="box f2"></div>
+  </div>
+  <div class="row">
+    <div class="box c0"></div>
+    <div class="box c1"></div>
+  </div>
+</div>

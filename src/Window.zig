@@ -632,10 +632,12 @@ inline fn markStage(stages: anytype, stage: hud.Stages.Stage) void {
     if (@TypeOf(stages) != void) stages.mark(stage);
 }
 
-/// Lays out the root view in the window, and then what the sheet's
-/// container queries restyle once layout knows the size of each query
-/// container. A frame whose root is laid out, such as a scroll, returns at
-/// the test `layoutView` would make first, so it pays nothing for a sheet.
+/// Lays out the root view in the window, then what the sheet's container
+/// queries restyle once layout knows the size of each query container, and
+/// then what the transitions of a size to a keyword start once layout knows
+/// the keyword's size. A frame whose root is laid out, such as a scroll,
+/// returns at the test `layoutView` would make first, so it pays nothing for
+/// a sheet.
 fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "layout" });
     defer zone.end();
@@ -645,6 +647,16 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     if (isLaidOut(&views, root, width, height)) return;
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
+    if (core.scene.animations.measures != 0) try core.remeasure(system);
+}
+
+/// Starts the transitions of a size to a keyword that wait for the size
+/// layout found, and lays out again, so that the frame shows where each
+/// starts. Out of line, so that a frame with none pays only the check
+/// before the call.
+noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    if (!animation.measure(core)) return;
+    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
 
 /// Restyles what the sheet's container queries reach and lays it out
