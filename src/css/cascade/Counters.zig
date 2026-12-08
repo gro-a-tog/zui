@@ -229,12 +229,6 @@ pub fn init(gpa: Allocator, rules: *const Rules, generated: *const Generated) Al
     var reader: Reader = .{
         .gpa = gpa,
         .rules = rules,
-        .counter_reset = properties.lookup("counter-reset").?,
-        .counter_increment = properties.lookup("counter-increment").?,
-        .counter_set = properties.lookup("counter-set").?,
-        .list_style_type = properties.lookup("list-style-type").?,
-        .list_style_position = properties.lookup("list-style-position").?,
-        .list_style = properties.lookup("list-style").?,
     };
     defer reader.deinit();
     const runs = try gpa.alloc(Sheet.Range, sheet.rules.len);
@@ -284,16 +278,21 @@ pub fn deinit(counters: *Counters, gpa: Allocator) void {
     counters.* = undefined;
 }
 
+/// The properties `init` reads, looked up while compiling, each in a
+/// declaration of its own, which has a branch quota of its own.
+const names = struct {
+    const counter_reset = properties.lookup("counter-reset").?;
+    const counter_increment = properties.lookup("counter-increment").?;
+    const counter_set = properties.lookup("counter-set").?;
+    const list_style_type = properties.lookup("list-style-type").?;
+    const list_style_position = properties.lookup("list-style-position").?;
+    const list_style = properties.lookup("list-style").?;
+};
+
 /// What `init` reads the sheet into.
 const Reader = struct {
     gpa: Allocator,
     rules: *const Rules,
-    counter_reset: properties.Name,
-    counter_increment: properties.Name,
-    counter_set: properties.Name,
-    list_style_type: properties.Name,
-    list_style_position: properties.Name,
-    list_style: properties.Name,
     declarations: std.ArrayList(Declaration) = .empty,
     ops: std.ArrayList(lists.Op) = .empty,
     bytes: std.ArrayList(u8) = .empty,
@@ -311,22 +310,22 @@ const Reader = struct {
         for (range.start..range.end) |d| {
             const declaration = sheet.declarations[d];
             const property = declaration.property;
-            if (property != reader.counter_reset and property != reader.counter_increment and property != reader.counter_set and
-                property != reader.list_style_type and property != reader.list_style_position and property != reader.list_style) continue;
+            if (property != names.counter_reset and property != names.counter_increment and property != names.counter_set and
+                property != names.list_style_type and property != names.list_style_position and property != names.list_style) continue;
             if (!Generated.isLive(reader.rules, @intCast(d))) continue;
             const tokens = sheet.tokens[declaration.value.start..declaration.value.end];
             const source = sheet.source;
             const order: u22 = @intCast(d);
             const keyword: ?Keyword = if (tokens.len == 1 and tokens[0].tag == .ident) .of(tokens[0].loc.slice(source)) else null;
-            if (property == reader.list_style_type or property == reader.list_style_position or property == reader.list_style) {
+            if (property == names.list_style_type or property == names.list_style_position or property == names.list_style) {
                 // Both inherit, so `inherit`, `unset` and the rest leave
                 // the value of the element around.
                 if (keyword != null and keyword != .initial) continue;
-                if (property == reader.list_style) {
+                if (property == names.list_style) {
                     const both: lists.ListStyle = if (keyword == .initial) .{} else try lists.ListStyle.read(reader.gpa, source, tokens, &reader.bytes) orelse continue;
                     try reader.add(declaration, order, .{ .marker = both.marker });
                     try reader.add(declaration, order, .{ .position = both.position });
-                } else if (property == reader.list_style_type) {
+                } else if (property == names.list_style_type) {
                     const marker = if (keyword == .initial) lists.Marker.initial else try lists.readMarker(reader.gpa, source, tokens, &reader.bytes) orelse continue;
                     try reader.add(declaration, order, .{ .marker = marker });
                 } else {
@@ -335,7 +334,7 @@ const Reader = struct {
                 }
                 continue;
             }
-            const which: lists.Property = if (property == reader.counter_reset) .counter_reset else if (property == reader.counter_increment) .counter_increment else .counter_set;
+            const which: lists.Property = if (property == names.counter_reset) .counter_reset else if (property == names.counter_increment) .counter_increment else .counter_set;
             const start: u32 = @intCast(reader.ops.items.len);
             // None of the three inherits, and each CSS-wide keyword gives
             // its initial value, `none`, but `revert`, which takes what a

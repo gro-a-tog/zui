@@ -102,7 +102,7 @@ fn hasUnkeyed(filings: []const Filing) bool {
 /// names `list-item`, which may make them list items, by key.
 fn itemFilings(gpa: Allocator, index: *const Index, scoped: []const bool) Allocator.Error![]const Filing {
     const sheet = index.sheet;
-    const display = properties.lookup("display").?;
+    const display = comptime properties.lookup("display").?;
     const makes = try gpa.alloc(bool, sheet.rules.len);
     defer gpa.free(makes);
     for (sheet.rules, makes, 0..) |rule, *made, r| {

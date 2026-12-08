@@ -141,9 +141,6 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Generated {
     var reader: Reader = .{
         .gpa = gpa,
         .rules = rules,
-        .content = properties.lookup("content").?,
-        .list_style_type = properties.lookup("list-style-type").?,
-        .list_style = properties.lookup("list-style").?,
     };
     defer reader.deinit();
     for (sheet.rules, 0..) |rule, r| {
@@ -178,13 +175,18 @@ pub fn deinit(generated: *Generated, gpa: Allocator) void {
     generated.* = undefined;
 }
 
+/// The properties `init` reads, looked up while compiling, each in a
+/// declaration of its own, which has a branch quota of its own.
+const names = struct {
+    const content = properties.lookup("content").?;
+    const list_style_type = properties.lookup("list-style-type").?;
+    const list_style = properties.lookup("list-style").?;
+};
+
 /// What `init` reads the sheet into.
 const Reader = struct {
     gpa: Allocator,
     rules: *const Rules,
-    content: properties.Name,
-    list_style_type: properties.Name,
-    list_style: properties.Name,
     declarations: std.ArrayList(Declaration) = .empty,
     bytes: std.ArrayList(u8) = .empty,
     parts: std.ArrayList(Part) = .empty,
@@ -205,13 +207,13 @@ const Reader = struct {
         for (range.start..range.end) |d| {
             const declaration = sheet.declarations[d];
             if (!isLive(reader.rules, @intCast(d))) continue;
-            if (declaration.property == reader.list_style_type or declaration.property == reader.list_style) {
+            if (declaration.property == names.list_style_type or declaration.property == names.list_style) {
                 for (sheet.tokens[declaration.value.start..declaration.value.end]) |token| {
                     if (token.tag == .string) reader.marker_room = @max(reader.marker_room, @min(token.loc.end - token.loc.start, max_room));
                 }
                 continue;
             }
-            if (declaration.property != reader.content) continue;
+            if (declaration.property != names.content) continue;
             const content = try reader.read(declaration.value) orelse continue;
             try reader.declarations.append(reader.gpa, .{ .order = @intCast(d), .is_important = declaration.important, .content = content });
         }
