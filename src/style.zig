@@ -611,6 +611,22 @@ pub const Shadow = struct {
     inset: bool = false,
 };
 
+/// One shadow that a text casts, as css-text-decor-3 §4 has an item of
+/// `text-shadow`: the text's glyphs again, under them, moved, blurred and
+/// in another color. The cascade keeps a sheet's list of them, and
+/// `scene/text_shadow.zig` paints them.
+pub const TextShadow = struct {
+    /// How far the shadow lies from the text, in logical pixels, to the
+    /// right and down.
+    offset: geometry.Point = .{},
+    /// How far the shadow fades past the glyphs' edges, in logical pixels:
+    /// twice the standard deviation of the Gaussian, as `Shadow.blur` is.
+    blur: f32 = 0,
+    /// The color, or null for `currentcolor`, which is the color of the
+    /// text the shadow falls from.
+    color: ?Color = null,
+};
+
 /// The shadows an element paints after its first, which a box holds behind
 /// one pointer, as `Box.more_shadows`, so that the many elements with one
 /// shadow or none carry eight bytes for them and not a slice's sixteen.
@@ -713,6 +729,12 @@ pub const Animatable = enum(u6) {
     /// `Individual.distance`, how far along its motion path the element
     /// stands, which moves its plane.
     offset_distance,
+    /// The color of the lines the element draws across its text, which
+    /// paints its view again.
+    text_decoration_color,
+    /// The one shadow that the texts inside the element cast, which paints
+    /// its view again. A list of more than one moves at once.
+    text_shadow,
 
     pub const Set = std.EnumSet(Animatable);
 
@@ -1083,6 +1105,8 @@ pub const Keyframe = struct {
     filter: ?[]const Filter = null,
     clip_path: ?ClipPath = null,
     offset_distance: ?paint.Distance = null,
+    text_decoration_color: ?Color = null,
+    text_shadow: ?TextShadow = null,
 
     /// Whether it sets `property`.
     pub fn sets(keyframe: *const Keyframe, property: Animatable) bool {

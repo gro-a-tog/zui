@@ -19,8 +19,8 @@
 //!
 //! What most elements set stays in line. The groups that few elements set,
 //! a grid's template and its lines, the transforms, the background and mask
-//! layers with the effects, the positioning and the table's fields, live
-//! out of line, as section "How zui stores them" of
+//! layers with the effects, the positioning, the table's fields and the
+//! shadows of the texts, live out of line, as section "How zui stores them" of
 //! `docs/research/css-engine.md` designs: each is a pointer to its group,
 //! null while every field of it is at zui's default, so that an element
 //! that sets none of them copies and compares eight bytes for each. `rare`
@@ -49,6 +49,7 @@ const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const text = @import("../../text.zig");
 const text_decoration = @import("../../scene/text_decoration.zig");
+const text_shadow = @import("../../scene/text_shadow.zig");
 const Rules = @import("Rules.zig");
 pub const Spacing = @import("Spacing.zig");
 const Color = geometry.Color;
@@ -208,8 +209,8 @@ pub const Transforms = struct {
 
 /// The background and mask layers, as their longhands give them, the
 /// effects of `style/paint.zig` that draw an element into a texture first,
-/// its outline, and the lines of a decoration, which few elements draw
-/// either.
+/// its outline, and the lines and shadows of the text inside, which few
+/// elements draw either.
 pub const Layers = struct {
     /// The background layers the element's body declared, which no sheet
     /// sets: a sheet's layers come from the longhands after it, and stand
@@ -241,10 +242,10 @@ pub const Layers = struct {
     outline_offset: f32 = 0,
     /// The lines the element draws across the text inside it, as
     /// `style.TextDecoration` holds them. A color that is null is
-    /// `currentcolor`, which the cascade makes the element's color once it
-    /// knows it. The three properties CSS inherits are null where the
-    /// element takes what the elements around it hand down, as
-    /// `caption_side` is.
+    /// `currentcolor`, which the decoration keeps, so that its lines take
+    /// the color of the text as it moves. The three properties CSS inherits
+    /// are null where the element takes what the elements around it hand
+    /// down, as `caption_side` is.
     text_decoration_line: style.text_decoration.Lines = .none,
     text_decoration_style: style.text_decoration.LineStyle = .solid,
     text_decoration_color: ?Color = null,
@@ -252,6 +253,14 @@ pub const Layers = struct {
     text_underline_offset: ?style.text_decoration.Offset = null,
     text_underline_position: ?style.text_decoration.UnderlinePosition = null,
     text_decoration_skip_ink: ?style.text_decoration.SkipInk = null,
+    /// The shadows of css-text-decor-3 §4 that the texts inside the
+    /// element cast, null where the element takes what the elements around
+    /// it hand down, as CSS inherits it, and empty for `none`. A shadow's
+    /// color is null for `currentcolor`, which the text it shadows gives it
+    /// when paint draws it. It shares the group of the decoration's lines,
+    /// since a group of its own made each `Style` a pointer larger, which
+    /// every element of a restyle copies.
+    text_shadow: ?[]const text_shadow.Shadow = null,
 
     /// The decoration these fields declare, or null when they declare none
     /// and hand down nothing.
@@ -470,6 +479,7 @@ pub const Property = enum(u8) {
     text_underline_offset,
     text_underline_position,
     text_decoration_skip_ink,
+    text_shadow,
     letter_spacing,
     word_spacing,
     text_indent,
@@ -523,7 +533,7 @@ pub const Property = enum(u8) {
     pub fn isInherited(property: Property) bool {
         return switch (property) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .caption_side, .empty_cells => true,
-            .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => true,
+            .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .text_shadow => true,
             .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => true,
             else => false,
         };
@@ -781,6 +791,8 @@ pub const Value = union(enum) {
     underline_offset: ?style.text_decoration.Offset,
     underline_position: ?style.text_decoration.UnderlinePosition,
     skip_ink: ?style.text_decoration.SkipInk,
+    /// A list of text shadows, which a parse never leaves null.
+    text_shadows: ?[]const text_shadow.Shadow,
     word_spacing: ?style.Distance,
     text_indent: ?style.text_spacing.Indent,
     tab_size: ?style.text_spacing.TabSize,
@@ -867,12 +879,13 @@ pub const Value = union(enum) {
             .{ style.text_decoration.Lines, .decoration_lines },                .{ style.text_decoration.LineStyle, .decoration_style },
             .{ style.text_decoration.Thickness, .decoration_thickness },        .{ ?style.text_decoration.Offset, .underline_offset },
             .{ ?style.text_decoration.UnderlinePosition, .underline_position }, .{ ?style.text_decoration.SkipInk, .skip_ink },
-            .{ ?style.Distance, .word_spacing },                                .{ ?style.text_spacing.Indent, .text_indent },
-            .{ ?style.text_spacing.TabSize, .tab_size },                        .{ ?style.text_spacing.Transform, .text_transform },
-            .{ ?text.Family, .font_family },                                    .{ ?style.Translate, .translate },
-            .{ ?style.Rotate, .rotate },                                        .{ ?style.Scale, .scale },
-            .{ style.TransformBox, .transform_box },                            .{ ?*const style.Offset.Path, .offset_path },
-            .{ style.Offset.Rotation, .offset_rotate },                         .{ ?style.paint.Position, .offset_anchor },
+            .{ ?[]const text_shadow.Shadow, .text_shadows },                    .{ ?style.Distance, .word_spacing },
+            .{ ?style.text_spacing.Indent, .text_indent },                      .{ ?style.text_spacing.TabSize, .tab_size },
+            .{ ?style.text_spacing.Transform, .text_transform },                .{ ?text.Family, .font_family },
+            .{ ?style.Translate, .translate },                                  .{ ?style.Rotate, .rotate },
+            .{ ?style.Scale, .scale },                                          .{ style.TransformBox, .transform_box },
+            .{ ?*const style.Offset.Path, .offset_path },                       .{ style.Offset.Rotation, .offset_rotate },
+            .{ ?style.paint.Position, .offset_anchor },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -897,7 +910,7 @@ pub const agent: Style = .{};
 /// which zui lays out as its default until inline flow lands.
 pub const initial: Style = .{
     .table = &.{ .caption_side = .top, .empty_cells = .show },
-    .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto },
+    .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{} },
     .text_spacing = &Spacing.initial,
     .direction = .row,
     .align_main = .start,
@@ -1007,8 +1020,9 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
 /// are one gradient of two colors are the decor's gradient, as
 /// `css.compile` makes them. A decoration the sheet gives the element goes
 /// into the decorations of `tape`, the element's, in place of the one its
-/// body declared.
-pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor) Allocator.Error!?Tape.Decor {
+/// body declared, with `current_color`, the element's color, beside a
+/// decoration in `currentcolor`.
+pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current_color: Color) Allocator.Error!?Tape.Decor {
     if (declared_style.paintsAs(computed)) return declared_decor;
     var decor: Tape.Decor = .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
     if (declared_decor) |own| {
@@ -1029,7 +1043,7 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
         .backdrop_filter = l.backdrop_filter,
         .mask = l.mask,
         .blend = l.blend,
-        .text_decoration = try decorationIndex(gpa, tape, l, declared_style.rare(.layers), declared_decor),
+        .text_decoration = try decorationIndex(gpa, tape, l, declared_style.rare(.layers), declared_decor, current_color),
     };
     var layers: [16]style.Background = undefined;
     // What the element paints now, whose lists a motion's next layers take
@@ -1057,12 +1071,14 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
 /// The index of the decoration in `tape` of an element whose computed
 /// layers are `computed` and whose declared ones are `declared_layers`, as
 /// `Tape.Effect.text_decoration` names it: the one its body declared when
-/// no sheet set any part of it, and else the one the sheet computed.
-fn decorationIndex(gpa: Allocator, tape: *Tape, computed: *const Layers, declared_layers: *const Layers, declared_decor: ?Tape.Decor) Allocator.Error!u16 {
+/// no sheet set any part of it, and else the one the sheet computed. Its
+/// color stays null for `currentcolor`, as one a body declares does, with
+/// `current` the element's color beside it.
+fn decorationIndex(gpa: Allocator, tape: *Tape, computed: *const Layers, declared_layers: *const Layers, declared_decor: ?Tape.Decor, current: Color) Allocator.Error!u16 {
     const own = computed.decoration();
     if (std.meta.eql(own, declared_layers.decoration())) return if (declared_decor) |found| found.effect.text_decoration else 0;
     const made = own orelse return 0;
-    return text_decoration.Declared.intern(gpa, &tape.decorations, .{ .declared = made, .color = made.color orelse .transparent });
+    return text_decoration.Declared.intern(gpa, &tape.decorations, .{ .declared = made, .color = made.color orelse current });
 }
 
 /// Whether an element of this style paints as one of `other`: the same
@@ -1481,6 +1497,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .text_direction => if (s.text_direction) |direction| .{ .text_direction = direction } else .inherit,
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
+        .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => s.getText(property),
         // A part is known here, so that it reads its side as directly as a
         // field is read and `get` stays small enough to be inlined.
@@ -1510,6 +1527,13 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             var group = s.rare(.table).*;
             @field(group, @tagName(tag)) = field;
             try s.setRare(arena, .table, group);
+        },
+        .text_shadow => {
+            const list: ?[]const text_shadow.Shadow = if (value == .inherit) null else value.text_shadows;
+            if (s.layers == null and list == null) return;
+            var group = s.rare(.layers).*;
+            group.text_shadow = list;
+            try s.setRare(arena, .layers, group);
         },
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => try s.setText(arena, property, value),
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => |tag| {
