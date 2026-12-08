@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  img { display: block; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Pictures that a sheet read at run time fits and places, a picture cut
+   by a mask, and a box cut by the border of a mask: the picture of 32 by
+   16 texels covering a square from its right, contained at its top left,
+   at its own size 10 pixels across and 20 down, covering a square cut to
+   a disc, and a purple box whose mask's border leaves a frame. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 10px; gap: 10px; width: 400px }
+.tile { width: 64px; height: 64px; background: #cccccc }
+.cover { object-fit: cover; object-position: right center }
+.contain { object-fit: contain; object-position: left top }
+.none { object-fit: none; object-position: 10px 20px }
+.masked { object-fit: cover; mask-image: radial-gradient(circle closest-side, #000000 99%, transparent) }
+.framed { background: #7c3aed; mask-border: linear-gradient(#000000, #000000) 8 / 8px }
+</style>
+<div class="page">
+  <img class="tile cover" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAYAAAB3AH1ZAAACUElEQVR42hXOEaClAAAAsIeHYRiGYRiGYRiGYRiGYRiGYRiGYRiGYfZvwXy/36/7+0dASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw8vvFwgQEBIRk5CSkVNQUlHT0NLRMzAyMbOwsrFzcHJx8/AGXyASICAkIiYhJSOnoKSipqGlo2dgZGJmYWVj5+Dk4ubhjb5AIkBASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw5t8gUyAgJCImISUjJyCkoqahpaOnoGRiZmFlY2dg5OLm4c3+wKFAAEhETEJKRk5BSUVNQ0tHT0DIxMzCysbOwcnFzcPb/EFKgECQiJiElIycgpKKmoaWjp6BkYmZhZWNnYOTi5uHt7qCzQCBIRExCSkZOQUlFTUNLR09AyMTMwsrGzsHJxc3Dy8zRfoBAgIiYhJSMnIKSipqGlo6egZGJmYWVjZ2Dk4ubh5eLsvMAgQEBIRk5CSkVNQUlHT0NLRMzAyMbOwsrFzcHJx8/AOX2ASICAkIiYhJSOnoKSipqGlo2dgZGJmYWVj5+Dk4ubhnb7AIkBASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw7t8gU2AgJCImISUjJyCkoqahpaOnoGRiZmFlY2dg5OLm4d3+wKHAAEhETEJKRk5BSUVNQ0tHT0DIxMzCysbOwcnFzcP7/EFLgECQiJiElIycgpKKmoaWjp6BkYmZhZWNnYOTi5uHt7rCzwCBIRExCSkZOQUlFTUNLR09AyMTMwsrGzsHJxc3Dy8/AfB3uY9tlWbQwAAAABJRU5ErkJggg==">
+  <img class="tile contain" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAYAAAB3AH1ZAAACUElEQVR42hXOEaClAAAAsIeHYRiGYRiGYRiGYRiGYRiGYRiGYRiGYfZvwXy/36/7+0dASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw8vvFwgQEBIRk5CSkVNQUlHT0NLRMzAyMbOwsrFzcHJx8/AGXyASICAkIiYhJSOnoKSipqGlo2dgZGJmYWVj5+Dk4ubhjb5AIkBASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw5t8gUyAgJCImISUjJyCkoqahpaOnoGRiZmFlY2dg5OLm4c3+wKFAAEhETEJKRk5BSUVNQ0tHT0DIxMzCysbOwcnFzcPb/EFKgECQiJiElIycgpKKmoaWjp6BkYmZhZWNnYOTi5uHt7qCzQCBIRExCSkZOQUlFTUNLR09AyMTMwsrGzsHJxc3Dy8zRfoBAgIiYhJSMnIKSipqGlo6egZGJmYWVjZ2Dk4ubh5eLsvMAgQEBIRk5CSkVNQUlHT0NLRMzAyMbOwsrFzcHJx8/AOX2ASICAkIiYhJSOnoKSipqGlo2dgZGJmYWVj5+Dk4ubhnb7AIkBASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw7t8gU2AgJCImISUjJyCkoqahpaOnoGRiZmFlY2dg5OLm4d3+wKHAAEhETEJKRk5BSUVNQ0tHT0DIxMzCysbOwcnFzcP7/EFLgECQiJiElIycgpKKmoaWjp6BkYmZhZWNnYOTi5uHt7rCzwCBIRExCSkZOQUlFTUNLR09AyMTMwsrGzsHJxc3Dy8/AfB3uY9tlWbQwAAAABJRU5ErkJggg==">
+  <img class="tile none" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAYAAAB3AH1ZAAACUElEQVR42hXOEaClAAAAsIeHYRiGYRiGYRiGYRiGYRiGYRiGYRiGYfZvwXy/36/7+0dASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw8vvFwgQEBIRk5CSkVNQUlHT0NLRMzAyMbOwsrFzcHJx8/AGXyASICAkIiYhJSOnoKSipqGlo2dgZGJmYWVj5+Dk4ubhjb5AIkBASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw5t8gUyAgJCImISUjJyCkoqahpaOnoGRiZmFlY2dg5OLm4c3+wKFAAEhETEJKRk5BSUVNQ0tHT0DIxMzCysbOwcnFzcPb/EFKgECQiJiElIycgpKKmoaWjp6BkYmZhZWNnYOTi5uHt7qCzQCBIRExCSkZOQUlFTUNLR09AyMTMwsrGzsHJxc3Dy8zRfoBAgIiYhJSMnIKSipqGlo6egZGJmYWVjZ2Dk4ubh5eLsvMAgQEBIRk5CSkVNQUlHT0NLRMzAyMbOwsrFzcHJx8/AOX2ASICAkIiYhJSOnoKSipqGlo2dgZGJmYWVj5+Dk4ubhnb7AIkBASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw7t8gU2AgJCImISUjJyCkoqahpaOnoGRiZmFlY2dg5OLm4d3+wKHAAEhETEJKRk5BSUVNQ0tHT0DIxMzCysbOwcnFzcP7/EFLgECQiJiElIycgpKKmoaWjp6BkYmZhZWNnYOTi5uHt7rCzwCBIRExCSkZOQUlFTUNLR09AyMTMwsrGzsHJxc3Dy8/AfB3uY9tlWbQwAAAABJRU5ErkJggg==">
+  <img class="tile masked" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAYAAAB3AH1ZAAACUElEQVR42hXOEaClAAAAsIeHYRiGYRiGYRiGYRiGYRiGYRiGYRiGYfZvwXy/36/7+0dASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw8vvFwgQEBIRk5CSkVNQUlHT0NLRMzAyMbOwsrFzcHJx8/AGXyASICAkIiYhJSOnoKSipqGlo2dgZGJmYWVj5+Dk4ubhjb5AIkBASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw5t8gUyAgJCImISUjJyCkoqahpaOnoGRiZmFlY2dg5OLm4c3+wKFAAEhETEJKRk5BSUVNQ0tHT0DIxMzCysbOwcnFzcPb/EFKgECQiJiElIycgpKKmoaWjp6BkYmZhZWNnYOTi5uHt7qCzQCBIRExCSkZOQUlFTUNLR09AyMTMwsrGzsHJxc3Dy8zRfoBAgIiYhJSMnIKSipqGlo6egZGJmYWVjZ2Dk4ubh5eLsvMAgQEBIRk5CSkVNQUlHT0NLRMzAyMbOwsrFzcHJx8/AOX2ASICAkIiYhJSOnoKSipqGlo2dgZGJmYWVj5+Dk4ubhnb7AIkBASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw7t8gU2AgJCImISUjJyCkoqahpaOnoGRiZmFlY2dg5OLm4d3+wKHAAEhETEJKRk5BSUVNQ0tHT0DIxMzCysbOwcnFzcP7/EFLgECQiJiElIycgpKKmoaWjp6BkYmZhZWNnYOTi5uHt7rCzwCBIRExCSkZOQUlFTUNLR09AyMTMwsrGzsHJxc3Dy8/AfB3uY9tlWbQwAAAABJRU5ErkJggg==">
+  <div class="tile framed"></div>
+</div>
