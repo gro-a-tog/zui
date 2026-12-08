@@ -1028,8 +1028,9 @@ fn placeOne(core: *Core, system: anytype, key: Tape.Key, state: *State) @TypeOf(
     line.x = origin;
     // WebKit's text input centres a line as tall as the font's ascent and
     // descent in its content box, a half pixel down, and its caret and its
-    // selection cover that line. A line of the text system has the half
-    // pixel above its text, so the text moves down by it.
+    // selection cover that line. A line of the text system keeps the half
+    // pixel above its text and rounds its baseline down the line, so the
+    // text stays where layout put it.
     const shaped = tape.texts.items[payload];
     const metrics = try system.fontMetrics(gpa, shaped.font, shaped.size * scale);
     const font_height = @round(metrics.ascent) + @round(metrics.descent);
@@ -1037,7 +1038,6 @@ fn placeOne(core: *Core, system: anytype, key: Tape.Key, state: *State) @TypeOf(
     var marks = line.*;
     marks.y = line.y + (@round(half) / scale);
     marks.h = font_height / scale;
-    line.y = marks.y - (@floor(half) / scale);
     // A caret at the right end of the clip stands inside it, as WebKit
     // draws one there.
     const caret_left = @max(@min(snap(origin + caret_x, scale), (area.x + area.w) - width), area.x);

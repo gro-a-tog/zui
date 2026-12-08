@@ -480,12 +480,13 @@ test "text shows a label in every cell, 5,300 glyphs in all, and a warm frame as
     }
 
     // A label starts inside its cell's border, and its glyphs are the
-    // stack's boxes of 5 by 8 on a baseline 8 below its top.
+    // stack's boxes of 5 by 8 on a baseline 8.5 below its top, half of
+    // the pixel of leading above the text, which paint rounds down.
     const records = try window.renderer.records(gpa);
     defer gpa.free(records);
     try testing.expectEqual(zui.geometry.Rect{ .x = 10, .y = 10, .w = 138, .h = 12 }, records[1].rect);
-    try testing.expectEqual(zui.geometry.Rect{ .x = 11, .y = 11, .w = 5, .h = 8 }, records[2].rect);
-    try testing.expectEqual(zui.geometry.Rect{ .x = 26, .y = 11, .w = 5, .h = 8 }, records[5].rect);
+    try testing.expectEqual(zui.geometry.Rect{ .x = 11, .y = 12, .w = 5, .h = 8 }, records[2].rect);
+    try testing.expectEqual(zui.geometry.Rect{ .x = 26, .y = 12, .w = 5, .h = 8 }, records[5].rect);
     const tape = &window.core.views.items(.tape)[0];
     try testing.expectEqual(zui.geometry.Rect{ .x = 11, .y = 11, .w = 20, .h = 12 }, tape.nodes.items(.rect)[3]);
 }

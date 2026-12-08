@@ -550,12 +550,13 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
 
     const ascent = @round(shaped.metrics.ascent);
     const descent = @round(shaped.metrics.descent);
-    // A line height the key states lands on whole pixels as the font's own
-    // does, so that every row starts on one.
+    // A line height the key states keeps its fraction, as WebKit keeps
+    // 17.5 for 1.25 at 14 pixels, so that rows start where its lines do and
+    // paint rounds each baseline.
     const line_height = if (key.line_height == font_line_height or key.line_height == paragraph_item)
         ascent + descent + @round(shaped.metrics.line_gap)
     else
-        @round(@as(f32, @floatFromInt(key.line_height)) / 64);
+        @as(f32, @floatFromInt(key.line_height)) / 64;
     line.* = .{
         .key = key,
         .generation = line.generation,
@@ -577,8 +578,10 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
         .ellipsis_width = null,
         .line_height = line_height,
         // Half of what the line has beyond the ascent and the descent goes
-        // above the text, as it does in a line box.
-        .baseline = @floor((line_height - ascent - descent) / 2) + ascent,
+        // above the text, as it does in a line box, unrounded as WebKit's
+        // inline layout keeps it: an odd leading puts the baseline on a
+        // half pixel, which paint rounds down the line.
+        .baseline = (line_height - ascent - descent) / 2 + ascent,
         .records = &.{},
         .record_count = 0,
         .records_scale = 0,
@@ -924,7 +927,8 @@ test "the size keeps the fraction of the width and the line height comes from ro
     const line = cache.at(ref);
     try std.testing.expectEqual(geometry.Size{ .w = 14.6, .h = 18 }, line.measure(null, .{}));
     try std.testing.expectEqual(18, line.line_height);
-    try std.testing.expectEqual(13, line.baseline);
+    // Half of the 3 pixels of leading goes above the ascent of 12.
+    try std.testing.expectEqual(13.5, line.baseline);
     // A box whose snapped edges took less than a device pixel from the
     // width holds the line whole, and one narrower than that cuts it.
     try std.testing.expectEqual(geometry.Size{ .w = 14.6, .h = 18 }, line.measure(14, .{ .wrap = true }));

@@ -674,12 +674,12 @@ pub fn boxMetrics(system: anytype, gpa: Allocator, run: Tape.Text, scale: f32) @
 }
 
 /// The distance from one baseline to the next of `run` in device pixels at
-/// `scale`, rounded as a line rounds it, or `normal` where the run takes
-/// what its font's metrics give. A number multiplies the run's own size
-/// (CSS 2.2 §10.8.1).
+/// `scale`, with its fraction, as a line keeps it, or `normal` where the
+/// run takes what its font's metrics give. A number multiplies the run's
+/// own size (CSS 2.2 §10.8.1).
 pub fn lineHeightOf(run: Tape.Text, scale: f32, normal: f32) f32 {
     const distance = style_line_height.of(run.line_height, run.size);
-    return if (distance > 0) @round(distance * scale) else normal;
+    return if (distance > 0) distance * scale else normal;
 }
 
 /// The run whose font an inline box at element `n` takes its metrics from:

@@ -1059,13 +1059,15 @@ test "a stated line height sets the rows apart and puts the text in the middle o
     try std.testing.expectEqual(spaced, try system.line(gpa, .none, "a\nb", .{}, 16, 24, .{}));
     try std.testing.expectEqual(spaced, try system.line(gpa, spaced, "a\nb", .{}, 16, 24, .{}));
 
-    // A line height lands on a whole pixel, and one smaller than the font
-    // lets the rows overlap: 10 is 6 less, of which 3 come off the top.
+    // A line height keeps its fraction, as WebKit keeps it, and one smaller
+    // than the font lets the rows overlap: 10.5 is 5.5 less, of which 2.75
+    // come off the top, and each row's baseline lands on the nearest pixel,
+    // 9 and then 20.
     out.clearRetainingCapacity();
-    const tight = try system.line(gpa, .none, "a\nb", .{}, 16, 10.4, .{});
-    try std.testing.expectEqual(geometry.Size{ .w = 8, .h = 2 * 10 }, system.measure(tight, null, .{}));
+    const tight = try system.line(gpa, .none, "a\nb", .{}, 16, 10.5, .{});
+    try std.testing.expectEqual(geometry.Size{ .w = 8, .h = 2 * 10.5 }, system.measure(tight, null, .{}));
     try system.emit(gpa, tight, .{ .color = red }, &target, &out);
-    try expectRects(&.{ .{ .x = 0, .y = -3, .w = 8, .h = 12 }, .{ .x = 0, .y = 7, .w = 8, .h = 12 } }, out.items);
+    try expectRects(&.{ .{ .x = 0, .y = -3, .w = 8, .h = 12 }, .{ .x = 0, .y = 8, .w = 8, .h = 12 } }, out.items);
 }
 
 test "a second emit copies the records to its origin and asks the stack and the atlas nothing" {
