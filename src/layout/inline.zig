@@ -419,6 +419,10 @@ pub const Content = struct {
     levels: []const bidi.Level = &.{},
     /// The paragraph's level: odd when it reads right to left.
     base_level: bidi.Level = 0,
+    /// For each glyph when the paragraph has levels, or nothing: how far
+    /// it stands off its pen, its `x` less the pen. The stack's offset of a
+    /// glyph shaped right to left counts against its pen.
+    offsets: []const f32 = &.{},
     /// Device pixels for each logical pixel, which a `vertical-align` of a
     /// length is given in.
     scale: f32 = 1,
@@ -1031,8 +1035,15 @@ pub const Lines = struct {
             x.* = position.x;
             advance.* = glyph.advance;
         }
-        LineCache.lineLevels(content.text, glyphs[line.first..line.end], content.levels[line.first..line.end], content.base_level, lines.row_levels.items);
+        const shaped = content.levels[line.first..line.end];
+        LineCache.lineLevels(content.text, glyphs[line.first..line.end], shaped, content.base_level, lines.row_levels.items);
+        // Each stretch turns within the room of its glyphs' pens, and each
+        // glyph then takes its offset back, as `LineCache.reorderRow` does
+        // for a line with no edges between its glyphs.
+        const offsets = content.offsets[line.first..line.end];
+        for (xs, offsets) |*x, offset| x.* -= offset;
         bidi.reorderSpans(lines.row_levels.items, xs, lines.row_advances.items);
+        for (xs, offsets, shaped) |*x, offset, level| x.* += if (level & 1 == 1) -offset else offset;
         var hang: f32 = 0;
         if (content.isRightToLeft()) {
             for (glyphs[contentEnd(content, line)..line.end]) |glyph| hang += glyph.advance;
@@ -1367,6 +1378,8 @@ pub const Shaped = struct {
     /// paragraph's level.
     levels: std.ArrayList(bidi.Level) = .empty,
     base_level: bidi.Level = 0,
+    /// As `Content.offsets`, which the builder keeps when it is asked to.
+    offsets: std.ArrayList(f32) = .empty,
     /// Device pixels for each logical pixel, as `Content.scale`.
     scale: f32 = 1,
 
@@ -1380,6 +1393,7 @@ pub const Shaped = struct {
         shaped.boxes.deinit(gpa);
         shaped.breaks.deinit(gpa);
         shaped.levels.deinit(gpa);
+        shaped.offsets.deinit(gpa);
         shaped.* = undefined;
     }
 
@@ -1392,6 +1406,7 @@ pub const Shaped = struct {
         shaped.boxes.clearRetainingCapacity();
         shaped.breaks.clearRetainingCapacity();
         shaped.levels.clearRetainingCapacity();
+        shaped.offsets.clearRetainingCapacity();
         shaped.base_level = 0;
     }
 
@@ -1405,6 +1420,7 @@ pub const Shaped = struct {
             .breaks = shaped.breaks.items,
             .levels = shaped.levels.items,
             .base_level = shaped.base_level,
+            .offsets = shaped.offsets.items,
             .scale = shaped.scale,
         };
     }
@@ -1447,6 +1463,9 @@ pub const Builder = struct {
     /// The pen before the start edges since the last glyph, where a line
     /// that ends before the next glyph has its end.
     open_pen: ?f32 = null,
+    /// Whether to keep each glyph's offset in `Shaped.offsets`, which a
+    /// paragraph with levels needs to reorder its lines.
+    keeps_offsets: bool = false,
 
     /// Appends the glyphs of an item that starts at byte `offset` of the
     /// text, as the stack shaped them.
@@ -1506,6 +1525,18 @@ pub const Builder = struct {
         builder.pen = pen;
         builder.content_end = content_end;
         builder.open_pen = open_pen;
+        if (builder.keeps_offsets) try keepOffsets(shaped, gpa, glyphs);
+    }
+
+    /// Appends how far each of `glyphs`, an item as the stack shaped it,
+    /// stands off its pen. An edge moves the pen and the glyph alike.
+    fn keepOffsets(shaped: *Shaped, gpa: Allocator, glyphs: []const text.ShapedGlyph) Allocator.Error!void {
+        const offsets = try shaped.offsets.addManyAsSlice(gpa, glyphs.len);
+        var pen: f32 = 0;
+        for (glyphs, offsets) |glyph, *offset| {
+            offset.* = glyph.x - pen;
+            pen += glyph.advance;
+        }
     }
 
     /// Gives `unit` the glyphs from `glyph_first` to `glyph_end`, which

@@ -224,8 +224,9 @@ pub const Line = struct {
             advance.* = glyph.advance;
             right = @max(right, x.* + advance.*);
         }
-        lineLevels(line.text, glyphs, line.levels[row.first..row.end], line.base_level, levels);
-        bidi.reorderSpans(levels, xs, advances);
+        const shaped = line.levels[row.first..row.end];
+        lineLevels(line.text, glyphs, shaped, line.base_level, levels);
+        reorderRow(glyphs, line.rowPen(row), shaped, levels, xs, advances);
         if (!line.isRightToLeft()) return;
         const shift = line.rowOffset(row) + ellipsis_width - @max(0, right - (row.width - ellipsis_width));
         for (xs) |*x| x.* += shift;
@@ -418,6 +419,35 @@ pub fn lineLevels(bytes: []const u8, glyphs: []const text.ShapedGlyph, glyph_lev
             },
             else => is_trailing = false,
         }
+    }
+}
+
+/// Rule L2 of UAX #9 for the glyphs of one row, in place: moves `xs`, where
+/// each of `glyphs` stands in the row, to where it stands once the row is
+/// in visual order by `levels`, as `bidi.reorderSpans` does. `pen` is the
+/// pen of the first glyph on the line, and `shaped` the level each glyph
+/// was shaped at.
+///
+/// A glyph stands at its pen plus the offset the stack gave it, and a glyph
+/// shaped right to left stands at its pen less it, so that mirroring puts
+/// it back. Each stretch turns within the room of its glyphs' pens, which
+/// an offset of its outermost glyph does not move, and each glyph then
+/// takes its offset back, as WebKit draws a kerned first letter of a line
+/// that reads right to left.
+pub fn reorderRow(glyphs: []const text.ShapedGlyph, pen: f32, shaped: []const bidi.Level, levels: []const bidi.Level, xs: []f32, advances: []const f32) void {
+    assert(glyphs.len == xs.len);
+    assert(shaped.len == xs.len);
+    var pen_at = pen;
+    for (glyphs, xs) |glyph, *x| {
+        x.* -= glyph.x - pen_at;
+        pen_at += glyph.advance;
+    }
+    bidi.reorderSpans(levels, xs, advances);
+    pen_at = pen;
+    for (glyphs, shaped, xs) |glyph, level, *x| {
+        const offset = glyph.x - pen_at;
+        x.* += if (level & 1 == 1) -offset else offset;
+        pen_at += glyph.advance;
     }
 }
 
@@ -900,4 +930,20 @@ test "the size keeps the fraction of the width and the line height comes from ro
     try std.testing.expectEqual(geometry.Size{ .w = 14.6, .h = 18 }, line.measure(14, .{ .wrap = true }));
     try std.testing.expectEqual(std.math.inf(f32), line.limitFor(13.7));
     try std.testing.expectEqual(13.5, line.limitFor(13.5));
+}
+
+test reorderRow {
+    // Kaf and lamed as HarfBuzz shapes them from Liberation Sans, in sixty-
+    // fourths: the kern of the pair moves kaf, which reads first, 41 units
+    // left of its pen, so its x is 41 right of the line's start. The pair
+    // turns within the room of its pens, from 0 to 2119, and kaf takes its
+    // offset back, as WebKit draws it, rather than the whole pair standing
+    // 41 units right.
+    const glyphs = [_]text.ShapedGlyph{
+        .{ .glyph = 1, .font = @fromBackingInt(0), .x = 41, .y = 0, .advance = 1034, .cluster = 0 },
+        .{ .glyph = 2, .font = @fromBackingInt(0), .x = 1034, .y = 0, .advance = 1085, .cluster = 2 },
+    };
+    var xs = [_]f32{ 41, 1034 };
+    reorderRow(&glyphs, 0, &.{ 1, 1 }, &.{ 1, 1 }, &xs, &.{ 1034, 1085 });
+    try std.testing.expectEqualSlices(f32, &.{ 1044, 0 }, &xs);
 }

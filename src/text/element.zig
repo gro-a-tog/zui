@@ -837,7 +837,12 @@ fn buildParagraph(
     const opportunities = &paragraphs.opportunities;
     opportunities.clearRetainingCapacity();
     try line_break.opportunities(own_gpa, shaped.text.items, opportunities);
-    var builder: inline_layout.Builder = .{ .shaped = shaped, .edges = edges.items, .opportunities = opportunities.items };
+    var builder: inline_layout.Builder = .{
+        .shaped = shaped,
+        .edges = edges.items,
+        .opportunities = opportunities.items,
+        .keeps_offsets = byte_levels.len != 0,
+    };
     var u: usize = 0;
     while (u < shaped.units.items.len) {
         const unit = shaped.units.items[u];
