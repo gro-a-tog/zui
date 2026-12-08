@@ -23,6 +23,8 @@ pub fn declare(ui: *zui.Ui) void {
         .background = .rgb(0xe5e7eb),
     });
     defer ui.close(list);
+    // As `overflow: hidden` on the HTML side, it draws no scrollbar.
+    ui.styleScrollbar(.{ .width = .none });
     _ = ui.mount(Rows, .{}, .{ .display = .block, .width = .fill });
     ui.scrollTo(list, .{ .y = 100 });
 }
