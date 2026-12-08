@@ -67,6 +67,16 @@ const NativeText = @import("text");
 /// from the directories beside this file that hold a `test.zig`.
 const tests = @import("pages").tests;
 
+/// The backward branches that reading the pages at compile time may take.
+/// The harness reads them in `inline for` loops over `tests`, and the reads
+/// of one loop count toward one quota, so each read raises it to cover
+/// every page, and a page added before another cannot use up the other's.
+const pages_quota = quota: {
+    var total: usize = 0;
+    for (0..tests.len) |i| total += @embedFile(tests[i][0] ++ "/test.html").len;
+    break :quota 20 * total;
+};
+
 /// The size of the page and of the window, in pixels at scale 1. The script
 /// that renders the references uses the same size.
 pub const size: zui.geometry.Size = .{ .w = 400, .h = 300 };
@@ -253,7 +263,7 @@ fn paintDifference(diff: []u8, expected: compare.Picture, marks: []const compare
 fn pageSheet(comptime name: []const u8) ?[]const u8 {
     comptime {
         const page = @embedFile(name ++ "/test.html");
-        @setEvalBranchQuota(10 * page.len);
+        @setEvalBranchQuota(pages_quota);
         const open_tag = "<style id=\"sheet\">";
         const start = (std.mem.find(u8, page, open_tag) orelse return null) + open_tag.len;
         const end = std.mem.findPos(u8, page, start, "</style>") orelse @compileError(name ++ "/test.html: the sheet has no </style>");
@@ -274,7 +284,7 @@ const PageSize = struct {
 fn pageSizes(comptime name: []const u8) []const PageSize {
     comptime {
         const page = @embedFile(name ++ "/test.html");
-        @setEvalBranchQuota(20 * page.len);
+        @setEvalBranchQuota(pages_quota);
         const open_tag = "<meta name=\"sizes\" content=\"";
         const start = (std.mem.find(u8, page, open_tag) orelse return &.{.{ .size = size, .is_named = false }}) + open_tag.len;
         const end = std.mem.findScalarPos(u8, page, start, '"') orelse @compileError(name ++ "/test.html: the sizes have no closing quote");
@@ -302,7 +312,7 @@ fn pictureName(comptime name: []const u8, comptime page_size: PageSize) []const 
 fn pagePreferences(comptime name: []const u8) zui.css.query.Preferences {
     comptime {
         const page = @embedFile(name ++ "/test.html");
-        @setEvalBranchQuota(20 * page.len);
+        @setEvalBranchQuota(pages_quota);
         const open_tag = "<meta name=\"prefers\" content=\"";
         const start = (std.mem.find(u8, page, open_tag) orelse return .{}) + open_tag.len;
         const end = std.mem.findScalarPos(u8, page, start, '"') orelse @compileError(name ++ "/test.html: the preferences have no closing quote");
@@ -337,7 +347,7 @@ const Step = union(enum) {
 fn pageInput(comptime name: []const u8) []const Step {
     comptime {
         const page = @embedFile(name ++ "/test.html");
-        @setEvalBranchQuota(20 * page.len);
+        @setEvalBranchQuota(pages_quota);
         const open_tag = "<meta name=\"input\" content=\"";
         const start = (std.mem.find(u8, page, open_tag) orelse return &.{}) + open_tag.len;
         const end = std.mem.findScalarPos(u8, page, start, '"') orelse @compileError(name ++ "/test.html: the input has no closing quote");
