@@ -55,6 +55,7 @@ const tooltips = @import("overlay/tooltip.zig");
 const view = @import("view.zig");
 const Core = @import("Window.zig");
 const Generated = @import("css/cascade/Generated.zig");
+const stale_views = @import("debug/stale.zig");
 const Ui = @This();
 
 pub const Node = Tape.Node;
@@ -1616,7 +1617,12 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     ran.spacings = core.groups.spacings;
     // A failed body leaves its view and every view above it marked to run,
     // and sweeps nothing: it may have stopped before a mount it would make.
-    if (ui.err) |err| return err;
+    // A body that ran for new props was not marked, and `mount` has kept
+    // their hash, so it is marked here, or the next frame would skip it.
+    if (ui.err) |err| {
+        if (ui.mode == .render) core.invalidate(index);
+        return err;
+    }
     assert(core.open.items.len == ui.base);
     if (ui.mode == .render) {
         // Each text takes the direction its elements hand down, which only a
@@ -1624,7 +1630,7 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
         // store nothing.
         if (ui.directions != directions_before) text_element.assignDirections(ui.tapeOfCurrent());
         core.endRender(index);
-    }
+    } else if (stale_views.is_compiled) stale_views.endBody(core, index, @typeName(V), ui.depth - 1);
 
     ui.current = outer_view;
     ui.key = outer_key;
@@ -2378,6 +2384,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box, payload: u32) Al
         .payload = if (kind == .box) @backingInt(hit.Handle.init(box)) else payload,
         .rect = undefined,
     });
+    if (stale_views.is_compiled and ui.mode == .event) try stale_views.noteBox(core, ui.depth - 1, index, box);
     if (box.isTarget()) {
         var target: Tape.Target = .init(index, box);
         // A slot's payload is its view, not a `hit.Handle`.

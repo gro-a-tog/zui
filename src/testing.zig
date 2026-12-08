@@ -18,6 +18,10 @@ pub const Window = @import("Window.zig").Window(Backend);
 /// Drives windows on the testing backend as a user does.
 pub const Harness = @import("testing/Harness.zig");
 
+/// Checks that every allocation of a frame can fail, as
+/// `std.testing.checkAllAllocationFailures` checks a function.
+pub const checkFrameAllocationFailures = @import("testing/allocation_failures.zig").checkFrame;
+
 test Backend {
     comptime backend.check(Backend);
     std.testing.refAllDecls(Backend.Platform);
@@ -29,4 +33,5 @@ test {
     // test, as std's files import theirs. A test that names the type alone
     // leaves them out.
     _ = @import("testing/Harness.zig");
+    _ = @import("testing/allocation_failures.zig");
 }

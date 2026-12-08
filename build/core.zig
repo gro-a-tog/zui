@@ -10,6 +10,7 @@ const std = @import("std");
 /// Gives `zui`, a copy of the core module, every library the core imports,
 /// each built for that copy's target and mode.
 pub fn addImports(b: *std.Build, zui: *std.Build.Module) void {
+    @import("debug.zig").import(b, zui);
     @import("icons.zig").import(b, zui);
     @import("image.zig").import(b, zui);
     @import("tracy.zig").import(b, zui);
