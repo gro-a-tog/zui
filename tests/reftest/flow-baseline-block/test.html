@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Flex rows that align their items by baseline, where an item is a block
+   container whose first or last child has no line box. A block container
+   takes its baseline from its first line box (css-align-3 section 9.1), so
+   each skips the bar and the empty box before or after its text. */
+.page { display: flex; flex-direction: column; gap: 12px; padding: 10px }
+.row { display: flex; flex-direction: row; align-items: baseline; gap: 8px; background-color: #f1f5f9 }
+.last { align-items: last baseline }
+.block { display: block; width: 90px; background-color: #fde68a }
+.bar { display: block; height: 18px; background-color: #93c5fd }
+.empty { display: block; margin-top: 6px }
+.inner { display: block; padding-top: 4px; background-color: #bbf7d0 }
+.side { display: block; font-size: 22px; background-color: #fca5a5 }
+</style>
+<div class="page">
+  <div class="row">
+    <div class="block"><div class="bar"></div>after a bar</div>
+    <div class="block"><div class="empty"></div><div class="inner"><div class="bar"></div>nested</div></div>
+    <div class="side">Side</div>
+  </div>
+  <div class="row last">
+    <div class="block">before a bar<div class="bar"></div></div>
+    <div class="block">two<br>lines<div class="empty"></div></div>
+    <div class="side">Side</div>
+  </div>
+</div>

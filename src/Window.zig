@@ -1181,6 +1181,15 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
             };
         }
 
+        /// The size of a text with each row cut in the room the floats of
+        /// `around` leave beside it, as `layout.run` asks a context for it,
+        /// or null where the text cuts its rows at one width.
+        pub fn sizeAround(leaf: @This(), node: Tape.Node, width: f32, around: []const layout.FloatArea) System.Error!?geometry.Size {
+            const n = @backingInt(node);
+            if (leaf.kinds[n] != .text) return null;
+            return text_element.measureAround(leaf.system, leaf.core.gpa, leaf.tape, leaf.payloads[n], n, leaf.core.scene.scale, leaf.core.frame, width, around);
+        }
+
         /// Where the baselines of a text lie at a content box `width`
         /// wide, as `layout.run` asks a context for them. A slot reports
         /// none, so its view's bottom edge is its baseline.

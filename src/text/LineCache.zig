@@ -137,6 +137,9 @@ pub const Line = struct {
     limit: f32,
     /// What the rows were cut with besides the limit.
     rule: wrap.Cut,
+    /// Whether `cutAround` cut the rows, each in its own band, so that a
+    /// row's `x` is its pen less how far into the rows it starts.
+    is_around: bool = false,
     /// The size of the rows for `limit` and `rule`.
     wrapped: geometry.Size,
     /// The size with no row cut by wrapping.
@@ -180,7 +183,28 @@ pub const Line = struct {
     /// text that reads left to right, and so that it ends where the widest
     /// row ends in text that reads right to left.
     pub fn rowOffset(line: *const Line, row: wrap.Row) f32 {
+        if (line.is_around) return line.bandLeft(row);
         return if (line.isRightToLeft()) line.wrapped.w - row.width else 0;
+    }
+
+    /// How far right of the left of the rows a row that `cutAround` cut
+    /// starts, since the row's `x` is its pen less that.
+    fn bandLeft(line: *const Line, row: wrap.Row) f32 {
+        return line.rowPen(row) - row.x;
+    }
+
+    /// The pen on the line where `row` starts. A row that `cutAround` cut
+    /// keeps its pen less the left of its band in its `x`, so its pen comes
+    /// from the break it starts at.
+    fn rowPen(line: *const Line, row: wrap.Row) f32 {
+        if (!line.is_around) return row.x;
+        if (row.first == 0) return 0;
+        const found = std.sort.binarySearch(wrap.Break, line.breaks, row.first, orderBreak) orelse return row.x;
+        return line.breaks[found].x;
+    }
+
+    fn orderBreak(glyph: u32, b: wrap.Break) std.math.Order {
+        return std.math.order(glyph, b.glyph);
     }
 
     /// Fills `xs` with where each glyph of `row` stands from the left of
@@ -200,8 +224,9 @@ pub const Line = struct {
             advance.* = glyph.advance;
             right = @max(right, x.* + advance.*);
         }
-        lineLevels(line.text, glyphs, line.levels[row.first..row.end], line.base_level, levels);
-        bidi.reorderSpans(levels, xs, advances);
+        const shaped = line.levels[row.first..row.end];
+        lineLevels(line.text, glyphs, shaped, line.base_level, levels);
+        reorderRow(glyphs, line.rowPen(row), shaped, levels, xs, advances);
         if (!line.isRightToLeft()) return;
         const shift = line.rowOffset(row) + ellipsis_width - @max(0, right - (row.width - ellipsis_width));
         for (xs) |*x| x.* += shift;
@@ -247,6 +272,40 @@ pub const Line = struct {
         line.rule = rule;
         line.wrapped = line.sizeOf(cut_rows);
         line.records_scale = 0;
+        line.is_around = false;
+    }
+
+    /// Cuts the rows for a box `width` wide that wrap by `rule`, as `cut`
+    /// does, but each of the first rows in its own band of `bands`: no
+    /// longer than the band where a break lets it be, and starting at the
+    /// band's left. A row past the last band takes the whole width. CSS 2.2
+    /// section 9.5 shortens each line box beside a float so. The rows
+    /// stand as the cut for `width` until `forgetCut`, so that `emit` and
+    /// `measure` for that width find them, and the size of the rows holds
+    /// each band's start.
+    ///
+    /// Asserts that the rule cuts nothing but by wrapping, and that the
+    /// text reads left to right.
+    pub fn cutAround(line: *Line, width: f32, rule: wrap.Cut, bands: []const Band) void {
+        assert(rule.wrap);
+        assert(rule.max_rows == wrap.Cut.unlimited);
+        assert(!rule.ellipsis);
+        assert(!line.isRightToLeft());
+        const rows = rowsAround(line.breaks, width, bands, line.rows);
+        var right: f32 = 0;
+        for (rows, 0..) |row, i| right = @max(right, row.width + if (i < bands.len) bands[i].left else 0);
+        line.row_count = @intCast(rows.len);
+        line.limit = line.limitFor(width);
+        line.rule = rule;
+        line.wrapped = .{ .w = right, .h = line.line_height * @as(f32, @floatFromInt(rows.len)) };
+        line.records_scale = 0;
+        line.is_around = true;
+    }
+
+    /// Has the next `cut` cut the rows again whatever it asks, after a
+    /// `cutAround` whose rows no other text should find.
+    pub fn forgetCut(line: *Line) void {
+        line.limit = std.math.nan(f32);
     }
 
     /// The size of the text cut by `rule` for a box `width` wide, or of no
@@ -277,6 +336,53 @@ pub const Line = struct {
         return .{ .w = width, .h = line.line_height * @as(f32, @floatFromInt(of.len)) };
     }
 };
+
+/// The room one row of a text has beside the floats around it: how far
+/// right of the left of the rows it starts, and how long it may be, in
+/// device pixels.
+pub const Band = struct {
+    left: f32,
+    width: f32,
+};
+
+/// `wrap.rows` with row `i` cut no longer than `bands[i].width` where
+/// `bands` has it and than `limit` past them, and its `x` less
+/// `bands[i].left`, so that a glyph's place in the rows is its pen less the
+/// row's `x`, as it is in any row.
+///
+/// Asserts what `wrap.rows` asserts.
+fn rowsAround(breaks: []const wrap.Break, limit: f32, bands: []const Band, out: []wrap.Row) []wrap.Row {
+    assert(breaks[breaks.len - 1].mandatory);
+    assert(out.len >= breaks.len);
+    var row: usize = 0;
+    var first: u32 = 0;
+    var x: f32 = 0;
+    var candidate: ?wrap.Break = null;
+    for (breaks) |b| {
+        if (candidate) |cut| {
+            const room = if (row < bands.len) bands[row].width else limit;
+            if (b.content_end - x > room + wrap.tolerance) {
+                const left = if (row < bands.len) bands[row].left else 0;
+                out[row] = .{ .first = first, .end = cut.glyph, .x = x - left, .width = @max(0, cut.content_end - x) };
+                row += 1;
+                first = cut.glyph;
+                x = cut.x;
+                candidate = null;
+            }
+        }
+        if (b.mandatory) {
+            const left = if (row < bands.len) bands[row].left else 0;
+            out[row] = .{ .first = first, .end = b.glyph, .x = x - left, .width = b.x - x };
+            row += 1;
+            first = b.glyph;
+            x = b.x;
+            candidate = null;
+        } else {
+            candidate = b;
+        }
+    }
+    return out[0..row];
+}
 
 /// What a text stack made of one text.
 pub const Shaped = struct {
@@ -313,6 +419,35 @@ pub fn lineLevels(bytes: []const u8, glyphs: []const text.ShapedGlyph, glyph_lev
             },
             else => is_trailing = false,
         }
+    }
+}
+
+/// Rule L2 of UAX #9 for the glyphs of one row, in place: moves `xs`, where
+/// each of `glyphs` stands in the row, to where it stands once the row is
+/// in visual order by `levels`, as `bidi.reorderSpans` does. `pen` is the
+/// pen of the first glyph on the line, and `shaped` the level each glyph
+/// was shaped at.
+///
+/// A glyph stands at its pen plus the offset the stack gave it, and a glyph
+/// shaped right to left stands at its pen less it, so that mirroring puts
+/// it back. Each stretch turns within the room of its glyphs' pens, which
+/// an offset of its outermost glyph does not move, and each glyph then
+/// takes its offset back, as WebKit draws a kerned first letter of a line
+/// that reads right to left.
+pub fn reorderRow(glyphs: []const text.ShapedGlyph, pen: f32, shaped: []const bidi.Level, levels: []const bidi.Level, xs: []f32, advances: []const f32) void {
+    assert(glyphs.len == xs.len);
+    assert(shaped.len == xs.len);
+    var pen_at = pen;
+    for (glyphs, xs) |glyph, *x| {
+        x.* -= glyph.x - pen_at;
+        pen_at += glyph.advance;
+    }
+    bidi.reorderSpans(levels, xs, advances);
+    pen_at = pen;
+    for (glyphs, shaped, xs) |glyph, level, *x| {
+        const offset = glyph.x - pen_at;
+        x.* += if (level & 1 == 1) -offset else offset;
+        pen_at += glyph.advance;
     }
 }
 
@@ -415,12 +550,13 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
 
     const ascent = @round(shaped.metrics.ascent);
     const descent = @round(shaped.metrics.descent);
-    // A line height the key states lands on whole pixels as the font's own
-    // does, so that every row starts on one.
+    // A line height the key states keeps its fraction, as WebKit keeps
+    // 17.5 for 1.25 at 14 pixels, so that rows start where its lines do and
+    // paint rounds each baseline.
     const line_height = if (key.line_height == font_line_height or key.line_height == paragraph_item)
         ascent + descent + @round(shaped.metrics.line_gap)
     else
-        @round(@as(f32, @floatFromInt(key.line_height)) / 64);
+        @as(f32, @floatFromInt(key.line_height)) / 64;
     line.* = .{
         .key = key,
         .generation = line.generation,
@@ -442,8 +578,10 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
         .ellipsis_width = null,
         .line_height = line_height,
         // Half of what the line has beyond the ascent and the descent goes
-        // above the text, as it does in a line box.
-        .baseline = @floor((line_height - ascent - descent) / 2) + ascent,
+        // above the text, as it does in a line box, unrounded as WebKit's
+        // inline layout keeps it: an odd leading puts the baseline on a
+        // half pixel, which paint rounds down the line.
+        .baseline = (line_height - ascent - descent) / 2 + ascent,
         .records = &.{},
         .record_count = 0,
         .records_scale = 0,
@@ -789,10 +927,27 @@ test "the size keeps the fraction of the width and the line height comes from ro
     const line = cache.at(ref);
     try std.testing.expectEqual(geometry.Size{ .w = 14.6, .h = 18 }, line.measure(null, .{}));
     try std.testing.expectEqual(18, line.line_height);
-    try std.testing.expectEqual(13, line.baseline);
+    // Half of the 3 pixels of leading goes above the ascent of 12.
+    try std.testing.expectEqual(13.5, line.baseline);
     // A box whose snapped edges took less than a device pixel from the
     // width holds the line whole, and one narrower than that cuts it.
     try std.testing.expectEqual(geometry.Size{ .w = 14.6, .h = 18 }, line.measure(14, .{ .wrap = true }));
     try std.testing.expectEqual(std.math.inf(f32), line.limitFor(13.7));
     try std.testing.expectEqual(13.5, line.limitFor(13.5));
+}
+
+test reorderRow {
+    // Kaf and lamed as HarfBuzz shapes them from Liberation Sans, in sixty-
+    // fourths: the kern of the pair moves kaf, which reads first, 41 units
+    // left of its pen, so its x is 41 right of the line's start. The pair
+    // turns within the room of its pens, from 0 to 2119, and kaf takes its
+    // offset back, as WebKit draws it, rather than the whole pair standing
+    // 41 units right.
+    const glyphs = [_]text.ShapedGlyph{
+        .{ .glyph = 1, .font = @fromBackingInt(0), .x = 41, .y = 0, .advance = 1034, .cluster = 0 },
+        .{ .glyph = 2, .font = @fromBackingInt(0), .x = 1034, .y = 0, .advance = 1085, .cluster = 2 },
+    };
+    var xs = [_]f32{ 41, 1034 };
+    reorderRow(&glyphs, 0, &.{ 1, 1 }, &.{ 1, 1 }, &xs, &.{ 1034, 1085 });
+    try std.testing.expectEqualSlices(f32, &.{ 1044, 0 }, &xs);
 }

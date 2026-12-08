@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+.bar { width: 150px; height: 3.5px; background: #2563eb; }
+</style>
+<div style="flex-direction: row; padding: 10px; gap: 10px">
+  <div>
+    <div style="width: 150px; background: #f1f5f9; line-height: 1.25">one two three four five six seven eight nine ten</div>
+    <div class="bar"></div>
+    <div style="width: 150px; background: #fef9c3; line-height: 18.5px">one two three four five six seven eight nine ten</div>
+    <div class="bar"></div>
+    <div style="width: 150px; background: #dcfce7; line-height: 20px">one two three four five six seven eight nine ten</div>
+    <div class="bar"></div>
+  </div>
+  <div>
+    <p style="width: 150px; background: #f1f5f9; line-height: 1.25">one two <span style="background: #fde68a">three four</span> five six seven eight nine ten</p>
+    <div class="bar"></div>
+    <p style="width: 150px; background: #fef9c3; line-height: 18.5px">one two three four five six seven eight nine ten</p>
+    <div class="bar"></div>
+  </div>
+</div>
