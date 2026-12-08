@@ -2771,10 +2771,16 @@ noinline fn generate(ui: *Ui, index: u32) Allocator.Error!void {
             try ui.appendGenerated(index, .before, before);
         }
     }
-    const after = plan.after orelse return;
+    var after = plan.after orelse return;
     if (!ui.has_afters) styles.afters.clearRetainingCapacity();
     ui.has_afters = true;
-    try styles.afters.append(ui.core.gpa, .{
+    try styles.afters.ensureUnusedCapacity(ui.core.gpa, 1);
+    // The box's text takes its record and its bytes now. Put in when the
+    // box is, they would go in during the append of what follows the
+    // element, which may be a text that took its own index and wrote its
+    // bytes already.
+    if (after.text) |text| after.record = try ui.appendGeneratedText(text);
+    styles.afters.appendAssumeCapacity(.{
         .view = ui.current,
         .node = index,
         .depth = @intCast(ui.core.open.items.len),
@@ -2833,15 +2839,26 @@ fn appendGenerated(ui: *Ui, parent: u32, which: Tape.Generated, box: Generated.P
     ui.nodes.len += 1;
     ui.nodes.set(index, defaultElement(.box, parent, index, key));
     const text = box.text orelse return;
+    const record = if (box.record != Generated.Plan.Box.no_record) box.record else try ui.appendGeneratedText(text);
+    const child = index + 1;
+    ui.nodes.len += 1;
+    ui.nodes.set(child, defaultElement(.text, index, child, Tape.hashKey(key, .none, 0)));
+    ui.nodes.items(.payload)[child] = record;
+    ui.nodes.items(.end)[index] = child + 1;
+}
+
+/// Puts in the record and the bytes of the text child of a generated box,
+/// which holds `text` and takes what an element that sets nothing
+/// declares, and returns the record's index.
+fn appendGeneratedText(ui: *Ui, text: []const u8) Allocator.Error!u32 {
+    const gpa = ui.core.gpa;
+    const tape = ui.tape;
     try tape.texts.ensureUnusedCapacity(gpa, 1);
     const start: u32 = @intCast(tape.bytes.items.len);
     try tape.bytes.appendSlice(gpa, text);
     const outer: style.Inherited.Resolved = if (ui.scope_depth != 0) ui.textStyle() else .{};
     const look: style.Text = .{};
-    const child = index + 1;
-    ui.nodes.len += 1;
-    ui.nodes.set(child, defaultElement(.text, index, child, Tape.hashKey(key, .none, 0)));
-    ui.nodes.items(.payload)[child] = tape.appendTextAssumeCapacity(.{
+    return tape.appendTextAssumeCapacity(.{
         .start = start,
         .len = @intCast(text.len),
         .font = outer.font,
@@ -2854,7 +2871,6 @@ fn appendGenerated(ui: *Ui, parent: u32, which: Tape.Generated, box: Generated.P
         .overflow = look.overflow,
         .max_lines = look.max_lines,
     });
-    ui.nodes.items(.end)[index] = child + 1;
 }
 
 /// The columns of an element of `kind` at `index`, inside `parent`, that
