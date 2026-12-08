@@ -493,6 +493,11 @@ pub const Longhands = struct {
     offset_rotate: ?style.Offset.Rotation = null,
     offset_anchor: ??style.paint.Position = null,
     offset_position: ??style.paint.Position = null,
+    /// css-display-3's `visibility` (§4), which CSS inherits. No field of
+    /// the box holds it, since most elements never set it: the cascade
+    /// writes it into the tape's inherited records, as `Ui.styleVisibility`
+    /// declares it.
+    visibility: ?style.Visibility = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
@@ -506,6 +511,9 @@ pub const Longhands = struct {
     /// The longhands of the individual transforms and the motion path,
     /// which no class composes.
     pub const of_motion = [_]Name{ .translate, .rotate, .scale, .transform_box, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
+    /// The longhands that the cascade writes as records of the tape, which
+    /// no class composes.
+    pub const of_records = [_]Name{.visibility};
 
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
@@ -1661,6 +1669,11 @@ const Builder = struct {
             return done;
         } else if (applyMotion(entry, property, values)) |done| {
             return done;
+        } else if (eql(u8, property, "visibility")) {
+            // css-display-3 §4.
+            setLonghand(entry, .visibility, values.keyword(style.Visibility, &.{
+                .{ "visible", .visible }, .{ "hidden", .hidden }, .{ "collapse", .collapse },
+            }) orelse return false, values.declaration);
         } else unreachable;
         return true;
     }
@@ -2340,7 +2353,7 @@ const Builder = struct {
         };
         // No field of the box holds a decoration, so the cascade composes
         // it, as `Ui.decorateText` declares one.
-        for (Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion) |name| switch (name) {
+        for (Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion ++ Longhands.of_records) |name| switch (name) {
             inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
         };
         // Nor a text's shadows.
@@ -2520,6 +2533,7 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (paint_longhands.get(property)) |names| return names;
     if (spacing_longhands.get(property)) |names| return names;
     if (motion_longhands.get(property)) |names| return names;
+    if (std.mem.eql(u8, property, "visibility")) return &.{.visibility};
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
     return switch (layout) {
         .display => &.{.display},

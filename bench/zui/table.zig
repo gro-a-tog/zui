@@ -69,6 +69,9 @@ pub const Table = struct {
         defer ui.close(root);
         const list = ui.scrollList(.named("table"), .{ .count = rows, .row_height = row_height, .overscan = overscan });
         defer ui.close(list.node);
+        // `bench/scenes.md` has the list paint nothing but its rows, as
+        // gpui's `uniform_list` draws no scrollbar.
+        ui.styleScrollbar(.{ .width = .none });
         for (list.first..list.end) |row| {
             _ = ui.mount(Row, .{ .row = @intCast(row) }, .{ .id = .index(row), .width = .fill, .height = .{ .fixed = row_height } });
         }

@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A hidden element hands its visibility down: a child that asks for
+   visible shows, in its place inside the hidden parent's padding, and one
+   that asks for nothing stays hidden. */
+.page { padding: 10px; gap: 10px; flex-direction: row }
+.outer { padding: 10px; gap: 8px; flex-direction: row; background-color: #fde68a; border: 2px solid #b45309; visibility: hidden }
+.shown { width: 40px; height: 40px; background-color: #16a34a; visibility: visible }
+.plain { width: 40px; height: 40px; background-color: #dc2626 }
+.marker { width: 20px; height: 60px; background-color: #6366f1 }
+</style>
+<div class="page"><div class="marker"></div><div class="outer"><div class="plain"></div><div class="shown"></div><div class="plain"></div></div><div class="marker"></div></div>

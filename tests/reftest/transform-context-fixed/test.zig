@@ -29,6 +29,8 @@ fn leaf(ui: *zui.Ui, box: style.Box) void {
 pub fn declare(ui: *zui.Ui) void {
     const page = ui.open(.{ .id = .named("page"), .display = .block, .width = .{ .fixed = 400 }, .height = .{ .fixed = 300 }, .scroll = .vertical });
     defer ui.close(page);
+    // As `overflow: hidden` on the HTML side, it draws no scrollbar.
+    ui.styleScrollbar(.{ .width = .none });
     {
         const moved = ui.open(sized(200, 120, 0xe5e7eb, .{
             .display = .block,

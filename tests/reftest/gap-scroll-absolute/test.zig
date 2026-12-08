@@ -26,6 +26,8 @@ pub fn declare(ui: *zui.Ui) void {
             .background = .rgb(0xe5e7eb),
         });
         defer ui.close(list);
+        // As `overflow: hidden` on the HTML side, it draws no scrollbar.
+        ui.styleScrollbar(.{ .width = .none });
         ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 60 }, .background = .rgb(0x93c5fd) }));
         const holder = ui.open(.{ .display = .block, .position = if (i == 1) .relative else .static, .margin = .{ .left = px(10) } });
         defer ui.close(holder);

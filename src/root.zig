@@ -21,11 +21,14 @@ pub const Window = @import("Window.zig").Window;
 
 pub const accessibility = @import("accessibility.zig");
 pub const animation = @import("animation.zig");
+pub const autoscroll = @import("autoscroll.zig");
 pub const backend = @import("backend.zig");
 pub const color = @import("color.zig");
 pub const css = @import("css/root.zig");
 pub const desktop = @import("desktop.zig");
 pub const edit = @import("edit.zig");
+pub const element_rect = @import("element_rect.zig");
+pub const element_state = @import("element_state.zig");
 pub const event_pass = @import("event_pass.zig");
 pub const field = @import("field.zig");
 pub const float = @import("layout/float.zig");
@@ -48,6 +51,7 @@ pub const paragraph = @import("layout/inline.zig");
 pub const path = @import("path.zig");
 pub const position = @import("layout/position.zig");
 pub const scene = @import("scene.zig");
+pub const scrollbar = @import("scrollbar.zig");
 pub const software = @import("software/root.zig");
 pub const space = @import("space.zig");
 pub const style = @import("style.zig");
@@ -58,6 +62,7 @@ pub const theme = @import("theme.zig");
 pub const timer = @import("timer.zig");
 pub const trace = @import("trace.zig");
 pub const view = @import("view.zig");
+pub const visibility = @import("visibility.zig");
 pub const windowing = @import("windowing.zig");
 
 test {

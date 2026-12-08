@@ -15,6 +15,8 @@ pub fn declare(ui: *zui.Ui) void {
         .box = .{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 120 }, .padding = .all(4), .background = .rgb(0xe5e7eb) },
     });
     defer ui.close(list.node);
+    // As `overflow: hidden` on the HTML side, it draws no scrollbar.
+    ui.styleScrollbar(.{ .width = .none });
     for (list.first..list.end) |i| {
         ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = heights[i % 3] }, .background = .rgb(colors[i % 3]) }));
     }

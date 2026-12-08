@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A hidden block keeps its place between its siblings and paints nothing,
+   neither its background nor its border nor its shadow. */
+.page { padding: 10px; gap: 10px; flex-direction: row }
+.box { width: 60px; height: 40px; background-color: #3b82f6; border: 3px solid #1e3a8a; box-shadow: 4px 4px 0 #94a3b8 }
+.hidden { visibility: hidden }
+</style>
+<div class="page"><div class="box"></div><div class="box hidden"></div><div class="box"></div><div class="box hidden"></div><div class="box"></div></div>

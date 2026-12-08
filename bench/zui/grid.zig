@@ -280,6 +280,9 @@ pub const Scrolled = struct {
         box.height = .{ .fixed = scroll_height };
         const list = ui.scroll(box);
         defer ui.close(list);
+        // `bench/scenes.md` has the container paint nothing, as gpui's
+        // draws no scrollbar.
+        ui.styleScrollbar(.{ .width = .none });
         for (0..state.grid.rows) |row| {
             const node = ui.open(state.rowBox());
             defer ui.close(node);

@@ -545,6 +545,10 @@ pub const Inherited = struct {
     /// zui's default. A list of its own cost every view that keeps its
     /// tape, sheet or none, which the benchmark's text scene showed.
     attached: style.Box.Attached = .empty,
+    /// The visibility it declared with `Ui.styleVisibility` or a sheet gave
+    /// it, or null for what the elements around it hand down. It sits where
+    /// the record had padding.
+    visibility: ?style.Visibility = null,
 };
 
 /// An element that input can reach: what it declared past layout and paint.
@@ -992,6 +996,14 @@ pub const Clip = struct {
     /// `none`.
     parent: u32,
     scroll: style.Scroll,
+    /// What css-scrollbars-1's `scrollbar-width` asks of the bars the
+    /// window draws over the clip, which `Ui.styleScrollbar` sets. It sits
+    /// in the padding after `scroll`, so a clip keeps its size: at 96 bytes
+    /// with the colors too, a frame of the benchmark's table that scrolls
+    /// cost 2% more, in hit tests that walk the clips. A scroll reads it
+    /// with the clip, so a container that asks for no bar costs a scroll
+    /// one test.
+    scrollbar: style.ScrollbarWidth = .auto,
     /// How far the children are moved up and to the left, in logical
     /// pixels. Paint keeps it between zero and what `content` allows.
     offset: geometry.Point = .{},
@@ -2122,6 +2134,20 @@ pub fn customsOf(tape: *const Tape, node: u32) []const CustomValues.Entry {
 pub fn declareDirection(tape: *Tape, gpa: Allocator, node: u32, direction: text.bidi.Direction) Allocator.Error!void {
     const record = try tape.inheritedRecord(gpa, node);
     record.direction = direction;
+}
+
+/// Keeps the visibility element `node` declared, in its record of what it
+/// hands down, as `declareDirection` keeps a direction. A tape that declares
+/// one has a list of transforms, as one with custom properties has, so that
+/// what tests for a hidden element tests behind the test for transforms.
+pub fn declareVisibility(tape: *Tape, gpa: Allocator, node: u32, visibility: ?style.Visibility) Allocator.Error!void {
+    if (tape.transforms == null) {
+        const made = try gpa.create(std.ArrayList(Transform));
+        made.* = .empty;
+        tape.transforms = made;
+    }
+    const record = try tape.inheritedRecord(gpa, node);
+    record.visibility = visibility;
 }
 
 /// The record of element `node` in `inherited`, made empty when it has

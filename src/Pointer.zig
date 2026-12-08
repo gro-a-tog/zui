@@ -513,9 +513,16 @@ pub fn locate(core: *const Core, ref: Ref) ?hit.Hit {
 
 /// The pointer moved to `to`, or left the window when `to` is null. While a
 /// drag lasts, the dragged element's body hears the move.
-pub fn move(core: *Core, to: ?Point) Allocator.Error!void {
+///
+/// The window moves the pointer from two places, its own and a scrollbar's
+/// release, so the compiler calls what it would inline for one. Most moves
+/// hold no press, and test for one before they call `follow`, so that a
+/// move costs what it cost from one place, where a call of `move` or
+/// `follow` cost each one 13 to 24 instructions in the benchmark's sheet
+/// hover scene. Inline, as `std.Io.Writer.writeInt` is over what it calls.
+pub inline fn move(core: *Core, to: ?Point) Allocator.Error!void {
     try place(core, to);
-    if (to) |point| try follow(core, point);
+    if (to) |point| if (core.pointer.held != null) try follow(core, point);
 }
 
 /// Button `button` went down at `at`.

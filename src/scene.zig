@@ -29,6 +29,7 @@ const trace = @import("trace.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
 const text_element = @import("text/element.zig");
+const visibility = @import("visibility.zig");
 const Color = geometry.Color;
 const Point = geometry.Point;
 const Rect = geometry.Rect;
@@ -1103,6 +1104,106 @@ pub const Group = struct {
     blend: style.Blend = .normal,
 };
 
+/// The scrollbars a window shows, as `scrollbar.place` hands them over: their
+/// records, in a segment of the scene's own, and the run of a view's
+/// segment that each is drawn right after, cut as that run is cut, so that
+/// a bar draws over what its container holds and under what its view paints
+/// after the container. A renderer reads the segment as any other, and
+/// `compose` places it.
+pub const Bars = struct {
+    /// The segment of the bars' records, or `none` before the first bar
+    /// shows.
+    segment: u32 = none,
+    shown: std.ArrayList(Shown) = .empty,
+    /// What the bars covered when `compose` last drew them, in window
+    /// coordinates, and whether they changed since, so that a window that
+    /// works out its damage damages where they were and where they are.
+    covered: Rect = .{},
+    is_changed: bool = false,
+
+    pub const none = std.math.maxInt(u32);
+
+    /// The bars of one container.
+    pub const Shown = struct {
+        /// The segment of the container's view, and the index of its run
+        /// in that segment's `clips`.
+        segment: u32,
+        run: u32,
+        /// The records in the bars' segment.
+        first: u32,
+        len: u32,
+        /// Multiplies the alpha of the records, as a bar fades.
+        opacity: f32,
+    };
+};
+
+/// Takes `records` and `shown` as the bars the scene draws, swapping each
+/// list in where it differs from what the scene holds, so that the records
+/// of a bar that only fades are not uploaded again, and makes room for what
+/// `compose` adds for them.
+pub fn setBars(scene: *Scene, gpa: Allocator, records: *std.ArrayList(Record), shown: *std.ArrayList(Bars.Shown)) Allocator.Error!void {
+    const bars = &scene.bars;
+    if (bars.segment == Bars.none) {
+        if (shown.items.len == 0) return;
+        try scene.segments.ensureUnusedCapacity(gpa, 1);
+        try scene.drawn.ensureUnusedCapacity(gpa, 1);
+        bars.segment = @intCast(scene.segments.items.len);
+        scene.segments.appendAssumeCapacity(.{});
+        // `drawn` keeps one for each segment, as the window keeps it.
+        if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{});
+    }
+    // `compose` makes room for a placement and two items for each segment
+    // and each run, and each bar takes one placement and one item more.
+    var count = scene.segments.items.len + shown.items.len;
+    for (scene.segments.items) |*segment| count += segment.clips.items.len;
+    try scene.placements.ensureTotalCapacity(gpa, count);
+    try scene.items.ensureTotalCapacity(gpa, 2 * count);
+    const segment = &scene.segments.items[bars.segment];
+    // Each list the scene hands back is the caller's to fill next frame, so
+    // it first gets the capacity of the one it swaps with, exactly, which
+    // leaves the two alike and a steady frame allocating nothing.
+    const is_same_records = std.mem.eql(u8, std.mem.sliceAsBytes(segment.records.items), std.mem.sliceAsBytes(records.items));
+    if (!is_same_records) {
+        try segment.records.ensureTotalCapacityPrecise(gpa, records.capacity);
+        std.mem.swap(std.ArrayList(Record), &segment.records, records);
+        segment.generation +%= 1;
+    }
+    const is_same_shown = std.mem.eql(u8, std.mem.sliceAsBytes(bars.shown.items), std.mem.sliceAsBytes(shown.items));
+    if (!is_same_shown) {
+        try bars.shown.ensureTotalCapacityPrecise(gpa, shown.capacity);
+        std.mem.swap(std.ArrayList(Bars.Shown), &bars.shown, shown);
+    }
+    bars.is_changed = !is_same_records or !is_same_shown;
+    if (bars.is_changed) {
+        if (scene.has_damage) scene.damageRect(bars.covered);
+        bars.covered = .{};
+    }
+}
+
+/// Draws the bars of run `run` of segment `index`, which `composeSpan` just
+/// drew at `offset`, cut by `cut`, faded by `opacity`. `compose` takes this
+/// path only in a frame that shows a bar, so that one that shows none
+/// composes as it did before bars.
+noinline fn composeBars(comptime has_damage: bool, scene: *Scene, index: u32, run: u32, offset: Point, cut: Rect, opacity: f32) void {
+    if (cut.w <= 0 or cut.h <= 0) return;
+    const bars = &scene.bars;
+    const records = scene.segments.items[bars.segment].records.items;
+    for (bars.shown.items) |shown| {
+        if (shown.segment != index or shown.run != run) continue;
+        const placement: u32 = @intCast(scene.placements.items.len);
+        scene.placements.appendAssumeCapacity(.{ .offset = offset, .clip = cut, .opacity = opacity * shown.opacity });
+        scene.items.appendAssumeCapacity(.{ .segment = bars.segment, .first = shown.first, .len = shown.len, .placement = placement });
+        if (has_damage and bars.is_changed) {
+            for (records[shown.first..][0..shown.len]) |record| {
+                const rect = drawnRect(record);
+                const covered = intersect(cut, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
+                scene.damageRect(covered);
+                bars.covered = if (bars.covered.w == 0) covered else hull(bars.covered, covered);
+            }
+        }
+    }
+}
+
 pub const Scene = struct {
     /// The window's size in logical pixels.
     viewport: Size = .{},
@@ -1159,6 +1260,16 @@ pub const Scene = struct {
     /// than it handed before, which the window then paints again, and
     /// cleared by the window.
     is_lift_changed: bool = false,
+    /// What paint keeps while it paints a tape that hides elements, as
+    /// `visibility.Scratch` says.
+    hiding: visibility.Scratch = .empty,
+    /// Set once a paint measures a clip that scrolls, so that a window with
+    /// no scroll container asks nothing of its scrollbars when the pointer
+    /// moves or presses.
+    has_scroller: bool = false,
+    /// The scrollbars that show, which `compose` draws after the runs of
+    /// their containers.
+    bars: Bars = .{},
 
     pub const empty: Scene = .{};
 
@@ -1209,6 +1320,8 @@ pub const Scene = struct {
         scene.effects.deinit(gpa);
         for (scene.lifted.items) |*lifted| lifted.deinit(gpa);
         scene.lifted.deinit(gpa);
+        scene.hiding.deinit(gpa);
+        scene.bars.shown.deinit(gpa);
         scene.* = undefined;
     }
 };
@@ -1262,6 +1375,7 @@ pub fn paint(
     // walks after the inlined one cast, so that it pays no test for them.
     if (tape.text_shadows != null) text_shadow.beginPaint(scene, tape, index);
     if (tape.transforms) |transforms| {
+        if (visibility.hasHidden(tape)) return paintHidden(scene, gpa, system, frame, tape, index, segments);
         if (transforms.items.len != 0) {
             forgetTops(tape);
             return paintSpatial(scene, gpa, system, frame, tape, index, segments);
@@ -1269,6 +1383,28 @@ pub fn paint(
         return paintPositioned(scene, gpa, system, frame, tape, index, segments);
     }
     return paintDecoratedTape(scene, gpa, system, frame, tape, index, segments);
+}
+
+/// `paint` for a tape that hides elements, which `visibility` says how it
+/// paints: the walk its layout asks for, with the hidden elements' own
+/// paint muted around it. Out of line, so that a tape with transforms and
+/// no hidden element pays one test of its records for it.
+noinline fn paintHidden(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    try visibility.mute(&scene.hiding, gpa, tape);
+    defer visibility.unmute(&scene.hiding, tape, &scene.segments.items[index], segments);
+    if (tape.transforms.?.items.len != 0) {
+        forgetTops(tape);
+        return paintSpatial(scene, gpa, system, frame, tape, index, segments);
+    }
+    return paintPositioned(scene, gpa, system, frame, tape, index, segments);
 }
 
 /// `paintTape` for a tape with a decor, out of line, so that what it does
@@ -1773,13 +1909,13 @@ fn paintStacked(
             .own => try paintOwn(scene, gpa, system, frame, tape, out, segments, step.index, step.alpha),
             .open => drawn: {
                 const clip = scratch.clip_of.items[step.index];
-                const rect = openClip(scene.scale, tape, out, clip);
+                const rect = openClip(scene, tape, out, clip);
                 out.stacking.sources.appendAssumeCapacity(clip);
                 scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len - 1));
                 break :drawn rect;
             },
             .copy => drawn: {
-                const rect = measureClip(tape, step.index);
+                const rect = measureClip(scene, tape, step.index);
                 const placed = tape.clips.items[step.index].placed(scene.scale);
                 scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len));
                 openRun(out, .{ .x = -placed.x, .y = -placed.y }, rect);
@@ -2190,13 +2326,13 @@ fn paintHeldStep(
         },
         .open => {
             const clip = scratch.clip_of.items[step.index];
-            const rect = measureClip(tape, clip);
+            const rect = measureClip(scene, tape, clip);
             const placed = tape.clips.items[clip].placed(scene.scale);
             const is_slot = tape.nodes.items(.kind)[step.index] == .slot;
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{ .x = -placed.x, .y = -placed.y }, rect, clip, is_slot);
         },
         .copy => {
-            const rect = measureClip(tape, step.index);
+            const rect = measureClip(scene, tape, step.index);
             const placed = tape.clips.items[step.index].placed(scene.scale);
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{ .x = -placed.x, .y = -placed.y }, rect, step.index, false);
         },
@@ -2471,7 +2607,7 @@ fn paintTape(
                 }
             } else unreachable,
             .open => {
-                const rect = openClip(scene.scale, tape, segment, @intCast(run.start));
+                const rect = openClip(scene, tape, segment, @intCast(run.start));
                 low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                 high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
             },
@@ -3758,10 +3894,10 @@ fn IconRasterizer(comptime Stack: type) type {
 /// Opens the run of clip `index` of `tape` in `segment`, right after paint
 /// wrote the clip's element. Measures the element's content, keeps its
 /// offset within it, and returns the rectangle the run is cut by.
-fn openClip(scale: f32, tape: *Tape, segment: *Segment, index: u32) Rect {
-    const rect = measureClip(tape, index);
+fn openClip(scene: *Scene, tape: *Tape, segment: *Segment, index: u32) Rect {
+    const rect = measureClip(scene, tape, index);
     const clip = &tape.clips.items[index];
-    const placed = clip.placed(scale);
+    const placed = clip.placed(scene.scale);
     // A slot's view is the child that paint added for the slot just now.
     const is_slot = tape.nodes.items(.kind)[clip.node] == .slot;
     segment.clips.appendAssumeCapacity(.{
@@ -3778,8 +3914,9 @@ fn openClip(scale: f32, tape: *Tape, segment: *Segment, index: u32) Rect {
 
 /// Measures clip `index` of `tape` from the last layout: the rectangle its
 /// run is cut by, which it returns, and for a scroll container, its
-/// content, within which it keeps its offset.
-inline fn measureClip(tape: *Tape, index: u32) Rect {
+/// content, within which it keeps its offset, and notes in `scene` that a
+/// view scrolls.
+inline fn measureClip(scene: *Scene, tape: *Tape, index: u32) Rect {
     const nodes = tape.nodes.slice();
     const clip = &tape.clips.items[index];
     const n = clip.node;
@@ -3792,6 +3929,7 @@ inline fn measureClip(tape: *Tape, index: u32) Rect {
         .h = @max(rect.h - widths.top - widths.bottom, 0),
     };
     if (clip.scroll != .none) {
+        scene.has_scroller = true;
         const ends = nodes.items(.end);
         const rects = nodes.items(.rect);
         const padding = nodes.items(.layout)[n].padding;
@@ -4081,12 +4219,18 @@ pub fn compose(scene: *Scene, gpa: Allocator, root: u32, comptime has_damage: bo
     try scene.placements.ensureTotalCapacity(gpa, count);
     try scene.items.ensureTotalCapacity(gpa, 2 * count);
     const whole: Rect = .{ .w = scene.viewport.w, .h = scene.viewport.h };
-    if (!has_damage) return composeSegment(false, scene, root, .{}, whole, 1, {});
-    // A scene made by hand may lack them.
-    if (scene.drawn.items.len < scene.segments.items.len) {
-        try scene.drawn.appendNTimes(gpa, .{}, scene.segments.items.len - scene.drawn.items.len);
+    // A frame with no scrollbar showing composes as it would with none at
+    // all, and pays this one test for them.
+    switch (scene.bars.shown.items.len != 0) {
+        inline else => |has_bars| {
+            if (!has_damage) return composeSegment(false, has_bars, scene, root, .{}, whole, 1, {});
+            // A scene made by hand may lack them.
+            if (scene.drawn.items.len < scene.segments.items.len) {
+                try scene.drawn.appendNTimes(gpa, .{}, scene.segments.items.len - scene.drawn.items.len);
+            }
+            composeSegment(true, has_bars, scene, root, .{}, whole, 1, scene.damage.holds(.of(whole, scene.scale, scene.pixelSize())));
+        },
     }
-    composeSegment(true, scene, root, .{}, whole, 1, scene.damage.holds(.of(whole, scene.scale, scene.pixelSize())));
 }
 
 /// Draws the runs of `scene.top_layer` after what `compose` drew, in order:
@@ -4107,19 +4251,24 @@ pub fn composeTop(scene: *Scene, gpa: Allocator, comptime has_damage: bool) Allo
     try scene.placements.ensureUnusedCapacity(gpa, count);
     try scene.items.ensureUnusedCapacity(gpa, 2 * count);
     const whole: Rect = .{ .w = scene.viewport.w, .h = scene.viewport.h };
+    const has_bars = scene.bars.shown.items.len != 0;
     for (scene.top_layer.items) |top| {
         const clips = scene.segments.items[top.segment].clips.items;
         // A paint that failed may have left the run out.
         if (top.run >= clips.len) continue;
         const run = clips[top.run];
-        composeSpan(has_damage, scene, top.segment, .{
+        const span: Span = .{
             .first = run.first,
             .end = run.end,
             .first_child = run.first_child,
             .end_child = run.end_child,
             .first_clip = top.run + 1,
             .end_clip = run.end_clip,
-        }, .{ .x = top.offset.x + run.origin.x, .y = top.offset.y + run.origin.y }, whole, 1, run.end > run.first, if (has_damage) false else {});
+        };
+        const offset: Point = .{ .x = top.offset.x + run.origin.x, .y = top.offset.y + run.origin.y };
+        switch (has_bars) {
+            inline else => |bars| composeSpan(has_damage, bars, scene, top.segment, span, offset, whole, 1, run.end > run.first, if (has_damage) false else {}),
+        }
     }
 }
 
@@ -4177,7 +4326,7 @@ const Span = struct {
 /// `is_damaged` says that the damage holds all of `clip`, and all that the
 /// segment covered before, so that it adds nothing. Without, compose does
 /// no damage work at all.
-fn composeSegment(comptime has_damage: bool, scene: *Scene, index: u32, offset: Point, clip: Rect, opacity: f32, is_damaged: Damaged(has_damage)) void {
+fn composeSegment(comptime has_damage: bool, comptime has_bars: bool, scene: *Scene, index: u32, offset: Point, clip: Rect, opacity: f32, is_damaged: Damaged(has_damage)) void {
     const segment = &scene.segments.items[index];
     const len: u32 = @intCast(segment.records.items.len);
     const bounds = segment.bounds;
@@ -4196,7 +4345,7 @@ fn composeSegment(comptime has_damage: bool, scene: *Scene, index: u32, offset: 
             damageScrolls(scene, index, is_damaged);
         }
     }
-    if (segment.clips.items.len != 0) return composeSpan(has_damage, scene, index, .{
+    if (segment.clips.items.len != 0) return composeSpan(has_damage, has_bars, scene, index, .{
         .first = 0,
         .end = len,
         .first_child = 0,
@@ -4215,14 +4364,14 @@ fn composeSegment(comptime has_damage: bool, scene: *Scene, index: u32, offset: 
             scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = child.before - first, .placement = placement });
             first = child.before;
         }
-        composeSegment(has_damage, scene, child.segment, .{ .x = offset.x + child.origin.x, .y = offset.y + child.origin.y }, clip, opacity * child.opacity, is_damaged);
+        composeSegment(has_damage, has_bars, scene, child.segment, .{ .x = offset.x + child.origin.x, .y = offset.y + child.origin.y }, clip, opacity * child.opacity, is_damaged);
     }
     if (is_visible and len > first) {
         scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = len - first, .placement = placement });
     }
 }
 
-fn composeSpan(comptime has_damage: bool, scene: *Scene, index: u32, span: Span, offset: Point, clip: Rect, opacity: f32, is_visible: bool, is_damaged: Damaged(has_damage)) void {
+fn composeSpan(comptime has_damage: bool, comptime has_bars: bool, scene: *Scene, index: u32, span: Span, offset: Point, clip: Rect, opacity: f32, is_visible: bool, is_damaged: Damaged(has_damage)) void {
     const segment = &scene.segments.items[index];
     const placement: u32 = @intCast(scene.placements.items.len);
     if (is_visible) scene.placements.appendAssumeCapacity(.{ .offset = offset, .clip = clip, .opacity = opacity });
@@ -4238,7 +4387,7 @@ fn composeSpan(comptime has_damage: bool, scene: *Scene, index: u32, span: Span,
                 scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = inner.before - first, .placement = placement });
                 first = inner.before;
             }
-            composeSegment(has_damage, scene, inner.segment, .{ .x = offset.x + inner.origin.x, .y = offset.y + inner.origin.y }, clip, opacity * inner.opacity, is_damaged);
+            composeSegment(has_damage, has_bars, scene, inner.segment, .{ .x = offset.x + inner.origin.x, .y = offset.y + inner.origin.y }, clip, opacity * inner.opacity, is_damaged);
         }
         if (next_clip == span.end_clip) break;
         const run = segment.clips.items[next_clip];
@@ -4253,7 +4402,7 @@ fn composeSpan(comptime has_damage: bool, scene: *Scene, index: u32, span: Span,
         // Asked only of a run that holds children, which are what it spares.
         const has_children = run.end_child > run.first_child or run.end_clip > next_clip + 1;
         const is_cut_damaged = if (has_damage) is_damaged or (has_children and scene.damage.holds(.of(cut, scene.scale, scene.pixelSize()))) else {};
-        composeSpan(has_damage, scene, index, .{
+        composeSpan(has_damage, has_bars, scene, index, .{
             .first = run.first,
             .end = run.end,
             .first_child = run.first_child,
@@ -4261,6 +4410,7 @@ fn composeSpan(comptime has_damage: bool, scene: *Scene, index: u32, span: Span,
             .first_clip = next_clip + 1,
             .end_clip = run.end_clip,
         }, .{ .x = offset.x + run.origin.x, .y = offset.y + run.origin.y }, cut, opacity, run.end > run.first and cut.w > 0 and cut.h > 0, is_cut_damaged);
+        if (has_bars) composeBars(has_damage, scene, index, next_clip, offset, cut, opacity);
         first = run.end;
         child = run.end_child;
         next_clip = run.end_clip;
@@ -4944,7 +5094,7 @@ fn paintPlanes(
             },
             .open => {
                 const clip: u32 = @intCast(run.start);
-                const rect = openClip(scene.scale, tape, view, clip);
+                const rect = openClip(scene, tape, view, clip);
                 if (is_held) {
                     // The clip's records and children go to the plane
                     // segment, and its run in the view's segment holds

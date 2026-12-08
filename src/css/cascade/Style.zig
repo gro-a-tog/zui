@@ -253,6 +253,12 @@ pub const Layers = struct {
     text_underline_offset: ?style.text_decoration.Offset = null,
     text_underline_position: ?style.text_decoration.UnderlinePosition = null,
     text_decoration_skip_ink: ?style.text_decoration.SkipInk = null,
+    /// What css-display-3's `visibility` (§4) gives the element, as
+    /// `Ui.styleVisibility` declares it, or null for what the elements
+    /// around hand down, as it inherits. It is here and not a field of the
+    /// style's own, since a field more there moves the others, and the
+    /// cascade read them slower for it.
+    visibility: ?style.Visibility = null,
     /// The shadows of css-text-decor-3 §4 that the texts inside the
     /// element cast, null where the element takes what the elements around
     /// it hand down, as CSS inherits it, and empty for `none`. A shadow's
@@ -486,6 +492,7 @@ pub const Property = enum(u8) {
     tab_size,
     text_transform,
     font_family,
+    visibility,
     // The parts of a field that a longhand sets on its own, one side of
     // the padding or of a border's widths, after the fields. A part
     // cascades on its own, and goes over its field only where it ranks
@@ -534,7 +541,7 @@ pub const Property = enum(u8) {
         return switch (property) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .caption_side, .empty_cells => true,
             .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .text_shadow => true,
-            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => true,
+            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .visibility => true,
             else => false,
         };
     }
@@ -805,6 +812,7 @@ pub const Value = union(enum) {
     offset_path: ?*const style.Offset.Path,
     offset_rotate: style.Offset.Rotation,
     offset_anchor: ?style.paint.Position,
+    visibility: ?style.Visibility,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -885,7 +893,7 @@ pub const Value = union(enum) {
             .{ ?style.Translate, .translate },                                  .{ ?style.Rotate, .rotate },
             .{ ?style.Scale, .scale },                                          .{ style.TransformBox, .transform_box },
             .{ ?*const style.Offset.Path, .offset_path },                       .{ style.Offset.Rotation, .offset_rotate },
-            .{ ?style.paint.Position, .offset_anchor },
+            .{ ?style.paint.Position, .offset_anchor },                         .{ ?style.Visibility, .visibility },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -910,7 +918,7 @@ pub const agent: Style = .{};
 /// which zui lays out as its default until inline flow lands.
 pub const initial: Style = .{
     .table = &.{ .caption_side = .top, .empty_cells = .show },
-    .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{} },
+    .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{}, .visibility = .visible },
     .text_spacing = &Spacing.initial,
     .direction = .row,
     .align_main = .start,
@@ -1148,13 +1156,49 @@ pub const Records = struct {
     position: ?*const Tape.Position = null,
     text_align: ?inline_layout.TextAlign = null,
     vertical_align: ?inline_layout.VerticalAlign = null,
-    /// The direction its record of `Tape.Inherited` holds, or null for
-    /// none, which inherits.
-    direction: ?text.bidi.Direction = null,
+    /// The direction and the visibility its record of `Tape.Inherited`
+    /// holds, each none where it holds none, which inherits.
+    handed: Handed = .{},
     /// The `unicode-bidi` of the paragraph it opens, null when it opens
     /// none, and of its place on a line, null with `vertical_align`.
     paragraph_bidi: ?text.bidi.UnicodeBidi = null,
     inline_bidi: ?text.bidi.UnicodeBidi = null,
+
+    /// What an element's record of `Tape.Inherited` hands down beside what
+    /// it declared, its direction and its visibility, in one byte, as
+    /// `std.elf.Elf32.Sym.Other` keeps a symbol's visibility. As two
+    /// optionals of their own, they cost every element restyled a test and
+    /// a comparison more in each of `of`, `isEmpty` and `eql`, which made
+    /// the benchmark's sheet scenes 0.4% dearer.
+    pub const Handed = bitpack struct(u8) {
+        direction: Optional(text.bidi.Direction) = .none,
+        visibility: Optional(style.Visibility) = .none,
+        unused: u3 = 0,
+
+        pub fn of(direction: ?text.bidi.Direction, visibility: ?style.Visibility) Handed {
+            return .{ .direction = .fromOptional(direction), .visibility = .fromOptional(visibility) };
+        }
+    };
+
+    /// A tag of the enum `T` or none, in one bit more than `T` takes, as
+    /// `std.zig.Ast.OptionalTokenIndex` keeps a token or none.
+    fn Optional(comptime T: type) type {
+        const Int = @Int(.unsigned, @bitSizeOf(T) + 1);
+        return enum(Int) {
+            none = 0,
+            _,
+
+            const Self = @This();
+
+            pub fn unwrap(optional: Self) ?T {
+                return if (optional == .none) null else @fromBackingInt(@intCast(@backingInt(optional) - 1));
+            }
+
+            pub fn fromOptional(value: ?T) Self {
+                return if (value) |found| @fromBackingInt(@as(Int, @backingInt(found)) + 1) else .none;
+            }
+        };
+    }
 
     /// The records of the element at `node`, the rare ones in the tape.
     pub fn of(tape: *const Tape, node: u32) Records {
@@ -1164,6 +1208,7 @@ pub const Records = struct {
         const paragraphs = tape.paragraphScratch();
         const paragraph: ?*const Tape.Paragraph = if (paragraphs) |found| (if (find(Tape.Paragraph, found.declared.items, node)) |i| &found.declared.items[i] else null) else null;
         const alignment: ?*const Tape.InlineAlign = if (paragraphs) |found| (if (find(Tape.InlineAlign, found.alignments.items, node)) |i| &found.alignments.items[i] else null) else null;
+        const inherited: ?*const Tape.Inherited = if (find(Tape.Inherited, tape.inherited.items, node)) |i| &tape.inherited.items[i] else null;
         return .{
             .flexbox = if (find(Tape.Flexbox, tape.flexboxes.items, node)) |i| tape.flexboxes.items[i] else null,
             .grid = if (find(Tape.Grid, tape.grids.items, node)) |i| &tape.grids.items[i] else null,
@@ -1172,7 +1217,7 @@ pub const Records = struct {
             .position = if (find(Tape.Position, tape.declaredPositions(), node)) |i| &tape.declaredPositions()[i] else null,
             .text_align = if (paragraph) |found| found.text_align else null,
             .vertical_align = if (alignment) |found| found.vertical_align else null,
-            .direction = if (find(Tape.Inherited, tape.inherited.items, node)) |i| tape.inherited.items[i].direction else null,
+            .handed = if (inherited) |found| .of(found.direction, found.visibility) else .{},
             .paragraph_bidi = if (paragraph) |found| found.unicode_bidi else null,
             .inline_bidi = if (alignment) |found| found.unicode_bidi else null,
         };
@@ -1201,7 +1246,7 @@ pub const Records = struct {
         position: ?Tape.Position = null,
         text_align: ?inline_layout.TextAlign = null,
         vertical_align: ?inline_layout.VerticalAlign = null,
-        direction: ?text.bidi.Direction = null,
+        handed: Handed = .{},
         paragraph_bidi: ?text.bidi.UnicodeBidi = null,
         inline_bidi: ?text.bidi.UnicodeBidi = null,
 
@@ -1260,13 +1305,14 @@ pub const Records = struct {
         return std.meta.eql(a.flexbox, b.flexbox) and eqlGrid(a.grid, b.grid) and
             eqlTransform(a.transform, b.transform) and eqlClip(a.clip, b.clip) and eqlPosition(a.position, b.position) and
             a.text_align == b.text_align and a.vertical_align == b.vertical_align and
-            a.direction == b.direction and a.paragraph_bidi == b.paragraph_bidi and a.inline_bidi == b.inline_bidi;
+            a.handed == b.handed and a.paragraph_bidi == b.paragraph_bidi and a.inline_bidi == b.inline_bidi;
     }
 
-    /// Whether the element holds no record, nor a direction.
+    /// Whether the element holds no record, nor a direction or a
+    /// visibility.
     pub fn isEmpty(records: Records) bool {
         return records.flexbox == null and records.grid == null and records.transform == null and records.clip == null and records.position == null and
-            records.text_align == null and records.vertical_align == null and records.direction == null;
+            records.text_align == null and records.vertical_align == null and records.handed == Handed{};
     }
 
     fn eqlGrid(a: ?*const Tape.Grid, b: ?*const Tape.Grid) bool {
@@ -1431,8 +1477,9 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
     };
     if (records.text_align) |text_align| result.text_align = text_align;
     if (records.vertical_align) |vertical_align| result.vertical_align = vertical_align;
-    if (records.direction) |direction| result.text_direction = direction;
+    if (records.handed.direction.unwrap()) |direction| result.text_direction = direction;
     if (records.paragraph_bidi orelse records.inline_bidi) |unicode_bidi| result.unicode_bidi = unicode_bidi;
+    if (records.handed.visibility.unwrap()) |visibility| try result.set(arena, .visibility, .{ .visibility = visibility });
 }
 
 /// The `vertical-align` that puts an element on its line where a cell's
@@ -1495,6 +1542,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .font_weight => if (s.font_weight) |weight| .{ .weight = weight } else .inherit,
         .line_height => if (s.line_height) |height| .{ .length = height } else .inherit,
         .text_direction => if (s.text_direction) |direction| .{ .text_direction = direction } else .inherit,
+        .visibility => if (s.rare(.layers).visibility) |visibility| .{ .visibility = visibility } else .inherit,
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
@@ -1536,7 +1584,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             try s.setRare(arena, .layers, group);
         },
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family => try s.setText(arena, property, value),
-        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => |tag| {
+        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (@field(s, @tagName(name)) == null and field == null) return;
@@ -1843,7 +1891,7 @@ pub fn nextRecords(
         result.vertical_align = s.vertical_align;
         result.inline_bidi = inline_bidi;
     }
-    result.direction = s.text_direction;
+    result.handed = .of(s.text_direction, s.rare(.layers).visibility);
     return result;
 }
 
@@ -1891,12 +1939,18 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
         paragraph.unicode_bidi = next.paragraph_bidi orelse .normal;
     }
 
-    if (next.direction != current.direction) {
-        // A record that only a sheet's direction made stays with none, so
-        // that putting the declared records back allocates nothing.
-        if (find(Tape.Inherited, tape.inherited.items, node)) |i| {
-            tape.inherited.items[i].direction = next.direction;
-        } else try tape.declareDirection(gpa, node, next.direction.?);
+    if (next.handed != current.handed) {
+        if (next.handed.direction != current.handed.direction) {
+            // A record that only a sheet's direction made stays with none,
+            // so that putting the declared records back allocates nothing.
+            const direction = next.handed.direction.unwrap();
+            if (find(Tape.Inherited, tape.inherited.items, node)) |i| {
+                tape.inherited.items[i].direction = direction;
+            } else try tape.declareDirection(gpa, node, direction.?);
+        }
+        // A visibility gives the tape the list that keeps it off the
+        // inlined paths, which `declareVisibility` makes.
+        if (next.handed.visibility != current.handed.visibility) try tape.declareVisibility(gpa, node, next.handed.visibility.unwrap());
     }
 
     if (next.vertical_align) |vertical_align| {
@@ -2349,7 +2403,7 @@ test "direction and unicode-bidi from a sheet read at run time and from classes 
     // In Zig: the first paragraph and the inline box read right to left,
     // the box isolates, and the second paragraph reads as its first strong
     // character does.
-    try testing.expectEqual(text.bidi.Direction.right_to_left, Records.of(zig, 1).direction.?);
+    try testing.expectEqual(text.bidi.Direction.right_to_left, Records.of(zig, 1).handed.direction.unwrap().?);
     try testing.expectEqual(text.bidi.UnicodeBidi.isolate, Records.of(zig, 4).inline_bidi.?);
     try testing.expectEqual(text.bidi.UnicodeBidi.plaintext, Records.of(zig, 7).paragraph_bidi.?);
     for (windows[1..]) |*window| {
@@ -2359,7 +2413,7 @@ test "direction and unicode-bidi from a sheet read at run time and from classes 
             const node: u32 = @intCast(i);
             const want = Records.of(zig, node);
             const got = Records.of(tape, node);
-            try testing.expectEqual(want.direction, got.direction);
+            try testing.expectEqual(want.handed.direction, got.handed.direction);
             try testing.expectEqual(want.paragraph_bidi, got.paragraph_bidi);
             try testing.expectEqual(want.inline_bidi orelse .normal, got.inline_bidi orelse .normal);
             try testing.expectEqual(zig.nodes.items(.rect)[node], tape.nodes.items(.rect)[node]);

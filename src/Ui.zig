@@ -29,6 +29,9 @@ const accessibility = @import("accessibility.zig");
 const animation = @import("animation.zig");
 const desktop = @import("desktop.zig");
 const edit = @import("edit.zig");
+const element_rect = @import("element_rect.zig");
+const element_state = @import("element_state.zig");
+const scrollbar = @import("scrollbar.zig");
 const field = @import("field.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
@@ -2070,6 +2073,11 @@ pub fn scrollTo(ui: *Ui, node: Node, offset: geometry.Point) void {
         // Paint keeps it within the content once layout has measured it.
         .render => {
             const clip = &located.tape.clips.items[located.clip];
+            // A body that moves the content shows the bars, as a scroll
+            // from the window does. Before layout has measured the content,
+            // any offset but the one it has moves it.
+            const next = if (clip.content.w > 0 or clip.content.h > 0) clip.clamp(offset) else offset;
+            if (clip.scrollbar != .none and !std.meta.eql(next, clip.offset)) scrollbar.show(ui.core, ui.current, located.clip);
             clip.offset = offset;
             if (clip.list) |list| if (list.row_height == 0) measured_list.scrollTo(ui.core, clip.key, offset.y);
         },
@@ -2111,6 +2119,103 @@ fn locateClip(ui: *const Ui, node: Node) ?Located {
             return .{ .tape = tape, .clip = clip };
         },
     }
+}
+
+// Element state and rectangles: a value that a body keeps by an element
+// or by a key it names, and where the last layout put an element.
+
+/// The value of type `T` that the running body keeps by `node`, an element
+/// it declared, made from `initial` the first time a body asks for it, as
+/// gpui's `with_element_state` keeps one. Each render hands back the same
+/// value while its view's renders declare the element, and the value goes
+/// with the first render that does not, or with the view. A body that asks
+/// for it as another type starts over from `initial`.
+///
+/// `Handle.set` writes it and runs the body of this view on the next frame,
+/// as a wake does, and no other body. A body changes it inside an input
+/// query, as it changes any state. The element needs a stable `id` when its
+/// place among its siblings changes, as a scroll container does. A type
+/// that declares `deinit(self: *T) void` has it run when the value goes.
+pub fn elementState(ui: *Ui, comptime T: type, node: Node, initial: T) element_state.Handle(T) {
+    return ui.keepState(T, ui.keyOf(node), @backingInt(node), initial);
+}
+
+/// The value of type `T` that the running body keeps by `id`, a key it
+/// names, as gpui's `use_keyed_state` keeps one: as `elementState`, but the value
+/// stays while each render of its view asks for it, whatever elements the
+/// render declares.
+pub fn keyedState(ui: *Ui, comptime T: type, id: Tape.Id, initial: T) element_state.Handle(T) {
+    return ui.keepState(T, element_state.namedKey(ui.key, id), element_state.Entry.by_name, initial);
+}
+
+fn keepState(ui: *Ui, comptime T: type, key: Tape.Key, node: u32, initial: T) element_state.Handle(T) {
+    var handle: element_state.Handle(T) = .{ .value = null, .initial = initial, .core = ui.core, .view = ui.current, .view_key = ui.key };
+    if (ui.err != null) return handle;
+    handle.value = element_state.keep(ui.core, T, key, ui.current, ui.key, node, initial) catch |err| {
+        ui.err = err;
+        return handle;
+    };
+    return handle;
+}
+
+/// Where the last layout put `node`, an element the running body declared,
+/// as its border box in window coordinates and logical pixels, moved by the
+/// scroll containers around it. Null before a frame has laid the element
+/// out, as in the first render that declares it.
+///
+/// A body that reads it runs again when the element stands elsewhere once a
+/// frame has painted, in the same frame where it can, and not otherwise: a
+/// popover that reads its anchor follows it as the window resizes or the
+/// anchor scrolls. A body that places an element by what it reads should
+/// not move what it read, or it runs on every frame.
+pub fn elementRect(ui: *Ui, node: Node) ?geometry.Rect {
+    if (ui.err != null) return null;
+    return element_rect.read(ui.core, ui.keyOf(node), ui.current, @backingInt(node), ui.mode == .render) catch |err| {
+        ui.err = err;
+        return null;
+    };
+}
+
+/// Sets whether the innermost open element and the elements inside it show,
+/// from here to its `close`, as CSS's `visibility` does (CSS 2.2 §11.2). A
+/// hidden element keeps its place in layout, paints nothing of its own,
+/// takes no pointer, and leaves the focus order and the accessibility tree,
+/// and an element inside it that sets `visible` shows. A view mounted inside
+/// a hidden element hides whole. `collapse` acts as `hidden`.
+///
+/// The element must belong to the body that is running. A second call for
+/// the same element goes over the first.
+pub fn styleVisibility(ui: *Ui, visibility: style.Visibility) void {
+    if (ui.err != null or ui.mode == .event) return;
+    const opened = ui.core.open.items;
+    assert(opened.len > ui.base);
+    ui.tape.declareVisibility(ui.core.gpa, opened[opened.len - 1].node, visibility) catch |err| {
+        ui.err = err;
+    };
+}
+
+/// Asks `look` of the scrollbars of the element open innermost, a scroll
+/// container: css-scrollbars-1's `scrollbar-width` and `scrollbar-color`.
+/// Its bars draw as the look says while they show, and `none` shows none,
+/// though the container still scrolls. A render of the view that asks for
+/// no look gives the bars zui's. An element that clips nothing has no bars,
+/// and the call does nothing for it.
+///
+/// The element must belong to the body that is running. Its clip keeps the
+/// width, and the window keeps the colors by its key until a render of the
+/// view asks for none, so an element that asks for colors has an `id` or a
+/// key of its own.
+pub fn styleScrollbar(ui: *Ui, look: style.Scrollbar) void {
+    if (ui.err != null or ui.mode == .event) return;
+    const opened = ui.core.open.items;
+    assert(opened.len > ui.base);
+    const node = opened[opened.len - 1].node;
+    const clip = ui.tape.clipOf(node) orelse return;
+    ui.tape.clips.items[clip].scrollbar = look.width;
+    if (look.thumb == null and look.track == null) return;
+    scrollbar.ask(ui.core, ui.nodes.items(.key)[node], ui.current, .{ .thumb = look.thumb, .track = look.track }) catch |err| {
+        ui.err = err;
+    };
 }
 
 /// Whether the event this body runs for is a worker's post of this view's

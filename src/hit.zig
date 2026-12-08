@@ -54,6 +54,7 @@ const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const view = @import("view.zig");
+const visibility = @import("visibility.zig");
 const Core = @import("Window.zig");
 const Point = geometry.Point;
 const Rect = geometry.Rect;
@@ -100,7 +101,7 @@ pub fn find(core: *const Core, point: Point, wanted: Tape.Target.Flags) ?Hit {
         return findOver(core, point, wanted);
     }
     const views: Views = .of(core);
-    return findIn(false, false, &views, &core.scene, Core.root, point, wanted, core.scene.scale);
+    return findIn(false, false, false, &views, &core.scene, Core.root, point, wanted, core.scene.scale);
 }
 
 /// `find` while an anchored element is open: the top layer first, then the
@@ -115,7 +116,7 @@ noinline fn findOver(core: *const Core, point: Point, wanted: Tape.Target.Flags)
         .blocked => return null,
         .through => {},
     }
-    return findIn(false, false, &views, &core.scene, Core.root, point, wanted, core.scene.scale);
+    return findIn(false, false, false, &views, &core.scene, Core.root, point, wanted, core.scene.scale);
 }
 
 /// What the top layer does with a point.
@@ -188,7 +189,7 @@ fn findAnchored(views: *const Views, drawn: *const scene.Scene, index: u32, node
         }
         const padding = layouts[slot].padding;
         const inside: Point = .{ .x = at.x - rects[slot].x - padding.left, .y = at.y - rects[slot].y - padding.top };
-        if (findIn(false, false, views, drawn, child, inside, wanted, scale)) |found| {
+        if (findIn(false, false, false, views, drawn, child, inside, wanted, scale)) |found| {
             under = found;
             best = place;
         }
@@ -232,8 +233,10 @@ const Views = struct {
 /// the views it mounts.
 ///
 /// With `inlined`, the tape declares a paragraph, and each inline box takes
-/// the pointer on every line it reaches.
-fn findIn(comptime is_flat: bool, comptime inlined: bool, noalias views: *const Views, noalias drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+/// the pointer on every line it reaches. With `hiding`, the tape hides
+/// elements, and the test passes over them and over the views mounted in
+/// them, as `findHidden` asks.
+fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool, noalias views: *const Views, noalias drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     // A tape that changed since its layout has no rectangles yet.
     if (views.dirty[index].layout) return null;
     const tape = &views.tape[index];
@@ -241,13 +244,14 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, noalias views: *const 
     // tape with neither pays for one test. So does a tape with a paragraph.
     // A view drawn flat inside a plane is hit in the order of its stacking
     // contexts too, but none of its own 3D contexts is drawn.
-    if (!inlined and tape.transforms != null) {
+    if (!inlined and !hiding and tape.transforms != null) {
         if (!is_flat) {
             const segment = views.segment[index];
             if (segment < drawn.spatial.items.len and drawn.spatial.items[segment].planes.items.len != 0) {
                 return findSpatial(views, drawn, index, point, wanted, scale);
             }
         }
+        if (visibility.hasHidden(tape)) return findHidden(views, drawn, index, point, wanted, scale);
         if (isStacked(tape)) return findStacked(views, drawn, index, point, wanted, scale);
         if (!is_flat and tape.declaredParagraphs().len != 0) return findInline(views, drawn, index, point, wanted, scale);
     }
@@ -261,6 +265,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, noalias views: *const 
     while (i != 0) {
         i -= 1;
         if (!targets[i].flags.hasAny(wanted)) continue;
+        if (hiding and visibility.isHidden(tape, targets[i].node)) continue;
         const at = reacher.reach(targets[i].node) orelse continue;
         if (contains(rects[targets[i].node], at) or (inlined and isOnFragment(tape, targets[i].node, at, scale))) {
             own = @intCast(i);
@@ -281,6 +286,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, noalias views: *const 
     for (children[index].items) |child| {
         const slot = slots[child];
         if (slot < lowest_slot) continue;
+        if (hiding and visibility.isHidden(tape, slot)) continue;
         const at = reacher.reach(slot) orelse continue;
         if (tape.clipOf(slot)) |clip| {
             if (!contains(tape.clips.items[clip].rect, at)) continue;
@@ -293,7 +299,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, noalias views: *const 
         // A view that mounts none has every element it can be hit on inside
         // the bounds of what it painted.
         if (children[child].items.len == 0 and !contains(segments[segment_of[child]].bounds, inside)) continue;
-        if (findIn(is_flat, false, views, drawn, child, inside, wanted, scale)) |hit| {
+        if (findIn(is_flat, false, false, views, drawn, child, inside, wanted, scale)) |hit| {
             under = hit;
             lowest_slot = slot;
         }
@@ -305,7 +311,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, noalias views: *const 
 /// `findIn` for a view that declares a paragraph. Out of line, as
 /// `findStacked` is, so that a view with no paragraph pays for none of it.
 noinline fn findInline(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
-    return findIn(false, true, views, drawn, index, point, wanted, scale);
+    return findIn(false, true, false, views, drawn, index, point, wanted, scale);
 }
 
 /// Whether `point`, in the coordinates of `tape`, is on a line that element
@@ -319,6 +325,14 @@ fn isOnFragment(tape: *const Tape, n: u32, point: Point, scale: f32) bool {
     const box = nodes.items(.rect)[fragments.paragraph];
     const padding = nodes.items(.layout)[fragments.paragraph].padding;
     return fragments.holds(.{ .x = box.x + padding.left, .y = box.y + padding.top }, scale, point);
+}
+
+/// `findIn` for a view that hides elements, which take no pointer, nor does
+/// anything in a view mounted in one. It hits in declaration order, as a
+/// view with no positioned element is hit. Out of line, as `findStacked`
+/// is, so that a view that hides nothing pays for none of it.
+noinline fn findHidden(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+    return findIn(false, false, true, views, drawn, index, point, wanted, scale);
 }
 
 /// `findIn` for a view whose last paint followed its stacking contexts: the
@@ -377,7 +391,7 @@ fn findAmong(views: *const Views, drawn: *const scene.Scene, index: u32, lift: u
             .y = at.y - rects[slot].y - padding.top,
         };
         if (views.children[child].items.len == 0 and !contains(segments[views.segment[child]].bounds, inside)) continue;
-        if (findIn(false, false, views, drawn, child, inside, wanted, scale)) |hit| {
+        if (findIn(false, false, false, views, drawn, child, inside, wanted, scale)) |hit| {
             under = hit;
             best = place;
         }
@@ -498,7 +512,7 @@ noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u
         const slot = views.slot[child];
         if (slot < lowest_slot or position.planeAround(declared, ends, slot) != Tape.Transform.none) continue;
         const inside = slotPoint(tape, slot, reach(tape, slot, point, scale) orelse continue) orelse continue;
-        if (findIn(false, false, views, drawn, child, inside, wanted, scale)) |hit| {
+        if (findIn(false, false, false, views, drawn, child, inside, wanted, scale)) |hit| {
             under = hit;
             lowest_slot = slot;
         }
@@ -559,7 +573,7 @@ fn findStackedSpatial(views: *const Views, drawn: *const scene.Scene, index: u32
         if (has_lifts and scratch.liftOf(ends, slot) != position.none) continue;
         if (position.planeAround(declared, ends, slot) != none) continue;
         const inside = slotPoint(tape, slot, position.reach(tape, slot, point, scale) orelse continue) orelse continue;
-        if (findIn(false, false, views, drawn, child, inside, wanted, scale)) |found| {
+        if (findIn(false, false, false, views, drawn, child, inside, wanted, scale)) |found| {
             best = found;
             best_place = place;
         }
@@ -659,7 +673,7 @@ fn findInPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spati
         if (slot < lowest_slot or slot >= ends[element]) continue;
         const at = pointIn(spatial.planes.items, declared, ends, plane, slot, device, local) orelse continue;
         const inside = slotPoint(tape, slot, reachWithin(tape, slot, at.point, scale, at.element) orelse continue) orelse continue;
-        if (findIn(true, false, views, drawn, child, inside, wanted, scale)) |hit| {
+        if (findIn(true, false, false, views, drawn, child, inside, wanted, scale)) |hit| {
             under = hit;
             lowest_slot = slot;
         }
@@ -706,7 +720,7 @@ fn findInStackedPlane(views: *const Views, drawn: *const scene.Scene, index: u32
         if (place == position.none or (best != null and place < best_place)) continue;
         const at = pointIn(planes, declared, ends, plane, slot, device, local) orelse continue;
         const inside = slotPoint(tape, slot, position.reachWithin(tape, slot, at.point, scale, at.element) orelse continue) orelse continue;
-        if (findIn(true, false, views, drawn, child, inside, wanted, scale)) |found| {
+        if (findIn(true, false, false, views, drawn, child, inside, wanted, scale)) |found| {
             best = found;
             best_place = place;
         }

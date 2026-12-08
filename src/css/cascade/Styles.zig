@@ -2648,7 +2648,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
             try Style.writeRecords(tape, gpa, node, next_records, current);
             // A new direction reaches what is inside the element, views
             // mounted there among them.
-            if (next_records.direction != current.direction) return styles.restyleView(core, row);
+            if (next_records.handed.direction != current.handed.direction) return styles.restyleView(core, row);
             has_new_records = true;
         }
     }
@@ -3417,7 +3417,7 @@ fn put(
         _ = tape.decors.orderedRemove(index);
     }
     try Style.writeRecords(tape, gpa, node, next_records, current);
-    if (next_records.direction != current.direction) has_new_direction.* = true;
+    if (next_records.handed.direction != current.handed.direction) has_new_direction.* = true;
     return true;
 }
 
@@ -3512,7 +3512,7 @@ fn restore(tape: *Tape, view: *View) bool {
             _ = tape.decors.orderedRemove(index);
         }
         const values: Style.Records.Values = if (kept.extra == Kept.none) .{} else view.extras.items[kept.extra].records;
-        if (Style.Records.of(tape, saved.node).direction != values.direction) has_direction = true;
+        if (Style.Records.of(tape, saved.node).handed.direction != values.handed.direction) has_direction = true;
         Style.restoreRecords(tape, saved.node, &values);
     }
     if (has_direction) text_element.assignDirectionsFrom(tape, view.handed_direction);
