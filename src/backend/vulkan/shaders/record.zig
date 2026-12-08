@@ -278,8 +278,8 @@ export fn vertex() callconv(.spirv_vertex) void {
                 // A ramp cut by a corner of its box, as `record.vert`
                 // places the box that cuts it.
                 const raw_a = record.a.*;
-                const corner = raw_a[3] & 3;
-                const outward: Vec2 = .{ if (corner == 1 or corner == 2) 1.0 else -1.0, if (corner >= 2) 1.0 else -1.0 };
+                const cut_corner = raw_a[3] & 3;
+                const outward: Vec2 = .{ if (cut_corner == 1 or cut_corner == 2) 1.0 else -1.0, if (cut_corner >= 2) 1.0 else -1.0 };
                 const radius = a[0] * to_device;
                 const near = center + outward * half_size + outward * Vec2{ a[1], a[2] } * vec2(to_device);
                 const extent = @abs(center - outward * half_size - near);
@@ -287,10 +287,10 @@ export fn vertex() callconv(.spirv_vertex) void {
                 const cut_center = near - outward * cut_half;
                 widths = .{ cut_center[0], cut_center[1], cut_half[0], cut_half[1] };
                 radii = .{
-                    if (corner == 0) radius else 0.0,
-                    if (corner == 1) radius else 0.0,
-                    if (corner == 2) radius else 0.0,
-                    if (corner == 3) radius else 0.0,
+                    if (cut_corner == 0) radius else 0.0,
+                    if (cut_corner == 1) radius else 0.0,
+                    if (cut_corner == 2) radius else 0.0,
+                    if (cut_corner == 3) radius else 0.0,
                 };
                 limits[1] = coverageLimit(cut_half);
                 band = .{ @floatFromInt((raw_a[3] >> 2) & 15), 0.0, 0.0, 0.0 };

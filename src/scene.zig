@@ -6023,6 +6023,7 @@ test {
     _ = layers;
     _ = @import("scene/shadows_test.zig");
     _ = @import("scene/gradients_test.zig");
+    _ = @import("scene/text_clip_test.zig");
     _ = @import("scene/layers_test.zig");
     _ = @import("scene/border_image.zig");
     _ = @import("scene/text_decoration_test.zig");

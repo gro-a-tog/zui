@@ -2,8 +2,9 @@
 //! and compared pixel by pixel: blurs, color functions, a backdrop blur, a
 //! mask, the shapes of a clip path and blend modes, then drop shadows and
 //! groups inside groups, then droplets joined by a filter element of a
-//! blur and a color matrix, each in one window at two scales, and the same
-//! picture drawn again from the textures the layers kept.
+//! blur and a color matrix, then masks of several layers and a border
+//! image, each in one window at two scales, and the same picture drawn
+//! again from the textures the layers kept.
 //!
 //! The software renderer keeps a group's texture in floats, and this one in
 //! bytes, between the steps of its filters. The two are held to the
@@ -270,6 +271,59 @@ test "a filter element of a blur and a color matrix joins droplets as the softwa
     const cwd = std.Io.Dir.cwd();
     var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = try std.mem.print(&path_buffer, "{s}/droplets-vs-software.txt", .{build_options.images_dir});
+    try cwd.writeFile(testing.io, .{ .sub_path = path, .data = report.written() });
+    if (failed) {
+        std.debug.print("{s}", .{report.written()});
+        return error.TestUnexpectedResult;
+    }
+}
+
+/// Masks of two layers met by each operator of css-masking-1
+/// §the-mask-composite, a mask of luminance and a border image of a
+/// gradient, from a sheet. A gradient clipped to a text is left to
+/// `scene/text_clip_test.zig`, since the window empties its glyphs'
+/// uploads after its frame and these renderers start with none.
+const Layered = struct {
+    pub const Props = struct {};
+
+    const sheet =
+        \\.tile { width: 56px; height: 56px; background-color: #f59e0b; }
+        \\.add { mask-image: linear-gradient(transparent 20px, #000000 20px, #000000 36px, transparent 36px), radial-gradient(circle closest-side, #000000 99%, transparent); }
+        \\.intersect { mask-image: linear-gradient(transparent 20px, #000000 20px, #000000 36px, transparent 36px), radial-gradient(circle closest-side, #000000 99%, transparent); mask-composite: intersect; }
+        \\.subtract { mask-image: linear-gradient(transparent 20px, #000000 20px, #000000 36px, transparent 36px), radial-gradient(circle closest-side, #000000 99%, transparent); mask-composite: subtract; }
+        \\.exclude { mask-image: linear-gradient(transparent 20px, #000000 20px, #000000 36px, transparent 36px), radial-gradient(circle closest-side, #000000 99%, transparent); mask-composite: exclude; }
+        \\.luminance { mask-image: linear-gradient(90deg, #ffffff, #000000); mask-mode: luminance; }
+        \\.bordered { border: 8px solid #000000; border-image: linear-gradient(45deg, #dc2626, #2563eb) 8; }
+    ;
+
+    pub fn render(_: *Layered, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .backgrounds = &stripes, .padding = .all(16), .gap = 16 });
+        defer ui.close(root);
+        {
+            const row = ui.open(.{ .direction = .row, .gap = 16 });
+            defer ui.close(row);
+            inline for (.{ "add", "intersect", "subtract", "exclude", "luminance" }) |name| ui.close(ui.open(.{ .classes = &.{ .named("tile"), .named(name) } }));
+        }
+        ui.close(ui.open(.{ .classes = &.{ .named("tile"), .named("bordered") } }));
+    }
+};
+
+test "masks of several layers and a border image match the software renderer's pictures to within two steps" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    for ([_]f32{ 1, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Layered, .{}, .{ .size = .{ .w = 400, .h = 180 }, .scale = scale, .background = .rgb(0xffffff), .sheet = Layered.sheet });
+        defer window.deinit();
+        try window.frame();
+        var name_buffer: [32]u8 = undefined;
+        // A group for each mask.
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "layered-scale-{d}", .{scale}), 5, &report.writer);
+        failed = failed or difference.over != 0;
+    }
+    const cwd = std.Io.Dir.cwd();
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = try std.mem.print(&path_buffer, "{s}/layered-vs-software.txt", .{build_options.images_dir});
     try cwd.writeFile(testing.io, .{ .sub_path = path, .data = report.written() });
     if (failed) {
         std.debug.print("{s}", .{report.written()});
