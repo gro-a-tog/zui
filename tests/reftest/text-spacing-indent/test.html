@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+/* zui keeps the white space of a text, and WebKit keeps it here. */
+.tabs, .stops { white-space: pre }
+</style>
+<style id="sheet">
+/* An indent moves the first line in; with `hanging` every other line, and
+   with `each-line` also the first after each forced break. A percentage is
+   of the paragraph's width. A tab goes to the next stop, four spaces apart
+   or 48 pixels apart. */
+.column { padding: 10px; gap: 6px }
+.first { width: 250px; text-indent: 24px; background: #e0f2fe }
+.hanging { width: 250px; text-indent: 2em hanging; background: #fef9c3 }
+.each { width: 250px; text-indent: 16px each-line; background: #dcfce7 }
+.percent { width: 200px; text-indent: 10%; background: #fce7f3 }
+.tabs { tab-size: 4; background: #f1f5f9 }
+.stops { tab-size: 48px; background: #ede9fe }
+</style>
+<div class="column">
+<p class="first">The first line of this paragraph starts in by its indent, and the lines after it start at the edge.</p>
+<p class="hanging">A hanging indent leaves the first line at the edge and moves every line after it in.</p>
+<p class="each">After each forced break<br>the next line starts in too,<br>as the first line does.</p>
+<p class="percent">A tenth of the width moves this first line in.</p>
+<p class="tabs">a	b	c
+abcde	f	g</p>
+<p class="stops">one	two	three
+four	five</p>
+</div>

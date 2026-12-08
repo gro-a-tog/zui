@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Each transform shows the text in another case by Unicode's full case
+   mappings: ß is SS in capitals, a final sigma takes its final form, and
+   in Turkish the dotted and dotless i keep their dots, which the language
+   of the element says. Full width has its own page,
+   text-spacing-full-width. */
+.column { padding: 10px; gap: 4px }
+.upper { text-transform: uppercase }
+.lower { text-transform: lowercase }
+.capital { text-transform: capitalize }
+.none { text-transform: none }
+</style>
+<div class="column">
+<p class="upper">Straße and Fuß in capitals</p>
+<p class="lower">LOWER CASE ΟΔΟΣ ΣΟΦΟΣ</p>
+<p class="capital">capitalize world-wide words, don't they?</p>
+<p class="upper" lang="tr">istanbul ıi in Turkish</p>
+<p class="lower" lang="tr">İSTANBUL I IN TURKISH</p>
+<div class="upper"><p class="none">None stands over an inherited Transform</p></div>
+</div>

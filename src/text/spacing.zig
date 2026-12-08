@@ -68,6 +68,16 @@ pub const Device = struct {
     }
 };
 
+/// A space of the font a segment is shaped in: how wide it is, which a
+/// word spacing's share and a tab size in spaces read, and its glyph, which
+/// a tab shows, since a font may draw a box for a tab, which it maps to no
+/// glyph, and a tab is white space.
+pub const Space = struct {
+    advance: f32 = 0,
+    glyph: u32 = 0,
+    font: text.FontId = @fromBackingInt(0),
+};
+
 /// Whether `content` holds a character whose advance `apply` reads from a
 /// space: a tab, or a word separator when `device` takes a share of one.
 pub fn needsSpace(content: []const u8, device: Device) bool {
@@ -80,10 +90,10 @@ pub fn needsSpace(content: []const u8, device: Device) bool {
 /// of the text. Each typographic character unit, a grapheme cluster, takes
 /// `device.letter` after its last glyph, each word separator its word
 /// spacing, and each tab the room to the next stop past it, counted from
-/// the segment's start, which a row starts at. `space` is how wide a space
-/// of the segment's font is, which a word spacing's share and a tab size in
-/// spaces read.
-pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, device: Device, space: f32) void {
+/// the segment's start, which a row starts at, and shows the glyph of
+/// `space`, a space of the segment's font.
+pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, device: Device, space_of: Space) void {
+    const space = space_of.advance;
     const interval = device.tabInterval(space);
     var shift: f32 = 0;
     var pen: f32 = 0;
@@ -107,6 +117,10 @@ pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, device: Device, sp
             var stop = (@floor(pen / interval) + 1) * interval;
             if (stop - pen < space / 2) stop += interval;
             extra = (stop - pen) - advance;
+            for (glyphs[first..end]) |*glyph| {
+                glyph.glyph = space_of.glyph;
+                glyph.font = space_of.font;
+            }
         } else {
             if (device.letter != 0) extra += device.letter * @as(f32, @floatFromInt(unitsIn(unit)));
             const separators = separatorsIn(unit);
@@ -175,7 +189,7 @@ fn testGlyphs(comptime content: []const u8, comptime advance: f32) [content.len]
 
 test apply {
     var glyphs = testGlyphs("ab c", 10);
-    apply("ab c", &glyphs, .{ .letter = 2, .word = 5 }, 10);
+    apply("ab c", &glyphs, .{ .letter = 2, .word = 5 }, .{ .advance = 10 });
     // Each unit takes 2 after it, and the space 5 more.
     try testing.expectEqual(12, glyphs[0].advance);
     try testing.expectEqual(12, glyphs[1].x);
@@ -185,7 +199,7 @@ test apply {
 
 test "a word spacing's share is of the space's own advance" {
     var glyphs = testGlyphs("a b", 10);
-    apply("a b", &glyphs, .{ .word_share = 0.5 }, 10);
+    apply("a b", &glyphs, .{ .word_share = 0.5 }, .{ .advance = 10 });
     try testing.expectEqual(15, glyphs[1].advance);
     try testing.expectEqual(25, glyphs[2].x);
 }
@@ -197,18 +211,20 @@ test "a ligature takes the letter spacing of each unit it stands for" {
     var ligature = shaped;
     ligature[1].x = 10;
     ligature[1].cluster = 2;
-    apply("fix", &ligature, .{ .letter = 3 }, 10);
+    apply("fix", &ligature, .{ .letter = 3 }, .{ .advance = 10 });
     try testing.expectEqual(16, ligature[0].advance);
     try testing.expectEqual(16, ligature[1].x);
 }
 
 test "a tab advances to the next stop, counted in spaces with their spacing, or in pixels" {
     var spaces = testGlyphs("ab\tc", 10);
-    apply("ab\tc", &spaces, .{ .tab = 4 }, 10);
+    apply("ab\tc", &spaces, .{ .tab = 4 }, .{ .advance = 10, .glyph = ' ' });
     try testing.expectEqual(20, spaces[2].advance);
     try testing.expectEqual(40, spaces[3].x);
+    // The tab shows the space's glyph.
+    try testing.expectEqual(' ', spaces[2].glyph);
     var pixels = testGlyphs("a\tb", 10);
-    apply("a\tb", &pixels, .{ .tab = 15, .tab_spaces = false }, 12);
+    apply("a\tb", &pixels, .{ .tab = 15, .tab_spaces = false }, .{ .advance = 12 });
     // The stop at 15 is closer than half a space of 12 past the pen at 10,
     // so the tab goes on to 30.
     try testing.expectEqual(20, pixels[1].advance);

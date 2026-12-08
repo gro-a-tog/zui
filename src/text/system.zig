@@ -184,7 +184,7 @@ pub fn System(comptime Stack: type) type {
 
             const face = try system.matchFont(gpa, font);
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
-            const space = if (spacing.needsSpace(bytes, device)) try system.spaceAdvance(gpa, face, shaped_px) else 0;
+            const space: spacing.Space = if (spacing.needsSpace(bytes, device)) try system.spaceOf(gpa, face, shaped_px) else .{};
             system.opportunities.clearRetainingCapacity();
             try line_break.opportunities(gpa, bytes, &system.opportunities);
             try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .resolve = properties }, .{ .device = device, .space = space });
@@ -197,14 +197,18 @@ pub fn System(comptime Stack: type) type {
             });
         }
 
-        /// The advance of a space in `face` at `px` device pixels, which a
-        /// tab and a word spacing's share read.
-        fn spaceAdvance(system: *Self, gpa: Allocator, face: text.FontId, px: f32) Error!f32 {
+        /// A space in `face` at `px` device pixels, which a tab and a word
+        /// spacing's share read: its advance, and the glyph a tab shows.
+        fn spaceOf(system: *Self, gpa: Allocator, face: text.FontId, px: f32) Error!spacing.Space {
             system.glyphs.clearRetainingCapacity();
             try system.stack.shape(gpa, " ", face, px, .left_to_right, &system.glyphs);
-            var advance: f32 = 0;
-            for (system.glyphs.items) |glyph| advance += glyph.advance;
-            return advance;
+            var space: spacing.Space = .{ .font = face };
+            for (system.glyphs.items) |glyph| space.advance += glyph.advance;
+            if (system.glyphs.items.len != 0) {
+                space.glyph = system.glyphs.items[0].glyph;
+                space.font = system.glyphs.items[0].font;
+            }
+            return space;
         }
 
         /// Finds or shapes a stretch of a paragraph's text, `bytes`, in a
@@ -280,7 +284,7 @@ pub fn System(comptime Stack: type) type {
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
             const spaced: ?Spaced = if (device) |found| .{
                 .device = found,
-                .space = if (spacing.needsSpace(bytes, found)) try system.spaceAdvance(gpa, face, shaped_px) else 0,
+                .space = if (spacing.needsSpace(bytes, found)) try system.spaceOf(gpa, face, shaped_px) else .{},
             } else null;
             system.opportunities.clearRetainingCapacity();
             const end = start + @as(u32, @intCast(bytes.len));
@@ -462,10 +466,10 @@ pub fn System(comptime Stack: type) type {
         };
 
         /// What moves the glyphs of a spaced text apart: its spacing, and
-        /// the advance of a space in its font, as `spacing.apply` takes them.
+        /// a space in its font, as `spacing.apply` takes them.
         const Spaced = struct {
             device: spacing.Device,
-            space: f32,
+            space: spacing.Space,
         };
 
         /// Shapes a text into `glyphs`, `breaks` and `glyph_levels`, with the

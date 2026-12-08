@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Letter spacing goes after each character and word spacing on each
+   space, in the measure, so each paragraph breaks where its spaced text
+   reaches its width, earlier than it would unspaced. A plain text in a
+   block takes them too. */
+.column { padding: 10px; gap: 8px }
+.heading { font-size: 18px; font-weight: 600; letter-spacing: 3px }
+.letters { width: 260px; letter-spacing: 1.5px; background: #e0f2fe }
+.words { width: 260px; word-spacing: 6px; background: #fef9c3 }
+.both { width: 260px; letter-spacing: -0.5px; word-spacing: 0.5em; background: #dcfce7 }
+</style>
+<div class="column">
+<div class="heading">Spaced heading</div>
+<p class="letters">Letters spaced apart take more room, so these words wrap sooner than they would.</p>
+<p class="words">Words spaced apart wrap sooner too, though the letters in each stay as close as ever.</p>
+<p class="both">Letters drawn closer and words set wider apart, in ems of the paragraph's own size.</p>
+</div>

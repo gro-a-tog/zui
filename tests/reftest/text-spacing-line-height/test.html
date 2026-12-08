@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A unitless line height inherits as the number, so each paragraph's
+   lines are 1.5 times its own font size, and a block that sets its own
+   number hands that down instead. A percentage computes to a length on
+   its element, which the paragraph inside inherits as it is. Each line
+   is a whole number of pixels: zui rounds a line of 17.5 pixels to 18,
+   where WebKit keeps the half (.audit/probes/text-spacing/README.md). */
+.column { padding: 10px; gap: 6px; font-size: 12px; line-height: 1.5 }
+.large { width: 300px; font-size: 20px; background: #e0f2fe }
+.small { width: 300px; font-size: 10px; background: #fef9c3 }
+.nested { font-size: 12px; line-height: 1.25 }
+.tight { width: 300px; font-size: 16px; background: #dcfce7 }
+.percent { font-size: 10px; line-height: 200% }
+.wide { width: 300px; font-size: 16px; background: #fce7f3 }
+</style>
+<div class="column">
+<p class="large">Large words wrap at twenty pixels, and each of their lines is thirty high.</p>
+<p class="small">Small words at ten pixels take lines fifteen high, so more of them fit in the same height of the page.</p>
+<div class="nested"><p class="tight">A block that sets its own number hands it to the paragraph inside.</p></div>
+<div class="percent"><p class="wide">A percentage is twenty pixels for every size inside.</p></div>
+</div>
