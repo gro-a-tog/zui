@@ -22,6 +22,7 @@ const gradients = @import("gradients.zig");
 const grid = @import("grid.zig");
 const paragraph = @import("paragraph.zig");
 const sheet = @import("sheet.zig");
+const steady = @import("steady.zig");
 const table = @import("table.zig");
 
 const usage = "usage: zui-bench <small|large> <rebuild|one-cell|text|scroll> <frames> <warmup> [styled|plain]\n" ++
@@ -29,7 +30,8 @@ const usage = "usage: zui-bench <small|large> <rebuild|one-cell|text|scroll> <fr
     "       zui-bench paragraph <cold|warm|unchanged> <frames> <warmup>\n" ++
     "       zui-bench sheet <apply|class|hover> <frames> <warmup>\n" ++
     "       zui-bench gradients <frames> <warmup>\n" ++
-    "       zui-bench check <baseline> [<new baseline> [all|gains]]";
+    "       zui-bench check <baseline> [<new baseline> [all|gains]]\n" ++
+    "       zui-bench count <scene>";
 
 /// The exit code for a variant this program knows of and does not run.
 const not_implemented = 3;
@@ -76,12 +78,17 @@ fn fail(comptime format: []const u8, args: anytype) noreturn {
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
-    const argv = try init.minimal.args.toSlice(init.arena.allocator());
+    const arena = init.arena.allocator();
+    const argv = try init.minimal.args.toSlice(arena);
     if (argv.len > 1 and std.mem.eql(u8, argv[1], "check")) {
         if (argv.len < 3 or argv.len > 5) fail("{s}", .{usage});
         const update: Update = if (argv.len == 5) std.meta.stringToEnum(Update, argv[4]) orelse fail("{s}", .{usage}) else .all;
         return check(gpa, io, argv[2], if (argv.len >= 4) argv[3] else null, update);
     }
+    // Every other mode measures, so it runs where every address is the
+    // same whoever started it.
+    try steady.enter(io, arena, argv, init.environ_map);
+    if (argv.len > 1 and std.mem.eql(u8, argv[1], "count")) return count(gpa, io, argv[2..]);
     // Without a counter the program still times frames, and prints null
     // for the instructions.
     var counter: ?Counter = Counter.init() catch null;
@@ -253,70 +260,139 @@ const check_frames: std.StaticStringMap(usize) = .initComptime(.{ .{ "small", 30
 /// gain goes in with no cost beside it.
 const Update = enum { all, gains };
 
+/// The scenes `check` measures, each as the arguments that `count` takes
+/// to measure it in a process of its own, in the order the baseline lists
+/// them. One process measures both kinds of the table's frames.
+const check_units: []const []const []const u8 = units: {
+    var units: []const []const []const u8 = &.{};
+    for (.{ "small", "large" }) |size| {
+        for (.{ "rebuild", "one-cell", "text", "scroll" }) |variant| {
+            // `bench/scenes.md` defines `text` for the small grid only.
+            if (std.mem.eql(u8, size, "large") and std.mem.eql(u8, variant, "text")) continue;
+            for (.{ "styled", "plain" }) |style| units = units ++ .{&.{ "grid", size, variant, style }};
+        }
+    }
+    units = units ++ .{&.{"table"}};
+    for (.{ "cold", "warm", "unchanged" }) |variant| units = units ++ .{&.{ "paragraph", variant }};
+    for (.{ "apply", "class", "hover" }) |variant| units = units ++ .{&.{ "sheet", variant }};
+    break :units units ++ .{&.{"gradients"}};
+};
+
+/// How many processes of `count` the check runs at once. A count of
+/// instructions is the same however loaded the machine is.
+const check_jobs = 8;
+
+/// Measures the scene that `words` names, which is one of `check_units`,
+/// with a meter that reads no clock, and prints one line for each kind of
+/// frame it measured: the median instructions per frame, a space, and the
+/// scene's name in the baseline.
+fn count(gpa: std.mem.Allocator, io: Io, words: []const []const u8) !void {
+    var counter = Counter.init() catch |err|
+        fail("no counter of instructions could be opened ({t}), so there is nothing to count. Counting needs /proc/sys/kernel/perf_event_paranoid at 2 or lower, and a CPU or virtual machine that counts instructions.", .{err});
+    defer counter.deinit();
+    const meter: Samples.Meter = try .init(io, counter, .{ .is_timed = false });
+    if (!steady.isUnrandomized()) std.debug.print("zui-bench: address space randomization is on, so the count may move by whole pages\n", .{});
+
+    var buffer: [256]u8 = undefined;
+    var stdout = Io.File.stdout().writer(io, &buffer);
+    const out = &stdout.interface;
+    if (words.len == 0) fail("{s}", .{usage});
+    const kind = words[0];
+    if (std.mem.eql(u8, kind, "grid") and words.len == 4) {
+        const frames = check_frames.get(words[1]) orelse fail("{s}", .{usage});
+        var frames_text: [20]u8 = undefined;
+        var warmup_text: [20]u8 = undefined;
+        const args = Args.parse(&.{
+            words[1],
+            words[2],
+            std.mem.print(&frames_text, "{d}", .{frames}) catch unreachable,
+            std.mem.print(&warmup_text, "{d}", .{frames / 10}) catch unreachable,
+            words[3],
+        }) catch fail("{s}", .{usage});
+        const run = try measureGrid(gpa, io, args, meter);
+        try out.print("{d} grid {s} {s} {s}\n", .{ run.instructions.?.median, words[1], words[2], words[3] });
+    } else if (std.mem.eql(u8, kind, "table") and words.len == 1) {
+        const frames = check_frames.get("table").?;
+        var run = try table.measure(gpa, io, frames, frames / 10, meter);
+        defer run.deinit(gpa);
+        try out.print("{d} table inside\n", .{run.inside.samples.instructionSpread().?.median});
+        try out.print("{d} table past\n", .{run.past.samples.instructionSpread().?.median});
+    } else if (std.mem.eql(u8, kind, "paragraph") and words.len == 2) {
+        const variant = std.meta.stringToEnum(paragraph.Variant, words[1]) orelse fail("{s}", .{usage});
+        const frames = check_frames.get("paragraph").?;
+        const measured = try paragraph.measure(gpa, io, variant, frames, frames / 10, meter);
+        try out.print("{d} paragraph {t}\n", .{ measured.instructions.?.median, variant });
+    } else if (std.mem.eql(u8, kind, "sheet") and words.len == 2) {
+        const variant = std.meta.stringToEnum(sheet.Variant, words[1]) orelse fail("{s}", .{usage});
+        const frames = sheet.checkFrames(variant);
+        const measured = try sheet.measure(gpa, io, variant, frames, frames / 10, meter);
+        try out.print("{d} sheet {t}\n", .{ measured.instructions.?.median, variant });
+    } else if (std.mem.eql(u8, kind, "gradients") and words.len == 1) {
+        const frames = check_frames.get("gradients").?;
+        const moved = try gradients.measure(gpa, io, frames, frames / 10, meter);
+        try out.print("{d} gradients radius\n", .{moved.instructions.?.median});
+    } else fail("{s}", .{usage});
+    try out.flush();
+}
+
+/// Measures every scene of `check_units` in a process of its own, started
+/// as `steady` starts a measurement, `check_jobs` at a time, and returns
+/// the scenes in the order of the units.
+fn measureAll(io: Io, arena: std.mem.Allocator) ![]const Baseline.Scene {
+    steady.turnOffRandomization();
+    var environ_map: std.process.Environ.Map = .init(arena);
+    try steady.putEnviron(&environ_map);
+
+    var running: [check_jobs]std.process.Child = undefined;
+    var started: usize = 0;
+    var finished: usize = 0;
+    var scenes: std.ArrayList(Baseline.Scene) = .empty;
+    errdefer for (running[0 .. started - finished]) |*child| child.kill(io);
+    while (finished < check_units.len) {
+        while (started < check_units.len and started - finished < check_jobs) : (started += 1) {
+            const words = check_units[started];
+            const argv = try arena.alloc([]const u8, 2 + words.len);
+            argv[0] = steady.program_name;
+            argv[1] = "count";
+            @memcpy(argv[2..], words);
+            running[started % check_jobs] = try std.process.spawn(io, .{
+                .exe = steady.exe,
+                .argv = argv,
+                .environ_map = &environ_map,
+                .stdin = .ignore,
+                .stdout = .pipe,
+            });
+        }
+        const child = &running[finished % check_jobs];
+        var buffer: [256]u8 = undefined;
+        var reader = child.stdout.?.readerStreaming(io, &buffer);
+        const printed = try reader.interface.allocRemaining(arena, .limited(4096));
+        const term = try child.wait(io);
+        const unit = try std.mem.join(arena, " ", check_units[finished]);
+        finished += 1;
+        if (!term.eql(.success)) fail("`count {s}` {f}", .{ unit, term });
+        var lines = std.mem.tokenizeScalar(u8, printed, '\n');
+        while (lines.next()) |line| {
+            const space = std.mem.findScalar(u8, line, ' ') orelse fail("`count {s}` printed `{s}`", .{ unit, line });
+            try scenes.append(arena, .{
+                .name = line[space + 1 ..],
+                .instructions_per_frame = std.fmt.parseInt(u64, line[0..space], 10) catch fail("`count {s}` printed `{s}`", .{ unit, line }),
+            });
+        }
+    }
+    return scenes.items;
+}
+
 /// Measures the instructions per frame of every scene, compares them with
 /// the baseline at `baseline_path`, and fails the program when a scene
 /// costs more than the baseline allows. With `update_path`, it writes the
 /// new baseline there, as `update` says, and does not fail.
 fn check(gpa: std.mem.Allocator, io: Io, baseline_path: []const u8, update_path: ?[]const u8, update: Update) !void {
-    var counter = Counter.init() catch |err|
-        fail("no counter of instructions could be opened ({t}), so there is nothing to check. Counting needs /proc/sys/kernel/perf_event_paranoid at 2 or lower, and a CPU or virtual machine that counts instructions.", .{err});
-    defer counter.deinit();
-    const meter: Samples.Meter = try .init(io, counter, .{ .is_timed = false });
-
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    var scenes: std.ArrayList(Baseline.Scene) = .empty;
-    for ([_][]const u8{ "small", "large" }) |size| {
-        const frames = check_frames.get(size).?;
-        var frames_text: [20]u8 = undefined;
-        var warmup_text: [20]u8 = undefined;
-        for ([_][]const u8{ "rebuild", "one-cell", "text", "scroll" }) |variant| {
-            for ([_][]const u8{ "styled", "plain" }) |style| {
-                const args = Args.parse(&.{
-                    size,
-                    variant,
-                    std.mem.print(&frames_text, "{d}", .{frames}) catch unreachable,
-                    std.mem.print(&warmup_text, "{d}", .{frames / 10}) catch unreachable,
-                    style,
-                }) catch |err| switch (err) {
-                    error.NotImplemented => continue,
-                    error.Usage => unreachable,
-                };
-                const run = try measureGrid(gpa, io, args, meter);
-                try scenes.append(arena, .{
-                    .name = try arena.print("grid {s} {s} {s}", .{ size, variant, style }),
-                    .instructions_per_frame = run.instructions.?.median,
-                });
-            }
-        }
-    }
-    const table_frames = check_frames.get("table").?;
-    var table_run = try table.measure(gpa, io, table_frames, table_frames / 10, meter);
-    defer table_run.deinit(gpa);
-    try scenes.append(arena, .{ .name = "table inside", .instructions_per_frame = table_run.inside.samples.instructionSpread().?.median });
-    try scenes.append(arena, .{ .name = "table past", .instructions_per_frame = table_run.past.samples.instructionSpread().?.median });
-    const paragraph_frames = check_frames.get("paragraph").?;
-    for ([_]paragraph.Variant{ .cold, .warm, .unchanged }) |variant| {
-        const measured = try paragraph.measure(gpa, io, variant, paragraph_frames, paragraph_frames / 10, meter);
-        try scenes.append(arena, .{
-            .name = try arena.print("paragraph {t}", .{variant}),
-            .instructions_per_frame = measured.instructions.?.median,
-        });
-    }
-    for ([_]sheet.Variant{ .apply, .class, .hover }) |variant| {
-        const frames = sheet.checkFrames(variant);
-        const measured = try sheet.measure(gpa, io, variant, frames, frames / 10, meter);
-        try scenes.append(arena, .{
-            .name = try arena.print("sheet {t}", .{variant}),
-            .instructions_per_frame = measured.instructions.?.median,
-        });
-    }
-    const gradients_frames = check_frames.get("gradients").?;
-    const moved = try gradients.measure(gpa, io, gradients_frames, gradients_frames / 10, meter);
-    try scenes.append(arena, .{ .name = "gradients radius", .instructions_per_frame = moved.instructions.?.median });
-    const now: Baseline = .{ .zig_version = builtin.zig_version_string, .cpu = builtin.cpu.model.name, .scenes = scenes.items };
+    const now: Baseline = .{ .zig_version = builtin.zig_version_string, .cpu = builtin.cpu.model.name, .scenes = try measureAll(io, arena) };
 
     const baseline = try loadBaseline(gpa, io, arena, baseline_path);
     var out_buffer: [4096]u8 = undefined;
@@ -397,6 +473,7 @@ test {
     _ = grid;
     _ = paragraph;
     _ = sheet;
+    _ = steady;
     _ = table;
 }
 

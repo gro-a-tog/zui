@@ -24,6 +24,7 @@ const cascade = @import("css/cascade.zig");
 const classes = @import("css/classes.zig");
 const desktop = @import("desktop.zig");
 const geometry = @import("geometry.zig");
+const hud = @import("hud/root.zig");
 const image = @import("image.zig");
 const inherit = @import("inherit.zig");
 const input = @import("input.zig");
@@ -245,6 +246,9 @@ pub const FrameStats = struct {
     /// Tapes laid out. A view that is measured and then given another size
     /// counts twice.
     layouts: u32 = 0,
+    /// Elements those layouts placed, each as often as its tape was laid
+    /// out.
+    elements_laid_out: u32 = 0,
     /// Segments painted.
     segments_painted: u32 = 0,
     /// Segments placed, which is what composing cost.
@@ -565,6 +569,14 @@ fn followPicked(core: *Self) void {
 /// window's text. It is a parameter and not a field, because its type
 /// depends on the backend and this struct does not.
 pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
+    return core.updateMarked(system, {});
+}
+
+/// As `update`, and marks the end of the bodies, of layout and of paint on
+/// `stages`, a pointer to a `hud.Stages` that the frame overlay began, or
+/// on nothing when it is `{}`, which compiles every mark out. What follows
+/// paint is compose's, until the caller marks it.
+pub fn updateMarked(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).Error!bool {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "update" });
     defer zone.end();
     core.stats = .{};
@@ -581,28 +593,35 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     core.frame +%= 1;
     if (core.views.items(.dirty)[root].render) {
         try core.render();
+        markStage(stages, .declare);
         if (core.has_kept) {
             if (core.keepScene(patched)) |is_changed| return is_changed;
         }
     }
     core.is_stale = true;
     if (core.frame == 1) trace.mark("body");
+    markStage(stages, .declare);
     try core.layoutRoot(system);
     if (core.frame == 1) trace.mark("layout");
     if (core.overlays.is_active) {
         @branchHint(.unlikely);
         try Layer.sync(core);
     }
+    markStage(stages, .layout);
     try core.paint(system);
     if (core.frame == 1) trace.mark("paint");
+    markStage(stages, .paint);
     // A virtual list that paint found taller, or scrolled while it
     // rendered, declares the rows it shows now. Should it still lack rows,
     // the next frame tries again.
     if (core.views.items(.dirty)[root].render) {
         try core.render();
+        markStage(stages, .declare);
         _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
         if (core.overlays.is_active) try Layer.sync(core);
+        markStage(stages, .layout);
         try core.paint(system);
+        markStage(stages, .paint);
     }
     // An element may have moved out from under the pointer, and paint left
     // every element at rest.
@@ -623,6 +642,11 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     core.takePending();
     core.is_stale = false;
     return true;
+}
+
+/// Marks the end of `stage` on `stages`, as `updateMarked` takes them.
+inline fn markStage(stages: anytype, stage: hud.Stages.Stage) void {
+    if (@TypeOf(stages) != void) stages.mark(stage);
 }
 
 /// Lays out the root view in the window, and then what the sheet's
@@ -1247,6 +1271,7 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
     views.items(.space)[index] = .{ .width = width, .height = height };
     views.items(.size)[index] = size;
     core.stats.layouts += 1;
+    core.stats.elements_laid_out += @intCast(nodes.len);
 
     // A slot's height is final only now, and `viewSize` never hears it.
     const rects = nodes.items(.rect);
@@ -1306,6 +1331,7 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
     views.items(.space)[index] = .{ .width = width, .height = height };
     views.items(.size)[index] = size;
     core.stats.layouts += 1;
+    core.stats.elements_laid_out += @intCast(nodes.len);
 
     const rects = nodes.items(.rect);
     const layouts = nodes.items(.layout);
@@ -1773,8 +1799,16 @@ pub fn Window(comptime Backend: type) type {
         /// was. Counted where a frame draws nothing, so that a frame that
         /// draws pays nothing for it.
         undrawn_frames: u64 = 0,
+        /// The frame overlay, once it was first shown, on a window whose
+        /// renderer presents to a screen. A window whose renderer presents
+        /// nothing compiles it out, and so do the benchmark's.
+        hud: if (has_hud) ?*hud.Overlay else void = if (has_hud) null else {},
 
         const Provider = backend.AccessibilityProvider(Backend);
+
+        /// Whether the window can show the frame overlay: its renderer
+        /// presents to a screen, as `backend.takePresent` asks.
+        const has_hud = std.meta.hasFn(Backend.Renderer, "takePresent");
 
         /// Whether a tool may ever listen. A window on a backend with no
         /// provider compiles every accessibility step out.
@@ -1873,7 +1907,31 @@ pub fn Window(comptime Backend: type) type {
             window.renderer.deinit();
             window.text.deinit(window.core.gpa);
             window.core.deinit();
+            // The core allocated through the overlay's counter to its end.
+            if (has_hud) if (window.hud) |overlay| overlay.destroy();
             window.* = undefined;
+        }
+
+        /// Shows the frame overlay over the window's top right corner, or
+        /// hides it, from the next frame on, which runs no body. The first
+        /// show makes it, and from then on the window allocates through its
+        /// counter. On a window that cannot show it, this does nothing.
+        pub fn setOverlay(window: *@This(), is_shown: bool) Allocator.Error!void {
+            if (!has_hud) return;
+            const overlay = window.hud orelse made: {
+                if (!is_shown) return;
+                const made = try hud.Overlay.create(&window.core);
+                window.hud = made;
+                break :made made;
+            };
+            overlay.setShown(&window.core, is_shown);
+        }
+
+        /// Whether the frame overlay shows.
+        pub fn isOverlayShown(window: *const @This()) bool {
+            if (!has_hud) return false;
+            const overlay = window.hud orelse return false;
+            return overlay.is_shown;
         }
 
         /// Says that app state changed. The next frame runs the root's body,
@@ -1965,6 +2023,7 @@ pub fn Window(comptime Backend: type) type {
         /// hands over every event, and calls `frame` when the platform says
         /// it is ready for one.
         pub fn dispatch(window: *@This(), event: input.Event) !void {
+            if (has_hud and try window.dispatchHud(event)) return;
             const core = &window.core;
             const press = core.keyboard.takePress();
             switch (event) {
@@ -2007,8 +2066,26 @@ pub fn Window(comptime Backend: type) type {
                 .drag_over => |over| try Pointer.dragOver(core, over.position, over.offer),
                 .drag_leave => try Pointer.dragLeave(core),
                 .drop => |dropped| try Pointer.drop(core, dropped),
-                .frame_ready, .close_requested => {},
+                .frame_ready, .close_requested, .presented => {},
             }
+        }
+
+        /// Hands the frame overlay what it reads of `event`: the time of an
+        /// input, and when a frame reached the screen. Returns whether
+        /// `event` was a press of `hud.toggle`, which shows or hides the
+        /// overlay and which no view hears.
+        fn dispatchHud(window: *@This(), event: input.Event) Allocator.Error!bool {
+            switch (event) {
+                .key => |key| if (std.meta.eql(key.keystroke, hud.toggle)) {
+                    if (key.pressed and !key.repeat) try window.setOverlay(!window.isOverlayShown());
+                    return true;
+                },
+                .presented => |presented| if (window.hud) |overlay| overlay.notePresented(presented),
+                else => {},
+            }
+            const overlay = window.hud orelse return false;
+            if (overlay.is_shown and hud.Overlay.isInput(event)) overlay.noteInput(.now(window.core.io, .awake));
+            return false;
         }
 
         /// Runs the views that the wakes `drained` from the window's queue
@@ -2122,6 +2199,7 @@ pub fn Window(comptime Backend: type) type {
         /// the frame draws nothing, which `undrawn_frames` counts.
         pub fn needsFrame(window: *const @This()) bool {
             if (speaks and window.providerWaits()) return true;
+            if (has_hud) if (window.hud) |overlay| if (overlay.is_dirty) return true;
             return window.core.needsFrame();
         }
 
@@ -2130,20 +2208,41 @@ pub fn Window(comptime Backend: type) type {
         /// window, the frame first runs the actions it asked for, and ends
         /// by telling it what changed.
         pub fn frame(window: *@This()) !void {
+            if (has_hud) if (window.hud) |overlay| if (overlay.is_shown or overlay.is_dirty) return window.frameWith(overlay);
+            return window.frameWith({});
+        }
+
+        /// The frame `frame` draws, measured by `overlay` and with its
+        /// panel over it, or with neither when `overlay` is `{}`, which
+        /// compiles both out. Inline, so that a frame with no overlay is
+        /// the frame it was before the overlay.
+        inline fn frameWith(window: *@This(), overlay: anytype) !void {
             const zone = trace.Zone.begin(.{ .src = @src(), .name = "frame" });
             defer zone.end();
             const core = &window.core;
+            const has_overlay = @TypeOf(overlay) != void;
+            if (has_overlay) overlay.begin(hud.Overlay.gpuNanosecondsOf(&window.renderer));
             if (comptime countsUploads(Backend.Renderer)) window.records_uploaded = 0;
             if (speaks) try window.readProvider();
-            if (!try core.update(&window.text)) {
+            const is_changed = try core.updateMarked(&window.text, if (has_overlay) &overlay.stages else {});
+            // A panel whose numbers changed draws over a scene that did not.
+            if (!is_changed and !(has_overlay and overlay.is_dirty)) {
                 window.undrawn_frames += 1;
                 if (speaks) try window.updateProvider();
                 return;
+            }
+            if (has_overlay) {
+                if (is_changed) {
+                    overlay.stages.mark(.compose);
+                    overlay.measure(core);
+                }
+                try overlay.compose(core, &window.text);
             }
             window.renderer.draw(&core.scene) catch |err| {
                 core.is_stale = true;
                 return err;
             };
+            if (has_overlay) overlay.noteDrawn(.now(core.io, .awake));
             if (comptime countsUploads(Backend.Renderer)) window.records_uploaded = @intCast(window.renderer.stats.records_uploaded);
             if (comptime countsUploads(Backend.Renderer)) trace.plot("frame.records_uploaded", window.records_uploaded);
             trace.plotFields("frame", core.stats);
@@ -2490,7 +2589,7 @@ test "a frame with nothing marked draws nothing" {
     window.invalidate();
     try window.frame();
     try testing.expectEqual(2, window.renderer.draws);
-    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 1 }, window.core.stats);
+    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .elements_laid_out = 5, .segments_painted = 1, .placements = 1 }, window.core.stats);
 }
 
 /// Rows of cells. Each row is a view, and a row's props carry the revision
@@ -2534,7 +2633,7 @@ test "a frame runs, lays out and paints only the views whose props changed" {
     var window: TestWindow = try .init(gpa, testing.io, Table, .{ .data = &data }, .{ .size = .{ .w = 120, .h = 100 } });
     defer window.deinit();
     try window.frame();
-    try testing.expectEqual(FrameStats{ .views_rendered = 4, .layouts = 4, .segments_painted = 4, .placements = 3 }, window.core.stats);
+    try testing.expectEqual(FrameStats{ .views_rendered = 4, .layouts = 4, .elements_laid_out = 13, .segments_painted = 4, .placements = 3 }, window.core.stats);
     try testing.expectEqual(9, window.renderer.count());
 
     const segments = window.core.scene.segments.items;
@@ -2543,7 +2642,7 @@ test "a frame runs, lays out and paints only the views whose props changed" {
     revisions[1] += 1;
     window.invalidate();
     try window.frame();
-    try testing.expectEqual(FrameStats{ .views_rendered = 2, .layouts = 2, .segments_painted = 2, .placements = 3 }, window.core.stats);
+    try testing.expectEqual(FrameStats{ .views_rendered = 2, .layouts = 2, .elements_laid_out = 7, .segments_painted = 2, .placements = 3 }, window.core.stats);
     try testing.expectEqual(before[0], segments[1].generation);
     try testing.expect(before[1] != segments[2].generation);
     try testing.expectEqual(before[2], segments[3].generation);
@@ -2729,7 +2828,7 @@ test "a view whose first element fills takes the height its slot ends up with" {
     // A second frame finds the view laid out in that height already.
     window.invalidate();
     try window.frame();
-    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 2 }, window.core.stats);
+    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .elements_laid_out = 4, .segments_painted = 1, .placements = 2 }, window.core.stats);
 }
 
 /// A view in a slot that takes the height its column leaves, whose root

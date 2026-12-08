@@ -78,6 +78,17 @@ zui exists to build a frame faster than gpui. Three rules keep it so.
   limits the result. One run is a ballpark, and say so. A claim about
   instructions covers every scene, since a change can leave one scene alone
   and slow another.
+- **Name what moved a count.** When a scene costs more, or a commit raises
+  the baseline, run `bench/compare.py` on the commit before and the commit
+  after: it builds each, runs the scenes under callgrind, and prints each
+  function's instructions per frame on both sides, sorted by how much its
+  own count changed. `--patch` sets a commit against itself with a patch
+  applied. Name the functions it puts first in the report or the commit.
+  `bench/steady.py` shows that each scene counts the same however it is
+  run, `bench/latency.py` times a click to the screen on zui and on gpui,
+  and Ctrl+Shift+F12 lays the cost of each frame over a running window. No
+  check runs them, since they take minutes and need valgrind, Rust or a
+  compositor, so using them is a judgment call.
 
 ## Interfaces, C, and libraries
 

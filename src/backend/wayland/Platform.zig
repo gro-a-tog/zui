@@ -89,6 +89,7 @@ test {
     _ = @import("InputMethod.zig");
     _ = @import("Outputs.zig");
     _ = @import("Popup.zig");
+    _ = @import("Presentation.zig");
     _ = @import("Region.zig");
     _ = @import("Seat.zig");
     _ = @import("Selections.zig");

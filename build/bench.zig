@@ -75,6 +75,22 @@ fn addWindows(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step)
         b.step(window.step, description).dependOn(&b.addInstallArtifact(exe, .{}).step);
     }
 
+    // The window of the small grid that changes a cell at each click,
+    // whose latency `bench/latency.py` times beside gpui's.
+    const click = b.addExecutable(.{
+        .name = "bench-window-click",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/zui/click.zig"),
+            .target = zui.resolved_target.?,
+            .optimize = zui.optimize.?,
+            .imports = &.{
+                .{ .name = "zui", .module = zui },
+                .{ .name = "native", .module = native },
+            },
+        }),
+    });
+    b.step("bench-window-click", "Build the window of the small grid that changes a cell at each click into zig-out/bin, which bench/latency.py builds with -Doptimize=fast").dependOn(&b.addInstallArtifact(click, .{}).step);
+
     for ([_][]const u8{ "fit", "Report" }) |name| {
         const tests = b.addTest(.{
             .name = b.fmt("zui-bench-{s}", .{name}),
