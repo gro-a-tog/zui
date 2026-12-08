@@ -129,6 +129,8 @@ const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const firsts_cascade = @import("typographic.zig");
 const classes = @import("../classes.zig");
+const color_scheme = @import("../color_scheme.zig");
+const css_color = @import("../color.zig");
 const geometry = @import("../../geometry.zig");
 const hit = @import("../../hit.zig");
 const inherit = @import("../../inherit.zig");
@@ -1096,8 +1098,9 @@ pub fn noteEnvironment(styles: *Styles, core: *Core) void {
         styles.restyleReached(core) catch core.invalidate(Core.root);
     }
     // A container query unit with no container measures the window, which
-    // needs no layout to know, and so does a viewport length.
-    if (styles.rules.scaled.len != 0 or styles.rules.has_viewport) _ = styles.requeryElements(core) catch core.invalidate(Core.root);
+    // needs no layout to know, and so does a viewport length, and a color
+    // that the preferred scheme or the accent picks.
+    if (styles.rules.scaled.len != 0 or styles.rules.has_viewport or styles.rules.has_scheme) _ = styles.requeryElements(core) catch core.invalidate(Core.root);
     styles.takeInMotions(core) catch core.invalidate(Core.root);
 }
 
@@ -1212,6 +1215,13 @@ fn requeryElements(styles: *Styles, core: *Core) Allocator.Error!bool {
     return has_restyled;
 }
 
+/// `hash` with what a color that follows the preferences reads of them:
+/// the color scheme the user prefers and the accent color.
+fn schemeHash(hash: u64, preferences: query.Preferences) u64 {
+    const accent = preferences.accent_color orelse Color.transparent;
+    return std.hash.Wyhash.hash(hash, &.{ @backingInt(preferences.color_scheme), @intFromBool(preferences.accent_color != null), accent.r, accent.g, accent.b, accent.a });
+}
+
 /// The size of the content box of element `node` of `tape` at its last
 /// layout: its box less its border and padding.
 fn contentSize(tape: *const Tape, node: u32) geometry.Size {
@@ -1237,11 +1247,14 @@ const Opened = struct {
     /// Whether an open one has a contextual value that may need the size
     /// of the window.
     needs_viewport: bool = false,
+    /// Whether an open one has a contextual value that may need the color
+    /// scheme the user prefers or the accent color.
+    needs_scheme: bool = false,
 
-    /// Whether a change of a container's size, or of the window's, may
-    /// change what they give the element.
+    /// Whether a change of a container's size, of the window's, or of the
+    /// preferences may change what they give the element.
     fn isQueried(opened: Opened) bool {
-        return opened.is_queried or opened.has_units or opened.needs_viewport;
+        return opened.is_queried or opened.has_units or opened.needs_viewport or opened.needs_scheme;
     }
 };
 
@@ -1250,6 +1263,7 @@ const Opened = struct {
 fn queryHash(core: *const Core, element: tree.Element, opened: Opened) u64 {
     var hash = hashOf(opened.entries);
     if (opened.needs_viewport) hash = std.hash.Wyhash.hash(hash, std.mem.asBytes(&core.scene.viewport));
+    if (opened.needs_scheme) hash = schemeHash(hash, core.preferences);
     if (!opened.has_units) return hash;
     return std.hash.Wyhash.hash(hash, std.mem.asBytes(&unitsOf(core, element).sizes));
 }
@@ -1281,13 +1295,14 @@ fn unitsOf(core: *const Core, element: tree.Element) query.Units {
 /// hold until the next call. A sheet with no gate opens them all.
 fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32) Allocator.Error!Opened {
     const gates = &styles.rules.gates;
-    if (gates.gates.len == 0) return .{ .entries = entries, .has_units = styles.hasUnits(entries), .needs_viewport = styles.needsViewport(entries) };
+    if (gates.gates.len == 0) return .{ .entries = entries, .has_units = styles.hasUnits(entries), .needs_viewport = styles.needsViewport(entries), .needs_scheme = styles.needsScheme(entries) };
     styles.open.clearRetainingCapacity();
     try styles.open.ensureTotalCapacity(core.gpa, entries.len);
     var finder: Finder = .{ .styles = styles, .core = core, .element = element };
     var reach: u64 = 0;
     var has_units = false;
     var needs_viewport = false;
+    var needs_scheme = false;
     for (entries) |entry| {
         const gate = styles.rules.gateOf(entry);
         if (gate != query.Gates.none) {
@@ -1296,9 +1311,20 @@ fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []
         }
         has_units = has_units or styles.rules.hasScaled(entry);
         needs_viewport = needs_viewport or styles.rules.needsViewport(entry);
+        needs_scheme = needs_scheme or styles.rules.needsScheme(entry);
         styles.open.appendAssumeCapacity(entry);
     }
-    return .{ .entries = styles.open.items, .reach = reach, .is_queried = finder.has_asked, .has_units = has_units, .needs_viewport = needs_viewport };
+    return .{ .entries = styles.open.items, .reach = reach, .is_queried = finder.has_asked, .has_units = has_units, .needs_viewport = needs_viewport, .needs_scheme = needs_scheme };
+}
+
+/// Whether one of `entries` has a contextual value that may need the color
+/// scheme the user prefers or the accent color.
+fn needsScheme(styles: *const Styles, entries: []const u32) bool {
+    if (!styles.rules.has_scheme) return false;
+    for (entries) |entry| {
+        if (styles.rules.needsScheme(entry)) return true;
+    }
+    return false;
 }
 
 /// Whether one of `entries` has a contextual value that may need the size
@@ -2838,6 +2864,9 @@ pub const Parent = struct {
     font_size: ?f32 = null,
     line_height: ?f32 = null,
     own_color: ?Color = null,
+    /// The element's used color scheme, once a contextual value asked for
+    /// it.
+    scheme: ?css_color.Scheme = null,
     /// The first allocation that failed while a contextual value was
     /// computed, after which each one applies nothing. The caller returns
     /// it.
@@ -2882,7 +2911,12 @@ pub const Parent = struct {
         const styles = parent.styles orelse return null;
         if (parent.failure != null) return null;
         const index = value & ~Rules.contextual_value;
-        const context = parent.contextOf(styles, rules.contextual[index].property);
+        var context = parent.contextOf(styles, rules.contextual[index].property);
+        const needs = rules.contextual[index].needs;
+        if (needs.contains(.scheme) or needs.contains(.customs)) {
+            context.scheme = parent.schemeOf(styles);
+            context.accent = parent.core.preferences.accent_color;
+        }
         const outcome = styles.resolver.resolve(parent.core.gpa, rules, &styles.customs, index, context) catch |err| {
             parent.failure = err;
             return null;
@@ -2923,6 +2957,23 @@ pub const Parent = struct {
             .color = if (property == .color) around.color else parent.own_color orelse around.color,
             .customs = parent.customs,
         };
+    }
+
+    /// The element's used color scheme: what its `color-scheme`, which
+    /// goes with its custom properties (`Rules.isColorScheme`), offers of
+    /// the scheme the user prefers.
+    fn schemeOf(parent: *Parent, styles: *const Styles) css_color.Scheme {
+        if (parent.scheme) |known| return known;
+        const preferred: css_color.Scheme = switch (parent.core.preferences.color_scheme) {
+            .light => .light,
+            .dark => .dark,
+        };
+        const source = styles.customs.sourceOf(styles.rules.sheet.source);
+        const scheme: css_color.Scheme = for (styles.customs.get(parent.customs)) |property| {
+            if (tokenizer.eqlKeyword(property.name, "color-scheme")) break color_scheme.used(property.value orelse &.{}, source, preferred);
+        } else .light;
+        parent.scheme = scheme;
+        return scheme;
     }
 
     fn units(parent: *Parent) query.Units {

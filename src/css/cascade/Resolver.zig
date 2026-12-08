@@ -6,8 +6,10 @@
 //! what it needs, as a computed value absolutizes its units (css-cascade-5
 //! §computed, css-values-4 §calc-computed-value): each font-relative and
 //! viewport length becomes pixels, `currentcolor` the element's color, a
-//! percentage of a font size pixels, and each `var()` the element's custom
-//! property, which `Customs` substitutes. What results reads as any other
+//! system color the color of the element's color scheme, `light-dark()`
+//! the color of its two that the scheme picks, a percentage of a font size
+//! pixels, and each `var()` the element's custom property, which `Customs`
+//! substitutes. What results reads as any other
 //! value, by `css.compile` from a sheet of one class, so that it means what
 //! the same value written out means. A `var()` whose custom property is
 //! guaranteed-invalid, or that makes a value the property does not take,
@@ -40,7 +42,9 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const classes = @import("../classes.zig");
+const css_color = @import("../color.zig");
 const Sheet = @import("../Sheet.zig");
+const system_colors = @import("../system_colors.zig");
 const tokenizer = @import("../tokenizer.zig");
 const css_values = @import("../values.zig");
 const geometry = @import("../../geometry.zig");
@@ -128,6 +132,11 @@ pub const Context = struct {
     /// `color`.
     color: Color,
     customs: Customs.Map,
+    /// The element's used color scheme, which picks the system colors and
+    /// the color of `light-dark()`.
+    scheme: css_color.Scheme = .light,
+    /// The accent color the desktop names, which `AccentColor` takes.
+    accent: ?Color = null,
 };
 
 pub fn deinit(resolver: *Resolver, gpa: Allocator) void {
@@ -288,6 +297,10 @@ fn digestOf(source: []const u8, tokens: []const Token, needs: Rules.Needs, conte
         }
     }
     if (needs.contains(.color)) hasher.update(&.{ context.color.r, context.color.g, context.color.b, context.color.a });
+    if (needs.contains(.scheme)) {
+        const accent = context.accent orelse Color.transparent;
+        hasher.update(&.{ @backingInt(context.scheme), @intFromBool(context.accent != null), accent.r, accent.g, accent.b, accent.a });
+    }
     if (needs.contains(.customs)) {
         for (tokens) |token| {
             hasher.update(&.{@backingInt(token.tag)});
@@ -353,10 +366,21 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, source: []cons
 /// of its font.
 fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, context: Context) std.Io.Writer.Error!bool {
     const declaration = sheet.declarations[contextual.declaration];
-    const units: css_values.Context = .{ .font = context.font, .root = context.root, .viewport = context.viewport };
-    const is_font_percent = contextual.property == .font_size or contextual.property == .line_height;
     try writer.print(".d {{ {s}: ", .{sheet.propertyName(declaration)});
-    for (tokens) |token| {
+    if (!try writeValue(writer, source, contextual.property, tokens, context)) return false;
+    try writer.writeAll(" }\n\x00");
+    return true;
+}
+
+/// Writes `tokens`, which point into `source`, as `write` does the value
+/// of `property`. The color of `light-dark()` that the element's scheme
+/// picks is written in its place, with what it needs in turn put in place.
+fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Property, tokens: []const Token, context: Context) std.Io.Writer.Error!bool {
+    const units: css_values.Context = .{ .font = context.font, .root = context.root, .viewport = context.viewport };
+    const is_font_percent = property == .font_size or property == .line_height;
+    var i: usize = 0;
+    while (i < tokens.len) : (i += 1) {
+        const token = tokens[i];
         const raw = token.loc.slice(source);
         switch (token.tag) {
             .dimension => if (css_values.Numeric.fromToken(token, source)) |numeric| {
@@ -371,10 +395,12 @@ fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contex
                 continue;
             },
             .ident => if (tokenizer.eqlKeyword(raw, "currentcolor")) {
-                const c = context.color;
-                try writer.print("#{x:0>2}{x:0>2}{x:0>2}{x:0>2}", .{ c.r, c.g, c.b, c.a });
+                try writeColor(writer, context.color);
                 continue;
-            } else if (contextual.property == .font_size) {
+            } else if (css_color.systemColor(raw)) |system| {
+                try writeColor(writer, system_colors.palette(context.scheme, context.accent).get(system));
+                continue;
+            } else if (property == .font_size) {
                 // A ratio of 1.2 between sizes, as css-fonts-4
                 // §relative-size-value suggests and WebKit takes.
                 const size = context.font.size;
@@ -387,6 +413,14 @@ fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contex
                     continue;
                 }
             },
+            .function => if (tokenizer.eqlKeyword(raw[0 .. raw.len - 1], "light-dark")) {
+                if (lightDarkArguments(tokens, i)) |arguments| {
+                    const chosen = if (context.scheme == .light) arguments.light else arguments.dark;
+                    if (!try writeValue(writer, source, property, tokens[chosen.start..chosen.end], context)) return false;
+                    i = arguments.end;
+                    continue;
+                }
+            },
             .whitespace => {
                 try writer.writeByte(' ');
                 continue;
@@ -395,8 +429,36 @@ fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contex
         }
         try writer.writeAll(raw);
     }
-    try writer.writeAll(" }\n\x00");
     return true;
+}
+
+fn writeColor(writer: *std.Io.Writer, c: Color) std.Io.Writer.Error!void {
+    try writer.print("#{x:0>2}{x:0>2}{x:0>2}{x:0>2}", .{ c.r, c.g, c.b, c.a });
+}
+
+/// Where the two arguments of the `light-dark()` whose name is at `open`
+/// lie in `tokens`, and the index of the `)` that closes it, or null when
+/// it has no comma at its top, which leaves it for the color parser to
+/// refuse.
+fn lightDarkArguments(tokens: []const Token, open: usize) ?struct { light: Sheet.Range, dark: Sheet.Range, end: usize } {
+    var depth: usize = 0;
+    var comma: ?usize = null;
+    var i = open + 1;
+    while (i < tokens.len) : (i += 1) switch (tokens[i].tag) {
+        .function, .l_paren, .l_bracket, .l_brace => depth += 1,
+        .r_paren, .r_bracket, .r_brace => {
+            if (depth == 0) {
+                const at = comma orelse return null;
+                return .{ .light = .{ .start = @intCast(open + 1), .end = @intCast(at) }, .dark = .{ .start = @intCast(at + 1), .end = @intCast(i) }, .end = i };
+            }
+            depth -= 1;
+        },
+        .comma => if (depth == 0 and comma == null) {
+            comma = i;
+        },
+        else => {},
+    };
+    return null;
 }
 
 /// What the class of `compiled` sets `property` to: what it read of its

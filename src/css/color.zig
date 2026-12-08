@@ -1,9 +1,14 @@
-//! Every color that CSS Color Level 4 writes, and `color-mix()` of CSS Color
+//! Every color that CSS Color Level 4 writes, and `color-mix()`, the
+//! relative color syntax, `light-dark()` and `contrast-color()` of CSS Color
 //! Level 5, parsed and converted to zui's `Color` as css-color-4 converts a
 //! color to sRGB (§color-conversion): through linear light and CIE XYZ, with
 //! the Bradford adaptation between the D50 and D65 white points, by the
 //! matrices of its sample code (§color-conversion-code). Section names
 //! below are css-color-4's unless css-color-5 is named.
+//!
+//! A color that needs what only an element knows, its `color`, its color
+//! scheme or the palette of the system colors, parses as `Parsed.context`
+//! until a `Context` gives it, and `system_colors.zig` makes the palettes.
 //!
 //! A color sRGB cannot show is mapped into its gamut by `color.Oklab.toColor`,
 //! zui's gamut mapping: the binary search of §css-gamut-mapping in Oklch,
@@ -212,12 +217,20 @@ pub const Absolute = struct {
 };
 
 /// What a color that is not absolute needs: the element's `color` for
-/// `currentcolor`, and the colors of the scheme for the system colors.
+/// `currentcolor`, the colors of the scheme for the system colors, and the
+/// scheme itself for `light-dark()`.
 pub const Context = struct {
     /// The used value of the element's `color` property.
     current: ?Absolute = null,
     system: ?*const System = null,
+    /// The element's used color scheme (css-color-adjust-1
+    /// §color-scheme-prop).
+    scheme: ?Scheme = null,
 };
+
+/// The color schemes that `light-dark()` and the system colors choose
+/// between.
+pub const Scheme = enum(u1) { light, dark };
 
 /// The colors of a color scheme's system colors.
 pub const System = std.EnumArray(SystemColor, Color);
@@ -275,6 +288,7 @@ pub fn parse(r: *Reader, context: Context) ?Parsed {
         .function => {
             const name = r.functionName(token);
             const function = colorFunction(name) orelse return null;
+            if (function.isRelative() and r.isKeyword("from")) return relative(r, function, context);
             return switch (function) {
                 .rgb, .rgba => .{ .absolute = rgb(r) orelse return null },
                 .hsl, .hsla => .{ .absolute = hsl(r) orelse return null },
@@ -285,6 +299,8 @@ pub fn parse(r: *Reader, context: Context) ?Parsed {
                 .oklch => .{ .absolute = cylindrical(r, .oklch) orelse return null },
                 .color => .{ .absolute = predefined(r) orelse return null },
                 .color_mix => mix(r, context),
+                .light_dark => lightDark(r, context),
+                .contrast_color => contrastColor(r, context),
             };
         },
         else => return null,
@@ -301,7 +317,44 @@ pub fn parseColor(r: *Reader, context: Context) ?Color {
     };
 }
 
-const ColorFunction = enum { rgb, rgba, hsl, hsla, hwb, lab, lch, oklab, oklch, color, color_mix };
+const ColorFunction = enum {
+    rgb,
+    rgba,
+    hsl,
+    hsla,
+    hwb,
+    lab,
+    lch,
+    oklab,
+    oklch,
+    color,
+    color_mix,
+    light_dark,
+    contrast_color,
+
+    /// Whether it takes the relative syntax of css-color-5 §relative-colors.
+    fn isRelative(function: ColorFunction) bool {
+        return switch (function) {
+            .color_mix, .light_dark, .contrast_color => false,
+            else => true,
+        };
+    }
+
+    /// The space whose components it writes, or null for `color()`, which
+    /// names its space.
+    fn space(function: ColorFunction) ?Space {
+        return switch (function) {
+            .rgb, .rgba => .srgb,
+            .hsl, .hsla => .hsl,
+            .hwb => .hwb,
+            .lab => .lab,
+            .lch => .lch,
+            .oklab => .oklab,
+            .oklch => .oklch,
+            .color, .color_mix, .light_dark, .contrast_color => null,
+        };
+    }
+};
 
 fn colorFunction(raw: []const u8) ?ColorFunction {
     inline for (@typeInfo(ColorFunction).@"enum".field_names) |field| {
@@ -511,7 +564,7 @@ fn named(raw: []const u8) ?u24 {
 
 /// The system color a keyword names, with each deprecated system color as
 /// the system color §deprecated-system-colors maps it to.
-fn systemColor(raw: []const u8) ?SystemColor {
+pub fn systemColor(raw: []const u8) ?SystemColor {
     var buffer: [20]u8 = undefined;
     const name = lowercase(raw, &buffer) orelse return null;
     const deprecated = .{
@@ -617,13 +670,7 @@ fn rgb(r: *Reader) ?Absolute {
         alpha = modernAlpha(r) orelse return null;
     }
     if (!r.isClose()) return null;
-    var color: Absolute = .{ .space = .srgb, .components = undefined, .alpha = alphaOf(alpha) };
-    for (channels, &color.components, color.missing[0..3]) |given, *c, *is_missing| {
-        c.* = std.math.clamp(given.scaled(255), 0, 255) / 255;
-        is_missing.* = given == .none;
-    }
-    color.missing[3] = alpha == .none;
-    return color;
+    return build(.srgb, false, channels, alpha);
 }
 
 /// `hsl()` and `hsla()` (§the-hsl-notation): the legacy syntax takes
@@ -646,49 +693,27 @@ fn hsl(r: *Reader) ?Absolute {
         alpha = modernAlpha(r) orelse return null;
     }
     if (!r.isClose()) return null;
-    var color: Absolute = .init(.hsl, hue(h), @max(0, s.scaled(100)), l.scaled(100), alphaOf(alpha));
-    color.missing = .{ h == .none, s == .none, l == .none, alpha == .none };
-    return color;
+    return build(.hsl, false, .{ h, s, l }, alpha);
 }
 
 /// `hwb()`, `lch()` and `oklch()`: a hue, and two components whose
 /// percentages are of the ranges §the-hwb-notation and §specifying-lab-lch
 /// give.
 fn cylindrical(r: *Reader, space: Space) ?Absolute {
-    if (space == .hwb) {
-        const h = component(r, .hue, true) orelse return null;
-        const w = component(r, .number_percentage, true) orelse return null;
-        const b = component(r, .number_percentage, true) orelse return null;
-        const alpha = modernAlpha(r) orelse return null;
-        if (!r.isClose()) return null;
-        var color: Absolute = .init(.hwb, hue(h), w.scaled(100), b.scaled(100), alphaOf(alpha));
-        color.missing = .{ h == .none, w == .none, b == .none, alpha == .none };
-        return color;
-    }
-    const l = component(r, .number_percentage, true) orelse return null;
-    const c = component(r, .number_percentage, true) orelse return null;
-    const h = component(r, .hue, true) orelse return null;
+    var c: [3]Component = undefined;
+    for (&c, 0..) |*slot, i| slot.* = component(r, if (space.hueIndex() == i) .hue else .number_percentage, true) orelse return null;
     const alpha = modernAlpha(r) orelse return null;
     if (!r.isClose()) return null;
-    const full_l: f64 = if (space == .lch) 100 else 1;
-    const full_c: f64 = if (space == .lch) 150 else 0.4;
-    var color: Absolute = .init(space, std.math.clamp(l.scaled(full_l), 0, full_l), @max(0, c.scaled(full_c)), hue(h), alphaOf(alpha));
-    color.missing = .{ l == .none, c == .none, h == .none, alpha == .none };
-    return color;
+    return build(space, false, c, alpha);
 }
 
 /// `lab()` and `oklab()` (§specifying-lab-lch, §specifying-oklab-oklch).
 fn rectangular(r: *Reader, space: Space) ?Absolute {
-    const l = component(r, .number_percentage, true) orelse return null;
-    const a = component(r, .number_percentage, true) orelse return null;
-    const b = component(r, .number_percentage, true) orelse return null;
+    var c: [3]Component = undefined;
+    for (&c) |*slot| slot.* = component(r, .number_percentage, true) orelse return null;
     const alpha = modernAlpha(r) orelse return null;
     if (!r.isClose()) return null;
-    const full_l: f64 = if (space == .lab) 100 else 1;
-    const full_ab: f64 = if (space == .lab) 125 else 0.4;
-    var color: Absolute = .init(space, std.math.clamp(l.scaled(full_l), 0, full_l), a.scaled(full_ab), b.scaled(full_ab), alphaOf(alpha));
-    color.missing = .{ l == .none, a == .none, b == .none, alpha == .none };
-    return color;
+    return build(space, false, c, alpha);
 }
 
 /// `color()` (§color-function): a predefined space and its three
@@ -696,24 +721,138 @@ fn rectangular(r: *Reader, space: Space) ?Absolute {
 /// color mapped into the gamut when it is shown. A space CSS does not
 /// define makes the function invalid, as its grammar has it.
 fn predefined(r: *Reader) ?Absolute {
+    const space = predefinedSpace(r) orelse return null;
+    var c: [3]Component = undefined;
+    for (&c) |*slot| slot.* = component(r, .number_percentage, true) orelse return null;
+    const alpha = modernAlpha(r) orelse return null;
+    if (!r.isClose()) return null;
+    return build(space, true, c, alpha);
+}
+
+/// The space `color()` names next: one of §predefined, since a space CSS
+/// does not define there makes the function invalid, as its grammar has it.
+fn predefinedSpace(r: *Reader) ?Space {
     const token = r.next() orelse return null;
     if (token.tag != .ident) return null;
     const space = Space.parse(r.text(token)) orelse return null;
-    switch (space) {
-        .lab, .lch, .oklab, .oklch, .hsl, .hwb => return null,
-        else => {},
-    }
-    var color: Absolute = .{ .space = space, .components = undefined };
-    for (&color.components, color.missing[0..3]) |*c, *is_missing| {
-        const value = component(r, .number_percentage, true) orelse return null;
-        c.* = value.scaled(1);
-        is_missing.* = value == .none;
-    }
-    const alpha = modernAlpha(r) orelse return null;
-    if (!r.isClose()) return null;
-    color.alpha = alphaOf(alpha);
-    color.missing[3] = alpha == .none;
+    return switch (space) {
+        .lab, .lch, .oklab, .oklch, .hsl, .hwb => null,
+        else => space,
+    };
+}
+
+/// The color a function of `space` makes of its three components and its
+/// alpha, each scaled by the percent reference range of its place and
+/// clamped where that function clamps it: `rgb()`'s channels, where 100% is
+/// 255, to 0 to 255, a saturation, a chroma and a lightness to their
+/// ranges. `in_color` says that `color()` wrote them, whose components are
+/// 1 at 100% and never clamp.
+fn build(space: Space, in_color: bool, c: [3]Component, alpha: Component) Absolute {
+    var color: Absolute = switch (space) {
+        .hsl => .init(.hsl, hue(c[0]), @max(0, c[1].scaled(100)), c[2].scaled(100), alphaOf(alpha)),
+        .hwb => .init(.hwb, hue(c[0]), c[1].scaled(100), c[2].scaled(100), alphaOf(alpha)),
+        .lab, .oklab => rectangular: {
+            const full_l: f64 = if (space == .lab) 100 else 1;
+            const full_ab: f64 = if (space == .lab) 125 else 0.4;
+            break :rectangular .init(space, std.math.clamp(c[0].scaled(full_l), 0, full_l), c[1].scaled(full_ab), c[2].scaled(full_ab), alphaOf(alpha));
+        },
+        .lch, .oklch => cylindrical: {
+            const full_l: f64 = if (space == .lch) 100 else 1;
+            const full_c: f64 = if (space == .lch) 150 else 0.4;
+            break :cylindrical .init(space, std.math.clamp(c[0].scaled(full_l), 0, full_l), @max(0, c[1].scaled(full_c)), hue(c[2]), alphaOf(alpha));
+        },
+        else => if (in_color)
+            .init(space, c[0].scaled(1), c[1].scaled(1), c[2].scaled(1), alphaOf(alpha))
+        else
+            .init(.srgb, rgbChannel(c[0]), rgbChannel(c[1]), rgbChannel(c[2]), alphaOf(alpha)),
+    };
+    color.missing = .{ c[0] == .none, c[1] == .none, c[2] == .none, alpha == .none };
     return color;
+}
+
+/// A channel of `rgb()`, from 0 to 1.
+fn rgbChannel(c: Component) f64 {
+    return std.math.clamp(c.scaled(255), 0, 255) / 255;
+}
+
+/// A color in the relative syntax of css-color-5 §relative-colors, after
+/// `from`: the origin color converted to the function's space, whose
+/// channels and alpha the components name by keyword, alone or in a math
+/// function, and with the origin's alpha where the function gives none. A
+/// channel the origin is missing reads as zero. An origin that needs
+/// context makes the color need it too, once its components have parsed.
+fn relative(r: *Reader, function: ColorFunction, context: Context) ?Parsed {
+    const origin = parse(r, context) orelse return null;
+    const space = function.space() orelse predefinedSpace(r) orelse return null;
+    const in_color = function == .color;
+    const known: ?Absolute = switch (origin) {
+        .absolute => |absolute| absolute,
+        .current, .context => null,
+    };
+    const from = (known orelse Absolute.init(.srgb, 0, 0, 0, 0)).convert(space);
+    const channels = from.present();
+    const scale: f64 = if (space == .srgb and !in_color) 255 else 1;
+    var keywords: [4]Reader.Keyword = undefined;
+    for (channelNames(space), channels, keywords[0..3]) |name, value, *keyword| keyword.* = .{ .name = name, .value = value * scale };
+    keywords[3] = .{ .name = "alpha", .value = if (from.missing[3]) 0 else from.alpha };
+    const outer = r.keywords;
+    r.keywords = &keywords;
+    defer r.keywords = outer;
+    var c: [3]Component = undefined;
+    for (&c, 0..) |*slot, i| slot.* = relativeComponent(r, if (space.hueIndex() == i) .hue else .number_percentage) orelse return null;
+    const alpha: Component = if (r.isDelim('/')) relativeComponent(r, .number_percentage) orelse return null else .{ .number = keywords[3].value };
+    if (!r.isClose()) return null;
+    if (known == null) return .context;
+    return .{ .absolute = build(space, in_color, c, alpha) };
+}
+
+/// The channel keywords of `space`, in the order of its components
+/// (css-color-5 §relative-colors).
+fn channelNames(space: Space) [3][]const u8 {
+    return switch (space) {
+        .hsl => .{ "h", "s", "l" },
+        .hwb => .{ "h", "w", "b" },
+        .lab, .oklab => .{ "l", "a", "b" },
+        .lch, .oklch => .{ "l", "c", "h" },
+        .xyz_d50, .xyz_d65 => .{ "x", "y", "z" },
+        else => .{ "r", "g", "b" },
+    };
+}
+
+/// One component of a relative color: a channel keyword alone, or what
+/// `component` reads, in which a math function reads the keywords.
+fn relativeComponent(r: *Reader, accepts: values.Accepts) ?Component {
+    if (r.peek()) |token| if (token.tag == .ident) if (r.keyword(r.text(token))) |value| {
+        r.index += 1;
+        return .{ .number = value };
+    };
+    return component(r, accepts, true);
+}
+
+/// `light-dark()` (css-color-5 §light-dark): the first color where the
+/// element's used color scheme is light and the second where it is dark,
+/// which waits for the context's scheme.
+fn lightDark(r: *Reader, context: Context) ?Parsed {
+    const light = parse(r, context) orelse return null;
+    if (!r.isComma()) return null;
+    const dark = parse(r, context) orelse return null;
+    if (!r.isClose()) return null;
+    const scheme = context.scheme orelse return .context;
+    return if (scheme == .light) light else dark;
+}
+
+/// `contrast-color()` (css-color-5 §contrast-color): white or black,
+/// whichever contrasts more with the color by the contrast ratio of WCAG
+/// 2.1, as `color.contrast` measures it, and white where they tie.
+fn contrastColor(r: *Reader, context: Context) ?Parsed {
+    const background = parse(r, context) orelse return null;
+    if (!r.isClose()) return null;
+    const known = switch (background) {
+        .absolute => |absolute| absolute.toColor(),
+        .current, .context => return .context,
+    };
+    const is_white = spaces.contrast(spaces.white, known) >= spaces.contrast(spaces.black, known);
+    return .{ .absolute = .fromColor(if (is_white) spaces.white else spaces.black) };
 }
 
 /// How `color-mix()` mixes: in a space, and for a polar one along which arc
@@ -1336,6 +1475,11 @@ fn expectInvalid(source: [:0]const u8) !void {
     }
 }
 
+test {
+    _ = @import("color_scheme.zig");
+    _ = @import("system_colors.zig");
+}
+
 test "hex colors follow §hex-notation" {
     try std.testing.expectEqual(Color.rgb(0x00ff00), try testColor("#00ff00"));
     try std.testing.expectEqual(Color.rgb(0x00ff00), try testColor("#00FF00"));
@@ -1544,6 +1688,45 @@ test "currentcolor and system colors need context, and transparent does not" {
     palette.set(.canvas_text, .rgb(0x333333));
     // §deprecated-system-colors: InfoText computes to CanvasText.
     try std.testing.expectEqual(Color.rgb(0x333333), testParse("InfoText", .{ .system = &palette }).?.absolute.toColor());
+}
+
+test "relative colors take the origin's channels by keyword (css-color-5 §relative-colors)" {
+    try std.testing.expectEqual(Color.rgb(0xff0000), try testColor("rgb(from red r g b)"));
+    try std.testing.expectEqual(Color.rgb(0x800000), try testColor("rgb(from red calc(r / 2) g b)"));
+    try std.testing.expectEqual(Color.rgb(0x00ff00), try testColor("hsl(from red calc(h + 120) s l)"));
+    try std.testing.expectEqual(Color.rgb(0x0000ff), try testColor("RGB(FROM blue R G B)"));
+    try std.testing.expectEqual(Color.rgba(0x0a141e80), try testColor("rgb(from rgb(10 20 30 / 0.5) r g b)"));
+    try std.testing.expectEqual(Color.rgba(0x0a141e40), try testColor("rgb(from rgb(10 20 30 / 0.5) r g b / calc(alpha / 2))"));
+    try std.testing.expectEqual(Color.rgb(0xff0000), try testColor("color(from red srgb r g b)"));
+    try std.testing.expectEqual(Color.rgb(0xffffff), try testColor("lab(from white l 0 0)"));
+    try std.testing.expectEqual(Color.rgb(0xff0000), try testColor("rgb(from hsl(0 100% 50%) r 0 0)"));
+    // Example 21 of css-color-5: a color's complement by its hue in lch.
+    const complement = testParse("lch(from lch(52.2345% 72.2 56.2) l c calc(h + 180))", .{}).?.absolute;
+    try std.testing.expectApproxEqAbs(236.2, complement.components[2], 1e-9);
+    // A channel the origin is missing reads as zero.
+    try std.testing.expectEqual(Color.rgb(0x000000), try testColor("rgb(from rgb(none 0 0) r g b)"));
+    try std.testing.expectEqual(Parsed.context, testParse("rgb(from currentcolor r g b)", .{}).?);
+    const red: Absolute = .fromColor(.rgb(0xff0000));
+    try std.testing.expectEqual(Color.rgb(0x00ffff), testParse("rgb(from currentcolor calc(255 - r) calc(255 - g) calc(255 - b))", .{ .current = red }).?.absolute.toColor());
+    for ([_][:0]const u8{ "rgb(from red r g)", "rgb(from red r, g, b)", "rgb(from red x g b)", "color(from red lab l a b)", "rgb(from r g b)", "rgb(from red r g b / alpha 1)" }) |source| try expectInvalid(source);
+}
+
+test "light-dark() picks by the scheme and waits without one" {
+    try std.testing.expectEqual(Parsed.context, testParse("light-dark(white, black)", .{}).?);
+    try std.testing.expectEqual(Color.rgb(0xffffff), testParse("light-dark(white, black)", .{ .scheme = .light }).?.absolute.toColor());
+    try std.testing.expectEqual(Color.rgb(0x000000), testParse("light-dark(white, black)", .{ .scheme = .dark }).?.absolute.toColor());
+    try std.testing.expectEqual(Color.rgb(0x808080), testParse("color-mix(in srgb, light-dark(white, red), black)", .{ .scheme = .light }).?.absolute.toColor());
+    try std.testing.expectEqual(Parsed.current, testParse("light-dark(red, currentcolor)", .{ .scheme = .dark }).?);
+    for ([_][:0]const u8{ "light-dark(white)", "light-dark(white, black, red)", "light-dark(white black)" }) |source| try expectInvalid(source);
+}
+
+test "contrast-color() gives white or black, whichever contrasts more" {
+    try std.testing.expectEqual(Color.rgb(0x000000), try testColor("contrast-color(white)"));
+    try std.testing.expectEqual(Color.rgb(0xffffff), try testColor("contrast-color(navy)"));
+    try std.testing.expectEqual(Color.rgb(0x000000), try testColor("contrast-color(#007aff)"));
+    try std.testing.expectEqual(Parsed.context, testParse("contrast-color(currentcolor)", .{}).?);
+    try std.testing.expectEqual(Parsed.context, testParse("contrast-color(light-dark(white, black))", .{}).?);
+    try expectInvalid("contrast-color(white, black)");
 }
 
 test "a color parses alike at run time and in the compiler" {

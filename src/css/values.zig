@@ -782,6 +782,25 @@ pub const Reader = struct {
     tokens: []const Token,
     source: []const u8,
     index: usize = 0,
+    /// Names that a math function reads as numbers beside the constants of
+    /// §calc-keywords, such as the channel keywords of a relative color
+    /// (css-color-5 §relative-colors). Empty for most values.
+    keywords: []const Keyword = &.{},
+
+    /// A name that a math function reads as a number.
+    pub const Keyword = struct {
+        name: []const u8,
+        value: f64,
+    };
+
+    /// The number the keyword `raw` stands for, compared as CSS compares
+    /// keywords, or null when `keywords` names none.
+    pub fn keyword(r: *const Reader, raw: []const u8) ?f64 {
+        for (r.keywords) |entry| {
+            if (tokenizer.eqlKeyword(raw, entry.name)) return entry.value;
+        }
+        return null;
+    }
 
     /// The next token that is not whitespace, left unread.
     pub fn peek(r: *Reader) ?Token {
@@ -1112,7 +1131,7 @@ const Parser = struct {
         const token = r.next() orelse return null;
         switch (token.tag) {
             .number, .percentage, .dimension => return p.pool.leaf(Numeric.fromToken(token, r.source) orelse return null),
-            .ident => return p.pool.leaf(.init(constant(r.text(token)) orelse return null, .number)),
+            .ident => return p.pool.leaf(.init(r.keyword(r.text(token)) orelse constant(r.text(token)) orelse return null, .number)),
             .l_paren => {
                 if (p.depth == max_depth) return null;
                 p.depth += 1;

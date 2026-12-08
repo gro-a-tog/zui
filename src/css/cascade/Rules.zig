@@ -90,6 +90,8 @@ const Style = @import("Style.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const tokenizer = @import("../tokenizer.zig");
+const color_scheme = @import("../color_scheme.zig");
+const css_color = @import("../color.zig");
 const css_values = @import("../values.zig");
 const Token = tokenizer.Token;
 const Rules = @This();
@@ -119,6 +121,11 @@ contextual: []const Contextual = &.{},
 /// of the window, which a resize restyles, and whether there is one.
 viewport_rules: std.bit_set.Dynamic = .{},
 has_viewport: bool = false,
+/// The rules with a contextual application whose value may need the
+/// element's color scheme or the desktop's accent, which a change of the
+/// preferences restyles, and whether there is one.
+scheme_rules: std.bit_set.Dynamic = .{},
+has_scheme: bool = false,
 /// The rules with an application that a record of the element holds, such
 /// as a margin, a flex field or a containment, which a restyle of one
 /// element writes only through a restyle of its view.
@@ -324,6 +331,9 @@ pub const Contextual = struct {
 
 /// What a contextual value needs to be computed.
 pub const Need = enum {
+    /// The element's used color scheme and the palette of the system
+    /// colors, for a system color and `light-dark()`.
+    scheme,
     /// The metrics of the element's font, or for `font-size`, its parent's.
     font,
     /// The metrics of the root's font.
@@ -340,7 +350,7 @@ pub const Needs = std.EnumSet(Need);
 
 /// What the value `tokens` of `property` needs of the element: each unit
 /// that resolves at restyle, `currentcolor`, a percentage that a font size
-/// resolves, and `var()`.
+/// resolves, a system color, `light-dark()`, and `var()`.
 pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Property) Needs {
     var needs: Needs = .empty;
     for (tokens) |token| {
@@ -360,8 +370,14 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                 needs.insert(.color);
             } else if (property == .font_size and (tokenizer.eqlKeyword(raw, "smaller") or tokenizer.eqlKeyword(raw, "larger"))) {
                 needs.insert(.font);
+            } else if (css_color.systemColor(raw) != null) {
+                needs.insert(.scheme);
             },
-            .function => if (tokenizer.eqlKeyword(raw[0 .. raw.len - 1], "var")) needs.insert(.customs),
+            .function => if (tokenizer.eqlKeyword(raw[0 .. raw.len - 1], "var")) {
+                needs.insert(.customs);
+            } else if (tokenizer.eqlKeyword(raw[0 .. raw.len - 1], "light-dark")) {
+                needs.insert(.scheme);
+            },
             else => {},
         }
     }
@@ -393,7 +409,8 @@ pub const Skipped = struct {
         /// size for `em`, or a custom property that another rule sets.
         context,
         /// A custom property, which only a `var()` of a `:root` rule's
-        /// reads, and a `style()` query, from `custom_applications`.
+        /// reads, and a `style()` query, from `custom_applications`, or
+        /// `color-scheme`, which goes with them (`isColorScheme`).
         custom,
         /// Its rule is inside a group rule whose condition no lane decides
         /// yet, such as `@media`, or inside `@scope`.
@@ -467,6 +484,10 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.has_viewport = builder.viewport_rules.count() != 0;
     builder.viewport_rules = .{};
     errdefer rules.viewport_rules.deinit(gpa);
+    rules.scheme_rules = builder.scheme_rules;
+    rules.has_scheme = builder.scheme_rules.count() != 0;
+    builder.scheme_rules = .{};
+    errdefer rules.scheme_rules.deinit(gpa);
     rules.record_rules = builder.record_rules;
     builder.record_rules = .{};
     errdefer rules.record_rules.deinit(gpa);
@@ -512,6 +533,7 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     rules.scaled_rules.deinit(gpa);
     gpa.free(rules.contextual);
     rules.viewport_rules.deinit(gpa);
+    rules.scheme_rules.deinit(gpa);
     rules.record_rules.deinit(gpa);
     rules.starting_rules.deinit(gpa);
     gpa.free(rules.skipped);
@@ -577,6 +599,13 @@ pub fn contextualOf(rules: *const Rules, value: u32) Contextual {
 /// need the size of the window, which a resize changes.
 pub fn needsViewport(rules: *const Rules, entry: u32) bool {
     return rules.contextual.len != 0 and rules.viewport_rules.isSet(rules.index.entries[entry].rule);
+}
+
+/// Whether entry `entry` has a contextual application whose value may
+/// need the element's color scheme or the desktop's accent, which a change
+/// of the preferences changes.
+pub fn needsScheme(rules: *const Rules, entry: u32) bool {
+    return rules.contextual.len != 0 and rules.scheme_rules.isSet(rules.index.entries[entry].rule);
 }
 
 /// Whether entry `entry` sets what a record of the element holds.
@@ -783,6 +812,10 @@ const Builder = struct {
     /// Whether a custom property's value holds a viewport length, which a
     /// `var()` may take.
     has_viewport_customs: bool = false,
+    scheme_rules: std.bit_set.Dynamic = .{},
+    /// Whether a custom property's value holds a system color or
+    /// `light-dark()`, which a `var()` may take.
+    has_scheme_customs: bool = false,
     record_rules: std.bit_set.Dynamic = .{},
     skipped: std.ArrayList(Skipped) = .empty,
     one_class: ?OneClass = null,
@@ -820,6 +853,7 @@ const Builder = struct {
         b.scaled_rules.deinit(b.gpa);
         b.contextual.deinit(b.gpa);
         b.viewport_rules.deinit(b.gpa);
+        b.scheme_rules.deinit(b.gpa);
         b.record_rules.deinit(b.gpa);
         b.starting.deinit(b.gpa);
         b.skipped.deinit(b.gpa);
@@ -1160,10 +1194,13 @@ const Builder = struct {
         @memset(b.custom_runs, .empty);
         b.scaled_rules = try .initEmpty(b.gpa, sheet.rules.len);
         b.viewport_rules = try .initEmpty(b.gpa, sheet.rules.len);
+        b.scheme_rules = try .initEmpty(b.gpa, sheet.rules.len);
         b.record_rules = try .initEmpty(b.gpa, sheet.rules.len);
         for (sheet.declarations) |d| {
             if (d.property != .custom) continue;
-            if (needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .color).contains(.viewport)) b.has_viewport_customs = true;
+            const needs = needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .color);
+            if (needs.contains(.viewport)) b.has_viewport_customs = true;
+            if (needs.contains(.scheme)) b.has_scheme_customs = true;
         }
         for (sheet.rules, 0..) |rule, r| {
             if (b.index.hasDeclarations(@intCast(r))) {
@@ -1182,6 +1219,7 @@ const Builder = struct {
                     if (application.value & scaled_value != 0 or application.value & contextual_value == 0) continue;
                     const needs = b.contextual.items[application.value & ~contextual_value].needs;
                     if (needs.contains(.viewport) or (needs.contains(.customs) and b.has_viewport_customs)) b.viewport_rules.set(r);
+                    if (needs.contains(.scheme) or (needs.contains(.customs) and b.has_scheme_customs)) b.scheme_rules.set(r);
                 }
                 for (b.containers.items[containers_start..]) |application| {
                     if (application.sets_kind or application.sets_contain) b.record_rules.set(r);
@@ -1205,6 +1243,12 @@ const Builder = struct {
         if (!b.is_live[r]) return .{ .skip = .condition };
         if (b.starting.isSet(r)) return .{ .skip = .starting };
         if (d.property == .custom) return .{ .skip = .custom };
+        if (isColorScheme(d)) {
+            const value = b.sheet.tokens[d.value.start..d.value.end];
+            const is_keyword = value.len == 1 and value[0].tag == .ident and Style.Value.keyword(value[0].loc.slice(b.sheet.source)) != null;
+            const is_valid = is_keyword or css_values.hasVar(value, b.sheet.source) or color_scheme.isValid(value, b.sheet.source);
+            return .{ .skip = if (is_valid) .custom else .value };
+        }
         if (containerOf(b.sheet, d)) |found| return found;
         if (d.property.text()) |name| if (std.mem.eql(u8, name, "all")) {
             // `all` takes only the CSS-wide keywords, and resets every
@@ -1464,6 +1508,19 @@ const Builder = struct {
         return x.declaration < y.declaration;
     }
 };
+
+/// Whether declaration `d` sets `color-scheme` (css-color-adjust-1
+/// §color-scheme-prop). zui keeps no field for it: it inherits, and only
+/// the contextual values beneath it read it, through the scheme they need.
+/// So it goes into `custom_applications` beside the custom properties,
+/// whose maps inherit through views and slots already, and which an
+/// element shares with its siblings only when they are the same. No
+/// `var()` reads it, since its name lacks the two dashes a custom
+/// property's name starts with, and `Styles.schemeOf` reads it.
+pub fn isColorScheme(d: Sheet.Declaration) bool {
+    const name = d.property.text() orelse return false;
+    return std.mem.eql(u8, name, "color-scheme");
+}
 
 /// What a declaration of `container-type`, `container-name`, `container`
 /// or `contain` says, or null for a declaration of another property. A
