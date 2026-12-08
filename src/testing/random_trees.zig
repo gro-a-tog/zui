@@ -17,7 +17,10 @@
 //! A node whose `is_gone` is set declares nothing, so an edit of that field
 //! adds or removes it, and the indices stay put for the edits after it. A
 //! view's props carry a revision that an edit of any node inside it moves
-//! on, as an app's state does, so the window skips every other view.
+//! on, as an app's state does, so the window skips every other view. An
+//! edit reaches the window as a render from the root, or as a wake of the
+//! view that declares the node, as a worker's post does, which runs that
+//! view in an event pass first and lets it keep what it drew.
 //!
 //! On a difference, `shrink` drops edits, nodes and rules and sets fields
 //! back to their defaults while the difference stays, and `Case.format`
@@ -31,6 +34,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const geometry = @import("../geometry.zig");
+const input = @import("../input.zig");
 const schedule = @import("schedule.zig");
 const style = @import("../style.zig");
 const Record = @import("../scene.zig").Record;
@@ -155,8 +159,9 @@ pub const Rule = struct {
 
 /// An edit of a case.
 pub const Edit = union(enum) {
-    /// Sets a field of a node.
-    set: struct { node: u8, field: Field, value: u8 },
+    /// Sets a field of a node, and then renders from the root, or wakes the
+    /// view that declares the node.
+    set: struct { node: u8, field: Field, value: u8, is_woken: bool = false },
     /// Turns a rule of the sheet on or off.
     toggle: u8,
 };
@@ -184,7 +189,12 @@ pub const Case = struct {
         }
         try writer.writeAll("    },\n    .edits = &.{\n");
         for (case.edits) |edit| switch (edit) {
-            .set => |set| try writer.print("        .{{ .set = .{{ .node = {d}, .field = .{t}, .value = {d} }} }},\n", .{ set.node, set.field, set.value }),
+            .set => |set| try writer.print("        .{{ .set = .{{ .node = {d}, .field = .{t}, .value = {d}{s} }} }},\n", .{
+                set.node,
+                set.field,
+                set.value,
+                if (set.is_woken) ", .is_woken = true" else "",
+            }),
             .toggle => |rule| try writer.print("        .{{ .toggle = {d} }},\n", .{rule}),
         };
         try writer.writeAll("    },\n}");
@@ -264,7 +274,12 @@ pub const Kept = struct {
                 edit.* = .{ .toggle = r.uintLessThan(u8, kept.rule_len) };
             } else {
                 const field = r.enumValue(Field);
-                edit.* = .{ .set = .{ .node = 1 + r.uintLessThan(u8, kept.node_len - 1), .field = field, .value = r.uintLessThan(u8, Node.choices(field)) } };
+                edit.* = .{ .set = .{
+                    .node = 1 + r.uintLessThan(u8, kept.node_len - 1),
+                    .field = field,
+                    .value = r.uintLessThan(u8, Node.choices(field)),
+                    .is_woken = r.boolean(),
+                } };
             }
         }
         return kept;
@@ -346,6 +361,15 @@ pub const Model = struct {
         return model.kept.nodes[0..model.kept.node_len];
     }
 
+    /// The node whose view declares node `index`: the slot it is inside, or
+    /// the first node for the root view.
+    fn declarer(model: *const Model, index: u8) u8 {
+        const all = model.nodes();
+        var at = all[index].parent;
+        while (at != 0 and all[at].kind != .slot) at = all[at].parent;
+        return at;
+    }
+
     /// Applies `edit`, and moves on the revision of each slot around the
     /// node it sets.
     fn apply(model: *Model, edit: Edit) void {
@@ -381,12 +405,15 @@ pub const View = struct {
         model: *const Model,
         root: u8,
         revision: u32,
+        /// Where each view puts its token, by its node, for the wakes.
+        tokens: *[max_nodes]input.Wake.Token,
     };
 
     /// A body declares one element first, which holds the rest: the first
     /// node's box in the root view, and in a slot's view a box that lays
     /// the slot's children out as the slot says.
     pub fn render(_: *View, ui: *Ui, props: Props) !void {
+        props.tokens[props.root] = ui.invalidator().token;
         const node = props.model.nodes()[props.root];
         const first: style.Box = if (props.root == 0) node.box(0) else .{
             .direction = if (node.is_row) .row else .column,
@@ -394,10 +421,11 @@ pub const View = struct {
         };
         const element = ui.open(first);
         defer ui.close(element);
-        declareChildren(ui, props.model, props.root);
+        declareChildren(ui, props, props.root);
     }
 
-    fn declareChildren(ui: *Ui, model: *const Model, parent: u8) void {
+    fn declareChildren(ui: *Ui, props: Props, parent: u8) void {
+        const model = props.model;
         const all = model.nodes();
         for (all[parent + 1 ..], parent + 1..) |node, i| {
             if (node.parent != parent or node.is_gone) continue;
@@ -410,9 +438,14 @@ pub const View = struct {
                 .box => {
                     const element = ui.open(node.box(index));
                     defer ui.close(element);
-                    declareChildren(ui, model, index);
+                    declareChildren(ui, props, index);
                 },
-                .slot => _ = ui.mount(View, .{ .model = model, .root = index, .revision = model.revisions[index] }, node.box(index)),
+                .slot => _ = ui.mount(View, .{
+                    .model = model,
+                    .root = index,
+                    .revision = model.revisions[index],
+                    .tokens = props.tokens,
+                }, node.box(index)),
             }
         }
     }
@@ -444,23 +477,44 @@ pub const Difference = struct {
 /// first difference, or null when there is none.
 pub fn check(gpa: Allocator, io: Io, case: Case) !?Difference {
     var model: Model = .init(case);
-    var window: Window = try .init(gpa, io, View, .{ .model = &model, .root = 0, .revision = 0 }, .{ .size = size, .sheet = model.sheetSource() });
+    var queue: input.Wake = .init(ignorePost);
+    var tokens: [max_nodes]input.Wake.Token = undefined;
+    var window: Window = try .init(gpa, io, View, .{ .model = &model, .root = 0, .revision = 0, .tokens = &tokens }, .{
+        .size = size,
+        .sheet = model.sheetSource(),
+        .wake = &queue,
+    });
     defer window.deinit();
     try settle(&window);
     for (case.edits, 1..) |edit, done| {
         model.apply(edit);
-        if (edit == .toggle) try window.setSheet(model.sheetSource(), null);
-        window.invalidate();
+        switch (edit) {
+            .set => |set| if (set.is_woken) {
+                try window.wake(.{ .tokens = &.{tokens[model.declarer(set.node)]} });
+            } else {
+                window.invalidate();
+            },
+            .toggle => try window.setSheet(model.sheetSource(), null),
+        }
         try settle(&window);
 
         var fresh_model: Model = .{ .kept = model.kept, .revisions = model.revisions };
-        var fresh: Window = try .init(gpa, io, View, .{ .model = &fresh_model, .root = 0, .revision = 0 }, .{ .size = size, .sheet = fresh_model.sheetSource() });
+        var fresh_queue: input.Wake = .init(ignorePost);
+        var fresh_tokens: [max_nodes]input.Wake.Token = undefined;
+        var fresh: Window = try .init(gpa, io, View, .{ .model = &fresh_model, .root = 0, .revision = 0, .tokens = &fresh_tokens }, .{
+            .size = size,
+            .sheet = fresh_model.sheetSource(),
+            .wake = &fresh_queue,
+        });
         defer fresh.deinit();
         try settle(&fresh);
         if (try compare(gpa, @intCast(done), &window, &fresh)) |difference| return difference;
     }
     return null;
 }
+
+/// The windows' queues hold no posts: `check` hands a window its wakes.
+fn ignorePost(_: *input.Wake, _: Io) void {}
 
 /// Fails with `error.TestUnexpectedDifference` when the window that applies
 /// the edits of `case` shows other than a fresh one, after printing the
@@ -502,6 +556,19 @@ pub fn shrink(gpa: Allocator, io: Io, kept: Kept) !Kept {
             if (try fails(gpa, io, smallest.withoutRule(i))) |smaller| {
                 smallest = smaller;
                 is_smaller = true;
+            }
+        }
+        for (0..smallest.edit_len) |e| {
+            switch (smallest.edits[e]) {
+                .set => |set| if (set.is_woken) {
+                    var plainer = smallest;
+                    plainer.edits[e].set.is_woken = false;
+                    if (try fails(gpa, io, plainer)) |smaller| {
+                        smallest = smaller;
+                        is_smaller = true;
+                    }
+                },
+                .toggle => {},
             }
         }
         for (0..smallest.node_len) |n| {
@@ -701,4 +768,21 @@ test "a shrunk case keeps its difference and prints as the Zig of a case" {
     try testing.expectEqual(2, smaller.node_len);
     try testing.expectEqual(1, smaller.edit_len);
     try testing.expectEqual(Edit{ .toggle = 0 }, smaller.edits[0]);
+}
+
+test "a background that a wake changes in a view inside another is drawn" {
+    // Found by the random trees, shrunk and printed, when a kept tape did
+    // not compare what its elements paint.
+    try checkCase(testing.allocator, testing.io, .{
+        .nodes = &.{
+            .{},
+            .{ .kind = .slot },
+            .{ .parent = 1, .kind = .slot },
+            .{ .parent = 2, .padding = 1 },
+        },
+        .rules = &.{},
+        .edits = &.{
+            .{ .set = .{ .node = 3, .field = .background, .value = 1, .is_woken = true } },
+        },
+    });
 }
