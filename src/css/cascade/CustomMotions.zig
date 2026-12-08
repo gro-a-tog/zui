@@ -664,6 +664,12 @@ fn show(motions: *CustomMotions, gpa: Allocator, customs: *Customs, sheet_source
         const value: []const u8 = switch (running.way) {
             .typed => |typed| {
                 const shown_value = registered.Typed.fromVector(typed.syntax, typed.transition.at(now));
+                if (running.slot) |slot| if (!customs.isLiveFor(slot, shown_value)) {
+                    // A value of another form takes a live value whose text
+                    // writes it so, as `Customs.Form` says.
+                    customs.closeLive(slot);
+                    running.slot = null;
+                };
                 if (running.slot) |slot| {
                     customs.setLive(slot, shown_value, place.stamp);
                 } else {

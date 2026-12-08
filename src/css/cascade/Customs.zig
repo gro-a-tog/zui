@@ -110,6 +110,7 @@ pub const Slot = enum(u32) { _ };
 /// frame.
 pub const Live = struct {
     syntax: registered.Syntax,
+    form: Form,
     /// What it holds now.
     typed: registered.Typed,
     /// The regions of `text` that hold its value: one, or two taken in turn.
@@ -127,8 +128,29 @@ pub const Live = struct {
     }
 };
 
-/// Where a live value's text starts in `text`, and its run of `tokens`.
-pub const Region = struct { at: u32, run: Sheet.Range };
+/// How the text of a live value writes it. A `<length-percentage>` whose
+/// percentage is zero is written as a length, one whose length is zero as
+/// a percentage, and any other as their sum in `calc()`, since a value
+/// such as a gradient's position takes no `calc()`, so that a value of one
+/// part reads wherever that part does, as `registered.Typed.format`
+/// writes it.
+pub const Form = enum(u8) {
+    whole,
+    length,
+    percentage,
+    sum,
+
+    pub fn of(typed: registered.Typed) Form {
+        return switch (typed) {
+            .length_percentage => |mixed| if (mixed.percent == 0) .length else if (mixed.px == 0) .percentage else .sum,
+            else => .whole,
+        };
+    }
+};
+
+/// Where a live value's text starts in `text`, its run of `tokens`, and
+/// the value its text holds.
+pub const Region = struct { at: u32, run: Sheet.Range, typed: registered.Typed };
 
 /// A map of `Customs`, by its index.
 pub const Map = enum(u32) {
@@ -358,9 +380,10 @@ pub fn declare(customs: *Customs, gpa: Allocator, sheet_source: []const u8, valu
 /// so that motions that start and end allocate nothing once warm.
 pub fn openLive(customs: *Customs, gpa: Allocator, sheet_source: []const u8, typed: registered.Typed, is_turned: bool, stamp: u32) Allocator.Error!Slot {
     const syntax = typed.syntaxOf();
+    const form: Form = .of(typed);
     const count: u8 = if (is_turned) 2 else 1;
     for (customs.live.items, 0..) |*live, i| {
-        if (live.is_open or live.syntax != syntax or live.count != count) continue;
+        if (live.is_open or live.syntax != syntax or live.form != form or live.count != count) continue;
         live.is_open = true;
         live.stamp = stamp;
         const slot: Slot = @fromBackingInt(@intCast(i));
@@ -368,23 +391,32 @@ pub fn openLive(customs: *Customs, gpa: Allocator, sheet_source: []const u8, typ
         return slot;
     }
     try customs.live.ensureUnusedCapacity(gpa, 1);
-    var live: Live = .{ .syntax = syntax, .typed = typed, .regions = undefined, .count = count, .stamp = stamp };
+    var live: Live = .{ .syntax = syntax, .form = form, .typed = typed, .regions = undefined, .count = count, .stamp = stamp };
     for (live.regions[0..count]) |*place| place.* = try customs.addRegion(gpa, sheet_source, typed);
     customs.live.appendAssumeCapacity(live);
     return @fromBackingInt(@intCast(customs.live.items.len - 1));
 }
 
-/// Writes `typed` over the live value of `slot`. In the first write of a
-/// pass `stamp`, a value of two regions moves to the other one.
+/// Whether `slot` can hold `typed`: a value of its syntax and form.
+pub fn isLiveFor(customs: *const Customs, slot: Slot, typed: registered.Typed) bool {
+    const live = &customs.live.items[@backingInt(slot)];
+    return live.syntax == typed.syntaxOf() and live.form == Form.of(typed);
+}
+
+/// Writes `typed` over the live value of `slot`, which `isLiveFor` it. In
+/// the first write of a pass `stamp`, a value of two regions moves to the
+/// other one.
 pub fn setLive(customs: *Customs, slot: Slot, typed: registered.Typed, stamp: u32) void {
     const live = &customs.live.items[@backingInt(slot)];
+    std.debug.assert(customs.isLiveFor(slot, typed));
     if (live.stamp != stamp) {
         live.stamp = stamp;
         live.current = (live.current + 1) % live.count;
     }
     live.typed = typed;
+    live.regions[live.current].typed = typed;
     const at = live.region().at;
-    _ = writeLive(typed, customs.text.items[at..][0..liveWidth(live.syntax)]);
+    _ = writeLive(typed, customs.text.items[at..][0..liveWidth(typed)]);
 }
 
 /// The run of `tokens` that holds the live value of `slot` now.
@@ -397,12 +429,14 @@ pub fn closeLive(customs: *Customs, slot: Slot) void {
     customs.live.items[@backingInt(slot)].is_open = false;
 }
 
-/// The live value whose region `tokens`, a value's tokens, are, or null.
-pub fn liveOf(customs: *const Customs, tokens: []const Token) ?*const Live {
+/// The value that the region of a live value whose tokens are `tokens`
+/// holds, or null when they are no live value's. A map that an element
+/// has not taken again since the last pass reads the region of that pass.
+pub fn typedOf(customs: *const Customs, tokens: []const Token) ?registered.Typed {
     if (tokens.len == 0 or tokens[0].loc.start < customs.live_floor) return null;
     for (customs.live.items) |*live| {
         for (live.regions[0..live.count]) |place| {
-            if (place.at == tokens[0].loc.start and place.run.len() == tokens.len) return live;
+            if (place.at == tokens[0].loc.start and place.run.len() == tokens.len) return place.typed;
         }
     }
     return null;
@@ -422,7 +456,7 @@ fn regionAt(customs: *const Customs, start: u32) ?u32 {
     if (start < customs.live_floor) return null;
     for (customs.live.items) |live| {
         for (live.regions[0..live.count]) |place| {
-            if (start >= place.at and start < place.at + liveWidth(live.syntax)) return place.at;
+            if (start >= place.at and start < place.at + liveWidth(live.typed)) return place.at;
         }
     }
     return null;
@@ -432,7 +466,7 @@ fn regionAt(customs: *const Customs, start: u32) ?u32 {
 /// tokenizes it once.
 fn addRegion(customs: *Customs, gpa: Allocator, sheet_source: []const u8, typed: registered.Typed) Allocator.Error!Region {
     var out: [max_live]u8 = undefined;
-    const written = writeLive(typed, out[0..liveWidth(typed.syntaxOf())]);
+    const written = writeLive(typed, out[0..liveWidth(typed)]);
     if (customs.text.items.len == 0) {
         try customs.text.ensureTotalCapacity(gpa, sheet_source.len + 1 + written.len + 1);
         customs.text.appendSliceAssumeCapacity(sheet_source);
@@ -451,36 +485,47 @@ fn addRegion(customs: *Customs, gpa: Allocator, sheet_source: []const u8, typed:
         try customs.tokens.append(gpa, token);
     }
     customs.live_floor = @min(customs.live_floor, start);
-    return .{ .at = start, .run = .{ .start = first, .end = @intCast(customs.tokens.items.len) } };
+    return .{ .at = start, .run = .{ .start = first, .end = @intCast(customs.tokens.items.len) }, .typed = typed };
 }
 
 /// The widest text `writeLive` writes.
-const max_live = 48;
+pub const max_live = 64;
 
-/// How wide the text of every live value of `syntax` is.
-fn liveWidth(syntax: registered.Syntax) usize {
-    return switch (syntax) {
-        .universal => unreachable,
+/// The text of a live value that holds `typed`, as its region holds it.
+pub fn liveText(typed: registered.Typed, out: *[max_live]u8) []const u8 {
+    return writeLive(typed, out[0..liveWidth(typed)]);
+}
+
+/// How wide the text of every live value of the syntax and form of
+/// `typed` is.
+fn liveWidth(typed: registered.Typed) usize {
+    return switch (typed) {
         .length => fixed_width + "px".len,
         .number => fixed_width,
         .integer => integer_width,
         .percentage => fixed_width + "%".len,
-        .length_percentage => "calc(".len + fixed_width + "px + ".len + fixed_width + "%)".len,
+        .length_percentage => switch (Form.of(typed)) {
+            .length => fixed_width + "px".len,
+            .percentage => fixed_width + "%".len,
+            .sum, .whole => "calc(".len + fixed_width + "px + ".len + fixed_width + "%)".len,
+        },
         .color => "#rrggbbaa".len,
         .angle => fixed_width + "deg".len,
         .time => fixed_width + "s".len,
     };
 }
 
-/// A sign, a digit, a point, eight digits, an `e`, a sign and two digits:
-/// enough for any `f32` to read back as itself (css-syntax-3 §consume-number).
-const fixed_width = 15;
+/// A sign, a digit, a point, sixteen digits, an `e`, a sign and two
+/// digits: enough for the `f64` that a sheet reads a number as
+/// (`tokenizer.numberValue`) to be the `f32` itself, so that a value read
+/// from the text is the value `Holes` builds from the `f32`.
+const fixed_width = 23;
 /// A sign and ten digits, with no fraction, so that it reads as an integer.
 const integer_width = 11;
 
 /// Writes `typed` as CSS text as wide as `out`, which `liveWidth` gives,
 /// whose tokens are the same for every value of its syntax: a number with
-/// a sign, eight digits after its point and an exponent of two, and a
+/// a sign, sixteen digits after its point and an exponent of two, and a
 /// color as eight hex digits, as `registered.Typed.format` writes one.
 fn writeLive(typed: registered.Typed, out: []u8) []const u8 {
     var w: std.Io.Writer = .fixed(out);
@@ -498,10 +543,14 @@ fn writeLive(typed: registered.Typed, out: []u8) []const u8 {
             const sign: u8 = if (whole < 0) '-' else '+';
             w.print("{c}{d:0>10}", .{ sign, @abs(whole) }) catch unreachable;
         },
-        .length_percentage => |mixed| {
-            w.writeAll("calc(") catch unreachable;
-            writeFixed(&w, mixed.px, "px + ");
-            writeFixed(&w, mixed.percent, "%)");
+        .length_percentage => |mixed| switch (Form.of(typed)) {
+            .length => writeFixed(&w, mixed.px, "px"),
+            .percentage => writeFixed(&w, mixed.percent, "%"),
+            .sum, .whole => {
+                w.writeAll("calc(") catch unreachable;
+                writeFixed(&w, mixed.px, "px + ");
+                writeFixed(&w, mixed.percent, "%)");
+            },
         },
         .color => typed.format(&w) catch unreachable,
     }
@@ -510,11 +559,11 @@ fn writeLive(typed: registered.Typed, out: []u8) []const u8 {
 
 /// Writes `value` in `fixed_width` bytes, then `unit`.
 fn writeFixed(w: *std.Io.Writer, value: f32, unit: []const u8) void {
-    var scratch: [32]u8 = undefined;
+    var scratch: [40]u8 = undefined;
     const finite = if (std.math.isFinite(value)) value else 0;
-    // std writes `d.dddddddde[-]x`, which takes a sign before it and
-    // an exponent of two digits.
-    const written = std.mem.print(&scratch, "{e:.8}", .{@abs(finite)}) catch unreachable;
+    // std writes `d.dddddddddddddddde[-]x`, which takes a sign before it
+    // and an exponent of two digits. An `f32`'s exponent is under 46.
+    const written = std.mem.print(&scratch, "{e:.16}", .{@abs(@as(f64, finite))}) catch unreachable;
     const e = std.mem.findScalar(u8, written, 'e').?;
     const exponent = std.fmt.parseInt(i8, written[e + 1 ..], 10) catch unreachable;
     const sign: u8 = if (std.math.signbit(finite)) '-' else '+';
@@ -591,7 +640,7 @@ fn computeRegistered(customs: *Customs, gpa: Allocator, sheet_source: []const u8
         const registration = customs.registrationOf(property.name) orelse continue;
         if (registration.syntax == .universal) continue;
         // A live value is a computed value already.
-        if (customs.liveOf(property.value.?) != null) continue;
+        if (customs.typedOf(property.value.?) != null) continue;
         var out: [max_written]u8 = undefined;
         const run: ?Sheet.Range = switch (registered.compute(registration.syntax, property.value.?, customs.sourceOf(sheet_source))) {
             .typed => |typed| try customs.declare(gpa, sheet_source, writeTyped(typed, &out) orelse continue),
@@ -634,6 +683,15 @@ fn withInitials(customs: *Customs, gpa: Allocator, properties: []const values.Cu
     }
     customs.with_initials.appendSliceAssumeCapacity(properties);
     return customs.with_initials.items;
+}
+
+/// The value a `var()` of `name` reads in `map`: the property's, or the
+/// initial value of a registered property that `map` lacks, as
+/// `substitute` finds it, or null.
+pub fn valueOf(customs: *const Customs, map: Map, name: []const u8) ?[]const Token {
+    if (valueIn(customs.get(map), name)) |tokens| return tokens;
+    const registration = customs.registrationOf(name) orelse return null;
+    return customs.tokensOf(registration.initial orelse return null);
 }
 
 /// The value of the property `name` among `properties`, or null.
@@ -957,7 +1015,10 @@ test "a live value of each syntax reads back as the value written, in tokens tha
         .{ .{ .number = 1.5 }, .{ .number = 3.4e38 } },
         .{ .{ .integer = 7 }, .{ .integer = -2_000_000 } },
         .{ .{ .percentage = 50 }, .{ .percentage = 1e-30 } },
-        .{ .{ .length_percentage = .{ .px = 4, .percent = 0 } }, .{ .length_percentage = .{ .px = -0.25, .percent = 37.5 } } },
+        // A `<length-percentage>` of each form, which a slot keeps.
+        .{ .{ .length_percentage = .{ .px = 4, .percent = 0 } }, .{ .length_percentage = .{ .px = -0.25, .percent = 0 } } },
+        .{ .{ .length_percentage = .{ .px = 0, .percent = 4 } }, .{ .length_percentage = .{ .px = 0, .percent = 37.5 } } },
+        .{ .{ .length_percentage = .{ .px = 1, .percent = 2 } }, .{ .length_percentage = .{ .px = -0.25, .percent = 37.5 } } },
         .{ .{ .color = .rgba(0x3584e4a0) }, .{ .color = .transparent } },
         .{ .{ .angle = 180 }, .{ .angle = -0.001 } },
         .{ .{ .time = 0.25 }, .{ .time = 1200 } },
@@ -983,4 +1044,5 @@ test "a live value of each syntax reads back as the value written, in tokens tha
 test {
     _ = registered;
     _ = @import("custom_examples.zig");
+    _ = @import("holes_examples.zig");
 }
