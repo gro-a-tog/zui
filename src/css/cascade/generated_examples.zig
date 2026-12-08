@@ -23,7 +23,7 @@ const Edges = geometry.Edges;
 /// view, as indices into its tape: its `::before` box and its `::after`.
 fn boxesOf(window: *const TestWindow, id: Tape.Id) [2]?u32 {
     const tape = &window.core.views.items(.tape)[Core.root];
-    return Tape.generatedBoxes(tape.nodes.slice(), examples.find(window, id));
+    return Tape.generatedBoxes(tape.nodes.slice(), examples.find(window, id))[0..2].*;
 }
 
 /// The text the generated box at `node` of the root view shows.

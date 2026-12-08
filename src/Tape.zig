@@ -118,13 +118,16 @@ pub fn hashKey(parent: Key, id: Id, ordinal: u32) Key {
     return @fromBackingInt(std.hash.int((@backingInt(parent) +% 0x9e3779b97f4a7c15) ^ salt));
 }
 
-/// A box that a sheet's `::before` or `::after` makes. `Ui` declares it as
-/// the first or the last child of its element, as css-pseudo-4
-/// §generated-content places them, for an element that the sheet may give
-/// one, and the cascade styles it from the rules of its pseudo-element.
-pub const Generated = enum(u1) {
+/// A box that a sheet's `::before`, `::after` or `::marker` makes. `Ui`
+/// declares it as the first or the last child of its element, as
+/// css-pseudo-4 §generated-content places them, for an element that the
+/// sheet may give one, and the cascade styles it from the rules of its
+/// pseudo-element. A list item's marker comes first, before its `::before`
+/// box (css-pseudo-4 §3).
+pub const Generated = enum(u2) {
     before,
     after,
+    marker,
 
     /// What its key mixes in where an element mixes in its id or its place:
     /// an even number past every place, which no id and no place gives, so
@@ -133,6 +136,7 @@ pub const Generated = enum(u1) {
         return switch (generated) {
             .before => 0xffff_ffff_ffff_fffe,
             .after => 0xffff_ffff_ffff_fffc,
+            .marker => 0xffff_ffff_ffff_fffa,
         };
     }
 };
@@ -153,19 +157,26 @@ pub fn generatedOf(nodes: std.MultiArrayList(Element).Slice, node: u32) ?Generat
     const keys = nodes.items(.key);
     if (keys[node] == generatedKey(keys[up], .before)) return .before;
     if (keys[node] == generatedKey(keys[up], .after)) return .after;
+    if (keys[node] == generatedKey(keys[up], .marker)) return .marker;
     return null;
 }
 
 /// The boxes generated for the element at `node` of the columns `nodes`,
-/// as indices into them: its `::before` box, its first child or the child
-/// after a paragraph's anchor, and its `::after` box, its last child.
-pub fn generatedBoxes(nodes: std.MultiArrayList(Element).Slice, node: u32) [2]?u32 {
-    var boxes: [2]?u32 = @splat(null);
+/// as indices into them and by the tags of `Generated`: its `::before`
+/// box, its first child or the child after a paragraph's anchor, or after
+/// its marker, its `::after` box, its last child, and its marker, the
+/// first child or the child after the anchor.
+pub fn generatedBoxes(nodes: std.MultiArrayList(Element).Slice, node: u32) [3]?u32 {
+    var boxes: [3]?u32 = @splat(null);
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
     if (kinds[node] != .box) return boxes;
     var at = node + 1;
     if (at < ends[node] and kinds[at] == .text) at += 1;
+    if (at < ends[node] and generatedOf(nodes, at) == .marker) {
+        boxes[@backingInt(Generated.marker)] = at;
+        at = ends[at];
+    }
     if (at < ends[node] and nodes.items(.parent)[at] == node and generatedOf(nodes, at) == .before) boxes[0] = at;
     var last: ?u32 = null;
     at = node + 1;

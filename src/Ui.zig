@@ -117,10 +117,11 @@ scope_depth: u32 = 0,
 /// The first such element of a frame finds out, so that a body that
 /// declares none pays nothing for it.
 generates: Generates = .unknown,
-/// Whether the element being opened is a paragraph, whose `::before` box
-/// goes after its anchor, and that box until it does.
+/// Whether the element being opened is a paragraph, whose marker and
+/// `::before` box go after its anchor, and those boxes until they do.
 defers_before: bool = false,
 deferred_before: ?Generated.Plan.Box = null,
+deferred_marker: ?Generated.Plan.Box = null,
 /// Whether the box being appended is replaced, a picture or a path, which
 /// takes no `::before` or `::after` box, as an `img` takes none in a
 /// browser (CSS 2.1 §12.1 leaves it to them).
@@ -1209,8 +1210,13 @@ fn declareParagraph(ui: *Ui, node: Node, look: paragraph.Look) Allocator.Error!v
         .text_align = look.text_align,
         .unicode_bidi = look.unicode_bidi,
     });
-    // Its `::before` box comes after the anchor, which stays the first
-    // child and the last text before the record.
+    // Its marker and its `::before` box come after the anchor, which stays
+    // the first child and the last text before the record.
+    if (ui.deferred_marker) |box| {
+        ui.deferred_marker = null;
+        try ui.appendGenerated(index, .marker, box);
+        ui.awaitAfters(0);
+    }
     if (ui.deferred_before) |box| {
         ui.deferred_before = null;
         try ui.appendGenerated(index, .before, box);
@@ -2487,12 +2493,13 @@ noinline fn appendSelectable(
     if (ui.generates != .no) try ui.generate(index);
 }
 
-/// Declares the boxes that the sheet's `::before` and `::after` may give
-/// the box at `index`, which declared something selectors read, as
-/// `Generated.plan` finds them: the `::before` box now, as its first child,
-/// and the `::after` box once the box has closed, as its last
-/// (css-pseudo-4 §4.1). The cascade gives each its style and its text, and
-/// `display: none` where no rule gives it a `content` that makes a box.
+/// Declares the boxes that the sheet's `::before`, `::after` and
+/// `::marker` may give the box at `index`, which declared something
+/// selectors read, as `Generated.plan` finds them: the marker and the
+/// `::before` box now, as its first children, and the `::after` box once
+/// the box has closed, as its last (css-pseudo-4 §3 and §4.1). The cascade
+/// gives each its style and its text, and `display: none` where no rule
+/// gives it a `content` that makes a box, or where the box is no list item.
 noinline fn generate(ui: *Ui, index: u32) Allocator.Error!void {
     if (ui.generates == .unknown) {
         const has_boxes = if (ui.core.styles) |styles| styles.makesBoxes() else false;
@@ -2503,6 +2510,13 @@ noinline fn generate(ui: *Ui, index: u32) Allocator.Error!void {
     if (ui.nodes.items(.kind)[index] != .box or ui.is_replaced) return;
     const styles = ui.core.styles.?;
     const plan = styles.generated.plan(&styles.rules.index, ui.tape.declaredBy(index));
+    if (plan.marker) |marker| {
+        if (ui.defers_before) {
+            ui.deferred_marker = marker;
+        } else {
+            try ui.appendGenerated(index, .marker, marker);
+        }
+    }
     if (plan.before) |before| {
         if (ui.defers_before) {
             ui.deferred_before = before;

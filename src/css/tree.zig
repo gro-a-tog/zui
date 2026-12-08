@@ -98,8 +98,8 @@ pub fn nextSibling(core: *const Core, element: Element) ?Element {
     return null;
 }
 
-/// Whether the element at `node` of `nodes` is a box that `::before` or
-/// `::after` generates.
+/// Whether the element at `node` of `nodes` is a box that `::before`,
+/// `::after` or `::marker` generates.
 pub fn isGenerated(nodes: std.MultiArrayList(Tape.Element).Slice, node: u32) bool {
     return Tape.generatedOf(nodes, node) != null;
 }
@@ -112,11 +112,12 @@ fn generates(core: *const Core) bool {
     return !styles.rules.index.generated.isEmpty();
 }
 
-/// Whether the child at `node` of the element at `up` is the box that
-/// `::before` makes: it comes first, or after the anchor text that a
-/// paragraph declares first.
+/// Whether the child at `node` of the element at `up` is a box that
+/// `::marker` or `::before` makes: they come first, or after the anchor
+/// text that a paragraph declares first, the marker and its text before
+/// the box of `::before`.
 fn isGeneratedFirst(core: *const Core, nodes: std.MultiArrayList(Tape.Element).Slice, up: u32, node: u32) bool {
-    return node <= up + 2 and generates(core) and isGenerated(nodes, node);
+    return node <= up + 4 and generates(core) and isGenerated(nodes, node);
 }
 
 /// The nearest sibling declared before `element` that is no text, or null
@@ -202,19 +203,22 @@ pub const Siblings = struct {
         return siblings;
     }
 
-    /// Leaves out of the count the boxes that `::before` and `::after`
-    /// generate among the siblings of the element at `node`: the first that
-    /// is no text, and the last. Out of line, as few sheets make one.
+    /// Leaves out of the count the boxes that `::marker`, `::before` and
+    /// `::after` generate among the siblings of the element at `node`: the
+    /// first two that are no text, and the last. Out of line, as few sheets
+    /// make one.
     noinline fn leaveOutGenerated(siblings: *Siblings, nodes: std.MultiArrayList(Tape.Element).Slice, node: u32) void {
         const up = nodes.items(.parent)[node];
         if (up == node) return;
         const boxes = Tape.generatedBoxes(nodes, up);
-        if (boxes[0]) |before| if (before != node) {
-            siblings.count -= 1;
-            siblings.start = 0 -% @as(u32, 1);
-            siblings.before = siblings.start;
-        };
-        if (boxes[1]) |after| if (after != node) {
+        for ([_]Tape.Generated{ .marker, .before }) |leading| {
+            if (boxes[@backingInt(leading)]) |box| if (box != node) {
+                siblings.count -= 1;
+                siblings.start -%= 1;
+                siblings.before = siblings.start;
+            };
+        }
+        if (boxes[@backingInt(Tape.Generated.after)]) |after| if (after != node) {
             siblings.count -= 1;
         };
     }

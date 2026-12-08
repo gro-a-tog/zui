@@ -69,6 +69,7 @@ const scene = @import("scene.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
+const text_decoration = @import("scene/text_decoration.zig");
 const Core = @import("Window.zig");
 const Color = geometry.Color;
 const Mat4 = space.Mat4;
@@ -1500,7 +1501,27 @@ fn recolorTexts(core: *Core, view: u32, node: u32) bool {
             },
         }
     }
+    if (tape.decorations != null) changed = recolorLines(tape, records, node) or changed;
     if (changed) segment.generation +%= 1;
+    return changed;
+}
+
+/// Gives the lines in `currentcolor` that element `node` of `tape` and the
+/// elements inside it drew across a text that takes its color from `node`
+/// or from around it the color that text's run holds, which shows the
+/// element's color where a transition has it, among `records`, and returns
+/// whether a record changed. Out of line, as few tapes decorate a text.
+noinline fn recolorLines(tape: *const Tape, records: []scene.Record, node: u32) bool {
+    const nodes = tape.nodes.slice();
+    const end = nodes.items(.end)[node];
+    var changed = false;
+    for (text_decoration.drawnOf(tape)) |*drawn| {
+        const element = tape.decors.items[drawn.decor].node;
+        if (element < node or element >= end) continue;
+        const run = tape.texts.items[nodes.items(.payload)[drawn.text]];
+        if (run.color_source > node) continue;
+        changed = drawn.recolor(records, run.color, looks.alphaOf(tape, drawn.text)) or changed;
+    }
     return changed;
 }
 

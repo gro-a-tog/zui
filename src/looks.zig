@@ -30,6 +30,7 @@ const Pointer = @import("Pointer.zig");
 const scene = @import("scene.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
+const text_decoration = @import("scene/text_decoration.zig");
 const Core = @import("Window.zig");
 
 /// What the pointer and the keyboard are doing to one element.
@@ -299,7 +300,31 @@ fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
             },
         }
     }
+    if (tape.decorations != null) changed = tintLines(core, tape, segment, node, node, state) or changed;
     if (changed) segment.generation +%= 1;
+    return changed;
+}
+
+/// Rewrites the records of the lines in `currentcolor` that element `node`
+/// of `tape` and the elements inside it drew, where the element takes its
+/// color from `node` or from one around it, to the color it shows now, as
+/// `tintInside` rewrites its texts: that of the innermost look from the
+/// element out to where it takes its color from that sets one and
+/// applies, or its color at rest. A look of an element between it and its
+/// text colors the text and not the lines (css-text-decor-3 §2.3).
+/// Element `looked` is in `state`. Out of line, as few tapes decorate a
+/// text. Returns whether a record changed.
+noinline fn tintLines(core: *const Core, tape: *const Tape, segment: *scene.Segment, node: u32, looked: u32, state: State) bool {
+    const end = tape.nodes.items(.end)[node];
+    var changed = false;
+    for (text_decoration.drawnOf(tape)) |*drawn| {
+        const element = tape.decors.items[drawn.decor].node;
+        if (element < node or element >= end) continue;
+        const source = colorSource(tape, element);
+        if (source > node) continue;
+        const color = lookColorFrom(core, tape, element, source, looked, state) orelse text_decoration.restColor(tape, drawn.decor, drawn.text);
+        changed = drawn.recolor(segment.records.items, color, alphaOf(tape, drawn.text)) or changed;
+    }
     return changed;
 }
 
@@ -335,8 +360,14 @@ fn slotLookColor(core: *const Core, tape: *const Tape, slot: u32, looked: u32, s
 /// color with `Ui.styleText`, or the root, as `Tape.Text.color_source`
 /// names it for a text.
 fn slotSource(tape: *const Tape, slot: u32) u32 {
+    return colorSource(tape, tape.nodes.items(.parent)[slot]);
+}
+
+/// Element `n` of `tape` when it set a text color with `Ui.styleText`, or
+/// else the innermost element around it that did, or the root.
+fn colorSource(tape: *const Tape, n: u32) u32 {
     const parents = tape.nodes.items(.parent);
-    var at = parents[slot];
+    var at = n;
     while (true) : (at = parents[at]) {
         if (std.sort.binarySearch(Tape.Inherited, tape.inherited.items, at, orderRecord)) |i| {
             if (tape.inherited.items[i].declared.color != null) return at;
@@ -456,6 +487,7 @@ pub fn fadeInside(core: *Core, index: u32, node: u32) bool {
             },
         }
     }
+    if (tape.decorations != null) changed = tintLines(core, tape, segment, node, none, .{}) or changed;
     if (changed) segment.generation +%= 1;
     return true;
 }
@@ -466,9 +498,14 @@ pub fn fadeInside(core: *Core, index: u32, node: u32) bool {
 /// does. Element `looked` is in `state`, and every other element in what
 /// the pointer and the keyboard are doing to it now.
 fn lookColor(core: *const Core, tape: *const Tape, n: usize, source: u32, looked: u32, state: State) ?Color {
+    return lookColorFrom(core, tape, tape.nodes.items(.parent)[n], source, looked, state);
+}
+
+/// `lookColor` from element `from` out, its own look first.
+fn lookColorFrom(core: *const Core, tape: *const Tape, from: u32, source: u32, looked: u32, state: State) ?Color {
     const nodes = tape.nodes.slice();
     const parents = nodes.items(.parent);
-    var at = parents[n];
+    var at = from;
     while (at >= source) : (at = parents[at]) {
         if (tape.targetOf(at)) |found| {
             const target = &tape.targets.items[found];

@@ -1,8 +1,7 @@
 //! The lines that an element draws across the text inside it, as CSS Text
-//! Decoration 3 and 4 draw them: paint appends them for an element whose
-//! decor has a `text_decoration`, once the element's descendants have
-//! painted, from where layout put each text and the records paint drew for
-//! its glyphs.
+//! Decoration 3 and 4 draw them: paint appends them for each text inside an
+//! element whose decor has a `text_decoration`, from where layout put the
+//! text and the glyphs it shaped.
 //!
 //! The lines cross every text inside the element and inside the inline and
 //! block boxes in its flow, in the element's color (css-text-decor-3
@@ -24,9 +23,20 @@
 //! their records cover, which leaves a gap the width of a glyph where its
 //! outline would leave a narrower one, as the probe's README says.
 //!
-//! Every line paints after the text it crosses, where CSS 2's appendix E
-//! puts only a line through: an underline and an overline that skip no ink
-//! cover the glyphs they cross, as the README says too.
+//! Each text takes its lines where paint draws it: the underlines and
+//! overlines of every element around it whose lines reach it just before
+//! its glyphs, and the lines through just after, the outermost element's
+//! first, as CSS 2.2 Appendix E and css-text-decor-3 §2.6 order them. An
+//! element painted in its own stacking order, as a positioned one is,
+//! draws its lines there.
+//!
+//! A line whose color is `currentcolor` takes the color of the text it
+//! crosses where that text takes its color from the decorating element or
+//! from one around it, so that it shows what a transition of the color
+//! shows of the text. Paint keeps where it put each such line in
+//! `Declared.drawn`, and a look that colors the element, a fade of its
+//! opacity and a transition of its color rewrite those records with the
+//! glyphs' and run no body (css-text-decor-3 §2.3).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -42,49 +52,150 @@ const TextDecoration = style.TextDecoration;
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
 
-/// Appends the lines of the element whose decor is `decor` in `tape` to
-/// `segment`, across the texts inside it, and returns a rectangle that
-/// holds them, or null when it draws none. `system` is the text system, as
-/// `text/element.zig` takes it, for the lines of each text and the metrics
+/// Which lines of the decorations around a text `paintAround` draws: the
+/// underlines and overlines, which paint under the text's glyphs, or the
+/// lines through, which paint over them, as CSS 2.2 Appendix E (step
+/// 7.2.1.4.1.1) and css-text-decor-3 §2.6 order them.
+pub const Part = enum { under, over };
+
+/// The most elements around one text whose lines it takes. Past them the
+/// outermost draw none.
+const max_around = 16;
+
+/// Appends the lines of `part` that the elements around text element `n` of
+/// `tape` draw across it, the outermost first, to `segment`, and returns a
+/// rectangle that holds them, or null when it draws none. Paint calls it
+/// with `.under` before it draws the text's glyphs and with `.over` after,
+/// so that each text's lines lie under and over its own glyphs and over
+/// the backgrounds painted before it, those of the inline boxes and blocks
+/// inside the decorating element among them. What paint fades the text
+/// with fades its lines too. `system` is the text system, as
+/// `text/element.zig` takes it, for the lines of the text and the metrics
 /// of its font.
-pub fn paint(
+pub fn paintAround(
     target: *scene.Scene,
     gpa: Allocator,
     system: anytype,
     tape: *Tape,
     segment: *scene.Segment,
-    decor: u32,
+    n: u32,
+    part: Part,
 ) @TypeOf(system.*).Error!?Rect {
+    var found: [max_around]u32 = undefined;
+    const around = decoratingAround(tape, n, &found);
+    if (around.len == 0) return null;
+    var painter: Painter = .{ .target = target, .segment = segment, .gpa = gpa, .scale = target.scale, .part = part, .look = undefined };
+    var paragraphs: Paragraphs = .{ .declared = tape.declaredParagraphs(), .ends = tape.nodes.items(.end) };
+    const declared = tape.decorations.?;
+    var i = around.len;
+    while (i > 0) {
+        i -= 1;
+        painter.look = lookOf(tape, around[i], n, part) orelse continue;
+        paragraphs.next = 0;
+        const first = segment.records.items.len;
+        try painter.paintText(system, tape, &paragraphs, n);
+        const end = segment.records.items.len;
+        if (painter.look.follows and end != first) {
+            try declared.drawn.append(gpa, .{ .decor = around[i], .text = n, .first = @intCast(first), .end = @intCast(end), .color = painter.look.color });
+        }
+    }
+    // The walk gave each element after this one room for its records.
+    if (painter.drawn != null) try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + tape.nodes.len + tape.decors.items.len);
+    return painter.drawn;
+}
+
+/// What the element of decor `decor` in `tape` draws of `part` across
+/// text element `n`, or null when it draws none of it.
+fn lookOf(tape: *const Tape, decor: u32, n: u32, part: Part) ?Look {
     const entry = Declared.get(tape, decor) orelse return null;
     const declared = entry.declared;
-    if (declared.line.isNone()) return null;
-    const color = declared.color orelse entry.color;
-    if (color.a == 0) return null;
-    const look: Look = .{
-        .declared = declared,
-        .inherited = inheritedOf(tape, decor),
-        .color = color,
-        .alpha = tape.decors.items[decor].alpha,
+    const lines = declared.line;
+    const draws = switch (part) {
+        .under => lines.underline or lines.overline,
+        .over => lines.line_through,
     };
-    var painter: Painter = .{ .target = target, .segment = segment, .gpa = gpa, .scale = target.scale, .look = look };
-    // The walk gave each element after this one room for its records.
-    defer if (painter.drawn != null) segment.records.ensureTotalCapacity(gpa, segment.records.items.len + tape.nodes.len + tape.decors.items.len) catch {};
-    const nodes = tape.nodes.slice();
-    const kinds = nodes.items(.kind);
-    const ends = nodes.items(.end);
-    const element = tape.decors.items[decor].node;
-    const end = ends[element];
-    var paragraphs: Paragraphs = .{ .declared = tape.declaredParagraphs(), .ends = ends };
-    var n: u32 = element;
-    while (n < end) {
-        if (n != element and stopsAt(tape, n)) {
-            n = ends[n];
-            continue;
+    if (!draws) return null;
+    const color = declared.color orelse restColor(tape, decor, n);
+    if (color.a == 0) return null;
+    return .{ .declared = declared, .inherited = inheritedOf(tape, decor), .color = color, .follows = declared.color == null };
+}
+
+/// The color of the lines in `currentcolor` that the element of decor
+/// `decor` in `tape` draws across text element `n` as its columns hold it:
+/// the text's color where the text takes it from that element or from one
+/// around it, which a transition of the element's color moves, and else
+/// the color the element gave its text where it declared the decoration.
+pub fn restColor(tape: *const Tape, decor: u32, n: u32) Color {
+    const run = tape.texts.items[tape.nodes.items(.payload)[n]];
+    if (run.color_source <= tape.decors.items[decor].node) return run.color;
+    return Declared.get(tape, decor).?.color;
+}
+
+/// The lines in `currentcolor` that the last paint of `tape` drew, in the
+/// order it drew them, or none.
+pub fn drawnOf(tape: *const Tape) []Drawn {
+    const declared = tape.decorations orelse return &.{};
+    return declared.drawn.items;
+}
+
+/// The lines in `currentcolor` that one element drew across one text, where
+/// paint put them, so that what changes the element's color rewrites them.
+pub const Drawn = struct {
+    /// The decorating element's decor, as an index into the tape's decors.
+    decor: u32,
+    /// The text, as an index into the tape's elements.
+    text: u32,
+    /// The records of the lines in the segment of the tape's view, from
+    /// `first` up to `end`.
+    first: u32,
+    end: u32,
+    /// The color they show, before the opacity around them fades it.
+    color: Color,
+
+    /// Gives the records of the lines among `records` the color `color`,
+    /// faded by `alpha` as paint fades them, as `looks.recolor` colors the
+    /// glyphs, and returns whether a record changed. A range that no longer
+    /// holds the lines, as that of a plane's segment, changes nothing.
+    pub fn recolor(drawn: *Drawn, records: []Record, color: Color, alpha: f32) bool {
+        if (drawn.first > drawn.end or drawn.end > records.len) return false;
+        const lines = records[drawn.first..drawn.end];
+        for (lines) |record| {
+            if (record.kind != .quad or record.color.r != drawn.color.r or record.color.g != drawn.color.g or record.color.b != drawn.color.b) return false;
         }
-        if (kinds[n] == .text) try painter.paintText(system, tape, &paragraphs, n);
-        n += 1;
+        drawn.color = color;
+        const shown: Color = .{ .r = color.r, .g = color.g, .b = color.b, .a = @round(@as(f32, @floatFromInt(color.a)) * alpha) };
+        var changed = false;
+        for (lines) |*record| {
+            if (std.meta.eql(record.color, shown)) continue;
+            record.color = shown;
+            changed = true;
+        }
+        return changed;
     }
-    return painter.drawn;
+};
+
+/// The decors of the elements around text element `n` of `tape` whose
+/// lines reach it, innermost first, in `out`: each element up to the first
+/// whose own lines reach the text and those of the elements around it stop
+/// there, as `stopsAt` says. The walk goes up `parent`, as
+/// `looks.lookColor` walks to the element a text takes its color from.
+fn decoratingAround(tape: *const Tape, n: u32, out: []u32) []u32 {
+    const parents = tape.nodes.items(.parent);
+    var count: usize = 0;
+    var at = n;
+    while (true) {
+        if (tape.decorOf(at)) |decor| {
+            if (tape.decors.items[decor].effect.text_decoration != 0 and count < out.len) {
+                out[count] = decor;
+                count += 1;
+            }
+        }
+        if (at != n and stopsAt(tape, at)) break;
+        const parent = parents[at];
+        if (parent == at) break;
+        at = parent;
+    }
+    return out[0..count];
 }
 
 /// The decorations one tape declares, which `Ui.decorateText` copies in
@@ -101,6 +212,9 @@ pub fn paint(
 /// no more than the last time allocates nothing.
 pub const Declared = struct {
     entries: std.ArrayList(Entry) = .empty,
+    /// The lines in `currentcolor` that the last paint drew, which each
+    /// paint empties, keeping their capacity.
+    drawn: std.ArrayList(Drawn) = .empty,
     /// The decor of the element that declared the last decoration, as an
     /// index into the tape's decors, which tells this render's decorations
     /// from an earlier one's.
@@ -119,11 +233,13 @@ pub const Declared = struct {
 
     pub fn deinit(declared: *Declared, gpa: Allocator) void {
         declared.entries.deinit(gpa);
+        declared.drawn.deinit(gpa);
         declared.* = undefined;
     }
 
     pub fn clearRetainingCapacity(declared: *Declared) void {
         declared.entries.clearRetainingCapacity();
+        declared.drawn.clearRetainingCapacity();
         declared.last_decor = Tape.Decor.none;
     }
 
@@ -220,13 +336,14 @@ pub const Inherited = struct {
     skip_ink: decoration.SkipInk = .auto,
 };
 
-/// What `paint` draws: the declaration, what it inherits, its color, and
-/// the alpha of the opacities around it.
+/// What `paintAround` draws of one decoration: the declaration, what it
+/// inherits, and its color.
 const Look = struct {
     declared: TextDecoration,
     inherited: Inherited,
     color: Color,
-    alpha: f32,
+    /// Whether the color is `currentcolor`, which paint notes in `drawn`.
+    follows: bool,
 };
 
 /// What the element of decor `decor` inherits of a decoration, from its
@@ -375,12 +492,14 @@ const Glyphs = struct {
     size: u32 = 0,
 };
 
-/// Appends the records of one decoration across the texts of one element.
+/// Appends the records of the lines of `part` of one decoration across one
+/// text.
 const Painter = struct {
     target: *scene.Scene,
     segment: *scene.Segment,
     gpa: Allocator,
     scale: f32,
+    part: Part,
     look: Look,
     drawn: ?Rect = null,
 
@@ -465,12 +584,17 @@ const Painter = struct {
         }
     }
 
-    /// Appends the lines across one span, whose glyphs are `glyphs`.
+    /// Appends the lines of `part` across one span, whose glyphs are
+    /// `glyphs`.
     fn paintSpan(painter: *Painter, system: anytype, span: Span, glyphs: Glyphs) @TypeOf(system.*).Error!void {
         const lines = painter.look.declared.line;
-        if (lines.underline) try painter.paintLine(system, .underline, span, glyphs);
-        if (lines.overline) try painter.paintLine(system, .overline, span, glyphs);
-        if (lines.line_through) try painter.paintLine(system, .line_through, span, glyphs);
+        switch (painter.part) {
+            .under => {
+                if (lines.underline) try painter.paintLine(system, .underline, span, glyphs);
+                if (lines.overline) try painter.paintLine(system, .overline, span, glyphs);
+            },
+            .over => if (lines.line_through) try painter.paintLine(system, .line_through, span, glyphs),
+        }
     }
 
     fn paintLine(painter: *Painter, system: anytype, kind: Kind, span: Span, glyphs: Glyphs) @TypeOf(system.*).Error!void {
@@ -554,9 +678,7 @@ const Painter = struct {
     fn appendQuad(painter: *Painter, x: f32, y: f32, w: f32, h: f32) Allocator.Error!void {
         const scale = painter.scale;
         const rect: Rect = .{ .x = x / scale, .y = y / scale, .w = w / scale, .h = h / scale };
-        var record: Record = .quad(.{ .rect = rect, .background = painter.look.color });
-        if (painter.look.alpha != 1) record = record.faded(painter.look.alpha);
-        try painter.segment.records.append(painter.gpa, record);
+        try painter.segment.records.append(painter.gpa, .quad(.{ .rect = rect, .background = painter.look.color }));
         painter.drawn = if (painter.drawn) |drawn| hull(drawn, rect) else rect;
     }
 };
@@ -839,6 +961,8 @@ const Decorated = struct {
         bytes: []const u8 = "abc",
         /// Whether the text is in a box inside the decorated one.
         is_nested: bool = false,
+        /// The background of that box.
+        nested_background: Color = .transparent,
         /// The classes of the page and of the decorated box, for a sheet.
         page_classes: []const Tape.Class = &.{},
         classes: []const Tape.Class = &.{},
@@ -851,7 +975,7 @@ const Decorated = struct {
         defer ui.close(box);
         ui.styleText(.{ .size = 16, .color = .rgb(0xff0000) });
         if (props.decoration) |declared| ui.decorateText(declared);
-        const inner = if (props.is_nested) ui.open(.{}) else null;
+        const inner = if (props.is_nested) ui.open(.{ .background = props.nested_background }) else null;
         if (props.is_nested) ui.styleText(.{ .color = .rgb(0x0000ff) });
         ui.write(props.bytes, .{});
         if (inner) |node| ui.close(node);
@@ -955,4 +1079,99 @@ test "dots and dashes start at the text and repeat by the thickness" {
     defer testing.allocator.free(dashes);
     try testing.expectEqual(3, dashes.len);
     try testing.expectEqual(Rect{ .x = 18, .y = 23, .w = 4, .h = 2 }, dashes[1].rect);
+}
+
+/// Where the records of the lines and the glyphs of `Decorated` stand in
+/// the order a renderer draws them: the index of its underline, overline
+/// and line through, each a red quad one pixel tall, of its first and last
+/// glyph, and of the green background inside, or null for each that is not
+/// there.
+const Order = struct {
+    underline: ?usize = null,
+    overline: ?usize = null,
+    line_through: ?usize = null,
+    first_glyph: ?usize = null,
+    last_glyph: ?usize = null,
+    background: ?usize = null,
+
+    fn of(records: []const Record) Order {
+        var order: Order = .{};
+        for (records, 0..) |record, i| {
+            if (record.kind == .glyph) {
+                order.first_glyph = order.first_glyph orelse i;
+                order.last_glyph = i;
+            }
+            if (record.kind != .quad) continue;
+            if (std.meta.eql(record.color, Color.rgb(0x00ff00))) order.background = i;
+            if (!std.meta.eql(record.color, Color.rgb(0xff0000)) or record.rect.h != 1) continue;
+            if (record.rect.y == 23) order.underline = i else if (record.rect.y == 18) order.line_through = i else order.overline = i;
+        }
+        return order;
+    }
+};
+
+test "an underline and an overline paint under the glyphs and over a background inside, and a line through over the glyphs" {
+    // CSS 2.2 Appendix E step 7.2.1.4.1.1 and css-text-decor-3 §2.6.
+    const all: TextDecoration = .{ .line = .{ .underline = true, .overline = true, .line_through = true }, .skip_ink = .none };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Decorated, .{ .decoration = all, .is_nested = true, .nested_background = .rgb(0x00ff00) }, .{ .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    const order: Order = .of(records);
+    try testing.expect(order.background.? < order.underline.?);
+    try testing.expect(order.background.? < order.overline.?);
+    try testing.expect(order.underline.? < order.first_glyph.?);
+    try testing.expect(order.overline.? < order.first_glyph.?);
+    try testing.expect(order.last_glyph.? < order.line_through.?);
+}
+
+/// An element placed absolutely that underlines its text in red, and one in
+/// flow that underlines its own in blue and holds a child placed
+/// absolutely, whose text the line does not reach.
+const Positioned = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Positioned, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10), .position = .relative });
+        defer ui.close(page);
+        {
+            const placed = ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = 60 }, .left = .{ .fixed = 10 } } });
+            defer ui.close(placed);
+            ui.styleText(.{ .size = 16, .color = .rgb(0xff0000) });
+            ui.decorateText(.{ .line = .{ .underline = true } });
+            ui.write("abc", .{});
+        }
+        const box = ui.open(.{});
+        defer ui.close(box);
+        ui.styleText(.{ .size = 16, .color = .rgb(0x0000ff) });
+        ui.decorateText(.{ .line = .{ .underline = true } });
+        ui.write("de", .{});
+        const child = ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = 30 }, .left = .{ .fixed = 10 } } });
+        defer ui.close(child);
+        ui.write("fghij", .{});
+    }
+};
+
+test "a positioned element draws its own lines, and the lines of an element around one do not reach it" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Positioned, .{}, .{ .size = .{ .w = 120, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var red: std.ArrayList(Rect) = .empty;
+    defer red.deinit(testing.allocator);
+    var blue: std.ArrayList(Rect) = .empty;
+    defer blue.deinit(testing.allocator);
+    for (records) |record| {
+        if (record.kind != .quad) continue;
+        if (std.meta.eql(record.color, Color.rgb(0xff0000))) try red.append(testing.allocator, record.rect);
+        if (std.meta.eql(record.color, Color.rgb(0x0000ff))) try blue.append(testing.allocator, record.rect);
+    }
+    // css-text-decor-3 §2.1: a box out of flow takes no line of the
+    // element around it, and draws its own.
+    try testing.expectEqual(1, red.items.len);
+    try testing.expectEqual(Rect{ .x = 10, .y = 73, .w = 24, .h = 1 }, red.items[0]);
+    try testing.expectEqual(1, blue.items.len);
+    try testing.expectEqual(Rect{ .x = 10, .y = 23, .w = 16, .h = 1 }, blue.items[0]);
 }

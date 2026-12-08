@@ -699,6 +699,10 @@ pub const Segment = struct {
     /// What its last paint kept for a scroll when it followed its view's
     /// stacking contexts, and nothing otherwise.
     stacking: Stacking = .{},
+    /// The elements with a look whose effect paints their quad in other
+    /// boxes than `appendDecorated` does, in the order of their records,
+    /// which `repaint` reads to paint them again as their first paint did.
+    effect_looks: std.ArrayList(EffectLook) = .empty,
 
     /// Empties the segment for a paint, as `paintStacked` writes one: its
     /// records, children, runs and what its stacking keeps, each list
@@ -707,6 +711,7 @@ pub const Segment = struct {
         segment.records.clearRetainingCapacity();
         segment.children.clearRetainingCapacity();
         segment.clips.clearRetainingCapacity();
+        segment.effect_looks.clearRetainingCapacity();
         segment.stacking.sources.clearRetainingCapacity();
         if (segment.stacking.stickies) |stickies| stickies.clearRetainingCapacity();
         segment.generation +%= 1;
@@ -1181,6 +1186,7 @@ pub const Scene = struct {
             segment.children.deinit(gpa);
             segment.clips.deinit(gpa);
             segment.stacking.deinit(gpa);
+            segment.effect_looks.deinit(gpa);
         }
         for (scene.drawn.items) |*drawn| {
             drawn.records.deinit(gpa);
@@ -1230,6 +1236,8 @@ pub fn paint(
     defer zone.end();
     // A view that stopped drawing paths lets go of their rasters.
     if (scene.paths.is_used and !path.Declared.drawsAny(tape.paths, tape.decors.items)) scene.paths.forget(&system.atlas, index);
+    // The lines the last paint drew go with its records.
+    if (tape.decorations) |declared| declared.drawn.clearRetainingCapacity();
     // A tape with no decor walks as it did before decors existed: no group
     // of elements under an opacity to track, and no alpha to apply. Each
     // has a copy of the walk, as `std/crypto/tls/Client.zig` has one of its
@@ -2200,7 +2208,10 @@ fn paintOwn(
             .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
             .text => {
                 var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) };
-                const text_rect = if (isInParagraphFloat(tape, n))
+                const in_float = isInParagraphFloat(tape, n);
+                const text_rect = if (tape.decorations != null)
+                    try paintLinedText(scene, gpa, system, frame, tape, segment, if (in_float) null else &paragraphs, n)
+                else if (in_float)
                     try paintText(scene, gpa, system, frame, tape, segment, n)
                 else
                     try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n);
@@ -2262,6 +2273,7 @@ fn paintTape(
     segment.records.clearRetainingCapacity();
     segment.children.clearRetainingCapacity();
     segment.clips.clearRetainingCapacity();
+    if (decorated) segment.effect_looks.clearRetainingCapacity();
     segment.generation +%= 1;
 
     var low: @Vector(2, f32) = @splat(std.math.inf(f32));
@@ -2274,6 +2286,7 @@ fn paintTape(
         .decors = tape.decors.items,
         .clips = tape.clips.items,
         .ends = nodes.items(.end),
+        .kinds = if (decorated) kinds else &.{},
         .len = nodes.len,
     };
     if (hiding) {
@@ -2328,7 +2341,14 @@ fn paintTape(
                     .box => {},
                     .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, if (decorated) runs.alpha else 1),
                     .text => {
-                        const drawn = if (inlined) try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
+                        // A text inside an element that decorates text has a
+                        // run of its own, `lined`, unless it has a look.
+                        const drawn = if (decorated and kind == .look and runs.lines != 0)
+                            try paintLinedText(scene, gpa, system, frame, tape, segment, if (inlined) &paragraphs else null, n)
+                        else if (inlined)
+                            try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n)
+                        else
+                            try paintText(scene, gpa, system, frame, tape, segment, n);
                         low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
                         high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
                     },
@@ -2338,6 +2358,12 @@ fn paintTape(
                     },
                 }
             },
+            .lined => if (decorated) {
+                if (try paintLinedRun(scene, gpa, system, frame, tape, segment, if (inlined) &paragraphs else null, run.start)) |drawn| {
+                    low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
+                    high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
+                }
+            } else unreachable,
             .decor => if (decorated) {
                 const substitute = if (tabled and !tape.decors.items[run.decor].isGroup()) substitutes.find(run.start) else null;
                 const drawn = if (substitute) |found|
@@ -2362,12 +2388,7 @@ fn paintTape(
             },
             .ungroup => if (decorated) {
                 const decor = &tape.decors.items[run.start];
-                if (decor.effect.text_decoration != 0) {
-                    if (try text_decoration.paint(scene, gpa, system, tape, segment, @intCast(run.start))) |drawn| {
-                        low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
-                        high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
-                    }
-                }
+                if (decor.effect.text_decoration != 0) runs.lines -= 1;
                 if (decor.group != Tape.Decor.none) {
                     const drawn = try closeGroup(scene, gpa, system, tape, segment, index, decor);
                     low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
@@ -2461,7 +2482,7 @@ noinline fn paintDecorated(
         },
         .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
         .text => {
-            const text_rect = try paintText(scene, gpa, system, frame, tape, segment, n);
+            const text_rect = if (tape.decorations != null) try paintLinedText(scene, gpa, system, frame, tape, segment, null, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
             drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
         },
         .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
@@ -2579,33 +2600,18 @@ fn appendEffect(
         }
     }
     const has_layers = effect.backgrounds.len != 0;
-    const has_border = hasColor(look.border_color, effect.border_colors) and hasBorder(look.border_widths) and !allNone(effect.border_styles);
-    // A gradient record draws its border solid in one color, so a border of
-    // other styles or colors goes in quads of its own over it. An inset
-    // shadow paints under the border, so the border goes over it.
-    const border_apart = has_layers or has_inset or (decor.gradient != null and (!effect.border_styles.isSolid() or effect.border_colors != null));
+    const quad: EffectQuad = .of(effect, has_inset, insets, scene.scale);
+    const has_border = quad.showsBorder(look);
+    const border_apart = quad.isBorderApart(decor.gradient);
     const shows = decor.gradient != null or look.background.a != 0 or (has_border and !border_apart);
-    const boxes: layers.Boxes = if (has_layers) layers.Boxes.of(rect, look.radius, look.border_widths, insets).shrunk(bleedInset(look, effect, scene.scale)) else undefined;
+    const boxes: layers.Boxes = if (has_layers) quad.boxesOf(rect, look) else undefined;
+    // A look rewrites the quad of an element whose border goes apart in
+    // the boxes this paint drew it in, as `repaint` reads this.
+    var looked: ?EffectLook = if (always and border_apart) .{ .quad = @intCast(records.items.len), .geometry = quad, .painted = undefined } else null;
     if (always or shows) {
-        var quad: Record.Quad = .{
-            .rect = rect,
-            .background = look.background,
-            .border_color = if (border_apart) .transparent else look.border_color,
-            .border_widths = if (has_layers) .{} else look.border_widths,
-            .corner_radii = look.radius,
-        };
-        if (has_layers) {
-            // css-backgrounds-3 §background-color: the color is clipped
-            // as the bottom layer is.
-            const clip = effect.backgrounds[effect.backgrounds.len - 1].clip;
-            quad.rect = boxes.clipOf(clip);
-            quad.corner_radii = boxes.radiiOf(clip);
-        }
-        var record: Record = if (decor.gradient) |linear| .gradient(quad, linear) else .styledQuad(quad, ownStyles(effect, look.border_color));
-        if (record.kind == .quad and record.page != 0 and has_border and !border_apart) {
-            record.padding = cornerFlags(sideOwners(look, effect, true), 0, effect.border_styles, look.radius);
-        }
+        const record = quad.record(rect, look, decor.gradient);
         records.appendAssumeCapacity(record);
+        if (looked) |*found| found.painted = record;
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     if (has_border and !border_apart and effect.border_colors != null) {
@@ -2628,9 +2634,12 @@ fn appendEffect(
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     if (has_border and border_apart) {
+        if (looked) |*found| found.sides = @intCast(records.items.len);
         appendSides(records, rect, look, effect, true);
+        if (looked) |*found| found.sides_len = @intCast(records.items.len - found.sides);
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
+    if (looked) |found| try segment.effect_looks.append(gpa, found);
     if (effect.outline) |outline| {
         if (outline.width > 0 and !outline.style.isNone() and outline.color.a != 0) {
             // css-ui-4 §outline-props: the outline follows the border box's
@@ -2654,6 +2663,106 @@ fn appendEffect(
     }
     return drawn;
 }
+
+/// What decides the boxes of the quad of an element with an effect that
+/// paints records of its own, past its look: the parts of its effect that
+/// a look does not change, whether it has an inset shadow, its layout
+/// padding and the scale. `appendEffect` paints the quad from it, and
+/// `repaint` paints it again from the same, for a look.
+pub const EffectQuad = struct {
+    border_styles: style.BorderStyles,
+    border_colors: ?style.BorderColors,
+    /// The `background-clip` of the bottom layer, or null for an element
+    /// with no layers.
+    clip: ?style.paint.BoxEdge,
+    has_inset: bool,
+    /// The element's layout padding, which holds its border.
+    insets: geometry.Edges,
+    scale: f32,
+
+    fn of(effect: Tape.Effect, has_inset: bool, insets: geometry.Edges, scale: f32) EffectQuad {
+        const all = effect.backgrounds;
+        return .{
+            .border_styles = effect.border_styles,
+            .border_colors = effect.border_colors,
+            .clip = if (all.len != 0) all[all.len - 1].clip else null,
+            .has_inset = has_inset,
+            .insets = insets,
+            .scale = scale,
+        };
+    }
+
+    /// The parts of an effect that the border's records read.
+    fn borderEffect(quad: EffectQuad) Tape.Effect {
+        return .{ .border_styles = quad.border_styles, .border_colors = quad.border_colors };
+    }
+
+    /// Whether the element draws a border that shows.
+    fn showsBorder(quad: EffectQuad, look: Tape.Paint) bool {
+        return hasColor(look.border_color, quad.border_colors) and hasBorder(look.border_widths) and !allNone(quad.border_styles);
+    }
+
+    /// Whether the border goes in quads of its own over what the element
+    /// paints. A gradient record draws its border solid in one color, so a
+    /// border of other styles or colors goes apart from it. Layers and an
+    /// inset shadow paint under the border, so it goes over them.
+    fn isBorderApart(quad: EffectQuad, gradient: ?style.Gradient) bool {
+        return quad.clip != null or quad.has_inset or (gradient != null and (!quad.border_styles.isSolid() or quad.border_colors != null));
+    }
+
+    /// The element's boxes, as its layers paint in them.
+    fn boxesOf(quad: EffectQuad, rect: Rect, look: Tape.Paint) layers.Boxes {
+        return layers.Boxes.of(rect, look.radius, look.border_widths, quad.insets).shrunk(bleedInset(look, quad.borderEffect(), quad.scale));
+    }
+
+    /// The record of the quad of the element at `rect` that paints `look`,
+    /// or `gradient` where it is not null: its color or gradient, and its
+    /// border where that does not go apart.
+    fn record(quad: EffectQuad, rect: Rect, look: Tape.Paint, gradient: ?style.Gradient) Record {
+        const border = quad.borderEffect();
+        const border_apart = quad.isBorderApart(gradient);
+        var drawn: Record.Quad = .{
+            .rect = rect,
+            .background = look.background,
+            .border_color = if (border_apart) .transparent else look.border_color,
+            .border_widths = if (quad.clip != null) .{} else look.border_widths,
+            .corner_radii = look.radius,
+        };
+        if (quad.clip) |clip| {
+            // css-backgrounds-3 §background-color: the color is clipped
+            // as the bottom layer is.
+            const boxes = quad.boxesOf(rect, look);
+            drawn.rect = boxes.clipOf(clip);
+            drawn.corner_radii = boxes.radiiOf(clip);
+        }
+        var made: Record = if (gradient) |linear| .gradient(drawn, linear) else .styledQuad(drawn, ownStyles(border, look.border_color));
+        if (made.kind == .quad and made.page != 0 and quad.showsBorder(look) and !border_apart) {
+            made.padding = cornerFlags(sideOwners(look, border, true), 0, quad.border_styles, look.radius);
+        }
+        return made;
+    }
+};
+
+/// An element with a look whose border paint draws apart from its quad, as
+/// `Segment.effect_looks` keeps it.
+pub const EffectLook = struct {
+    /// The quad's record.
+    quad: u32,
+    /// The first record of the quads that draw the border's sides, and how
+    /// many there are, or `none` where its paint drew none.
+    sides: u32 = none,
+    sides_len: u8 = 0,
+    geometry: EffectQuad,
+    /// The quad as the last paint or `repaint` wrote it, which tells it
+    /// from a record that a later paint wrote in its place.
+    painted: Record,
+
+    pub const none = std.math.maxInt(u32);
+
+    fn orderQuad(quad: u32, look: EffectLook) std.math.Order {
+        return std.math.order(quad, look.quad);
+    }
+};
 
 /// How far the background of an element with layers keeps inside its
 /// border box: one device pixel when its corners are round and its border
@@ -2987,6 +3096,44 @@ pub fn repaint(
     gradient: ?style.Gradient,
     alpha: f32,
 ) bool {
+    if (segment.effect_looks.items.len != 0) return repaintAmongEffects(segment, first, rect, look, shadow, gradient, alpha);
+    return repaintDecorated(segment, first, rect, look, shadow, gradient, alpha);
+}
+
+/// `repaint` in a segment that holds effect looks: that of an element with
+/// one as `repaintEffect` paints it, and any other as `repaintDecorated`
+/// does. Out of line, so that `repaint` in a segment that holds none pays
+/// one test for them: with the search inside `repaint`, a frame of the
+/// benchmark's `sheet hover` cost about 20 instructions more.
+noinline fn repaintAmongEffects(
+    segment: *Segment,
+    first: u32,
+    rect: Rect,
+    look: Tape.Paint,
+    shadow: ?style.Shadow,
+    gradient: ?style.Gradient,
+    alpha: f32,
+) bool {
+    if (effectLookOf(segment, first, shadow)) |found| {
+        var buffer: [2]Record = undefined;
+        var next: std.ArrayList(Record) = .initBuffer(&buffer);
+        _ = appendDecorated(&next, rect, look, shadow, gradient, true);
+        if (first >= segment.records.items.len or segment.records.items.len - first < next.items.len) return false;
+        return repaintEffect(segment, first, found, next.items, rect, look, shadow, gradient, alpha);
+    }
+    return repaintDecorated(segment, first, rect, look, shadow, gradient, alpha);
+}
+
+/// `repaint` for an element whose records `appendDecorated` painted.
+inline fn repaintDecorated(
+    segment: *Segment,
+    first: u32,
+    rect: Rect,
+    look: Tape.Paint,
+    shadow: ?style.Shadow,
+    gradient: ?style.Gradient,
+    alpha: f32,
+) bool {
     var buffer: [2]Record = undefined;
     var next: std.ArrayList(Record) = .initBuffer(&buffer);
     _ = appendDecorated(&next, rect, look, shadow, gradient, true);
@@ -2999,6 +3146,67 @@ pub fn repaint(
     }
     if (is_changed) segment.generation +%= 1;
     return is_changed;
+}
+
+/// The effect look of the element whose records start at `first` in
+/// `segment` and whose shadow is `shadow`, when the record of its quad is
+/// still the one that look last wrote, or null.
+fn effectLookOf(segment: *Segment, first: u32, shadow: ?style.Shadow) ?*EffectLook {
+    const outer = if (shadow) |cast| !cast.inset else false;
+    const quad = first + @intFromBool(outer);
+    const looks = segment.effect_looks.items;
+    const found = std.sort.binarySearch(EffectLook, looks, quad, EffectLook.orderQuad) orelse return null;
+    if (quad >= segment.records.items.len or !std.meta.eql(segment.records.items[quad], looks[found].painted)) return null;
+    return &looks[found];
+}
+
+/// `repaint` for an element whose border its effect paints apart from its
+/// quad, as `found` keeps it: its quad in the boxes its first paint drew it
+/// in, as `appendEffect` draws it, and the quads of its border in the
+/// color of `look`, where they are as many as its paint drew. `next` holds
+/// what `appendDecorated` would write. Out of line, so that an element of a
+/// segment with no such look pays one test for it.
+noinline fn repaintEffect(
+    segment: *Segment,
+    first: u32,
+    found: *EffectLook,
+    next: []Record,
+    rect: Rect,
+    look: Tape.Paint,
+    shadow: ?style.Shadow,
+    gradient: ?style.Gradient,
+    alpha: f32,
+) bool {
+    @branchHint(.cold);
+    const at = found.quad - first;
+    next[at] = found.geometry.record(rect, look, gradient);
+    const is_inset = if (shadow) |cast| cast.inset else false;
+    var is_changed = false;
+    if (is_inset) {
+        is_changed = repaintApart(segment, first, next, alpha);
+    } else {
+        for (segment.records.items[first..][0..next.len], next) |*record, painted| {
+            if (rewrite(record, painted, alpha)) is_changed = true;
+        }
+        if (is_changed) segment.generation +%= 1;
+    }
+    found.painted = segment.records.items[found.quad];
+    if (found.sides == EffectLook.none) return is_changed;
+    var sides_buffer: [4]Record = undefined;
+    var sides: std.ArrayList(Record) = .initBuffer(&sides_buffer);
+    if (found.geometry.showsBorder(look)) appendSides(&sides, rect, look, found.geometry.borderEffect(), true);
+    const records = segment.records.items;
+    if (sides.items.len != found.sides_len or found.sides + found.sides_len > records.len) return is_changed;
+    var sides_changed = false;
+    for (records[found.sides..][0..found.sides_len], sides.items) |*record, painted| {
+        if (rewrite(record, painted, alpha)) sides_changed = true;
+    }
+    // `Window.damageLooks` damages the two records at the element's first
+    // for a look, which the border's quads lie past. The generation moves
+    // on once more than the rewrites, which tells it that more changed, so
+    // that it damages the segment whole.
+    if (sides_changed) segment.generation +%= if (is_changed) 1 else 2;
+    return is_changed or sides_changed;
 }
 
 /// Rewrites `record` to `painted` faded by `alpha`, and returns whether
@@ -3064,6 +3272,62 @@ noinline fn paintText(
     run.end_record = @intCast(segment.records.items.len);
     try segment.records.ensureUnusedCapacity(gpa, nodes.len - n + tape.decors.items.len);
     return .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
+}
+
+/// Paints the run of kind `lined` at text element `n` of `tape`: its quad,
+/// where it shows one, as the walk of elements paints it, and its text
+/// with its lines, as `paintLinedText` paints them. Returns a rectangle
+/// that holds what it drew, or null when it drew nothing.
+noinline fn paintLinedRun(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    paragraphs: ?*InlineCursor,
+    n: usize,
+) @TypeOf(system.*).Error!?Rect {
+    const nodes = tape.nodes.slice();
+    const look = nodes.items(.paint)[n];
+    const rect = nodes.items(.rect)[n];
+    var drawn: ?Rect = null;
+    if (look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths))) {
+        segment.records.appendAssumeCapacity(.quad(.{
+            .rect = rect,
+            .background = look.background,
+            .border_color = look.border_color,
+            .border_widths = look.border_widths,
+            .corner_radii = look.radius,
+        }));
+        drawn = rect;
+    }
+    const text_rect = try paintLinedText(scene, gpa, system, frame, tape, segment, paragraphs, n);
+    return if (drawn) |inside| hull(inside, text_rect) else text_rect;
+}
+
+/// Paints text element `n` of `tape` with the lines that the elements
+/// around it draw: their underlines and overlines, then its glyphs, as
+/// `paintInlineText` paints them with `paragraphs` and `paintText` without,
+/// then their lines through, as `text_decoration.paintAround` says. Returns
+/// a rectangle that holds them all. Out of line, as `paintText` is, so
+/// that a text with no decoration around it pays one test for it.
+noinline fn paintLinedText(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    paragraphs: ?*InlineCursor,
+    n: usize,
+) @TypeOf(system.*).Error!Rect {
+    const element: u32 = @intCast(n);
+    const under = try text_decoration.paintAround(scene, gpa, system, tape, segment, element, .under);
+    var drawn = if (paragraphs) |cursor| try paintInlineText(scene, gpa, system, frame, tape, segment, cursor, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
+    if (under) |lines| drawn = hull(drawn, lines);
+    if (try text_decoration.paintAround(scene, gpa, system, tape, segment, element, .over)) |lines| drawn = hull(drawn, lines);
+    return drawn;
 }
 
 /// Which paragraph of a tape the elements of a walk in declaration order
@@ -3479,6 +3743,9 @@ const Runs = struct {
     decors: []Tape.Decor,
     clips: []const Tape.Clip,
     ends: []const u32,
+    /// The kind of each element, by which a walk inside an element that
+    /// decorates text finds each text, or empty for a walk with no decor.
+    kinds: []const Tape.Kind = &.{},
     /// How many elements the tape has.
     len: usize,
     /// The first element no run has covered.
@@ -3496,6 +3763,11 @@ const Runs = struct {
     /// What multiplies the alpha of what the next run paints: the opacity
     /// of `group` and of every such element around it.
     alpha: f32 = 1,
+    /// How many elements that decorate text the walk is inside: those of
+    /// the groups it has reached whose decor has a `text_decoration`, which
+    /// the walk leaves at their `ungroup`. A text paints its lines while
+    /// it is not 0.
+    lines: u32 = 0,
     /// The elements whose `display` is `none` that no run has reached, in
     /// the order of their elements, each inside no other.
     hidden: []const u32 = &.{},
@@ -3519,6 +3791,10 @@ const Runs = struct {
         look,
         /// One element that has a decor, and perhaps a look.
         decor,
+        /// One text with no decor and no look inside an element that
+        /// decorates text, which paints the lines that reach it before and
+        /// after its glyphs.
+        lined,
         /// The descendants of a clip's element start here.
         open,
         /// The descendants of the innermost open clip's element end here.
@@ -3597,8 +3873,10 @@ const Runs = struct {
             const decor_node: usize = if (runs.next_decor < runs.decors.len) runs.decors[runs.next_decor].node else runs.len;
             const node = @min(target_node, decor_node);
             if (node > start) {
-                runs.start = @min(node, stop);
-                return .{ .kind = .elements, .start = start, .end = runs.start };
+                const end = @min(node, stop);
+                if (runs.lines != 0) return runs.cutAtText(start, end);
+                runs.start = end;
+                return .{ .kind = .elements, .start = start, .end = end };
             }
             var looked: ?*Tape.Target = null;
             if (target_node == start) {
@@ -3613,14 +3891,16 @@ const Runs = struct {
                 runs.next_decor += 1;
                 const decor = &runs.decors[index];
                 // The element's own records take its opacity. A group ends
-                // where its descendants end, as an opacity does, and so do
-                // the lines of a decoration, which paint there.
+                // where its descendants end, as an opacity does, and so
+                // does an element that decorates the texts inside it, for
+                // `lines`.
                 const is_group = decor.isGroup();
                 if (decor.opacity != 1 or is_group or decor.effect.text_decoration != 0) {
                     decor.parent = runs.group;
                     runs.group = index;
                     runs.alpha *= std.math.clamp(decor.opacity, 0, 1);
                     decor.alpha = runs.alpha;
+                    if (decor.effect.text_decoration != 0) runs.lines += 1;
                 }
                 // The record that opens a group comes before the element's.
                 opens = is_group;
@@ -3633,6 +3913,21 @@ const Runs = struct {
             runs.start = start + 1;
             return run;
         }
+    }
+
+    /// The run of elements from `start` up to `end`, inside an element that
+    /// decorates text: a text at `start` alone, of kind `lined`, or the
+    /// elements up to the next text. Out of line, so that a walk outside
+    /// every such element pays one test for it.
+    noinline fn cutAtText(runs: *Runs, start: usize, end: usize) Run {
+        if (runs.kinds[start] == .text) {
+            runs.start = start + 1;
+            return .{ .kind = .lined, .start = start, .end = start + 1 };
+        }
+        var at = start + 1;
+        while (at < end and runs.kinds[at] != .text) at += 1;
+        runs.start = at;
+        return .{ .kind = .elements, .start = start, .end = at };
     }
 
     /// Moves the walk past the element of `hidden` that it has reached, if
@@ -4489,6 +4784,7 @@ fn paintPlanes(
         segment.records.clearRetainingCapacity();
         segment.children.clearRetainingCapacity();
         segment.clips.clearRetainingCapacity();
+        segment.effect_looks.clearRetainingCapacity();
         segment.generation +%= 1;
     }
 
@@ -4600,12 +4896,6 @@ fn paintPlanes(
             },
             .ungroup => {
                 const decor = &tape.decors.items[run.start];
-                if (decor.effect.text_decoration != 0) {
-                    if (try text_decoration.paint(scene, gpa, system, tape, view, @intCast(run.start))) |rect| {
-                        low = @min(low, @Vector(2, f32){ rect.x, rect.y });
-                        high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
-                    }
-                }
                 if (decor.group != Tape.Decor.none) {
                     const rect = try closeGroup(scene, gpa, system, tape, view, index, decor);
                     low = @min(low, @Vector(2, f32){ rect.x, rect.y });
@@ -4662,7 +4952,7 @@ inline fn paintContent(
         .box => {},
         .slot => try appendChild(gpa, &nodes, out, segments, n, nodes.items(.rect)[n], alpha),
         .text => {
-            const drawn = try paintText(scene, gpa, system, frame, tape, out, n);
+            const drawn = if (tape.decorations != null) try paintLinedText(scene, gpa, system, frame, tape, out, null, n) else try paintText(scene, gpa, system, frame, tape, out, n);
             if (is_held) {
                 const run = &tape.texts.items[nodes.items(.payload)[n]];
                 run.first_record = 0;
@@ -5488,6 +5778,8 @@ test {
     _ = layers;
     _ = @import("scene/shadows_test.zig");
     _ = @import("scene/gradients_test.zig");
+    _ = @import("scene/layers_test.zig");
+    _ = @import("scene/text_decoration_test.zig");
     _ = @import("scene/text_decoration.zig");
 }
 

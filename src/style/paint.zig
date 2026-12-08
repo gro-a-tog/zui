@@ -194,6 +194,10 @@ pub const Conic = struct {
 
 /// What a background layer or a mask draws.
 pub const Image = union(enum) {
+    /// Nothing, as `none` in `background-image`: a layer that draws no
+    /// image and keeps its clip, which the background color takes when it
+    /// is the bottom layer (css-backgrounds-3 §background-color).
+    none,
     linear: Linear,
     radial: Radial,
     conic: Conic,

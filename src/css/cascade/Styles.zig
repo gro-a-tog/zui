@@ -121,6 +121,7 @@ const trace = @import("../../trace.zig");
 const css_values = @import("../values.zig");
 const attached_fields = @import("attached.zig");
 const CustomMotions = @import("CustomMotions.zig");
+const Counters = @import("Counters.zig");
 const Customs = @import("Customs.zig");
 const Generated = @import("Generated.zig");
 const Resolver = @import("Resolver.zig");
@@ -145,6 +146,9 @@ const Styles = @This();
 rules: Rules,
 /// What the sheet's `content` gives the boxes of `::before` and `::after`.
 generated: Generated = .empty,
+/// What the sheet says of counters and list items, and the steps of each
+/// view that the walk over counters reads.
+counters: Counters = .empty,
 /// The elements of the running bodies whose `::after` box waits until
 /// they have closed, innermost last, which `Ui` keeps here, where a steady
 /// frame finds the capacity it had.
@@ -710,6 +714,8 @@ pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Er
     try styles.customs.register(gpa, &styles.rules.sheet);
     styles.generated = try .init(gpa, &styles.rules);
     errdefer styles.generated.deinit(gpa);
+    styles.counters = try .init(gpa, &styles.rules, &styles.generated);
+    errdefer styles.counters.deinit(gpa);
     styles.motions = try .init(gpa, &styles.rules);
     errdefer styles.motions.deinit(gpa);
     styles.moves_customs = styles.movesCustoms();
@@ -746,6 +752,7 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.rare.deinit();
     gpa.free(styles.media_open);
     styles.generated.deinit(gpa);
+    styles.counters.deinit(gpa);
     styles.afters.deinit(gpa);
     styles.firsts.deinit(gpa);
     styles.rules.deinit(gpa);
@@ -842,11 +849,23 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
         next.deinit(gpa);
         return err;
     };
+    const next_counters = Counters.init(gpa, &next, &next_generated) catch |err| {
+        var generated = next_generated;
+        generated.deinit(gpa);
+        gpa.free(next_open);
+        var sets = next_sets;
+        sets.deinit(gpa);
+        next_motions.deinit(gpa);
+        next.deinit(gpa);
+        return err;
+    };
     // The boxes of `::before` and `::after` are declared by the bodies,
     // for the elements the sheet may give one.
     if (styles.makesBoxes() or !next.index.generated.isEmpty()) runAll(core, Core.root);
     styles.generated.deinit(gpa);
     styles.generated = next_generated;
+    styles.counters.deinit(gpa);
+    styles.counters = next_counters;
     @memset(next_open, false);
     gpa.free(styles.media_open);
     styles.media_open = next_open;
@@ -900,6 +919,7 @@ pub fn motionsOf(styles: *const Styles, row: u32) []const animation.Declared {
 /// is empty, and the next view in its row starts from its own body.
 pub fn forget(styles: *Styles, row: u32) void {
     styles.matched.forget(row);
+    if (styles.counters.is_active) styles.counters.forget(row);
     if (row >= styles.views.items.len) return;
     const view = &styles.views.items[row];
     view.renders = null;
@@ -945,6 +965,14 @@ pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
     if (styles.has_input_change) try styles.followInput(core);
     if (styles.flipped != 0) try styles.restyleReached(core);
     try styles.takeInMotions(core);
+    // Counters cross views, so they take their values once every view of
+    // the frame has restyled.
+    try styles.walkCounters(core);
+}
+
+/// Gives the counters their values where a restyle changed what numbers.
+fn walkCounters(styles: *Styles, core: *Core) Allocator.Error!void {
+    if (styles.counters.is_active) try styles.counters.walk(styles, core);
 }
 
 /// Forgets the custom properties of every element and the contextual
@@ -1142,6 +1170,7 @@ pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
     styles.has_container_change = false;
     const has_restyled = try styles.requeryElements(core);
     try styles.takeInMotions(core);
+    try styles.walkCounters(core);
     return has_restyled;
 }
 
@@ -1152,6 +1181,7 @@ pub fn noteScroll(styles: *Styles, core: *Core) void {
     if (!styles.rules.gates.has_scroll_state) return;
     _ = styles.requeryElements(core) catch core.invalidate(Core.root);
     styles.takeInMotions(core) catch core.invalidate(Core.root);
+    styles.walkCounters(core) catch core.invalidate(Core.root);
 }
 
 /// Restyles alone each element behind a container gate, or with a value
@@ -1674,6 +1704,10 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // Such a sheet restyles every view in the extended copy.
     const generates = if (extended) styles.makesBoxes() else false;
     if (generates and has_run) view.rooms.list.clearRetainingCapacity();
+    // A sheet that numbers anything makes boxes too, so only the extended
+    // copy writes down the steps of the walk over counters.
+    const counts = extended and styles.counters.is_active;
+    if (counts) try styles.counters.beginView(gpa, row);
     // The first lines and the first letters of the paragraphs, which the
     // extended copy alone writes, and empties for a sheet that styles none.
     if (extended) try firsts_cascade.begin(styles, gpa, tape);
@@ -1756,9 +1790,11 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 .records = try Style.Records.of(tape, node).kept(styles.rare.allocator()),
             };
             var content: Generated.Content = .none;
-            const shared = if (generated != null) shared: {
-                const made = try styles.styleGenerated(core, element, parent, outer, entries, own_customs, declared, attached);
+            var use: Counters.Use = .none;
+            const shared = if (generated) |which| shared: {
+                const made = try styles.styleGenerated(core, element, which, parent, outer, entries, own_customs, declared, attached);
                 content = made.content;
+                use = made.use;
                 break :shared made.shared;
             } else if (entries.len == 0) shared: {
                 const slot = styles.sharing.alone();
@@ -1774,6 +1810,13 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             const is_styled = entries.len != 0 or generated != null;
             const computed = if (!is_styled) &shared.declared else &shared.styled.computed;
             if (tracks_align and is_styled) own_align = computed.text_align;
+            if (counts) try styles.counters.noteElement(gpa, &styles.rules, row, if (is_styled) shared.applicable.items else &.{}, .{
+                .node = node,
+                .end = nodes.items(.end)[node],
+                .is_item = computed.display == .list_item,
+                .has_box = computed.display != .none,
+                .use = use,
+            });
             pointer = shared.pointer;
             if (is_styled) {
                 looks = shared.styled.looks;
@@ -1837,6 +1880,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     }
     // A target the sheet changed has a record only once paint reaches it.
     if (!has_run and styles.haveTargetsMoved(extended, tape, view)) change = change.max(.paint);
+    if (counts) styles.counters.endView(&styles.generated, tape, &view.rooms, row, has_run);
     try inherit.mark(core, row, change);
     if (view.motions.items.len != 0) try animation.note(&core.scene.animations, gpa, row);
     // Each element whose transition moves custom properties noted what it
@@ -1944,13 +1988,16 @@ fn shareOrCascade(
     return slot;
 }
 
-/// What the sheet gives a box that `::before` or `::after` generates.
+/// What the sheet gives a box that `::before`, `::after` or `::marker`
+/// generates.
 const GeneratedStyle = struct {
     /// The slot of `styles.sharing` that holds its style, until the next
     /// call.
     shared: *Sharing.Shared,
     /// What its `content` computes to.
     content: Generated.Content,
+    /// What it shows that the walk over counters writes.
+    use: Counters.Use = .none,
 };
 
 /// Writes to the lone slot of `styles.sharing` what the sheet gives the box
@@ -1960,11 +2007,13 @@ const GeneratedStyle = struct {
 /// whose states hold on `parent` apply. Where its `content` makes no box,
 /// as `normal` and `none` make none (css-content-3 §2), its `display` is
 /// `none`. No look reaches a box its body did not declare, so the box
-/// follows every state its rules read, which restyles it alone.
+/// follows every state its rules read, which restyles it alone. A marker
+/// is `styleMarker`'s.
 fn styleGenerated(
     styles: *Styles,
     core: *const Core,
     element: tree.Element,
+    which: Tape.Generated,
     parent: u32,
     outer: inherit.Group,
     entries: []const u32,
@@ -1990,17 +2039,63 @@ fn styleGenerated(
     if (up.failure) |err| return err;
     slot.styled.looks = null;
     slot.styled.follows = conditional;
-    const content = styles.generated.contentOf(&styles.rules, slot.applicable.items);
-    if (content == .none) slot.styled.computed.display = .none;
+    var made: GeneratedStyle = .{ .shared = slot, .content = styles.generated.contentOf(&styles.rules, slot.applicable.items) };
+    if (which == .marker) made = try styles.styleMarker(core, element, parent, slot);
+    switch (made.content) {
+        .none, .normal => if (made.use == .none) {
+            slot.styled.computed.display = .none;
+        },
+        .text => {},
+        .parts => |range| if (styles.generated.hasCounters(range)) {
+            made.use = .{ .parts = range };
+        },
+    }
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
-    return .{ .shared = slot, .content = content };
+    return made;
+}
+
+/// What the sheet gives the marker `element` of its list item `parent`,
+/// whose style `slot` holds: the `content` of its rules, and where that is
+/// `normal`, what `list-style-type` gives, which the walk over counters
+/// writes (css-lists-3 §3.3, css-pseudo-4 §3). An element that is no list
+/// item has no marker, nor one whose type is `none`. An outside marker is
+/// an atomic inline that layout hangs before the first line, and an inside
+/// one the first inline box of that line (css-lists-3 §3.4). Out of line,
+/// as few sheets make a list item.
+noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Element, parent: u32, slot: *Sharing.Shared) Allocator.Error!GeneratedStyle {
+    var made: GeneratedStyle = .{ .shared = slot, .content = .none };
+    if (!styles.counters.isItem(element.view, parent)) return made;
+    made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items) orelse .normal;
+    const item: tree.Element = .{ .view = element.view, .node = parent };
+    const marker = styles.counters.markerOf(styles, core, item, slot.applicable.items);
+    if (made.content == .normal) {
+        if (marker.marker == .style and marker.marker.style == .none) return made;
+        made.use = .{ .marker = marker.marker };
+    }
+    slot.styled.computed.display = switch (marker.position) {
+        .outside => .inline_block,
+        .inside => .@"inline",
+    };
+    // The marker of an item that is no paragraph, which follows no anchor,
+    // has no line to hang from: it leaves the flow, and layout stands it
+    // before the item's content box where its static position would be.
+    if (marker.position == .outside and element.node != parent + 2) {
+        const computed = &slot.styled.computed;
+        // A box out of flow is a block (css-display-3 §2.7).
+        computed.display = .block;
+        var placement = computed.rare(.placement).*;
+        placement.position = .absolute;
+        try computed.setRare(styles.rare.allocator(), .placement, placement);
+    }
+    return made;
 }
 
 /// Writes the text `content` gives into the text child of the box at
-/// `node`, which `::before` or `::after` generates, within the room its
-/// body declared: the length the text has after a run of the body, which
-/// `view.rooms` keeps for the restyles with no body. Returns whether the
-/// text changed.
+/// `node`, which `::before`, `::after` or `::marker` generates, within the
+/// room its body declared: the length the text has after a run of the
+/// body, which `view.rooms` keeps for the restyles with no body. A text
+/// that shows a counter is the walk's to write, and one of parts the
+/// element's own. Returns whether the text changed.
 fn writeGenerated(styles: *const Styles, gpa: Allocator, tape: *Tape, view: *View, node: u32, content: Generated.Content, has_run: bool) Allocator.Error!bool {
     const nodes = tape.nodes.slice();
     const child = node + 1;
@@ -2010,8 +2105,33 @@ fn writeGenerated(styles: *const Styles, gpa: Allocator, tape: *Tape, view: *Vie
         try view.rooms.list.append(gpa, .{ .node = child, .len = len });
         break :room len;
     } else view.rooms.of(child);
-    return styles.generated.writeText(tape, node, content, room);
+    var buffer: [Generated.max_room]u8 = undefined;
+    const text = switch (content) {
+        .none => "",
+        .normal => return false,
+        .text => styles.generated.textOf(content).?,
+        .parts => |range| text: {
+            if (styles.generated.hasCounters(range)) return false;
+            var w: std.Io.Writer = .fixed(&buffer);
+            // A text longer than its room is cut, so a full buffer is no
+            // failure.
+            styles.generated.writeParts(range, tape.declaredBy(nodes.items(.parent)[node]), NoCounters{}, &w) catch {};
+            break :text w.buffered();
+        },
+    };
+    return Generated.writeText(tape, node, text, room);
 }
+
+/// The counters of a text that shows none, for `Generated.writeParts`.
+const NoCounters = struct {
+    pub fn counter(_: NoCounters, _: @import("../lists.zig").Name) i32 {
+        unreachable;
+    }
+
+    pub fn counters(_: NoCounters, _: @import("../lists.zig").Name) []const i32 {
+        unreachable;
+    }
+};
 
 /// Every user action state that one of `entries` requires.
 fn conditionalOf(index: *const Index, entries: []const u32) Input.States {
@@ -2056,6 +2176,9 @@ fn styleOne(
         const requires = index.entries[entry].requires;
         if (requires.count() != 0 and styles.rules.customsOf(entry).len != 0) styled.follows = styled.follows.unionWith(requires);
     };
+    // So does a counter or a list style that a state's rule sets, which
+    // changes the numbers and the markers that no look rewrites.
+    if (styles.counters.is_active) styled.follows = styled.follows.unionWith(styles.counters.statesOf(&styles.rules, entries));
     return styles.applicable.items;
 }
 
@@ -2267,6 +2390,7 @@ pub fn noteInput(styles: *Styles, core: *Core) void {
         core.invalidate(Core.root);
     };
     styles.takeInMotions(core) catch core.invalidate(Core.root);
+    styles.walkCounters(core) catch core.invalidate(Core.root);
 }
 
 /// Follows what the pointer and the keyboard did since it last did: matches
@@ -2306,10 +2430,10 @@ pub fn followInput(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.settle(core);
 }
 
-/// The boxes that `::before` and `::after` generate for `element`, where
-/// its view's tape holds the body's last run.
-fn generatedBoxes(styles: *const Styles, core: *const Core, element: tree.Element) [2]?tree.Element {
-    var boxes: [2]?tree.Element = @splat(null);
+/// The boxes that `::before`, `::after` and `::marker` generate for
+/// `element`, where its view's tape holds the body's last run.
+fn generatedBoxes(styles: *const Styles, core: *const Core, element: tree.Element) [3]?tree.Element {
+    var boxes: [3]?tree.Element = @splat(null);
     if (element.view >= styles.views.items.len) return boxes;
     const tape = &core.views.items(.tape)[element.view];
     if (element.node >= tape.nodes.len) return boxes;
@@ -2425,11 +2549,13 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     var applicable: []const u32 = &.{};
     const generated: ?Tape.Generated = if (styles.makesBoxes()) Tape.generatedOf(nodes, node) else null;
     var content: Generated.Content = .none;
-    if (generated != null) {
-        const made = try styles.styleGenerated(core, element, parent, outer, entries, own_customs, &declared, attached);
+    var use: Counters.Use = .none;
+    if (generated) |which| {
+        const made = try styles.styleGenerated(core, element, which, parent, outer, entries, own_customs, &declared, attached);
         styled = made.shared.styled;
         applicable = made.shared.applicable.items;
         content = made.content;
+        use = made.use;
         own = ownOf(attached, &styled.computed);
     } else if (entries.len != 0) {
         const conditional = conditionalOf(&styles.rules.index, entries);
@@ -2443,12 +2569,22 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         }
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and hasViewInside(core, element), &declared_style, &up, &styled);
         if (up.failure) |err| return err;
+        // The markers of the list items inside read the list style that a
+        // state's rule sets.
+        if (styles.counters.is_active and styles.counters.hasStatedListStyle(&styles.rules, entries)) return styles.restyleView(core, row);
         own = ownOf(attached, &styled.computed);
         // An alignment that changed reaches what is inside the element.
         if (view.aligns.items.len > node and styled.computed.text_align != view.aligns.items[node]) return styles.restyleView(core, row);
     } else {
         styled = .{ .computed = declared_style };
     }
+    if (styles.counters.is_active) try styles.counters.noteAlone(gpa, &styles.rules, row, applicable, .{
+        .node = node,
+        .end = nodes.items(.end)[node],
+        .is_item = styled.computed.display == .list_item,
+        .has_box = styled.computed.display != .none,
+        .use = use,
+    });
     // The transitions the element's new values call for start as a body's
     // change starts them.
     try styles.setMotions(core, row, node, try styles.motions.resolve(gpa, &styles.rules, applicable));
