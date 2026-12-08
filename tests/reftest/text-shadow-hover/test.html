@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+  span { white-space: nowrap; flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* The page gives every text a shadow in currentcolor, which inherits.
+   The pointer over the link turns it from red to blue, and its shadow
+   turns blue with it, while the text beside it keeps its black shadow. */
+.page { width: 400px; height: 300px; padding: 20px; gap: 16px; text-shadow: 4px 3px; }
+.link { font-size: 32px; color: #ff0000; }
+.link:hover { color: #0000ff; }
+.plain { font-size: 32px; }
+</style>
+<meta name="input" content="move 60 40">
+<div class="page"><div class="link"><span>Hovered link</span></div><div class="plain"><span>Plain text</span></div></div>

@@ -17,8 +17,6 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
 /// class.
 var is_on = false;
 
-pub const known_difference = "The cascade computes a sheet's currentcolor in text-decoration-color to the element's color when it restyles it, so the underline takes the blue at the end of the transition at once while the text moves through purple. .audit/probes/paint-faults/README.md says what a fix needs.";
-
 pub fn declare(ui: *zui.Ui) void {
     const page = ui.open(.{ .classes = if (is_on) classes(&.{ "page", "on" }) else classes(&.{"page"}), .clickable = true });
     defer ui.close(page);
