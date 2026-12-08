@@ -35,6 +35,7 @@ const windowing = zui.windowing;
 
 const Backdrop = @import("Backdrop.zig");
 const Connection = @import("Connection.zig");
+const Presentation = @import("Presentation.zig");
 const SharedImage = @import("SharedImage.zig");
 const libwayland = @import("ffi/libwayland.zig");
 const listen = @import("listen.zig").listen;
@@ -56,6 +57,8 @@ frame_callback: ?*wl.Callback = null,
 is_frame_committed: bool = false,
 /// The buffer that `fill` attached last.
 fill_buffer: ?*wl.Buffer = null,
+/// The frames whose presentation the window waits to hear of.
+presentation: Presentation = .{},
 /// The size in logical pixels.
 extent: Extent,
 /// What the compositor proposed in the group of events that its next
@@ -228,6 +231,7 @@ pub fn destroy(window: *Window) void {
     window.backdrop.deinit();
     window.identifier.deinit(connection.gpa);
     if (window.frame_callback) |callback| callback.destroy();
+    window.presentation.deinit();
     if (window.fill_buffer) |buffer| buffer.destroy();
     if (window.fractional_scale) |object| object.destroy();
     if (window.viewport) |object| object.destroy();
@@ -320,6 +324,7 @@ fn askFrame(window: *Window) Allocator.Error!void {
     listen(callback, window, onFrame);
     window.frame_callback = callback;
     window.is_frame_committed = false;
+    try Presentation.request(window);
 }
 
 /// The identifier by which the desktop portal puts a dialog above the

@@ -130,11 +130,16 @@ const Board = struct {
 };
 
 fn printEnvelope(out: *Io.Writer, envelope: input.Envelope) Io.Writer.Error!void {
-    // What the compositor says of the window's state and displays prints on
-    // lines of their own, which the recipes that read the `window` lines
-    // leave out.
+    // What the compositor says of the window's state, displays and
+    // presented frames prints on lines of their own, which the recipes that
+    // read the `window` lines leave out.
     switch (envelope.event) {
         .state => |state| return printState(out, envelope.window, state),
+        .presented => |presented| {
+            try out.print("presented {d}:", .{@backingInt(envelope.window)});
+            if (presented.at) |at| try out.print(" at {d} ns", .{at.nanoseconds}) else try out.writeAll(" discarded or on another clock");
+            return out.writeByte('\n');
+        },
         .displays => |on| {
             try out.print("displays {d}:", .{@backingInt(envelope.window)});
             for (on.slice()) |display| try out.print(" {d}", .{@backingInt(display)});
@@ -210,7 +215,7 @@ fn printEnvelope(out: *Io.Writer, envelope: input.Envelope) Io.Writer.Error!void
         },
         .frame_ready => try out.writeAll("frame_ready"),
         .close_requested => try out.writeAll("close_requested"),
-        .state, .displays => unreachable,
+        .state, .displays, .presented => unreachable,
     }
     try out.writeByte('\n');
 }

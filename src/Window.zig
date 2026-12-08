@@ -1916,7 +1916,7 @@ pub fn Window(comptime Backend: type) type {
                 .drag_over => |over| try Pointer.dragOver(core, over.position, over.offer),
                 .drag_leave => try Pointer.dragLeave(core),
                 .drop => |dropped| try Pointer.drop(core, dropped),
-                .frame_ready, .close_requested => {},
+                .frame_ready, .close_requested, .presented => {},
             }
         }
 

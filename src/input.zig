@@ -110,6 +110,10 @@ pub const Event = union(enum) {
     focus: bool,
     /// The compositor is ready to take another frame.
     frame_ready,
+    /// A frame that the window's renderer presented reached the screen, or
+    /// never will. A platform that can tell reports it after each frame a
+    /// present carries.
+    presented: Presented,
     close_requested,
     /// The compositor changed the window's state, as `xdg_toplevel`'s
     /// configure says it: maximized, fullscreen, activated, tiled, who
@@ -172,6 +176,14 @@ pub const Event = union(enum) {
         selection: Selection,
         text: []const u8,
     };
+};
+
+/// When a frame that a renderer presented reached the screen.
+pub const Presented = struct {
+    /// When the frame turned visible, on the awake clock,
+    /// `std.Io.Clock.awake`, or null when a later frame took its place
+    /// before it showed.
+    at: ?std.Io.Timestamp,
 };
 
 /// One of the two places that keep text copied from one window for another.
