@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: block; box-sizing: border-box; flex-shrink: 0; }
+.row { display: flex; flex-direction: row; align-items: flex-start; }
+.list { width: 100px; height: 100px; overflow: auto; background: #e5e7eb; }
+.even { height: 30px; background: #93c5fd; }
+.odd { height: 30px; background: #bfdbfe; }
+</style>
+<div class="row" style="padding: 10px; gap: 10px">
+  <div class="list"><div class="even"></div><div class="odd"></div><div class="even"></div><div class="odd"></div><div class="even"></div><div class="odd"></div><div class="even"></div><div class="odd"></div><div class="even"></div><div class="odd"></div></div>
+  <div class="list" style="scrollbar-width: thin"><div class="even"></div><div class="odd"></div><div class="even"></div><div class="odd"></div><div class="even"></div><div class="odd"></div><div class="even"></div><div class="odd"></div><div class="even"></div><div class="odd"></div></div>
+  <div class="list" style="scrollbar-width: none"><div class="even"></div><div class="odd"></div><div class="even"></div><div class="odd"></div><div class="even"></div><div class="odd"></div><div class="even"></div><div class="odd"></div><div class="even"></div><div class="odd"></div></div>
+</div>
+<script>
+for (const list of document.querySelectorAll(".list")) list.scrollTop = 40;
+</script>

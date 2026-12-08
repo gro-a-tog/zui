@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A table row that is hidden keeps its place and paints nothing. One that
+   collapses goes, and the rows after it move up, while the columns keep
+   the widths its cells asked for (css-tables-3 §8). */
+.page { padding: 10px; gap: 10px; flex-direction: row }
+.table { display: table; border-spacing: 4px; padding: 4px; background-color: #e2e8f0 }
+.row { display: table-row }
+.cell { display: table-cell; padding: 3px; background-color: #ffffff }
+.box { height: 12px; background-color: #6366f1 }
+.wide { width: 70px } .narrow { width: 20px }
+.hidden { visibility: hidden }
+.collapse { visibility: collapse }
+</style>
+<div class="page">
+<div class="table"><div class="row"><div class="cell"><div class="box narrow"></div></div><div class="cell"><div class="box narrow"></div></div></div><div class="row hidden"><div class="cell"><div class="box wide"></div></div><div class="cell"><div class="box narrow"></div></div></div><div class="row"><div class="cell"><div class="box narrow"></div></div><div class="cell"><div class="box narrow"></div></div></div></div>
+<div class="table"><div class="row"><div class="cell"><div class="box narrow"></div></div><div class="cell"><div class="box narrow"></div></div></div><div class="row collapse"><div class="cell"><div class="box wide"></div></div><div class="cell"><div class="box narrow"></div></div></div><div class="row"><div class="cell"><div class="box narrow"></div></div><div class="cell"><div class="box narrow"></div></div></div></div>
+</div>
