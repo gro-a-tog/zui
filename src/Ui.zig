@@ -1609,10 +1609,11 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     // A mount that failed may have moved the rows and left `ui.tape` behind,
     // and a body that failed further in left its own view in `ui.current`.
     // The view, the depth and the columns are always of one body, so find
-    // the tape again.
-    ui.tapeOfCurrent().nodes.len = ui.nodes.len;
-    // A text of the body may name a spacing of the window's table.
-    ui.tapeOfCurrent().spacings = core.groups.spacings;
+    // the tape again. A text of the body may name a spacing of the window's
+    // table, which the body may have made.
+    const ran = ui.tapeOfCurrent();
+    ran.nodes.len = ui.nodes.len;
+    ran.spacings = core.groups.spacings;
     // A failed body leaves its view and every view above it marked to run,
     // and sweeps nothing: it may have stopped before a mount it would make.
     if (ui.err) |err| return err;

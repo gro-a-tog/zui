@@ -471,13 +471,17 @@ pub const Property = enum(u8) {
     pub const count = @typeInfo(Property).@"enum".field_names.len;
 
     /// The property that sets this one whole, of which it is a part, or
-    /// null for a property of a field of its own.
+    /// null for a property of a field of its own. The parts are the last
+    /// properties, the sides of the padding and then those of the border's
+    /// widths, so that this compares the property with the first of each,
+    /// as `Constant.unwrap` of std/zig/llvm/Builder.zig tells a global from
+    /// a constant, at a cost that no property added before them changes. A
+    /// switch over the parts cost the cascade about a hundred instructions
+    /// for each element once the properties passed 128.
     pub fn whole(property: Property) ?Property {
-        return switch (property) {
-            .padding_top, .padding_right, .padding_bottom, .padding_left => .padding,
-            .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => .border_widths,
-            else => null,
-        };
+        const index = @backingInt(property);
+        if (index < @backingInt(Property.padding_top)) return null;
+        return if (index < @backingInt(Property.border_top_width)) .padding else .border_widths;
     }
 
     /// The side of its field that a part sets.
@@ -535,8 +539,12 @@ pub const Property = enum(u8) {
 
 // Each property is a field of the style or of one rare group, or a part
 // that comes after its field, so that the cascade sets the field first.
+// The parts come last, the four sides of each field together, as `whole`
+// reads them.
 comptime {
     @setEvalBranchQuota(100_000);
+    const parts = [_]Property{ .padding_top, .padding_right, .padding_bottom, .padding_left, .border_top_width, .border_right_width, .border_bottom_width, .border_left_width };
+    for (parts, Property.count - parts.len..) |part, index| std.debug.assert(@backingInt(part) == index);
     for (std.enums.values(Property)) |property| {
         if (property.whole()) |whole| {
             std.debug.assert(@backingInt(whole) < @backingInt(property));

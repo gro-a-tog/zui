@@ -271,9 +271,12 @@ fn find(
     frame: u32,
 ) @TypeOf(system.*).Error!void {
     if (run.used == frame and system.lines.isLive(run.line)) return;
-    if (run.spacing != .none) return findSpaced(system, gpa, tape, run, scale, frame);
-    const distance = style_line_height.of(run.line_height, run.size);
-    const line_height: ?f32 = if (distance > 0) distance * scale else null;
+    // A spacing and a line height that is a number go out of line, so that
+    // a plain text reads its line height as it did before either could be
+    // set: the number's decoding on this path cost each text five
+    // instructions, in the benchmark's grid of labels.
+    if (run.spacing != .none or style_line_height.isNumber(run.line_height)) return findStyled(system, gpa, tape, run, scale, frame);
+    const line_height: ?f32 = if (run.line_height > 0) run.line_height * scale else null;
     // In line: a paragraph shapes its items through `line` too, and with a
     // second caller LLVM kept it out of line here, on the path of every
     // text.
@@ -283,10 +286,11 @@ fn find(
 }
 
 /// Leaves in `run.line` the shaped line of a text whose spacing is not
-/// `none`, as `find` does a plain one: the text its transform shows, with
-/// its glyphs moved apart by its spacing. Out of line, as few texts set a
-/// spacing.
-noinline fn findSpaced(
+/// `none` or whose line height is a number, as `find` does a plain one:
+/// the text its transform shows, with its glyphs moved apart by its
+/// spacing, and lines as high as the number times its size. Out of line,
+/// as few texts set either.
+noinline fn findStyled(
     system: anytype,
     gpa: Allocator,
     tape: *const Tape,
@@ -294,10 +298,13 @@ noinline fn findSpaced(
     scale: f32,
     frame: u32,
 ) @TypeOf(system.*).Error!void {
-    if (!system.lines.touch(run.line)) {
+    const distance = style_line_height.of(run.line_height, run.size);
+    const line_height: ?f32 = if (distance > 0) distance * scale else null;
+    if (run.spacing == .none) {
+        run.line = try system.line(gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale, line_height, run.bidi);
+        if (run.overflow == .ellipsis) try system.shapeEllipsis(gpa, run.line);
+    } else if (!system.lines.touch(run.line)) {
         const value = tape.spacings.?.get(run.spacing);
-        const distance = style_line_height.of(run.line_height, run.size);
-        const line_height: ?f32 = if (distance > 0) distance * scale else null;
         const bytes = try shownBytes(system, gpa, tape.textBytes(run.*), value.text_transform);
         run.line = try system.spacedLine(gpa, bytes, run.font, run.size * scale, line_height, run.bidi, .of(value, scale));
         if (run.overflow == .ellipsis) try system.shapeEllipsis(gpa, run.line);
@@ -437,12 +444,10 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
         switch (kinds[n]) {
             .text => {
                 const run = tape.texts.items[payloads[n]];
-                // The spacing shares a word with the slant, so that a run
-                // with none notes as many bytes as before it could set one.
                 const look: [6]u32 = .{
                     @backingInt(run.font.family),
                     @backingInt(run.font.weight),
-                    @intFromBool(run.font.italic) | (@as(u32, @backingInt(run.spacing)) << 1),
+                    @intFromBool(run.font.italic),
                     @bitCast(run.size),
                     @bitCast(run.line_height),
                     run.len,
@@ -463,7 +468,25 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
             },
         }
     }
+    if (tape.spacings != null) visitSpacings(tape, declared, sink);
     if (paragraphs.firsts.items.len != 0) typographic.visitInputs(paragraphs, p, sink);
+}
+
+/// Hands `sink` the spacing of each run of the paragraph `declared`, as
+/// the window's table names it. `visitInputs` walks the runs for it apart
+/// from the rest, and only where the window has a table, as it walks their
+/// directions only where an element declared one: in the walk of every
+/// run, it cost a paragraph that did not change about ten instructions a
+/// run in spills. A table that the window makes after the paragraph was
+/// noted makes the inputs longer, and the paragraph is built again once.
+/// Out of line, as few windows set a spacing.
+noinline fn visitSpacings(tape: *const Tape, declared: Tape.Paragraph, sink: anytype) void {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const payloads = nodes.items(.payload);
+    for (declared.node + 1..nodes.items(.end)[declared.node]) |n| {
+        if (kinds[n] == .text) sinkValue(sink, tape.texts.items[payloads[n]].spacing);
+    }
 }
 
 fn sinkValue(sink: anytype, value: anytype) void {
@@ -755,10 +778,14 @@ fn buildParagraph(
         if (item_end > unit.text_start) {
             const levels = if (byte_levels.len == 0) byte_levels else byte_levels[unit.text_start..item_end];
             const bytes = shaped.text.items[unit.text_start..item_end];
+            // In line, as `find` calls `line`: `shapeSpaced` calls `item`
+            // too, and with a second caller LLVM kept it out of line here,
+            // which cost a paragraph shaped again about 90 instructions an
+            // item.
             const ref = if (run.spacing != .none or unit.pseudo != .none)
                 try shapeSpaced(system, gpa, tape, declared, firsts, unit, run, bytes, scale, opportunities.items, levels)
             else
-                try system.item(gpa, bytes, run.font, run.size * scale, opportunities.items, unit.text_start, levels);
+                try @call(.always_inline, @TypeOf(system.*).item, .{ system, gpa, bytes, run.font, run.size * scale, opportunities.items, unit.text_start, levels });
             try builder.addItem(own_gpa, unit.text_start, system.lines.at(ref).glyphs);
         }
         u = end;

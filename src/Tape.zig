@@ -1791,9 +1791,12 @@ pub fn appendTextAssumeCapacity(tape: *Tape, run: Text) u32 {
     added.* = run;
     if (index < tape.last_texts.items.len) {
         const last = &tape.last_texts.items[index];
+        // The spacing last, so that a text whose bytes changed, as most
+        // that are declared again did, never reads it.
         if (last.len == run.len and last.size == run.size and last.line_height == run.line_height and
-            last.spacing == run.spacing and std.meta.eql(last.font, run.font) and
-            std.mem.eql(u8, tape.last_bytes.items[last.start..][0..last.len], tape.textBytes(run)))
+            std.meta.eql(last.font, run.font) and
+            std.mem.eql(u8, tape.last_bytes.items[last.start..][0..last.len], tape.textBytes(run)) and
+            last.spacing == run.spacing)
         {
             added.line = last.line;
             added.used = last.used;

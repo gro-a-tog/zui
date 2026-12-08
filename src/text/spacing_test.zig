@@ -160,6 +160,42 @@ test "a hanging indent moves every line but the first, and each-line the first a
     try testing.expectEqualSlices([2]f32, &.{ .{ 8, 0 }, .{ 16, 0 }, .{ 8, 16 }, .{ 16, 16 } }, lines);
 }
 
+/// A paragraph 100 wide whose run takes the spacing `spacing` holds, or
+/// none while it is null.
+const Respaced = struct {
+    pub const Props = struct { spacing: *const ?style.TextSpacing };
+
+    pub fn render(_: *Respaced, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .{ .fixed = 100 } });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = .fill }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16, .spacing = if (props.spacing.*) |*spacing| spacing else null });
+        ui.write("abc", .{});
+    }
+};
+
+test "a paragraph whose run takes another spacing is shaped again" {
+    var spacing: ?style.TextSpacing = null;
+    var window: Window = try .init(testing.allocator, testing.io, Respaced, .{ .spacing = &spacing }, .{});
+    defer window.deinit();
+    const steps = [_]struct { ?style.TextSpacing, f32 }{
+        // The first spacing of the window makes its table of spacings.
+        .{ .{ .letter_spacing = 2 }, 10 },
+        .{ .{ .letter_spacing = 4 }, 12 },
+        .{ null, 8 },
+    };
+    try window.frame();
+    for (steps) |step| {
+        spacing, const apart = step;
+        window.invalidate();
+        try window.frame();
+        const corners = try glyphCorners(&window);
+        defer testing.allocator.free(corners);
+        try testing.expectEqualSlices([2]f32, &.{ .{ 0, 0 }, .{ apart, 0 }, .{ 2 * apart, 0 } }, corners);
+    }
+}
+
 test "a frame of a spaced text that did not change allocates nothing" {
     var failing: testing.FailingAllocator = .init(testing.allocator, .{});
     const Page = Spaced(80, "straße aaa", .{ .letter_spacing = 2, .text_transform = .{ .case = .uppercase } }, true);

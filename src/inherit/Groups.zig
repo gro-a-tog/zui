@@ -2,18 +2,20 @@
 //! memo that finds the group an element hands down.
 //!
 //! A group is one value of every inherited property zui maps: the font,
-//! the font size, the line height, the color and the spacing, which a text takes from
-//! the elements around it when it sets none of its own. Equal values are
-//! one group, so a group is named by an index, `Group`, and two elements
-//! hand down the same values when they hand down the same index. Index 0 is
-//! zui's defaults, which the window's root takes, and is kept by no entry.
+//! the font size, the line height, the color and the spacing, which a text
+//! takes from the elements around it when it sets none of its own. Equal
+//! values are one group, so a group is named by an index, `Group`, and two
+//! elements hand down the same values when they hand down the same index.
+//! Index 0 is zui's defaults, which the window's root takes, and is kept by
+//! no entry.
 //!
 //! An element that declares none of the inherited properties hands down
 //! its parent's group. One that declares some hands down the group that
 //! `step` finds from its parent's group and its declarations: the memo
 //! keys the pair, so a body that declares again what it declared before
 //! finds each group with one lookup, and never computes or interns it
-//! again.
+//! again. One that declares a spacing interns its group each time, past
+//! the memo, whose key would otherwise grow for every element.
 //!
 //! Modelled on std/array_hash_map.zig, whose entries keep the order they
 //! were put in, so that an entry's index names it, which is how a group's
@@ -115,11 +117,8 @@ const Step = extern struct {
     font_weight: u8,
     is_italic: u8,
     weight: u8,
-    /// The spacing the element declares, as the table names it.
-    spacing: u16,
-    padding: [2]u8,
 
-    fn of(parent: Group, declared: style.Inherited, spacing: text_spacing.Id) Step {
+    fn of(parent: Group, declared: style.Inherited) Step {
         var key = std.mem.zeroes(Step);
         key.parent = @backingInt(parent);
         if (declared.font) |font| {
@@ -143,10 +142,6 @@ const Step = extern struct {
         if (declared.color) |color| {
             key.set |= 16;
             key.color = channels(color);
-        }
-        if (declared.spacing != null) {
-            key.set |= 32;
-            key.spacing = @backingInt(spacing);
         }
         return key;
     }
@@ -195,14 +190,24 @@ pub fn intern(groups: *Groups, gpa: Allocator, value: Value) Allocator.Error!Gro
 /// The group an element hands down when its parent hands down `parent`
 /// and it declares `declared`.
 pub fn step(groups: *Groups, gpa: Allocator, parent: Group, declared: style.Inherited) Allocator.Error!Group {
-    const spacing: text_spacing.Id = if (declared.spacing) |value| try groups.internSpacing(gpa, value.*) else .none;
-    const key: Step = .of(parent, declared, spacing);
+    if (declared.spacing) |spacing| return groups.stepSpaced(gpa, parent, declared, spacing.*);
+    const key: Step = .of(parent, declared);
     if (groups.memo.get(key)) |found| return found;
-    var value = groups.get(parent).with(declared);
-    if (declared.spacing != null) value.spacing = spacing;
-    const group = try groups.intern(gpa, value);
+    const group = try groups.intern(gpa, groups.get(parent).with(declared));
     try groups.memo.put(gpa, key, group);
     return group;
+}
+
+/// The group an element that declares the spacing `spacing` hands down, as
+/// `step` finds it, with the spacing's id in the table in place of the one
+/// the parent hands down. It interns the group without the memo: the id in
+/// every key of the memo cost the benchmark's paragraph a lookup of four
+/// bytes more for each element that declares a style. Out of line, as few
+/// elements declare a spacing.
+noinline fn stepSpaced(groups: *Groups, gpa: Allocator, parent: Group, declared: style.Inherited, spacing: style.TextSpacing) Allocator.Error!Group {
+    var value = groups.get(parent).with(declared);
+    value.spacing = try groups.internSpacing(gpa, spacing);
+    return groups.intern(gpa, value);
 }
 
 /// The id of `value` in the table of spacings, which it makes for the first
