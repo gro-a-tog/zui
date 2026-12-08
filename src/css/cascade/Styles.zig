@@ -1809,7 +1809,13 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             const is_styled = entries.len != 0 or generated != null;
             const computed = if (!is_styled) &shared.declared else &shared.styled.computed;
             if (tracks_align and is_styled) own_align = computed.text_align;
-            if (counts) try styles.counters.noteElement(gpa, &styles.rules, row, node, if (is_styled) shared.applicable.items else &.{}, computed.display == .list_item, use);
+            if (counts) try styles.counters.noteElement(gpa, &styles.rules, row, if (is_styled) shared.applicable.items else &.{}, .{
+                .node = node,
+                .end = nodes.items(.end)[node],
+                .is_item = computed.display == .list_item,
+                .has_box = computed.display != .none,
+                .use = use,
+            });
             pointer = shared.pointer;
             if (is_styled) {
                 looks = shared.styled.looks;
@@ -2571,7 +2577,13 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     } else {
         styled = .{ .computed = declared_style };
     }
-    if (styles.counters.is_active) try styles.counters.noteAlone(gpa, &styles.rules, row, node, applicable, styled.computed.display == .list_item, use);
+    if (styles.counters.is_active) try styles.counters.noteAlone(gpa, &styles.rules, row, applicable, .{
+        .node = node,
+        .end = nodes.items(.end)[node],
+        .is_item = styled.computed.display == .list_item,
+        .has_box = styled.computed.display != .none,
+        .use = use,
+    });
     // The transitions the element's new values call for start as a body's
     // change starts them.
     try styles.setMotions(core, row, node, try styles.motions.resolve(gpa, &styles.rules, applicable));

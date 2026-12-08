@@ -77,6 +77,9 @@ stack: std.ArrayList(Instance) = .empty,
 starts: std.ArrayList(Start) = .empty,
 /// Whether this walk met a reversed counter whose start it works out.
 has_counted: bool = false,
+/// One past the last element inside the element that makes no box that
+/// the restyle of a view met last, whose elements change no counter.
+hidden_end: u32 = 0,
 /// How many walks ran, which tests read.
 walks: u32 = 0,
 
@@ -440,31 +443,51 @@ fn viewOf(counters: *Counters, gpa: Allocator, row: u32) Allocator.Error!*View {
 
 /// Starts the restyle of view `row`, whose steps it writes down anew.
 pub fn beginView(counters: *Counters, gpa: Allocator, row: u32) Allocator.Error!void {
+    counters.hidden_end = 0;
     const view = try counters.viewOf(gpa, row);
     std.mem.swap(std.ArrayList(Step), &view.steps, &view.last);
     view.steps.clearRetainingCapacity();
     view.items.clearRetainingCapacity();
 }
 
-/// Writes down what the restyle of view `row` gives element `node`, whose
-/// rules are `entries`: whether it is a list item, and what its box shows
-/// that the walk writes.
-pub fn noteElement(counters: *Counters, gpa: Allocator, rules: *const Rules, row: u32, node: u32, entries: []const u32, is_item: bool, use: Use) Allocator.Error!void {
+/// What a restyle found of an element that the counters read.
+pub const Noted = struct {
+    /// The element, and one past the last element inside it, as indices
+    /// into its tape's `nodes`.
+    node: u32,
+    end: u32,
+    is_item: bool,
+    /// Whether it makes a box. One that makes none, and every element
+    /// inside it, changes no counter (css-lists-3 §4.5).
+    has_box: bool,
+    use: Use,
+};
+
+/// Writes down what the restyle of view `row` gives element `noted.node`,
+/// whose rules are `entries`: whether it is a list item, and what its box
+/// shows that the walk writes.
+pub fn noteElement(counters: *Counters, gpa: Allocator, rules: *const Rules, row: u32, entries: []const u32, noted: Noted) Allocator.Error!void {
     const view = &counters.views.items[row];
-    if (is_item) try view.items.append(gpa, node);
-    const step = counters.stepOf(rules, node, entries, is_item, use);
+    if (noted.node < counters.hidden_end) return;
+    if (!noted.has_box) {
+        counters.hidden_end = noted.end;
+        return;
+    }
+    if (noted.is_item) try view.items.append(gpa, noted.node);
+    const step = counters.stepOf(rules, entries, noted);
     if (!step.isEmpty()) try view.steps.append(gpa, step);
 }
 
-fn stepOf(counters: *const Counters, rules: *const Rules, node: u32, entries: []const u32, is_item: bool, use: Use) Step {
+fn stepOf(counters: *const Counters, rules: *const Rules, entries: []const u32, noted: Noted) Step {
+    if (!noted.has_box) return .{ .node = noted.node };
     const found = counters.winnersOf(rules, entries);
     return .{
-        .node = node,
+        .node = noted.node,
         .reset = found.reset orelse .empty,
         .increment = found.increment orelse .empty,
         .set = found.set orelse .empty,
-        .is_item = is_item,
-        .use = use,
+        .is_item = noted.is_item,
+        .use = noted.use,
     };
 }
 
@@ -516,9 +539,10 @@ fn restore(view: *const View, generated: *const Generated, tape: *Tape, rooms: *
 /// Writes down what a restyle of element `node` of view `row` alone gives
 /// it, in the place of what the view's restyle found, as `noteElement`
 /// writes it, and has the counters walk when it changed.
-pub fn noteAlone(counters: *Counters, gpa: Allocator, rules: *const Rules, row: u32, node: u32, entries: []const u32, is_item: bool, use: Use) Allocator.Error!void {
+pub fn noteAlone(counters: *Counters, gpa: Allocator, rules: *const Rules, row: u32, entries: []const u32, noted: Noted) Allocator.Error!void {
     const view = try counters.viewOf(gpa, row);
-    const step = counters.stepOf(rules, node, entries, is_item, use);
+    const node = noted.node;
+    const step = counters.stepOf(rules, entries, noted);
     const at = std.sort.lowerBound(Step, view.steps.items, node, orderStep);
     const is_kept = at < view.steps.items.len and view.steps.items[at].node == node;
     if (is_kept) {

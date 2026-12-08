@@ -204,14 +204,37 @@ test "a sibling's counter-reset starts a new counter for the siblings after it, 
         \\.head { counter-reset: c }
         \\.par { counter-increment: c }
         \\.par::before { content: counter(c) }
+        \\.par::after { content: counters(c, ".") }
         \\.deep { counter-reset: c 50 }
     );
     defer window.deinit();
     try testing.expectEqualStrings("1", shown(&window, .named("p1"), .before));
     try testing.expectEqualStrings("2", shown(&window, .named("p2"), .before));
     try testing.expectEqualStrings("1", shown(&window, .named("p3"), .before));
+    // The second reset took the place of the first, so one counter of the
+    // name is in scope, not two nested.
+    try testing.expectEqualStrings("1", shown(&window, .named("p3"), .after));
     // The reset inside `box` reaches no element after it.
     try testing.expectEqualStrings("2", shown(&window, .named("p4"), .before));
+    try testing.expectEqualStrings("2", shown(&window, .named("p4"), .after));
+}
+
+test "an element that makes no box, and every element inside it, changes no counter (css-lists-3 §4.5)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("p1"), .classes = examples.classes(&.{"par"}) } },
+        .{ .box = .{ .classes = examples.classes(&.{ "par", "gone" }) }, .children = &.{
+            .{ .box = .{ .classes = examples.classes(&.{"par"}) } },
+        } },
+        .{ .box = .{ .id = .named("p2"), .classes = examples.classes(&.{"par"}) } },
+    } };
+    var window = try examples.open(&root,
+        \\.par { counter-increment: c }
+        \\.par::before { content: counter(c) }
+        \\.gone { display: none }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("1", shown(&window, .named("p1"), .before));
+    try testing.expectEqualStrings("2", shown(&window, .named("p2"), .before));
 }
 
 test "attr() shows each element's own attribute, and its fallback where the element has none (css-values-5 §7.7)" {
@@ -328,10 +351,10 @@ test "a counter crosses views, and an item added to the first view renumbers the
     try driver.click(.{ .id = .named("add") });
     try harness.advance(.zero);
     try testing.expectEqual(second_renders, renders[1]);
-    try testing.expectEqualStrings("3. ", markersOf(core, first, &texts)[2]);
     const after = markersOf(core, second, &texts);
     try testing.expectEqualStrings("4. ", after[0]);
     try testing.expectEqualStrings("6. ", after[2]);
+    try testing.expectEqualStrings("3. ", markersOf(core, first, &texts)[2]);
     try testing.expectEqual(walks + 1, core.styles.?.counters.walks);
 }
 
