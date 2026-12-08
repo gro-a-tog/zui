@@ -1819,6 +1819,10 @@ pub fn forgetLines(tape: *Tape) void {
         run.line = .none;
         run.has_content = false;
     }
+    // A paragraph builds its content again from the lines shaped anew.
+    if (tape.paragraphScratch()) |paragraphs| {
+        for (paragraphs.kept.items) |*kept| kept.is_shaped = false;
+    }
     tape.last_texts.clearRetainingCapacity();
     tape.last_bytes.clearRetainingCapacity();
 }

@@ -582,7 +582,9 @@ pub fn boxMetrics(system: anytype, gpa: Allocator, run: Tape.Text, scale: f32) @
         .parent = 0,
         .ascent = ascent,
         .descent = descent,
-        .line_height = lineHeightOf(run, scale, ascent + descent + @round(metrics.line_gap)),
+        // A line height the run states grows with the text scale, as
+        // its font does.
+        .line_height = lineHeightOf(run, scale * system.text_scale, ascent + descent + @round(metrics.line_gap)),
         .x_height = try system.xHeight(gpa, run.font, px),
         .first = 0,
         .end = 0,

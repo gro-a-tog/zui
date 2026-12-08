@@ -675,6 +675,35 @@ test "a desktop's text scale lays a label out at that scale and runs no body" {
     try testing.expectEqual(Rect{ .x = 10, .y = 10, .w = 40, .h = 16 }, rectOf(&window, 1));
 }
 
+test "a desktop's text scale shapes a paragraph again at that scale, with its line height, and runs no body" {
+    const Prose = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const p = ui.openParagraph(.{ .width = .{ .fixed = 300 } }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("aaaa bbbb", .{ .size = 10, .line_height = 20, .color = ink });
+        }
+    };
+    const gpa = testing.allocator;
+    var window: Window = try .init(gpa, testing.io, Prose, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const before = try window.renderer.records(gpa);
+    defer gpa.free(before);
+    try testing.expectEqual(20, rectOf(&window, 0).h);
+    // Nine glyphs of 5, the space among them.
+    try testing.expectEqual(40, glyphsOf(before)[glyphsOf(before).len - 1].rect.x);
+
+    window.setDesktopPreferences(.{ .text_scale = 1.5 });
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(30, rectOf(&window, 0).h);
+    const after = try window.renderer.records(gpa);
+    defer gpa.free(after);
+    try testing.expectEqual(60, glyphsOf(after)[glyphsOf(after).len - 1].rect.x);
+}
+
 test "a warm frame with cut text allocates nothing and looks up no glyph" {
     var failing: testing.FailingAllocator = .init(testing.allocator, .{});
     var window: Window = try .init(failing.allocator(), testing.io, Cuts, .{ .column = 80, .paragraph = true }, .{});

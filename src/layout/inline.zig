@@ -1954,7 +1954,7 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, kept: 
     const ascent = @round(metrics.ascent);
     const descent = @round(metrics.descent);
     const distance = style.line_height.of(run.line_height, run.size);
-    const line_height = if (distance > 0) @round(distance * scale) else ascent + descent + @round(metrics.line_gap);
+    const line_height = if (distance > 0) @round(distance * scale * system.text_scale) else ascent + descent + @round(metrics.line_gap);
     const above = (line_height - ascent - descent) / 2 + ascent;
     return if (takes_last) (rect.y + rect.h) * scale - line_height + above else rect.y * scale + above;
 }
