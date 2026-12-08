@@ -106,3 +106,44 @@ test "the nearer scoping root decides an element's animation" {
     try testing.expectEqual(10, examples.rect(&window, .named("near")).w);
     try testing.expectEqual(50, examples.rect(&window, .named("far")).w);
 }
+
+/// Four elements side by side, for the sheet of many layers.
+const flat: Element = .{ .children = &.{
+    .{ .box = .{ .id = .named("a"), .classes = examples.classes(&.{"a"}) } },
+    .{ .box = .{ .id = .named("b"), .classes = examples.classes(&.{"b"}) } },
+    .{ .box = .{ .id = .named("c"), .classes = examples.classes(&.{"c"}) } },
+    .{ .box = .{ .id = .named("d"), .classes = examples.classes(&.{"d"}) } },
+} };
+
+/// How many layers the sheet of many layers names, past the 1024 places
+/// that the field `layer` of a rank holds.
+const many_layers = 1100;
+
+test "every layer of a sheet of more than 1024 keeps its place in the layer order (css-cascade-5 §layer-ordering)" {
+    var source: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer source.deinit();
+    // The layers are named last first, so that `l0` is the latest, and
+    // their rules come in the other order.
+    try source.writer.writeAll("@layer ");
+    for (0..many_layers) |i| try source.writer.print("{s}l{d}", .{ if (i == 0) "" else ", ", many_layers - 1 - i });
+    try source.writer.writeAll(";\n");
+    for (0..many_layers) |i| try source.writer.print("@layer l{d} {{ .a {{ padding: {d}px }} }}\n", .{ i, i + 1 });
+    try source.writer.writeAll(
+        \\@layer l0 { .b { padding: revert-layer } .c { --size: revert-layer } }
+        \\@layer l1 { .b { padding: 5px } .c { --size: 6px } .d { margin-top: 8px !important } }
+        \\@layer l0 { .d { margin-top: 9px !important } }
+        \\.c { margin-top: var(--size) }
+    );
+    var window = try examples.open(&flat, source.written());
+    defer window.deinit();
+    // The latest layer wins, where the layers past the 1024th once shared
+    // the last place and the later rule among them won.
+    try testing.expectEqual(Edges.all(1), examples.computed(&window, .named("a")).padding);
+    // `revert-layer` rolls back to the layer below, for a property and a
+    // custom property alike (css-cascade-5 §revert-layer).
+    try testing.expectEqual(Edges.all(5), examples.computed(&window, .named("b")).padding);
+    try testing.expectEqual(style.Length{ .fixed = 6 }, examples.computed(&window, .named("c")).margin_top);
+    // Of two important declarations, the earlier layer's wins
+    // (css-cascade-5 §cascade-layering).
+    try testing.expectEqual(style.Length{ .fixed = 8 }, examples.computed(&window, .named("d")).margin_top);
+}

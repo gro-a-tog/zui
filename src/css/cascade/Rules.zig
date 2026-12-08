@@ -142,7 +142,10 @@ sets: std.EnumSet(Style.Property) = .empty,
 skipped: []const Skipped,
 /// For each rule of the sheet, the place of its layer in the layer order:
 /// the larger, the later. Declarations in no layer take the largest.
-layers: []u16,
+layers: []u32,
+/// The keys that rank the entries of a sheet of more layers than
+/// `Rank.layer` has places for, and nothing for any other sheet.
+wide: Wide = .{},
 /// The layers and every rule that names one, which `placeLayers` places
 /// them again from.
 layer_order: LayerOrder = .{},
@@ -220,11 +223,14 @@ pub const Rank = bitpack struct(u64) {
     /// whose proximity is infinite. A matched element gives it with `near`.
     proximity: u6 = 0,
     /// The specificity of the selector that matched, eight bits for each
-    /// of its three parts, each held at 255 at most.
+    /// of its three parts, each held at 255 at most. In a sheet of more
+    /// layers than `layer` has places for, the low bits of the place of
+    /// its key among the sheet's, as `Wide` says.
     specificity: u24 = 0,
     /// For a normal declaration, its layer's place in the layer order. For
-    /// an important one, the inverse of that place. Layers past the last
-    /// place share it.
+    /// an important one, the inverse of that place. In a sheet of more
+    /// layers than it has places for, the high bits of the place of its
+    /// key among the sheet's, as `Wide` says.
     layer: u10 = 0,
     band: Band = .agent,
 
@@ -244,35 +250,162 @@ pub const Rank = bitpack struct(u64) {
     /// The rank of the fields an element sets itself.
     pub const attached: Rank = .{ .band = .attached };
 
-    /// The lowest rank of a normal declaration in the layer at `layer`.
-    /// `revert-layer` rolls back to what ranks below it.
-    pub fn layerStart(layer: u16) Rank {
+    /// The lowest rank of a normal declaration in the layer at `layer`, in
+    /// a sheet whose layers all have places in the field `layer`.
+    /// `Rules.layerStart` gives it for any sheet.
+    pub fn layerStart(layer: u32) Rank {
         return .{ .band = .author, .layer = placeOf(layer) };
     }
 
     /// The field `layer` that the layer at place `layer` takes.
-    pub fn placeOf(layer: u16) u10 {
+    pub fn placeOf(layer: u32) u10 {
         return @intCast(@min(layer, std.math.maxInt(u10)));
     }
 
     /// The field `layer` of an important declaration of the layer at place
     /// `layer`.
-    pub fn importantPlaceOf(layer: u16) u10 {
+    pub fn importantPlaceOf(layer: u32) u10 {
         return std.math.maxInt(u10) - placeOf(layer);
+    }
+
+    /// Where the key of a rank of a wide sheet stands among the sheet's
+    /// keys, which its fields `layer` and `specificity` hold together.
+    fn keyAt(rank: Rank) usize {
+        return (@as(usize, rank.layer) << 24) | rank.specificity;
+    }
+
+    /// Writes `at`, where the rank's key stands among the keys of a wide
+    /// sheet, into its fields `layer` and `specificity`.
+    fn setKeyAt(rank: *Rank, at: usize) void {
+        rank.layer = @intCast(at >> 24);
+        rank.specificity = @truncate(at);
     }
 
     pub fn isBelow(rank: Rank, other: Rank) bool {
         return @backingInt(rank) < @backingInt(other);
     }
 
-    /// The normal declaration's layer, for a rank of either importance.
-    pub fn normalLayer(rank: Rank) u16 {
+    /// The normal declaration's layer, for a rank of either importance, in
+    /// a sheet whose layers all have places in the field `layer`.
+    /// `Rules.layerOf` gives it for any sheet.
+    pub fn normalLayer(rank: Rank) u32 {
         return switch (rank.band) {
             .important => std.math.maxInt(u10) - rank.layer,
             else => rank.layer,
         };
     }
 };
+
+/// The keys that rank the entries of a sheet of more layers than
+/// `Rank.layer` has places for. A key is `place << 24 | specificity`, of
+/// the place of the entry's layer and its specificity, which the cascade
+/// sorts by in that order. The sheet's keys are sorted, and the fields
+/// `layer` and `specificity` of a rank hold together where its key stands
+/// among them, so that ranks still compare as one integer and every layer
+/// has a place of its own: there are no more keys than entries, and an
+/// index has 32 bits.
+///
+/// The keys are sorted with `std.sort.pdq` and searched with
+/// `std.sort.lowerBound`, in room kept for one key of each entry, so that
+/// placing the layers again allocates nothing.
+pub const Wide = struct {
+    /// The specificity of each entry, as `packSpecificity` packs it.
+    specificities: []u24 = &.{},
+    /// Room for the key of each entry's normal declarations, which holds
+    /// the distinct keys, sorted, in its first `normal_len`.
+    normal: []u64 = &.{},
+    normal_len: u32 = 0,
+    /// The same for important declarations, whose places count down from
+    /// `std.math.maxInt(u32)`, as the layers of important declarations
+    /// rank inverted.
+    important: []u64 = &.{},
+    important_len: u32 = 0,
+
+    /// How many layers a sheet has, the implicit outermost one among them,
+    /// past which the field `layer` of a rank has no place for each.
+    pub const narrow_limit = std.math.maxInt(u10) + 1;
+
+    pub fn deinit(wide: *Wide, gpa: Allocator) void {
+        gpa.free(wide.specificities);
+        gpa.free(wide.normal);
+        gpa.free(wide.important);
+        wide.* = undefined;
+    }
+
+    fn isActive(wide: *const Wide) bool {
+        return wide.specificities.len != 0;
+    }
+
+    fn keyOf(place: u32, specificity: u24) u64 {
+        return (@as(u64, place) << 24) | specificity;
+    }
+
+    fn orderKey(key: u64, item: u64) std.math.Order {
+        return std.math.order(key, item);
+    }
+
+    /// Sorts `keys` and keeps each key once at its start. Returns how many
+    /// it keeps.
+    fn sortKeys(keys: []u64) u32 {
+        std.sort.pdq(u64, keys, {}, std.sort.asc(u64));
+        var len: usize = 0;
+        for (keys) |key| {
+            if (len != 0 and keys[len - 1] == key) continue;
+            keys[len] = key;
+            len += 1;
+        }
+        return @intCast(len);
+    }
+
+    /// Where `key` stands among the first `len` of `keys`.
+    fn find(keys: []const u64, len: u32, key: u64) usize {
+        return std.sort.lowerBound(u64, keys[0..len], key, orderKey);
+    }
+};
+
+/// Writes into the ranks of each entry the place of its rule's layer in
+/// `layers`, into the field `layer` where every layer has a place there,
+/// and as `Wide` says where not.
+fn rankLayers(wide: *Wide, entries: []const Index.Entry, layers: []const u32, ranks: []Ranks) void {
+    if (!wide.isActive()) {
+        for (entries, ranks) |entry, *slot| {
+            slot.normal.layer = Rank.placeOf(layers[entry.rule]);
+            slot.important.layer = Rank.importantPlaceOf(layers[entry.rule]);
+        }
+        return;
+    }
+    for (entries, wide.specificities, wide.normal, wide.important) |entry, specificity, *normal, *important| {
+        normal.* = Wide.keyOf(layers[entry.rule], specificity);
+        important.* = Wide.keyOf(std.math.maxInt(u32) - layers[entry.rule], specificity);
+    }
+    wide.normal_len = Wide.sortKeys(wide.normal);
+    wide.important_len = Wide.sortKeys(wide.important);
+    for (entries, wide.specificities, ranks) |entry, specificity, *slot| {
+        const place = layers[entry.rule];
+        slot.normal.setKeyAt(Wide.find(wide.normal, wide.normal_len, Wide.keyOf(place, specificity)));
+        slot.important.setKeyAt(Wide.find(wide.important, wide.important_len, Wide.keyOf(std.math.maxInt(u32) - place, specificity)));
+    }
+}
+
+/// The place of the layer of a declaration of rank `rank`, of either
+/// importance, in the layer order: the larger, the later.
+pub fn layerOf(rules: *const Rules, rank: Rank) u32 {
+    if (!rules.wide.isActive()) return rank.normalLayer();
+    return switch (rank.band) {
+        .author => @intCast(rules.wide.normal[rank.keyAt()] >> 24),
+        .important => std.math.maxInt(u32) - @as(u32, @intCast(rules.wide.important[rank.keyAt()] >> 24)),
+        .agent, .attached => 0,
+    };
+}
+
+/// The lowest rank of a normal declaration in the layer at place `layer`.
+/// `revert-layer` rolls back to what ranks below it.
+pub fn layerStart(rules: *const Rules, layer: u32) Rank {
+    if (!rules.wide.isActive()) return .layerStart(layer);
+    var rank: Rank = .{ .band = .author };
+    rank.setKeyAt(Wide.find(rules.wide.normal, rules.wide.normal_len, Wide.keyOf(layer, 0)));
+    return rank;
+}
 
 /// The ranks of the declarations of one entry, by importance.
 pub const Ranks = struct {
@@ -446,6 +579,7 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.one_class = builder.one_class;
     rules.ranks = builder.ranks;
     rules.layers = builder.layers;
+    rules.wide = builder.wide;
     rules.layer_order = builder.layer_order;
     rules.runs = builder.runs;
     rules.container_runs = builder.container_runs;
@@ -519,6 +653,7 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     rules.starting_rules.deinit(gpa);
     gpa.free(rules.skipped);
     gpa.free(rules.layers);
+    rules.wide.deinit(gpa);
     rules.layer_order.deinit(gpa);
     gpa.free(rules.container_applications);
     gpa.free(rules.container_runs);
@@ -628,10 +763,7 @@ pub fn placeLayers(rules: *Rules, media_open: []const bool) bool {
     const open: MediaOpen = .{ .gates = rules.gates.gates, .media_open = media_open };
     if (!rules.layer_order.place(open)) return false;
     rules.layer_order.writePlaces(rules.layers);
-    for (rules.index.entries, rules.ranks) |entry, *ranks| {
-        ranks.normal.layer = Rank.placeOf(rules.layers[entry.rule]);
-        ranks.important.layer = Rank.importantPlaceOf(rules.layers[entry.rule]);
-    }
+    rankLayers(&rules.wide, rules.index.entries, rules.layers, rules.ranks);
     return true;
 }
 
@@ -656,7 +788,7 @@ pub const LayerOrder = struct {
     /// For each rule of the sheet, its layer.
     of_rule: []const u32 = &.{},
     /// For each layer, its place in the order.
-    places: []u16 = &.{},
+    places: []u32 = &.{},
     /// The bits of the gates around a naming that sits behind a media
     /// gate, which a change of the layer order needs one of to flip.
     reach: u64 = 0,
@@ -695,7 +827,7 @@ pub const LayerOrder = struct {
         }
         for (order.sorted, 0..) |*slot, i| slot.* = @intCast(i);
         std.sort.insertion(u32, order.sorted, @as([]const u32, order.first), isNamedBefore);
-        var next: u16 = 0;
+        var next: u32 = 0;
         var is_changed = false;
         order.placeLayer(0, &next, &is_changed);
         return is_changed;
@@ -707,18 +839,18 @@ pub const LayerOrder = struct {
 
     /// Gives each named layer under `layer`, and then `layer`, its place:
     /// sublayers first, in the order they were first named.
-    fn placeLayer(order: *LayerOrder, layer: u32, next: *u16, is_changed: *bool) void {
+    fn placeLayer(order: *LayerOrder, layer: u32, next: *u32, is_changed: *bool) void {
         for (order.sorted) |child| {
             if (child == 0 or order.parents[child] != layer or order.first[child] == unnamed) continue;
             order.placeLayer(child, next, is_changed);
         }
         if (order.places[layer] != next.*) is_changed.* = true;
         order.places[layer] = next.*;
-        next.* +|= 1;
+        next.* += 1;
     }
 
     /// Writes into `layers` the place of each rule's layer.
-    fn writePlaces(order: *const LayerOrder, layers: []u16) void {
+    fn writePlaces(order: *const LayerOrder, layers: []u32) void {
         for (layers, order.of_rule) |*slot, layer| slot.* = order.places[layer];
     }
 };
@@ -783,7 +915,8 @@ const Builder = struct {
     /// For each rule, whether it is inside `@starting-style`.
     starting: std.bit_set.Dynamic = .{},
     layer_nodes: []u32 = &.{},
-    layers: []u16 = &.{},
+    layers: []u32 = &.{},
+    wide: Wide = .{},
     /// The name of each layer within its parent, empty for an anonymous
     /// one, and its parent, the implicit outermost one first.
     layer_names: std.ArrayList([]const u8) = .empty,
@@ -831,6 +964,7 @@ const Builder = struct {
 
     fn deinitOutput(b: *Builder) void {
         b.gpa.free(b.layers);
+        b.wide.deinit(b.gpa);
         b.gpa.free(b.ranks);
         b.layer_order.deinit(b.gpa);
         b.gpa.free(b.runs);
@@ -862,7 +996,7 @@ const Builder = struct {
         b.is_live = try b.gpa.alloc(bool, rules.len);
         b.starting = try .initEmpty(b.gpa, rules.len);
         b.layer_nodes = try b.gpa.alloc(u32, rules.len);
-        b.layers = try b.gpa.alloc(u16, rules.len);
+        b.layers = try b.gpa.alloc(u32, rules.len);
         b.of_rule = try b.gpa.alloc(u32, rules.len);
         try b.layer_names.append(b.gpa, "");
         try b.layer_parents.append(b.gpa, 0);
@@ -950,7 +1084,7 @@ const Builder = struct {
     fn orderLayers(b: *Builder) Allocator.Error!void {
         const count = b.layer_parents.items.len;
         const order = &b.layer_order;
-        order.places = try b.gpa.alloc(u16, count);
+        order.places = try b.gpa.alloc(u32, count);
         @memset(order.places, 0);
         order.first = try b.gpa.alloc(u32, count);
         order.sorted = try b.gpa.alloc(u32, count);
@@ -1031,12 +1165,19 @@ const Builder = struct {
             // `:where(:scope)`, whose specificity is zero.
             const is_scope = rules[entry.rule].kind == .at and rules[entry.rule].at == .scope;
             const specificity = if (is_scope) 0 else packSpecificity(b.specificityOf(entry.rule, entry.selector));
-            const layer = b.layers[entry.rule];
             ranks.* = .{
-                .normal = .{ .band = .author, .layer = Rank.placeOf(layer), .specificity = specificity },
-                .important = .{ .band = .important, .layer = Rank.importantPlaceOf(layer), .specificity = specificity },
+                .normal = .{ .band = .author, .specificity = specificity },
+                .important = .{ .band = .important, .specificity = specificity },
             };
         }
+        if (b.layer_order.places.len > Wide.narrow_limit) {
+            const count = b.index.entries.len;
+            b.wide.specificities = try b.gpa.alloc(u24, count);
+            b.wide.normal = try b.gpa.alloc(u64, count);
+            b.wide.important = try b.gpa.alloc(u64, count);
+            for (b.ranks, b.wide.specificities) |ranks, *slot| slot.* = ranks.normal.specificity;
+        }
+        rankLayers(&b.wide, b.index.entries, b.layers, b.ranks);
     }
 
     /// The specificity of the complex selector at `part` of rule `rule`,
@@ -1684,16 +1825,16 @@ const LayerNames = struct {
 
 const testing = std.testing;
 
-fn expectLayers(source: [:0]const u8, expected: []const u16) !void {
+fn expectLayers(source: [:0]const u8, expected: []const u32) !void {
     var rules: Rules = undefined;
     try rules.init(testing.allocator, source, null);
     defer rules.deinit(testing.allocator);
-    var found: std.ArrayList(u16) = .empty;
+    var found: std.ArrayList(u32) = .empty;
     defer found.deinit(testing.allocator);
     for (rules.sheet.rules, rules.layers) |rule, layer| {
         if (rule.kind == .style) try found.append(testing.allocator, layer);
     }
-    try testing.expectEqualSlices(u16, expected, found.items);
+    try testing.expectEqualSlices(u32, expected, found.items);
 }
 
 test "the layer order of the example in css-cascade-5 §layer-ordering" {
@@ -1727,11 +1868,11 @@ test "a layer first named inside @media takes its place only while the condition
     // `late` where the sheet names it later, then `boxed`, which a
     // container's condition leaves in the order, and no layer last.
     const a, const b, const c, const d, const e = .{ 2, 4, 6, 9, 10 };
-    try testing.expectEqualSlices(u16, &.{ 0, 1, 2, 3 }, &.{ rules.layers[b], rules.layers[c], rules.layers[d], rules.layers[e] });
+    try testing.expectEqualSlices(u32, &.{ 0, 1, 2, 3 }, &.{ rules.layers[b], rules.layers[c], rules.layers[d], rules.layers[e] });
     try testing.expectEqual(rules.layers[c], rules.layers[a]);
     // The window opens the gate: `late` comes first now.
     try testing.expect(rules.placeLayers(&.{ true, false }));
-    try testing.expectEqualSlices(u16, &.{ 0, 1, 0, 2, 3 }, &.{ rules.layers[a], rules.layers[b], rules.layers[c], rules.layers[d], rules.layers[e] });
+    try testing.expectEqualSlices(u32, &.{ 0, 1, 0, 2, 3 }, &.{ rules.layers[a], rules.layers[b], rules.layers[c], rules.layers[d], rules.layers[e] });
     // And every entry takes its rule's new place.
     for (rules.index.entries, rules.ranks) |entry, ranks| {
         try testing.expectEqual(rules.layers[entry.rule], ranks.normal.layer);
@@ -1741,7 +1882,7 @@ test "a layer first named inside @media takes its place only while the condition
     // puts the first order back.
     try testing.expect(!rules.placeLayers(&.{ true, true }));
     try testing.expect(rules.placeLayers(&.{ false, true }));
-    try testing.expectEqualSlices(u16, &.{ 1, 0, 1, 2, 3 }, &.{ rules.layers[a], rules.layers[b], rules.layers[c], rules.layers[d], rules.layers[e] });
+    try testing.expectEqualSlices(u32, &.{ 1, 0, 1, 2, 3 }, &.{ rules.layers[a], rules.layers[b], rules.layers[c], rules.layers[d], rules.layers[e] });
     try testing.expect(rules.layer_order.reach & query.Gates.bit(0) != 0);
     try testing.expect(rules.layer_order.reach & query.Gates.bit(1) == 0);
 }

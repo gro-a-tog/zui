@@ -3099,7 +3099,7 @@ fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entrie
                 i += 1;
                 continue;
             },
-            .revert_layer => customBelow(styles, .{ .core = core, .element = element }, entries, now, own.name, if (is_attached) Rules.Rank.attached else Rules.Rank.layerStart(winner.rank.normalLayer()), null),
+            .revert_layer => customBelow(styles, .{ .core = core, .element = element }, entries, now, own.name, if (is_attached) Rules.Rank.attached else rules.layerStart(rules.layerOf(winner.rank)), null),
             .revert_rule => customBelow(styles, .{ .core = core, .element = element }, entries, now, own.name, winner.rank, if (is_attached) null else winner.rule),
             else => null,
         };
@@ -3600,7 +3600,7 @@ fn resolve(
             .revert_layer => {
                 // What the layers below the declaration's own say, or else
                 // the user agent origin (css-cascade-5 §revert-layer).
-                const below = winnerBelow(rules, entries, property, Rules.Rank.layerStart(rank.normalLayer()), null, parent) orelse return Style.agent.get(property);
+                const below = winnerBelow(rules, entries, property, rules.layerStart(rules.layerOf(rank)), null, parent) orelse return Style.agent.get(property);
                 rank = below.rank;
                 at = below.value;
             },

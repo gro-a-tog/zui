@@ -891,7 +891,7 @@ const Builder = struct {
     /// the declarations of every rule that does not apply.
     skipped: []const Rules.Skipped,
     /// For each rule of the sheet, its layer's place in the layer order.
-    layers: []const u16,
+    layers: []const u32,
     /// The rules inside `@starting-style`, whose declarations give only the
     /// style an element's transitions start from.
     starting_rules: *const std.bit_set.Dynamic,
@@ -904,7 +904,7 @@ const Builder = struct {
     moves_customs: bool = false,
     keyframes: std.ArrayList(style.Keyframes) = .empty,
     /// For each of `keyframes`, its rule's layer's place.
-    keyframe_layers: std.ArrayList(u16) = .empty,
+    keyframe_layers: std.ArrayList(u32) = .empty,
     frames: std.ArrayList(style.Keyframe) = .empty,
     custom_frames: std.ArrayList(CustomFrame) = .empty,
     custom_runs: std.ArrayList(Sheet.Range) = .empty,
