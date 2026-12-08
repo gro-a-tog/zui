@@ -681,6 +681,11 @@ pub fn App(comptime Backend: type) type {
         fn redraw(window: *Window) !void {
             if (!window.content.renderer.needsRedraw()) return;
             const is_on_present = backend.requestFrameOnPresent(window.platform);
+            // The stand-in drew the scene with what an inspector laid over
+            // it, which came off after the draw, so it goes on again.
+            const scene = &window.content.core.scene;
+            if (window.inspector) |session| try session.push(scene);
+            defer if (window.inspector) |session| session.pop(scene);
             trace.mark("gpu/redraw-start");
             try window.content.renderer.redraw();
             trace.mark("gpu/redraw-end");
