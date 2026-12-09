@@ -533,6 +533,28 @@ pub fn System(comptime Stack: type) type {
             return true;
         }
 
+        /// Tells the stack the entries of the list of features `list`,
+        /// which is `text.FeatureList.of(entries)`, where it declares
+        /// `addFeatures`. Returns whether it learned something, after which
+        /// the window forgets the lines it shaped, since a line shaped with
+        /// the list before took none of its features.
+        pub fn addFeatures(system: *Self, gpa: Allocator, list: text.FeatureList, entries: []const text.FeatureList.Entry) !bool {
+            if (comptime !@hasDecl(Stack, "addFeatures")) return false;
+            if (!try system.stack.addFeatures(list, entries)) return false;
+            system.forgetFonts(gpa);
+            return true;
+        }
+
+        /// Gives the stack one name of a sheet's `@font-feature-values`,
+        /// where it declares `addFeatureValues`. Returns whether it learned
+        /// something, after which the window forgets the lines it shaped.
+        pub fn addFeatureValues(system: *Self, gpa: Allocator, values: text.FeatureValues) !bool {
+            if (comptime !@hasDecl(Stack, "addFeatureValues")) return false;
+            if (!try system.stack.addFeatureValues(values)) return false;
+            system.forgetFonts(gpa);
+            return true;
+        }
+
         /// Appends the name of each family a font may name, where the
         /// stack declares `familyNames`, and none otherwise. The names are
         /// the stack's until the next call.
@@ -678,7 +700,7 @@ pub fn System(comptime Stack: type) type {
                 const generation = system.atlas.generation;
                 var count: u32 = 0;
                 for (cached.rowSlice(), 0..) |row, row_index| {
-                    const baseline = cached.baseline + cached.line_height * @as(f32, @floatFromInt(row_index));
+                    const baseline = cached.baseline + cached.rowTop(row_index);
                     if (cached.levels.len != 0) {
                         const placed = try system.placeRow(gpa, cached, row, if (row.ellipsis) ellipsis.width else 0);
                         for (cached.glyphs[row.first..row.end], placed) |shaped, x| {
@@ -694,7 +716,7 @@ pub fn System(comptime Stack: type) type {
                         count += 1;
                     }
                     if (!row.ellipsis) continue;
-                    const start = if (cached.isRightToLeft()) cached.rowOffset(row) else row.width - ellipsis.width;
+                    const start = cached.rowOffset(row) + if (cached.isRightToLeft()) 0 else row.width - ellipsis.width;
                     for (ellipsis.slice()) |shaped| {
                         const record = try system.glyphRecord(gpa, cached.key.size, shaped, start + shaped.x, baseline, scale, target);
                         if (system.atlas.generation != generation) continue :attempt;

@@ -234,8 +234,8 @@ const Views = struct {
 ///
 /// With `inlined`, the tape declares a paragraph, and each inline box takes
 /// the pointer on every line it reaches. With `hiding`, the tape hides
-/// elements, and the test passes over them and over the views mounted in
-/// them, as `findHidden` asks.
+/// elements, or its slot hands it a hidden visibility, and the test passes
+/// over them, as `findHidden` asks.
 fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool, noalias views: *const Views, noalias drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     // A tape that changed since its layout has no rectangles yet.
     if (views.dirty[index].layout) return null;
@@ -259,13 +259,14 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
     const rects = nodes.items(.rect);
     const targets = tape.targets.items;
     var reacher: Reacher = .{ .tape = tape, .point = point, .scale = scale };
+    const inherited: visibility.Visibility = if (hiding) drawn.hiding.inheritedOf(views.segment[index]) else .visible;
 
     var own: ?u32 = null;
     var i = targets.len;
     while (i != 0) {
         i -= 1;
         if (!targets[i].flags.hasAny(wanted)) continue;
-        if (hiding and visibility.isHidden(tape, targets[i].node)) continue;
+        if (hiding and visibility.isHiddenUnder(tape, targets[i].node, inherited)) continue;
         const at = reacher.reach(targets[i].node) orelse continue;
         if (contains(rects[targets[i].node], at) or (inlined and isOnFragment(tape, targets[i].node, at, scale))) {
             own = @intCast(i);
@@ -286,7 +287,6 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
     for (children[index].items) |child| {
         const slot = slots[child];
         if (slot < lowest_slot) continue;
-        if (hiding and visibility.isHidden(tape, slot)) continue;
         const at = reacher.reach(slot) orelse continue;
         if (tape.clipOf(slot)) |clip| {
             if (!contains(tape.clips.items[clip].rect, at)) continue;
@@ -299,7 +299,12 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
         // A view that mounts none has every element it can be hit on inside
         // the bounds of what it painted.
         if (children[child].items.len == 0 and !contains(segments[segment_of[child]].bounds, inside)) continue;
-        if (findIn(is_flat, false, false, views, drawn, child, inside, wanted, scale)) |hit| {
+        // A view in a hidden slot is hit where its elements show.
+        const found = if (hiding and visibility.isHiddenUnder(tape, slot, inherited))
+            findHidden(views, drawn, child, inside, wanted, scale)
+        else
+            findIn(is_flat, false, false, views, drawn, child, inside, wanted, scale);
+        if (found) |hit| {
             under = hit;
             lowest_slot = slot;
         }
@@ -327,10 +332,12 @@ fn isOnFragment(tape: *const Tape, n: u32, point: Point, scale: f32) bool {
     return fragments.holds(.{ .x = box.x + padding.left, .y = box.y + padding.top }, scale, point);
 }
 
-/// `findIn` for a view that hides elements, which take no pointer, nor does
-/// anything in a view mounted in one. It hits in declaration order, as a
-/// view with no positioned element is hit. Out of line, as `findStacked`
-/// is, so that a view that hides nothing pays for none of it.
+/// `findIn` for a view that hides elements, or whose slot hands it a hidden
+/// visibility. A hidden element takes no pointer, and an element inside it
+/// that shows, in its tape or in a view mounted in it, does. It hits in
+/// declaration order, as a view with no positioned element is hit. Out of
+/// line, as `findStacked` is, so that a view that hides nothing pays for
+/// none of it.
 noinline fn findHidden(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     return findIn(false, false, true, views, drawn, index, point, wanted, scale);
 }

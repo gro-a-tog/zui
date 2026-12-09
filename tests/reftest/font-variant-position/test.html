@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Inter has a superscript and a subscript of each lowercase letter and
+   digit, and none of a capital. A run whose every character has one takes
+   the font's own (css-fonts-4 §6.5). A run with a capital would have its
+   position made up, which `font-synthesis` without `position` forbids, and
+   the run takes the glyphs the font has: the capital stays as it is. The
+   page font-synthesis-position shows the made-up ones. */
+.column { padding: 10px; gap: 8px; font-size: 20px }
+.super { font-variant-position: super }
+.sub { font-variant-position: sub }
+.kept { font-variant-position: super; font-synthesis: weight style small-caps }
+.shorthand { font-variant: super }
+</style>
+<div class="column">
+<p>x2 area 51</p>
+<p class="super">x2 area 51</p>
+<p class="sub">x2 area 51</p>
+<p class="kept">Area 51</p>
+<p class="shorthand">x2 area 51</p>
+</div>

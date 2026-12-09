@@ -4,10 +4,12 @@
 //! (§2.1), and with them the properties of a font that no other field
 //! holds: css-fonts-4's `font-family` (§2.1), `font-style` (§2.3),
 //! `font-width` (§2.4), `font-synthesis` (§2.8), the `font-variant-*`
-//! properties (§6), `font-kerning` (§6.5) and `font-feature-settings`
-//! (§7.1). CSS inherits each, so each is null where the element takes what
-//! the elements around it hand down, as `caption_side` is in the table's
-//! group, and the group is null while all are.
+//! properties (§6), among them `font-variant-alternates` (§6.8) and
+//! `font-variant-emoji` (§9.3), `font-kerning` (§6.5) and
+//! `font-feature-settings` (§7.1). CSS inherits each, so each is null
+//! where the element takes what the elements around it hand down, as
+//! `caption_side` is in the table's group, and the group is null while all
+//! are.
 //!
 //! The texts inside an element take the first five whole, as one
 //! `style.TextSpacing`, which `over` makes from the group and the value the
@@ -47,6 +49,8 @@ font_variant_east_asian: ?fonts.EastAsian = null,
 font_variant_position: ?text.Features.Position = null,
 font_kerning: ?text.Features.Kerning = null,
 font_synthesis: ?text.Synthesis = null,
+font_variant_alternates: ?fonts.Alternates = null,
+font_variant_emoji: ?text.Features.Emoji = null,
 
 /// Each property at its initial value: `normal` spacing, no indent, tabs
 /// of eight spaces, no transform, the family a text has by default, an
@@ -72,7 +76,7 @@ pub fn of(whole: style.TextSpacing) Spacing {
         .tab_size = whole.tab_size,
         .text_transform = whole.text_transform,
         .font_stretch = variant.stretch,
-        .font_feature_settings = .{ .list = variant.settings, .len = variant.settings_len },
+        .font_feature_settings = variant.settings,
         .font_variant_ligatures = .{
             .common = features.common_ligatures,
             .discretionary = features.discretionary_ligatures,
@@ -91,6 +95,8 @@ pub fn of(whole: style.TextSpacing) Spacing {
         .font_variant_position = features.position,
         .font_kerning = features.kerning,
         .font_synthesis = variant.synthesis,
+        .font_variant_alternates = .{ .list = variant.alternates, .historical_forms = features.historical_forms },
+        .font_variant_emoji = features.emoji,
     };
 }
 
@@ -127,10 +133,7 @@ fn variantOver(spacing: Spacing, inherited: text.Variant) text.Variant {
     var features = &variant.features;
     if (spacing.font_style) |slant| variant.oblique = slant.oblique;
     if (spacing.font_stretch) |stretch| variant.stretch = stretch;
-    if (spacing.font_feature_settings) |settings| {
-        variant.settings = settings.list;
-        variant.settings_len = settings.len;
-    }
+    if (spacing.font_feature_settings) |settings| variant.settings = settings;
     if (spacing.font_variant_ligatures) |ligatures| {
         features.common_ligatures = ligatures.common;
         features.discretionary_ligatures = ligatures.discretionary;
@@ -153,6 +156,11 @@ fn variantOver(spacing: Spacing, inherited: text.Variant) text.Variant {
     if (spacing.font_variant_position) |position| features.position = position;
     if (spacing.font_kerning) |kerning| features.kerning = kerning;
     if (spacing.font_synthesis) |synthesis| variant.synthesis = synthesis;
+    if (spacing.font_variant_alternates) |alternates| {
+        variant.alternates = alternates.list;
+        features.historical_forms = alternates.historical_forms;
+    }
+    if (spacing.font_variant_emoji) |emoji| features.emoji = emoji;
     return variant;
 }
 

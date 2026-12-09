@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Inter's first style set opens its 4, 6 and 9, and its eleventh character
+   variant gives the a one storey. `@font-feature-values` names them for
+   Inter, in any case of its name, and `font-variant-alternates` takes the
+   names (css-fonts-4 §6.8 and §6.9). A name no rule gives draws nothing
+   new, and so does a name given for another family. The last two lines
+   take a list longer than any fixed limit: forty features, of which the
+   last opens the digits, and twenty families, of which the last, Roboto,
+   is the first that is here. */
+@font-face { font-family: Roboto; src: url("Roboto-Subset.ttf"); }
+@font-feature-values inter { @styleset { open: 1 } @character-variant { one-storey: 11 } }
+@font-feature-values Roboto { @styleset { elsewhere: 1 } }
+.column { padding: 10px; gap: 6px; font-size: 20px }
+.set { font-variant-alternates: styleset(open) }
+.variant { font-variant-alternates: character-variant(one-storey) }
+.shorthand { font-variant: styleset(open) character-variant(one-storey) }
+.unknown { font-variant-alternates: styleset(nothing) }
+.elsewhere { font-variant-alternates: styleset(elsewhere) }
+.long { font-feature-settings: "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "kern", "ss01" }
+.families { font-family: "No Such Family 1", "No Such Family 2", "No Such Family 3", "No Such Family 4", "No Such Family 5", "No Such Family 6", "No Such Family 7", "No Such Family 8", "No Such Family 9", "No Such Family 10", "No Such Family 11", "No Such Family 12", "No Such Family 13", "No Such Family 14", "No Such Family 15", "No Such Family 16", "No Such Family 17", "No Such Family 18", "No Such Family 19", Roboto }
+</style>
+<div class="column">
+<p>Plain a 469</p>
+<p class="set">Open a 469</p>
+<p class="variant">Storey a 469</p>
+<p class="shorthand">Both a 469</p>
+<p class="unknown">Unknown a 469</p>
+<p class="elsewhere">Elsewhere a 469</p>
+<p class="long">Forty a 469</p>
+<p class="families">Twenty families</p>
+</div>

@@ -333,7 +333,7 @@ pub fn place(core: *Core) Allocator.Error!void {
         }
         const tape = &views.items(.tape)[bar.view];
         const entry = tape.clips.items[clip.?];
-        if (visibility.isHidden(tape, entry.node)) continue;
+        if (visibility.isHiddenIn(core, bar.view, entry.node)) continue;
         const segment_index = views.items(.segment)[bar.view];
         const run = runOf(&core.scene.segments.items[segment_index], entry) orelse continue;
         // A render since may have asked for none.

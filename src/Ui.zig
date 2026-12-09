@@ -2190,8 +2190,8 @@ pub fn elementRect(ui: *Ui, node: Node) ?geometry.Rect {
 /// from here to its `close`, as CSS's `visibility` does (CSS 2.2 §11.2). A
 /// hidden element keeps its place in layout, paints nothing of its own,
 /// takes no pointer, and leaves the focus order and the accessibility tree,
-/// and an element inside it that sets `visible` shows. A view mounted inside
-/// a hidden element hides whole. `collapse` acts as `hidden`.
+/// and an element inside it that sets `visible` shows, in its own tape or in
+/// a view mounted inside it. `collapse` acts as `hidden`.
 ///
 /// The element must belong to the body that is running. A second call for
 /// the same element goes over the first.

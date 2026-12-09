@@ -1,7 +1,8 @@
 //! Chooses among the faces of one family, as css-fonts-4 §5.2 matches a
 //! request's width, then its style, then its weight: the faces a sheet's
 //! `@font-face` rules offer, and those of the fonts an app hands over.
-//! Fontconfig chooses among installed faces itself.
+//! Fontconfig chooses among installed faces itself. An italic face and an
+//! oblique one are two styles, as the section tells them apart.
 //!
 //! Each property narrows the faces to those nearest the request, in the
 //! order the section gives for it, before the next property looks. A face
@@ -14,15 +15,42 @@ const std = @import("std");
 /// What one face serves, as its rule's descriptors or its font say.
 pub const Face = struct {
     weight: [2]f32 = .{ 400, 400 },
-    italic: bool = false,
+    style: Style = .normal,
     stretch: [2]f32 = .{ 100, 100 },
+};
+
+/// The style a face serves, as css-fonts-4 §5.2 tells the styles apart:
+/// italic, or oblique at a range of angles in degrees, from the lesser to
+/// the greater, where an upright face is oblique at 0deg alone.
+pub const Style = union(enum) {
+    italic,
+    oblique: [2]f32,
+
+    pub const normal: Style = .{ .oblique = .{ 0, 0 } };
+
+    /// Whether a face of this style slants at all, so that a request for a
+    /// slant needs none made up for it.
+    pub fn isSlanted(style: Style) bool {
+        return switch (style) {
+            .italic => true,
+            .oblique => |range| range[0] != 0 or range[1] != 0,
+        };
+    }
 };
 
 /// What a text asks for.
 pub const Request = struct {
     weight: f32 = 400,
-    italic: bool = false,
+    style: Request.Style = .normal,
     stretch: f32 = 100,
+
+    /// A `font-style` (css-fonts-4 §2.3): upright, italic, or oblique at
+    /// an angle in degrees.
+    pub const Style = union(enum) {
+        normal,
+        italic,
+        oblique: f32,
+    };
 };
 
 /// The index of the face of `faces` that §5.2 chooses for `request`, or
@@ -41,8 +69,8 @@ fn isBetter(request: Request, a: Face, b: Face) bool {
     const width_a = widthRank(request.stretch, a.stretch);
     const width_b = widthRank(request.stretch, b.stretch);
     if (width_a != width_b) return width_a < width_b;
-    const style_a = styleRank(request.italic, a.italic);
-    const style_b = styleRank(request.italic, b.italic);
+    const style_a = styleRank(request.style, a.style);
+    const style_b = styleRank(request.style, b.style);
     if (style_a != style_b) return style_a < style_b;
     return weightRank(request.weight, a.weight) < weightRank(request.weight, b.weight);
 }
@@ -60,12 +88,57 @@ fn widthRank(wanted: f32, range: [2]f32) f32 {
     return if (is_first) distance else 1000 + distance;
 }
 
-/// The order of styles §5.2 tries: an italic request takes an italic face
-/// first, and a normal one a normal face. An oblique request goes as an
-/// italic one, as no face here says it is oblique.
-fn styleRank(wanted: bool, italic: bool) u8 {
-    return if (wanted == italic) 0 else 1;
+/// How far down the order of styles §5.2 tries for `wanted` a face of
+/// `style` comes, as one number where less is nearer. Each step of the
+/// section is a thousand, and within a step the angles go by distance.
+///
+/// An italic request takes italic faces, then oblique ones of positive
+/// angles, those of 11deg and over first, then upright and backward
+/// faces. An oblique request takes the faces whose range holds its angle,
+/// the other positive angles in the order its size gives, italic faces,
+/// and last upright and backward ones; a negative angle goes the same way
+/// with every angle negated, which puts italic faces after the upright
+/// ones. An upright request takes upright faces and forward obliques,
+/// then italic faces, then backward obliques.
+fn styleRank(wanted: Request.Style, style: Style) f32 {
+    switch (wanted) {
+        .normal => return switch (style) {
+            .italic => 1000,
+            .oblique => |range| if (range[1] >= 0) @max(range[0], 0) else 2000 - range[1],
+        },
+        .italic => return switch (style) {
+            .italic => 0,
+            .oblique => |range| if (range[1] <= 0)
+                3000 - range[1]
+            else if (range[1] >= italic_threshold)
+                1000 + (@max(range[0], italic_threshold) - italic_threshold)
+            else
+                2000 + (italic_threshold - range[1]),
+        },
+        .oblique => |angle| {
+            const sign: f32 = if (angle < 0) -1 else 1;
+            const asked = angle * sign;
+            const range = switch (style) {
+                .italic => return if (sign > 0) 3000 else 5000,
+                .oblique => |range| range,
+            };
+            const low = @min(range[0] * sign, range[1] * sign);
+            const high = @max(range[0] * sign, range[1] * sign);
+            if (low <= asked and asked <= high) return 0;
+            if (high <= 0) return 4000 - high;
+            const is_above = low > asked;
+            const distance = if (is_above) low - asked else asked - high;
+            // From 11deg the angles above come first, and under it those
+            // below, down to 0.
+            const is_first = if (asked >= italic_threshold) is_above else !is_above;
+            return (if (is_first) @as(f32, 1000) else 2000) + distance;
+        },
+    }
 }
+
+/// The angle in degrees from which §5.2 tries steeper obliques first, and
+/// which an italic request tries first among obliques.
+const italic_threshold = 11;
 
 /// The order of weights §5.2 tries for a request of `wanted`: from 400 to
 /// 500, the weights above it up to 500, then those below it, then those
@@ -90,11 +163,11 @@ test best {
         .{ .weight = .{ 400, 400 } },
         .{ .weight = .{ 600, 600 } },
         .{ .weight = .{ 700, 700 } },
-        .{ .weight = .{ 400, 400 }, .italic = true },
+        .{ .weight = .{ 400, 400 }, .style = .italic },
     };
     // An exact weight wins, and the style comes before the weight.
     try std.testing.expectEqual(1, best(&statics, .{ .weight = 400 }));
-    try std.testing.expectEqual(4, best(&statics, .{ .weight = 700, .italic = true }));
+    try std.testing.expectEqual(4, best(&statics, .{ .weight = 700, .style = .italic }));
     // 450 looks up to 500 first, finds none, and then down: 400.
     try std.testing.expectEqual(1, best(&statics, .{ .weight = 450 }));
     // Below 400 lighter weights come first: 350 takes 300.
@@ -120,4 +193,39 @@ test "the width comes first, and below normal the narrower widths" {
     try std.testing.expectEqual(1, best(&faces, .{ .stretch = 87 }));
     try std.testing.expectEqual(2, best(&faces, .{ .stretch = 113 }));
     try std.testing.expectEqual(0, best(&faces, .{ .stretch = 100, .weight = 700 }));
+}
+
+test "an oblique request takes an oblique face first, and an italic one only after" {
+    const family = [_]Face{
+        .{ .style = .italic },
+        .{ .style = .{ .oblique = .{ 10, 16 } } },
+        .{},
+    };
+    // The italic face comes first, so a tie would take it.
+    try std.testing.expectEqual(1, best(&family, .{ .style = .{ .oblique = 12 } }));
+    try std.testing.expectEqual(1, best(&family, .{ .style = .{ .oblique = 14 } }));
+    // Past the oblique range, its nearest angle still comes before italic.
+    try std.testing.expectEqual(1, best(&family, .{ .style = .{ .oblique = 30 } }));
+    try std.testing.expectEqual(0, best(&family, .{ .style = .italic }));
+    try std.testing.expectEqual(2, best(&family, .{}));
+    // A backward angle takes the upright face before either slant.
+    try std.testing.expectEqual(2, best(&family, .{ .style = .{ .oblique = -12 } }));
+    // With no oblique face an oblique request takes the italic one, and
+    // with no italic face an italic request takes an oblique one.
+    const italic_only = [_]Face{ .{}, .{ .style = .italic } };
+    try std.testing.expectEqual(1, best(&italic_only, .{ .style = .{ .oblique = 20 } }));
+    const oblique_only = [_]Face{ .{}, .{ .style = .{ .oblique = .{ 10, 16 } } } };
+    try std.testing.expectEqual(1, best(&oblique_only, .{ .style = .italic }));
+}
+
+test "under 11deg an oblique request tries the lesser angles first" {
+    const family = [_]Face{
+        .{ .style = .{ .oblique = .{ 8, 8 } } },
+        .{ .style = .{ .oblique = .{ 3, 3 } } },
+        .{ .style = .{ .oblique = .{ 20, 20 } } },
+    };
+    try std.testing.expectEqual(1, best(&family, .{ .style = .{ .oblique = 5 } }));
+    try std.testing.expectEqual(2, best(&family, .{ .style = .{ .oblique = 12 } }));
+    // An italic request takes the angles from 11deg up first.
+    try std.testing.expectEqual(2, best(&family, .{ .style = .italic }));
 }

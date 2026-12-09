@@ -428,13 +428,22 @@ const Columns = struct {
         return if (flexbox.lengths == Tape.RareLayout.none) &no_lengths else &columns.lengths[flexbox.lengths];
     }
 
-    /// The margin of `flexbox` on `side`, as `resolveMargin` resolves it
-    /// with the offset its lengths hold for that side.
+    /// The margin of `flexbox` on `side` in logical pixels, where a percent
+    /// is of `basis`, which is null while it is not known, and adds the
+    /// offset its lengths hold for that side, as css-values-4 §10.9
+    /// resolves `calc(10% + 4px)`, and an `auto` margin is `auto`. One
+    /// switch tests the tag, where a test for a percent before it cost
+    /// sheet apply 0.7% more, since a flex item asks for its margins in
+    /// every step of its layout.
     fn marginOn(columns: Columns, flexbox: *const Tape.RareLayout, comptime side: Side, basis: ?f32, auto: f32) f32 {
-        const length = @field(flexbox.margin, @tagName(side));
-        // Only a percent adds an offset, so only one looks for it.
-        const offset = if (length == .percent) @field(columns.lengthsOf(flexbox).margin, @tagName(side)) else 0;
-        return resolveMargin(length, offset, basis, auto);
+        return switch (@field(flexbox.margin, @tagName(side))) {
+            .auto => auto,
+            .fixed => |value| value,
+            // Only a percent adds an offset, so only one looks for it.
+            .percent => |fraction| (if (basis) |known| fraction * known else 0) + @field(columns.lengthsOf(flexbox).margin, @tagName(side)),
+            // A margin never holds a size of content.
+            .min_content, .max_content, .fit_content => 0,
+        };
     }
 
     /// `value` between the minimum and the maximum that `flexbox` declares
@@ -710,19 +719,6 @@ const Axis = enum {
 /// A side of a box.
 const Side = enum { top, right, bottom, left };
 
-/// A margin in logical pixels, where a percent is of `basis`, which is
-/// null while it is not known, and adds `offset`, as css-values-4 §10.9
-/// resolves `calc(10% + 4px)`, and an `auto` margin is `auto`.
-fn resolveMargin(length: style.Length, offset: f32, basis: ?f32, auto: f32) f32 {
-    return switch (length) {
-        .auto => auto,
-        .fixed => |value| value,
-        .percent => |fraction| if (basis) |known| fraction * known + offset else offset,
-        // A margin never holds a size of content.
-        .min_content, .max_content, .fit_content => 0,
-    };
-}
-
 /// A minimum or a maximum in logical pixels: `otherwise` for `auto`, and
 /// for a percent of a `basis` that is not known. `offset` is what a percent
 /// adds, and `extra` the padding a `content_box` length leaves out. A size
@@ -985,7 +981,11 @@ fn Pass(
             const node: Tape.Node = @fromBackingInt(@intCast(i));
             return switch (axis) {
                 .horizontal => switch (layout.width) {
-                    .fit, .min_content, .max_content, .fit_content => (try leafSize(context, node, null)).w,
+                    .fit => (try leafSize(context, node, null)).w,
+                    // Only an element with a rare layout record has a size
+                    // of content, and passes of rows and columns lay out
+                    // none, so that their switch tests one tag.
+                    .min_content, .max_content, .fit_content => if (flexible) (try leafSize(context, node, null)).w else unreachable,
                     .grow, .fixed, .percent => 0,
                 },
                 .vertical => (try leafSize(
@@ -999,7 +999,10 @@ fn Pass(
         /// The extent of element `i`, which declared a flexbox, from
         /// `extent`, which its size alone gives: with `box_sizing`, the
         /// aspect ratio and the limits that do not need the parent.
-        fn ownExtent(pass: Self, comptime axis: Axis, i: usize, extent: f32) f32 {
+        /// Inline, as `crossSize` is: LLVM inlined it until the arms of the
+        /// sizes of content made it larger, and then its call cost sheet
+        /// apply 0.2% more than its body.
+        inline fn ownExtent(pass: Self, comptime axis: Axis, i: usize, extent: f32) f32 {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(i);
             const layout = &columns.layout[i];
@@ -1779,20 +1782,18 @@ fn Pass(
         }
 
         /// Places text `c` as `textBesideFloats` does, but with each of its
-        /// rows cut in the room the floats beside that row leave, as CSS
-        /// 2.2 section 9.5 shortens each line box beside a float and
-        /// leaves the line boxes below them whole. Where the room beside
-        /// its first row holds less than `least`, the width of its widest
-        /// piece that no break cuts, the text moves down past the floats
-        /// beside that row, as a line box with no room for its content
-        /// does. Returns where its top border edge goes, and leaves its
-        /// height in its rectangle, or null where the context cuts a text
-        /// at one width.
-        ///
-        /// Where zui departs from CSS: a row after the first beside a
-        /// float that leaves it less room than its content stays where it
-        /// is and runs past the room, where CSS moves that line box down.
-        fn textAround(pass: Self, c: usize, flow: f32, least: f32, floats: *css_float.Scratch) Error!?f32 {
+        /// rows cut in the room the floats beside that row leave, and moved
+        /// down past them where that room holds less than the row's first
+        /// piece that no break cuts, as CSS 2.2 section 9.5 lays each line
+        /// box beside floats and leaves the line boxes below them whole.
+        /// The context answers no size for a text whose first row moves
+        /// so, and the text then moves down past the first float beside
+        /// that row and asks again, so that its box starts at its first
+        /// row. Returns where its top border edge goes, from the top of the
+        /// root's content box, and leaves its height in its rectangle, or
+        /// returns null where the context cuts a text at one width. The
+        /// context finds each row's first piece, so `least` goes unread.
+        fn textAround(pass: Self, c: usize, flow: f32, _: f32, floats: *css_float.Scratch) Error!?f32 {
             if (comptime !std.meta.hasMethod(Context, "sizeAround")) return null;
             const columns = pass.columns;
             const rect = &columns.rect[c];
@@ -1800,24 +1801,21 @@ fn Pass(
             const node: Tape.Node = @fromBackingInt(@intCast(c));
             const start = rect.x + padding.left;
             const width = @max(rect.w - padding.left - padding.right, 0);
-            const above = padding.top;
             const baselines = leafBaselines(pass.context, node, width) orelse return null;
             if (baselines.row_height <= 0) return null;
-            const row = baselines.row_height;
             var y = flow;
-            for (0..8) |_| {
-                const first = css_float.room(floats.current(), y + above, y + above + row, start, start + width);
-                if (!first.has_beside or first.width() + css_float.tolerance >= least) break;
-                y = (css_float.below(floats.current(), y + above, y + above + row) orelse break) - above;
+            while (true) {
+                const top = y + padding.top;
+                floats.asked.clearRetainingCapacity();
+                for (floats.current()) |area| {
+                    if (area.bottom > top) try floats.asked.append(pass.scratch.gpa, area.seenFrom(start, top, pass.scale));
+                }
+                if (try leafSizeAround(Error, pass.context, node, width, floats.asked.items)) |size| {
+                    rect.h = pass.flowExtent(c, size.h);
+                    return y;
+                }
+                y = (css_float.below(floats.current(), top, top + baselines.row_height) orelse return null) - padding.top;
             }
-            const top = y + above;
-            floats.asked.clearRetainingCapacity();
-            for (floats.current()) |area| {
-                if (area.bottom > top) try floats.asked.append(pass.scratch.gpa, area.seenFrom(start, top, pass.scale));
-            }
-            const size = (try leafSizeAround(Error, pass.context, node, width, floats.asked.items)) orelse return null;
-            rect.h = pass.flowExtent(c, size.h);
-            return y;
         }
 
         /// The extent down of element `c` whose content is `content` high,

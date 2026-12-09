@@ -66,6 +66,7 @@ const timer = @import("timer.zig");
 const trace = @import("trace.zig");
 const Ui = @import("Ui.zig");
 const view = @import("view.zig");
+const visibility = @import("visibility.zig");
 const windowing = @import("windowing.zig");
 const Mat4 = @import("space.zig").Mat4;
 const Self = @This();
@@ -1636,6 +1637,12 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "paint" });
     defer zone.end();
     try field.place(core, system);
+    // A frame that only scrolled lists no view, and pays no test for what
+    // a paint leaves to do, such as the views `paintInherited` paints.
+    if (core.repaint.items.len == 0) {
+        if (system.atlas.generation != core.atlas_generation) try core.repaintText(system);
+        return;
+    }
     const views = core.views.slice();
     const segments = views.items(.segment);
     for (core.repaint.items) |index| {
@@ -1652,7 +1659,17 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         core.checkLists(index);
     }
     core.repaint.clearRetainingCapacity();
+    if (core.scene.hiding.changed.items.len != 0) return core.paintInherited(system);
     if (system.atlas.generation != core.atlas_generation) try core.repaintText(system);
+}
+
+/// Paints again each view whose slot hands it another visibility than at
+/// its last paint, as `visibility` says, which may change what it hands
+/// the views it mounts in turn.
+noinline fn paintInherited(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    @branchHint(.unlikely);
+    try visibility.markChanged(core);
+    return core.paint(system);
 }
 
 /// Paints again the view around view `index`, whose paint changed what it
@@ -1860,6 +1877,7 @@ fn destroyView(core: *Self, index: u32) void {
     // Its parent's body unmounted it, so the parent paints again and places
     // nothing of what it handed.
     dropLifts(&core.scene, views.items(.segment)[index]);
+    if (core.scene.hiding.isInheriting()) visibility.forget(&core.scene.hiding, views.items(.segment)[index]);
     // No compose reaches the segment again to say that what it showed went,
     // and the next view in this row compares its first paint with nothing.
     if (core.scene.has_damage) {
@@ -1900,10 +1918,11 @@ fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font) ?css_values.P
     };
 }
 
-/// Tells `system` each family list and `@font-face` that `sheet` names, and
-/// returns whether it learned something, after which a window lays out its
-/// text again. A text stack learns them in memory only, so a sheet's fonts
-/// fail it no other way.
+/// Tells `system` each family list, `@font-face`, list of features and
+/// name of `@font-feature-values` that `sheet` names, and returns whether
+/// it learned something, after which a window lays out its text again. A
+/// text stack learns them in memory only, so a sheet's fonts fail it no
+/// other way.
 fn tellFonts(system: anytype, gpa: Allocator, sheet: *const Sheet) Allocator.Error!bool {
     var found: fonts.Found = .init(gpa);
     defer found.deinit();
@@ -1914,6 +1933,12 @@ fn tellFonts(system: anytype, gpa: Allocator, sheet: *const Sheet) Allocator.Err
     }
     for (found.rules.items) |rule| {
         if (try system.addFaceRule(gpa, rule)) has_learned = true;
+    }
+    for (found.feature_lists.items) |listed| {
+        if (try system.addFeatures(gpa, listed.list, listed.entries)) has_learned = true;
+    }
+    for (found.feature_values.items) |values| {
+        if (try system.addFeatureValues(gpa, values)) has_learned = true;
     }
     return has_learned;
 }
@@ -2296,7 +2321,7 @@ pub fn Window(comptime Backend: type) type {
             window.core.scene.animations.now = now;
             field.blinkCaret(&window.core);
             if (window.core.after_paint.has_bars) scrollbar.tick(&window.core);
-            if (window.core.pointer.held != null or window.core.autoscrolling.last != null) autoscroll.step(&window.core);
+            if (window.core.pointer.held != null or window.core.autoscrolling.last != null) try autoscroll.step(&window.core);
         }
 
         /// Runs the views that asked to run at the next frame, and moves
@@ -2426,15 +2451,13 @@ pub fn Window(comptime Backend: type) type {
             if (speaks) try window.readProvider();
             try session.observe(core, .invalidated, null);
             const is_changed = try core.update(&window.text);
-            const is_overlaid = try session.update(core, &window.text, is_changed);
+            const is_overlaid = try session.update(core, is_changed);
             if (!is_changed and !is_overlaid) {
                 window.undrawn_frames += 1;
                 if (speaks) try window.updateProvider();
                 return;
             }
-            try session.push(&core.scene);
-            defer session.pop(&core.scene);
-            window.renderer.draw(&core.scene) catch |err| {
+            session.drawOver(&core.scene, &window.renderer, Backend.Renderer.draw) catch |err| {
                 core.is_stale = true;
                 return err;
             };

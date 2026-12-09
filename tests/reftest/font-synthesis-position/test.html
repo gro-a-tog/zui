@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A run with a character whose superscript or subscript the font lacks has
+   the position of the whole run made up (css-fonts-4 §6.5), so that its
+   glyphs line up: Inter has none of a capital, and Roboto here none of a
+   letter. zui draws the run's plain glyphs smaller, raised or lowered, as
+   Firefox does. */
+@font-face { font-family: Roboto; src: url("Roboto-Subset.ttf"); }
+.column { padding: 10px; gap: 8px; font-size: 20px }
+.roboto { font-family: Roboto }
+.super { font-variant-position: super }
+.sub { font-variant-position: sub }
+</style>
+<div class="column">
+<p class="super">Area 51</p>
+<p class="sub">Area 51</p>
+<p class="roboto super">x2 10</p>
+<p class="roboto">x2 10</p>
+</div>

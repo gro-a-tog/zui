@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: block; box-sizing: border-box; flex-shrink: 0; }
+</style>
+<div style="display: flow-root; width: 300px; padding: 10px; background: #f1f5f9; direction: rtl">
+  <div style="float: right; width: 90px; height: 40px; background: #3b82f6"></div>A text that reads right to left ends each row at the right of the room beside the float, and the rows under it at the right of the box.
+</div>
+<div style="display: flow-root; width: 300px; padding: 10px; margin-top: 10px; background: #fef3c7; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">
+  <div style="float: left; width: 90px; height: 20px; background: #10b981"></div>A row that never wraps runs past the box and ends in an ellipsis
+</div>
+<div style="display: flow-root; width: 300px; padding: 10px; margin-top: 10px; background: #fce7f3; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">
+  <div style="float: left; width: 90px; height: 20px; background: #ec4899"></div>A short row<br>A second row beside the float ends in an ellipsis within its room<br>A third row below the float ends in an ellipsis at the right of the box
+</div>
