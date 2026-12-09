@@ -380,7 +380,7 @@ test "the size containment of contain and of a container's type, css-contain-3 Â
     , null);
     defer sheet.deinit(testing.allocator);
     const d = sheet.declarations;
-    const expected = [_]?@import("../../Tape.zig").Flexbox.Contain{ .size, .inline_size, .size, .none, .none, .none, null, null, null, null };
+    const expected = [_]?@import("../../Tape.zig").RareLayout.Contain{ .size, .inline_size, .size, .none, .none, .none, null, null, null, null };
     for (d, expected) |declaration, contain| try testing.expectEqual(contain, Container.parseContain(&sheet, declaration.value));
     // The more of the two: a container of size type has size containment
     // whatever `contain` says, and one of inline-size type with `contain:

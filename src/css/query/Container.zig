@@ -50,7 +50,7 @@ pub const Kind = enum(u2) {
 
     /// The size containment a container of this kind applies
     /// (css-conditional-5 §container-type).
-    pub fn containment(kind: Kind) Tape.Flexbox.Contain {
+    pub fn containment(kind: Kind) Tape.RareLayout.Contain {
         return switch (kind) {
             .normal => .none,
             .inline_size => .inline_size,
@@ -61,7 +61,7 @@ pub const Kind = enum(u2) {
 
 /// The size containment of both `contain` and a container's kind: the
 /// more of the two, since `size` covers `inline-size`.
-pub fn containment(contain: Tape.Flexbox.Contain, kind: Kind) Tape.Flexbox.Contain {
+pub fn containment(contain: Tape.RareLayout.Contain, kind: Kind) Tape.RareLayout.Contain {
     const implied = kind.containment();
     return if (@backingInt(implied) > @backingInt(contain)) implied else contain;
 }
@@ -70,9 +70,9 @@ pub fn containment(contain: Tape.Flexbox.Contain, kind: Kind) Tape.Flexbox.Conta
 /// `content`, or one of `size` and `inline-size` with any of `layout`,
 /// `style` and `paint`. `strict` holds `size`, and zui contains nothing
 /// else that layout reads.
-pub fn parseContain(sheet: *const Sheet, value: Sheet.Range) ?Tape.Flexbox.Contain {
+pub fn parseContain(sheet: *const Sheet, value: Sheet.Range) ?Tape.RareLayout.Contain {
     var words = Words{ .sheet = sheet, .at = value.start, .end = value.end };
-    var contain: ?Tape.Flexbox.Contain = null;
+    var contain: ?Tape.RareLayout.Contain = null;
     var count: u32 = 0;
     var others: [3]bool = @splat(false);
     while (words.next()) |word| : (count += 1) {

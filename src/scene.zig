@@ -1473,20 +1473,20 @@ noinline fn paintDecoratedTape(
 
 /// Whether the last layout of `tape` found an element whose `display` is
 /// `none`, whose subtree paint passes over. Layout leaves the list as it
-/// was on a tape with no flexbox record, where no element declares a
+/// was on a tape with no rare layout record, where no element declares a
 /// `display`. A tape with a plane walks its planes and does not.
 fn isHiding(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
-    return tape.flexboxes.items.len != 0 and scratch.block.hidden.items.len != 0 and tape.declaredTransforms().len == 0;
+    return tape.rare_layouts.items.len != 0 and scratch.block.hidden.items.len != 0 and tape.declaredTransforms().len == 0;
 }
 
 /// `isHiding`, or whether `tape` has no plane and an element declares a
 /// float or an `order`: what takes a tape with no list of transforms out of
-/// the walk that `paint` inlines. A tape with no flexbox record pays what
+/// the walk that `paint` inlines. A tape with no rare layout record pays what
 /// it paid for `isHiding` alone.
 fn isReordered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
-    if (tape.flexboxes.items.len == 0 or tape.declaredTransforms().len != 0) return false;
+    if (tape.rare_layouts.items.len == 0 or tape.declaredTransforms().len != 0) return false;
     return scratch.block.hidden.items.len != 0 or position.hasFloat(tape) or position.isOrdered(tape);
 }
 
@@ -5240,10 +5240,10 @@ fn placePlanes(tape: *Tape) void {
 
 /// The elements of `tape` whose `display` is `none` and that are inside no
 /// other such element, by its last layout, which keeps the list only for a
-/// tape with a flexbox record.
+/// tape with a rare layout record.
 fn hiddenOf(tape: *const Tape) []const u32 {
     const scratch = tape.layout_scratch orelse return &.{};
-    if (tape.flexboxes.items.len == 0) return &.{};
+    if (tape.rare_layouts.items.len == 0) return &.{};
     return scratch.block.hidden.items;
 }
 

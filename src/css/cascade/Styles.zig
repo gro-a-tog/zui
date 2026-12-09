@@ -1580,14 +1580,14 @@ noinline fn containerAmong(rules: *const Rules, entries: []const u32, subject: *
 /// implies (css-contain-3 §containment-size, css-conditional-5
 /// §container-type). A sheet that declares no container pays one branch,
 /// inline, as for `containerOf`, and the rest is `containmentAmong`.
-inline fn containmentOf(rules: *const Rules, entries: []const u32, container: ?query.Container, subject: *const Rules.Subject) Tape.Flexbox.Contain {
+inline fn containmentOf(rules: *const Rules, entries: []const u32, container: ?query.Container, subject: *const Rules.Subject) Tape.RareLayout.Contain {
     if (rules.container_applications.len == 0) return .none;
     return containmentAmong(rules, entries, container, subject);
 }
 
-noinline fn containmentAmong(rules: *const Rules, entries: []const u32, container: ?query.Container, subject: *const Rules.Subject) Tape.Flexbox.Contain {
+noinline fn containmentAmong(rules: *const Rules, entries: []const u32, container: ?query.Container, subject: *const Rules.Subject) Tape.RareLayout.Contain {
     const kind: query.Container.Kind = if (container) |found| found.kind else .normal;
-    var contain: ?struct { Rules.Rank, Tape.Flexbox.Contain } = null;
+    var contain: ?struct { Rules.Rank, Tape.RareLayout.Contain } = null;
     for (entries) |entry| {
         const ranks = rules.ranksAt(entry, subject);
         for (rules.containersOf(entry)) |application| {
@@ -1610,8 +1610,8 @@ fn setsRecords(styles: *const Styles, element: tree.Element) bool {
 }
 
 /// `records` of element `node` with the size containment `contain` in its
-/// flexbox record, which it gains for a containment.
-fn withContain(records: Style.Records, node: u32, contain: Tape.Flexbox.Contain) Style.Records {
+/// rare layout record, which it gains for a containment.
+fn withContain(records: Style.Records, node: u32, contain: Tape.RareLayout.Contain) Style.Records {
     var result = records;
     if (contain != .none and result.flexbox == null) result.flexbox = .{ .node = node };
     if (result.flexbox) |*record| record.contain = contain;
@@ -3598,7 +3598,7 @@ fn put(
     shared: *Sharing.Shared,
     computed: *const Style,
     found: ?u32,
-    contain: Tape.Flexbox.Contain,
+    contain: Tape.RareLayout.Contain,
     has_new_direction: *bool,
 ) Allocator.Error!bool {
     // Which copy of the restyle calls it, as `restyleView` says.

@@ -247,11 +247,11 @@ fn reachesFirst(tape: *const Tape, block: u32, paragraph: u32) bool {
 /// Whether element `n` of `tape` lays its children out as blocks.
 fn isBlockContainer(tape: *const Tape, n: u32) bool {
     if (tape.nodes.items(.kind)[n] != .box) return false;
-    const found = std.sort.binarySearch(Tape.Flexbox, tape.flexboxes.items, n, orderFlexbox) orelse return false;
-    return tape.flexboxes.items[found].display.isBlockContainer();
+    const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return false;
+    return tape.rare_layouts.items[found].display.isBlockContainer();
 }
 
-fn orderFlexbox(n: u32, flexbox: Tape.Flexbox) std.math.Order {
+fn orderRareLayout(n: u32, flexbox: Tape.RareLayout) std.math.Order {
     return std.math.order(n, flexbox.node);
 }
 

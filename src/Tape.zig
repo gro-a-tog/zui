@@ -15,7 +15,7 @@
 //! scrolling, `decors` for shadows, gradients, opacity, pictures and
 //! what `style/paint.zig` holds,
 //! `transforms` for 3D transforms, `accessibles` for what a tool that reads
-//! the window sees, `flexboxes` and `grids` for flexbox, `display` and CSS
+//! the window sees, `rare_layouts` and `grids` for flexbox, `display` and CSS
 //! grid, and `inherited` for what an element hands down to its descendants,
 //! the direction its texts read in among it, and `customs` for the custom
 //! properties its body gives it at run time.
@@ -281,12 +281,12 @@ pub const Grid = struct {
     }
 };
 
-/// What an element declares of flexbox, of CSS's box sizing and of its
-/// `display` past the rows and columns that `Layout` holds. Few elements
-/// declare any of it, so it lives in `flexboxes`, and an element that lacks
-/// it pays nothing for it. One with every field at its default lays out as
-/// one without.
-pub const Flexbox = struct {
+/// What an element declares of its layout past the rows and columns that
+/// `Layout` holds: flexbox, CSS's box sizing, its `display`, floats,
+/// tables and `vertical-align`. Few elements declare any of it, so it
+/// lives in `rare_layouts`, and an element that lacks it pays nothing for
+/// it. One with every field at its default lays out as one without.
+pub const RareLayout = struct {
     /// The element, as an index into `nodes`.
     node: u32,
     display: style.Display = .flex,
@@ -361,9 +361,9 @@ pub const Flexbox = struct {
     };
 
     /// What `box` declares for the element at `node`, past its lengths,
-    /// which `Tape.appendFlexbox` keeps. Inline, so that `Ui.open` hands
+    /// which `Tape.appendRareLayout` keeps. Inline, so that `Ui.open` hands
     /// over these fields alone and the box can stay in registers.
-    pub inline fn init(node: u32, box: style.Box) Flexbox {
+    pub inline fn init(node: u32, box: style.Box) RareLayout {
         return .{
             .node = node,
             .display = box.display,
@@ -1243,14 +1243,15 @@ values: std.ArrayList(u8) = .empty,
 /// of the render before, whose offsets a render takes over.
 clips: std.ArrayList(Clip) = .empty,
 last_clips: std.ArrayList(Clip) = .empty,
-/// What elements declared of flexbox.
-flexboxes: std.ArrayList(Flexbox) = .empty,
+/// What elements declared of their layout past `Layout`.
+rare_layouts: std.ArrayList(RareLayout) = .empty,
 /// What elements declared of CSS grid.
 grids: std.ArrayList(Grid) = .empty,
-/// What layout keeps for the flexboxes and the grids, which a tape that has
-/// either always has, or null for a tape that never had one. Few tapes have
-/// any, and behind a pointer its 160 bytes cost every other tape 8. A tape
-/// larger by as much changed the instructions of no frame of the benchmark.
+/// What layout keeps for the rare layouts and the grids, which a tape that
+/// has either always has, or null for a tape that never had one. Few tapes
+/// have any, and behind a pointer its 160 bytes cost every other tape 8. A
+/// tape larger by as much changed the instructions of no frame of the
+/// benchmark.
 layout_scratch: ?*LayoutScratch = null,
 /// The window's spacings, which the `spacing` of a text names, or null
 /// while no text of the tape names one. The window keeps the table where
@@ -1314,7 +1315,7 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.values.deinit(gpa);
     tape.clips.deinit(gpa);
     tape.last_clips.deinit(gpa);
-    tape.flexboxes.deinit(gpa);
+    tape.rare_layouts.deinit(gpa);
     tape.grids.deinit(gpa);
     if (tape.layout_scratch) |scratch| {
         scratch.deinit();
@@ -1375,7 +1376,7 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     }
     tape.accessibles.clearRetainingCapacity();
     tape.inherited.clearRetainingCapacity();
-    tape.flexboxes.clearRetainingCapacity();
+    tape.rare_layouts.clearRetainingCapacity();
     tape.grids.clearRetainingCapacity();
 }
 
@@ -1390,7 +1391,7 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
 pub fn keepInto(tape: *Tape, spare: *Tape) bool {
     const is_whole = swapSpared(tape, spare);
     // Those records stayed, with no room in the spare for them, and go now.
-    // The lengths go with the first flexbox record of the render.
+    // The lengths go with the first rare layout record of the render.
     if (!is_whole) if (tape.positionScratch()) |positions| positions.records.clearRetainingCapacity();
     tape.clearRetainingCapacity();
     return is_whole;
@@ -1464,7 +1465,7 @@ pub fn reserveSpare(tape: *const Tape, spare: *Tape, gpa: Allocator) Allocator.E
             @compileError("reserveSpare does not know the field " ++ name);
         }
     }
-    // What the flexbox records name of their lengths, and what the elements
+    // What the rare layout records name of their lengths, and what the elements
     // declare of positioning, which live with what layout keeps, as
     // `swapSpared` says.
     if (tape.layout_scratch) |scratch| if (scratch.lengths.capacity != 0) {
@@ -1521,9 +1522,9 @@ pub fn eqlKept(tape: *const Tape, spare: *const Tape) bool {
         }
     }
     if (!eqlItems(Position, tape.declaredPositions(), spare.declaredPositions())) return false;
-    // A render that declares no flexbox record leaves the lengths that an
+    // A render that declares no rare layout record leaves the lengths that an
     // earlier one named.
-    if (tape.flexboxes.items.len != 0 and !eqlItems(style.Lengths, tape.declaredLengths(), spare.declaredLengths())) return false;
+    if (tape.rare_layouts.items.len != 0 and !eqlItems(style.Lengths, tape.declaredLengths(), spare.declaredLengths())) return false;
     // A render that declares nothing for selectors leaves the classes, the
     // attributes and the values of an earlier one.
     if (tape.selectables.items.len != 0) {
@@ -1560,7 +1561,7 @@ fn eqlPaths(a: *const Tape, b: *const Tape) bool {
 const no_dashes: []const f32 = &.{};
 
 /// Swaps every list that `keepInto` keeps in the spare between `a` and `b`.
-/// What the elements declare of positioning, and what the flexbox records
+/// What the elements declare of positioning, and what the rare layout records
 /// name of their lengths, live with what layout keeps, which stays with its
 /// tape, so those swap on their own. Returns whether they did: false when
 /// `a` holds some, and `b` has no room for them.
@@ -1569,7 +1570,7 @@ fn swapSpared(a: *Tape, b: *Tape) bool {
         if (comptime !isSpared(name)) continue;
         swapValues(@FieldType(Tape, name), &@field(a, name), &@field(b, name));
     }
-    // What the flexbox records name of their lengths lives with what layout
+    // What the rare layout records name of their lengths lives with what layout
     // keeps too, and goes with the records.
     if (a.layout_scratch) |a_scratch| {
         if (b.layout_scratch) |b_scratch| {
@@ -1622,7 +1623,7 @@ fn writtenBy(comptime T: type) []const []const u8 {
         Decor => &.{ "alpha", "parent" },
         Transform => &.{ "role", "outer", "plane" },
         Grid => &.{ "role", "layout", "first", "last" },
-        Flexbox => &.{"padding_added"},
+        RareLayout => &.{"padding_added"},
         Clip => &.{ "rect", "content" },
         else => &.{},
     };
@@ -1726,21 +1727,21 @@ fn eqlBits(a: anytype, b: @TypeOf(a)) bool {
     }
 }
 
-/// What layout keeps for the flexboxes and the grids of a tape.
+/// What layout keeps for the rare layouts and the grids of a tape.
 ///
 /// Modelled on std/heap/arena_allocator.zig, which keeps the allocator it
 /// grows with and frees with it in `deinit`.
 pub const LayoutScratch = struct {
-    /// The allocator the flexboxes and grids were declared with. Layout
+    /// The allocator the rare layouts and grids were declared with. Layout
     /// takes none, and it grows these lists while it lays out.
     gpa: Allocator,
-    /// Each element's index in `flexboxes` on a tape that has any, or
-    /// `Flexbox.none`. It is not a column of `nodes`, so that an element of
+    /// Each element's index in `rare_layouts` on a tape that has any, or
+    /// `RareLayout.none`. It is not a column of `nodes`, so that an element of
     /// a tape with no flexbox stores nothing for it.
     flexbox_index: std.ArrayList(u32) = .empty,
     /// The same for `grids`, with `Grid.none`.
     grid_index: std.ArrayList(u32) = .empty,
-    /// What the lengths of the flexbox records hold past their fields, as
+    /// What the lengths of the rare layout records hold past their fields, as
     /// `style.Box.lengths` says, which a record names by its `lengths`, as
     /// a node of std/zig/Ast.zig names the rare data it has in
     /// `extra_data`. The first record of a render empties it, so a list
@@ -1832,19 +1833,19 @@ fn ensureLayoutScratch(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     tape.layout_scratch = scratch;
 }
 
-/// Keeps what an element declared of flexbox, with what its lengths hold
+/// Keeps an element's rare layout record, with what its lengths hold
 /// past their fields, or null for none, and the allocator that layout grows
 /// its scratch with. The first record of a render empties the lengths that
 /// the records of the render before named.
-pub fn appendFlexbox(tape: *Tape, gpa: Allocator, flexbox: Flexbox, lengths: ?*const style.Lengths) Allocator.Error!void {
+pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, lengths: ?*const style.Lengths) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     if (flexbox.display.isTable()) try tape.markTable(gpa);
     const scratch = tape.layout_scratch.?;
-    if (tape.flexboxes.items.len == 0) scratch.lengths.clearRetainingCapacity();
+    if (tape.rare_layouts.items.len == 0) scratch.lengths.clearRetainingCapacity();
     // Room first, so that the record is written once, into the list, as
     // `append` of std/array_list.zig writes its item.
-    try tape.flexboxes.ensureUnusedCapacity(gpa, 1);
-    var index: u32 = Flexbox.none;
+    try tape.rare_layouts.ensureUnusedCapacity(gpa, 1);
+    var index: u32 = RareLayout.none;
     if (lengths) |found| {
         // A copy, since `found` may point into the list that the append
         // moves.
@@ -1852,19 +1853,19 @@ pub fn appendFlexbox(tape: *Tape, gpa: Allocator, flexbox: Flexbox, lengths: ?*c
         index = @intCast(scratch.lengths.items.len);
         try scratch.lengths.append(gpa, value);
     }
-    const record = tape.flexboxes.addOneAssumeCapacity();
+    const record = tape.rare_layouts.addOneAssumeCapacity();
     record.* = flexbox;
     record.lengths = index;
 }
 
-/// Writes `lengths` as what flexbox record `i` holds past its fields: over
-/// what it held, or as new. No lengths over some write an empty one, which
-/// lays out as none, so that a record keeps what it names and putting the
-/// records a body declared back allocates nothing.
+/// Writes `lengths` as what rare layout record `i` holds past its fields:
+/// over what it held, or as new. No lengths over some write an empty one,
+/// which lays out as none, so that a record keeps what it names and putting
+/// the records a body declared back allocates nothing.
 pub fn putLengths(tape: *Tape, gpa: Allocator, i: usize, lengths: ?*const style.Lengths) Allocator.Error!void {
-    const record = &tape.flexboxes.items[i];
+    const record = &tape.rare_layouts.items[i];
     const list = &tape.layout_scratch.?.lengths;
-    if (record.lengths != Flexbox.none) {
+    if (record.lengths != RareLayout.none) {
         list.items[record.lengths] = if (lengths) |found| found.* else .{};
     } else if (lengths) |found| {
         const value = found.*;
@@ -1873,15 +1874,15 @@ pub fn putLengths(tape: *Tape, gpa: Allocator, i: usize, lengths: ?*const style.
     }
 }
 
-/// What flexbox record `record` of the tape holds past its fields, or null
-/// for none.
-pub fn lengthsOf(tape: *const Tape, record: *const Flexbox) ?*const style.Lengths {
-    if (record.lengths == Flexbox.none) return null;
+/// What rare layout record `record` of the tape holds past its fields, or
+/// null for none.
+pub fn lengthsOf(tape: *const Tape, record: *const RareLayout) ?*const style.Lengths {
+    if (record.lengths == RareLayout.none) return null;
     return &tape.layout_scratch.?.lengths.items[record.lengths];
 }
 
-/// The lengths the tape's flexbox records name, as `LayoutScratch.lengths`
-/// says, empty for a tape that never had a record.
+/// The lengths the tape's rare layout records name, as
+/// `LayoutScratch.lengths` says, empty for a tape that never had a record.
 pub fn declaredLengths(tape: *const Tape) []style.Lengths {
     const scratch = tape.layout_scratch orelse return &.{};
     return scratch.lengths.items;
@@ -2678,16 +2679,17 @@ fn someValue(comptime T: type) ?T {
 // predicate says so, and each predicate is a list of fields kept by hand
 // beside the record's `init`. A field that `init` reads and the predicate
 // leaves out is dropped: on 2026-12-02 a cell whose display a sheet set
-// lost the spans its body declared, since `isFlexbox` named no span. Each
-// field of `Box` here is changed from its default alone, and a record that
-// comes out different must be one its predicate keeps.
+// lost the spans its body declared, since its predicate, then named
+// `isFlexbox`, named no span. Each field of `Box` here is changed from its
+// default alone, and a record that comes out different must be one its
+// predicate keeps.
 test "a field that changes a box's record is one whose predicate keeps the record" {
     const Box = style.Box;
     const default: Box = .{};
     const checks = .{
         .{ "isTarget", Box.isTarget, Target, "Target" },
         .{ "hasDecor", Box.hasDecor, Decor, "Decor" },
-        .{ "isFlexbox", Box.isFlexbox, Flexbox, "Flexbox" },
+        .{ "hasRareLayout", Box.hasRareLayout, RareLayout, "RareLayout" },
         .{ "isGrid", Box.isGrid, Grid, "Grid" },
         .{ "hasTransform", Box.hasTransform, Transform, "Transform" },
         .{ "isPositioned", Box.isPositioned, Position, "Position" },

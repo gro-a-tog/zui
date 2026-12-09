@@ -334,7 +334,7 @@ fn orderRecord(node: u32, record: Tape.Position) std.math.Order {
     return std.math.order(node, record.node);
 }
 
-fn orderFlexbox(node: u32, flexbox: Tape.Flexbox) std.math.Order {
+fn orderRareLayout(node: u32, flexbox: Tape.RareLayout) std.math.Order {
     return std.math.order(node, flexbox.node);
 }
 
@@ -404,15 +404,15 @@ fn inside(rect: Rect, edges: geometry.Edges) Rect {
     return .{ .x = rect.x + edges.left, .y = rect.y + edges.top, .w = @max(rect.w - edges.left - edges.right, 0), .h = @max(rect.h - edges.top - edges.bottom, 0) };
 }
 
-/// What the flexbox record of element `n` declares, or the defaults.
-fn flexboxOf(tape: *const Tape, n: u32) Tape.Flexbox {
-    const found = std.sort.binarySearch(Tape.Flexbox, tape.flexboxes.items, n, orderFlexbox) orelse return .{ .node = n };
-    return tape.flexboxes.items[found];
+/// What the rare layout record of element `n` declares, or the defaults.
+fn rareLayoutOf(tape: *const Tape, n: u32) Tape.RareLayout {
+    const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return .{ .node = n };
+    return tape.rare_layouts.items[found];
 }
 
-/// What flexbox record `flexbox` of `tape` holds past its fields, or an
+/// What rare layout record `flexbox` of `tape` holds past its fields, or an
 /// empty one, which lays out as none.
-fn lengthsOf(tape: *const Tape, flexbox: *const Tape.Flexbox) *const style.Lengths {
+fn lengthsOf(tape: *const Tape, flexbox: *const Tape.RareLayout) *const style.Lengths {
     return tape.lengthsOf(flexbox) orelse &no_lengths;
 }
 
@@ -421,7 +421,7 @@ const no_lengths: style.Lengths = .{};
 /// Whether element `n` lays out its children as blocks: a `block` or a
 /// `flow_root` with no grid template.
 fn isBlockContainer(tape: *const Tape, n: u32) bool {
-    if (!flexboxOf(tape, n).display.isBlock()) return false;
+    if (!rareLayoutOf(tape, n).display.isBlock()) return false;
     const found = std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) orelse return true;
     return tape.grids.items[found].template == null;
 }
@@ -431,7 +431,7 @@ fn isBlockContainer(tape: *const Tape, n: u32) bool {
 fn boxParent(tape: *const Tape, n: u32) u32 {
     const parents = tape.nodes.items(.parent);
     var at = parents[n];
-    while (at != 0 and flexboxOf(tape, at).display == .contents) at = parents[at];
+    while (at != 0 and rareLayoutOf(tape, at).display == .contents) at = parents[at];
     return at;
 }
 
@@ -555,7 +555,7 @@ pub fn run(
         scratch.index.items[record.node] = @intCast(i);
         if (!record.position.isOutOfFlow() or record.node == 0 or scratch.isHidden(ends, record.node)) continue;
         // An element that makes no box has nothing to place.
-        if (flexboxOf(tape, record.node).display == .contents) continue;
+        if (rareLayoutOf(tape, record.node).display == .contents) continue;
         try scratch.outs.append(gpa, record.node);
     }
 
@@ -580,7 +580,7 @@ pub fn run(
     // the parts laid out last have written for themselves.
     const kept = &tape.layout_scratch.?.block.hidden;
     kept.clearRetainingCapacity();
-    if (tape.flexboxes.items.len != 0) try kept.appendSlice(tape.layout_scratch.?.gpa, scratch.hidden.items);
+    if (tape.rare_layouts.items.len != 0) try kept.appendSlice(tape.layout_scratch.?.gpa, scratch.hidden.items);
     return size;
 }
 
@@ -590,7 +590,7 @@ fn findHidden(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     const ends = tape.nodes.items(.end);
     scratch.hidden.clearRetainingCapacity();
     var hidden_end: u32 = 0;
-    for (tape.flexboxes.items) |flexbox| {
+    for (tape.rare_layouts.items) |flexbox| {
         if (flexbox.node < hidden_end or flexbox.display != .none) continue;
         try scratch.hidden.append(scratch.gpa, flexbox.node);
         hidden_end = ends[flexbox.node];
@@ -607,7 +607,7 @@ fn gather(scratch: *Scratch, tape: *const Tape, root: u32) Allocator.Error!void 
     const ends = nodes.items(.end);
     const part = &scratch.part;
     part.nodes.clearRetainingCapacity();
-    part.flexboxes.clearRetainingCapacity();
+    part.rare_layouts.clearRetainingCapacity();
     part.grids.clearRetainingCapacity();
     scratch.part_nodes.clearRetainingCapacity();
     try scratch.before.resize(gpa, nodes.len + 1);
@@ -638,13 +638,13 @@ fn gather(scratch: *Scratch, tape: *const Tape, root: u32) Allocator.Error!void 
         element.parent = if (n == root) 0 else before[element.parent];
         part.nodes.appendAssumeCapacity(element);
     }
-    const first_flexbox = std.sort.lowerBound(Tape.Flexbox, tape.flexboxes.items, root, orderFlexbox);
-    for (tape.flexboxes.items[first_flexbox..]) |flexbox| {
+    const first_flexbox = std.sort.lowerBound(Tape.RareLayout, tape.rare_layouts.items, root, orderRareLayout);
+    for (tape.rare_layouts.items[first_flexbox..]) |flexbox| {
         if (flexbox.node >= ends[root]) break;
         if (!isKept(scratch, flexbox.node)) continue;
         var copy = flexbox;
         copy.node = before[flexbox.node];
-        try part.flexboxes.append(gpa, copy);
+        try part.rare_layouts.append(gpa, copy);
     }
     const first_grid = std.sort.lowerBound(Tape.Grid, tape.grids.items, root, orderGrid);
     for (tape.grids.items[first_grid..]) |record| {
@@ -840,7 +840,7 @@ fn placeOut(
     const cb = containingBlock(scratch, tape, n, record.position, space);
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
-    const flexbox = flexboxOf(tape, n);
+    const flexbox = rareLayoutOf(tape, n);
 
     const offsets = lengthsOf(tape, &flexbox).inset;
     const left = resolveLength(record.inset.left, offsets.left, cb.w);
@@ -939,7 +939,7 @@ fn placeAnchored(
 /// percent margin is of its width, as for any element out of flow.
 pub fn spacingOf(scratch: *const Scratch, tape: *const Tape, n: u32, bounds: Rect) anchor.Spacing {
     const inset = (scratch.recordOf(n) orelse return .{}).inset;
-    const flexbox = flexboxOf(tape, n);
+    const flexbox = rareLayoutOf(tape, n);
     const margin = flexbox.margin;
     const offsets = lengthsOf(tape, &flexbox);
     return .{
@@ -971,7 +971,7 @@ pub fn anchorOf(tape: *const Tape, n: u32, anchored: style.Anchor) u32 {
 fn isPlainLeaf(tape: *const Tape, n: u32) bool {
     const nodes = tape.nodes.slice();
     if (nodes.items(.kind)[n] != .box or nodes.items(.end)[n] != n + 1) return false;
-    if (std.sort.binarySearch(Tape.Flexbox, tape.flexboxes.items, n, orderFlexbox) != null) return false;
+    if (std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) != null) return false;
     return std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) == null;
 }
 
@@ -997,7 +997,7 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, n: u32, space: layout.Space) 
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
     const own = nodes.items(.layout)[n];
-    const offsets = lengthsOf(tape, &flexboxOf(tape, n)).inset;
+    const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).inset;
     const left = resolveLength(record.inset.left, offsets.left, cb.w);
     const right = resolveLength(record.inset.right, offsets.right, cb.w);
     const top = resolveLength(record.inset.top, offsets.top, cb.h);
@@ -1050,9 +1050,9 @@ fn staticPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u3
                 c += 1;
                 continue;
             }
-            const is_in_flow = !scratch.positionOf(c).isOutOfFlow() and !scratch.isHidden(ends, c) and flexboxOf(tape, c).display != .contents;
+            const is_in_flow = !scratch.positionOf(c).isOutOfFlow() and !scratch.isHidden(ends, c) and rareLayoutOf(tape, c).display != .contents;
             if (is_in_flow) {
-                const flexbox = flexboxOf(tape, c);
+                const flexbox = rareLayoutOf(tape, c);
                 const below = resolveLength(flexbox.margin.bottom, lengthsOf(tape, &flexbox).margin.bottom, content.w) orelse 0;
                 y = rects[c].y + rects[c].h + below;
             }
@@ -1061,9 +1061,9 @@ fn staticPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u3
         return .{ .x = content.x, .y = y };
     }
     const own = &nodes.items(.layout)[parent];
-    const parent_flexbox = flexboxOf(tape, parent);
+    const parent_flexbox = rareLayoutOf(tape, parent);
     const main = share(own.align_main, parent_flexbox.reverse);
-    const cross: f32 = switch (flexboxOf(tape, n).align_self) {
+    const cross: f32 = switch (rareLayoutOf(tape, n).align_self) {
         .auto => switch (own.align_cross) {
             .center => 0.5,
             .end => 1,
@@ -1112,7 +1112,7 @@ fn moveRelative(scratch: *const Scratch, tape: *Tape, begin: u32, end: u32, spac
             const parent = boxParent(tape, n);
             break :blk inside(rects[parent], nodes.items(.layout)[parent].padding);
         };
-        const offsets = lengthsOf(tape, &flexboxOf(tape, n)).inset;
+        const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).inset;
         const dx = if (resolveLength(record.inset.left, offsets.left, basis.w)) |left| left else if (resolveLength(record.inset.right, offsets.right, basis.w)) |right| -right else 0;
         const dy = if (resolveLength(record.inset.top, offsets.top, basis.h)) |top| top else if (resolveLength(record.inset.bottom, offsets.bottom, basis.h)) |bottom| -bottom else 0;
         const x = @round(dx * space.scale) / space.scale;
@@ -1376,7 +1376,7 @@ fn forgetLayout(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     @memset(scratch.index.items, none);
     scratch.stickies.clearRetainingCapacity();
     scratch.hidden.clearRetainingCapacity();
-    if (tape.flexboxes.items.len != 0) try scratch.hidden.appendSlice(scratch.gpa, tape.layout_scratch.?.block.hidden.items);
+    if (tape.rare_layouts.items.len != 0) try scratch.hidden.appendSlice(scratch.gpa, tape.layout_scratch.?.block.hidden.items);
 }
 
 /// Writes the steps by which paint walks `tape` in the order of CSS 2.2
@@ -1444,7 +1444,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         if (record_node == n) r += 1;
         if (decor_node == n) d += 1;
         if (transform_node == n) t += 1;
-        if (n == 0 or scratch.isHidden(ends, n) or flexboxOf(tape, n).display == .contents) continue;
+        if (n == 0 or scratch.isHidden(ends, n) or rareLayoutOf(tape, n).display == .contents) continue;
         const position: style.Position = if (record) |found| found.position else .static;
         const z_index: ?i32 = if (record) |found| found.z_index else null;
         // css-position-3 section 4: a level makes a positioned element a
@@ -1566,18 +1566,18 @@ fn lessOrderedStacked(sorting: OrderedStacked, a: u32, b: u32) bool {
 fn hasOrder(tape: *const Tape) bool {
     const scratch = tape.positionScratch() orelse return isOrdered(tape);
     if (scratch.records.items.len == 0) return isOrdered(tape);
-    for (tape.flexboxes.items) |flexbox| {
+    for (tape.rare_layouts.items) |flexbox| {
         if (flexbox.order != 0) return true;
     }
     return false;
 }
 
 /// Whether the last layout of `tape` found a flex or a grid container
-/// whose `order` moves its items. A tape with no flexbox record has none,
+/// whose `order` moves its items. A tape with no rare layout record has none,
 /// and its layout leaves the flag as it was.
 pub fn isOrdered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
-    return tape.flexboxes.items.len != 0 and scratch.is_ordered;
+    return tape.rare_layouts.items.len != 0 and scratch.is_ordered;
 }
 
 /// Whether the children of element `n` go in the order their `order`
@@ -1588,7 +1588,7 @@ fn isOrdering(tape: *const Tape, n: u32) bool {
 }
 
 fn lessOrder(tape: *const Tape, a: u32, b: u32) bool {
-    return flexboxOf(tape, a).order < flexboxOf(tape, b).order;
+    return rareLayoutOf(tape, a).order < rareLayoutOf(tape, b).order;
 }
 
 /// Pushes the children of element `n` onto `Scratch.children`, in the
@@ -1896,7 +1896,7 @@ const Planner = struct {
             try planner.own(c, alpha);
             if (isParagraphBox(tape, c)) {
                 try planner.paragraphFloats(c);
-            } else if (isBlockContainer(tape, c) or flexboxOf(tape, c).display == .contents) {
+            } else if (isBlockContainer(tape, c) or rareLayoutOf(tape, c).display == .contents) {
                 try planner.blockBackgrounds(c, alpha);
             }
         }
@@ -1934,7 +1934,7 @@ const Planner = struct {
                 // Step 4 painted it whole.
             } else if (isParagraphBox(tape, c)) {
                 try planner.inlineContent(c, alpha);
-            } else if (isBlockContainer(tape, c) or flexboxOf(tape, c).display == .contents) {
+            } else if (isBlockContainer(tape, c) or rareLayoutOf(tape, c).display == .contents) {
                 try planner.blockForeground(c, alpha);
             } else {
                 try planner.flowAroundFloats(c, alpha);
@@ -1982,7 +1982,7 @@ fn isParagraphBox(tape: *const Tape, n: u32) bool {
 pub fn hasFloat(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (scratch.floats == null) return false;
-    for (tape.flexboxes.items) |flexbox| {
+    for (tape.rare_layouts.items) |flexbox| {
         if (flexbox.float != .none) return true;
     }
     return false;
@@ -1992,7 +1992,7 @@ pub fn hasFloat(tape: *const Tape) bool {
 /// parent is a block container, where a float in a flex or a grid container
 /// is an item (css-flexbox-1 section 3).
 fn isFloating(tape: *const Tape, n: u32) bool {
-    if (flexboxOf(tape, n).float == .none) return false;
+    if (rareLayoutOf(tape, n).float == .none) return false;
     return isBlockContainer(tape, boxParent(tape, n));
 }
 
