@@ -34,7 +34,7 @@ const Declared = text_shadow.Declared;
 /// and `forgetAll` empties the lists of the sheet before, so a view of a
 /// sheet that sets none has no shadows to write, nor any handed to it.
 pub fn isWriting(rules: *const Rules) bool {
-    return rules.sets.contains(.text_shadow);
+    return rules.features.contains(.text_shadows);
 }
 
 /// Starts the restyle of view `row`, which `isWriting` said writes its

@@ -139,6 +139,11 @@ has_control_colors: bool = false,
 /// that the cascade computes the element's font family and weight before
 /// its other values.
 has_font_metrics: bool = false,
+/// Whether the cascade may give a width or a height a value written as
+/// `calc-size()`, `Style.Value.calc_size`: a declaration holds one, or
+/// takes the parent's or one that waits for the element, so that the
+/// cascade marks the size (`Style.markCalcSize`).
+has_calc_size: bool = false,
 /// The `media()` and `supports()` tests of the `if()` functions of the
 /// contextual values and the custom properties (css-values-5 §if), sorted
 /// by where each is written, with whether each holds, which a
@@ -171,14 +176,20 @@ has_pictures: bool = false,
 /// direction and mirrors the side under `rtl`.
 has_flow_relative: bool = false,
 /// Whether the cascade does more for each element than offer and resolve
-/// its declarations: a rule inside `@scope`, a flow-relative property or
-/// a value that measures the element's font, so that a sheet with none of
-/// them takes a cascade with no test for each (`Styles.cascade`).
+/// its declarations: a rule inside `@scope`, a flow-relative property, a
+/// value that measures the element's font or a size that `calc-size()`
+/// may write, so that a sheet with none of them takes a cascade with no
+/// test for each (`Styles.cascade`).
 has_rare_cascade: bool = false,
 /// Every property a declaration of the sheet sets. The cascade reads an
 /// element's own `cursor` only when one sets it, and hands `text-align`
 /// and `direction` down only when one sets either.
 sets: std.EnumSet(Style.Property) = .empty,
+/// The features of the sheet that need work in the loop over a view's
+/// elements, which `featuresOf` finds once when the sheet is read. A sheet
+/// with none restyles every view with the plain copy of that loop, which
+/// has none of their work compiled in (`Styles.restyleView`).
+features: std.EnumSet(Feature) = .empty,
 /// The declarations that apply nothing, in the sheet's order.
 skipped: []const Skipped,
 /// For each rule of the sheet, the place of its layer in the layer order:
@@ -733,8 +744,48 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     for (rules.applications) |application| rules.sets.insert(application.property);
     rules.has_flow_relative = noteFlow(rules);
     rules.has_font_metrics = measuresFonts(rules);
-    rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics;
+    rules.has_calc_size = mayWriteCalcSize(rules);
+    rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size;
+    rules.features = featuresOf(rules);
     try rules.findTests(gpa);
+}
+
+/// A feature of a sheet whose work only the extended copy of the restyle
+/// does, as `Styles.restyleView` says. A feature that few sheets use and
+/// that needs work for each element of a view adds a tag here and its
+/// test to `featuresOf`, and the restyle reads the tag from `features`.
+pub const Feature = enum {
+    /// A rule sets `cursor`, so that each element's own cursor joins the
+    /// cascade.
+    cursor,
+    /// A rule sets `text-align`, which each element hands down.
+    text_align,
+    /// A rule sets `direction`, which each element hands down, or a side
+    /// that follows it, which the element's direction mirrors.
+    direction,
+    /// A rule makes boxes for `::before`, `::after` or `::marker`.
+    generated,
+    /// A rule styles a first line or a first letter.
+    firsts,
+    /// A rule sets `text-shadow`, which the texts take from their elements.
+    text_shadows,
+    /// A rule sets `scrollbar-color`, which inherits.
+    scrollbar_colors,
+};
+
+/// The features `rules` uses, each by its own test.
+fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
+    var features: std.EnumSet(Feature) = .empty;
+    for (std.enums.values(Feature)) |feature| features.setPresent(feature, switch (feature) {
+        .cursor => rules.sets.contains(.cursor),
+        .text_align => rules.sets.contains(.text_align),
+        .direction => rules.sets.contains(.text_direction) or rules.has_flow_relative,
+        .generated => !rules.index.generated.isEmpty(),
+        .firsts => !rules.index.typographic.isEmpty(),
+        .text_shadows => rules.sets.contains(.text_shadow),
+        .scrollbar_colors => rules.sets.contains(.scrollbar_color),
+    });
+    return features;
 }
 
 /// Finds the `media()` and `supports()` tests of `if()` in the contextual
@@ -924,6 +975,22 @@ fn measuresFonts(rules: *const Rules) bool {
     }
     for (rules.custom_applications) |custom| {
         if (hasFontUnit(sheet.tokens[custom.value.start..custom.value.end], sheet.source)) return true;
+    }
+    return false;
+}
+
+/// Whether a width or a height of `rules` may be written as `calc-size()`:
+/// its value is one, `inherit`, or one that waits for the element. A value
+/// in container units reads as a length.
+fn mayWriteCalcSize(rules: *const Rules) bool {
+    for (rules.applications) |application| {
+        if (application.property != .width and application.property != .height) continue;
+        if (application.value & contextual_value != 0) return true;
+        if (application.value & scaled_value != 0) continue;
+        switch (rules.values[application.value]) {
+            .calc_size, .inherit => return true,
+            else => {},
+        }
     }
     return false;
 }
@@ -2234,8 +2301,8 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .font_size => .{ .length = text.size orelse return null },
         .font_weight => .{ .weight = text.weight orelse return null },
         .line_height => .{ .length = text.line_height orelse return null },
-        .width => .{ .extent = .{ .sizing = box.width orelse return null, .offset = classes.lengthsOf(box).width, .is_calc_size = classes.lengthsOf(box).is_width_calc_size } },
-        .height => .{ .extent = .{ .sizing = box.height orelse return null, .offset = classes.lengthsOf(box).height, .is_calc_size = classes.lengthsOf(box).is_height_calc_size } },
+        .width => .ofSize(.{ .sizing = box.width orelse return null, .offset = classes.lengthsOf(box).width }, classes.lengthsOf(box).is_width_calc_size),
+        .height => .ofSize(.{ .sizing = box.height orelse return null, .offset = classes.lengthsOf(box).height }, classes.lengthsOf(box).is_height_calc_size),
         .padding => .{ .padding = .{ .px = box.padding orelse return null, .share = classes.lengthsOf(box).padding } },
         .aspect_ratio => .{ .ratio = .{ .ratio = box.aspect_ratio orelse return null, .is_auto = classes.lengthsOf(box).is_ratio_auto } },
         .text_align => .{ .text_align = named.class.line.text_align orelse return null },

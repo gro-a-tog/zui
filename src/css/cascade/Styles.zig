@@ -100,6 +100,7 @@
 //! steady frame allocates nothing here.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const animation = @import("../../animation.zig");
 const layers = @import("../../scene/layers.zig");
@@ -177,6 +178,11 @@ seen: Seen = .{},
 has_input_change: bool = false,
 /// Whether some element's columns follow a user action state.
 has_followers: bool = false,
+/// Whether every view restyles with the plain copy, whatever it needs, so
+/// that a test sees what that copy does with a feature. Only a test sets
+/// it, and a program carries none of it, as `std.testing.allocator` is
+/// none outside a test.
+is_plain_forced: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
 /// The elements a change reaches, to match again, and those whose rules
 /// read a state that changed on them, to restyle again.
 pending: std.ArrayList(tree.Element) = .empty,
@@ -707,6 +713,9 @@ pub const Error = Allocator.Error || Sheet.Error;
 pub const Stats = struct {
     /// Views whose elements were restyled.
     views: u32 = 0,
+    /// Views among those restyled with the extended copy of the loop over
+    /// their elements, as `restyleView` says.
+    extended: u32 = 0,
     /// Elements whose rules were applied.
     elements: u64 = 0,
     /// Elements among those that took what the cascade gave a sibling that
@@ -931,7 +940,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
 /// Whether the sheet makes boxes for `::before` and `::after`, which the
 /// bodies then declare.
 pub fn makesBoxes(styles: *const Styles) bool {
-    return !styles.rules.index.generated.isEmpty();
+    return styles.rules.features.contains(.generated);
 }
 
 /// Marks view `row` and every view under it to run its body.
@@ -1700,34 +1709,33 @@ fn restyleTree(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 /// which `.audit/probes/cascade-finish/README.md` measures.
 fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     if (styles.views.items.len <= row) try styles.views.appendNTimes(core.gpa, .{}, row + 1 - styles.views.items.len);
-    if (styles.isExtended(core, row)) return @call(.never_inline, restyleViewIn, .{ styles, core, row, true });
+    const is_plain_forced = if (builtin.is_test) styles.is_plain_forced else false;
+    if (!is_plain_forced and styles.isExtended(core, row)) return @call(.never_inline, restyleViewIn, .{ styles, core, row, true });
     return @call(.always_inline, restyleViewIn, .{ styles, core, row, false });
 }
 
 /// Whether view `row` needs the work that few views need in the loop over
-/// its elements: an element that put fields over its box with
-/// `style.Box.with`, a rule of the sheet that sets `cursor`, `text-align`
-/// or `direction`, a slot that hands the view, or handed it, another
-/// alignment or direction than the initial ones, a sheet that makes boxes
-/// for `::before` and `::after` or styles a first line or a first letter,
-/// or a view whose paragraphs hold what an earlier sheet gave their first
-/// lines and first letters.
+/// its elements: a feature of the sheet that `Rules.features` holds, a
+/// slot that hands the view, or handed it, another alignment or direction
+/// than the initial ones, a view whose paragraphs hold what an earlier
+/// sheet gave their first lines and first letters, an element that put
+/// fields over its box with `style.Box.with`, or a picture, whose size
+/// the sheet's sides set (`sizePicture`).
 fn isExtended(styles: *const Styles, core: *const Core, row: u32) bool {
-    const sets = styles.rules.sets;
-    if (sets.contains(.cursor) or sets.contains(.text_align) or sets.contains(.text_direction)) return true;
-    if (styles.rules.has_flow_relative) return true;
-    if (styles.makesBoxes() or firsts_cascade.isStyling(styles)) return true;
-    if (core.views.items(.tape)[row].paragraphScratch()) |paragraphs| {
+    if (styles.rules.features.count() != 0) return true;
+    const tape = &core.views.items(.tape)[row];
+    if (tape.paragraphScratch()) |paragraphs| {
         if (paragraphs.firsts.items.len != 0) return true;
     }
     const view = &styles.views.items[row];
     if (view.handed_align != .start or view.handed_direction != .left_to_right) return true;
     const aligned, const direction = styles.handedLine(core, row);
     if (aligned != .start or direction != .left_to_right) return true;
-    for (core.views.items(.tape)[row].inherited.items) |record| {
+    for (tape.inherited.items) |record| {
         if (!record.attached.eql(.empty)) return true;
     }
-    return text_shadows.isWriting(&styles.rules) or styles.rules.sets.contains(.scrollbar_color);
+    // A tape names a picture only by a slot of the window's store.
+    return core.scene.images.pictures.items.len != 0 and tape.hasImages();
 }
 
 fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool) Allocator.Error!void {
@@ -1753,6 +1761,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     view.renders = renders;
     view.pass = styles.pass;
     styles.stats.views += 1;
+    if (extended) styles.stats.extended += 1;
     styles.sharing.clear();
     _ = styles.rare.reset(.retain_capacity);
     std.mem.swap(std.ArrayList(QueryContainer), &view.containers, &view.last_containers);
@@ -1770,21 +1779,22 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     view.handed_customs = styles.handedCustoms(core, row);
     const was_direction = view.handed_direction;
     if (extended) view.handed_align, view.handed_direction = styles.handedLine(core, row);
-    view.weighs_cursor = extended and styles.rules.sets.contains(.cursor);
+    // The plain copy knows at compile time that it does no feature's work.
+    const features: std.EnumSet(Rules.Feature) = if (extended) styles.rules.features else .empty;
+    view.weighs_cursor = features.contains(.cursor);
     // `text-align` and `direction` inherit: each element's goes down to
     // the elements inside it and through a slot to the view it mounts.
-    const tracks_align = extended and (styles.rules.sets.contains(.text_align) or view.handed_align != .start);
+    const tracks_align = features.contains(.text_align) or (extended and view.handed_align != .start);
     // A side that follows the direction reads each element's, which may
     // be one declared in Zig.
-    const tracks_direction = extended and (styles.rules.sets.contains(.text_direction) or view.handed_direction != .left_to_right or styles.rules.has_flow_relative);
+    const tracks_direction = features.contains(.direction) or (extended and view.handed_direction != .left_to_right);
     if (tracks_align) try view.aligns.resize(gpa, nodes.len) else view.aligns.clearRetainingCapacity();
     if (tracks_direction) try view.directions.resize(gpa, nodes.len) else view.directions.clearRetainingCapacity();
     view.sizes.clearRetainingCapacity();
     const tracks_line = tracks_align or tracks_direction;
     // Only a sheet that makes boxes for `::before` and `::after` has any
     // in the tape, and the room of their texts is that of the last run.
-    // Such a sheet restyles every view in the extended copy.
-    const generates = if (extended) styles.makesBoxes() else false;
+    const generates = features.contains(.generated);
     if (generates and has_run) view.rooms.list.clearRetainingCapacity();
     // A sheet that numbers anything makes boxes too, so only the extended
     // copy writes down the steps of the walk over counters.
@@ -1793,12 +1803,11 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // The first lines and the first letters of the paragraphs, which the
     // extended copy alone writes, and empties for a sheet that styles none.
     if (extended) try firsts_cascade.begin(styles, gpa, tape);
-    const styles_firsts = extended and firsts_cascade.isStyling(styles);
-    // The shadows the elements give the texts, which only the extended copy
-    // writes.
-    const writes_shadows = extended and text_shadows.isWriting(&styles.rules);
+    const styles_firsts = features.contains(.firsts);
+    // The shadows the elements give the texts.
+    const writes_shadows = features.contains(.text_shadows);
     if (writes_shadows) try text_shadows.begin(gpa, core, row);
-    const writes_scrollbars = extended and styles.rules.sets.contains(.scrollbar_color);
+    const writes_scrollbars = features.contains(.scrollbar_colors);
     const groups = core.restyles.groups.items;
     const sources = core.restyles.sources.items;
     const base = core.handed.items[row].group;
@@ -2076,7 +2085,7 @@ fn shareOrCascade(
     // decor or a record holds the node it belongs to.
     // Few sheets set a cursor, and few elements put fields over their
     // boxes.
-    const cursor: style.Cursor = if (extended and styles.rules.sets.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .default;
+    const cursor: style.Cursor = if (extended and styles.rules.features.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .default;
     const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .default));
     const sharing = &styles.sharing;
     const hash = if (is_shareable) Sharing.hashOf(extended, parent, entries, customs, now) else 0;
@@ -2094,7 +2103,8 @@ fn shareOrCascade(
     // The size the body gave a picture is a hint, which any declaration
     // of the sheet wins over, as css-cascade-5 §preshint ranks the
     // presentational hints of HTML below the author's declarations.
-    const picture: ?*const Tape.Image = if (declared.decor) |*decor| (if (decor.image) |*shown| shown else null) else null;
+    // Only the extended copy, which a view of a picture takes, asks.
+    const picture: ?*const Tape.Image = if (!extended) null else if (declared.decor) |*decor| (if (decor.image) |*shown| shown else null) else null;
     if (picture != null) {
         slot.declared.width = Style.agent.width;
         slot.declared.height = Style.agent.height;
@@ -3763,9 +3773,11 @@ fn loadPictures(core: *Core, row: u32, node: u32) Allocator.Error!void {
     try layers.waitForPictures(&core.scene.images, core.gpa, core.io, core.wake, effect, core.views.items(.key)[row]);
 }
 
-/// Whether two decors, or none, paint the same.
+/// Whether two decors, or none, paint the same. It takes them by value,
+/// which `put` gives as it gave them before: by pointer, `put` kept both
+/// in memory, at 0.4% of the benchmark's sheet scenes.
 fn eqlDecor(a: ?Tape.Decor, b: ?Tape.Decor) bool {
-    return Style.eqlDecor(a, b);
+    return Style.eqlDecor(&a, &b);
 }
 
 fn orderDecor(node: u32, decor: Tape.Decor) std.math.Order {
@@ -3788,9 +3800,11 @@ fn restore(tape: *Tape, view: *View) bool {
         } else if (found) |index| {
             _ = tape.decors.orderedRemove(index);
         }
-        const values: Style.Records.Values = if (kept.extra == Kept.none) .{} else view.extras.items[kept.extra].records;
+        // Pointed at, not copied: a copy cleared or moved the whole of
+        // `Values` for each element, and each record that grows grew it.
+        const values: *const Style.Records.Values = if (kept.extra == Kept.none) &.{} else &view.extras.items[kept.extra].records;
         if (Style.Records.of(tape, saved.node).handed.direction != values.handed.direction) has_direction = true;
-        Style.restoreRecords(tape, saved.node, &values);
+        Style.restoreRecords(tape, saved.node, values);
     }
     if (has_direction) text_element.assignDirectionsFrom(tape, view.handed_direction);
     const had_any = view.saved.items.len != 0;
@@ -3869,7 +3883,8 @@ noinline fn cascadeRare(rules: *const Rules, entries: []const u32, declared: *co
 
 /// The body of `cascade`, compiled once for a plain sheet and once, with
 /// `is_rare`, for one that holds a rule inside `@scope`, a flow-relative
-/// property or a value that measures the element's font, as `llaccum` of
+/// property, a value that measures the element's font or a size that
+/// `calc-size()` may write, as `llaccum` of
 /// std/math/big/int.zig is compiled once for each of its operations.
 inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
     // A rank and a value are read only where `set` holds their property,
@@ -3907,6 +3922,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
         }
         const value = resolve(rules, entries, &winners, property, declared, parent, computed.color orelse parent.color) orelse continue;
         try computed.set(parent.arena, property, value);
+        if (is_rare and value == .calc_size) try computed.markCalcSize(parent.arena, property);
     }
     if (parent.own) |own| finishOwn(&winners, declared, parent, own, computed);
     // No origin sets `border-color` in CSS, so a border that no rule and
@@ -4086,7 +4102,7 @@ fn resolve(
             // The root has no parent, and inherits the initial values
             // (css-cascade-5 §inheriting). `text-align` inherits, though
             // the style holds it whole.
-            .inherit => return if (property == .text_align) inheritedAlign(parent) else if (!property.isInherited()) parent.get().get(property) else if (parent.isRoot()) initialOf(property, color) else .inherit,
+            .inherit => return if (property == .text_align) inheritedAlign(parent) else if (!property.isInherited()) parent.get().inheritedOf(property) else if (parent.isRoot()) initialOf(property, color) else .inherit,
             .unset => return if (property == .text_align) inheritedAlign(parent) else if (!property.isInherited() or parent.isRoot()) initialOf(property, color) else .inherit,
             .revert => return if (property == .text_align) inheritedAlign(parent) else Style.agent.get(property),
             .revert_layer => {
@@ -4523,4 +4539,8 @@ test "a cell takes what a sibling that declared the same computed, and one that 
     for ([_]u32{ 5, 6, 7, 8 }) |node| {
         try testing.expectEqual(geometry.Edges.all(if (node == 6) 3 else 1), (try styles.declaredOf(tape, node)).padding);
     }
+}
+
+test {
+    _ = @import("plain_examples.zig");
 }

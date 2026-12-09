@@ -77,6 +77,23 @@ comptime {
     ));
 }
 
+/// How many bytes a `Value` holds. Each declaration of a sheet keeps one,
+/// and the cascade resolves, copies and compares one for each property it
+/// sets on each element, so a kind of value wider than the rest costs every
+/// declaration, though few properties take it. Such a kind goes behind a
+/// pointer, as `clip_path` and `image_group` do, or into a kind of its own
+/// that the rare cascade reads, as `calc_size` does. A change of the size
+/// sets this number in the commit that makes it, and the commit says why.
+/// The number holds on a 64-bit target, where a pointer takes 8 bytes.
+const value_size = 72;
+
+comptime {
+    if (@sizeOf(usize) == 8 and @sizeOf(Value) != value_size) @compileError(std.fmt.comptimePrint(
+        "css.cascade.Style.Value is {d} bytes, and value_size in src/css/cascade/Style.zig records {d}. A feature costs nothing where it is not used (AGENTS.md, \"Speed is the point\"): put a wide kind of value behind a pointer or into a kind of its own. If the size must change, set value_size to {d} in the commit that changes it, and say why in its message.",
+        .{ @sizeOf(Value), value_size, @sizeOf(Value) },
+    ));
+}
+
 direction: style.Direction = .column,
 align_main: style.AlignMain = .start,
 align_cross: style.AlignCross = .start,
@@ -468,13 +485,11 @@ pub fn setRare(s: *Style, arena: Allocator, comptime name: Rare, group: Group(na
 
 /// A width or a height as the cascade holds it: its sizing, and what a
 /// `percent` adds, as `style.Lengths.width` says, which one declaration
-/// sets together, as `calc(50% - 20px)` computes to both, and whether it
-/// was written as `calc-size()`, as `style.Lengths.is_width_calc_size`
-/// says.
+/// sets together, as `calc(50% - 20px)` computes to both. Whether it was
+/// written as `calc-size()` is the kind of its value, `Value.calc_size`.
 pub const Size = struct {
     sizing: style.Sizing = .auto,
     offset: f32 = 0,
-    is_calc_size: bool = false,
 };
 
 /// An aspect ratio as one declaration gives it: the ratio, which the field
@@ -1048,6 +1063,10 @@ pub const Value = union(enum) {
     text_align: inline_layout.TextAlign,
     vertical_align: inline_layout.VerticalAlign,
     extent: Size,
+    /// A width or a height written as `calc-size()`, as
+    /// `style.Lengths.is_width_calc_size` marks it. A kind of its own, so
+    /// that a size written otherwise carries no mark through the cascade.
+    calc_size: Size,
     table_layout: style.TableLayout,
     border_collapse: style.BorderCollapse,
     spacing: style.BorderSpacing,
@@ -1123,6 +1142,20 @@ pub const Value = union(enum) {
         return switch (value) {
             .initial, .inherit, .unset, .revert, .revert_layer, .revert_rule => true,
             else => false,
+        };
+    }
+
+    /// The value of a width or a height of `size`, written as
+    /// `calc-size()` when `is_calc_size` says so.
+    pub fn ofSize(held: Size, is_calc_size: bool) Value {
+        return if (is_calc_size) .{ .calc_size = held } else .{ .extent = held };
+    }
+
+    /// The size that this value of a width or a height holds.
+    pub fn asSize(value: Value) Size {
+        return switch (value) {
+            .extent, .calc_size => |held| held,
+            else => unreachable,
         };
     }
 
@@ -1459,10 +1492,12 @@ pub fn paintsAs(s: *const Style, other: *const Style) bool {
 }
 
 /// Whether two decors, or none, paint the same, a picture's look among
-/// what they paint.
-pub fn eqlDecor(a: ?Tape.Decor, b: ?Tape.Decor) bool {
-    const x = a orelse return b == null;
-    const y = b orelse return false;
+/// what they paint. It takes them by pointer: by value, each call loaded
+/// every field of both before it compared the first, and each field a
+/// decor gained cost every call more.
+pub fn eqlDecor(a: *const ?Tape.Decor, b: *const ?Tape.Decor) bool {
+    const x = if (a.*) |*found| found else return b.* == null;
+    const y = if (b.*) |*found| found else return false;
     return std.meta.eql(x.shadow, y.shadow) and std.meta.eql(x.gradient, y.gradient) and x.opacity == y.opacity and eqlDeep(x.effect, y.effect) and std.meta.eql(x.image, y.image);
 }
 
@@ -1873,18 +1908,20 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
     }
     // The clip of an element whose `display` is `none` keeps the pointer
     // out, and clips nothing that shows.
-    if (records.clip) |clip| if (clip.scroll == .none and result.display != .none) {
-        result.overflow_x = .hidden;
-        result.overflow_y = .hidden;
-    };
+    if (records.clip) |clip| {
+        if (clip.scroll == .none and result.display != .none) {
+            result.overflow_x = .hidden;
+            result.overflow_y = .hidden;
+        }
+        // The width of the bars that `Ui.styleScrollbar` asked of the clip.
+        if (clip.scrollbar != .auto) try result.set(arena, .scrollbar_width, .{ .scrollbar_width = clip.scrollbar });
+    }
     if (records.text_align) |text_align| result.text_align = text_align;
     if (records.inline_align) |found| result.vertical_align = found.vertical_align;
     if (records.handed.direction.unwrap()) |direction| result.text_direction = direction;
     const inline_bidi: ?text.bidi.UnicodeBidi = if (records.inline_align) |found| found.unicode_bidi else null;
     if (records.paragraph_bidi orelse inline_bidi) |unicode_bidi| result.unicode_bidi = unicode_bidi;
     if (records.handed.visibility.unwrap()) |visibility| try result.set(arena, .visibility, .{ .visibility = visibility });
-    // The width of the bars that `Ui.styleScrollbar` asked of the clip.
-    if (records.clip) |clip| if (clip.scrollbar != .auto) try result.set(arena, .scrollbar_width, .{ .scrollbar_width = clip.scrollbar });
 }
 
 /// The `vertical-align` that puts an element on its line where a cell's
@@ -1958,11 +1995,7 @@ noinline fn setText(s: *Style, arena: Allocator, property: Property, value: Valu
 inline fn getLength(s: *const Style, comptime property: Property) Value {
     const lengths: *const style.Lengths = s.lengths orelse &.{};
     return switch (property) {
-        .width, .height => .{ .extent = .{
-            .sizing = @field(s, @tagName(property)),
-            .offset = @field(lengths, @tagName(property)),
-            .is_calc_size = @field(lengths, "is_" ++ @tagName(property) ++ "_calc_size"),
-        } },
+        .width, .height => .{ .extent = .{ .sizing = @field(s, @tagName(property)), .offset = @field(lengths, @tagName(property)) } },
         .flex_basis => .{ .mixed_basis = .{ .length = s.flex_basis, .offset = lengths.basis } },
         .padding => .{ .padding = .{ .px = s.padding, .share = lengths.padding } },
         .aspect_ratio => .{ .ratio = .{ .ratio = s.aspect_ratio, .is_auto = lengths.is_ratio_auto } },
@@ -1987,9 +2020,13 @@ fn sideOf(comptime property: Property) []const u8 {
 /// rest.
 inline fn setLengthField(s: *Style, comptime property: Property, value: Value) bool {
     const adds = switch (property) {
+        // A size written as `calc-size()` adds its mark only where this
+        // style has `lengths`: elsewhere the rare cascade marks it
+        // (`markCalcSize`), so that no other size tests for the mark.
         .width, .height => adds: {
-            @field(s, @tagName(property)) = value.extent.sizing;
-            break :adds value.extent.offset != 0 or value.extent.is_calc_size;
+            const size = value.asSize();
+            @field(s, @tagName(property)) = size.sizing;
+            break :adds size.offset != 0;
         },
         .flex_basis => adds: {
             s.flex_basis = value.mixed_basis.length;
@@ -2037,8 +2074,8 @@ noinline fn setOffset(s: *Style, arena: Allocator, property: Property, value: Va
     var lengths: style.Lengths = if (s.lengths) |found| found.* else .{};
     switch (property) {
         inline .width, .height => |tag| {
-            @field(lengths, @tagName(tag)) = value.extent.offset;
-            @field(lengths, "is_" ++ @tagName(tag) ++ "_calc_size") = value.extent.is_calc_size;
+            @field(lengths, @tagName(tag)) = value.asSize().offset;
+            @field(lengths, "is_" ++ @tagName(tag) ++ "_calc_size") = value == .calc_size;
         },
         .flex_basis => lengths.basis = value.mixed_basis.offset,
         .padding => lengths.padding = value.padding.share,
@@ -2046,6 +2083,18 @@ noinline fn setOffset(s: *Style, arena: Allocator, property: Property, value: Va
         inline .min_width, .max_width, .min_height, .max_height => |tag| @field(lengths, @tagName(tag)) = value.mixed.offset,
         inline .margin_top, .margin_right, .margin_bottom, .margin_left => |tag| @field(lengths.margin, sideOf(tag)) = value.mixed.offset,
         inline .padding_top, .padding_right, .padding_bottom, .padding_left => |tag| @field(lengths.padding, sideOf(tag)) = value.gap.percent,
+        else => unreachable,
+    }
+    try s.setLengths(arena, lengths);
+}
+
+/// Marks the width or the height `property` as written with `calc-size()`,
+/// which `set` leaves to the rare cascade. Out of line, as few sheets
+/// write one.
+pub noinline fn markCalcSize(s: *Style, arena: Allocator, property: Property) Allocator.Error!void {
+    var lengths: style.Lengths = if (s.lengths) |found| found.* else .{};
+    switch (property) {
+        inline .width, .height => |tag| @field(lengths, "is_" ++ @tagName(tag) ++ "_calc_size") = true,
         else => unreachable,
     }
     try s.setLengths(arena, lengths);
@@ -2088,6 +2137,19 @@ pub fn get(s: *const Style, property: Property) Value {
             .of(FieldOf(tag), @field(s.rare(group), @tagName(tag)))
         else
             .of(FieldOf(tag), @field(s, @tagName(tag))),
+    };
+}
+
+/// What an element that inherits `property` from this style takes: its
+/// value, and for a width or a height written as `calc-size()`,
+/// `Value.calc_size`. `get` leaves that mark out, so that no comparison of
+/// a size reads it, and a size that holds its default with the mark reads
+/// as one the element left, as `auto` written out does.
+pub fn inheritedOf(s: *const Style, property: Property) Value {
+    const lengths = s.lengths orelse return s.get(property);
+    return switch (property) {
+        inline .width, .height => |tag| .ofSize(s.get(tag).extent, @field(lengths, "is_" ++ @tagName(tag) ++ "_calc_size")),
+        else => s.get(property),
     };
 }
 
