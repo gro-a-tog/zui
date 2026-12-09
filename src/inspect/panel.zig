@@ -78,9 +78,9 @@ fn writeBox(ui: *Ui, core: *const Core, element: tree.Element, is_selected: bool
     const padding = nodes.items(.layout)[n].padding;
     const border = nodes.items(.paint)[n].border_widths;
     ui.print("padding {d} {d} {d} {d}   border {d} {d} {d} {d}", .{ padding.top, padding.right, padding.bottom, padding.left, border.top, border.right, border.bottom, border.left }, .{});
-    const at = std.sort.binarySearch(Tape.Flexbox, tape.flexboxes.items, n, orderFlexbox);
+    const at = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout);
     if (at) |found| {
-        const margin = tape.flexboxes.items[found].margin;
+        const margin = tape.rare_layouts.items[found].margin;
         ui.print("margin {f} {f} {f} {f}", .{ lengthOf(margin.top), lengthOf(margin.right), lengthOf(margin.bottom), lengthOf(margin.left) }, .{});
     } else ui.write("margin 0 0 0 0", .{});
 }
@@ -131,7 +131,7 @@ fn writeStyle(ui: *Ui, session: *Session, core: *const Core, element: tree.Eleme
     }
 }
 
-fn orderFlexbox(node: u32, record: Tape.Flexbox) std.math.Order {
+fn orderRareLayout(node: u32, record: Tape.RareLayout) std.math.Order {
     return std.math.order(node, record.node);
 }
 

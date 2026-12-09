@@ -346,21 +346,21 @@ pub const TableValues = struct {
 /// Writes into `out` the `TableValues` each element of a tape takes: what it
 /// declares of each, or else what the element around it takes, and the
 /// initial values at the first element of the view. `ends` holds each
-/// element's end, and `index` each element's record in `flexboxes`, which
-/// holds what it declares, or `Tape.Flexbox.none`. A table and the parts
+/// element's end, and `index` each element's record in `rare_layouts`, which
+/// holds what it declares, or `Tape.RareLayout.none`. A table and the parts
 /// it holds are always in one tape, since a slot is no part of a table, so
 /// the walk needs no group: one pass over the elements, with those that
 /// declare either kept by where they end, as
 /// `text.element.assignDirections` hands a direction down.
-pub fn handDownTable(ends: []const u32, index: []const u32, flexboxes: []const Tape.Flexbox, out: []TableValues) void {
+pub fn handDownTable(ends: []const u32, index: []const u32, rare_layouts: []const Tape.RareLayout, out: []TableValues) void {
     const Open = struct { end: u32, values: TableValues };
     var open: [64]Open = undefined;
     var depth: usize = 0;
     for (out, 0..) |*taken, i| {
         while (depth > 0 and open[depth - 1].end <= i) depth -= 1;
         var values: TableValues = if (depth > 0) open[depth - 1].values else .{};
-        if (index[i] != Tape.Flexbox.none) {
-            const record = flexboxes[index[i]];
+        if (index[i] != Tape.RareLayout.none) {
+            const record = rare_layouts[index[i]];
             if (record.caption_side != null or record.empty_cells != null) {
                 values = .{
                     .caption_side = record.caption_side orelse values.caption_side,

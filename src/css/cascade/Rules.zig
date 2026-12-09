@@ -240,7 +240,7 @@ pub const ContainerApplication = struct {
     sets_names: bool,
     sets_contain: bool = false,
     value: query.Container,
-    contain: Tape.Flexbox.Contain = .none,
+    contain: Tape.RareLayout.Contain = .none,
 };
 
 /// The sheet that `css.compile` read the values from, its text, and what

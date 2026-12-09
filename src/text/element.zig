@@ -636,13 +636,13 @@ fn iconSize(layout: Tape.Layout) geometry.Size {
 /// The left and the right margins element `n` declared in logical pixels.
 /// An inline box takes no room from a margin that is `auto` or a fraction.
 fn horizontalMargins(tape: *const Tape, n: u32) [2]f32 {
-    const flexboxes = tape.flexboxes.items;
-    const found = std.sort.binarySearch(Tape.Flexbox, flexboxes, n, orderFlexbox) orelse return .{ 0, 0 };
-    const margin = flexboxes[found].margin;
+    const rare_layouts = tape.rare_layouts.items;
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return .{ 0, 0 };
+    const margin = rare_layouts[found].margin;
     return .{ fixedLength(margin.left), fixedLength(margin.right) };
 }
 
-fn orderFlexbox(n: u32, flexbox: Tape.Flexbox) std.math.Order {
+fn orderRareLayout(n: u32, flexbox: Tape.RareLayout) std.math.Order {
     return std.math.order(n, flexbox.node);
 }
 

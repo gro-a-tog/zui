@@ -62,7 +62,7 @@ pub fn modeOf(tape: *const Tape, n: u32) Mode {
     if (findNode(Tape.Grid, tape.grids.items, n)) |found| {
         if (tape.grids.items[found].template != null) return .grid;
     }
-    if (findNode(Tape.Flexbox, tape.flexboxes.items, n)) |found| switch (tape.flexboxes.items[found].display) {
+    if (findNode(Tape.RareLayout, tape.rare_layouts.items, n)) |found| switch (tape.rare_layouts.items[found].display) {
         .flex, .inline_flex => {},
         else => return .flow,
     };

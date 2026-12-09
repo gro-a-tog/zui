@@ -1463,7 +1463,7 @@ fn inside(insets: geometry.Edges, border: geometry.Edges) geometry.Edges {
 /// so that every element restyled copies and compares two bytes more and
 /// not two records.
 pub const Records = struct {
-    flexbox: ?Tape.Flexbox = null,
+    flexbox: ?Tape.RareLayout = null,
     /// The records few elements hold, each a pointer, so that an element
     /// with none copies and compares eight bytes for each: into the tape
     /// for what an element holds now, which a write of the tape's lists
@@ -1473,8 +1473,8 @@ pub const Records = struct {
     transform: ?*const Tape.Transform = null,
     clip: ?*const Tape.Clip = null,
     position: ?*const Tape.Position = null,
-    /// What the flexbox record's lengths hold past their fields, which the
-    /// tape keeps beside the record, as `Tape.Flexbox.lengths` says, so
+    /// What the rare layout record's lengths hold past their fields, which the
+    /// tape keeps beside the record, as `Tape.RareLayout.lengths` says, so
     /// that the record's own `lengths` names a place in one tape and
     /// counts for nothing here.
     lengths: ?*const style.Lengths = null,
@@ -1533,7 +1533,7 @@ pub const Records = struct {
         const paragraph: ?*const Tape.Paragraph = if (paragraphs) |found| (if (find(Tape.Paragraph, found.declared.items, node)) |i| &found.declared.items[i] else null) else null;
         const alignment: ?*const Tape.InlineAlign = if (paragraphs) |found| (if (find(Tape.InlineAlign, found.alignments.items, node)) |i| &found.alignments.items[i] else null) else null;
         const inherited: ?*const Tape.Inherited = if (find(Tape.Inherited, tape.inherited.items, node)) |i| &tape.inherited.items[i] else null;
-        const flexbox: ?*const Tape.Flexbox = if (find(Tape.Flexbox, tape.flexboxes.items, node)) |i| &tape.flexboxes.items[i] else null;
+        const flexbox: ?*const Tape.RareLayout = if (find(Tape.RareLayout, tape.rare_layouts.items, node)) |i| &tape.rare_layouts.items[i] else null;
         return .{
             .flexbox = if (flexbox) |found| found.* else null,
             .lengths = if (flexbox) |found| tape.lengthsOf(found) else null,
@@ -1566,7 +1566,7 @@ pub const Records = struct {
     /// The records as values, which outlive any restyle: what a view keeps
     /// of what an element declared.
     pub const Values = struct {
-        flexbox: ?Tape.Flexbox = null,
+        flexbox: ?Tape.RareLayout = null,
         grid: ?Tape.Grid = null,
         transform: ?Tape.Transform = null,
         clip: ?Tape.Clip = null,
@@ -1630,7 +1630,7 @@ pub const Records = struct {
     /// Whether two elements' records declare the same, whatever layout and
     /// paint wrote in them since.
     pub fn eql(a: Records, b: Records) bool {
-        return eqlFlexbox(a.flexbox, b.flexbox) and eqlLengths(a.lengths, b.lengths) and eqlGrid(a.grid, b.grid) and
+        return eqlRareLayout(a.flexbox, b.flexbox) and eqlLengths(a.lengths, b.lengths) and eqlGrid(a.grid, b.grid) and
             eqlTransform(a.transform, b.transform) and eqlClip(a.clip, b.clip) and eqlPosition(a.position, b.position) and
             a.text_align == b.text_align and a.vertical_align == b.vertical_align and
             a.handed == b.handed and a.paragraph_bidi == b.paragraph_bidi and a.inline_bidi == b.inline_bidi;
@@ -1643,12 +1643,12 @@ pub const Records = struct {
             records.text_align == null and records.vertical_align == null and records.handed == Handed{};
     }
 
-    /// Whether two flexbox records are the same, past the place each names
+    /// Whether two rare layout records are the same, past the place each names
     /// in its tape for its lengths, which `eqlLengths` compares.
-    fn eqlFlexbox(a: ?Tape.Flexbox, b: ?Tape.Flexbox) bool {
+    fn eqlRareLayout(a: ?Tape.RareLayout, b: ?Tape.RareLayout) bool {
         const x = a orelse return b == null;
         const y = b orelse return false;
-        inline for (@typeInfo(Tape.Flexbox).@"struct".field_names) |name| {
+        inline for (@typeInfo(Tape.RareLayout).@"struct".field_names) |name| {
             if (comptime std.mem.eql(u8, name, "lengths")) continue;
             if (!std.meta.eql(@field(x, name), @field(y, name))) return false;
         }
@@ -2231,7 +2231,7 @@ fn gridLonghands(s: *const Style) classes.Longhands {
     };
 }
 
-/// What the flexbox record of an element of this style holds past its
+/// What the rare layout record of an element of this style holds past its
 /// fields, with the insets of `placement`, or null for none.
 fn recordLengths(s: *const Style, placement: *const Placement) ?style.Lengths {
     const inset = placement.offsets();
@@ -2279,7 +2279,7 @@ pub fn nextRecords(
     if (!s.display.isGrid() and std.meta.eql(gaps.line_gap, declared_style.flexGapsAlong(s.direction).line_gap)) {
         gaps.line_gap = if (declared_records.flexbox) |own| .{ .px = own.line_gap, .percent = own.line_gap_percent } else .{};
     }
-    const flexbox: Tape.Flexbox = .{
+    const flexbox: Tape.RareLayout = .{
         .node = node,
         .display = s.display.box(),
         .reverse = s.reverse,
@@ -2314,7 +2314,7 @@ pub fn nextRecords(
         .vertical_align = if (s.display == .table_cell) classes.cellAlignOf(s.vertical_align) else .baseline,
     };
     const lengths = s.recordLengths(placement);
-    if (declared_records.flexbox != null or lengths != null or s.width.isIntrinsic() or s.height.isIntrinsic() or !std.meta.eql(flexbox, Tape.Flexbox{ .node = node })) {
+    if (declared_records.flexbox != null or lengths != null or s.width.isIntrinsic() or s.height.isIntrinsic() or !std.meta.eql(flexbox, Tape.RareLayout{ .node = node })) {
         result.flexbox = flexbox;
         if (lengths) |found| result.lengths = try Records.copyOne(arena, found);
     }
@@ -2431,18 +2431,18 @@ pub fn nextRecords(
 /// each again when one comes or goes.
 pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, current: Records) Allocator.Error!void {
     if (next.flexbox) |record| {
-        if (find(Tape.Flexbox, tape.flexboxes.items, node)) |i| {
+        if (find(Tape.RareLayout, tape.rare_layouts.items, node)) |i| {
             // The record keeps the place its lengths have in this tape.
-            const held = tape.flexboxes.items[i].lengths;
-            tape.flexboxes.items[i] = record;
-            tape.flexboxes.items[i].lengths = held;
+            const held = tape.rare_layouts.items[i].lengths;
+            tape.rare_layouts.items[i] = record;
+            tape.rare_layouts.items[i].lengths = held;
             try tape.putLengths(gpa, i, next.lengths);
         } else {
-            try tape.appendFlexbox(gpa, record, next.lengths);
-            moveIntoPlace(Tape.Flexbox, tape.flexboxes.items);
+            try tape.appendRareLayout(gpa, record, next.lengths);
+            moveIntoPlace(Tape.RareLayout, tape.rare_layouts.items);
         }
         if (record.display.isTable()) try tape.markTable(gpa);
-    } else if (current.flexbox != null) _ = tape.flexboxes.orderedRemove(find(Tape.Flexbox, tape.flexboxes.items, node).?);
+    } else if (current.flexbox != null) _ = tape.rare_layouts.orderedRemove(find(Tape.RareLayout, tape.rare_layouts.items, node).?);
 
     if (next.grid) |record| {
         if (find(Tape.Grid, tape.grids.items, node)) |i| tape.grids.items[i] = record.* else {
@@ -3035,7 +3035,7 @@ test "a sheet's records go when the sheet goes, and a sheet that styles the same
     try testing.expect(Records.of(tape, 5).grid.?.template.? != template);
     try window.setSheet(null, null);
     try window.frame();
-    try testing.expectEqual(0, tape.flexboxes.items.len);
+    try testing.expectEqual(0, tape.rare_layouts.items.len);
     try testing.expectEqual(0, tape.grids.items.len);
     try testing.expectEqual(0, tape.declaredTransforms().len);
     try testing.expectEqual(0, tape.clips.items.len);

@@ -1462,7 +1462,7 @@ pub const Scratch = struct {
     count: u32 = 0,
     /// Each element's place in the tables, on a tape that has a table.
     places: std.ArrayList(Place) = .empty,
-    /// The flexbox record of each element of the tape that paint reads, as
+    /// The rare layout record of each element of the tape that paint reads, as
     /// `LayoutScratch.flexbox_index` holds it for layout.
     index: std.ArrayList(u32) = .empty,
     /// Written by `preparePaint`: what the elements of the tables paint in
@@ -1516,15 +1516,15 @@ pub const Scratch = struct {
         scratch.pieces.clearRetainingCapacity();
         const nodes = tape.nodes.slice();
         try scratch.index.resize(gpa, nodes.len);
-        @memset(scratch.index.items, Tape.Flexbox.none);
-        for (tape.flexboxes.items, 0..) |flexbox, i| scratch.index.items[flexbox.node] = @intCast(i);
+        @memset(scratch.index.items, Tape.RareLayout.none);
+        for (tape.rare_layouts.items, 0..) |flexbox, i| scratch.index.items[flexbox.node] = @intCast(i);
         const has_table = try gather(scratch, .{
             .kinds = nodes.items(.kind),
             .ends = nodes.items(.end),
             .layouts = nodes.items(.layout),
             .paints = nodes.items(.paint),
             .flexbox = scratch.index.items,
-            .flexboxes = tape.flexboxes.items,
+            .rare_layouts = tape.rare_layouts.items,
             .decors = tape.decors.items,
             .scale = scale,
         });
@@ -1749,9 +1749,9 @@ pub const Source = struct {
     ends: []const u32,
     layouts: []const Tape.Layout,
     paints: []const Tape.Paint,
-    /// Each element's index in `flexboxes`, or `Tape.Flexbox.none`.
+    /// Each element's index in `rare_layouts`, or `Tape.RareLayout.none`.
     flexbox: []const u32,
-    flexboxes: []const Tape.Flexbox,
+    rare_layouts: []const Tape.RareLayout,
     /// The tape's decors, whose effects hold the border styles and colors
     /// of each side, or none for a tape gathered without them.
     decors: []const Tape.Decor = &.{},
@@ -1759,12 +1759,12 @@ pub const Source = struct {
 
     fn displayOf(source: Source, n: usize) style.Display {
         const index = source.flexbox[n];
-        return if (index == Tape.Flexbox.none or source.kinds[n] != .box) .flex else source.flexboxes[index].display;
+        return if (index == Tape.RareLayout.none or source.kinds[n] != .box) .flex else source.rare_layouts[index].display;
     }
 
-    fn flexboxOf(source: Source, n: usize) ?*const Tape.Flexbox {
+    fn rareLayoutOf(source: Source, n: usize) ?*const Tape.RareLayout {
         const index = source.flexbox[n];
-        return if (index == Tape.Flexbox.none) null else &source.flexboxes[index];
+        return if (index == Tape.RareLayout.none) null else &source.rare_layouts[index];
     }
 
     /// The border element `n` declares, each side with its style and
@@ -1804,7 +1804,7 @@ pub const Source = struct {
 
     /// What a `content_box` size adds to reach the border box.
     fn extraOf(source: Source, n: usize, comptime axis: enum { horizontal, vertical }) f32 {
-        const flexbox = source.flexboxOf(n) orelse return 0;
+        const flexbox = source.rareLayoutOf(n) orelse return 0;
         if (flexbox.box_sizing != .content_box) return 0;
         const padding = source.layouts[n].padding;
         return switch (axis) {
@@ -1884,7 +1884,7 @@ pub fn gather(scratch: *Scratch, source: Source) Allocator.Error!bool {
     try scratch.places.resize(gpa, len);
     @memset(scratch.places.items, .{});
     try scratch.handed.resize(gpa, len);
-    inherit.handDownTable(source.ends, source.flexbox, source.flexboxes, scratch.handed.items);
+    inherit.handDownTable(source.ends, source.flexbox, source.rare_layouts, scratch.handed.items);
     markBlocks(scratch.places.items, &source);
     for (0..len) |n| {
         if (source.kinds[n] != .box or source.ends[n] == n + 1) continue;
@@ -1935,7 +1935,7 @@ fn isHost(source: *const Source, places: []const Place, n: usize) bool {
 
 fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: usize, is_table: bool) Allocator.Error!void {
     const gpa = scratch.gpa;
-    const flexbox = source.flexboxOf(n);
+    const flexbox = source.rareLayoutOf(n);
     var options: Options = .{ .scale = source.scale };
     if (is_table) if (flexbox) |own| {
         options.is_collapsed = own.border_collapse == .collapse;
@@ -2038,7 +2038,7 @@ fn columnOf(source: Source, n: usize) Column {
 }
 
 fn spanOf(source: Source, n: usize) u32 {
-    const flexbox = source.flexboxOf(n) orelse return 1;
+    const flexbox = source.rareLayoutOf(n) orelse return 1;
     return @max(flexbox.column_span, 1);
 }
 
@@ -2095,7 +2095,7 @@ fn addCellOrContent(gpa: Allocator, table: *Table, places: []Place, handed: []co
 /// The cell element `c` declares, which takes `handed` of what CSS
 /// inherits.
 fn cellOf(source: Source, c: u32, handed: inherit.TableValues) Cell {
-    const own = source.flexboxOf(c).?;
+    const own = source.rareLayoutOf(c).?;
     const paint = source.paints[c];
     const insets = source.layouts[c].padding;
     const has_children = source.ends[c] > c + 1;

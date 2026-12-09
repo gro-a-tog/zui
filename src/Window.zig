@@ -1261,7 +1261,7 @@ pub fn endRender(core: *Self, index: u32) void {
 /// taking its slot's size along the axis that percent is of, so that it
 /// lays out again when its slot's size changes there. A percent margin is
 /// of the width on every side, as CSS resolves it.
-fn markFractions(dirty: *view.Dirty, first: *const Tape.Flexbox) void {
+fn markFractions(dirty: *view.Dirty, first: *const Tape.RareLayout) void {
     const margin = first.margin;
     if (first.min_width == .percent or first.max_width == .percent or margin.top == .percent or
         margin.right == .percent or margin.bottom == .percent or margin.left == .percent) dirty.takes_width = true;
@@ -1369,7 +1369,7 @@ fn isLaidOut(views: *const Rows.Slice, index: u32, width: f32, height: f32) bool
 /// Lays out the tape of view `index` in `width` by `height`, and then the
 /// views it mounts in the content boxes of their slots. Returns the size of
 /// the view. Nothing runs for a view that `isLaidOut`. A tape with a
-/// flexbox record is readied first by `prepareFlexboxView`.
+/// rare layout record is readied first by `prepareRareLayoutView`.
 ///
 /// A second body with the code of this one, made generic over the leaf
 /// that `layoutStandingIn` uses, cost a frame of the benchmark's table that
@@ -1392,9 +1392,9 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
         marks.paint = true;
     }
     const tape = &views.items(.tape)[index];
-    if (tape.flexboxes.items.len != 0) {
+    if (tape.rare_layouts.items.len != 0) {
         @branchHint(.unlikely);
-        if (prepareFlexboxView(views, index)) return core.layoutStandingIn(system, views, index, width, height);
+        if (prepareRareLayoutView(views, index)) return core.layoutStandingIn(system, views, index, width, height);
     }
     const nodes = tape.nodes.slice();
     const leaf: Leaf(System, false) = .{
@@ -1428,7 +1428,7 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
     return size;
 }
 
-/// Readies view `index`, whose tape declares a flexbox record, for its
+/// Readies view `index`, whose tape declares a rare layout record, for its
 /// layout, and returns whether a slot of its tape has a `display` of
 /// `contents`, which `standIn` readied. A root whose flexbox grows or
 /// shrinks it takes the height of the space it lays out in, as the one item
@@ -1436,14 +1436,14 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
 /// when that height changes, and one with a percent limit or margin lays
 /// out again when the size that percent is of changes, as `markFractions`
 /// marks it. The marks last until the view renders again. Out of line, so
-/// that a view with no flexbox record pays one test for all of it.
-noinline fn prepareFlexboxView(views: *const Rows.Slice, index: u32) bool {
+/// that a view with no rare layout record pays one test for all of it.
+noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
     const tape = &views.items(.tape)[index];
-    const flexboxes = tape.flexboxes.items;
-    if (flexboxes[0].node == 0) {
+    const rare_layouts = tape.rare_layouts.items;
+    if (rare_layouts[0].node == 0) {
         const dirty = &views.items(.dirty)[index];
-        if (flexboxes[0].flex.grow > 0 or flexboxes[0].flex.shrink > 0) dirty.takes_height = true;
-        markFractions(dirty, &flexboxes[0]);
+        if (rare_layouts[0].flex.grow > 0 or rare_layouts[0].flex.shrink > 0) dirty.takes_height = true;
+        markFractions(dirty, &rare_layouts[0]);
     }
     return standIn(views, tape);
 }
@@ -1514,7 +1514,7 @@ fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     var found = false;
-    for (tape.flexboxes.items) |*record| {
+    for (tape.rare_layouts.items) |*record| {
         if (record.display != .contents or kinds[record.node] != .slot) continue;
         found = true;
         const slot = record.node;
@@ -1528,15 +1528,15 @@ fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
         layouts.padding = .{};
         layouts.scroll = .none;
         nodes.items(.paint)[slot] = .{ .background = .transparent, .border_color = .transparent, .border_widths = .{}, .radius = .{} };
-        const own: ?*const Tape.Flexbox = if (view_tape.flexboxes.items.len != 0 and view_tape.flexboxes.items[0].node == 0) &view_tape.flexboxes.items[0] else null;
-        var stand: Tape.Flexbox = if (own) |element| element.* else .{ .node = 0 };
+        const own: ?*const Tape.RareLayout = if (view_tape.rare_layouts.items.len != 0 and view_tape.rare_layouts.items[0].node == 0) &view_tape.rare_layouts.items[0] else null;
+        var stand: Tape.RareLayout = if (own) |element| element.* else .{ .node = 0 };
         stand.node = slot;
         stand.display = .contents;
         // The element's lengths name a place in its own tape. The slot's
         // place, when it has one, takes what they hold, and a slot with
         // none, which this cannot give one, takes no sums.
         stand.lengths = record.lengths;
-        if (record.lengths != Tape.Flexbox.none) {
+        if (record.lengths != Tape.RareLayout.none) {
             const lengths = if (own) |element| view_tape.lengthsOf(element) else null;
             tape.layout_scratch.?.lengths.items[record.lengths] = if (lengths) |held| held.* else .{};
         } else stand.has_padding_share = false;
@@ -1554,7 +1554,7 @@ fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
 /// its content and the flexbox that makes it grow as `grow` does: along a
 /// row, unless the element declares a flexbox of its own that grows it,
 /// and across a column, unless it declares where it goes across.
-fn growStandIn(direction: @FieldType(Tape.Layout, "direction"), layouts: *Tape.Layout, stand: *Tape.Flexbox) void {
+fn growStandIn(direction: @FieldType(Tape.Layout, "direction"), layouts: *Tape.Layout, stand: *Tape.RareLayout) void {
     const weight = layouts.width.grow;
     layouts.width = .auto;
     switch (direction) {
@@ -1569,11 +1569,11 @@ fn growStandIn(direction: @FieldType(Tape.Layout, "direction"), layouts: *Tape.L
 
 /// Whether slot `slot` of `tape` has a `display` of `contents`.
 fn isStandIn(tape: *const Tape, slot: u32) bool {
-    const found = std.sort.binarySearch(Tape.Flexbox, tape.flexboxes.items, slot, orderFlexbox) orelse return false;
-    return tape.flexboxes.items[found].display == .contents;
+    const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, slot, orderRareLayout) orelse return false;
+    return tape.rare_layouts.items[found].display == .contents;
 }
 
-fn orderFlexbox(node: u32, record: Tape.Flexbox) std.math.Order {
+fn orderRareLayout(node: u32, record: Tape.RareLayout) std.math.Order {
     return std.math.order(node, record.node);
 }
 
@@ -1584,12 +1584,12 @@ fn orderFlexbox(node: u32, record: Tape.Flexbox) std.math.Order {
 /// what the element declared, and `end` puts it back.
 const Filling = struct {
     layout: Tape.Layout,
-    flexbox: ?Tape.Flexbox,
+    flexbox: ?Tape.RareLayout,
 
     fn begin(tape: *Tape) Filling {
         const first = &tape.nodes.items(.layout)[0];
-        const flexboxes = tape.flexboxes.items;
-        const record: ?*Tape.Flexbox = if (flexboxes.len != 0 and flexboxes[0].node == 0) &flexboxes[0] else null;
+        const rare_layouts = tape.rare_layouts.items;
+        const record: ?*Tape.RareLayout = if (rare_layouts.len != 0 and rare_layouts[0].node == 0) &rare_layouts[0] else null;
         const kept: Filling = .{ .layout = first.*, .flexbox = if (record) |found| found.* else null };
         first.width = .fill;
         first.height = .fill;
@@ -1599,7 +1599,7 @@ const Filling = struct {
 
     fn end(kept: Filling, tape: *Tape) void {
         tape.nodes.items(.layout)[0] = kept.layout;
-        if (kept.flexbox) |record| tape.flexboxes.items[0] = record;
+        if (kept.flexbox) |record| tape.rare_layouts.items[0] = record;
     }
 };
 

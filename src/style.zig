@@ -74,7 +74,7 @@ pub const Sizing = union(enum) {
     pub const fill: Sizing = .{ .grow = 1 };
 
     /// Its tags, as `std.meta.Tag` gives them. The sizes of content come
-    /// last, from 4 on, so that `Box.isFlexbox` finds one in either of two
+    /// last, from 4 on, so that `Box.hasRareLayout` finds one in either of two
     /// sizes with one test of their tags together.
     pub const Kind = std.meta.Tag(Sizing);
     comptime {
@@ -467,7 +467,7 @@ pub const Lengths = struct {
     is_ratio_auto: bool = false,
 
     /// Whether any side of the padding has a share. Not inline, since
-    /// `Tape.Flexbox.init` calls it from `Ui.open`, and each inline call
+    /// `Tape.RareLayout.init` calls it from `Ui.open`, and each inline call
     /// there spends a branch of the compile-time quota of the body that
     /// opens the element.
     pub fn hasPaddingShare(lengths: *const Lengths) bool {
@@ -887,9 +887,9 @@ pub const Animatable = enum(u6) {
         };
     }
 
-    /// Whether the element's flexbox record holds it, which a motion of it
+    /// Whether the element's rare layout record holds it, which a motion of it
     /// gives an element that has none.
-    pub fn isFlexbox(property: Animatable) bool {
+    pub fn isRareLayout(property: Animatable) bool {
         return switch (property) {
             .margin, .min_width, .max_width, .min_height, .max_height => true,
             else => false,
@@ -1815,20 +1815,20 @@ pub const Box = struct {
     }
 
     /// Whether the element declares anything past rows and columns, which
-    /// is whether the tape keeps a `Tape.Flexbox` for it. Baselines are
+    /// is whether the tape keeps a `Tape.RareLayout` for it. Baselines are
     /// part of flexbox, though `align_cross` is in every layout, and so are
     /// a `display` other than zui's default, a float, a clear, what its
     /// lengths hold past their fields, a size of content, which layout
     /// lays out by flexbox's code, a clip, which takes away an item's
     /// automatic minimum, a span, which no sheet can give a cell whose
     /// `display` a sheet sets, and a `caption_side` or `empty_cells`, which
-    /// the elements inside take. Every field that `Tape.Flexbox.init`
+    /// the elements inside take. Every field that `Tape.RareLayout.init`
     /// reads is here, the table's and `vertical_align` too, since a sheet
     /// can make a table or a cell of an element whose body declared them,
     /// and only a kept record hands them to the cascade. The test "a field
     /// that changes a box's record is one whose predicate keeps the record"
     /// in Tape.zig fails when one is left out.
-    pub inline fn isFlexbox(box: Box) bool {
+    pub inline fn hasRareLayout(box: Box) bool {
         return box.display != .flex or box.align_cross == .baseline or box.align_cross == .last_baseline or box.reverse or box.wrap != .nowrap or box.line_gap != 0 or box.align_content != .stretch or
             box.align_self != .auto or box.flex.grow != 0 or box.flex.shrink != 0 or box.flex.basis != .auto or
             box.order != 0 or !box.margin.isZero() or box.min_width != .auto or box.max_width != .auto or

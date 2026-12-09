@@ -1984,9 +1984,9 @@ pub const Scratch = struct {
 pub fn floatOf(tape: *const Tape, n: u32) style.Float {
     const nodes = tape.nodes.slice();
     if (nodes.items(.kind)[n] != .box) return .none;
-    const flexboxes = tape.flexboxes.items;
-    const found = std.sort.binarySearch(Tape.Flexbox, flexboxes, n, orderFlexbox) orelse return .none;
-    const side = flexboxes[found].float;
+    const rare_layouts = tape.rare_layouts.items;
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return .none;
+    const side = rare_layouts[found].float;
     if (side == .none) return .none;
     const kinds = nodes.items(.kind);
     const payloads = nodes.items(.payload);
@@ -2003,9 +2003,9 @@ pub fn floatOf(tape: *const Tape, n: u32) style.Float {
 pub fn isAtomic(tape: *const Tape, n: u32) bool {
     const nodes = tape.nodes.slice();
     if (nodes.items(.kind)[n] != .box) return false;
-    const flexboxes = tape.flexboxes.items;
-    const found = std.sort.binarySearch(Tape.Flexbox, flexboxes, n, orderFlexbox) orelse return false;
-    const record = flexboxes[found];
+    const rare_layouts = tape.rare_layouts.items;
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
+    const record = rare_layouts[found];
     if (!record.display.isAtomicInline() or record.float != .none) return false;
     return !holdsParagraph(tape, n);
 }
@@ -2038,9 +2038,9 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, kept: 
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
     if (nodes.items(.layout)[n].scroll != .none) return null;
-    const flexboxes = tape.flexboxes.items;
-    const found = std.sort.binarySearch(Tape.Flexbox, flexboxes, n, orderFlexbox) orelse return null;
-    const takes_last = flexboxes[found].display == .inline_block;
+    const rare_layouts = tape.rare_layouts.items;
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return null;
+    const takes_last = rare_layouts[found].display == .inline_block;
     var text_node: ?u32 = null;
     var c = n + 1;
     while (c < ends[n]) : (c += 1) {
@@ -2062,7 +2062,7 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, kept: 
     return if (takes_last) (rect.y + rect.h) * scale - line_height + above else rect.y * scale + above;
 }
 
-fn orderFlexbox(node: u32, flexbox: Tape.Flexbox) std.math.Order {
+fn orderRareLayout(node: u32, flexbox: Tape.RareLayout) std.math.Order {
     return std.math.order(node, flexbox.node);
 }
 

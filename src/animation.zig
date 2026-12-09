@@ -519,7 +519,7 @@ fn takeInView(core: *Core, row: u32) Allocator.Error!void {
     var records = tape.declaredTransforms();
     const sheet = sheetOf(core, row);
     table.hidden_nodes.clearRetainingCapacity();
-    for (tape.flexboxes.items) |flexbox| {
+    for (tape.rare_layouts.items) |flexbox| {
         if (flexbox.display == .none) try table.hidden_nodes.append(core.gpa, flexbox.node);
     }
     var r: usize = 0;
@@ -613,7 +613,7 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
     }
     if (needs_decor) try ensureDecor(tape, gpa, node);
     if (needs_text.count() != 0) try ownText(tape, gpa, node, needs_text);
-    if (movesFlexbox(transition, animated)) try ensureFlexbox(tape, gpa, node);
+    if (movesRareLayout(transition, animated)) try ensureRareLayout(tape, gpa, node);
     const moves_transform = (if (transition) |list| list.movesPlane() else false) or
         (if (animated) |list| list.setsPlane() else false);
     if (moves_transform) try giveMotion(tape, gpa, node, transition, animated);
@@ -811,18 +811,18 @@ fn pruneStored(table: *Table, gpa: Allocator) void {
 
 /// Whether `transition` or `animated` moves a property that the flexbox
 /// record holds.
-fn movesFlexbox(transition: ?*const style.Transition, animated: ?*const style.Animation) bool {
+fn movesRareLayout(transition: ?*const style.Transition, animated: ?*const style.Animation) bool {
     if (transition) |list| {
         var at: ?*const style.Transition = list;
         while (at) |item| : (at = item.next) {
             var properties = item.properties.iterator();
-            while (properties.next()) |property| if (property.isFlexbox()) return true;
+            while (properties.next()) |property| if (property.isRareLayout()) return true;
         }
     }
     var at = animated;
     while (at) |item| : (at = item.next) {
         var properties = item.keyframes.properties().iterator();
-        while (properties.next()) |property| if (property.isFlexbox()) return true;
+        while (properties.next()) |property| if (property.isRareLayout()) return true;
     }
     return false;
 }
@@ -941,13 +941,13 @@ fn spareBefore(core: *const Core, row: u32, key: Tape.Key, property: Property) ?
 }
 
 /// Whether element `node` of `tape`, or one around it, declares
-/// `display: none`, and so makes no box. A tape's records of flexbox need
+/// `display: none`, and so makes no box. A tape's rare layout records need
 /// not follow its elements, so this walks them for each.
 fn isHidden(tape: *const Tape, node: u32) bool {
     const parents = tape.nodes.items(.parent);
     var at = node;
     while (true) {
-        for (tape.flexboxes.items) |flexbox| {
+        for (tape.rare_layouts.items) |flexbox| {
             if (flexbox.node == at and flexbox.display == .none) return true;
         }
         if (parents[at] == at) return false;
@@ -1116,8 +1116,8 @@ fn laidOutSize(tape: *const Tape, node: u32, property: Property) f32 {
     const nodes = tape.nodes.slice();
     const rect = nodes.items(.rect)[node];
     const padding = nodes.items(.layout)[node].padding;
-    // A tape's records of flexbox need not follow its elements.
-    const is_content = for (tape.flexboxes.items) |flexbox| {
+    // A tape's rare layout records need not follow its elements.
+    const is_content = for (tape.rare_layouts.items) |flexbox| {
         if (flexbox.node == node) break flexbox.box_sizing == .content_box;
     } else false;
     return switch (property) {
@@ -2227,7 +2227,7 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
         .translate => translateShown(individualOf(tape, node).translate),
         .rotate => rotateShown(individualOf(tape, node).rotate),
         .scale => scaleShown(individualOf(tape, node).scale),
-        .margin, .min_width, .max_width, .min_height, .max_height => flexboxShown(tape, node, property),
+        .margin, .min_width, .max_width, .min_height, .max_height => rareLayoutShown(tape, node, property),
         .inset => sidesShown(if (positionOf(tape, node)) |found| tape.declaredPositions()[found].inset else style.Inset{}),
         .filter => filterShown(if (decor) |found| found.effect.filter else &.{}),
         .clip_path => clipShown(if (decor) |found| found.effect.clip_path else null),
@@ -2310,10 +2310,10 @@ fn clipOf(shown: Shown) style.ClipPath {
     };
 }
 
-/// The value of `property`, which the flexbox record holds, of element
+/// The value of `property`, which the rare layout record holds, of element
 /// `node` of `tape`, or its default for an element with no record.
-fn flexboxShown(tape: *const Tape, node: u32, property: Property) Shown {
-    const record: Tape.Flexbox = if (flexboxOf(tape, node)) |found| tape.flexboxes.items[found] else .{ .node = node };
+fn rareLayoutShown(tape: *const Tape, node: u32, property: Property) Shown {
+    const record: Tape.RareLayout = if (rareLayoutOf(tape, node)) |found| tape.rare_layouts.items[found] else .{ .node = node };
     return switch (property) {
         .margin => sidesShown(record.margin),
         .min_width => lengthShown(record.min_width),
@@ -2324,10 +2324,10 @@ fn flexboxShown(tape: *const Tape, node: u32, property: Property) Shown {
     };
 }
 
-/// The flexbox record of element `node` of `tape`, as an index into
-/// `flexboxes`, which need not follow the elements, or null.
-fn flexboxOf(tape: *const Tape, node: u32) ?u32 {
-    for (tape.flexboxes.items, 0..) |flexbox, i| {
+/// The rare layout record of element `node` of `tape`, as an index into
+/// `rare_layouts`, which need not follow the elements, or null.
+fn rareLayoutOf(tape: *const Tape, node: u32) ?u32 {
+    for (tape.rare_layouts.items, 0..) |flexbox, i| {
         if (flexbox.node == node) return @intCast(i);
     }
     return null;
@@ -2342,12 +2342,12 @@ fn positionOf(tape: *const Tape, node: u32) ?u32 {
     return null;
 }
 
-/// Gives element `node` of `tape` a flexbox record when it has none, so
+/// Gives element `node` of `tape` a rare layout record when it has none, so
 /// that its margin and its limits can move. One with every field at its
 /// default lays out as none.
-fn ensureFlexbox(tape: *Tape, gpa: Allocator, node: u32) Allocator.Error!void {
-    if (flexboxOf(tape, node) != null) return;
-    try tape.flexboxes.append(gpa, .{ .node = node });
+fn ensureRareLayout(tape: *Tape, gpa: Allocator, node: u32) Allocator.Error!void {
+    if (rareLayoutOf(tape, node) != null) return;
+    try tape.rare_layouts.append(gpa, .{ .node = node });
 }
 
 /// The individual transforms of element `node` of `tape`, or none for an
@@ -2531,8 +2531,8 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             }
         },
         .margin, .min_width, .max_width, .min_height, .max_height => {
-            const found = flexboxOf(tape, node) orelse return false;
-            const record = &tape.flexboxes.items[found];
+            const found = rareLayoutOf(tape, node) orelse return false;
+            const record = &tape.rare_layouts.items[found];
             switch (property) {
                 .margin => record.margin = sidesOf(style.Margin, shown),
                 .min_width => record.min_width = lengthOf(v, 0),
@@ -2671,14 +2671,14 @@ fn sizingShown(sizing: style.Sizing) Shown {
 
 /// The size `shown` gives element `node` of `tape`. A keyframe may show a
 /// size of content, which a discrete value takes halfway, and layout sizes
-/// one only by flexbox's code, which an element with a flexbox record takes:
-/// one with none, which no body and no sheet gave such a size, shows
+/// one only by flexbox's code, which an element with a rare layout record
+/// takes: one with none, which no body and no sheet gave such a size, shows
 /// `auto`, as the rows and columns of layout.zig need.
 fn shownSizing(tape: *const Tape, node: u32, shown: Shown) style.Sizing {
     const sizing = sizingOf(shown);
     if (!sizing.isIntrinsic()) return sizing;
-    const has_record = std.sort.binarySearch(Tape.Flexbox, tape.flexboxes.items, node, struct {
-        fn order(key: u32, record: Tape.Flexbox) std.math.Order {
+    const has_record = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, node, struct {
+        fn order(key: u32, record: Tape.RareLayout) std.math.Order {
             return std.math.order(key, record.node);
         }
     }.order) != null;
