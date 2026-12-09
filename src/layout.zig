@@ -2222,6 +2222,7 @@ fn Pass(
             var each = items;
             while (each.next()) |c| try pass.prepare(axis, c, inner, basis);
             if (axis == .vertical) pass.markDefiniteItems(n, items);
+            const has_maxima = maxima.items.len != mark;
 
             const is_multi = flexbox.wrap != .nowrap;
             const gap = pass.mainGap(n, inner);
@@ -2246,7 +2247,7 @@ fn Pass(
                     if (is_multi) (comptime axis.other()).position(&columns.rect[c]).* = index;
                 }
                 if (count == 0) break;
-                pass.resolve(axis, line, count, gap, inner, basis);
+                if (has_maxima) pass.resolveCapped(axis, line, count, gap, inner, basis) else pass.resolve(axis, false, line, count, gap, inner, basis);
                 pass.place(axis, n, line, count, start, inner, basis);
                 line = after;
             }
@@ -3063,10 +3064,33 @@ fn Pass(
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
             if (axis.maximum(flexbox) == .auto) return std.math.inf(f32);
-            if (isContentLimit(axis.maximum(flexbox))) return pass.contentMaximum(c);
             const padding = columns.layout[c].padding;
             const extra = boxExtra(flexbox, axis.leading(padding) + axis.trailing(padding));
             return resolveLimit(axis.maximum(flexbox), axis.maximumOffset(columns.lengthsOf(flexbox)), extra, inner, std.math.inf(f32));
+        }
+
+        /// `resolve` for a line with an item whose maximum is a size of
+        /// content, which reads what `prepare` measured of it. Out of line,
+        /// so that the lines without one take the code they took before:
+        /// read in `mainMaximum`, the maxima cost the benchmark's sheet
+        /// apply scene 0.2% more.
+        noinline fn resolveCapped(pass: Self, comptime axis: Axis, first: Items, count: u32, gap: f32, inner: f32, basis: ?f32) void {
+            pass.resolve(axis, true, first, count, gap, inner, basis);
+        }
+
+        /// `hypothetical` in `resolve`, which reads the maxima of sizes of
+        /// content where `with_maxima` says.
+        inline fn lineHypothetical(pass: Self, comptime axis: Axis, comptime with_maxima: bool, c: usize, inner: f32) f32 {
+            if (!with_maxima) return pass.hypothetical(axis, c, inner);
+            const rect = &pass.columns.rect[c];
+            return @max(@min(axis.position(rect).*, pass.cappedMaximum(axis, c, inner)), axis.extent(rect).*);
+        }
+
+        /// `mainMaximum` with a maximum that is a size of content as
+        /// `prepare` measured it.
+        fn cappedMaximum(pass: Self, comptime axis: Axis, c: usize, inner: f32) f32 {
+            if (isContentLimit(axis.maximum(pass.columns.rareLayoutOf(c)))) return pass.contentMaximum(c);
+            return pass.mainMaximum(axis, c, inner);
         }
 
         /// The largest main size of child `c`, whose maximum is a size of
@@ -3098,7 +3122,7 @@ fn Pass(
         /// still flexible holds its base size in its position and its least
         /// size in its extent, and a frozen one holds its size in its
         /// position and NaN in its extent.
-        fn resolve(pass: Self, comptime axis: Axis, first: Items, count: u32, gap: f32, inner: f32, basis: ?f32) void {
+        fn resolve(pass: Self, comptime axis: Axis, comptime with_maxima: bool, first: Items, count: u32, gap: f32, inner: f32, basis: ?f32) void {
             const columns = pass.columns;
             const space = inner - gap * @as(f32, @floatFromInt(count - 1));
 
@@ -3107,7 +3131,7 @@ fn Pass(
             var items = first;
             for (0..count) |_| {
                 const c = items.next().?;
-                sum += pass.hypothetical(axis, c, inner) + pass.margins(axis, c, basis);
+                sum += pass.lineHypothetical(axis, with_maxima, c, inner) + pass.margins(axis, c, basis);
             }
             const is_growing = sum < space;
 
@@ -3118,7 +3142,7 @@ fn Pass(
                 const c = items.next().?;
                 const rect = &columns.rect[c];
                 const base = axis.position(rect).*;
-                const target = pass.hypothetical(axis, c, inner);
+                const target = pass.lineHypothetical(axis, with_maxima, c, inner);
                 const flex = pass.factor(axis, c, is_growing);
                 if (flex == 0 or (is_growing and base > target) or (!is_growing and base < target)) {
                     axis.position(rect).* = target;
@@ -3156,7 +3180,7 @@ fn Pass(
                     const rect = &columns.rect[c];
                     if (std.math.isNan(axis.extent(rect).*)) continue;
                     const target = pass.share(axis, c, is_growing, free, factors, scaled);
-                    violation += pass.clampMain(axis, c, inner, target) - target;
+                    violation += pass.clampMain(axis, with_maxima, c, inner, target) - target;
                 }
                 items = first;
                 for (0..count) |_| {
@@ -3164,7 +3188,7 @@ fn Pass(
                     const rect = &columns.rect[c];
                     if (std.math.isNan(axis.extent(rect).*)) continue;
                     const target = pass.share(axis, c, is_growing, free, factors, scaled);
-                    const clamped = pass.clampMain(axis, c, inner, target);
+                    const clamped = pass.clampMain(axis, with_maxima, c, inner, target);
                     if (violation == 0 or (violation > 0 and clamped > target) or (violation < 0 and clamped < target)) {
                         axis.position(rect).* = clamped;
                         axis.extent(rect).* = std.math.nan(f32);
@@ -3185,9 +3209,10 @@ fn Pass(
 
         /// `target` between the least main size of flexible child `c` and its
         /// maximum.
-        fn clampMain(pass: Self, comptime axis: Axis, c: usize, inner: f32, target: f32) f32 {
+        fn clampMain(pass: Self, comptime axis: Axis, comptime with_maxima: bool, c: usize, inner: f32, target: f32) f32 {
             const least = axis.extent(&pass.columns.rect[c]).*;
-            return @max(@min(target, pass.mainMaximum(axis, c, inner)), least);
+            const most = if (with_maxima) pass.cappedMaximum(axis, c, inner) else pass.mainMaximum(axis, c, inner);
+            return @max(@min(target, most), least);
         }
 
         /// Places the `count` children of one line from `first` along the
@@ -3334,10 +3359,7 @@ fn Pass(
                     // The pass going up measured it at max-content: across
                     // a column it fits the container's content box less
                     // its margins (css-sizing-3 §3.2).
-                    .fit_content => |limit| if (axis == .horizontal and !isFixedLimit(limit))
-                        columns.clampLimits(axis, flexbox, extra, bounds.inner, try pass.fitContentWidth(c, limit, bounds.inner, bounds.inner - before - after))
-                    else
-                        measured,
+                    .fit_content => if (axis == .horizontal) try pass.fitAcross(c, bounds.inner, before + after, measured) else measured,
                     .grow => if (has_auto)
                         measured
                     else
@@ -3381,6 +3403,20 @@ fn Pass(
                     if (c < entries.len) entries[c].has_definite_height = true;
                 }
             }
+        }
+
+        /// The width of child `c` of a column, whose width is `fit-content`
+        /// and was `measured` at max-content going up, in the column's
+        /// content box `inner` wide, of which its margins take `around`.
+        /// Out of line, since inline in the loop of `alignLine` it cost
+        /// the benchmark's sheet class scene 0.07% more.
+        noinline fn fitAcross(pass: Self, c: usize, inner: f32, around: f32, measured: f32) Error!f32 {
+            const columns = pass.columns;
+            const limit = columns.layout[c].width.fit_content;
+            if (isFixedLimit(limit)) return measured;
+            const flexbox = columns.rareLayoutOf(c);
+            const width = try pass.fitContentWidth(c, limit, inner, inner - around);
+            return columns.clampLimits(.horizontal, flexbox, pass.extraAcross(c), inner, width);
         }
 
         /// Places the children of column `n`, which wraps, across it, once
