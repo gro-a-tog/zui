@@ -677,7 +677,7 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
             // style, from its starting style, or else rests where it is
             // (css-transitions-1 §starting, css-transitions-2
             // §defining-before-change-style).
-            const start = startOf(core, row, key, property, starting, is_hidden);
+            const start = startOf(core, row, key, node, property, starting, is_hidden);
             if (start) |from| if (isSize(property) and from.class == .discrete and sizingOf(from).isIntrinsic()) try ensureRareLayout(tape, gpa, node);
             found.value_ptr.* = .{ .segment = segment, .seen = table.pass, .value = .{ .property = .{
                 .view = row,
@@ -709,7 +709,7 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
             moving.running = null;
             moving.target = after;
             if (!is_hidden) {
-                if (startingOf(starting, property)) |start| {
+                if (startingOf(starting, property, tape, node)) |start| {
                     moving.target = start;
                     restart(moving, after, now);
                 }
@@ -899,21 +899,21 @@ fn declareFunctions(core: *Core, key: Tape.Key, segment: u32, rest: Mat4, rest_f
 /// the change, or, when it had no before-change style, from what
 /// `starting` gives, or null when it rests where it is. An element whose
 /// `display` is `none` starts nothing.
-fn startOf(core: *const Core, row: u32, key: Tape.Key, property: Property, starting: ?*const Starting, is_hidden: bool) ?Shown {
+fn startOf(core: *const Core, row: u32, key: Tape.Key, node: u32, property: Property, starting: ?*const Starting, is_hidden: bool) ?Shown {
     if (is_hidden) return null;
     if (beforeOf(core, row, key, property)) |before| switch (before) {
         .shown => |shown| return shown,
         .transform => return null,
         .none => {},
     };
-    return startingOf(starting, property);
+    return startingOf(starting, property, &core.views.items(.tape)[row], node);
 }
 
 /// The value of `property` that `starting` gives, or null for none.
-fn startingOf(starting: ?*const Starting, property: Property) ?Shown {
+fn startingOf(starting: ?*const Starting, property: Property, tape: *const Tape, node: u32) ?Shown {
     const found = starting orelse return null;
     if (property == .transform or !found.values.sets(property)) return null;
-    return encodeKeyframe(&found.values, property);
+    return encodeKeyframe(&found.values, property, tape, node);
 }
 
 /// What element `key` of the view at row `row` showed of `property` before
@@ -1228,7 +1228,7 @@ fn applyKeyframes(table: *const Table, tape: *Tape, key: Tape.Key, keyframed: *K
     keyframed.applied = applies;
     var properties = keyframed.keyframes.properties().iterator();
     while (properties.next()) |property| {
-        if (property != .transform) _ = write(table, tape, keyframed.node, property, stacked(table, key, property, keyframed.base[@backingInt(property)], now));
+        if (property != .transform) _ = write(table, tape, keyframed.node, property, stacked(table, tape, key, property, keyframed.base[@backingInt(property)], now));
     }
 }
 
@@ -1238,7 +1238,7 @@ fn applyKeyframes(table: *const Table, tape: *Tape, key: Tape.Key, keyframed: *K
 /// web-animations-1 §the-effect-stack composes them. An animation that
 /// applies nothing at `now`, in its delay or after its end with no fill,
 /// leaves what is under it.
-fn stacked(table: *const Table, key: Tape.Key, property: Property, base: Shown, now: Io.Timestamp) Shown {
+fn stacked(table: *const Table, tape: *const Tape, key: Tape.Key, property: Property, base: Shown, now: Io.Timestamp) Shown {
     var under = base;
     var index: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
@@ -1246,7 +1246,7 @@ fn stacked(table: *const Table, key: Tape.Key, property: Property, base: Shown, 
         const keyframed = &entry.value.keyframes;
         if (!keyframed.keyframes.properties().contains(property)) continue;
         const at = css.sample(keyframed.timing, keyframed.elapsed(now)) orelse continue;
-        under = keyframeValue(keyframed, property, at, under);
+        under = keyframeValue(keyframed, tape, property, at, under);
     }
     return under;
 }
@@ -1261,7 +1261,7 @@ const max_stops = 32;
 /// with `base` at 0 and at 1 where no keyframe sets it there
 /// (css-animations-1 §3). Two values that cannot move from one to the other
 /// change half way, as CSS animates a discrete value.
-fn keyframeValue(keyframed: *const Keyframed, property: Property, at: f32, base: Shown) Shown {
+fn keyframeValue(keyframed: *const Keyframed, tape: *const Tape, property: Property, at: f32, base: Shown) Shown {
     var stops: [max_stops]css.Stop = undefined;
     var values: [max_stops]Shown = undefined;
     var len: usize = 0;
@@ -1274,7 +1274,7 @@ fn keyframeValue(keyframed: *const Keyframed, property: Property, at: f32, base:
         }
         if (len == max_stops - 1) break;
         stops[len] = .{ .offset = frame.offset, .easing = frame.easing orelse keyframed.easing };
-        values[len] = compose(property, base, encodeKeyframe(frame, property), keyframed.composition);
+        values[len] = compose(property, base, encodeKeyframe(frame, property, tape, keyframed.node), keyframed.composition);
         len += 1;
     }
     if (len == 0) return base;
@@ -1973,7 +1973,8 @@ pub fn step(core: *Core) Allocator.Error!void {
                     table.moved.items[table.moved.items.len - 1].plane = true;
                     continue;
                 }
-                try move(core, keyframed.view, keyframed.node, property, stacked(table, key.element, property, keyframed.base[@backingInt(property)], now));
+                const tape = &core.views.items(.tape)[keyframed.view];
+                try move(core, keyframed.view, keyframed.node, property, stacked(table, tape, key.element, property, keyframed.base[@backingInt(property)], now));
             }
             keyframed.applied = at != null;
         },
@@ -2862,8 +2863,9 @@ fn sizingOf(shown: Shown) style.Sizing {
     };
 }
 
-/// The value of `property` that `keyframe` sets, which sets it.
-fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property) Shown {
+/// The value of `property` that `keyframe` sets, which sets it, for
+/// element `node` of `tape`.
+fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *const Tape, node: u32) Shown {
     return switch (property) {
         .transform => unreachable,
         .background => colorShown(keyframe.background.?),
@@ -2890,9 +2892,10 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property) Shown {
         .clip_path => clipShown(&keyframe.clip_path.?),
         .offset_distance => distanceShown(keyframe.offset_distance.?),
         .text_decoration_color => colorShown(keyframe.text_decoration_color.?),
-        // A keyframe knows no element, so a shadow in `currentcolor` takes
-        // the initial color, black.
-        .text_shadow => textShadowVector(keyframe.text_shadow.?, .rgb(0x000000)),
+        // A shadow in `currentcolor` takes the color of the element's text
+        // as it shows when the keyframe is read, its motion included
+        // (css-color-4 §currentcolor-color).
+        .text_shadow => textShadowVector(keyframe.text_shadow.?, if (keyframe.text_shadow.?.color == null) colorOf(textColorShown(tape, node).vector, 0) else .transparent),
     };
 }
 
@@ -3782,6 +3785,22 @@ test "a sheet's transition of the text color moves what a hover rule colors, the
     try testing.expectEqualSlices(Color, &.{ .rgb(0xff0000), .rgb(0xff0000) }, try glyphColors(driver, &buffer));
     try testing.expect(!driver.window.hasFrameTimers());
     try testing.expectEqual(1, renders);
+}
+
+test "a shadow in currentcolor in a sheet's keyframes takes the color of the element's text (css-color-4 §currentcolor-color)" {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(SheetedLabel, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\@keyframes glow { from { text-shadow: 0px 0px 0px currentcolor; } to { text-shadow: 10px 0px 0px currentcolor; } }
+        \\.label { font-size: 10px; color: #ff0000; text-shadow: 1px 1px 0px #000000; animation: glow 1s linear -0.5s paused; }
+    });
+    const tape = &driver.window.core.views.items(.tape)[0];
+    const found = try driver.find(.{ .id = .named("label") });
+    const node: u32 = @intCast(std.mem.findScalar(Tape.Key, tape.nodes.items(.key), found.key).?);
+    const shadow = tape.text_shadows.?.find(node).?.moved.?;
+    try testing.expectApproxEqAbs(@as(f32, 5), shadow.offset.x, 0.01);
+    try testing.expectEqual(Color.rgb(0xff0000), shadow.color.?);
 }
 
 /// The quad of the label of `driver`'s window, found by its rectangle.
