@@ -23,6 +23,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Tape = @import("Tape.zig");
+const type_tag = @import("type_tag.zig");
 const view = @import("view.zig");
 const Core = @import("Window.zig");
 
@@ -33,6 +34,10 @@ pub const max_align = view.max_align;
 /// type it cannot name.
 pub const Header = struct {
     freeFn: *const fn (header: *align(max_align) Header, gpa: Allocator) void,
+    /// The tag of the `Instance` type the header starts. A release build
+    /// folds the `free` of two types of one size into one function, so
+    /// `freeFn` names no type.
+    type_tag: type_tag.Tag,
 
     /// Runs the value's `deinit`, if its type has one, and frees it.
     pub fn free(header: *align(max_align) Header, gpa: Allocator) void {
@@ -54,14 +59,13 @@ pub fn Instance(comptime T: type) type {
 
         pub fn create(gpa: Allocator, initial: T) Allocator.Error!*align(max_align) Header {
             const self = try gpa.create(Self);
-            self.* = .{ .header = .{ .freeFn = free }, .value = initial };
+            self.* = .{ .header = .{ .freeFn = free, .type_tag = type_tag.of(Self) }, .value = initial };
             return &self.header;
         }
 
-        /// Whether `header` starts a value of this type. Each type has its
-        /// own `free`, so the function pointer names the type.
+        /// Whether `header` starts a value of this type.
         pub fn owns(header: *align(max_align) const Header) bool {
-            return header.freeFn == &free;
+            return header.type_tag == type_tag.of(Self);
         }
 
         /// The value. `header` must start a value of this type.
@@ -227,6 +231,19 @@ fn isDeclared(tape: *const Tape, key: Tape.Key, node: *u32) bool {
     const found = std.mem.findScalar(Tape.Key, keys, key) orelse return false;
     node.* = @intCast(found);
     return true;
+}
+
+test "a header names its value's type where a release build folds the types' functions into one" {
+    // A release build folds the `free` of two types of one size with no
+    // `deinit` into one function, so a `u32` and an `f32` kept under one key
+    // would otherwise each pass for the other.
+    const gpa = std.testing.allocator;
+    const whole = try Instance(u32).create(gpa, 3);
+    defer whole.free(gpa);
+    const ratio = try Instance(f32).create(gpa, 0.5);
+    defer ratio.free(gpa);
+    try std.testing.expect(Instance(u32).owns(whole) and !Instance(f32).owns(whole));
+    try std.testing.expect(Instance(f32).owns(ratio) and !Instance(u32).owns(ratio));
 }
 
 test "a value is recovered as its own type and freed through its header" {

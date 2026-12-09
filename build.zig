@@ -22,6 +22,20 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(&@import("build/tests.zig").run(b, tests).step);
 
+    // A type's tag must name one type where a build folds functions whose
+    // code is the same, which a debug build never does, so the test of
+    // src/type_tag.zig, which imports nothing of zui's, runs in the fast
+    // mode too.
+    const type_tag_tests = b.addTest(.{
+        .name = "type-tag-fast",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/type_tag.zig"),
+            .target = target,
+            .optimize = .fast,
+        }),
+    });
+    test_step.dependOn(&@import("build/tests.zig").run(b, type_tag_tests).step);
+
     // The linters are a package of their own, in lint/, and run as a child
     // build. This build never compiles their build scripts, so a linter that
     // lags Zig master fails `zig build lint` and nothing else.
