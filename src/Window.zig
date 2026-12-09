@@ -548,7 +548,12 @@ fn followPreferences(core: *Self) void {
     const preferences = core.chosen_preferences.over(core.desktop_preferences);
     if (std.meta.eql(core.preferences, preferences)) return;
     core.preferences = preferences;
-    if (core.styles) |styles| styles.noteEnvironment(core);
+    if (core.styles) |styles| {
+        styles.noteEnvironment(core);
+        // The focused field's caret and selection read a sheet's
+        // `caret-color` and `accent-color` when they show.
+        if (styles.rules.has_control_colors) field.blinkCaret(core);
+    }
     core.followPicked();
     const views = core.views.slice();
     for (views.items(.watches), views.items(.key), 0..) |watches, key, i| {
@@ -692,6 +697,20 @@ fn updateChecked(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*
     return is_changed;
 }
 
+/// Measures with the text stack each font a restyle met that `cap` or `lh`
+/// measure (`cascade.Styles.Fonts`), and restyles every view with them,
+/// which runs no body. Out of line, as it happens once for each font.
+noinline fn measureFonts(core: *Self, system: anytype) Allocator.Error!void {
+    const styles = core.styles.?;
+    styles.fonts.is_wanting = false;
+    for (styles.fonts.list.items) |*entry| {
+        if (entry.is_measured) continue;
+        entry.proportions = proportionsOf(system, core.gpa, entry.font);
+        entry.is_measured = true;
+    }
+    try styles.restyleAll(core);
+}
+
 /// Marks the end of `stage` on `stages`, as `updateMarked` takes them.
 inline fn markStage(stages: anytype, stage: hud.Stages.Stage) void {
     if (@TypeOf(stages) != void) stages.mark(stage);
@@ -763,11 +782,18 @@ noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void
     _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
 
-/// Restyles what the sheet's container queries reach and lays it out
-/// again, at most three times over. Out of line, so that a window with no
-/// sheet pays only the check before the call.
+/// Measures the fonts that a restyle met where `cap` or `lh` measure them,
+/// and then restyles what the sheet's container queries reach, laying out
+/// again after each, the queries at most three times over. Out of line, so
+/// that a window with no sheet pays only the check before the call.
 noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const styles = core.styles.?;
+    // The restyle styled such an element with the window's font, so the
+    // frame lays out again with the element's own.
+    if (styles.fonts.is_wanting) {
+        try core.measureFonts(system);
+        _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    }
     for (0..3) |_| {
         if (!try styles.requery(core)) return;
         _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
@@ -1847,12 +1873,11 @@ fn countsUploads(comptime Renderer: type) bool {
     return @hasField(Renderer, "stats") and @hasField(@FieldType(Renderer, "stats"), "records_uploaded");
 }
 
-/// What the default font of `system`, a pointer to a `text.System`,
-/// measures for each pixel of its size, read at a size of 100 pixels, or
-/// null when the text stack cannot match the font, which leaves a sheet's
-/// `cap` and `lh` to wait as they did.
-fn proportionsOf(system: anytype, gpa: Allocator) ?css_values.Proportions {
-    const font: text.Font = .{};
+/// What `font` measures on `system`, a pointer to a `text.System`, for
+/// each pixel of its size, read at a size of 100 pixels, or null when the
+/// text stack cannot match the font, which leaves a sheet's `cap` and `lh`
+/// to wait as they did.
+fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font) ?css_values.Proportions {
     const metrics = system.fontMetrics(gpa, font, 100) catch return null;
     const cap_height = system.capHeight(gpa, font, 100) catch return null;
     // The metrics come at the text scale, and the proportions are the
@@ -2000,7 +2025,7 @@ pub fn Window(comptime Backend: type) type {
             trace.mark("text-init");
             system.setTextScale(core.preferences.text_scale);
             if (core.styles) |styles| {
-                core.font_proportions = proportionsOf(&system, gpa);
+                core.font_proportions = proportionsOf(&system, gpa, .{});
                 _ = try tellFonts(&system, gpa, &styles.rules.sheet);
             }
             var provider: Provider = if (AccessibilityContext == void)
@@ -2061,7 +2086,7 @@ pub fn Window(comptime Backend: type) type {
         /// null. The next frame restyles every view and runs no body. A
         /// sheet that is not valid CSS changes nothing.
         pub fn setSheet(window: *@This(), source: ?[]const u8, diagnostics: ?*cascade.Diagnostics) cascade.Styles.Error!void {
-            if (source != null and window.core.font_proportions == null) window.core.font_proportions = proportionsOf(&window.text, window.core.gpa);
+            if (source != null and window.core.font_proportions == null) window.core.font_proportions = proportionsOf(&window.text, window.core.gpa, .{});
             try window.core.setSheet(source, diagnostics);
             const styles = window.core.styles orelse return;
             if (try tellFonts(&window.text, window.core.gpa, &styles.rules.sheet)) window.core.relayoutText();

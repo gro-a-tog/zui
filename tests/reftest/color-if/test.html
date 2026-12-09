@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="280x300 400x300">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* if() of css-values-5: a style() test of the element's custom property,
+   a media() test of the window, which differs at the two sizes, and a
+   supports() test, in a property's value and in a custom property's. */
+.page { width: 100%; height: 100%; padding: 8px; gap: 8px; --density: compact; }
+.roomy { --density: roomy; }
+.row { flex-direction: row; gap: 8px; }
+.box { height: 40px; width: if(style(--density: compact): 40px; else: 100px); background-color: if(media(width > 300px): #3b82f6; else: #b91c1c); border: 4px solid if(supports(display: grid): #10b981; else: #f59e0b); }
+.label { width: 60px; height: 24px; background-color: if(not style(--density: compact): #8b5cf6; style(--density: compact) and media(width <= 300px): #f97316; else: #111111); }
+.custom { width: 60px; height: 24px; --tone: if(style(--density: roomy): #0ea5e9; else: #84cc16); background-color: var(--tone); }
+.none { width: 60px; height: 24px; background-color: #ec4899; background-color: if(style(--density: none): #000000); }
+</style>
+<div class="page">
+  <div class="row"><div class="box"></div><div class="label"></div><div class="custom"></div><div class="none"></div></div>
+  <div class="row roomy"><div class="box"></div><div class="label"></div><div class="custom"></div><div class="none"></div></div>
+</div>

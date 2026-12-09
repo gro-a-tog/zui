@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* The system colors of css-color-4, as squares that fill with each and
+   frame it with its text color, in a row under the light scheme and a row
+   under the dark one, which color-scheme picks and an element inherits. */
+.page { width: 100%; height: 100%; padding: 8px; gap: 8px; background-color: #808080; }
+.row { flex-direction: row; flex-wrap: wrap; gap: 4px; padding: 4px; background-color: Canvas; border: 2px solid CanvasText; width: 384px; }
+.dark { color-scheme: dark; }
+.light { color-scheme: light; }
+.swatch { width: 24px; height: 24px; border-width: 4px; border-style: solid; }
+.canvas { background-color: Canvas; border-color: CanvasText; }
+.field { background-color: Field; border-color: FieldText; }
+.button { background-color: ButtonFace; border-color: ButtonText; }
+.edge { background-color: ButtonBorder; border-color: GrayText; }
+.highlight { background-color: Highlight; border-color: HighlightText; }
+.selected { background-color: SelectedItem; border-color: SelectedItemText; }
+.mark { background-color: Mark; border-color: MarkText; }
+.link { background-color: LinkText; border-color: VisitedText; }
+.active { background-color: ActiveText; border-color: currentcolor; color: GrayText; }
+.mixed { background-color: color-mix(in srgb, Canvas, CanvasText); border-color: rgb(from Canvas r g b / 50%); }
+</style>
+<div class="page">
+  <div class="row light">
+    <div class="swatch canvas"></div><div class="swatch field"></div><div class="swatch button"></div><div class="swatch edge"></div><div class="swatch highlight"></div><div class="swatch selected"></div><div class="swatch mark"></div><div class="swatch link"></div><div class="swatch active"></div><div class="swatch mixed"></div>
+  </div>
+  <div class="row dark">
+    <div class="swatch canvas"></div><div class="swatch field"></div><div class="swatch button"></div><div class="swatch edge"></div><div class="swatch highlight"></div><div class="swatch selected"></div><div class="swatch mark"></div><div class="swatch link"></div><div class="swatch active"></div><div class="swatch mixed"></div>
+  </div>
+</div>

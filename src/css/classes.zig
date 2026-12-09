@@ -85,6 +85,7 @@ const style = @import("../style.zig");
 const text = @import("../text.zig");
 const inline_layout = @import("../layout/inline.zig");
 const colors = @import("color.zig");
+const logical = @import("logical.zig");
 const properties = @import("properties.zig");
 const query = @import("query.zig");
 const selector = @import("selector.zig");
@@ -133,6 +134,10 @@ pub const Class = struct {
         flex_grow,
         flex_shrink,
         flex_basis,
+        radius_top_left,
+        radius_top_right,
+        radius_bottom_right,
+        radius_bottom_left,
     };
     pub const Parts = std.EnumSet(Part);
 
@@ -156,6 +161,7 @@ pub const Class = struct {
         result.box.margin = mergeParts(style.Margin, class.box.margin, over.box.margin, over.parts, sides, .{ .margin_top, .margin_right, .margin_bottom, .margin_left });
         result.box.border.widths = mergeParts(geometry.Edges, class.box.border.widths, over.box.border.widths, over.parts, sides, .{ .border_top_width, .border_right_width, .border_bottom_width, .border_left_width });
         result.box.flex = mergeParts(style.Flex, class.box.flex, over.box.flex, over.parts, .{ "grow", "shrink", "basis" }, .{ .flex_grow, .flex_shrink, .flex_basis });
+        result.box.radius = mergeParts(geometry.Corners, class.box.radius, over.box.radius, over.parts, corners, .{ .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left });
         inline for (@typeInfo(style.Inherited).@"struct".field_names) |name| {
             const property = @field(Inheritable, name);
             if (@field(over.text, name)) |value| {
@@ -243,6 +249,7 @@ fn zeroParts(edges: geometry.Edges, parts: Class.Parts, tags: [4]Class.Part) geo
 /// side is a physical one (css-logical-1 §box).
 fn partsOf(property: []const u8) Class.Parts {
     const eql = std.mem.eql;
+    if (logicalPartsOf(property)) |parts| return parts;
     if (eql(u8, property, "flex")) return .initMany(&.{ .flex_grow, .flex_shrink, .flex_basis });
     if (eql(u8, property, "flex-grow")) return .initOne(.flex_grow);
     if (eql(u8, property, "flex-shrink")) return .initOne(.flex_shrink);
@@ -259,6 +266,53 @@ fn partsOf(property: []const u8) Class.Parts {
         if (std.mem.startsWith(u8, property, field[0]) and property.len > field[0].len and property[field[0].len] == '-') return sidesOf(property[field[0].len + 1 ..], field[1]);
     }
     return .empty;
+}
+
+/// The parts that a flow-relative property sets, those of the physical
+/// property it names under `ltr`, and the corner that a corner's radius
+/// sets. Null for any other property.
+fn logicalPartsOf(property: []const u8) ?Class.Parts {
+    if (logical.physicalOf(property)) |physical| return partsOf(physical);
+    if (logical.pairOf(property)) |pair| return partsOf(pair.start).unionWith(partsOf(pair.end));
+    const corner = cornerOf(property) orelse return null;
+    return .initOne(corner.part());
+}
+
+/// A corner of a box, named as the field of `geometry.Corners` that holds
+/// its radius.
+const Corner = enum {
+    top_left,
+    top_right,
+    bottom_right,
+    bottom_left,
+
+    fn part(corner: Corner) Class.Part {
+        return switch (corner) {
+            inline else => |tag| @field(Class.Part, "radius_" ++ @tagName(tag)),
+        };
+    }
+
+    fn set(corner: Corner, radii: *geometry.Corners, radius: f32) void {
+        switch (corner) {
+            inline else => |tag| @field(radii, @tagName(tag)) = radius,
+        }
+    }
+};
+
+/// The fields of `geometry.Corners`, in the order of `Corner`.
+const corners = .{ "top_left", "top_right", "bottom_right", "bottom_left" };
+
+/// The corner whose radius the physical property `property` sets, such as
+/// `border-top-left-radius`, or null for any other property.
+fn cornerOf(property: []const u8) ?Corner {
+    const names = [_]struct { []const u8, Corner }{
+        .{ "border-top-left-radius", .top_left },         .{ "border-top-right-radius", .top_right },
+        .{ "border-bottom-right-radius", .bottom_right }, .{ "border-bottom-left-radius", .bottom_left },
+    };
+    for (names) |entry| {
+        if (std.mem.eql(u8, property, entry[0])) return entry[1];
+    }
+    return null;
 }
 
 /// The parts of `parts`, top, right, bottom and left, that the sides
@@ -1520,6 +1574,11 @@ const Builder = struct {
     fn unset(b: *Builder, class: usize, state: ?State, mapping: *const properties.Mapping) void {
         @setEvalBranchQuota(20_000);
         const eql = std.mem.eql;
+        if (logical.physicalOf(mapping.property)) |physical| return b.unset(class, state, mappingOf(physical));
+        if (logical.pairOf(mapping.property)) |pair| {
+            b.unset(class, state, mappingOf(pair.start));
+            return b.unset(class, state, mappingOf(pair.end));
+        }
         const entry = &b.entries[class];
         const box = &entry.class.box;
         if (state) |s| {
@@ -1547,6 +1606,13 @@ const Builder = struct {
         }
         if ((std.mem.startsWith(u8, mapping.property, "border-") and std.mem.endsWith(u8, mapping.property, "-width")) or eql(u8, mapping.property, "border-width")) {
             box.border.widths = zeroParts(box.border.widths orelse .{}, parts, .{ .border_top_width, .border_right_width, .border_bottom_width, .border_left_width });
+            return;
+        }
+        // The corner a corner's radius names goes to 0, and the rest stay.
+        if (cornerOf(mapping.property)) |corner| {
+            var radii = box.radius orelse geometry.Corners{};
+            corner.set(&radii, 0);
+            box.radius = radii;
             return;
         }
         // zui keeps no field for the initial `currentcolor` of a border,
@@ -1651,6 +1717,7 @@ const Builder = struct {
             if (eql(u8, property, name)) values.percentages = true;
         }
         if (std.mem.startsWith(u8, property, "padding-")) values.percentages = true;
+        if (std.mem.endsWith(u8, property, "-radius")) values.percentages = true;
     }
 
     /// Reads the value of `property` in a state's rule and sets what it maps
@@ -1709,6 +1776,7 @@ const Builder = struct {
         const box = &entry.class.box;
         const inherited = &entry.class.text;
         const eql = std.mem.eql;
+        if (b.applyLogical(class, property, values)) |done| return done;
         if (std.meta.stringToEnum(Layout, property)) |layout| return applyLayout(entry, layout, values);
         if (b.applyPaint(entry, property, values)) |done| return done;
         if (b.applyImages(entry, property, values)) |done| return done;
@@ -1861,6 +1929,34 @@ const Builder = struct {
                 .{ "visible", .visible }, .{ "hidden", .hidden }, .{ "collapse", .collapse },
             }) orelse return false, values.declaration);
         } else unreachable;
+        return true;
+    }
+
+    /// Reads a flow-relative property as the physical property it names
+    /// under `ltr`, which the run-time cascade mirrors under `rtl`
+    /// (`css.logical`), and the radius of one corner. Returns null when
+    /// `property` is none of them, and false when zui cannot read the value.
+    fn applyLogical(b: *Builder, class: usize, property: []const u8, values: *Values) ?bool {
+        if (logical.physicalOf(property)) |physical| return b.apply(class, physical, values);
+        const entry = &b.entries[class];
+        if (logical.pairOf(property)) |pair| {
+            if (pair.is_one_value) {
+                // One value for both sides, read once for each.
+                var again = values.*;
+                const done = b.apply(class, pair.start, values) and b.apply(class, pair.end, &again);
+                values.context = values.context or again.context;
+                return done;
+            }
+            return applyPair(entry, pair, values);
+        }
+        const corner = cornerOf(property) orelse return null;
+        // A second radius is the vertical one, which zui holds only where it
+        // is the horizontal one, as for `border-radius`.
+        const radius = values.length() orelse return false;
+        if (!values.isEnd() and (values.length() orelse return false) != radius) return false;
+        var radii = entry.class.box.radius orelse geometry.Corners{};
+        corner.set(&radii, radius);
+        entry.class.box.radius = radii;
         return true;
     }
 
@@ -2300,8 +2396,8 @@ const Builder = struct {
                 setLonghand(entry, .margin_bottom, sides[2], at);
                 setLonghand(entry, .margin_left, sides[3], at);
             },
-            // zui writes left to right and top to bottom, so a logical side
-            // is one physical side (css-logical-1 §box).
+            // A logical side is the physical side it names under `ltr`,
+            // which the run-time cascade mirrors under `rtl` (`css.logical`).
             .@"margin-top", .@"margin-block-start" => setLonghand(entry, .margin_top, values.margin() orelse return false, at),
             .@"margin-right", .@"margin-inline-end" => setLonghand(entry, .margin_right, values.margin() orelse return false, at),
             .@"margin-bottom", .@"margin-block-end" => setLonghand(entry, .margin_bottom, values.margin() orelse return false, at),
@@ -2395,8 +2491,9 @@ const Builder = struct {
                 .{ "fixed", .fixed },   .{ "sticky", .sticky },
             }) orelse return false,
             .@"z-index" => box.z_index = if (values.isKeyword("auto")) @as(?i32, null) else values.integer() orelse return false,
-            // Text runs from left to right, so the start of a line is its
-            // left, as css-logical-1 maps `inline-start`.
+            // The start of a line is its left under `ltr`, which the run-time
+            // cascade mirrors where the containing block is `rtl`
+            // (`css.logical`).
             .float => box.float = values.keyword(style.Float, &.{
                 .{ "none", .none },         .{ "left", .left },        .{ "right", .right },
                 .{ "inline-start", .left }, .{ "inline-end", .right },
@@ -2879,10 +2976,17 @@ pub fn cellAlignOf(vertical_align: inline_layout.VerticalAlign) style.VerticalAl
     };
 }
 
+/// The mapping of `property`, a physical property zui maps.
+fn mappingOf(property: []const u8) *const properties.Mapping {
+    return properties.mapping(properties.lookup(property).?).?;
+}
+
 /// The longhands each property sets, by its name as
 /// `properties.mapped` has it, or none for a property that sets fields of
 /// the box alone.
 pub fn longhandsOf(property: []const u8) []const Longhands.Name {
+    if (logical.physicalOf(property)) |physical| return longhandsOf(physical);
+    if (pair_longhands.get(property)) |names| return names;
     if (paint_longhands.get(property)) |names| return names;
     if (spacing_longhands.get(property)) |names| return names;
     if (motion_longhands.get(property)) |names| return names;
@@ -2938,6 +3042,18 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
         else => &.{},
     };
 }
+
+/// The longhands that the flow-relative shorthands of both sides of an
+/// axis set, those of their two sides under `ltr`, as `longhandsOf` reads
+/// them. The widths are parts of a field, which no longhand holds.
+const pair_longhands = std.StaticStringMap([]const Longhands.Name).initComptime(.{
+    .{ "border-block", &[_]Longhands.Name{ .border_top_style, .border_top_color, .border_bottom_style, .border_bottom_color } },
+    .{ "border-inline", &[_]Longhands.Name{ .border_left_style, .border_left_color, .border_right_style, .border_right_color } },
+    .{ "border-block-style", &[_]Longhands.Name{ .border_top_style, .border_bottom_style } },
+    .{ "border-inline-style", &[_]Longhands.Name{ .border_left_style, .border_right_style } },
+    .{ "border-block-color", &[_]Longhands.Name{ .border_top_color, .border_bottom_color } },
+    .{ "border-inline-color", &[_]Longhands.Name{ .border_left_color, .border_right_color } },
+});
 
 /// The longhands that the properties of paint set, as `longhandsOf` reads
 /// them.
@@ -3045,6 +3161,39 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "font-kerning", &[_]Longhands.Name{.font_kerning} },
     .{ "font-synthesis", &[_]Longhands.Name{.font_synthesis} },
 });
+
+/// Reads `border-block-width`, `border-inline-style` and the rest of
+/// `pair`'s kind: a value for its start side and one for its end side,
+/// which is the start's where it is left out.
+fn applyPair(entry: *Entry, pair: logical.Pair, values: *Values) bool {
+    const prefix = "border-";
+    const start = sideOf(pair.start[prefix.len..std.mem.findScalarLast(u8, pair.start, '-').?]).?;
+    const end = sideOf(pair.end[prefix.len..std.mem.findScalarLast(u8, pair.end, '-').?]).?;
+    const at = values.declaration;
+    if (std.mem.endsWith(u8, pair.start, "-width")) {
+        const first = values.length() orelse return false;
+        const second = if (values.isEnd()) first else values.length() orelse return false;
+        var widths = entry.class.box.border.widths orelse geometry.Edges{};
+        start.set(&widths, first);
+        end.set(&widths, second);
+        entry.class.box.border.widths = widths;
+        return true;
+    }
+    if (std.mem.endsWith(u8, pair.start, "-style")) {
+        const first = values.borderStyle() orelse return false;
+        const second = if (values.isEnd()) first else values.borderStyle() orelse return false;
+        for ([_]Side{ start, end }, [_]style.BorderStyle{ first, second }) |side, named| switch (side) {
+            inline else => |tag| setLonghand(entry, @field(Longhands.Name, "border_" ++ @tagName(tag) ++ "_style"), named, at),
+        };
+        return true;
+    }
+    const first = values.color() orelse return false;
+    const second = if (values.isEnd()) first else values.color() orelse return false;
+    for ([_]Side{ start, end }, [_]Color{ first, second }) |side, color| switch (side) {
+        inline else => |tag| setLonghand(entry, @field(Longhands.Name, "border_" ++ @tagName(tag) ++ "_color"), @as(?Color, color), at),
+    };
+    return true;
+}
 
 /// Sets longhand `name` of `entry` from the declaration at `declaration`.
 fn setLonghand(entry: *Entry, comptime name: Longhands.Name, value: @typeInfo(@FieldType(Longhands, @tagName(name))).optional.child, declaration: u32) void {
@@ -6414,6 +6563,7 @@ test "declarations after a nested rule belong to the class, and a state inside a
 test {
     _ = colors;
     _ = css_values;
+    _ = logical;
 }
 
 test "a class keeps its @media rules as conditions, with a constant folded for each outcome" {

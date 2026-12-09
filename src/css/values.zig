@@ -24,9 +24,12 @@
 //! Custom properties hold tokens, which `Substitution` puts in the place of
 //! each `var()` at computed-value time, as Appendix A of CSS Values and Units
 //! Level 5 defines it, since Custom Properties Level 1 refers to it there.
+//! It puts the value of the branch that holds in the place of each `if()`
+//! of css-values-5 §if in the same pass.
 
 const std = @import("std");
 const tokenizer = @import("tokenizer.zig");
+const Truth = @import("query/evaluate.zig").Truth;
 const Token = tokenizer.Token;
 
 const inf = std.math.inf(f64);
@@ -782,6 +785,25 @@ pub const Reader = struct {
     tokens: []const Token,
     source: []const u8,
     index: usize = 0,
+    /// Names that a math function reads as numbers beside the constants of
+    /// §calc-keywords, such as the channel keywords of a relative color
+    /// (css-color-5 §relative-colors). Empty for most values.
+    keywords: []const Keyword = &.{},
+
+    /// A name that a math function reads as a number.
+    pub const Keyword = struct {
+        name: []const u8,
+        value: f64,
+    };
+
+    /// The number the keyword `raw` stands for, compared as CSS compares
+    /// keywords, or null when `keywords` names none.
+    pub fn keyword(r: *const Reader, raw: []const u8) ?f64 {
+        for (r.keywords) |entry| {
+            if (tokenizer.eqlKeyword(raw, entry.name)) return entry.value;
+        }
+        return null;
+    }
 
     /// The next token that is not whitespace, left unread.
     pub fn peek(r: *Reader) ?Token {
@@ -1112,7 +1134,7 @@ const Parser = struct {
         const token = r.next() orelse return null;
         switch (token.tag) {
             .number, .percentage, .dimension => return p.pool.leaf(Numeric.fromToken(token, r.source) orelse return null),
-            .ident => return p.pool.leaf(.init(constant(r.text(token)) orelse return null, .number)),
+            .ident => return p.pool.leaf(.init(r.keyword(r.text(token)) orelse constant(r.text(token)) orelse return null, .number)),
             .l_paren => {
                 if (p.depth == max_depth) return null;
                 p.depth += 1;
@@ -1676,9 +1698,10 @@ pub const Custom = struct {
 
 /// Puts the computed value of a custom property in the place of each
 /// `var()` (css-variables-1 §using-variables), by "substitute arbitrary
-/// substitution functions" of css-values-5 §substitution. A custom property
-/// whose value takes part in a cycle is guaranteed-invalid, found by
-/// guarding the substitution contexts as that section says, and so is a
+/// substitution functions" of css-values-5 §substitution, and the value of
+/// the branch that holds in the place of each `if()` (§if). A custom
+/// property whose value takes part in a cycle is guaranteed-invalid, found
+/// by guarding the substitution contexts as that section says, and so is a
 /// value longer than `buffer` holds, as §long-substitution allows.
 ///
 /// Each custom property's computed value is kept once found, so a chain of
@@ -1691,6 +1714,11 @@ pub const Substitution = struct {
     /// One for each property, all `.{}`, which the substitution fills.
     memo: []Memo,
     buffer: []Token,
+    /// Whether each `media()` and `supports()` test of `if()` holds, which
+    /// only the window and what zui supports decide, sorted by where each
+    /// is written. A test it does not hold, such as one in a custom
+    /// property an app declared, is false.
+    tests: []const Test = &.{},
     len: u32 = 0,
     stack: [max_stack]u16 = undefined,
     depth: u16 = 0,
@@ -1707,7 +1735,7 @@ pub const Substitution = struct {
     };
 
     pub const Result = union(enum) {
-        /// The value with every `var()` replaced, in `buffer`.
+        /// The value with every `var()` and `if()` replaced, in `buffer`.
         tokens: []const Token,
         /// The guaranteed-invalid value, which makes a property invalid at
         /// computed-value time.
@@ -1722,7 +1750,8 @@ pub const Substitution = struct {
     /// `var()` in one value at most.
     const max_references = 64;
 
-    /// Substitutes every `var()` in `tokens`, a property's value.
+    /// Substitutes every `var()` and `if()` in `tokens`, a property's
+    /// value.
     pub fn substitute(s: *Substitution, tokens: []const Token) Result {
         const range = s.expand(tokens) catch |err| return switch (err) {
             error.Invalid => .invalid,
@@ -1744,9 +1773,9 @@ pub const Substitution = struct {
     const Range = struct { start: u32, len: u32 };
     const Error = error{ Invalid, Context };
 
-    /// The tokens with each `var()` that no other `var()` holds replaced,
-    /// written to the end of `buffer` in one run after everything they
-    /// need, so that the run has no holes.
+    /// The tokens with each `var()` and `if()` that no other holds
+    /// replaced, written to the end of `buffer` in one run after everything
+    /// they need, so that the run has no holes.
     fn expand(s: *Substitution, tokens: []const Token) Error!Range {
         const Replacement = struct { start: usize, end: usize, range: Range };
         var replacements: [max_references]Replacement = undefined;
@@ -1755,9 +1784,15 @@ pub const Substitution = struct {
         var i: usize = 0;
         while (i < tokens.len) : (i += 1) {
             const token = tokens[i];
-            if (token.tag != .function or !isVar(token.loc.slice(s.source))) continue;
+            if (token.tag != .function) continue;
+            const function = substitutionOf(token.loc.slice(s.source)) orelse continue;
             const end = closing(tokens, i);
-            const range = s.replaceVar(tokens[i + 1 .. end]) catch |err| {
+            const arguments = tokens[i + 1 .. end];
+            const replaced = switch (function) {
+                .@"var" => s.replaceVar(arguments),
+                .@"if" => s.replaceIf(arguments),
+            };
+            const range = replaced catch |err| {
                 // The guaranteed-invalid value wins over a value unknown here.
                 if (err == error.Invalid or failure == null) failure = err;
                 i = end;
@@ -1801,6 +1836,75 @@ pub const Substitution = struct {
             error.Invalid => if (comma) |c| s.expand(trimmed(arguments[c + 1 ..])) else err,
             error.Context => err,
         };
+    }
+
+    /// "Replace an if() function" (§if), given its arguments: the value of
+    /// the first branch whose condition holds, with what it holds
+    /// substituted, or nothing when none holds. A branch's condition is
+    /// substituted and read only once those before it did not hold, so a
+    /// branch not taken reads no custom property. A condition that does not
+    /// read as an `<if-condition>` makes the function guaranteed-invalid.
+    fn replaceIf(s: *Substitution, arguments: []const Token) Error!Range {
+        var rest = arguments;
+        while (trimmed(rest).len != 0) {
+            const end = atTop(rest, .semicolon) orelse rest.len;
+            const branch = rest[0..end];
+            rest = rest[@min(end + 1, rest.len)..];
+            const colon = atTop(branch, .colon) orelse return error.Invalid;
+            const condition = try s.expand(branch[0..colon]);
+            const truth = try s.ifCondition(s.buffer[condition.start..][0..condition.len]);
+            if (truth == .true) return s.expand(trimmed(branch[colon + 1 ..]));
+        }
+        return .{ .start = s.len, .len = 0 };
+    }
+
+    /// The truth of `tokens`, a substituted `<if-condition>`: `else`, or a
+    /// `<boolean-expr[ <if-test> ]>` of §boolean-expr, whose unknown truth
+    /// is false.
+    fn ifCondition(s: *Substitution, tokens: []const Token) Error!Truth {
+        const condition = trimmed(tokens);
+        if (condition.len == 1 and condition[0].tag == .ident and tokenizer.eqlKeyword(condition[0].loc.slice(s.source), "else")) return .true;
+        var reader: Condition = .{ .s = s, .tokens = condition, .grammar = .if_test };
+        const truth = try reader.expression() orelse return error.Invalid;
+        return if (reader.isAtEnd()) truth else error.Invalid;
+    }
+
+    /// The truth of the `<style-query>` of a `style()` test inside `if()`
+    /// (css-conditional-5 §style-container), which asks of the element's own
+    /// custom properties. One that does not read as a query is a
+    /// `<general-enclosed>`, whose truth is unknown.
+    fn styleQuery(s: *Substitution, tokens: []const Token) Error!Truth {
+        if (try s.styleFeature(tokens)) |truth| return truth;
+        var reader: Condition = .{ .s = s, .tokens = trimmed(tokens), .grammar = .style_feature };
+        const truth = try reader.expression() orelse return .unknown;
+        return if (reader.isAtEnd()) truth else .unknown;
+    }
+
+    /// The truth of `tokens` as a `<style-feature>`: `--name`, true where
+    /// the custom property has a value, or `--name: value`, true where its
+    /// computed value is the value. A feature of a property that is not
+    /// custom is unknown, and null says the tokens are no feature.
+    fn styleFeature(s: *Substitution, tokens: []const Token) Error!?Truth {
+        const feature = trimmed(tokens);
+        if (feature.len == 0 or feature[0].tag != .ident) return null;
+        const after = trimmed(feature[1..]);
+        if (after.len != 0 and after[0].tag != .colon) return null;
+        const name = customName(feature[0..1], s.source) orelse return .unknown;
+        const range = s.property(name) catch |err| return switch (err) {
+            // The guaranteed-invalid value, the initial value of a custom
+            // property that is not registered.
+            error.Invalid => .false,
+            error.Context => err,
+        };
+        if (after.len == 0) return .true;
+        return .of(eqlTokens(s.source, s.buffer[range.start..][0..range.len], trimmed(after[1..])));
+    }
+
+    /// Whether the `media()` or `supports()` test whose function token
+    /// starts at `at` in the source holds.
+    fn holds(s: *const Substitution, at: usize) bool {
+        const found = std.sort.binarySearch(Test, s.tests, at, Test.order) orelse return false;
+        return s.tests[found].is_true;
     }
 
     /// The computed value of a custom property: its value with each
@@ -1868,8 +1972,139 @@ pub const Substitution = struct {
     }
 };
 
-fn isVar(raw: []const u8) bool {
-    return tokenizer.eqlKeyword(raw[0 .. raw.len - 1], "var");
+/// A `media()` or `supports()` test of `if()` that a sheet holds: where
+/// its function token starts in the sheet's source, and whether it holds.
+pub const Test = struct {
+    at: u32,
+    is_true: bool,
+
+    fn order(at: usize, item: Test) std.math.Order {
+        return std.math.order(at, item.at);
+    }
+};
+
+/// The arbitrary substitution functions of css-values-5 §substitution
+/// that `Substitution` replaces.
+const SubstitutionFunction = enum { @"var", @"if" };
+
+/// The substitution function a function token `raw`, its name and `(`,
+/// opens, or null for any other function. A name with an escape is
+/// decoded, which few are, so most cost one lookup.
+fn substitutionOf(raw: []const u8) ?SubstitutionFunction {
+    const name = raw[0 .. raw.len - 1];
+    if (std.mem.findScalar(u8, name, '\\') == null) return substitution_functions.get(name);
+    if (tokenizer.eqlKeyword(name, "var")) return .@"var";
+    if (tokenizer.eqlKeyword(name, "if")) return .@"if";
+    return null;
+}
+
+const substitution_functions = std.StaticStringMapWithEql(SubstitutionFunction, std.static_string_map.eqlAsciiIgnoreCase).initEnum();
+
+/// The words of the tests of `if()` (§if).
+const IfTest = enum { style, media, supports };
+
+const if_tests = std.StaticStringMapWithEql(IfTest, std.static_string_map.eqlAsciiIgnoreCase).initEnum();
+
+/// Reads a `<boolean-expr[ T ]>` of css-values-5 §boolean-expr over tokens
+/// that `Substitution` substituted: `not` before a group, or groups joined
+/// all by `and` or all by `or`. A group is a test, a condition in
+/// parentheses, or a `<general-enclosed>` of css-conditional-3, whose truth
+/// is unknown. The tests are the `<if-test>` functions of §if, or the
+/// `<style-feature>` in parentheses of a `<style-condition>`
+/// (css-conditional-5 §style-container).
+///
+/// Modelled on std/zig/Parse.zig, a recursive descent over a list of
+/// tokens, as `query/parse.zig` reads the conditions of `@media`. It
+/// evaluates as it reads, with the three-valued `Truth` of
+/// `query/evaluate.zig`, since a condition here is read once.
+const Condition = struct {
+    s: *Substitution,
+    tokens: []const Token,
+    at: usize = 0,
+    grammar: enum { if_test, style_feature },
+
+    /// The truth of the expression that starts here, or null when no
+    /// expression starts here.
+    fn expression(c: *Condition) Error!?Truth {
+        if (c.eatIdent("not")) return if (try c.group()) |truth| truth.negate() else null;
+        var truth = try c.group() orelse return null;
+        const joiner: enum { @"and", @"or" } = if (c.isIdent("and")) .@"and" else if (c.isIdent("or")) .@"or" else return truth;
+        while (c.eatIdent(@tagName(joiner))) {
+            const next = try c.group() orelse return null;
+            truth = switch (joiner) {
+                .@"and" => truth.andWith(next),
+                .@"or" => truth.orWith(next),
+            };
+        }
+        return truth;
+    }
+
+    fn group(c: *Condition) Error!?Truth {
+        c.skip();
+        if (c.at == c.tokens.len) return null;
+        const token = c.tokens[c.at];
+        if (token.tag != .function and token.tag != .l_paren) return null;
+        const end = closing(c.tokens, c.at);
+        const inside = c.tokens[c.at + 1 .. end];
+        c.at = end + 1;
+        if (token.tag == .function) {
+            if (c.grammar != .if_test) return .unknown;
+            const raw = token.loc.slice(c.s.source);
+            return switch (if_tests.get(raw[0 .. raw.len - 1]) orelse return .unknown) {
+                .style => try c.s.styleQuery(inside),
+                .media, .supports => .of(c.s.holds(token.loc.start)),
+            };
+        }
+        var nested: Condition = .{ .s = c.s, .tokens = inside, .grammar = c.grammar };
+        if (try nested.expression()) |truth| if (nested.isAtEnd()) return truth;
+        if (c.grammar == .style_feature) if (try c.s.styleFeature(inside)) |truth| return truth;
+        return .unknown;
+    }
+
+    fn skip(c: *Condition) void {
+        while (c.at < c.tokens.len and c.tokens[c.at].tag == .whitespace) c.at += 1;
+    }
+
+    fn isAtEnd(c: *Condition) bool {
+        c.skip();
+        return c.at == c.tokens.len;
+    }
+
+    fn isIdent(c: *Condition, word: []const u8) bool {
+        c.skip();
+        return c.at < c.tokens.len and c.tokens[c.at].tag == .ident and tokenizer.eqlKeyword(c.tokens[c.at].loc.slice(c.s.source), word);
+    }
+
+    fn eatIdent(c: *Condition, word: []const u8) bool {
+        if (!c.isIdent(word)) return false;
+        c.at += 1;
+        return true;
+    }
+
+    const Error = Substitution.Error;
+};
+
+/// The index of the first `tag` in `tokens` outside every function and
+/// block, or null.
+fn atTop(tokens: []const Token, tag: Token.Tag) ?usize {
+    var depth: usize = 0;
+    for (tokens, 0..) |token, i| switch (token.tag) {
+        .function, .l_paren, .l_bracket, .l_brace => depth += 1,
+        .r_paren, .r_bracket, .r_brace => depth -|= 1,
+        else => if (depth == 0 and token.tag == tag) return i,
+    };
+    return null;
+}
+
+/// Whether two values of tokens that point into `source` are the same,
+/// a run of whitespace being the same as any other.
+fn eqlTokens(source: []const u8, a: []const Token, b: []const Token) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| {
+        if (x.tag != y.tag) return false;
+        if (x.tag != .whitespace and !std.mem.eql(u8, x.loc.slice(source), y.loc.slice(source))) return false;
+    }
+    return true;
 }
 
 /// The index of the token that closes the function or block that opens at
@@ -1921,13 +2156,28 @@ pub fn eqlCustomName(a: []const u8, b: []const u8) bool {
     }
 }
 
-/// Whether a value's tokens hold a `var()`, which makes its grammar valid at
-/// parse time whatever it is (css-values-5 §resolve-property).
+/// Whether a value's tokens hold a `var()` or an `if()`, an arbitrary
+/// substitution function, which makes its grammar valid at parse time
+/// whatever it is (css-values-5 §resolve-property).
 pub fn hasVar(tokens: []const Token, source: []const u8) bool {
     for (tokens) |token| {
-        if (token.tag == .function and isVar(token.loc.slice(source))) return true;
+        if (token.tag == .function and substitutionOf(token.loc.slice(source)) != null) return true;
     }
     return false;
+}
+
+/// A test of `if()` that only the window and what zui supports decide,
+/// which `tests` of a `Substitution` hold.
+pub const WindowTest = enum { media, supports };
+
+/// The window test that `raw`, the text of a function token, opens, or
+/// null for any other function.
+pub fn windowTestOf(raw: []const u8) ?WindowTest {
+    return switch (if_tests.get(raw[0 .. raw.len - 1]) orelse return null) {
+        .style => null,
+        .media => .media,
+        .supports => .supports,
+    };
 }
 
 /// The tokens of `source` without its end.
@@ -2269,7 +2519,7 @@ test "a calculation parses alike at run time and in the compiler" {
 /// The declarations of `source`, `--name: value;` each, as custom
 /// properties, with the value of the last, which is not custom.
 const TestProperties = struct {
-    tokens: [128]Token = undefined,
+    tokens: [256]Token = undefined,
     properties: [16]Custom = undefined,
     len: usize = 0,
     value: []const Token = &.{},
@@ -2283,7 +2533,7 @@ const TestProperties = struct {
             const name = all[i].loc.slice(source);
             i += 2;
             const start = i;
-            while (i < all.len and all[i].tag != .semicolon) i += 1;
+            i = start + (atTop(all[start..], .semicolon) orelse (all.len - start));
             const value = trimmed(all[start..i]);
             i += 1;
             if (std.mem.startsWith(u8, name, "--")) {
@@ -2355,6 +2605,64 @@ test "var() substitutes as css-variables-1 §using-variables says" {
     try std.testing.expectEqual(2, tokens.len);
     try std.testing.expectEqual(Token.Tag.number, tokens[0].tag);
     try std.testing.expectEqual(Token.Tag.ident, tokens[1].tag);
+}
+
+test "if() takes the value of the first branch whose condition holds (css-values-5 §if)" {
+    try expectSubstituted("10px", "--x: 1; width: if(style(--x: 1): 10px; else: 20px);");
+    try expectSubstituted("20px", "--x: 2; width: if(style(--x: 1): 10px; else: 20px);");
+    try expectSubstituted("1px 2px 3px", "--x: 1; margin: 1px if(style(--x: 1): 2px) 3px;");
+    try expectSubstituted("a", "--x: 1; content: if(style(--x: 1): a;);");
+    // No branch holds: nothing, which a custom property may hold.
+    try expectSubstituted("", "--x: 2; width: if(style(--x: 1): 10px);");
+    // A condition joins tests with `not`, `and` and `or`, and a
+    // `style()` query joins features in parentheses.
+    try expectSubstituted("b", "--x: 1; content: if(not style(--x: 1): a; else: b);");
+    try expectSubstituted("yes", "--x: 1; --y: 2; content: if(style(--x: 1) and style(--y: 2): yes; else: no);");
+    try expectSubstituted("no", "--x: 1; --y: 3; content: if(style(--x: 1) and style(--y: 2): yes; else: no);");
+    try expectSubstituted("yes", "--y: 3; content: if(style((--x: 1) or (--y: 3)): yes; else: no);");
+    try expectSubstituted("yes", "--x: 1; content: if((style(--x: 2)) or (style(--x: 1)): yes);");
+    // `style(--x)` holds where the property has a value.
+    try expectSubstituted("set", "--x: 0; content: if(style(--x): set; else: unset);");
+    try expectSubstituted("unset", "content: if(style(--x): set; else: unset);");
+    // A condition and a value are substituted first.
+    try expectSubstituted("4px", "--name: --x; --x: on; --w: 4px; width: if(style(var(--name): on): var(--w));");
+    try expectSubstituted("on", "--x: on; --v: if(style(--x: on): on; else: off); content: var(--v);");
+}
+
+test "a test if() does not know is unknown, and a condition that does not read is invalid (css-values-5 §if)" {
+    // A `<general-enclosed>` is unknown, which `not` leaves unknown and
+    // `or` decides only with a test that holds.
+    try expectSubstituted("b", "content: if(foo(bar): a; else: b);");
+    try expectSubstituted("b", "content: if(not (unknown): a; else: b);");
+    try expectSubstituted("a", "--x: 1; content: if((unknown) or style(--x: 1): a);");
+    try expectSubstituted("b", "content: if(style(color: red): a; else: b);");
+    try expectSubstitution(.invalid, "content: if(bogus: a);");
+    try expectSubstitution(.invalid, "content: if(style(--x: 1) a);");
+    try expectSubstitution(.invalid, "content: if(style(--x: 1) and style(--x: 2) or style(--x: 3): a);");
+    // A branch after the one that holds is never read, so a cycle in it
+    // breaks nothing, and a cycle through the function's own property
+    // makes it invalid.
+    try expectSubstituted("ok", "--x: 1; --c: var(--c); content: if(style(--x: 1): ok; style(--c: 1): no);");
+    try expectSubstitution(.invalid, "--x: if(style(--x: 1): 2); width: var(--x);");
+}
+
+test "media() and supports() in if() hold where the window's tests say" {
+    const source = "content: if(media(width > 600px): wide; supports(display: grid): grid; else: none);";
+    const media = std.mem.find(u8, source, "media(").?;
+    const supports = std.mem.find(u8, source, "supports(").?;
+    var t: TestProperties = .{};
+    t.init(source);
+    var buffer: [64]Token = undefined;
+    var text: [64]u8 = undefined;
+    for ([_]struct { bool, bool, []const u8 }{ .{ true, true, "wide" }, .{ false, true, "grid" }, .{ false, false, "none" } }) |case| {
+        const tests = [_]Test{ .{ .at = @intCast(media), .is_true = case[0] }, .{ .at = @intCast(supports), .is_true = case[1] } };
+        var s: Substitution = .{ .source = source, .properties = &.{}, .memo = &.{}, .buffer = &buffer, .tests = &tests };
+        const result = s.substitute(t.value);
+        try std.testing.expectEqualStrings(case[2], joined(result.tokens, source, &text));
+    }
+    try std.testing.expect(hasVar(t.value, source));
+    try std.testing.expectEqual(WindowTest.media, windowTestOf("MEDIA("));
+    try std.testing.expectEqual(null, windowTestOf("style("));
 }
 
 test "a name may come from var() itself" {

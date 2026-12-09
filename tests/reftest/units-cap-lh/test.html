@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* `cap` and `lh` measure each element's own font (css-values-4
+   §font-relative-lengths): the height of its capitals, and its line height,
+   which `normal` takes from the font. Each row holds bars in Inter and then
+   in the generic serif, whose capitals and lines differ, at 40px: a bar 1cap
+   tall, one 1lh tall under `line-height: normal`, and one 1lh tall under a
+   line height of 1.5. */
+.page { padding: 10px; gap: 10px }
+.row { flex-direction: row; gap: 8px; align-items: flex-end; font-size: 40px }
+.inter { font-family: Inter }
+.serif { font-family: serif }
+.cap { width: 20px; height: 1cap; background-color: #dc2626 }
+.lh { width: 20px; height: 1lh; background-color: #2563eb }
+.tall { line-height: 1.5 }
+.own { width: 1cap; height: 10px; background-color: #16a34a; font-family: serif }
+</style>
+<div class="page">
+  <div class="row">
+    <div class="inter cap"></div>
+    <div class="serif cap"></div>
+    <div class="inter lh"></div>
+    <div class="serif lh"></div>
+    <div class="inter lh tall"></div>
+    <div class="serif lh tall"></div>
+  </div>
+  <div class="row inter">
+    <div class="own"></div>
+    <div class="cap"></div>
+  </div>
+</div>

@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* light-dark() and relative colors under color-scheme: light dark, which
+   follows the scheme the user prefers, beside a part that offers light
+   alone and one that offers dark alone. */
+.page { width: 100%; height: 100%; padding: 8px; gap: 8px; color-scheme: light dark; background-color: light-dark(#f8fafc, #0f172a); }
+.only-light { color-scheme: light; }
+.only-dark { color-scheme: dark; }
+.row { flex-direction: row; gap: 6px; padding: 6px; background-color: Canvas; }
+.swatch { width: 40px; height: 40px; border-width: 5px; border-style: solid; }
+.pick { background-color: light-dark(#ffffff, #1e293b); border-color: light-dark(#cbd5e1, #475569); }
+.text { color: light-dark(#b91c1c, #fca5a5); background-color: currentcolor; border-color: rgb(from currentcolor r g b / 40%); }
+.relative { background-color: hsl(from light-dark(#3366cc, #99bbff) calc(h + 120) s l); border-color: rgb(from light-dark(#000000, #ffffff) r g b / 25%); }
+.mix { background-color: color-mix(in srgb, light-dark(#ff0000, #00ff00) 25%, Canvas); border-color: oklch(from light-dark(#3366cc, #ffcc00) l c h / 50%); }
+.nested { background-color: light-dark(light-dark(#111111, #222222), rgb(from #ff8800 b g r)); border-color: CanvasText; }
+</style>
+<div class="page">
+  <div class="row"><div class="swatch pick"></div><div class="swatch text"></div><div class="swatch relative"></div><div class="swatch mix"></div><div class="swatch nested"></div></div>
+  <div class="row only-light"><div class="swatch pick"></div><div class="swatch text"></div><div class="swatch relative"></div><div class="swatch mix"></div><div class="swatch nested"></div></div>
+  <div class="row only-dark"><div class="swatch pick"></div><div class="swatch text"></div><div class="swatch relative"></div><div class="swatch mix"></div><div class="swatch nested"></div></div>
+</div>

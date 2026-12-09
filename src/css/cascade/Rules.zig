@@ -93,6 +93,9 @@ const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const tokenizer = @import("../tokenizer.zig");
 const tree = @import("../tree.zig");
+const color_scheme = @import("../color_scheme.zig");
+const css_color = @import("../color.zig");
+const logical = @import("../logical.zig");
 const css_values = @import("../values.zig");
 const Token = tokenizer.Token;
 const Rules = @This();
@@ -122,6 +125,35 @@ contextual: []const Contextual = &.{},
 /// of the window, which a resize restyles, and whether there is one.
 viewport_rules: std.bit_set.Dynamic = .{},
 has_viewport: bool = false,
+/// The rules with a contextual application whose value may need the
+/// element's color scheme or the desktop's accent, which a change of the
+/// preferences restyles.
+scheme_rules: std.bit_set.Dynamic = .{},
+/// Whether a custom property's value holds a system color or
+/// `light-dark()`, so that a `var()` may need the scheme.
+has_scheme_customs: bool = false,
+/// Whether a declaration sets `caret-color` or `accent-color`, which a
+/// control reads when it shows itself (`isControlColor`).
+has_control_colors: bool = false,
+/// Whether a value measures the element's own font with `cap` or `lh`, so
+/// that the cascade computes the element's font family and weight before
+/// its other values.
+has_font_metrics: bool = false,
+/// The `media()` and `supports()` tests of the `if()` functions of the
+/// contextual values and the custom properties (css-values-5 §if), sorted
+/// by where each is written, with whether each holds, which a
+/// `values.Substitution` reads and `evaluateTests` keeps for the window.
+tests: []css_values.Test = &.{},
+/// For each of `tests`, the media query list of a `media()` test in
+/// `test_nodes`, or `query.Node.none` for a `supports()` test, which the
+/// sheet decides once.
+test_queries: []u32 = &.{},
+test_nodes: []query.Node = &.{},
+/// The rules of `viewport_rules` and of `scheme_rules`, whose values a
+/// change of the window's environment may change, which one bit for each
+/// element tests, and whether there is one.
+environment_rules: std.bit_set.Dynamic = .{},
+has_environment: bool = false,
 /// The rules with an application that a record of the element holds, such
 /// as a margin, a flex field or a containment, which a restyle of one
 /// element writes only through a restyle of its view.
@@ -134,6 +166,15 @@ starting_rules: std.bit_set.Dynamic = .{},
 /// by `url()`, which a restyle then asks the window's store to load: one
 /// that a value names, or any that waits for its element.
 has_pictures: bool = false,
+/// Whether a declaration sets a side that follows `direction`, which
+/// `Application.flow` marks, so that the cascade tracks each element's
+/// direction and mirrors the side under `rtl`.
+has_flow_relative: bool = false,
+/// Whether the cascade does more for each element than offer and resolve
+/// its declarations: a rule inside `@scope`, a flow-relative property or
+/// a value that measures the element's font, so that a sheet with none of
+/// them takes a cascade with no test for each (`Styles.cascade`).
+has_rare_cascade: bool = false,
 /// Every property a declaration of the sheet sets. The cascade reads an
 /// element's own `cursor` only when one sets it, and hands `text-align`
 /// and `direction` down only when one sets either.
@@ -463,6 +504,9 @@ pub const Contextual = struct {
 
 /// What a contextual value needs to be computed.
 pub const Need = enum {
+    /// The element's used color scheme and the palette of the system
+    /// colors, for a system color and `light-dark()`.
+    scheme,
     /// The metrics of the element's font, or for `font-size`, its parent's.
     font,
     /// The metrics of the root's font.
@@ -479,7 +523,8 @@ pub const Needs = std.EnumSet(Need);
 
 /// What the value `tokens` of `property` needs of the element: each unit
 /// that resolves at restyle, `currentcolor`, a percentage that a font size
-/// resolves, and `var()`.
+/// resolves, a system color, `light-dark()`, `var()` and `if()`, and the
+/// window that a `media()` test of `if()` reads.
 pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Property) Needs {
     var needs: Needs = .empty;
     for (tokens) |token| {
@@ -501,12 +546,39 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                 needs.insert(.font);
             } else if (property == .font_weight and (tokenizer.eqlKeyword(raw, "bolder") or tokenizer.eqlKeyword(raw, "lighter"))) {
                 needs.insert(.font);
+            } else if (css_color.systemColor(raw) != null) {
+                needs.insert(.scheme);
             },
-            .function => if (tokenizer.eqlKeyword(raw[0 .. raw.len - 1], "var")) needs.insert(.customs),
+            .function => switch (functionOf(raw) orelse continue) {
+                .substitution => needs.insert(.customs),
+                .scheme => needs.insert(.scheme),
+                // A `media()` test of `if()` reads the window's size and
+                // the user's preferences.
+                .window => needs.setUnion(.initMany(&.{ .viewport, .scheme })),
+            },
             else => {},
         }
     }
     return needs;
+}
+
+/// What a function that `needsOf` knows needs of the element.
+const Function = enum { substitution, scheme, window };
+
+const functions = std.StaticStringMapWithEql(Function, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
+    .{ "var", .substitution }, .{ "if", .substitution }, .{ "light-dark", .scheme }, .{ "media", .window },
+});
+
+/// What the function token `raw`, its name and `(`, needs, or null for a
+/// function that needs nothing of its own. A name with an escape is
+/// decoded, which few are, so most cost one lookup.
+fn functionOf(raw: []const u8) ?Function {
+    const name = raw[0 .. raw.len - 1];
+    if (std.mem.findScalar(u8, name, '\\') == null) return functions.get(name);
+    for (functions.keys(), functions.values()) |key, function| {
+        if (tokenizer.eqlKeyword(name, key)) return function;
+    }
+    return null;
 }
 
 /// What one declaration says of one property.
@@ -517,6 +589,33 @@ pub const Application = struct {
     order: u22,
     /// Its value in `values`.
     value: u32,
+    /// How it follows the element's direction (`css.logical`).
+    flow: Flow = .none,
+
+    pub const Flow = enum(u2) {
+        /// It names a property whatever the direction.
+        none,
+        /// It names the side or the corner a flow-relative property names
+        /// under `ltr`, and the mirrored one (`Style.mirrored`) where the
+        /// element's direction is `rtl`.
+        side,
+        /// It is the `inline-start` or `inline-end` of `float` or `clear`,
+        /// whose value names the side under `ltr`, and the value after it
+        /// in `values` the side where the direction the element inherits
+        /// is `rtl`.
+        value,
+    };
+
+    /// The property and the value it applies to an element whose own
+    /// direction and whose containing block's are `rtl` where the bits
+    /// say so.
+    pub fn flowing(application: Application, is_rtl: bool, is_outer_rtl: bool) struct { Style.Property, u32 } {
+        return switch (application.flow) {
+            .none => .{ application.property, application.value },
+            .side => .{ if (is_rtl) Style.mirrored(application.property) else application.property, application.value },
+            .value => .{ application.property, if (is_outer_rtl) application.value + 1 else application.value },
+        };
+    }
 };
 
 /// A declaration that applies nothing.
@@ -534,7 +633,8 @@ pub const Skipped = struct {
         /// size for `em`, or a custom property that another rule sets.
         context,
         /// A custom property, which only a `var()` of a `:root` rule's
-        /// reads, and a `style()` query, from `custom_applications`.
+        /// reads, and a `style()` query, from `custom_applications`, or
+        /// `color-scheme`, which goes with them (`isColorScheme`).
         custom,
         /// Its rule is inside a group rule whose condition no lane decides
         /// yet, such as `@media`, or inside `@scope`.
@@ -609,6 +709,15 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.has_viewport = builder.viewport_rules.count() != 0;
     builder.viewport_rules = .{};
     errdefer rules.viewport_rules.deinit(gpa);
+    rules.scheme_rules = builder.scheme_rules;
+    rules.has_scheme_customs = builder.has_scheme_customs;
+    rules.has_control_colors = builder.has_control_colors;
+    builder.scheme_rules = .{};
+    errdefer rules.scheme_rules.deinit(gpa);
+    rules.environment_rules = try rules.viewport_rules.clone(gpa);
+    errdefer rules.environment_rules.deinit(gpa);
+    rules.environment_rules.setUnion(rules.scheme_rules);
+    rules.has_environment = rules.environment_rules.count() != 0;
     rules.record_rules = builder.record_rules;
     builder.record_rules = .{};
     errdefer rules.record_rules.deinit(gpa);
@@ -622,6 +731,202 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.skipped = try builder.skipped.toOwnedSlice(gpa);
     rules.has_pictures = hasPictures(rules.values, rules.contextual);
     for (rules.applications) |application| rules.sets.insert(application.property);
+    rules.has_flow_relative = noteFlow(rules);
+    rules.has_font_metrics = measuresFonts(rules);
+    rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics;
+    try rules.findTests(gpa);
+}
+
+/// Finds the `media()` and `supports()` tests of `if()` in the contextual
+/// values and the custom properties: decides each `supports()` one as
+/// `@supports` is decided, and reads each `media()` one into `test_nodes`
+/// for `evaluateTests`. A rule that declares a custom property with a
+/// `media()` test joins `environment_rules`, so that a change of the window
+/// computes the property again where it is declared.
+fn findTests(rules: *Rules, gpa: Allocator) Allocator.Error!void {
+    const sheet = &rules.sheet;
+    var found: std.ArrayList(FoundTest) = .empty;
+    defer found.deinit(gpa);
+    var nodes: std.ArrayList(query.Node) = .empty;
+    defer nodes.deinit(gpa);
+    var decider: SupportsDecider = .{ .gpa = gpa };
+    for (rules.contextual) |contextual| {
+        const d = sheet.declarations[contextual.declaration];
+        _ = try findTestsIn(gpa, sheet, d.value, &decider, &found, &nodes);
+    }
+    for (rules.custom_runs, 0..) |run, r| {
+        for (rules.custom_applications[run.start..run.end]) |custom| {
+            if (!try findTestsIn(gpa, sheet, custom.value, &decider, &found, &nodes)) continue;
+            for ([_]*std.bit_set.Dynamic{ &rules.viewport_rules, &rules.scheme_rules, &rules.environment_rules }) |set| set.set(r);
+            rules.has_environment = true;
+        }
+    }
+    if (found.items.len == 0) return;
+    std.mem.sort(FoundTest, found.items, {}, FoundTest.isBefore);
+    rules.tests = try gpa.alloc(css_values.Test, found.items.len);
+    errdefer gpa.free(rules.tests);
+    rules.test_queries = try gpa.alloc(u32, found.items.len);
+    errdefer gpa.free(rules.test_queries);
+    var len: usize = 0;
+    for (found.items) |one| {
+        // A shorthand's longhands share their declaration's tests.
+        if (len != 0 and rules.tests[len - 1].at == one.at) continue;
+        rules.tests[len] = .{ .at = one.at, .is_true = one.is_true };
+        rules.test_queries[len] = one.query;
+        len += 1;
+    }
+    rules.tests = try gpa.realloc(rules.tests, len);
+    rules.test_queries = try gpa.realloc(rules.test_queries, len);
+    rules.test_nodes = try nodes.toOwnedSlice(gpa);
+}
+
+const FoundTest = struct {
+    at: u32,
+    is_true: bool,
+    query: u32,
+
+    fn isBefore(_: void, a: FoundTest, b: FoundTest) bool {
+        return a.at < b.at;
+    }
+};
+
+/// Appends to `found` each `media()` and `supports()` test in the tokens
+/// of `value`, and returns whether one was a `media()` test.
+fn findTestsIn(gpa: Allocator, sheet: *const Sheet, value: Sheet.Range, decider: *SupportsDecider, found: *std.ArrayList(FoundTest), nodes: *std.ArrayList(query.Node)) Allocator.Error!bool {
+    var has_media = false;
+    var i = value.start;
+    while (i < value.end) : (i += 1) {
+        const token = sheet.tokens[i];
+        if (token.tag != .function) continue;
+        const kind = css_values.windowTestOf(token.loc.slice(sheet.source)) orelse continue;
+        const inside: Sheet.Range = .{ .start = i + 1, .end = closingOf(sheet.tokens, i, value.end) };
+        try found.ensureUnusedCapacity(gpa, 1);
+        found.appendAssumeCapacity(switch (kind) {
+            .media => .{ .at = @intCast(token.loc.start), .is_true = false, .query = try parseMediaTest(gpa, sheet.rangeText(inside), nodes) },
+            .supports => .{ .at = @intCast(token.loc.start), .is_true = decideSupportsTest(sheet, inside, decider), .query = query.Node.none },
+        });
+        has_media = has_media or kind == .media;
+    }
+    return has_media;
+}
+
+/// The index of the `)` that closes the function at `open`, or `end`.
+fn closingOf(tokens: []const Token, open: u32, end: u32) u32 {
+    var depth: u32 = 0;
+    var i = open;
+    while (i < end) : (i += 1) switch (tokens[i].tag) {
+        .function, .l_paren, .l_bracket, .l_brace => depth += 1,
+        .r_paren, .r_bracket, .r_brace => {
+            depth -= 1;
+            if (depth == 0) return i;
+        },
+        else => {},
+    };
+    return end;
+}
+
+/// Whether the `supports()` test with the tokens `inside` holds: a
+/// declaration on its own, as `supports(display: grid)`, or a
+/// `<supports-condition>` (css-values-5 §if).
+fn decideSupportsTest(sheet: *const Sheet, inside: Sheet.Range, decider: *SupportsDecider) bool {
+    var start = inside.start;
+    var end = inside.end;
+    while (start < end and sheet.tokens[start].tag == .whitespace) start += 1;
+    while (end > start and sheet.tokens[end - 1].tag == .whitespace) end -= 1;
+    var colon = start + 1;
+    while (colon < end and sheet.tokens[colon].tag == .whitespace) colon += 1;
+    if (start < end and sheet.tokens[start].tag == .ident and colon < end and sheet.tokens[colon].tag == .colon) {
+        var value_start = colon + 1;
+        while (value_start < end and sheet.tokens[value_start].tag == .whitespace) value_start += 1;
+        return decider.declaration(sheet, start, .{ .start = value_start, .end = end });
+    }
+    return query.Gates.decideSupports(sheet, .{ .start = start, .end = end }, decider);
+}
+
+/// Reads the `media()` test whose text inside is `text` into `nodes`, and
+/// returns its media query list. The test takes a `<media-condition>` or a
+/// `<media-feature>` with no parentheses of its own, as `media(width >
+/// 600px)`, and a media type, as `media(print)`, reads as a query.
+fn parseMediaTest(gpa: Allocator, text: []const u8, nodes: *std.ArrayList(query.Node)) Allocator.Error!u32 {
+    const trimmed = std.mem.trim(u8, text, " \t\r\n\x0c");
+    const is_condition = std.mem.startsWith(u8, trimmed, "(") or std.ascii.startsWithIgnoreCase(trimmed, "not ");
+    if (!is_condition) {
+        const root = try parseMedia(gpa, "@media ({s}) {{}}", trimmed, nodes);
+        const first = nodes.items[nodes.items[root].first];
+        if (first.first == query.Node.none or nodes.items[first.first].tag != .unknown) return root;
+        nodes.items.len = root;
+    }
+    return parseMedia(gpa, "@media {s} {{}}", trimmed, nodes);
+}
+
+/// Parses the media query list of a sheet that `format` writes with
+/// `text` into `nodes`, as `query.Gates` reads a `@media` rule's, and
+/// returns its index. A list whose sheet does not parse is `not all`.
+fn parseMedia(gpa: Allocator, comptime format: []const u8, text: []const u8, nodes: *std.ArrayList(query.Node)) Allocator.Error!u32 {
+    const source = try gpa.printSentinel(format, .{text}, 0);
+    defer gpa.free(source);
+    var sheet = Sheet.parse(gpa, source, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.ParseCss => {
+            try nodes.append(gpa, .{ .tag = .known, .data = .{ .known = false } });
+            return @intCast(nodes.items.len - 1);
+        },
+    };
+    defer sheet.deinit(gpa);
+    const prelude = if (sheet.rules.len == 1) sheet.rules[0].prelude else Sheet.Range.empty;
+    const start: u32 = @intCast(nodes.items.len);
+    var counter: query.parse.Buffer = .{ .items = nodes.items, .len = start };
+    _ = query.parse.media(&sheet, prelude, &counter);
+    try nodes.ensureUnusedCapacity(gpa, counter.len - start);
+    var writer: query.parse.Buffer = .{ .items = nodes.allocatedSlice()[0..counter.len], .len = start };
+    const root = query.parse.media(&sheet, prelude, &writer);
+    nodes.items.len = counter.len;
+    return root;
+}
+
+/// Evaluates each `media()` test of `if()` for `environment`.
+pub fn evaluateTests(rules: *Rules, environment: query.Environment) void {
+    for (rules.tests, rules.test_queries) |*one, root| {
+        if (root != query.Node.none) one.is_true = query.evaluate.media(rules.test_nodes, root, environment);
+    }
+}
+
+/// Whether a contextual value, or a custom property a `var()` may take,
+/// holds `cap` or `lh`, which measure the element's own font.
+fn measuresFonts(rules: *const Rules) bool {
+    const sheet = &rules.sheet;
+    for (rules.contextual) |contextual| {
+        const d = sheet.declarations[contextual.declaration];
+        if (hasFontUnit(sheet.tokens[d.value.start..d.value.end], sheet.source)) return true;
+    }
+    for (rules.custom_applications) |custom| {
+        if (hasFontUnit(sheet.tokens[custom.value.start..custom.value.end], sheet.source)) return true;
+    }
+    return false;
+}
+
+fn hasFontUnit(tokens: []const Token, source: []const u8) bool {
+    for (tokens) |token| {
+        if (token.tag != .dimension) continue;
+        const unit = css_values.Unit.parse(tokenizer.unit(token.loc.slice(source))) orelse continue;
+        if (unit == .cap or unit == .lh) return true;
+    }
+    return false;
+}
+
+/// Adds to `rules.sets` the property each application that follows the
+/// direction sets under `rtl`, and returns whether there is any.
+fn noteFlow(rules: *Rules) bool {
+    var has_any = false;
+    for (rules.applications) |application| switch (application.flow) {
+        .none => {},
+        .side => {
+            rules.sets.insert(Style.mirrored(application.property));
+            has_any = true;
+        },
+        .value => has_any = true,
+    };
+    return has_any;
 }
 
 /// Whether `values` name a picture by `url()`, or one of `contextual` sets
@@ -658,6 +963,8 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     rules.scaled_rules.deinit(gpa);
     gpa.free(rules.contextual);
     rules.viewport_rules.deinit(gpa);
+    rules.scheme_rules.deinit(gpa);
+    rules.environment_rules.deinit(gpa);
     rules.record_rules.deinit(gpa);
     rules.starting_rules.deinit(gpa);
     gpa.free(rules.skipped);
@@ -668,6 +975,9 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     gpa.free(rules.container_runs);
     gpa.free(rules.custom_applications);
     gpa.free(rules.custom_runs);
+    gpa.free(rules.tests);
+    gpa.free(rules.test_queries);
+    gpa.free(rules.test_nodes);
     rules.gates.deinit(gpa);
     rules.index.deinit(gpa);
     rules.sheet.deinit(gpa);
@@ -740,6 +1050,20 @@ pub fn needsViewport(rules: *const Rules, entry: u32) bool {
     return rules.contextual.len != 0 and rules.viewport_rules.isSet(rules.index.entries[entry].rule);
 }
 
+/// Whether entry `entry` has a contextual application whose value may
+/// need the element's color scheme or the desktop's accent, which a change
+/// of the preferences changes.
+pub fn needsScheme(rules: *const Rules, entry: u32) bool {
+    return rules.contextual.len != 0 and rules.scheme_rules.isSet(rules.index.entries[entry].rule);
+}
+
+/// Whether entry `entry` has a contextual application whose value may
+/// need the size of the window, the element's color scheme or the
+/// desktop's accent.
+pub fn needsEnvironment(rules: *const Rules, entry: u32) bool {
+    return rules.contextual.len != 0 and rules.environment_rules.isSet(rules.index.entries[entry].rule);
+}
+
 /// Whether entry `entry` sets what a record of the element holds.
 pub fn setsRecords(rules: *const Rules, entry: u32) bool {
     return rules.record_rules.isSet(rules.index.entries[entry].rule);
@@ -755,6 +1079,7 @@ fn isRecordProperty(property: Style.Property) bool {
         .padding_top, .padding_right, .padding_bottom, .padding_left => false,
         .background, .gradient, .border_widths, .border_color, .radius, .shadow => false,
         .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => false,
+        .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left => false,
         .color, .font_size, .font_weight, .line_height => false,
         else => true,
     };
@@ -977,6 +1302,11 @@ const Builder = struct {
     /// Whether a custom property's value holds a viewport length, which a
     /// `var()` may take.
     has_viewport_customs: bool = false,
+    scheme_rules: std.bit_set.Dynamic = .{},
+    /// Whether a custom property's value holds a system color or
+    /// `light-dark()`, which a `var()` may take.
+    has_scheme_customs: bool = false,
+    has_control_colors: bool = false,
     record_rules: std.bit_set.Dynamic = .{},
     skipped: std.ArrayList(Skipped) = .empty,
     one_class: ?OneClass = null,
@@ -1015,6 +1345,7 @@ const Builder = struct {
         b.scaled_rules.deinit(b.gpa);
         b.contextual.deinit(b.gpa);
         b.viewport_rules.deinit(b.gpa);
+        b.scheme_rules.deinit(b.gpa);
         b.record_rules.deinit(b.gpa);
         b.starting.deinit(b.gpa);
         b.skipped.deinit(b.gpa);
@@ -1365,10 +1696,13 @@ const Builder = struct {
         @memset(b.custom_runs, .empty);
         b.scaled_rules = try .initEmpty(b.gpa, sheet.rules.len);
         b.viewport_rules = try .initEmpty(b.gpa, sheet.rules.len);
+        b.scheme_rules = try .initEmpty(b.gpa, sheet.rules.len);
         b.record_rules = try .initEmpty(b.gpa, sheet.rules.len);
         for (sheet.declarations) |d| {
             if (d.property != .custom) continue;
-            if (needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .color).contains(.viewport)) b.has_viewport_customs = true;
+            const needs = needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .color);
+            if (needs.contains(.viewport)) b.has_viewport_customs = true;
+            if (needs.contains(.scheme)) b.has_scheme_customs = true;
         }
         for (sheet.rules, 0..) |rule, r| {
             if (b.index.hasDeclarations(@intCast(r))) {
@@ -1387,6 +1721,7 @@ const Builder = struct {
                     if (application.value & scaled_value != 0 or application.value & contextual_value == 0) continue;
                     const needs = b.contextual.items[application.value & ~contextual_value].needs;
                     if (needs.contains(.viewport) or (needs.contains(.customs) and b.has_viewport_customs)) b.viewport_rules.set(r);
+                    if (needs.contains(.scheme) or (needs.contains(.customs) and b.has_scheme_customs)) b.scheme_rules.set(r);
                 }
                 for (b.containers.items[containers_start..]) |application| {
                     if (application.sets_kind or application.sets_contain) b.record_rules.set(r);
@@ -1410,6 +1745,17 @@ const Builder = struct {
         if (!b.is_live[r]) return .{ .skip = .condition };
         if (b.starting.isSet(r)) return .{ .skip = .starting };
         if (d.property == .custom) return .{ .skip = .custom };
+        if (isColorScheme(d)) {
+            const value = b.sheet.tokens[d.value.start..d.value.end];
+            const is_keyword = value.len == 1 and value[0].tag == .ident and Style.Value.keyword(value[0].loc.slice(b.sheet.source)) != null;
+            const is_valid = is_keyword or css_values.hasVar(value, b.sheet.source) or color_scheme.isValid(value, b.sheet.source);
+            return .{ .skip = if (is_valid) .custom else .value };
+        }
+        if (isControlColor(d)) {
+            const is_valid = isValidControlColor(b.sheet.tokens[d.value.start..d.value.end], b.sheet.source);
+            if (is_valid) b.has_control_colors = true;
+            return .{ .skip = if (is_valid) .custom else .value };
+        }
         if (containerOf(b.sheet, d)) |found| return found;
         if (d.property.text()) |name| if (std.mem.eql(u8, name, "all")) {
             // `all` takes only the CSS-wide keywords, and resets every
@@ -1517,6 +1863,7 @@ const Builder = struct {
         for (range.start..range.end) |d| {
             const declaration = b.sheet.declarations[d];
             const order: u22 = @intCast(@min(d, std.math.maxInt(u22)));
+            const first = b.applications.items.len;
             switch (plans[d]) {
                 .skip => |reason| {
                     try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = reason });
@@ -1594,7 +1941,34 @@ const Builder = struct {
                     if (!applied) try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = .context });
                 },
             }
+            try b.markFlow(declaration, first);
         }
+    }
+
+    /// Marks how the applications from `first` on, all of declaration `d`,
+    /// follow the element's direction (`Application.flow`): those of a
+    /// flow-relative property whose sides swap under `rtl`, and the one of
+    /// a `float` or a `clear` whose value names an inline side, after whose
+    /// value goes the side it names under `rtl`.
+    fn markFlow(b: *Builder, d: Sheet.Declaration, first: usize) Allocator.Error!void {
+        const added = b.applications.items[first..];
+        if (added.len == 0) return;
+        const name = d.property.text() orelse return;
+        if (logical.isMirrored(name)) {
+            for (added) |*application| application.flow = .side;
+            return;
+        }
+        if (!logical.isFloatSide(name)) return;
+        const value = b.sheet.tokens[d.value.start..d.value.end];
+        if (value.len != 1 or value[0].tag != .ident or !logical.isInlineSide(value[0].loc.slice(b.sheet.source))) return;
+        const application = &added[0];
+        if (added.len != 1 or application.value != b.values.items.len - 1) return;
+        try b.values.append(b.gpa, switch (b.values.items[application.value]) {
+            .float => |side| .{ .float = if (side == .left) .right else .left },
+            .clear => |side| .{ .clear = if (side == .left) .right else .left },
+            else => return,
+        });
+        application.flow = .value;
     }
 
     /// Appends the application of `property` that `choice` plans, with a
@@ -1651,7 +2025,11 @@ const Builder = struct {
     }
 
     fn addContextual(b: *Builder, property: Style.Property, is_important: bool, order: u22, declaration: u32, needs: Needs, is_shorthand: bool) Allocator.Error!void {
-        try b.contextual.append(b.gpa, .{ .declaration = declaration, .property = property, .needs = needs, .is_shorthand = is_shorthand });
+        // A `var()` may bring a system color or `light-dark()` where a
+        // custom property holds one, so the value needs the scheme.
+        var all = needs;
+        if (b.has_scheme_customs and needs.contains(.customs)) all.insert(.scheme);
+        try b.contextual.append(b.gpa, .{ .declaration = declaration, .property = property, .needs = all, .is_shorthand = is_shorthand });
         try b.applications.append(b.gpa, .{
             .property = property,
             .is_important = is_important,
@@ -1664,6 +2042,48 @@ const Builder = struct {
         return x.declaration < y.declaration;
     }
 };
+
+/// Whether declaration `d` sets `color-scheme` (css-color-adjust-1
+/// §color-scheme-prop). zui keeps no field for it: it inherits, and only
+/// the contextual values beneath it read it, through the scheme they need.
+/// So it goes into `custom_applications` beside the custom properties,
+/// whose maps inherit through views and slots already, and which an
+/// element shares with its siblings only when they are the same. No
+/// `var()` reads it, since its name lacks the two dashes a custom
+/// property's name starts with, and `Styles.schemeOf` reads it.
+pub fn isColorScheme(d: Sheet.Declaration) bool {
+    const name = d.property.text() orelse return false;
+    return std.mem.eql(u8, name, "color-scheme");
+}
+
+/// Whether declaration `d` sets `caret-color` or `accent-color` (css-ui-4
+/// §caret-color, §widget-accent). zui keeps no field for either: each
+/// inherits, and only a control reads it, the text field its caret and its
+/// selection, when it shows them (`Styles.controlColorsOf`). So each goes
+/// with the custom properties, as `color-scheme` does (`isColorScheme`).
+pub fn isControlColor(d: Sheet.Declaration) bool {
+    const name = d.property.text() orelse return false;
+    return std.mem.eql(u8, name, "caret-color") or std.mem.eql(u8, name, "accent-color");
+}
+
+/// Whether `tokens` are a value `caret-color` or `accent-color` takes:
+/// `auto`, a CSS-wide keyword, a color, or a value with a `var()`, which
+/// its element decides.
+fn isValidControlColor(tokens: []const tokenizer.Token, source: []const u8) bool {
+    var start: usize = 0;
+    var end = tokens.len;
+    while (start < end and tokens[start].tag == .whitespace) start += 1;
+    while (end > start and tokens[end - 1].tag == .whitespace) end -= 1;
+    const value = tokens[start..end];
+    if (value.len == 1 and value[0].tag == .ident) {
+        const word = value[0].loc.slice(source);
+        if (Style.Value.keyword(word) != null or tokenizer.eqlKeyword(word, "auto")) return true;
+    }
+    if (css_values.hasVar(value, source)) return true;
+    var reader: css_values.Reader = .{ .tokens = value, .source = source };
+    _ = css_color.parse(&reader, .{}) orelse return false;
+    return reader.isEnd();
+}
 
 /// What a declaration of `container-type`, `container-name`, `container`
 /// or `contain` says, or null for a declaration of another property. A
@@ -1808,6 +2228,7 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .border_right_width => .{ .length = (box.border.widths orelse return null).right },
         .border_bottom_width => .{ .length = (box.border.widths orelse return null).bottom },
         .border_left_width => .{ .length = (box.border.widths orelse return null).left },
+        inline .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left => |tag| .{ .length = @field(box.radius orelse return null, @tagName(tag)["radius_".len..]) },
         inline else => |tag| {
             const name = @tagName(tag);
             const T = Style.FieldOf(tag);
