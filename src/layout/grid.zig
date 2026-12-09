@@ -91,13 +91,18 @@ pub const Length = union(enum) {
     /// `calc(50% - 20px)`.
     mixed: Mixed,
     /// For an item's size and its limits alone: its min-content size, its
-    /// max-content size, and its max-content size no larger than its area
-    /// and no smaller than its min-content size (css-sizing-3 §3.2).
+    /// max-content size, and its max-content size no larger than a limit
+    /// and no smaller than its min-content size (css-sizing-3 §3.2). The
+    /// limit is a fraction of the item's area and a length, and an
+    /// infinite length stands for the keyword `fit-content` alone, whose
+    /// limit is the room the area leaves the item.
     min_content,
     max_content,
-    fit_content,
+    fit_content: Mixed,
 
     pub const zero: Length = .{ .fixed = 0 };
+    /// `fit-content` with no limit of its own.
+    pub const fit_content_stretch: Length = .{ .fit_content = .{ .percent = 0, .px = inf } };
 
     /// A fraction of a length and what it adds.
     pub const Mixed = struct { percent: f32, px: f32 };
@@ -119,15 +124,23 @@ pub const Length = union(enum) {
     }
 
     /// What a size of content comes to for an item whose min-content and
-    /// max-content sizes are `content`, in an area that leaves it `room`,
-    /// or null for any other length.
-    fn ofContent(length: Length, content: [2]f32, room: f32) ?f32 {
+    /// max-content sizes are `content`, in an area `area` long, or null
+    /// where it is not known, that leaves it `room`, or null for any other
+    /// length. `fit-content(L)` puts its limit where the room would be,
+    /// and a limit with a fraction of an area not yet known is the room.
+    fn ofContent(length: Length, content: [2]f32, area: ?f32, room: f32) ?f32 {
         return switch (length) {
             .min_content => content[0],
             .max_content => content[1],
-            .fit_content => @min(content[1], @max(content[0], room)),
+            .fit_content => |limit| @min(content[1], @max(content[0], limitOf(limit, area, room))),
             .auto, .fixed, .percent, .mixed => null,
         };
+    }
+
+    fn limitOf(limit: Mixed, area: ?f32, room: f32) f32 {
+        if (!std.math.isFinite(limit.px)) return room;
+        if (limit.percent == 0) return limit.px;
+        return if (area) |known| limit.percent * known + limit.px else room;
     }
 };
 
@@ -472,6 +485,17 @@ pub const Item = struct {
         return switch (axis) {
             .horizontal => item.column,
             .vertical => item.row,
+        };
+    }
+
+    /// Whether its content gives it its size along `axis`, so that padding
+    /// it takes once its area is known makes it larger: a size of content,
+    /// or `auto` where it does not stretch.
+    pub fn isContentSized(item: *const Item, axis: Axis, template: *const Template) bool {
+        return switch (item.size(axis)) {
+            .min_content, .max_content, .fit_content => true,
+            .auto => item.alignment(axis, template) != .stretch or item.margin.start(axis) == .auto or item.margin.end(axis) == .auto,
+            .fixed, .percent, .mixed => false,
         };
     }
 
@@ -974,6 +998,12 @@ pub const Layout = struct {
     pub fn itemRect(layout: *const Layout, index: usize) Rect {
         const placed = &layout.view[index];
         return .{ .x = placed.offset[0], .y = placed.offset[1], .w = placed.size[0], .h = placed.size[1] };
+    }
+
+    /// The width of the area of item `index`, once `arrange` placed the
+    /// columns: the containing block of the item (§grid-item-sizing).
+    pub fn areaWidth(layout: *const Layout, index: usize) f32 {
+        return layout.view[index].area[0];
     }
 
     /// Lays out a grid container whose content box has a size along each
@@ -2051,13 +2081,15 @@ pub const Layout = struct {
         const content = placed.content[index];
         // A size of content contributes as such under either constraint,
         // and `fit-content` as `auto` does.
+        // A limit of its own makes `fit-content` a size too.
         const preferred = item.size(axis).resolve(null) orelse switch (item.size(axis)) {
             .min_content => content[0],
             .max_content => content[1],
+            .fit_content => |limit| if (std.math.isFinite(limit.px) and limit.percent == 0) @min(content[1], @max(content[0], limit.px)) else null,
             else => null,
         };
-        const least = item.minimum(axis).resolve(0) orelse item.minimum(axis).ofContent(content, content[1]) orelse 0;
-        const most = item.maximum(axis).resolve(null) orelse item.maximum(axis).ofContent(content, content[1]) orelse inf;
+        const least = item.minimum(axis).resolve(0) orelse item.minimum(axis).ofContent(content, null, content[1]) orelse 0;
+        const most = item.maximum(axis).resolve(null) orelse item.maximum(axis).ofContent(content, null, content[1]) orelse inf;
         const min_content = clampSize(preferred orelse content[0], least, most) + margins;
         const max_content = clampSize(preferred orelse content[1], least, most) + margins;
         const minimum = if (preferred != null)
@@ -2782,7 +2814,7 @@ pub const Layout = struct {
         const content = placed.content[index];
         const least = switch (item.minimum(axis)) {
             .fixed, .percent, .mixed => item.minimum(axis).resolve(area).?,
-            .min_content, .max_content, .fit_content => item.minimum(axis).ofContent(content, room).?,
+            .min_content, .max_content, .fit_content => item.minimum(axis).ofContent(content, area, room).?,
             // Only a percent size or maximum, or a percent margin inside
             // fixed tracks, make it depend on the area.
             .auto => if (item.size(axis).isShare() or item.maximum(axis).isShare() or hasPercentMargin(item, axis))
@@ -2790,8 +2822,8 @@ pub const Layout = struct {
             else
                 placed.automatic[index],
         };
-        const most = item.maximum(axis).resolve(area) orelse item.maximum(axis).ofContent(content, room) orelse inf;
-        const preferred = item.size(axis).resolve(area) orelse item.size(axis).ofContent(content, room) orelse
+        const most = item.maximum(axis).resolve(area) orelse item.maximum(axis).ofContent(content, area, room) orelse inf;
+        const preferred = item.size(axis).resolve(area) orelse item.size(axis).ofContent(content, area, room) orelse
             if (alignment == .stretch and !is_auto_margin)
                 room
             else
@@ -3082,8 +3114,8 @@ fn hashLength(hasher: *std.hash.Wyhash, length: Length) void {
     hasher.update(&.{@backingInt(length)});
     switch (length) {
         .fixed, .percent => |value| hasher.update(std.mem.asBytes(&value)),
-        .mixed => |mixed| hasher.update(std.mem.asBytes(&[2]f32{ mixed.percent, mixed.px })),
-        .auto, .min_content, .max_content, .fit_content => {},
+        .mixed, .fit_content => |mixed| hasher.update(std.mem.asBytes(&[2]f32{ mixed.percent, mixed.px })),
+        .auto, .min_content, .max_content => {},
     }
 }
 

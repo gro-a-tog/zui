@@ -1514,10 +1514,16 @@ pub fn eqlKept(tape: *const Tape, spare: *const Tape) bool {
             if (@field(tape, name).items.len != @field(spare, name).items.len) return false;
         }
     }
+    // Layout wrote the shares of padding into what it laid out last.
+    const is_shared = if (tape.layout_scratch) |scratch| scratch.has_padding_share else false;
     inline for (@typeInfo(Element).@"struct".field_names) |name| {
         if (comptime std.mem.eql(u8, name, "paint") or isWritten(Element, name)) continue;
         const column = @field(std.MultiArrayList(Element).Field, name);
-        if (!eqlItems(@FieldType(Element, name), nodes.items(column), kept.items(column))) return false;
+        const is_same = if (comptime std.mem.eql(u8, name, "layout")) (if (is_shared)
+            eqlSharedLayouts(nodes.items(.layout), kept.items(.layout), spare.rare_layouts.items)
+        else
+            eqlItems(Layout, nodes.items(.layout), kept.items(.layout))) else eqlItems(@FieldType(Element, name), nodes.items(column), kept.items(column));
+        if (!is_same) return false;
     }
     inline for (info.field_names, info.field_types) |name, Field| {
         if (comptime !isSpared(name) or isLazy(name)) continue;
@@ -1543,6 +1549,31 @@ pub fn eqlKept(tape: *const Tape, spare: *const Tape) bool {
         if (!eqlItems(u8, tape.values.items, spare.values.items)) return false;
     }
     return eqlPaths(tape, spare) and Decorations.eqlDrawn(tape.decorations, spare.decorations, tape.decors.items);
+}
+
+/// Whether `layouts`, which a render declared, are `kept`, into which the
+/// layout before wrote what the shares of padding of `records` added, as
+/// `resolvePadding` of layout.zig adds them to what a body declared, so
+/// that a tape with a share is kept as any other is. The records go in the
+/// order of their elements.
+fn eqlSharedLayouts(layouts: []const Layout, kept: []const Layout, records: []const RareLayout) bool {
+    if (layouts.len != kept.len) return false;
+    var next: usize = 0;
+    for (layouts, kept, 0..) |layout, held, n| {
+        var declared = layout;
+        while (next < records.len and records[next].node < n) next += 1;
+        if (next < records.len and records[next].node == n and records[next].has_padding_share) {
+            const added = records[next].padding_added;
+            declared.padding = .{
+                .top = declared.padding.top + added.top,
+                .right = declared.padding.right + added.right,
+                .bottom = declared.padding.bottom + added.bottom,
+                .left = declared.padding.left + added.left,
+            };
+        }
+        if (!eqlItems(Layout, &.{declared}, &.{held})) return false;
+    }
+    return true;
 }
 
 /// Whether the paths that the decors of `a` and `b` draw are the same. The
@@ -1785,6 +1816,23 @@ pub const LayoutScratch = struct {
     /// What layout and paint keep for the tables, or null for a tape that
     /// never laid one out.
     tables: ?*css_table.Scratch = null,
+    /// Written by layout: the largest main size of each flex item whose
+    /// maximum along its container's direction is a size of content, which
+    /// only a measure finds, so that the sharing of free space, which
+    /// measures nothing, can read it. A container takes away what its
+    /// items noted once it has shared out its lines, as a stack.
+    content_maxima: std.ArrayList(ContentMaximum) = .empty,
+    /// Written by layout: whether an element measured in this layout has a
+    /// limit that is a size of content, so that a flex container looks
+    /// for maxima to note only on a tape that has one.
+    has_content_limit: bool = false,
+    /// Written by the positioned layout: the width a share of the root's
+    /// padding is of while it lays out an element out of flow, which lays
+    /// out in the room its insets leave though its padding is of its
+    /// containing block (CSS 2.2 §8.4), or null where it is the space's
+    /// width. Kept here rather than in `layout.Space`, whose field every
+    /// view's layout paid to fill.
+    padding_basis: ?f32 = null,
     /// Written by layout: whether a flex or a grid container of the last
     /// layout has items that their `order` moves, which paint follows too.
     is_ordered: bool = false,
@@ -1793,8 +1841,12 @@ pub const LayoutScratch = struct {
     /// copy of a tape then hands back with its rectangles.
     has_padding_share: bool = false,
 
+    /// A flex item and its largest main size.
+    pub const ContentMaximum = struct { node: u32, size: f32 };
+
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
+        scratch.content_maxima.deinit(gpa);
         scratch.flexbox_index.deinit(gpa);
         scratch.grid_index.deinit(gpa);
         scratch.lengths.deinit(gpa);

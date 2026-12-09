@@ -355,6 +355,9 @@ pub const Sticky = struct {
     /// space its view lays out in is its scrollport.
     clip: u32,
     inset: style.Inset,
+    /// What each `percent` inset adds, as `style.Lengths.inset` keeps a
+    /// `calc()` of a length and a percentage.
+    offsets: geometry.Edges = .{},
     /// Its border box as it lies in flow, in the view's coordinates.
     rect: Rect,
     /// Its parent's content box, which it does not leave.
@@ -366,21 +369,23 @@ pub const Sticky = struct {
     /// inset is of the scrollport. Where `top` and `bottom` would both move
     /// it, `top` wins, and `left` wins over `right`.
     pub fn offset(sticky: Sticky, port: Rect, scroll: Point, scale: f32) Point {
-        const x = shift(sticky.inset.left, sticky.inset.right, port.x, port.w, sticky.rect.x - scroll.x, sticky.rect.w, sticky.rect.x, sticky.bounds.x, sticky.bounds.w);
-        const y = shift(sticky.inset.top, sticky.inset.bottom, port.y, port.h, sticky.rect.y - scroll.y, sticky.rect.h, sticky.rect.y, sticky.bounds.y, sticky.bounds.h);
+        const x = shift(.{ sticky.inset.left, sticky.inset.right }, .{ sticky.offsets.left, sticky.offsets.right }, port.x, port.w, sticky.rect.x - scroll.x, sticky.rect.w, sticky.rect.x, sticky.bounds.x, sticky.bounds.w);
+        const y = shift(.{ sticky.inset.top, sticky.inset.bottom }, .{ sticky.offsets.top, sticky.offsets.bottom }, port.y, port.h, sticky.rect.y - scroll.y, sticky.rect.h, sticky.rect.y, sticky.bounds.y, sticky.bounds.h);
         return .{ .x = @round(x * scale) / scale, .y = @round(y * scale) / scale };
     }
 
-    /// The offset along one axis: `seen` is where the element's leading
+    /// The offset along one axis from its leading and trailing insets and
+    /// what a percent of each adds: `seen` is where the element's leading
     /// edge shows, `start` where it lies in flow, and the bounds are its
     /// parent's content box.
-    fn shift(leading: style.Length, trailing: style.Length, port_start: f32, port_size: f32, seen: f32, size: f32, start: f32, bounds_start: f32, bounds_size: f32) f32 {
+    fn shift(insets: [2]style.Length, offsets: [2]f32, port_start: f32, port_size: f32, seen: f32, size: f32, start: f32, bounds_start: f32, bounds_size: f32) f32 {
+        const leading, const trailing = insets;
         var moved: f32 = 0;
-        if (resolveLength(trailing, 0, port_size)) |inset| {
+        if (resolveLength(trailing, offsets[1], port_size)) |inset| {
             const room = (port_start + port_size - inset) - (seen + size);
             moved = @max(@min(room, 0), @min(bounds_start - start, 0));
         }
-        if (resolveLength(leading, 0, port_size)) |inset| {
+        if (resolveLength(leading, offsets[0], port_size)) |inset| {
             const room = (port_start + inset) - seen;
             moved = @min(@max(room, moved), @max(bounds_start + bounds_size - (start + size), moved));
         }
@@ -869,6 +874,9 @@ fn placeOut(
     root.width = across.sizing;
     root.height = down.sizing;
     const room: layout.Space = .{ .width = across.space, .height = down.space, .scale = space.scale };
+    const layout_scratch = tape.layout_scratch.?;
+    layout_scratch.padding_basis = cb.w;
+    defer layout_scratch.padding_basis = null;
     _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{});
     // A width that shrinks to fit is the content's, bounded by the room the
     // insets leave but never narrower than the content's least width (CSS
@@ -1197,6 +1205,7 @@ fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
             .node = n,
             .clip = clip,
             .inset = record.inset,
+            .offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).inset,
             .rect = rects[n],
             .bounds = bounds,
         });
@@ -3379,4 +3388,61 @@ test Sticky {
     const low: Sticky = .{ .node = 1, .clip = 0, .inset = .{ .bottom = fixed(0) }, .rect = .{ .y = 150, .w = 50, .h = 20 }, .bounds = .{ .y = 120, .w = 50, .h = 60 } };
     try testing.expectEqual(Point{ .y = -30 }, low.offset(port, .{}, 1));
     try testing.expectEqual(Point{ .y = -20 }, low.offset(port, .{ .y = 50 }, 1));
+}
+
+/// A scroll container 100 high whose sticky header keeps `calc(10% + 5px)`
+/// of the scrollport above it.
+const SummedHeader = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *SummedHeader, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const list = ui.open(.{ .id = .named("list"), .width = .fill, .height = .{ .fixed = 100 }, .scroll = .vertical });
+        defer ui.close(list);
+        for (0..2) |i| declare(ui, .{ .id = .index(i), .width = .fill, .height = .{ .fixed = 30 }, .background = blue });
+        declare(ui, .{ .width = .fill, .height = .{ .fixed = 20 }, .position = .sticky, .inset = &.{ .top = .{ .percent = 0.1 } }, .lengths = &.{ .inset = .{ .top = 5 } }, .background = red });
+        for (2..10) |i| declare(ui, .{ .id = .index(i), .width = .fill, .height = .{ .fixed = 30 }, .background = green });
+    }
+};
+
+test "a sticky inset of a sum keeps both its length and its percent of the scrollport (css-position-3 3.4, css-values-4 §10.9)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(SummedHeader, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    try driver.scroll(.{ .id = .named("list") }, .{ .y = 100 });
+    const placed = try driver.window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(placed);
+    // The header lies at 60 in flow, and scrolled by 100 it stays 10% of
+    // 100 and 5 more below the scrollport's top.
+    try testing.expectEqual(red, placed[placed.len - 1].record.color);
+    try testing.expectEqual(Rect{ .y = 15, .w = 200, .h = 20 }, placed[placed.len - 1].shown());
+}
+
+/// An element 200 wide holds an absolutely positioned element with both
+/// insets and a padding of 10% on each side.
+const SharedPadding = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *SharedPadding, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const block = ui.open(sized(200, 80, gray, .{ .position = .relative }));
+        defer ui.close(block);
+        const out = ui.open(.{ .id = .named("out"), .position = .absolute, .inset = &.{ .left = fixed(10), .right = fixed(30), .top = fixed(0) }, .lengths = &.{ .padding = .{ .left = 0.1 } }, .background = red });
+        defer ui.close(out);
+        declare(ui, .{ .id = .named("inside"), .width = .fill, .height = .{ .fixed = 10 }, .background = blue });
+    }
+};
+
+test "a share of the padding of an absolutely positioned element with both insets is of its containing block (CSS 2.2 §8.4, §10.3.7)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(SharedPadding, .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    // The insets leave it 160 across, and its padding is 10% of the
+    // containing block's 200, not of the 160.
+    const out = (try driver.find(.{ .id = .named("out") })).rect;
+    try testing.expectEqual(Rect{ .x = 10, .w = 160, .h = 10 }, out);
+    const child = (try driver.find(.{ .id = .named("inside") })).rect;
+    try testing.expectEqual(Rect{ .x = 30, .w = 140, .h = 10 }, child);
 }

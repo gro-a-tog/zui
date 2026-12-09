@@ -1309,15 +1309,38 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
             return text_element.measureAround(leaf.system, leaf.core.gpa, leaf.tape, leaf.payloads[n], n, leaf.core.scene.scale, leaf.core.frame, width, around);
         }
 
-        /// Where the baselines of a text lie at a content box `width`
-        /// wide, as `layout.run` asks a context for them. A slot reports
-        /// none, so its view's bottom edge is its baseline.
+        /// Where the baselines of a text, or of the view a slot mounts, lie
+        /// at a content box `width` wide, as `layout.run` asks a context
+        /// for them.
         pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?layout.Baselines {
             const n = @backingInt(node);
             return switch (leaf.kinds[n]) {
                 .text => text_element.baselines(leaf.system, leaf.tape, leaf.payloads[n], leaf.core.scene.scale, leaf.core.frame, width),
-                .box, .icon, .slot => null,
+                .slot => leaf.viewBaselines(leaf.payloads[n], width),
+                .box, .icon => null,
             };
+        }
+
+        /// The baselines of view `index` in a slot whose content box is
+        /// `width` wide, from where its last layout put its elements, as
+        /// css-align-3 section 9.1 takes those of a box from its content.
+        /// Null when that layout was at another width, so that the view's
+        /// bottom edge is its baseline.
+        fn viewBaselines(leaf: @This(), index: u32, width: f32) ?layout.Baselines {
+            const views = leaf.views;
+            const marks = views.items(.dirty)[index];
+            if (marks.layout or (marks.takes_width and views.items(.space)[index].width != width)) return null;
+            const tape = &views.items(.tape)[index];
+            const nodes = tape.nodes.slice();
+            const inner: @This() = .{
+                .core = leaf.core,
+                .system = leaf.system,
+                .views = views,
+                .tape = tape,
+                .kinds = nodes.items(.kind),
+                .payloads = nodes.items(.payload),
+            };
+            return layout.laidOutBaselines(tape, inner);
         }
 
         /// What a `fixed` element of the view is placed against, as
@@ -3678,6 +3701,53 @@ test "texts in a row stand on their first baselines, and a box on its first text
         try testing.expectEqual(baselines[1], baselines[0]);
         try testing.expectEqual(baselines[1], baselines[2]);
     }
+}
+
+/// A row on its first baselines that holds a text at 16 and a slot whose
+/// view holds a text at 16 below a padding of 10, and then one whose view
+/// holds an empty box 30 high.
+const SlotBaselined = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *SlotBaselined, ui: *Ui, _: Props) !void {
+        const row = ui.open(.{ .direction = .row, .width = .fill, .align_cross = .baseline });
+        defer ui.close(row);
+        ui.write("ab", .{ .size = 16 });
+        _ = ui.mount(Padded, .{}, .{});
+        _ = ui.mount(Empty, .{}, .{});
+    }
+
+    const Padded = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Padded, ui: *Ui, _: Padded.Props) !void {
+            const box = ui.open(.{ .padding = .{ .top = 10 } });
+            defer ui.close(box);
+            ui.write("cd", .{ .size = 16 });
+        }
+    };
+
+    const Empty = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Empty, ui: *Ui, _: Empty.Props) !void {
+            ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 30 } }));
+        }
+    };
+};
+
+test "a slot in a row stands on the first baseline of its view's content, and on its bottom edge where that has none (css-align-3 §9.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, SlotBaselined, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    defer window.deinit();
+    try window.frame();
+    const nodes = window.core.tapeOf(0).nodes.slice();
+    const rects = nodes.items(.rect);
+    // The view's text has its baseline 10 + 12 below the slot's top, and
+    // the empty view its bottom edge 30 below it, which the row's text
+    // and the padded slot meet.
+    try testing.expectEqual(18, rects[1].y);
+    try testing.expectEqual(8, rects[2].y);
+    try testing.expectEqual(0, rects[3].y);
 }
 
 /// A grid of three columns that share 98 pixels, each holding a text of

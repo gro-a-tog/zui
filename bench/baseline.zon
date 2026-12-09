@@ -16,7 +16,7 @@
         .{ .name = "grid large one-cell plain", .instructions_per_frame = 103860 },
         .{ .name = "grid large scroll styled", .instructions_per_frame = 1710 },
         .{ .name = "grid large scroll plain", .instructions_per_frame = 1710 },
-        .{ .name = "table inside", .instructions_per_frame = 31565 },
+        .{ .name = "table inside", .instructions_per_frame = 31543 },
         .{ .name = "table past", .instructions_per_frame = 115593 },
         .{ .name = "paragraph cold", .instructions_per_frame = 4302234 },
         .{ .name = "paragraph warm", .instructions_per_frame = 1173841 },

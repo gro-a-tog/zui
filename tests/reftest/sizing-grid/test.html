@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A grid item's containing block is its area, so a padding of 10% is of
+   the area's width on every side, not of the grid's (css-grid-2 §5.2, CSS
+   2.2 §8.4), whether the item stretches or fits its content. */
+.page { padding: 10px; gap: 10px }
+.grid { display: grid; grid-template-columns: 100px 200px; gap: 4px; align-items: stretch; background-color: #e2e8f0 }
+.start { justify-items: start; align-items: start }
+.cell { padding: 10%; background-color: #fca5a5 }
+.left { padding-left: 10%; background-color: #86efac }
+.box { width: 20px; height: 12px; background-color: #6366f1 }
+</style>
+<div class="page">
+<div class="grid"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div>
+<div class="grid start"><div class="left"><div class="box"></div></div><div class="left"><div class="box"></div></div><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div>
+</div>
