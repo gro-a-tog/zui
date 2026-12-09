@@ -2314,7 +2314,7 @@ pub fn Window(comptime Backend: type) type {
             window.core.scene.animations.now = now;
             field.blinkCaret(&window.core);
             if (window.core.after_paint.has_bars) scrollbar.tick(&window.core);
-            if (window.core.pointer.held != null or window.core.autoscrolling.last != null) autoscroll.step(&window.core);
+            if (window.core.pointer.held != null or window.core.autoscrolling.last != null) try autoscroll.step(&window.core);
         }
 
         /// Runs the views that asked to run at the next frame, and moves
