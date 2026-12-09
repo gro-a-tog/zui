@@ -3679,7 +3679,7 @@ const Wrapped = struct {
     pub const Props = struct {};
 
     pub fn render(_: *Wrapped, ui: *Ui, _: Props) !void {
-        const page = ui.open(.{ .width = .fill, .height = .fill });
+        const page = ui.open(.{ .width = .fill, .height = .fill, .classes = &.{.named("page")} });
         defer ui.close(page);
         const swatch = ui.open(.{ .id = .named("swatch"), .classes = &.{.named("swatch")} });
         defer ui.close(swatch);
@@ -3700,13 +3700,21 @@ test "a sheet's keyframe that shows a size of content lays the element out at it
     // The least is the wider box, and the most both in a row.
     inline for (.{ .{ "min-content", 60 }, .{ "max-content", 100 } }) |size| {
         // A quarter of the way in, the width, which is discrete here, shows
-        // its first keyframe, on a swatch whose own fixed width gives it no
-        // rare layout record.
+        // its first keyframe, on a swatch that wraps its row.
         const animated = try wrappedWidth("@keyframes size { from { width: " ++ size[0] ++ "; } to { width: 300px; } }\n" ++
             ".swatch { flex-direction: row; flex-wrap: wrap; height: 50px; width: 10px; animation: size 4s linear -1s paused; }");
         try testing.expectEqual(@as(f32, size[1]), animated);
         try testing.expectEqual(animated, try wrappedWidth(".swatch { flex-direction: row; flex-wrap: wrap; height: 50px; width: " ++ size[0] ++ "; }"));
     }
+    // A swatch that nothing else gives a rare layout record takes one from
+    // the take-in, without which layout would lay it out as auto, which
+    // the page's column stretches as wide as the page.
+    const page = ".page { flex-direction: column; align-items: stretch; }\n";
+    try testing.expectEqual(@as(f32, 320), try wrappedWidth(page ++ ".swatch { height: 50px; }"));
+    const alone = try wrappedWidth(page ++ "@keyframes size { from { width: max-content; } to { width: 300px; } }\n" ++
+        ".swatch { height: 50px; width: 10px; animation: size 4s linear -1s paused; }");
+    try testing.expectEqual(try wrappedWidth(page ++ ".swatch { height: 50px; width: max-content; }"), alone);
+    try testing.expect(alone < 300);
 }
 
 test "each side of an inset moves on its own: one that turns to or from auto jumps, the others move, and a change back reverses them (css-position-3 §3.1)" {
