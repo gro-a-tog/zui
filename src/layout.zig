@@ -428,13 +428,22 @@ const Columns = struct {
         return if (flexbox.lengths == Tape.RareLayout.none) &no_lengths else &columns.lengths[flexbox.lengths];
     }
 
-    /// The margin of `flexbox` on `side`, as `resolveMargin` resolves it
-    /// with the offset its lengths hold for that side.
+    /// The margin of `flexbox` on `side` in logical pixels, where a percent
+    /// is of `basis`, which is null while it is not known, and adds the
+    /// offset its lengths hold for that side, as css-values-4 §10.9
+    /// resolves `calc(10% + 4px)`, and an `auto` margin is `auto`. One
+    /// switch tests the tag, where a test for a percent before it cost
+    /// sheet apply 0.7% more, since a flex item asks for its margins in
+    /// every step of its layout.
     fn marginOn(columns: Columns, flexbox: *const Tape.RareLayout, comptime side: Side, basis: ?f32, auto: f32) f32 {
-        const length = @field(flexbox.margin, @tagName(side));
-        // Only a percent adds an offset, so only one looks for it.
-        const offset = if (length == .percent) @field(columns.lengthsOf(flexbox).margin, @tagName(side)) else 0;
-        return resolveMargin(length, offset, basis, auto);
+        return switch (@field(flexbox.margin, @tagName(side))) {
+            .auto => auto,
+            .fixed => |value| value,
+            // Only a percent adds an offset, so only one looks for it.
+            .percent => |fraction| (if (basis) |known| fraction * known else 0) + @field(columns.lengthsOf(flexbox).margin, @tagName(side)),
+            // A margin never holds a size of content.
+            .min_content, .max_content, .fit_content => 0,
+        };
     }
 
     /// `value` between the minimum and the maximum that `flexbox` declares
@@ -709,19 +718,6 @@ const Axis = enum {
 
 /// A side of a box.
 const Side = enum { top, right, bottom, left };
-
-/// A margin in logical pixels, where a percent is of `basis`, which is
-/// null while it is not known, and adds `offset`, as css-values-4 §10.9
-/// resolves `calc(10% + 4px)`, and an `auto` margin is `auto`.
-fn resolveMargin(length: style.Length, offset: f32, basis: ?f32, auto: f32) f32 {
-    return switch (length) {
-        .auto => auto,
-        .fixed => |value| value,
-        .percent => |fraction| if (basis) |known| fraction * known + offset else offset,
-        // A margin never holds a size of content.
-        .min_content, .max_content, .fit_content => 0,
-    };
-}
 
 /// A minimum or a maximum in logical pixels: `otherwise` for `auto`, and
 /// for a percent of a `basis` that is not known. `offset` is what a percent
@@ -1003,7 +999,10 @@ fn Pass(
         /// The extent of element `i`, which declared a flexbox, from
         /// `extent`, which its size alone gives: with `box_sizing`, the
         /// aspect ratio and the limits that do not need the parent.
-        fn ownExtent(pass: Self, comptime axis: Axis, i: usize, extent: f32) f32 {
+        /// Inline, as `crossSize` is: LLVM inlined it until the arms of the
+        /// sizes of content made it larger, and then its call cost sheet
+        /// apply 0.2% more than its body.
+        inline fn ownExtent(pass: Self, comptime axis: Axis, i: usize, extent: f32) f32 {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(i);
             const layout = &columns.layout[i];
