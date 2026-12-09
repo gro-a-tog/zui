@@ -55,12 +55,16 @@ const Fixture = struct {
     state: State = .{},
     driver: *Harness.Driver = undefined,
     session: *Session = undefined,
+    /// The window that shows the panel, as the app opens it.
+    panel: *Harness.Driver = undefined,
 
     fn open(fixture: *Fixture, options: Session.Options, core_options: Core.Options) !void {
         fixture.harness = .init(testing.allocator, testing.io, .{});
         errdefer fixture.harness.deinit();
         fixture.driver = try fixture.harness.openWindow(Page, .{ .state = &fixture.state }, core_options);
         fixture.session = try .create(testing.allocator, testing.io, &fixture.driver.window.core, options);
+        fixture.panel = try fixture.harness.openWindow(Session.Panel, .{ .session = fixture.session }, .{});
+        fixture.session.showPanel(&fixture.panel.window.core);
     }
 
     fn deinit(fixture: *Fixture) void {
@@ -78,9 +82,10 @@ const Fixture = struct {
     fn frames(fixture: *Fixture) !void {
         const window = &fixture.driver.window;
         var count: u32 = 0;
-        while (window.needsFrame() or fixture.session.needsFrame()) : (count += 1) {
+        while (window.needsFrame() or fixture.session.needsFrame() or fixture.panel.window.needsFrame()) : (count += 1) {
             if (count == Harness.max_frames) return error.FrameLoop;
             try window.frameInspected(fixture.session);
+            try fixture.panel.window.frame();
         }
     }
 
@@ -103,7 +108,7 @@ const Fixture = struct {
 
     /// Whether a text of the panel holds `needle`.
     fn panelShows(fixture: *const Fixture, needle: []const u8) bool {
-        const panel = &fixture.session.panel;
+        const panel = &fixture.panel.window.core;
         const views = panel.views.slice();
         for (0..views.len) |index| {
             const tape = &views.items(.tape)[index];
@@ -115,7 +120,7 @@ const Fixture = struct {
     }
 
     fn printPanel(fixture: *const Fixture) void {
-        const panel = &fixture.session.panel;
+        const panel = &fixture.panel.window.core;
         const views = panel.views.slice();
         for (0..views.len) |index| {
             const tape = &views.items(.tape)[index];
