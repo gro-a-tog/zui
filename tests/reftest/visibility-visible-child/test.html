@@ -11,11 +11,16 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 <style id="sheet">
 /* A hidden element hands its visibility down: a child that asks for
    visible shows, in its place inside the hidden parent's padding, and one
-   that asks for nothing stays hidden. */
-.page { padding: 10px; gap: 10px; flex-direction: row }
+   that asks for nothing stays hidden. The second line holds the children
+   in a view mounted in the hidden element, and two levels down in a view
+   that view mounts, which hide and show the same way. */
+.page { padding: 10px; gap: 10px }
+.line { gap: 10px; flex-direction: row }
 .outer { padding: 10px; gap: 8px; flex-direction: row; background-color: #fde68a; border: 2px solid #b45309; visibility: hidden }
+.row { gap: 8px; flex-direction: row; background-color: #bfdbfe }
 .shown { width: 40px; height: 40px; background-color: #16a34a; visibility: visible }
 .plain { width: 40px; height: 40px; background-color: #dc2626 }
+.deep { width: 30px; height: 30px; background-color: #0891b2; visibility: visible }
 .marker { width: 20px; height: 60px; background-color: #6366f1 }
 </style>
-<div class="page"><div class="marker"></div><div class="outer"><div class="plain"></div><div class="shown"></div><div class="plain"></div></div><div class="marker"></div></div>
+<div class="page"><div class="line"><div class="marker"></div><div class="outer"><div class="plain"></div><div class="shown"></div><div class="plain"></div></div><div class="marker"></div></div><div class="line"><div class="marker"></div><div class="outer"><div class="panel"><div class="row"><div class="plain"></div><div class="shown"></div><div class="plain"></div><div class="leaf"><div class="deep"></div></div></div></div></div><div class="marker"></div></div></div>

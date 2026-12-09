@@ -192,9 +192,9 @@ pub fn move(core: *Core, direction: Direction) void {
     const scope: ?Layer.Holder = if (focused) |found| scopeOf(core, found) else null;
     // The first walk finds where the focused element stands, and the second
     // the elements around it.
-    var find: Walk = .{ .views = core.views.slice(), .current = current };
+    var find: Walk = .{ .views = core.views.slice(), .hiding = &core.scene.hiding, .current = current };
     find.visitScope(scope);
-    var walk: Walk = .{ .views = core.views.slice(), .current = current, .place = find.place };
+    var walk: Walk = .{ .views = core.views.slice(), .hiding = &core.scene.hiding, .current = current, .place = find.place };
     walk.visitScope(scope);
     const to = switch (direction) {
         .next => if (walk.place != null) walk.after orelse walk.first else walk.first,
@@ -223,7 +223,7 @@ fn scopeOf(core: *const Core, at: hit.Hit) ?Layer.Holder {
 /// of view `index`, the views mounted inside it included, or null when
 /// none is.
 pub fn firstInside(core: *const Core, index: u32, node: u32) ?Ref {
-    var walk: Walk = .{ .views = core.views.slice(), .current = null, .by_declaration = true };
+    var walk: Walk = .{ .views = core.views.slice(), .hiding = &core.scene.hiding, .current = null, .by_declaration = true };
     walk.visitInside(index, node);
     return if (walk.first) |first| first.ref else null;
 }
@@ -276,6 +276,8 @@ fn reveal(core: *Core, at: hit.Hit) void {
 /// it, so that the focus goes on from there.
 const Walk = struct {
     views: std.MultiArrayList(view.Record).Slice,
+    /// What the last paint found that each view inherits of `visibility`.
+    hiding: *const visibility.Scratch,
     current: ?Tape.Key,
     /// Where the focused element stands, once a walk has found it.
     place: ?u64 = null,
@@ -324,15 +326,18 @@ const Walk = struct {
         const targets = tape.targets.items;
         var next_target: usize = 0;
         while (next_target < targets.len and targets[next_target].node < first) next_target += 1;
-        const hides = visibility.hasHidden(tape);
+        const inherited = walk.hiding.inheritedOf(views.items(.segment)[index]);
+        const hides = !inherited.isShown() or visibility.hasHidden(tape);
         for (first..end) |n| {
-            const is_hidden = hides and visibility.isHidden(tape, @intCast(n));
+            const is_hidden = hides and visibility.isHiddenUnder(tape, @intCast(n), inherited);
             if (next_target < targets.len and targets[next_target].node == n) {
                 const target = targets[next_target];
                 if (target.flags.focusable and !is_hidden) walk.see(.{ .view = views.items(.key)[index], .element = keys[n] }, target.tab_index);
                 next_target += 1;
             }
-            if (kinds[n] != .slot or is_hidden) continue;
+            // A view in a hidden slot takes the focus where its elements
+            // show.
+            if (kinds[n] != .slot) continue;
             const child = payloads[n];
             // A body that failed in a mount leaves a slot that names no view.
             if (child == Core.root or child >= views.len or views.items(.parent)[child] != index) continue;
@@ -368,11 +373,10 @@ pub fn afterPaint(core: *Core) void {
     looks.refresh(core, ref);
 }
 
-/// Whether the element at `at` is hidden, or inside a view mounted in a
-/// hidden element, as `visibility` says, which takes it out of the focus.
+/// Whether the element at `at` is hidden, by its tape or by the slot of its
+/// view, as `visibility` says, which takes it out of the focus.
 fn isHiddenAt(core: *const Core, at: hit.Hit) bool {
-    const tape = &core.views.items(.tape)[at.view];
-    return visibility.isHidden(tape, tape.targets.items[at.target].node) or visibility.isViewHidden(core, at.view);
+    return visibility.isHiddenIn(core, at.view, core.views.items(.tape)[at.view].targets.items[at.target].node);
 }
 
 /// A press of the pointer's left button: focuses the innermost focusable

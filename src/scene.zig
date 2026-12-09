@@ -1386,6 +1386,14 @@ pub fn paint(
     if (scene.paths.is_used and !path.Declared.drawsAny(tape.paths, tape.decors.items)) scene.paths.forget(&system.atlas, index);
     // The lines the last paint drew go with its records.
     if (tape.decorations) |declared| declared.drawn.clearRetainingCapacity();
+    // While a view is mounted in a hidden element, each paint finds what it
+    // inherits and hands on, as `visibility` says.
+    if (scene.hiding.isInheriting()) {
+        @branchHint(.unlikely);
+        const inherited = try visibility.beginPaint(&scene.hiding, gpa, index);
+        if (!inherited.isShown() or visibility.hasHidden(tape)) return paintHidden(scene, gpa, system, frame, tape, index, segments, inherited);
+        visibility.endPaint(&scene.hiding);
+    }
     // A tape with no decor walks as it did before decors existed: no group
     // of elements under an opacity to track, and no alpha to apply. Each
     // has a copy of the walk, as `std/crypto/tls/Client.zig` has one of its
@@ -1409,7 +1417,7 @@ pub fn paint(
     // walks after the inlined one cast, so that it pays no test for them.
     if (tape.text_shadows != null) text_shadow.beginPaint(scene, tape, index);
     if (tape.transforms) |transforms| {
-        if (visibility.hasHidden(tape)) return paintHidden(scene, gpa, system, frame, tape, index, segments);
+        if (visibility.hasHidden(tape)) return paintHidden(scene, gpa, system, frame, tape, index, segments, .visible);
         if (transforms.items.len != 0) {
             forgetTops(tape);
             return paintSpatial(scene, gpa, system, frame, tape, index, segments);
@@ -1419,10 +1427,11 @@ pub fn paint(
     return paintDecoratedTape(scene, gpa, system, frame, tape, index, segments);
 }
 
-/// `paint` for a tape that hides elements, which `visibility` says how it
-/// paints: the walk its layout asks for, with the hidden elements' own
-/// paint muted around it. Out of line, so that a tape with transforms and
-/// no hidden element pays one test of its records for it.
+/// `paint` for a tape that hides elements, or whose first element inherits
+/// `inherited` from a hidden slot, which `visibility` says how it paints:
+/// the walk its layout asks for, with the hidden elements' own paint muted
+/// around it. Out of line, so that a tape with transforms and no hidden
+/// element pays one test of its records for it.
 noinline fn paintHidden(
     scene: *Scene,
     gpa: Allocator,
@@ -1431,10 +1440,18 @@ noinline fn paintHidden(
     tape: *Tape,
     index: u32,
     segments: []const u32,
+    inherited: visibility.Visibility,
 ) @TypeOf(system.*).Error!void {
-    try visibility.mute(&scene.hiding, gpa, tape);
-    defer visibility.unmute(&scene.hiding, tape, &scene.segments.items[index], segments);
-    if (tape.transforms.?.items.len != 0) {
+    try visibility.mute(&scene.hiding, gpa, tape, inherited);
+    defer visibility.unmute(&scene.hiding, tape, &scene.segments.items[index], segments, index);
+    if (tape.text_shadows != null) text_shadow.beginPaint(scene, tape, index);
+    // A view that hides only what its slot hands it may have no list of
+    // transforms.
+    const transforms = tape.transforms orelse {
+        if (isReordered(tape)) return paintReordered(scene, gpa, system, frame, tape, index, segments);
+        return paintDecoratedTape(scene, gpa, system, frame, tape, index, segments);
+    };
+    if (transforms.items.len != 0) {
         forgetTops(tape);
         return paintSpatial(scene, gpa, system, frame, tape, index, segments);
     }
