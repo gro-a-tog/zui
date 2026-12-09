@@ -1475,10 +1475,12 @@ pub fn paintsAs(s: *const Style, other: *const Style) bool {
 }
 
 /// Whether two decors, or none, paint the same, a picture's look among
-/// what they paint.
-pub fn eqlDecor(a: ?Tape.Decor, b: ?Tape.Decor) bool {
-    const x = a orelse return b == null;
-    const y = b orelse return false;
+/// what they paint. It takes them by pointer: by value, each call loaded
+/// every field of both before it compared the first, and each field a
+/// decor gained cost every call more.
+pub fn eqlDecor(a: *const ?Tape.Decor, b: *const ?Tape.Decor) bool {
+    const x = if (a.*) |*found| found else return b.* == null;
+    const y = if (b.*) |*found| found else return false;
     return std.meta.eql(x.shadow, y.shadow) and std.meta.eql(x.gradient, y.gradient) and x.opacity == y.opacity and eqlDeep(x.effect, y.effect) and std.meta.eql(x.image, y.image);
 }
 
@@ -1976,10 +1978,7 @@ noinline fn setText(s: *Style, arena: Allocator, property: Property, value: Valu
 inline fn getLength(s: *const Style, comptime property: Property) Value {
     const lengths: *const style.Lengths = s.lengths orelse &.{};
     return switch (property) {
-        .width, .height => .ofSize(
-            .{ .sizing = @field(s, @tagName(property)), .offset = @field(lengths, @tagName(property)) },
-            @field(lengths, "is_" ++ @tagName(property) ++ "_calc_size"),
-        ),
+        .width, .height => .{ .extent = .{ .sizing = @field(s, @tagName(property)), .offset = @field(lengths, @tagName(property)) } },
         .flex_basis => .{ .mixed_basis = .{ .length = s.flex_basis, .offset = lengths.basis } },
         .padding => .{ .padding = .{ .px = s.padding, .share = lengths.padding } },
         .aspect_ratio => .{ .ratio = .{ .ratio = s.aspect_ratio, .is_auto = lengths.is_ratio_auto } },
@@ -2121,6 +2120,19 @@ pub fn get(s: *const Style, property: Property) Value {
             .of(FieldOf(tag), @field(s.rare(group), @tagName(tag)))
         else
             .of(FieldOf(tag), @field(s, @tagName(tag))),
+    };
+}
+
+/// What an element that inherits `property` from this style takes: its
+/// value, and for a width or a height written as `calc-size()`,
+/// `Value.calc_size`. `get` leaves that mark out, so that no comparison of
+/// a size reads it, and a size that holds its default with the mark reads
+/// as one the element left, as `auto` written out does.
+pub fn inheritedOf(s: *const Style, property: Property) Value {
+    const lengths = s.lengths orelse return s.get(property);
+    return switch (property) {
+        inline .width, .height => |tag| .ofSize(s.get(tag).extent, @field(lengths, "is_" ++ @tagName(tag) ++ "_calc_size")),
+        else => s.get(property),
     };
 }
 
