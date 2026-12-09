@@ -810,6 +810,29 @@ fn findTestsIn(gpa: Allocator, sheet: *const Sheet, value: Sheet.Range, decider:
     return has_media;
 }
 
+/// The first `media()` or `supports()` test of `if()` in `text`, CSS that
+/// starts at the test's function token, as a value that an app declared
+/// holds it: whether a `supports()` test holds, which `query` names none
+/// for, or the media query list that `evaluateTests` would evaluate, read
+/// into `nodes`. It reads the test as `findTests` reads one of the sheet,
+/// from a sheet of its own. Null when `text` reads as no such test.
+pub fn readTest(gpa: Allocator, text: []const u8, nodes: *std.ArrayList(query.Node)) Allocator.Error!?struct { is_true: bool, query: u32 } {
+    const source = try gpa.printSentinel("a{{--t:{s}}}", .{text}, 0);
+    defer gpa.free(source);
+    var sheet = Sheet.parse(gpa, source, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.ParseCss => return null,
+    };
+    defer sheet.deinit(gpa);
+    if (sheet.declarations.len == 0) return null;
+    var found: std.ArrayList(FoundTest) = .empty;
+    defer found.deinit(gpa);
+    var decider: SupportsDecider = .{ .gpa = gpa };
+    _ = try findTestsIn(gpa, &sheet, sheet.declarations[0].value, &decider, &found, nodes);
+    if (found.items.len == 0) return null;
+    return .{ .is_true = found.items[0].is_true, .query = found.items[0].query };
+}
+
 /// The index of the `)` that closes the function at `open`, or `end`.
 fn closingOf(tokens: []const Token, open: u32, end: u32) u32 {
     var depth: u32 = 0;
@@ -2211,8 +2234,8 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .font_size => .{ .length = text.size orelse return null },
         .font_weight => .{ .weight = text.weight orelse return null },
         .line_height => .{ .length = text.line_height orelse return null },
-        .width => .{ .extent = .{ .sizing = box.width orelse return null, .offset = classes.lengthsOf(box).width } },
-        .height => .{ .extent = .{ .sizing = box.height orelse return null, .offset = classes.lengthsOf(box).height } },
+        .width => .{ .extent = .{ .sizing = box.width orelse return null, .offset = classes.lengthsOf(box).width, .is_calc_size = classes.lengthsOf(box).is_width_calc_size } },
+        .height => .{ .extent = .{ .sizing = box.height orelse return null, .offset = classes.lengthsOf(box).height, .is_calc_size = classes.lengthsOf(box).is_height_calc_size } },
         .padding => .{ .padding = .{ .px = box.padding orelse return null, .share = classes.lengthsOf(box).padding } },
         .aspect_ratio => .{ .ratio = .{ .ratio = box.aspect_ratio orelse return null, .is_auto = classes.lengthsOf(box).is_ratio_auto } },
         .text_align => .{ .text_align = named.class.line.text_align orelse return null },

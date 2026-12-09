@@ -8,7 +8,8 @@
 //!
 //! A class reads a flow-relative property as the physical property it names
 //! under `ltr`. A class compiled at build time has no element, so it keeps
-//! that reading. The run-time cascade marks each application of a
+//! that reading, and `Compiled.classIn` compiles it again for an element
+//! that reads right to left, with each inline side named by `otherSide`. The run-time cascade marks each application of a
 //! declaration whose sides follow the direction (`Rules.Application.flow`)
 //! and offers it to the mirrored property where the element's direction is
 //! `rtl` (`Style.mirrored`). The `inline-start` and `inline-end` of `float`
@@ -105,6 +106,33 @@ const mirrored = std.StaticStringMap(void).initComptime(.{
     .{"border-end-end-radius"},
 });
 
+/// The flow-relative property of the other inline side or the other inline
+/// half of a corner than `name` sets, which it names under `rtl`, or null
+/// for a property of both inline sides and for any other property.
+pub fn otherSide(name: []const u8) ?[]const u8 {
+    return other_sides.get(name);
+}
+
+const other_sides = std.StaticStringMap([]const u8).initComptime(list: {
+    const sides = [_][2][]const u8{
+        .{ "margin-inline-start", "margin-inline-end" },
+        .{ "padding-inline-start", "padding-inline-end" },
+        .{ "inset-inline-start", "inset-inline-end" },
+        .{ "border-inline-start", "border-inline-end" },
+        .{ "border-inline-start-width", "border-inline-end-width" },
+        .{ "border-inline-start-style", "border-inline-end-style" },
+        .{ "border-inline-start-color", "border-inline-end-color" },
+        .{ "border-start-start-radius", "border-start-end-radius" },
+        .{ "border-end-start-radius", "border-end-end-radius" },
+    };
+    var entries: [2 * sides.len]struct { []const u8, []const u8 } = undefined;
+    for (sides, 0..) |pair, i| {
+        entries[2 * i] = .{ pair[0], pair[1] };
+        entries[2 * i + 1] = .{ pair[1], pair[0] };
+    }
+    break :list entries;
+});
+
 /// Whether `name` is `float` or `clear`, whose `inline-start` and
 /// `inline-end` name a side of the containing block.
 pub fn isFloatSide(name: []const u8) bool {
@@ -122,6 +150,15 @@ test physicalOf {
     try std.testing.expectEqualStrings("border-top-right-radius", physicalOf("border-start-end-radius").?);
     try std.testing.expectEqualStrings("height", physicalOf("block-size").?);
     try std.testing.expectEqual(null, physicalOf("margin-inline-start"));
+}
+
+test otherSide {
+    try std.testing.expectEqualStrings("margin-inline-end", otherSide("margin-inline-start").?);
+    try std.testing.expectEqualStrings("border-end-start-radius", otherSide("border-end-end-radius").?);
+    try std.testing.expectEqual(null, otherSide("margin-inline"));
+    for (mirrored.keys()) |name| {
+        if (otherSide(name)) |other| try std.testing.expectEqualStrings(name, otherSide(other).?);
+    }
 }
 
 test isMirrored {

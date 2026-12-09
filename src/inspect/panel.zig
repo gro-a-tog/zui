@@ -19,7 +19,6 @@ const inspect = @import("../inspect.zig");
 const origins = @import("origins.zig");
 const Session = @import("Session.zig");
 const tree = @import("../css/tree.zig");
-const Style = @import("../css/cascade/Style.zig");
 const Core = @import("../Window.zig");
 const Color = geometry.Color;
 
@@ -100,13 +99,13 @@ fn writeStyle(ui: *Ui, session: *Session, core: *const Core, element: tree.Eleme
     ui.print("computed style: {d} values set", .{explained.len}, .{ .color = look.heading });
     if (explained.len == 0) ui.write("zui's defaults, for every property", .{ .color = look.muted });
     const declared = if (core.styles) |styles| try styles.bodyDeclared(core, arena, element) else null;
-    const computed = try Style.declared(arena, &core.views.items(.tape)[element.view], element.node);
+    const computed = try origins.computedOf(arena, core, element);
     for (explained) |one| {
         var buffer: [512]u8 = undefined;
         var w: Writer = .fixed(&buffer);
         w.writeAll(origins.nameOf(one.property)) catch {};
-        // A box's columns keep no value of an inherited property, which
-        // they read as `inherit`; the line below carries the value then.
+        // An inherited property that the computed style keeps no value of
+        // reads as `inherit`; the line below carries the value then.
         const value = computed.get(one.property);
         if (value != .inherit) {
             w.writeAll(": ") catch {};

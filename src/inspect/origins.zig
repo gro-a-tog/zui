@@ -182,6 +182,48 @@ fn styleOf(arena: Allocator, class: css_classes.Class) Allocator.Error!Style {
     return Style.fromColumns(arena, layout, paint, decor);
 }
 
+/// The computed style of `element`, as an inspector shows it: what its
+/// columns, decor and records hold, as `Style.declared` reads them, with
+/// the inherited properties that they keep no value of, its color, the
+/// size and the weight of its font and its line height, as the group that
+/// the elements around hand it resolves them. Its rare groups live in
+/// `arena`.
+pub fn computedOf(arena: Allocator, core: *const Core, element: tree.Element) Allocator.Error!Style {
+    const tape = &core.views.items(.tape)[element.view];
+    var result = try Style.declared(arena, tape, element.node);
+    const resolved = inheritedOf(core, element) orelse return result;
+    result.color = resolved.color;
+    result.font_size = resolved.size;
+    result.font_weight = resolved.font.weight;
+    result.line_height = resolved.line_height;
+    return result;
+}
+
+/// The inherited values that `element` holds: those of the group the
+/// window's sheet computed for it, or, with no sheet, what its view was
+/// handed with the text properties of each element from its view's root
+/// to it put over it, as `inherit.Groups.step` puts them. Null for an
+/// element of a view that was handed none yet.
+fn inheritedOf(core: *const Core, element: tree.Element) ?style.Inherited.Resolved {
+    if (core.styles) |styles| if (styles.groupAt(element.view, element.node)) |group| return core.groups.get(group);
+    if (element.view >= core.handed.items.len) return null;
+    const tape = &core.views.items(.tape)[element.view];
+    return declaredAt(tape, element.node, core.groups.get(core.handed.items[element.view].group));
+}
+
+/// `handed` with the text properties of each element of `tape` from its
+/// root to `node` put over it.
+fn declaredAt(tape: *const Tape, node: u32, handed: style.Inherited.Resolved) style.Inherited.Resolved {
+    const parent = tape.nodes.items(.parent)[node];
+    const outer = if (parent == node) handed else declaredAt(tape, parent, handed);
+    const found = std.sort.binarySearch(Tape.Inherited, tape.inherited.items, node, orderInherited) orelse return outer;
+    return outer.with(tape.inherited.items[found].declared);
+}
+
+fn orderInherited(node: u32, record: Tape.Inherited) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
 /// The name CSS gives `property`, as `Style.Property.cssName` writes it.
 /// The names come from a table made at build time, since `cssName` with a
 /// value known only at run time makes the compiler write every name at
@@ -243,4 +285,51 @@ fn writeAny(w: *Writer, x: anytype) Writer.Error!void {
 pub fn writeColor(w: *Writer, color: geometry.Color) Writer.Error!void {
     try w.print("#{x:0>2}{x:0>2}{x:0>2}", .{ color.r, color.g, color.b });
     if (color.a != 255) try w.print("{x:0>2}", .{color.a});
+}
+
+const testing = std.testing;
+const Harness = @import("../testing/Harness.zig");
+const Ui = @import("../Ui.zig");
+
+/// A page whose sheet sets a font size that its card inherits, and a text
+/// scope in Zig that its note inherits a color from.
+const Page = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Page, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .id = .named("page"), .classes = &.{.named("page")}, .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .id = .named("card"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 10 } }));
+    }
+};
+
+test "the computed style holds an inherited property's value, which the elements around hand down, beside what set it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Page, .{}, .{ .size = .{ .w = 200, .h = 100 }, .sheet = ".page { font-size: 21px; color: #123456 }" });
+    const core = &driver.window.core;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const found = try driver.find(.{ .id = .named("card") });
+    const view = core.by_key.get(found.view).?;
+    const keys = core.views.items(.tape)[view].nodes.items(.key);
+    const card: tree.Element = .{ .view = view, .node = @intCast(std.mem.findScalar(Tape.Key, keys, found.key).?) };
+    const computed = try computedOf(arena.allocator(), core, card);
+    try testing.expectEqual(Style.Value{ .length = 21 }, computed.get(.font_size));
+    try testing.expectEqual(Style.Value{ .color = .rgb(0x123456) }, computed.get(.color));
+    // What `Style.declared` reads keeps no value of either.
+    try testing.expectEqual(Style.Value.inherit, (try Style.declared(arena.allocator(), &core.views.items(.tape)[view], card.node)).get(.font_size));
+    // The explanation names the element the card inherits it from.
+    const explained = try explain(arena.allocator(), core, card, .{});
+    var origin_of_size: ?Origin = null;
+    for (explained) |one| if (one.property == .font_size) {
+        origin_of_size = one.origin;
+    };
+    try testing.expect(origin_of_size.? == .inherited);
+
+    // With no sheet, it takes what its view was handed, zui's default.
+    try driver.window.setSheet(null, null);
+    try driver.settle();
+    const plain = try computedOf(arena.allocator(), core, card);
+    try testing.expectEqual(Style.Value{ .length = 14 }, plain.get(.font_size));
 }

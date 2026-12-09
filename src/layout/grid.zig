@@ -192,6 +192,10 @@ pub const Breadth = union(enum) {
     /// max-content contributions, and more when the content alignment
     /// stretches.
     auto,
+    /// A fraction of the container's content box and a length added to it,
+    /// as `calc(50% - 20px)` gives, which resolves as `percent` does
+    /// (§track-sizes).
+    mixed: Length.Mixed,
 };
 
 /// How one track sizes: CSS's `<track-size>` (§track-sizes).
@@ -716,6 +720,7 @@ fn resolveBreadth(breadth: Breadth, basis: ?f32) Function {
         // §track-sizes: a percentage of a size that depends on the tracks is
         // `auto`.
         .percent => |fraction| if (basis) |known| .{ .fixed = @max(fraction * known, 0) } else .auto,
+        .mixed => |mixed| if (basis) |known| .{ .fixed = @max(mixed.percent * known + mixed.px, 0) } else .auto,
         .fr => |factor| .{ .fr = @max(factor, 0) },
         .min_content => .min_content,
         .max_content => .max_content,
@@ -2868,8 +2873,8 @@ fn hasPercent(template: *const Template, axis: Axis) bool {
 
 fn isPercent(size: TrackSize) bool {
     return switch (size) {
-        .breadth => |breadth| breadth == .percent,
-        .range => |range| range.min == .percent or range.max == .percent,
+        .breadth => |breadth| breadth == .percent or breadth == .mixed,
+        .range => |range| range.min == .percent or range.max == .percent or range.min == .mixed or range.max == .mixed,
         .fit_content => |limit| limit.isShare(),
     };
 }
@@ -3100,6 +3105,7 @@ fn hashBreadth(hasher: *std.hash.Wyhash, breadth: Breadth) void {
     hasher.update(&.{@backingInt(breadth)});
     switch (breadth) {
         .fixed, .percent, .fr => |value| hasher.update(std.mem.asBytes(&value)),
+        .mixed => |mixed| hasher.update(std.mem.asBytes(&[2]f32{ mixed.percent, mixed.px })),
         .min_content, .max_content, .auto => {},
     }
 }

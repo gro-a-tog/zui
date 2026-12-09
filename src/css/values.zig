@@ -790,17 +790,27 @@ pub const Reader = struct {
     /// (css-color-5 §relative-colors). Empty for most values.
     keywords: []const Keyword = &.{},
 
-    /// A name that a math function reads as a number.
+    /// A name that a math function reads as a number, or as a dimension
+    /// of `unit`, as `calc-size()` reads `size` as a length (css-sizing-4
+    /// §7).
     pub const Keyword = struct {
         name: []const u8,
         value: f64,
+        unit: Unit = .number,
     };
 
     /// The number the keyword `raw` stands for, compared as CSS compares
     /// keywords, or null when `keywords` names none.
     pub fn keyword(r: *const Reader, raw: []const u8) ?f64 {
+        const found = r.keywordOf(raw) orelse return null;
+        return found.value;
+    }
+
+    /// The value the keyword `raw` stands for, in its unit, or null when
+    /// `keywords` names none.
+    fn keywordOf(r: *const Reader, raw: []const u8) ?Numeric {
         for (r.keywords) |entry| {
-            if (tokenizer.eqlKeyword(raw, entry.name)) return entry.value;
+            if (tokenizer.eqlKeyword(raw, entry.name)) return .init(entry.value, entry.unit);
         }
         return null;
     }
@@ -934,10 +944,28 @@ fn inRange(numeric: Numeric, accepts: Accepts) bool {
     return accepts.min <= 0 and accepts.max >= 0;
 }
 
+/// Reads a `<calc-sum>` that stands bare as the argument of a function
+/// that is no math function, such as each argument of `calc-size()`
+/// (css-sizing-4 §7), up to the token that ends it, which it leaves
+/// unread. It is checked, simplified and kept as `parse` does the inside
+/// of a `calc()`.
+pub fn parseSum(reader: *Reader, accepts: Accepts, table: *Table) ?Value {
+    var p: Parser = .{ .reader = reader };
+    const root = p.sum() orelse return null;
+    return finishMath(&p, root, accepts, table);
+}
+
 /// Reads a math function's arguments and `)`, after its name.
 fn parseMath(reader: *Reader, function: MathFunction, accepts: Accepts, table: *Table) ?Value {
     var p: Parser = .{ .reader = reader };
     const root = p.function(function) orelse return null;
+    return finishMath(&p, root, accepts, table);
+}
+
+/// The value of the calculation that `p` read, whose tree is under
+/// `root`: checked as `accepts` says, simplified, and kept in `table` when
+/// it does not simplify to one value.
+fn finishMath(p: *Parser, root: Index, accepts: Accepts, table: *Table) ?Value {
     const t = p.typeOf(root, accepts) orelse return null;
     _ = t.match(accepts) orelse return null;
     const info: Info = .{ .context = .{}, .percentages = accepts.percentages, .percent_to = accepts.dimension };
@@ -1134,7 +1162,7 @@ const Parser = struct {
         const token = r.next() orelse return null;
         switch (token.tag) {
             .number, .percentage, .dimension => return p.pool.leaf(Numeric.fromToken(token, r.source) orelse return null),
-            .ident => return p.pool.leaf(.init(r.keyword(r.text(token)) orelse constant(r.text(token)) orelse return null, .number)),
+            .ident => return p.pool.leaf(r.keywordOf(r.text(token)) orelse .init(constant(r.text(token)) orelse return null, .number)),
             .l_paren => {
                 if (p.depth == max_depth) return null;
                 p.depth += 1;
@@ -1716,9 +1744,12 @@ pub const Substitution = struct {
     buffer: []Token,
     /// Whether each `media()` and `supports()` test of `if()` holds, which
     /// only the window and what zui supports decide, sorted by where each
-    /// is written. A test it does not hold, such as one in a custom
-    /// property an app declared, is false.
+    /// is written. A test it does not hold is false.
     tests: []const Test = &.{},
+    /// The same for the tests of the values written past the sheet's
+    /// source, such as a custom property an app declared, which the
+    /// window's customs read when they keep each value.
+    declared_tests: []const Test = &.{},
     len: u32 = 0,
     stack: [max_stack]u16 = undefined,
     depth: u16 = 0,
@@ -1903,7 +1934,10 @@ pub const Substitution = struct {
     /// Whether the `media()` or `supports()` test whose function token
     /// starts at `at` in the source holds.
     fn holds(s: *const Substitution, at: usize) bool {
-        const found = std.sort.binarySearch(Test, s.tests, at, Test.order) orelse return false;
+        const found = std.sort.binarySearch(Test, s.tests, at, Test.order) orelse {
+            const declared = std.sort.binarySearch(Test, s.declared_tests, at, Test.order) orelse return false;
+            return s.declared_tests[declared].is_true;
+        };
         return s.tests[found].is_true;
     }
 

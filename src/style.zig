@@ -465,6 +465,11 @@ pub const Lengths = struct {
     /// `box_sizing` says, and a picture's own ratio wins over it
     /// (css-sizing-4 §5.1).
     is_ratio_auto: bool = false,
+    /// Whether the width and the height were written as `calc-size()`,
+    /// which moves between a size of content and a length whatever
+    /// `interpolate-size` says (css-sizing-4 §7.2).
+    is_width_calc_size: bool = false,
+    is_height_calc_size: bool = false,
 
     /// Whether any side of the padding has a share. Not inline, since
     /// `Tape.RareLayout.init` calls it from `Ui.open`, and each inline call
@@ -480,8 +485,8 @@ pub const Lengths = struct {
     /// sets such a field takes the whole group away.
     pub fn isLeftBy(lengths: *const Lengths, partial: Partial(Box)) bool {
         const none: geometry.Edges = .{};
-        if (lengths.width != 0 and partial.width != null) return false;
-        if (lengths.height != 0 and partial.height != null) return false;
+        if ((lengths.width != 0 or lengths.is_width_calc_size) and partial.width != null) return false;
+        if ((lengths.height != 0 or lengths.is_height_calc_size) and partial.height != null) return false;
         if (!std.meta.eql(lengths.margin, none) and partial.margin != null) return false;
         if (!std.meta.eql(lengths.inset, none) and partial.inset != null) return false;
         if (!std.meta.eql(lengths.padding, none) and partial.padding != null) return false;
