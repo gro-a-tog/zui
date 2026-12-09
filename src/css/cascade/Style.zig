@@ -54,6 +54,7 @@ const pictures = @import("../../image.zig");
 const text_shadow = @import("../../scene/text_shadow.zig");
 const fonts = @import("../fonts.zig");
 const Rules = @import("Rules.zig");
+const scrollbar = @import("../../scrollbar.zig");
 pub const Spacing = @import("Spacing.zig");
 const Color = geometry.Color;
 const Style = @This();
@@ -282,6 +283,9 @@ pub const Layers = struct {
     mask_size: []const style.paint.LayerSize = &.{},
     mask_position: []const style.paint.Position = &.{},
     mask_repeat: []const classes.Repeats = &.{},
+    /// The scrollbars of a scroll container, which few elements set, out
+    /// of line again, as `more_layers` is.
+    scrollbars: ?*const Scrollbars = null,
     /// The rare group of the rarer longhands, which a group holds as the
     /// style holds this one.
     more_layers: ?*const MoreLayers = null,
@@ -365,13 +369,30 @@ pub const Table = struct {
     empty_cells: ?style.EmptyCells = null,
 };
 
+/// What a scroll container asks of its scrollbars: css-scrollbars-1's
+/// `scrollbar-width` (§2) and `scrollbar-color` (§3), and css-overflow-4's
+/// `scrollbar-gutter` (§3.1). Only a scroll container reads them, so the
+/// group stays behind a pointer of `Layers`, as `MoreLayers` does, and an
+/// element that sets none of them pays nothing for them.
+pub const Scrollbars = struct {
+    scrollbar_width: scrollbar.Width = .auto,
+    /// The colors, or null for what the elements around hand down: it
+    /// inherits, as `color` does, and the window finds it by walking up
+    /// from the container, as `scrollbar.colorsOf` says.
+    scrollbar_color: ?scrollbar.Colors = null,
+    scrollbar_gutter: scrollbar.Gutter = .auto,
+};
+
 /// The rare groups, by the names of their fields.
-pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, placement, table, text_spacing };
+pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, scrollbars, placement, table, text_spacing };
 
 /// The rare group that holds the pointer to the group `name`, or null
 /// where the style holds it.
 fn parentOf(comptime name: Rare) ?Rare {
-    return if (name == .more_layers) .layers else null;
+    return switch (name) {
+        .more_layers, .scrollbars => .layers,
+        else => null,
+    };
 }
 
 /// The struct of the rare group `name`.
@@ -629,6 +650,9 @@ pub const Property = enum(u8) {
     font_synthesis,
     font_variant_alternates,
     font_variant_emoji,
+    scrollbar_width,
+    scrollbar_color,
+    scrollbar_gutter,
     // The parts of a field that a longhand sets on its own, one side of
     // the padding or of a border's widths, after the fields. A part
     // cascades on its own, and goes over its field only where it ranks
@@ -691,6 +715,7 @@ pub const Property = enum(u8) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .caption_side, .empty_cells => true,
             .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .text_shadow => true,
             .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .visibility => true,
+            .scrollbar_color => true,
             else => false,
         };
     }
@@ -1069,6 +1094,9 @@ pub const Value = union(enum) {
     offset_rotate: style.Offset.Rotation,
     offset_anchor: ?style.paint.Position,
     visibility: ?style.Visibility,
+    scrollbar_width: scrollbar.Width,
+    scrollbar_colors: ?scrollbar.Colors,
+    scrollbar_gutter: scrollbar.Gutter,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -1164,7 +1192,8 @@ pub const Value = union(enum) {
             .{ style.Offset.Rotation, .offset_rotate },              .{ ?style.paint.Position, .offset_anchor },
             .{ ?style.Visibility, .visibility },                     .{ style.Mixed(style.Length), .mixed },
             .{ style.Mixed(style.Basis), .mixed_basis },             .{ Padding, .padding },
-            .{ Ratio, .ratio },
+            .{ Ratio, .ratio },                                      .{ scrollbar.Width, .scrollbar_width },
+            .{ ?scrollbar.Colors, .scrollbar_colors },               .{ scrollbar.Gutter, .scrollbar_gutter },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1189,7 +1218,7 @@ pub const agent: Style = .{};
 /// which zui lays out as its default until inline flow lands.
 pub const initial: Style = .{
     .table = &.{ .caption_side = .top, .empty_cells = .show },
-    .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{}, .visibility = .visible },
+    .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{}, .visibility = .visible, .scrollbars = &.{ .scrollbar_color = .{} } },
     .text_spacing = &Spacing.initial,
     .direction = .row,
     .align_main = .start,
@@ -1710,7 +1739,7 @@ pub const Records = struct {
     fn eqlClip(a: ?*const Tape.Clip, b: ?*const Tape.Clip) bool {
         const x = a orelse return b == null;
         const y = b orelse return false;
-        return x.scroll == y.scroll;
+        return x.scroll == y.scroll and x.scrollbar == y.scrollbar;
     }
 
     fn eqlPosition(a: ?*const Tape.Position, b: ?*const Tape.Position) bool {
@@ -1851,6 +1880,8 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
     const inline_bidi: ?text.bidi.UnicodeBidi = if (records.inline_align) |found| found.unicode_bidi else null;
     if (records.paragraph_bidi orelse inline_bidi) |unicode_bidi| result.unicode_bidi = unicode_bidi;
     if (records.handed.visibility.unwrap()) |visibility| try result.set(arena, .visibility, .{ .visibility = visibility });
+    // The width of the bars that `Ui.styleScrollbar` asked of the clip.
+    if (records.clip) |clip| if (clip.scrollbar != .auto) try result.set(arena, .scrollbar_width, .{ .scrollbar_width = clip.scrollbar });
 }
 
 /// The `vertical-align` that puts an element on its line where a cell's
@@ -2033,6 +2064,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .line_height => if (s.line_height) |height| .{ .length = height } else .inherit,
         .text_direction => if (s.text_direction) |direction| .{ .text_direction = direction } else .inherit,
         .visibility => if (s.rare(.layers).visibility) |visibility| .{ .visibility = visibility } else .inherit,
+        .scrollbar_color => if (s.rare(.scrollbars).scrollbar_color) |colors| .{ .scrollbar_colors = colors } else .inherit,
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
@@ -2078,7 +2110,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji => try s.setText(arena, property, value),
         .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
         .width, .height, .flex_basis, .padding, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => try s.setLength(arena, property, value),
-        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility => |tag| {
+        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .scrollbar_color => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (!s.hasRare(name) and field == null) return;
@@ -2196,7 +2228,26 @@ pub fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
     };
     column.gap = s.flexGaps().gap.px;
     column.scroll = classes.overflowOf(s.overflow_x, s.overflow_y).scroll;
+    if (s.layers != null) {
+        const room = s.gutter();
+        column.padding.right += room;
+        if (s.rare(.scrollbars).scrollbar_gutter == .stable_both_edges) column.padding.left += room;
+    }
     return column;
+}
+
+/// The room that css-overflow-4's `scrollbar-gutter: stable` keeps for the
+/// vertical bar at the right edge of a scroll container, inside its border
+/// (§3.1), or 0. zui's bars lie over the content, which CSS gives no
+/// gutter, so a stable gutter keeps the room the bar takes when the pointer
+/// widens it, which `scrollbar.gutterOf` says, and the content no longer
+/// runs under it. The room goes into the padding the layout column holds,
+/// so layout needs no field for it, and `both-edges` keeps it at the left
+/// too.
+fn gutter(s: *const Style) f32 {
+    const bars = s.rare(.scrollbars);
+    if (bars.scrollbar_gutter == .auto or !classes.hasGutter(s.overflow_x, s.overflow_y)) return 0;
+    return scrollbar.gutterOf(bars.scrollbar_width);
 }
 
 /// The gap along the direction and between lines of a flex container of
@@ -2398,7 +2449,7 @@ pub fn nextRecords(
 
     if (declared_records.clip != null or (clips and has_box)) {
         const key = tape.nodes.items(.key)[node];
-        var clip: Tape.Clip = .{ .node = node, .key = key, .parent = Tape.Clip.none, .scroll = used.scroll };
+        var clip: Tape.Clip = .{ .node = node, .key = key, .parent = Tape.Clip.none, .scroll = used.scroll, .scrollbar = s.rare(.scrollbars).scrollbar_width };
         // A clip that scrolls keeps its offset across restyles and renders,
         // as `Tape.appendClipAssumeCapacity` keeps it across renders.
         const held: ?Tape.Clip = if (current.clip) |found| found.* else if (tape.clipByKey(key)) |_| null else last: {
@@ -2520,6 +2571,7 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
     if (next.clip) |record| {
         if (tape.clipOf(node)) |i| {
             tape.clips.items[i].scroll = record.scroll;
+            tape.clips.items[i].scrollbar = record.scrollbar;
         } else {
             try tape.clips.ensureUnusedCapacity(gpa, 1);
             tape.clips.appendAssumeCapacity(record.*);

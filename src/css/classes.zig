@@ -94,6 +94,7 @@ const tokenizer = @import("tokenizer.zig");
 const svg2tvg = @import("svg2tvg");
 const css_values = @import("values.zig");
 const pictures = @import("../image.zig");
+const scrollbar = @import("../scrollbar.zig");
 const TextShadow = @import("../scene/text_shadow.zig").Shadow;
 const fonts = @import("fonts.zig");
 const Color = geometry.Color;
@@ -650,6 +651,15 @@ pub const Longhands = struct {
     /// writes it into the tape's inherited records, as `Ui.styleVisibility`
     /// declares it.
     visibility: ?style.Visibility = null,
+    /// css-scrollbars-1's `scrollbar-width` (§2) and `scrollbar-color`
+    /// (§3), whose `auto` is the colors with neither set, and
+    /// css-overflow-4's `scrollbar-gutter` (§3.1). No field of the box holds
+    /// them, since a body asks with `Ui.styleScrollbar`: the cascade writes
+    /// the width into the element's clip, keeps the gutter's room in its
+    /// padding, and gives the window the colors.
+    scrollbar_width: ?scrollbar.Width = null,
+    scrollbar_color: ?scrollbar.Colors = null,
+    scrollbar_gutter: ?scrollbar.Gutter = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
@@ -670,7 +680,7 @@ pub const Longhands = struct {
     pub const of_motion = [_]Name{ .translate, .rotate, .scale, .transform_box, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
-    pub const of_records = [_]Name{.visibility};
+    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter };
 
     /// The lists of a background past its images, which a class composes
     /// only with an image.
@@ -940,6 +950,14 @@ pub fn overflowOf(x: Overflow, y: Overflow) struct { clip: bool, scroll: style.S
     const vertical = used_y == .scroll or used_y == .auto;
     const scroll: style.Scroll = if (horizontal and vertical) .both else if (horizontal) .horizontal else if (vertical) .vertical else .none;
     return .{ .clip = used_x != .visible or used_y != .visible, .scroll = scroll };
+}
+
+/// Whether a box with these overflows keeps css-overflow-4's scrollbar
+/// gutter at its inline edges when `scrollbar-gutter` asks for one: when its
+/// vertical overflow, once used, is `hidden`, `scroll` or `auto` (§3.1).
+pub fn hasGutter(x: Overflow, y: Overflow) bool {
+    const used_y = if (isScrollContainer(x) or isScrollContainer(y)) computedOverflow(y) else y;
+    return isScrollContainer(used_y);
 }
 
 fn isScrollContainer(overflow: Overflow) bool {
@@ -1982,6 +2000,14 @@ const Builder = struct {
             setLonghand(entry, .visibility, values.keyword(style.Visibility, &.{
                 .{ "visible", .visible }, .{ "hidden", .hidden }, .{ "collapse", .collapse },
             }) orelse return false, values.declaration);
+        } else if (eql(u8, property, "scrollbar-width")) {
+            setLonghand(entry, .scrollbar_width, values.keyword(scrollbar.Width, &.{
+                .{ "auto", .auto }, .{ "thin", .thin }, .{ "none", .none },
+            }) orelse return false, values.declaration);
+        } else if (eql(u8, property, "scrollbar-color")) {
+            setLonghand(entry, .scrollbar_color, values.scrollbarColor() orelse return false, values.declaration);
+        } else if (eql(u8, property, "scrollbar-gutter")) {
+            setLonghand(entry, .scrollbar_gutter, values.scrollbarGutter() orelse return false, values.declaration);
         } else unreachable;
         return true;
     }
@@ -3076,6 +3102,9 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (spacing_longhands.get(property)) |names| return names;
     if (motion_longhands.get(property)) |names| return names;
     if (std.mem.eql(u8, property, "visibility")) return &.{.visibility};
+    if (std.mem.eql(u8, property, "scrollbar-width")) return &.{.scrollbar_width};
+    if (std.mem.eql(u8, property, "scrollbar-color")) return &.{.scrollbar_color};
+    if (std.mem.eql(u8, property, "scrollbar-gutter")) return &.{.scrollbar_gutter};
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
     return switch (layout) {
         .display => &.{.display},
@@ -3947,6 +3976,25 @@ const Values = struct {
 
     /// A keyword of CSS's `cursor`, which names a shape of `style.Cursor`
     /// with `_` for `-`.
+    /// A value of `scrollbar-color`: `auto`, which leaves both colors to
+    /// the platform, or the thumb's color and then the track's
+    /// (css-scrollbars-1 §3).
+    fn scrollbarColor(v: *Values) ?scrollbar.Colors {
+        if (v.isKeyword("auto")) return .{};
+        const thumb = v.color() orelse return null;
+        const track = v.color() orelse return null;
+        return .{ .thumb = thumb, .track = track };
+    }
+
+    /// A value of `scrollbar-gutter`: `auto`, or `stable` with
+    /// `both-edges` before or after it (css-overflow-4 §3.1).
+    fn scrollbarGutter(v: *Values) ?scrollbar.Gutter {
+        if (v.isKeyword("auto")) return .auto;
+        if (v.isKeyword("both-edges")) return if (v.isKeyword("stable")) .stable_both_edges else null;
+        if (!v.isKeyword("stable")) return null;
+        return if (v.isKeyword("both-edges")) .stable_both_edges else .stable;
+    }
+
     fn cursor(v: *Values) ?style.Cursor {
         const token = v.next() orelse return null;
         if (token.tag != .ident) return null;

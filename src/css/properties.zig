@@ -360,6 +360,12 @@ pub const mapped = [_]Mapping{
     .{ .property = "rotate", .target = .box, .fields = &.{} },
     .{ .property = "row-gap", .target = .box, .fields = &.{ "gap", "line_gap", "gap_percent", "line_gap_percent", "grid" } },
     .{ .property = "scale", .target = .box, .fields = &.{} },
+    // The scrollbars are no field of the box: the cascade writes their width
+    // into the clip and their gutter into the padding, and gives the window
+    // their colors, as `Ui.styleScrollbar` asks for them.
+    .{ .property = "scrollbar-color", .target = .box, .fields = &.{} },
+    .{ .property = "scrollbar-gutter", .target = .box, .fields = &.{} },
+    .{ .property = "scrollbar-width", .target = .box, .fields = &.{} },
     .{ .property = "tab-size", .target = .box, .fields = &.{} },
     .{ .property = "table-layout", .target = .box, .fields = &.{"table_layout"} },
     .{ .property = "text-align", .target = .line, .fields = &.{"text_align"} },

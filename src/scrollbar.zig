@@ -32,6 +32,7 @@ const scene = @import("scene.zig");
 const Tape = @import("Tape.zig");
 const visibility = @import("visibility.zig");
 const Core = @import("Window.zig");
+const tree = @import("css/tree.zig");
 const Color = geometry.Color;
 const Point = geometry.Point;
 const Rect = geometry.Rect;
@@ -70,6 +71,24 @@ pub const Colors = struct {
     thumb: ?Color = null,
     track: ?Color = null,
 };
+
+/// css-overflow-4's `scrollbar-gutter` (§3.1): no room kept for a bar, or
+/// the room of the vertical bar kept at the right edge, or at both edges.
+pub const Gutter = enum(u2) {
+    auto,
+    stable,
+    stable_both_edges,
+};
+
+/// The room a stable gutter keeps for a bar of `width`, in logical pixels:
+/// the bar as the pointer widens it, with its gap to the edge on each side,
+/// so that the content stops where the bar starts to take presses. A bar
+/// of `none` takes no room (css-overflow-4 §3.1).
+pub fn gutterOf(width: Width) f32 {
+    if (width == .none) return 0;
+    const sizes: Sizes = .of(width);
+    return sizes.wide + 2 * sizes.margin;
+}
 
 /// The axis a bar runs along, which is the axis its container scrolls.
 pub const Axis = enum(u1) {
@@ -138,6 +157,11 @@ pub const Store = struct {
     /// gives, each with its view's `renders` when it was last given. A
     /// container that asks for the platform's has none here.
     colors: std.array_hash_map.Auto(Tape.Key, Asked) = .empty,
+    /// The colors a sheet's `scrollbar-color` gives, by the key of each
+    /// element whose rules set it, which `noteStyled` keeps. The property
+    /// inherits, so `colorsOf` walks up from a container to the innermost
+    /// element here.
+    styled: std.array_hash_map.Auto(Tape.Key, Asked) = .empty,
     /// What `place` writes the bars' records into, which takes the place of
     /// those of the scene's segment when they differ.
     records: std.ArrayList(scene.Record) = .empty,
@@ -149,6 +173,7 @@ pub const Store = struct {
     pub fn deinit(store: *Store, gpa: Allocator) void {
         store.bars.deinit(gpa);
         store.colors.deinit(gpa);
+        store.styled.deinit(gpa);
         store.records.deinit(gpa);
         store.shown.deinit(gpa);
         store.* = undefined;
@@ -182,14 +207,43 @@ pub fn show(core: *Core, index: u32, clip: u32) void {
     core.is_stale = true;
 }
 
-/// The colors the container whose key is `key` asks of its bars: those the
-/// last render of its view asked for, or the platform's when it asked for
-/// none.
-fn colorsOf(core: *const Core, key: Tape.Key) Colors {
-    if (core.scrollbars.colors.count() == 0) return .{};
-    const asked = core.scrollbars.colors.get(key) orelse return .{};
-    if (!isCurrent(core, asked)) return .{};
-    return asked.colors;
+/// The colors the container at `node` of view `index`, whose key is
+/// `key`, asks of its bars: those the last render of its view asked for,
+/// or else what a sheet gives it or the innermost element around it, or
+/// the platform's when neither gives any.
+fn colorsOf(core: *const Core, index: u32, node: u32, key: Tape.Key) Colors {
+    if (core.scrollbars.colors.count() != 0) if (core.scrollbars.colors.get(key)) |asked| if (isCurrent(core, asked)) return asked.colors;
+    return styledOf(core, .{ .view = index, .node = node }) orelse .{};
+}
+
+/// What a sheet's `scrollbar-color` gives `element`: the value of the
+/// innermost element from it outward whose rules set one, or null.
+fn styledOf(core: *const Core, element: tree.Element) ?Colors {
+    const styled = &core.scrollbars.styled;
+    if (styled.count() == 0) return null;
+    const styles = core.styles orelse return null;
+    if (!styles.rules.sets.contains(.scrollbar_color)) return null;
+    var at: ?tree.Element = element;
+    while (at) |each| : (at = tree.parent(core, each)) {
+        const key = core.views.items(.tape)[each.view].nodes.items(.key)[each.node];
+        const asked = styled.get(key) orelse continue;
+        if (asked.view == each.view and isCurrent(core, asked)) return asked.colors;
+    }
+    return null;
+}
+
+/// Keeps `colors`, what a sheet gives element `node` of view `index` of
+/// `scrollbar-color`, or forgets what it gave when `colors` is null, which
+/// is what the elements around hand down. The cascade calls it for each
+/// element it restyles while the sheet sets the property, so a sheet that
+/// sets none pays nothing for it.
+pub fn noteStyled(core: *Core, index: u32, node: u32, colors: ?Colors) Allocator.Error!void {
+    const key = core.views.items(.tape)[index].nodes.items(.key)[node];
+    const found = colors orelse {
+        _ = core.scrollbars.styled.swapRemove(key);
+        return;
+    };
+    try core.scrollbars.styled.put(core.gpa, key, .{ .colors = found, .view = index, .renders = core.views.items(.renders)[index] });
 }
 
 /// Whether the last render of the view that asked for `asked` asked for it.
@@ -206,14 +260,16 @@ pub fn ask(core: *Core, key: Tape.Key, index: u32, colors: Colors) Allocator.Err
 }
 
 /// Forgets the colors that the last render of their view did not ask for,
-/// which `colorsOf` already reads as none. `place` calls it once the last
-/// bar is gone, so no frame that renders pays for it.
+/// nor a restyle since gave, which `colorsOf` already reads as none.
+/// `place` calls it once the last bar is gone, so no frame that renders
+/// pays for it.
 fn sweep(core: *Core) void {
-    const colors = &core.scrollbars.colors;
-    var i = colors.count();
-    while (i > 0) {
-        i -= 1;
-        if (!isCurrent(core, colors.values()[i])) colors.swapRemoveAt(i);
+    for ([_]*std.array_hash_map.Auto(Tape.Key, Asked){ &core.scrollbars.colors, &core.scrollbars.styled }) |colors| {
+        var i = colors.count();
+        while (i > 0) {
+            i -= 1;
+            if (!isCurrent(core, colors.values()[i])) colors.swapRemoveAt(i);
+        }
     }
 }
 
@@ -339,7 +395,7 @@ pub fn place(core: *Core) Allocator.Error!void {
         // A render since may have asked for none.
         if (entry.scrollbar == .none) continue;
         const sizes: Sizes = .of(entry.scrollbar);
-        const colors = colorsOf(core, key);
+        const colors = colorsOf(core, bar.view, entry.node, key);
         const thumb_color = colors.thumb orelse default_thumb;
         const track_color = colors.track orelse default_track;
         const first: u32 = @intCast(store.records.items.len);
@@ -761,4 +817,59 @@ test "scrollbar-width none shows no bar though the container scrolls, and thin a
     try testing.expectEqual(1, bars.len);
     try testing.expectEqual(default_thumb, bars[0].record.color);
     try testing.expectEqual(4, bars[0].record.rect.w);
+}
+
+/// Ten rows of 30 in a container 100 high, as `Listed` declares them, with
+/// classes that a sheet styles, inside an element that a sheet styles too.
+const Classed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Classed, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .classes = &.{.named("outer")}, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const list = ui.scroll(.{ .id = .named("list"), .classes = &.{.named("list")}, .width = .fill, .height = .{ .fixed = 100 } });
+        defer ui.close(list);
+        for (0..10) |i| ui.close(ui.open(.{ .id = .index(i), .width = .fill, .height = .{ .fixed = 30 }, .background = .rgb(0x336699) }));
+    }
+};
+
+test "a sheet sets a container's scrollbar-width and its gutter, and its scrollbar-color, which the container inherits" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Classed, .{}, .{ .size = .{ .w = 120, .h = 120 }, .sheet =
+        \\.outer { scrollbar-color: #ff0000 #00ff00 }
+        \\.list { scrollbar-width: thin; scrollbar-gutter: stable }
+    });
+    // A stable gutter keeps the room of a thin bar, 6 wide and 2 from each
+    // edge, at the container's right edge, where the rows stop.
+    try testing.expectEqual(120 - gutterOf(.thin), (try driver.find(.{ .id = .index(0) })).rect.w);
+    try driver.scroll(listed, .{ .y = 50 });
+    try driver.moveTo(.{ .x = 117, .y = 80 });
+    // The thin bar draws as `Ui.styleScrollbar` would draw it, in the colors
+    // the element around the container gives.
+    try expectBars(driver, &.{
+        .{ .rect = .{ .x = 112, .y = 2, .w = 6, .h = 96 }, .color = .rgb(0x00ff00) },
+        .{ .rect = .{ .x = 112, .y = 18, .w = 6, .h = 32 }, .color = .rgb(0xff0000) },
+    });
+
+    // A sheet whose bar is none keeps no gutter and shows no bar.
+    try driver.window.setSheet(".list { scrollbar-width: none; scrollbar-gutter: stable both-edges }", null);
+    try driver.settle();
+    try testing.expectEqual(120, (try driver.find(.{ .id = .index(0) })).rect.w);
+    try driver.scroll(listed, .{ .y = 10 });
+    try expectBars(driver, &.{});
+
+    // `both-edges` keeps the room at the left too, and with no color set the
+    // bar takes zui's.
+    try driver.window.setSheet(".list { scrollbar-gutter: both-edges stable }", null);
+    try driver.settle();
+    const row = try driver.find(.{ .id = .index(0) });
+    try testing.expectEqual(gutterOf(.auto), row.rect.x);
+    try testing.expectEqual(120 - 2 * gutterOf(.auto), row.rect.w);
+    try driver.moveTo(.{ .x = 60, .y = 80 });
+    try driver.scroll(listed, .{ .y = 10 });
+    const bars = try driver.window.renderer.bars(testing.allocator);
+    defer testing.allocator.free(bars);
+    try testing.expectEqual(1, bars.len);
+    try testing.expectEqual(default_thumb, bars[0].record.color);
 }
