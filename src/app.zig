@@ -73,13 +73,21 @@
 //!
 //!     setWake(renderer: *Renderer, wake: *input.Wake) void
 //!     needsRedraw(renderer: *Renderer) bool
-//!     redraw(renderer: *Renderer) !void
+//!     redraw(renderer: *Renderer, scene: *const Scene) !void
 //!
 //! The app hands it the window's wake once the window's content is in
 //! place, and the renderer wakes the loop with it when its device is up. A
 //! window that needs no frame then is drawn again by `redraw` when the
 //! platform takes a frame and `needsRedraw` says so, which runs no view and
-//! counts no frame.
+//! counts no frame. The app hands `redraw` the window's scene through the
+//! one function that lays records over it for one draw, as its frame drew
+//! it, since what lay over the frame came off after it.
+//!
+//! An inspector that `App.inspect` starts over a window shows its panel in
+//! a second window of the platform's while its picking is on, an ordinary
+//! window of the app whose root view is the panel. Its keys F12 and
+//! Shift+F12 work from either window, closing the panel's window ends
+//! picking, and the panel's window goes with the window it inspects.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -252,6 +260,11 @@ pub fn App(comptime Backend: type) type {
             /// The inspector that `App.inspect` started over the window,
             /// which takes its events first and draws over it.
             inspector: ?*Session = null,
+            /// The window that shows the panel of the inspector, while its
+            /// picking is on.
+            panel: ?*Window = null,
+            /// The window whose inspector's panel this window shows.
+            inspected: ?*Window = null,
 
             /// Whether the platform takes a frame of this window now.
             const Pace = enum {
@@ -377,6 +390,16 @@ pub fn App(comptime Backend: type) type {
                     window.platform.requestFrame();
                     window.pace = .waiting;
                 }
+            }
+
+            /// Draws the window's scene with `draw`, a function of its
+            /// renderer, through what lays records over the scene for one
+            /// draw: the inspector's `drawOver`, through which the frames of
+            /// an inspected window draw too.
+            fn drawOver(window: *Window, comptime draw: anytype) !void {
+                const content = &window.content;
+                if (window.inspector) |session| return session.drawOver(&content.core.scene, &content.renderer, draw);
+                return draw(&content.renderer, &content.core.scene);
             }
 
             /// Gives the window the preferences the desktop said since the
@@ -555,11 +578,39 @@ pub fn App(comptime Backend: type) type {
             errdefer session.destroy();
             if (options.sheet_path != null) _ = try session.load(&window.content);
             window.inspector = session;
+            errdefer window.inspector = null;
+            try app.showPanel(window);
+        }
+
+        /// Opens the window that shows the panel of the inspector of
+        /// `window` when its picking turned on, and closes it when its
+        /// picking turned off. The panel's window opens as wide as the
+        /// inspector asks and as high as `window`, and the compositor
+        /// places it.
+        fn showPanel(app: *Self, window: *Window) !void {
+            const session = window.inspector orelse return;
+            if (session.is_picking == (window.panel != null)) return;
+            if (window.panel) |panel| return app.closeWindow(panel);
+            const panel = try app.openWindow(Session.Panel, .{ .session = session }, .{
+                .title = "zui inspector",
+                .size = .{ .w = session.panel_width, .h = window.platform.size().h },
+                .theme = .dark,
+            });
+            panel.inspected = window;
+            window.panel = panel;
+            session.showPanel(&panel.content.core);
         }
 
         /// Closes `window` and destroys its views. The pointer is invalid
         /// afterwards.
         pub fn closeWindow(app: *Self, window: *Window) void {
+            // The panel's window shows what the inspector reads, so it goes
+            // first, and its going ends picking.
+            if (window.panel) |panel| app.closeWindow(panel);
+            if (window.inspected) |inspected| {
+                inspected.panel = null;
+                inspected.inspector.?.closePanel();
+            }
             const index = std.mem.findScalar(*Window, app.windows.items, window).?;
             if (window.inspector) |session| session.destroy();
             window.popups.deinit(app.gpa, &app.platform);
@@ -654,7 +705,15 @@ pub fn App(comptime Backend: type) type {
             // wake closed.
             const window = app.find(envelope.window) orelse return;
             app.stats.events += 1;
-            if (window.inspector) |session| try session.dispatch(&window.content, envelope.event) else try window.content.dispatch(envelope.event);
+            if (window.inspector) |session| {
+                try session.dispatch(&window.content, envelope.event);
+                try app.showPanel(window);
+            } else if (window.inspected) |inspected| {
+                // The inspector's keys work from its panel's window too, and
+                // may close it.
+                if (envelope.event == .key and inspected.inspector.?.take(&inspected.content.core, envelope.event)) return app.showPanel(inspected);
+                try window.content.dispatch(envelope.event);
+            } else try window.content.dispatch(envelope.event);
             window.showCursor();
             switch (envelope.event) {
                 .frame_ready => window.pace = .ready,
@@ -715,13 +774,8 @@ pub fn App(comptime Backend: type) type {
         fn redraw(window: *Window) !void {
             if (!window.content.renderer.needsRedraw()) return;
             const is_on_present = backend.requestFrameOnPresent(window.platform);
-            // The stand-in drew the scene with what an inspector laid over
-            // it, which came off after the draw, so it goes on again.
-            const scene = &window.content.core.scene;
-            if (window.inspector) |session| try session.push(scene);
-            defer if (window.inspector) |session| session.pop(scene);
             trace.mark("gpu/redraw-start");
-            try window.content.renderer.redraw();
+            try window.drawOver(Backend.Renderer.redraw);
             trace.mark("gpu/redraw-end");
             window.awaitFrame(is_on_present);
         }
@@ -2996,4 +3050,149 @@ test "a change of the desktop's preferences runs the bodies that read them, and 
     try wake(&app, &.{frameReady(0)});
     try testing.expectEqual(2, log.reader_runs);
     try testing.expectEqual(runs, log.runs);
+}
+
+/// The testing backend's renderer, as one that draws a window's frames on
+/// a stand-in until its own device is up, as the native renderer draws on
+/// the CPU while the GPU's driver loads, and then draws the last of them
+/// again in `redraw`. A test says when the device is up. Each draw keeps
+/// how many records the scene it was handed lays over the window's views
+/// for that draw, which the window takes off after it. A wrapper over
+/// `internal_renderer`, as `PresentingRenderer` is.
+const StandInRenderer = struct {
+    internal_renderer: TestBackend.Renderer,
+    /// Whether the device is up, which a test sets.
+    is_up: bool = false,
+    /// Whether the last frame was drawn on the stand-in, and not again.
+    has_stand_in_frame: bool = false,
+    /// The records laid over the views in the last draw, and in the last
+    /// redraw, or null before the first redraw.
+    drawn_over: usize = 0,
+    redrawn_over: ?usize = null,
+
+    pub fn init(gpa: Allocator, io: Io, surface: backend.Surface, size: [2]u32) !StandInRenderer {
+        return .{ .internal_renderer = try .init(gpa, io, surface, size) };
+    }
+
+    pub fn deinit(renderer: *StandInRenderer) void {
+        renderer.internal_renderer.deinit();
+    }
+
+    pub fn resize(renderer: *StandInRenderer, size: [2]u32) !void {
+        try renderer.internal_renderer.resize(size);
+    }
+
+    pub fn draw(renderer: *StandInRenderer, drawn: *const Scene) !void {
+        try renderer.internal_renderer.draw(drawn);
+        renderer.drawn_over = laidOver(drawn);
+        renderer.has_stand_in_frame = !renderer.is_up;
+    }
+
+    pub fn setWake(renderer: *StandInRenderer, wake_queue: *input.Wake) void {
+        _ = renderer;
+        _ = wake_queue;
+    }
+
+    pub fn needsRedraw(renderer: *StandInRenderer) bool {
+        return renderer.has_stand_in_frame and renderer.is_up;
+    }
+
+    pub fn redraw(renderer: *StandInRenderer, drawn: *const Scene) !void {
+        try renderer.internal_renderer.draw(drawn);
+        renderer.redrawn_over = laidOver(drawn);
+        renderer.has_stand_in_frame = false;
+    }
+
+    /// The records of `drawn` in segments that no view paints: those an
+    /// inspector laid over the scene, whose generations start at `1 << 31`.
+    fn laidOver(drawn: *const Scene) usize {
+        var total: usize = 0;
+        for (drawn.items.items) |item| {
+            if (drawn.segments.items[item.segment].generation >= 1 << 31) total += item.len;
+        }
+        return total;
+    }
+};
+
+/// The scripted platform, with a renderer that draws on a stand-in first.
+const StandIn = struct {
+    pub const Platform = Script;
+    pub const Renderer = StandInRenderer;
+    pub const Text = Scripted.Text;
+};
+
+const StandInApp = App(StandIn);
+
+/// Whether a text of the views of `window` holds `needle`.
+fn shows(window: anytype, needle: []const u8) bool {
+    for (window.content.core.views.items(.tape)) |*tape| {
+        for (tape.texts.items) |text| {
+            if (std.mem.find(u8, tape.textBytes(text), needle) != null) return true;
+        }
+    }
+    return false;
+}
+
+test "F12 opens the inspector's panel in a window of its own, the inspected one keeps its whole width, and closing the panel's window ends picking" {
+    var log: Probe.Log = .{};
+    var app: StandInApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Probe, .{ .log = &log }, .{ .size = .{ .w = 800, .h = 600 } });
+    window.content.renderer.is_up = true;
+    try app.inspect(window, .{});
+    try wake(&app, &.{resized(0, 800, 600)});
+    try testing.expectEqual(1, app.platform.opened);
+
+    try wake(&app, &.{keyDown(0, "f12")});
+    try testing.expect(window.inspector.?.is_picking);
+    try testing.expectEqual(2, app.platform.opened);
+    const panel = window.panel.?;
+    try testing.expectEqualStrings("zui inspector", panel.platform.options.title);
+    try testing.expectEqual(geometry.Size{ .w = 460, .h = 600 }, panel.platform.options.size);
+    try wake(&app, &.{resized(1, 460, 600)});
+    try testing.expect(shows(panel, "zui inspector"));
+    try testing.expect(shows(panel, "Point at an element, and press to select it."));
+    // The inspected window draws its views at its whole width, with
+    // nothing of the panel over them, and runs no body for it.
+    try wake(&app, &.{ frameReady(0), frameReady(1), pointerMoved(0, 700, 300) });
+    try testing.expectEqual(800, window.content.core.scene.viewport.w);
+    try testing.expectEqual(1, window.content.renderer.drawn_over);
+    try testing.expectEqual(1, log.runs);
+    try testing.expect(shows(panel, "under the pointer:"));
+
+    try wake(&app, &.{closeRequested(1)});
+    try testing.expectEqual(windowId(1), app.platform.closed[0]);
+    try testing.expectEqual(null, window.panel);
+    try testing.expect(!window.inspector.?.is_picking);
+    try testing.expectEqual(1, app.windows.items.len);
+
+    // F12 opens it again, and F12 in the panel's window closes it.
+    try wake(&app, &.{keyDown(0, "f12")});
+    try testing.expectEqual(3, app.platform.opened);
+    try wake(&app, &.{keyDown(2, "f12")});
+    try testing.expectEqual(windowId(2), app.platform.closed[1]);
+    try testing.expect(!window.inspector.?.is_picking);
+
+    // The panel's window goes with the window it inspects.
+    try wake(&app, &.{keyDown(0, "f12")});
+    try testing.expectEqual(2, app.windows.items.len);
+    app.closeWindow(window);
+    try testing.expectEqual(0, app.windows.items.len);
+}
+
+test "the redraw of a frame drawn on a stand-in lays over the scene what the frame laid, as an inspector's outlines" {
+    var log: Probe.Log = .{};
+    var app: StandInApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Probe, .{ .log = &log }, .{ .size = .{ .w = 800, .h = 600 } });
+    try app.inspect(window, .{ .is_outlined = true });
+    try wake(&app, &.{resized(0, 800, 600)});
+    const renderer = &window.content.renderer;
+    try testing.expect(renderer.drawn_over != 0);
+    try testing.expectEqual(null, renderer.redrawn_over);
+
+    renderer.is_up = true;
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(renderer.drawn_over, renderer.redrawn_over.?);
+    try testing.expectEqual(1, log.runs);
 }

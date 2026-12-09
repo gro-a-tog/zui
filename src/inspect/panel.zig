@@ -1,13 +1,13 @@
-//! What an inspector shows over a window: the element a person picked or
+//! What an inspector shows of a window: the element a person picked or
 //! points at, its box, the view that declared it and why that view's body
 //! last ran, and each value of its computed style with what set it and
 //! what that overrode.
 //!
-//! It is a zui view like any other. `Session` draws it in a window of its
-//! own that has no platform, with the inspected window's text system, and
-//! lays its scene over the inspected window's, so zui lays out and paints
-//! the panel as it does an app. Its body runs only when the session asks:
-//! a pick, a frame of the inspected window that ran a body, or a reload.
+//! It is a zui view like any other. The app shows it in a window of the
+//! platform's of its own, beside the inspected window, which lays it out
+//! and paints it with its own text system as it does an app's root view.
+//! Its body runs only when the session marks that window: a pick, a frame
+//! of the inspected window that drew, or a reload.
 
 const std = @import("std");
 const Writer = std.Io.Writer;
@@ -41,6 +41,7 @@ pub const Panel = struct {
 
     pub fn render(_: *Panel, ui: *Ui, props: Props) !void {
         const session = props.session;
+        _ = session.arena.reset(.retain_capacity);
         const page = ui.open(.{ .id = .named("inspector"), .width = .fill, .height = .fill, .padding = .all(12), .gap = 3, .background = look.page, .clip = true });
         defer ui.close(page);
         ui.styleText(.{ .size = 13, .color = look.text });
@@ -53,7 +54,7 @@ pub const Panel = struct {
                 ui.print("{s}: read {d} times", .{ file.name(), file.reloads }, .{ .size = 11, .color = look.muted });
             }
         }
-        const core = session.target orelse return;
+        const core = session.target;
         const which = session.selected orelse session.hovered orelse {
             ui.write("Point at an element, and press to select it.", .{ .color = look.muted });
             return;
