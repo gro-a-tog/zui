@@ -4903,6 +4903,57 @@ test "an animation that accumulates a shadow adds its offsets, blur, spread and 
     try testing.expectEqual(Color{ .r = 0x80, .g = 0, .b = 0x80, .a = 0x80 }, shadow.color);
 }
 
+/// Two views, each with a link of its own, so that a sheet's motion of one
+/// link's decoration shows which views a frame paints.
+const TwoLinks = struct {
+    pub const Props = struct { renders: *u32 };
+
+    pub fn render(_: *TwoLinks, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        _ = ui.mount(Link, .{ .is_moving = true, .renders = props.renders }, .{ .id = .named("moving") });
+        _ = ui.mount(Link, .{ .is_moving = false, .renders = props.renders }, .{ .id = .named("still") });
+    }
+
+    const Link = struct {
+        pub const Props = struct { is_moving: bool, renders: *u32 };
+
+        pub fn render(_: *Link, ui: *Ui, props: Link.Props) !void {
+            props.renders.* += 1;
+            const link = ui.open(.{ .classes = if (props.is_moving) &.{.named("moving")} else &.{.named("still")} });
+            defer ui.close(link);
+            ui.styleText(.{ .size = 16 });
+            ui.write("abc", .{});
+        }
+    };
+};
+
+test "a motion of a decoration's color or of a text shadow paints the view it moves and no other, and runs no body" {
+    const sheets = [_][:0]const u8{
+        \\@keyframes lines { from { text-decoration-color: #ff0000 } to { text-decoration-color: #0000ff } }
+        \\.moving { color: #ff0000; text-decoration: underline; animation: lines 1s linear }
+        \\.still { color: #ff0000; text-decoration: underline }
+        ,
+        \\@keyframes cast { from { text-shadow: 1px 1px 0px #ff0000 } to { text-shadow: 3px 3px 0px #0000ff } }
+        \\.moving { color: #ff0000; text-shadow: 1px 1px 0px #ff0000; animation: cast 1s linear }
+        \\.still { color: #ff0000; text-shadow: 1px 1px 0px #ff0000 }
+    };
+    for (sheets) |sheet| {
+        var renders: u32 = 0;
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(TwoLinks, .{ .renders = &renders }, .{ .size = .{ .w = 200, .h = 100 }, .sheet = sheet });
+        const before = renders;
+        try harness.advance(.zero);
+        try harness.advance(.fromMilliseconds(250));
+        try testing.expectEqual(before, renders);
+        try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+        try testing.expectEqual(0, driver.lastFrame().stats.layouts);
+        try testing.expectEqual(1, driver.lastFrame().stats.segments_painted);
+    }
+}
+
 /// The visibility of the swatch of `driver`'s window.
 fn swatchVisibility(driver: *const Harness.Driver) !visibility.Visibility {
     const tape = &driver.window.core.views.items(.tape)[0];
