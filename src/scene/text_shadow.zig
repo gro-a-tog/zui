@@ -1,6 +1,7 @@
 //! The shadows that the texts inside an element cast, as css-text-decor-3
-//! §4 draws them: paint copies a text's glyph records under its glyphs,
-//! once for each shadow, moved by the shadow's offset and in its color.
+//! §4 draws them: paint copies a text's glyph records, and the lines its
+//! decorations draw across it, under the lines and the glyphs, once for
+//! each shadow, moved by the shadow's offset and in its color.
 //!
 //! `text-shadow` inherits, so a text casts the shadows of the innermost
 //! element around it that a sheet gave a list, `none` among them, or
@@ -10,8 +11,12 @@
 //! pays one test for each text.
 //!
 //! The shadows paint from the last of the list to the first, so that the
-//! first lies on top, and all of them under the text's glyphs. A shadow
-//! with no blur is the glyphs again. One with a blur is an effect group of
+//! first lies on top, and all of them under the text and every line of its
+//! decorations, lines through among them, as css-text-decor-3 §4 puts them
+//! at a level between the element's background and its text and
+//! decorations. WebKit paints each part's shadow just under that part, and
+//! no shadow of a line through. A shadow with no blur is the glyphs and
+//! lines again. One with a blur is an effect group of
 //! the scene around the glyphs again, whose filter is a Gaussian blur with
 //! a standard deviation of half the radius, as box shadows and
 //! `drop-shadow()` take it, so that both renderers draw it the way they
@@ -212,28 +217,38 @@ pub fn beginPaint(target: *scene.Scene, tape: *Tape, index: u32) void {
     if (index < target.effects.items.len) target.effects.items[index].groups.clearRetainingCapacity();
 }
 
-/// Puts the shadows that text element `n` of `tape` casts under the glyph
-/// records that paint just appended for it to `segment`, and moves the
-/// text's records past them. Returns a rectangle that holds the shadows, or
-/// null when it casts none. Out of line, so that a tape with shadows
+/// What `cast` drew: a rectangle that holds the shadows, and how many
+/// records it put before the text's lines and glyphs, which moved past
+/// them.
+pub const Cast = struct {
+    rect: Rect,
+    room: u32,
+};
+
+/// Puts the shadows that text element `n` of `tape` casts under the records
+/// that paint just appended for it to `segment` from `lines` on: the lines
+/// its decorations drew under it, its glyphs, and the lines they drew
+/// through it. Moves those records past the shadows. Returns what it drew,
+/// or null when it casts none. Out of line, so that a tape with shadows
 /// somewhere pays for their code only at the texts.
-pub noinline fn cast(target: *scene.Scene, gpa: Allocator, tape: *Tape, segment: *scene.Segment, n: u32) Allocator.Error!?Rect {
+pub noinline fn cast(target: *scene.Scene, gpa: Allocator, tape: *Tape, segment: *scene.Segment, n: u32, lines: u32) Allocator.Error!?Cast {
     const declared = tape.text_shadows orelse return null;
     const shadows = declared.around(tape, n).list();
     if (shadows.len == 0) return null;
     const run = &tape.texts.items[tape.nodes.items(.payload)[n]];
     const records = &segment.records;
-    const first = run.first_record;
-    const end = run.end_record;
-    if (first >= end or end > records.items.len) return null;
-    var glyphs: u32 = 0;
-    for (records.items[first..end]) |record| glyphs += @intFromBool(record.kind == .glyph);
-    if (glyphs == 0) return null;
+    const first = lines;
+    const end: u32 = @intCast(records.items.len);
+    if (run.first_record >= run.end_record or first > run.first_record or run.end_record > end) return null;
+    var copied: u32 = 0;
+    for (records.items[first..end]) |record| copied += @intFromBool(isShadowed(record));
+    if (copied == 0) return null;
     const index = segmentIndex(target, segment);
     var room: u32 = 0;
-    for (shadows) |shadow| room += glyphs + if (isBlurred(shadow) and index != null) @as(u32, 2) else 0;
+    for (shadows) |shadow| room += copied + if (isBlurred(shadow) and index != null) @as(u32, 2) else 0;
     if (index) |at| if (target.effects.items.len <= at) try target.effects.appendNTimes(gpa, .{}, at + 1 - target.effects.items.len);
-    // The glyphs move up past the shadows, which their copies fill below.
+    // The text and its lines move up past the shadows, which their copies
+    // fill below.
     // `ensureTotalCapacity`, which other callers keep out of line, makes
     // the room. `ensureUnusedCapacity` and `addManyAsSlice` each have one
     // caller in paint's text, which LLVM inlines as that function's last
@@ -263,7 +278,7 @@ pub noinline fn cast(target: *scene.Scene, gpa: Allocator, tape: *Tape, segment:
         } else null else null;
         var bounds: ?Rect = null;
         for (moved) |record| {
-            if (record.kind != .glyph) continue;
+            if (!isShadowed(record)) continue;
             var copy = record;
             copy.rect.x += shadow.offset.x;
             copy.rect.y += shadow.offset.y;
@@ -286,7 +301,14 @@ pub noinline fn cast(target: *scene.Scene, gpa: Allocator, tape: *Tape, segment:
     std.debug.assert(at == first + room);
     run.first_record += room;
     run.end_record += room;
-    return drawn;
+    return .{ .rect = drawn.?, .room = room };
+}
+
+/// Whether a shadow copies `record`, one that paint appended for a text or
+/// for the lines across it: a glyph, or a quad that marks no group or
+/// context, which is a line.
+fn isShadowed(record: Record) bool {
+    return record.kind == .glyph or (record.kind == .quad and record.groupOf() == null and record.contextIndex() == null);
 }
 
 /// Gives the shadows that text element `n` cast among `records` their
@@ -303,15 +325,15 @@ pub noinline fn recolor(tape: *const Tape, records: []Record, n: u32, color: Col
     return changed;
 }
 
-/// Gives the glyph records from `first` up to `end` the color `color`,
-/// faded by `alpha`, and returns whether one changed. The marks of a group
-/// among them are quads, which keep theirs.
+/// Gives the copies of glyphs and lines from `first` up to `end` the color
+/// `color`, faded by `alpha`, and returns whether one changed. The marks of
+/// a group among them keep theirs.
 pub fn recolorRange(records: []Record, first: u32, end: u32, color: Color, alpha: f32) bool {
     if (first > end or end > records.len) return false;
     const shown: Color = .{ .r = color.r, .g = color.g, .b = color.b, .a = @round(@as(f32, @floatFromInt(color.a)) * alpha) };
     var changed = false;
     for (records[first..end]) |*record| {
-        if (record.kind != .glyph or std.meta.eql(record.color, shown)) continue;
+        if (!isShadowed(record.*) or std.meta.eql(record.color, shown)) continue;
         record.color = shown;
         changed = true;
     }
@@ -363,4 +385,132 @@ fn hull(a: Rect, b: Rect) Rect {
     const x = @min(a.x, b.x);
     const y = @min(a.y, b.y);
     return .{ .x = x, .y = y, .w = @max(a.x + a.w, b.x + b.w) - x, .h = @max(a.y + a.h, b.y + b.h) - y };
+}
+
+const testing = std.testing;
+const Harness = @import("../testing/Harness.zig");
+const Ui = @import("../Ui.zig");
+
+/// A link at 10, 10 whose text "abc" is 16 pixels, which the testing font
+/// draws as three glyphs 24 wide with its baseline at 22, as the link of
+/// `text_shadow_test.zig` draws it.
+const Link = struct {
+    pub const Props = struct {
+        renders: *u32,
+    };
+
+    pub fn render(_: *Link, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(page);
+        const link = ui.open(.{ .id = .named("link"), .classes = &.{.named("link")} });
+        defer ui.close(link);
+        ui.styleText(.{ .size = 16 });
+        ui.write("abc", .{});
+    }
+};
+
+/// The glyphs and lines that `driver` draws, in order, which the caller
+/// frees: not the marks of a group, nor the clear record that a look keeps
+/// for the link. Read apart from `isShadowed`, which it checks.
+fn paintedOf(driver: *const Harness.Driver) ![]Record {
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var kept: std.ArrayList(Record) = .empty;
+    defer kept.deinit(testing.allocator);
+    for (records) |record| {
+        const is_line = record.kind == .quad and record.groupOf() == null and record.color.a != 0;
+        if (record.kind == .glyph or is_line) try kept.append(testing.allocator, record);
+    }
+    return kept.toOwnedSlice(testing.allocator);
+}
+
+/// Checks that `copies` hold `text` again in `color`, moved by `by`.
+fn expectShadow(copies: []const Record, text: []const Record, color: Color, by: geometry.Point) !void {
+    try testing.expectEqual(text.len, copies.len);
+    for (copies, text) |copy, record| {
+        try testing.expectEqual(record.kind, copy.kind);
+        try testing.expectEqual(color, copy.color);
+        try testing.expectEqual(record.rect.x + by.x, copy.rect.x);
+        try testing.expectEqual(record.rect.y + by.y, copy.rect.y);
+        try testing.expectEqual(record.rect.w, copy.rect.w);
+        try testing.expectEqual(record.rect.h, copy.rect.h);
+    }
+}
+
+test "an underline and a line through cast the text's shadow, which lies under the glyphs and both lines" {
+    const sheet = ".link { color: #ff0000; text-decoration: underline line-through #0000ff; text-shadow: 2px 3px #00ff00 }";
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Link, .{ .renders = &renders }, .{ .size = .{ .w = 100, .h = 60 }, .sheet = sheet });
+    const painted = try paintedOf(driver);
+    defer testing.allocator.free(painted);
+    // The shadow, then the underline, the glyphs and the line through.
+    try testing.expectEqual(10, painted.len);
+    const text = painted[5..10];
+    try testing.expectEqual(Record.Kind.quad, text[0].kind);
+    try testing.expectEqual(Color.rgb(0x0000ff), text[0].color);
+    for (text[1..4]) |glyph| {
+        try testing.expectEqual(Record.Kind.glyph, glyph.kind);
+        try testing.expectEqual(Color.rgb(0xff0000), glyph.color);
+    }
+    try testing.expectEqual(Record.Kind.quad, text[4].kind);
+    try testing.expectEqual(Color.rgb(0x0000ff), text[4].color);
+    try testing.expect(text[4].rect.y < text[0].rect.y);
+    try expectShadow(painted[0..5], text, .rgb(0x00ff00), .{ .x = 2, .y = 3 });
+}
+
+test "a hover look recolors a line in currentcolor where the shadow moved it, leaves the shadow's copy, and runs no body" {
+    const sheet =
+        \\.link { color: #ff0000; text-decoration: underline; text-shadow: 0 4px #00ff00 }
+        \\.link:hover { color: #0000ff }
+    ;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Link, .{ .renders = &renders }, .{ .size = .{ .w = 100, .h = 60 }, .sheet = sheet });
+    {
+        const painted = try paintedOf(driver);
+        defer testing.allocator.free(painted);
+        try testing.expectEqual(8, painted.len);
+        for (painted[4..8]) |record| try testing.expectEqual(Color.rgb(0xff0000), record.color);
+        try expectShadow(painted[0..4], painted[4..8], .rgb(0x00ff00), .{ .x = 0, .y = 4 });
+    }
+    try driver.hover(.{ .id = .named("link") });
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    {
+        const painted = try paintedOf(driver);
+        defer testing.allocator.free(painted);
+        for (painted[4..8]) |record| try testing.expectEqual(Color.rgb(0x0000ff), record.color);
+        try expectShadow(painted[0..4], painted[4..8], .rgb(0x00ff00), .{ .x = 0, .y = 4 });
+    }
+    try testing.expectEqual(1, renders);
+}
+
+test "a hover look that colors the text recolors the copy of a line in a shadow in currentcolor, and leaves a line of its own color" {
+    const sheet =
+        \\.link { color: #ff0000; text-decoration: underline #0000ff; text-shadow: 0 4px }
+        \\.link:hover { color: #00ff00 }
+    ;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Link, .{ .renders = &renders }, .{ .size = .{ .w = 100, .h = 60 }, .sheet = sheet });
+    {
+        const painted = try paintedOf(driver);
+        defer testing.allocator.free(painted);
+        try testing.expectEqual(8, painted.len);
+        try expectShadow(painted[0..4], painted[4..8], .rgb(0xff0000), .{ .x = 0, .y = 4 });
+    }
+    try driver.hover(.{ .id = .named("link") });
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    {
+        const painted = try paintedOf(driver);
+        defer testing.allocator.free(painted);
+        try testing.expectEqual(Color.rgb(0x0000ff), painted[4].color);
+        for (painted[5..8]) |glyph| try testing.expectEqual(Color.rgb(0x00ff00), glyph.color);
+        try expectShadow(painted[0..4], painted[4..8], .rgb(0x00ff00), .{ .x = 0, .y = 4 });
+    }
+    try testing.expectEqual(1, renders);
 }

@@ -3887,9 +3887,9 @@ noinline fn paintLinedRun(
 /// Paints text element `n` of `tape` with the lines that the elements
 /// around it draw: their underlines and overlines, then its glyphs, as
 /// `paintInlineText` paints them with `paragraphs` and `paintText` without,
-/// with its shadows under them, then their lines through, as
-/// `text_decoration.paintAround` says. Returns a rectangle that holds them
-/// all. Out of line, as `paintText` is, so that a text with no decoration
+/// then their lines through, as `text_decoration.paintAround` says, with
+/// the shadows of the glyphs and the lines under all of them, as
+/// `text_shadow.cast` says. Returns a rectangle that holds them all. Out of line, as `paintText` is, so that a text with no decoration
 /// around it pays one test for it.
 noinline fn paintLinedText(
     scene: *Scene,
@@ -3902,13 +3902,17 @@ noinline fn paintLinedText(
     n: usize,
 ) @TypeOf(system.*).Error!Rect {
     const element: u32 = @intCast(n);
+    const lines: u32 = @intCast(segment.records.items.len);
     const under = try text_decoration.paintAround(scene, gpa, system, tape, segment, element, .under);
     var drawn = if (paragraphs) |cursor| try paintInlineText(scene, gpa, system, frame, tape, segment, cursor, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
-    if (tape.text_shadows != null) if (try text_shadow.cast(scene, gpa, tape, segment, element)) |shadows| {
-        drawn = hull(drawn, shadows);
+    const over = try text_decoration.paintAround(scene, gpa, system, tape, segment, element, .over);
+    // The shadows go under all of it, the lines among what they copy.
+    if (tape.text_shadows != null) if (try text_shadow.cast(scene, gpa, tape, segment, element, lines)) |shadows| {
+        drawn = hull(drawn, shadows.rect);
+        text_decoration.moveDrawn(tape, element, lines, shadows.room);
     };
-    if (under) |lines| drawn = hull(drawn, lines);
-    if (try text_decoration.paintAround(scene, gpa, system, tape, segment, element, .over)) |lines| drawn = hull(drawn, lines);
+    if (under) |rect| drawn = hull(drawn, rect);
+    if (over) |rect| drawn = hull(drawn, rect);
     return drawn;
 }
 

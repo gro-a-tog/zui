@@ -132,6 +132,23 @@ pub fn restColor(tape: *const Tape, decor: u32, n: u32) Color {
     return Declared.get(tape, decor).?.color;
 }
 
+/// Says that paint moved the records it drew for text element `n` of
+/// `tape` from `from` on by `by`, as `text_shadow.cast` moves a text's lines
+/// past its shadows, so that the lines in `currentcolor` stay found. The
+/// text's lines are the last that `drawnOf` holds.
+pub fn moveDrawn(tape: *const Tape, n: u32, from: u32, by: u32) void {
+    const declared = tape.decorations orelse return;
+    var i = declared.drawn.items.len;
+    while (i > 0) {
+        i -= 1;
+        const drawn = &declared.drawn.items[i];
+        if (drawn.text != n) break;
+        if (drawn.first < from) continue;
+        drawn.first += by;
+        drawn.end += by;
+    }
+}
+
 /// The lines in `currentcolor` that the last paint of `tape` drew, in the
 /// order it drew them, or none.
 pub fn drawnOf(tape: *const Tape) []Drawn {
