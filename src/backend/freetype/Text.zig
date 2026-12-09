@@ -92,6 +92,11 @@ places: std.ArrayList([2]u32) = .empty,
 later: std.ArrayList(FontId) = .empty,
 /// The features a run is shaped with, as `collectFeatures` lists them.
 features: std.ArrayList(harfbuzz.Feature) = .empty,
+/// A copy of a line whose letters the stack makes up as small capitals,
+/// with those letters uppercase, and the stretches of the line it makes up
+/// or not, as `shapeCaps` finds them.
+cased: std.ArrayList(u8) = .empty,
+segments: std.ArrayList(Segment) = .empty,
 /// The entries of each list of features the stack was told, by the hash
 /// that `text.FeatureList.of` gives it, with the stack's own copy of each
 /// name.
@@ -264,6 +269,10 @@ const Face = struct {
     /// The faces of the later families of a list, which a run tries in
     /// order for a character this face lacks, before `preference`.
     fallbacks: []const FontId = &.{},
+    /// The share of the size asked for that the face draws its glyphs at,
+    /// in percent: under 100 for a face that `scaledFace` made, whose
+    /// glyphs are small capitals or superscripts the stack makes up.
+    percent: u8 = 100,
     /// The family the face serves, whose `@font-feature-values` give the
     /// names of `font-variant-alternates` their values, as `nameFace`
     /// gives it. The name belongs to a rule, a file, a preference or the
@@ -471,6 +480,8 @@ pub fn deinit(stack: *Text) void {
     stack.places.deinit(gpa);
     stack.later.deinit(gpa);
     stack.features.deinit(gpa);
+    stack.cased.deinit(gpa);
+    stack.segments.deinit(gpa);
     var lists = stack.feature_lists.valueIterator();
     while (lists.next()) |entries| freeFeatureEntries(gpa, entries.*);
     stack.feature_lists.deinit(gpa);
@@ -1242,7 +1253,7 @@ fn openFile(stack: *Text, file: u32, index: u32, font: text.Font, choice: Choice
 /// `first`. Two lists of the same faces share it.
 fn listFace(stack: *Text, first: FontId, later: []const FontId, generic_face: ?FontId) MatchError!FontId {
     for (stack.faces.items, 0..) |face, id| {
-        if (face.owner == first and std.mem.eql(FontId, face.fallbacks, later)) return @fromBackingInt(@intCast(id));
+        if (face.owner == first and face.percent == 100 and std.mem.eql(FontId, face.fallbacks, later)) return @fromBackingInt(@intCast(id));
     }
     const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return first;
     try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
@@ -1394,6 +1405,20 @@ const sfnt = struct {
         return version >= 4 and selection & (1 << 9) != 0;
     }
 
+    /// Whether the `GSUB` table of face `index` of `bytes` lists the
+    /// feature `tag` in its feature list, for any script.
+    fn hasSubstitution(bytes: []const u8, index: u32, tag: *const [4]u8) bool {
+        const directory = directoryOf(bytes, index) orelse return false;
+        const gsub = table(bytes, directory, "GSUB") orelse return false;
+        const list = read(u16, gsub, 6) orelse return false;
+        const count = read(u16, gsub, list) orelse return false;
+        for (0..count) |i| {
+            const name = slice(gsub, list + 2 + 6 * i, 4) orelse return false;
+            if (std.mem.eql(u8, name, tag)) return true;
+        }
+        return false;
+    }
+
     /// Where the table directory of face `index` of `bytes` starts.
     fn directoryOf(bytes: []const u8, index: u32) ?usize {
         if (!std.mem.eql(u8, slice(bytes, 0, 4) orelse return null, "ttcf")) return 0;
@@ -1469,45 +1494,298 @@ pub fn shape(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, px: f
 /// A cluster that must show as emoji or as text, by its variation selector
 /// or by `font-variant-emoji` (css-fonts-4 §9.3), takes the first such
 /// face whose glyphs are in color or not, when `font`'s are not or are.
+/// Small capitals, superscripts and subscripts that `font` lacks are made
+/// up, as `Plan` says, unless `font-synthesis` says otherwise.
 pub fn shapeWith(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, px: f32, way: text.Direction, options: text.ShapeOptions, out: *std.ArrayList(text.ShapedGlyph)) ShapeError!void {
-    const size = text.GlyphKey.sizeFromPixels(px);
-    const owner = stack.ownerOf(font);
+    const primary = stack.faces.items[@backingInt(stack.ownerOf(font))];
+    var run: Run = .{
+        .font = font,
+        .size = text.GlyphKey.sizeFromPixels(px),
+        .direction = switch (way) {
+            .left_to_right => .left_to_right,
+            .right_to_left => .right_to_left,
+        },
+        .options = options,
+        .plan = .of(&primary, options.variant),
+    };
+    if (run.plan.position != null and !options.variant.synthesis.no_position and !try stack.hasPosition(line, primary, &run)) {
+        run.plan.position = null;
+        run.plan.shifted = options.variant.features.position;
+    }
+    const first_glyph = out.items.len;
+    var pen: Pen = .{};
+    if (run.plan.shifted != .normal) run.percent = percentOf(positionScale(px));
+    if (run.plan.lower or run.plan.upper) {
+        try stack.shapeCaps(gpa, &run, line, &pen, out);
+    } else {
+        try stack.shapeRange(gpa, &run, line, 0, line.len, run.percent, &pen, out);
+    }
+    const shift: f32 = switch (run.plan.shifted) {
+        .normal => return,
+        .super => -superscript_rise * px,
+        .sub => subscript_drop * px,
+    };
+    for (out.items[first_glyph..]) |*glyph| glyph.y += shift;
+}
+
+/// What one call of `shapeWith` shapes with.
+const Run = struct {
+    font: FontId,
+    /// The size asked for, in sixty-fourths of a pixel.
+    size: u32,
+    direction: harfbuzz.Direction,
+    options: text.ShapeOptions,
+    plan: Plan,
+    /// The share of `size` the run draws at, in percent, which is under
+    /// 100 for a superscript or a subscript the stack makes up.
+    percent: u8 = 100,
+};
+
+/// How a run shows the capitals and the position its variant asks for in
+/// the face of its font: by the features the face has, or by glyphs the
+/// stack makes up where the face lacks them and `font-synthesis` lets it,
+/// as css-fonts-4 §6.6 and §6.5 make them up.
+const Plan = struct {
+    /// The features of `font-variant-caps` that the face has.
+    caps: [2]?*const [4]u8 = .{ null, null },
+    /// Whether lowercase letters show as uppercase ones at
+    /// `small_caps_percent` of the size, and whether uppercase ones do.
+    lower: bool = false,
+    upper: bool = false,
+    /// The feature of `font-variant-position` the run is shaped with.
+    position: ?*const [4]u8 = null,
+    /// The position the stack makes up, by shrinking every glyph of the
+    /// run and moving it off the baseline.
+    shifted: text.Features.Position = .normal,
+
+    /// The plan for a run of `variant` in a face whose font is `font`.
+    /// Petite capitals that the face lacks fall back on its small
+    /// capitals, as §6.6 has them behave as small capitals, and unicase
+    /// makes up only its uppercase letters. Whether the face has the
+    /// glyphs of `font-variant-position` for every character of a run is
+    /// for `shapeWith` to find out.
+    fn of(face: *const Face, variant: *const text.Variant) Plan {
+        var plan: Plan = .{};
+        const font: Sfnt = .{ .bytes = face.blob.bytes(), .index = faceIndex(face) };
+        const may_make = !variant.synthesis.no_small_caps;
+        switch (variant.features.caps) {
+            .normal => {},
+            .small_caps => plan.addSmallCaps(font, false, may_make),
+            .all_small_caps => plan.addSmallCaps(font, true, may_make),
+            .petite_caps => if (font.hasSubstitution("pcap")) {
+                plan.caps[0] = "pcap";
+            } else plan.addSmallCaps(font, false, may_make),
+            .all_petite_caps => if (font.hasSubstitution("pcap") and font.hasSubstitution("c2pc")) {
+                plan.caps = .{ "pcap", "c2pc" };
+            } else plan.addSmallCaps(font, true, may_make),
+            .unicase => if (font.hasSubstitution("unic")) {
+                plan.caps[0] = "unic";
+            } else {
+                plan.upper = may_make;
+            },
+            .titling_caps => plan.caps[0] = "titl",
+        }
+        plan.position = switch (variant.features.position) {
+            .normal => null,
+            .sub => "subs",
+            .super => "sups",
+        };
+        if (plan.position) |tag| {
+            if (!font.hasSubstitution(tag) and !variant.synthesis.no_position) {
+                plan.position = null;
+                plan.shifted = variant.features.position;
+            }
+        }
+        return plan;
+    }
+
+    fn addSmallCaps(plan: *Plan, font: Sfnt, is_all: bool, may_make: bool) void {
+        if (font.hasSubstitution("smcp")) plan.caps[0] = "smcp" else plan.lower = may_make;
+        if (!is_all) return;
+        if (font.hasSubstitution("c2sc")) plan.caps[1] = "c2sc" else plan.upper = may_make;
+    }
+};
+
+/// One face of a font file, whose tables `sfnt` reads.
+const Sfnt = struct {
+    bytes: []const u8,
+    index: u32,
+
+    fn hasSubstitution(font: Sfnt, tag: *const [4]u8) bool {
+        return sfnt.hasSubstitution(font.bytes, font.index, tag);
+    }
+};
+
+/// The share of the size a small capital that the stack makes up is drawn
+/// at, in percent, as WebKit's `smallCapsFontSizeMultiplier` draws it.
+const small_caps_percent = 70;
+
+/// How far a superscript that the stack makes up rises and a subscript
+/// drops, in ems of the size asked for, as Firefox's gfxFont.h places
+/// them.
+const superscript_rise = 0.34;
+const subscript_drop = 0.20;
+
+/// The share of the size a superscript or a subscript that the stack makes
+/// up is drawn at for a font of `px` pixels, as Firefox's gfxFont.h sizes
+/// them: 0.82 at 20 pixels and under, 0.667 at 45 and over, and between
+/// them on the line from one to the other.
+fn positionScale(px: f32) f32 {
+    const at = std.math.clamp((px - 20) / (45 - 20), 0, 1);
+    return std.math.lerp(@as(f32, 0.82), 0.667, at);
+}
+
+fn percentOf(scale: f32) u8 {
+    return @intFromFloat(@round(std.math.clamp(scale, 0, 1) * 100));
+}
+
+/// `size` at `percent` of itself, rounded to the nearest unit.
+fn scaledSize(size: u32, percent: u8) u32 {
+    return @intCast((@as(u64, size) * percent + 50) / 100);
+}
+
+/// Whether `face` has a glyph of the feature of `run`'s position for every
+/// character of `line` it draws, which shaping the line with the feature
+/// and without it shows: a character whose glyph stays the same has none,
+/// and css-fonts-4 §6.5 then makes up the position of the whole run, so
+/// that its glyphs line up. A space and a character the face lacks prove
+/// nothing.
+fn hasPosition(stack: *Text, line: []const u8, face: Face, run: *const Run) Allocator.Error!bool {
+    face.font.setSize(run.size * shape_units);
+    try stack.collectFeatures(run.options, face.family, run.plan);
+    try stack.buffer.shapeWith(face.font, line, 0, line.len, run.direction, stack.features.items);
+    var plain = run.plan;
+    plain.position = null;
+    try stack.collectFeatures(run.options, face.family, plain);
+    try stack.fallback_buffer.shapeWith(face.font, line, 0, line.len, run.direction, stack.features.items);
+    const shifted = stack.buffer.glyphs();
+    const unshifted = stack.fallback_buffer.glyphs();
+    if (shifted.len != unshifted.len) return true;
+    for (shifted, unshifted) |a, b| {
+        if (a.codepoint != b.codepoint or a.codepoint == 0) continue;
+        if (line[a.cluster] == ' ' or line[a.cluster] == '\t') continue;
+        return false;
+    }
+    return true;
+}
+
+/// A stretch of a line whose letters the stack makes up as small capitals,
+/// or leaves as they are, as `shapeCaps` finds them.
+const Segment = struct {
+    start: u32,
+    end: u32,
+    is_made: bool,
+};
+
+/// Shapes `line` with the small capitals that `run`'s plan makes up: each
+/// letter it makes up in its uppercase form, by the mappings of
+/// `text-transform`, at `small_caps_percent` of the size, and every other
+/// character as it is. The made-up letters come from a copy of the line in
+/// which they are uppercase, so that each glyph's cluster still names its
+/// byte of `line`, and a letter whose uppercase form is longer in UTF-8
+/// stays as it is. A character that neither case changes is caseless and
+/// never made up, as §6.6 asks, and a combining mark joins the letter
+/// before it.
+fn shapeCaps(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, pen: *Pen, out: *std.ArrayList(text.ShapedGlyph)) ShapeError!void {
+    stack.cased.clearRetainingCapacity();
+    try stack.cased.appendSlice(stack.gpa, line);
+    stack.segments.clearRetainingCapacity();
+    var upper: text.transform.Iterator = .init(line, .{ .case = .uppercase });
+    var lower: text.transform.Iterator = .init(line, .{ .case = .lowercase });
+    while (upper.next()) |up| {
+        const down = lower.next().?;
+        const is_lower = !isUnchanged(&up, line);
+        const is_upper = !is_lower and !isUnchanged(&down, line);
+        var is_made = (run.plan.lower and is_lower and up.encodedLen() == up.len) or (run.plan.upper and is_upper);
+        if (!is_lower and !is_upper and isCombining(up.code_points[0]) and stack.segments.items.len != 0) {
+            is_made = stack.segments.items[stack.segments.items.len - 1].is_made;
+        }
+        if (is_made and is_lower) {
+            var at = up.start;
+            for (up.slice()) |shown| at += std.unicode.utf8Encode(shown, stack.cased.items[at..]) catch unreachable;
+        }
+        const start: u32 = @intCast(up.start);
+        const end: u32 = @intCast(up.start + up.len);
+        if (stack.segments.items.len != 0 and stack.segments.items[stack.segments.items.len - 1].is_made == is_made) {
+            stack.segments.items[stack.segments.items.len - 1].end = end;
+        } else {
+            try stack.segments.append(stack.gpa, .{ .start = start, .end = end, .is_made = is_made });
+        }
+    }
+    const segments = stack.segments.items;
+    for (0..segments.len) |position| {
+        // Glyphs go out in visual order.
+        const segment = segments[if (run.direction == .right_to_left) segments.len - 1 - position else position];
+        const bytes = if (segment.is_made) stack.cased.items else line;
+        const percent: u8 = if (segment.is_made) @intCast(@as(u32, run.percent) * small_caps_percent / 100) else run.percent;
+        const first = out.items.len;
+        try stack.shapeRange(gpa, run, bytes, segment.start, segment.end, percent, pen, out);
+        // An uppercase form of more characters, as the SS of ß, has a
+        // glyph whose cluster falls inside the letter in `line`, and it
+        // takes the letter's start.
+        if (!segment.is_made) continue;
+        for (out.items[first..]) |*glyph| {
+            while (glyph.cluster > segment.start and line[glyph.cluster] & 0xC0 == 0x80) glyph.cluster -= 1;
+        }
+    }
+}
+
+/// Whether a code point of `line` maps to itself and nothing else.
+fn isUnchanged(mapped: *const text.transform.Mapped, line: []const u8) bool {
+    if (mapped.count != 1) return false;
+    var encoded: [4]u8 = undefined;
+    const len = std.unicode.utf8Encode(mapped.code_points[0], &encoded) catch return false;
+    return std.mem.eql(u8, encoded[0..len], line[mapped.start..][0..mapped.len]);
+}
+
+/// Whether `code_point` is in one of the blocks of combining diacritical
+/// marks, which attach to the character before.
+fn isCombining(code_point: u21) bool {
+    return switch (code_point) {
+        0x0300...0x036F, 0x1AB0...0x1AFF, 0x1DC0...0x1DFF, 0x20D0...0x20FF, 0xFE20...0xFE2F => true,
+        else => false,
+    };
+}
+
+/// Appends the glyphs of bytes `start` to `end` of `line`, shaped for
+/// `run` with the rest of the line as their context, at `percent` of the
+/// run's size, as `shapeWith` describes. Each glyph names the face that
+/// draws it, or one that draws its glyphs at `percent` of the size.
+fn shapeRange(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, start: usize, end: usize, percent: u8, pen: *Pen, out: *std.ArrayList(text.ShapedGlyph)) ShapeError!void {
+    const size = scaledSize(run.size, percent);
+    const owner = stack.ownerOf(run.font);
     const primary = stack.faces.items[@backingInt(owner)];
     var family = primary.family;
-    try stack.collectFeatures(options, family);
+    try stack.collectFeatures(run.options, family, run.plan);
     primary.font.setSize(size * shape_units);
-    const direction: harfbuzz.Direction = switch (way) {
-        .left_to_right => .left_to_right,
-        .right_to_left => .right_to_left,
-    };
-    try stack.buffer.shapeWith(primary.font, line, 0, line.len, direction, stack.features.items);
+    try stack.buffer.shapeWith(primary.font, line, start, end, run.direction, stack.features.items);
     const glyphs = stack.buffer.glyphs();
     const positions = stack.buffer.positions();
-    // A line with no variation selector of U+FE00 to U+FE0F, all of which
+    const drawn = try stack.scaledFace(owner, percent);
+    // A range with no variation selector of U+FE00 to U+FE0F, all of which
     // UTF-8 starts with these two bytes, and no `font-variant-emoji` looks
     // at no cluster's presentation.
-    const emoji = options.variant.features.emoji;
-    const presentations: ?text.Features.Emoji = if (emoji != .normal or std.mem.find(u8, line, "\xEF\xB8") != null) emoji else null;
+    const emoji = run.options.variant.features.emoji;
+    const presentations: ?text.Features.Emoji = if (emoji != .normal or std.mem.find(u8, line[start..end], "\xEF\xB8") != null) emoji else null;
     const is_color = primary.raster.hasColor();
 
-    var pen: Pen = .{};
     var first: usize = 0;
     while (first < glyphs.len) {
-        const cluster: Cluster = .at(glyphs, first, line.len, direction);
+        const cluster: Cluster = .at(glyphs, first, end, run.direction);
         const bytes = line[cluster.start..cluster.end];
         const need: Need = .of(glyphs[first..cluster.glyph_end], bytes, presentations);
         const fallback = if (!need.callsForOther(is_color))
             null
-        else if (try stack.fallbackFor(font, bytes, need.presentation)) |id|
+        else if (try stack.fallbackFor(run.font, bytes, need.presentation)) |id|
             id
         else if (need.is_missing and need.presentation != null)
             // No face shows it as asked, and one that shows it at all
             // beats glyph 0.
-            try stack.fallbackFor(font, bytes, null)
+            try stack.fallbackFor(run.font, bytes, null)
         else
             null;
         const id = fallback orelse {
-            try pen.append(gpa, out, owner, glyphs[first..cluster.glyph_end], positions[first..cluster.glyph_end]);
+            try pen.append(gpa, out, drawn, glyphs[first..cluster.glyph_end], positions[first..cluster.glyph_end]);
             first = cluster.glyph_end;
             continue;
         };
@@ -1516,31 +1794,51 @@ pub fn shapeWith(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, p
         // face as this one does and that the other face has, so that the
         // face shapes them together.
         const face = stack.faces.items[@backingInt(id)];
-        var start = cluster.start;
-        var end = cluster.end;
+        var from = cluster.start;
+        var to = cluster.end;
         var glyph_end = cluster.glyph_end;
         while (glyph_end < glyphs.len) {
-            const next: Cluster = .at(glyphs, glyph_end, line.len, direction);
+            const next: Cluster = .at(glyphs, glyph_end, end, run.direction);
             const next_bytes = line[next.start..next.end];
             const next_need: Need = .of(glyphs[glyph_end..next.glyph_end], next_bytes, presentations);
             if (!next_need.callsForOther(is_color) or next_need.presentation != need.presentation) break;
             if (!hasEvery(face.font, next_bytes)) break;
-            start = @min(start, next.start);
-            end = @max(end, next.end);
+            from = @min(from, next.start);
+            to = @max(to, next.end);
             glyph_end = next.glyph_end;
         }
 
         // The names of `font-variant-alternates` take the values of the
         // face's own family.
-        if (options.variant.alternates != .none and !std.ascii.eqlIgnoreCase(face.family, family)) {
+        if (run.options.variant.alternates != .none and !std.ascii.eqlIgnoreCase(face.family, family)) {
             family = face.family;
-            try stack.collectFeatures(options, family);
+            try stack.collectFeatures(run.options, family, run.plan);
         }
         face.font.setSize(size * shape_units);
-        try stack.fallback_buffer.shapeWith(face.font, line, start, end, direction, stack.features.items);
-        try pen.append(gpa, out, id, stack.fallback_buffer.glyphs(), stack.fallback_buffer.positions());
+        try stack.fallback_buffer.shapeWith(face.font, line, from, to, run.direction, stack.features.items);
+        try pen.append(gpa, out, try stack.scaledFace(id, percent), stack.fallback_buffer.glyphs(), stack.fallback_buffer.positions());
         first = glyph_end;
     }
+}
+
+/// The face that draws the glyphs of `font` at `percent` of the size asked
+/// for: `font` itself at 100, and else a face that shares its handles,
+/// made on first use, as a small capital or a superscript that the stack
+/// makes up asks for.
+fn scaledFace(stack: *Text, font: FontId, percent: u8) Allocator.Error!FontId {
+    if (percent == 100) return font;
+    const owner = stack.ownerOf(font);
+    for (stack.faces.items, 0..) |face, id| {
+        if (face.owner == owner and face.percent == percent) return @fromBackingInt(@intCast(id));
+    }
+    const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return owner;
+    try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
+    var face = stack.faces.items[@backingInt(owner)];
+    face.owner = owner;
+    face.fallbacks = &.{};
+    face.percent = percent;
+    stack.faces.appendAssumeCapacity(face);
+    return @fromBackingInt(id);
 }
 
 /// What one cluster of a shaped line calls for of the face that draws it.
@@ -1593,12 +1891,13 @@ fn presentationOf(cluster: []const u8, emoji: text.Features.Emoji) ?text.Present
 /// Lists in `stack.features` the OpenType features a run in a face of the
 /// family `family` is shaped with, in the order of css-fonts-4 §7.2, where
 /// a later feature of the same tag wins: kerning, the ligatures that
-/// letter spacing turns off, the `font-variant-*` properties, the features
+/// letter spacing turns off, the `font-variant-*` properties, of which
+/// `plan` gives the capitals and the position the face has, the features
 /// that the family's `@font-feature-values` give the names of
 /// `font-variant-alternates`, and last `font-feature-settings`. The list
 /// keeps its capacity, so that shaping allocates nothing for it once a run
 /// with as many features was shaped.
-fn collectFeatures(stack: *Text, options: text.ShapeOptions, family: []const u8) Allocator.Error!void {
+fn collectFeatures(stack: *Text, options: text.ShapeOptions, family: []const u8, plan: Plan) Allocator.Error!void {
     const features: Features = .{ .list = &stack.features, .gpa = stack.gpa };
     features.list.clearRetainingCapacity();
     const variant = options.variant;
@@ -1619,21 +1918,7 @@ fn collectFeatures(stack: *Text, options: text.ShapeOptions, family: []const u8)
     if (options.is_letter_spaced) {
         for ([_]*const [4]u8{ "liga", "clig", "dlig", "hlig", "calt" }) |tag| try features.add(tag, 0);
     }
-    switch (keywords.caps) {
-        .normal => {},
-        .small_caps => try features.add("smcp", 1),
-        .all_small_caps => {
-            try features.add("smcp", 1);
-            try features.add("c2sc", 1);
-        },
-        .petite_caps => try features.add("pcap", 1),
-        .all_petite_caps => {
-            try features.add("pcap", 1);
-            try features.add("c2pc", 1);
-        },
-        .unicase => try features.add("unic", 1),
-        .titling_caps => try features.add("titl", 1),
-    }
+    for (plan.caps) |tag| try features.add(tag orelse continue, 1);
     switch (keywords.figures) {
         .normal => {},
         .lining => try features.add("lnum", 1),
@@ -1666,11 +1951,7 @@ fn collectFeatures(stack: *Text, options: text.ShapeOptions, family: []const u8)
         .proportional_width => try features.add("pwid", 1),
     }
     if (keywords.ruby) try features.add("ruby", 1);
-    switch (keywords.position) {
-        .normal => {},
-        .sub => try features.add("subs", 1),
-        .super => try features.add("sups", 1),
-    }
+    if (plan.position) |tag| try features.add(tag, 1);
     if (keywords.historical_forms) try features.add("hist", 1);
     if (variant.alternates != .none) {
         for (stack.feature_lists.get(variant.alternates) orelse &.{}) |entry| switch (entry) {
@@ -1932,17 +2213,19 @@ pub const RasterizeError = Allocator.Error || error{
 /// size when the face carries it at another. A glyph with no ink has an
 /// empty image, and so has any glyph at size zero.
 pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) RasterizeError!text.GlyphImage {
+    // A face that `scaledFace` made draws at its share of the key's size.
+    const size = scaledSize(key.size, stack.faces.items[@backingInt(key.font)].percent);
     // FreeType renders nothing smaller than one pixel and would draw this
     // at that size.
-    if (key.size == 0) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = .a8 };
+    if (size == 0) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = .a8 };
     const face = &stack.faces.items[@backingInt(stack.ownerOf(key.font))];
-    const rendered_size = try face.setRasterSize(key.size);
+    const rendered_size = try face.setRasterSize(size);
     const bitmap = try face.raster.render(key.glyph, .{
         .offset_x = @as(u8, key.subpixel_x) * (64 / 4),
         // A face with outlines and no color draws from its outlines alone,
         // so that every size of it looks alike.
         .embedded_bitmaps = face.raster.hasColor() or !face.raster.isScalable(),
-        .embolden = if (face.made.bold) madeBoldStrength(key.size) else 0,
+        .embolden = if (face.made.bold) madeBoldStrength(size) else 0,
         .slant = face.made.slant,
     });
     const format: zui.scene.AtlasFormat = if (bitmap.format == .bgra) .rgba8 else .a8;
@@ -1950,7 +2233,7 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
         return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = format };
     }
 
-    const scale = @as(f32, @floatFromInt(key.size)) / @as(f32, @floatFromInt(rendered_size));
+    const scale = @as(f32, @floatFromInt(size)) / @as(f32, @floatFromInt(rendered_size));
     const image: text.GlyphImage = .{
         .width = try pixelCount(u16, @max(1, @as(f32, @floatFromInt(bitmap.width)) * scale)),
         .height = try pixelCount(u16, @max(1, @as(f32, @floatFromInt(bitmap.height)) * scale)),
@@ -1961,7 +2244,7 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
 
     const channels: usize = if (format == .rgba8) 4 else 1;
     try out.ensureUnusedCapacity(gpa, @as(usize, image.width) * image.height * channels);
-    if (bitmap.format == .gray and rendered_size == key.size) {
+    if (bitmap.format == .gray and rendered_size == size) {
         for (0..bitmap.height) |y| out.appendSliceAssumeCapacity(bitmap.row(y)[0..bitmap.width]);
     } else {
         appendResized(out, bitmap, image.width, image.height);
@@ -3168,6 +3451,147 @@ fn skipUnlessBoth(stack: *Text, font: FontId, cluster: []const u8) !void {
         std.debug.print("skipped: no installed font has {s} in {s}\n", .{ cluster, if (has[0]) "color" else "black" });
         return error.SkipZigTest;
     }
+}
+
+test "small capitals that a face lacks are its capitals at 70 percent of the size" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false });
+    defer stack.deinit();
+    // Inter has no feature for small capitals.
+    const font = try stack.matchFont(.{ .family = .named("Inter") });
+    var capitals: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer capitals.deinit(gpa);
+    var plain: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer plain.deinit(gpa);
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, "AB1", font, 20, .left_to_right, &capitals);
+    try stack.shape(gpa, "Ab1", font, 20, .left_to_right, &plain);
+
+    const Case = struct { text.Features.Caps, text.Synthesis, [3]u8 };
+    // For each of A, b and 1: 70 where it is a capital at 70 percent, 100
+    // where it is the capital, and 0 where it is as it was.
+    for ([_]Case{
+        .{ .small_caps, .{}, .{ 100, 70, 0 } },
+        .{ .all_small_caps, .{}, .{ 70, 70, 0 } },
+        .{ .petite_caps, .{}, .{ 100, 70, 0 } },
+        .{ .all_petite_caps, .{}, .{ 70, 70, 0 } },
+        .{ .unicase, .{}, .{ 70, 0, 0 } },
+        .{ .all_small_caps, .{ .no_small_caps = true }, .{ 100, 0, 0 } },
+    }) |case| {
+        const variant: text.Variant = .{ .features = .{ .caps = case[0] }, .synthesis = case[1] };
+        glyphs.clearRetainingCapacity();
+        try stack.shapeWith(gpa, "Ab1", font, 20, .left_to_right, .{ .variant = &variant }, &glyphs);
+        errdefer std.debug.print("under {t}\n", .{case[0]});
+        try testing.expectEqual(3, glyphs.items.len);
+        for (glyphs.items, capitals.items, plain.items, case[2]) |glyph, capital, was, expected| {
+            const percent = stack.faces.items[@backingInt(glyph.font)].percent;
+            if (expected == 0) {
+                try testing.expectEqual(was.glyph, glyph.glyph);
+                try testing.expectEqual(100, percent);
+                continue;
+            }
+            try testing.expectEqual(capital.glyph, glyph.glyph);
+            try testing.expectEqual(expected, percent);
+            try testing.expectApproxEqAbs(capital.advance * @as(f32, @floatFromInt(expected)) / 100, glyph.advance, 0.1);
+        }
+    }
+
+    // The two capitals of ß stand for the one letter.
+    const small_caps: text.Variant = .{ .features = .{ .caps = .small_caps } };
+    glyphs.clearRetainingCapacity();
+    try stack.shapeWith(gpa, "a\u{DF}", font, 20, .left_to_right, .{ .variant = &small_caps }, &glyphs);
+    try testing.expectEqual(3, glyphs.items.len);
+    try testing.expectEqual(0, glyphs.items[0].cluster);
+    try testing.expectEqual(1, glyphs.items[1].cluster);
+    try testing.expectEqual(1, glyphs.items[2].cluster);
+    try testing.expectEqual(glyphs.items[1].glyph, glyphs.items[2].glyph);
+}
+
+test "a face with small capitals of its own shows them, and petite capitals fall back on them" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    const font = try stack.matchFont(.{ .family = .named("Roboto") });
+    var small: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer small.deinit(gpa);
+    var petite: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer petite.deinit(gpa);
+    // Roboto-Subset.ttf has `smcp` and no `pcap`.
+    const small_caps: text.Variant = .{ .features = .{ .caps = .small_caps } };
+    const petite_caps: text.Variant = .{ .features = .{ .caps = .petite_caps } };
+    try stack.shapeWith(gpa, "ab", font, 16, .left_to_right, .{ .variant = &small_caps }, &small);
+    try stack.shapeWith(gpa, "ab", font, 16, .left_to_right, .{ .variant = &petite_caps }, &petite);
+    for (small.items, petite.items) |a, b| {
+        try testing.expectEqual(a.glyph, b.glyph);
+        try testing.expectEqual(font, b.font);
+    }
+}
+
+test "a superscript or a subscript that a face lacks for any character of a run is made up for the run" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    // Roboto-Subset.ttf has a superscript and a subscript of 1 and of no
+    // letter, and Inter has them of a and of 1.
+    const roboto_font = try stack.matchFont(.{ .family = .named("Roboto") });
+    const inter_font = try stack.matchFont(.{ .family = .named("Inter") });
+    var plain: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer plain.deinit(gpa);
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+
+    const Case = struct { FontId, []const u8, text.Features.Position, text.Synthesis, bool };
+    for ([_]Case{
+        .{ roboto_font, "1", .super, .{}, false },
+        .{ roboto_font, "a1", .super, .{}, true },
+        .{ roboto_font, "a1", .sub, .{}, true },
+        .{ roboto_font, "a1", .super, .{ .no_position = true }, false },
+        .{ inter_font, "a1", .super, .{}, false },
+        .{ inter_font, "a1", .sub, .{}, false },
+    }) |case| {
+        const font, const line, const position, const synthesis, const is_made = case;
+        const variant: text.Variant = .{ .features = .{ .position = position }, .synthesis = synthesis };
+        plain.clearRetainingCapacity();
+        glyphs.clearRetainingCapacity();
+        try stack.shape(gpa, line, font, 16, .left_to_right, &plain);
+        try stack.shapeWith(gpa, line, font, 16, .left_to_right, .{ .variant = &variant }, &glyphs);
+        errdefer std.debug.print("{s} {t}\n", .{ line, position });
+        try testing.expectEqual(plain.items.len, glyphs.items.len);
+        // A made-up one is the plain glyph at 82 percent of 16 pixels,
+        // 0.34em up or 0.2em down. The face's own is another glyph.
+        const shift: f32 = if (position == .super) -0.34 * 16 else 0.2 * 16;
+        for (plain.items, glyphs.items) |was, glyph| {
+            const percent = stack.faces.items[@backingInt(glyph.font)].percent;
+            if (is_made) {
+                try testing.expectEqual(was.glyph, glyph.glyph);
+                try testing.expectEqual(82, percent);
+                try testing.expectApproxEqAbs(was.y + shift, glyph.y, 0.01);
+            } else {
+                try testing.expectEqual(100, percent);
+                try testing.expectEqual(was.y, glyph.y);
+            }
+        }
+        if (!is_made and synthesis.no_position == false) {
+            for (plain.items, glyphs.items) |was, glyph| try testing.expect(was.glyph != glyph.glyph);
+        }
+    }
+}
+
+test "a list of features of any length reaches HarfBuzz" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    const font = try stack.matchFont(.{ .family = .named("Roboto") });
+    // Forty settings, the last of which turns ligatures off.
+    var entries: [40]text.FeatureList.Entry = @splat(.{ .setting = .{ .tag = "kern".*, .value = 1 } });
+    entries[39] = .{ .setting = .{ .tag = "liga".*, .value = 0 } };
+    const variant: text.Variant = .{ .settings = .of(&entries) };
+    try testing.expect(try stack.addFeatures(variant.settings, &entries));
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shapeWith(gpa, "fi", font, 16, .left_to_right, .{ .variant = &variant }, &glyphs);
+    try testing.expectEqual(2, glyphs.items.len);
 }
 
 test "a @font-face rule serves by its descriptors, from a file or the bundled Inter" {
