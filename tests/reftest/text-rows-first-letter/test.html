@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+  ::before, ::after { box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A first letter that does not float is an inline box on its line: its
+   background and border stand around its glyph, and its padding, border
+   and margin take room before the words after it. */
+.column { padding: 12px; gap: 16px }
+.para { width: 300px; line-height: 20px }
+.para::first-letter { color: #1d4ed8; background: #fde68a; border: 1px solid #2563eb; padding: 0 5px 0 3px; margin-right: 4px }
+.large { line-height: 21px }
+.large::first-letter { font-size: 24px; border-width: 2px; border-color: #b91c1c }
+</style>
+<div class="column">
+<p class="para">Every paragraph here opens on a letter with a box of its own, and the words after it move along by its padding, its border and its margin.</p>
+<p class="para large">A larger letter grows its line, and its border stands around the content area of its own font.</p>
+</div>
