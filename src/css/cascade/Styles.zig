@@ -2019,8 +2019,12 @@ noinline fn followFirsts(
 fn sizePicture(computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture) void {
     if (picture.state != .ready or picture.width == 0 or picture.height == 0) return;
     var box: style.Box = .{};
-    box.width = if (!computed.hasAgentValue(.width)) computed.width else if (left.width) .auto else layout.width;
-    box.height = if (!computed.hasAgentValue(.height)) computed.height else if (left.height) .auto else layout.height;
+    // Compared here, not with `Style.hasAgentValue`, whose one caller
+    // `isLeft` keeps it in line on the path every element takes.
+    const is_width_set = !std.meta.eql(computed.width, Style.agent.width);
+    const is_height_set = !std.meta.eql(computed.height, Style.agent.height);
+    box.width = if (is_width_set) computed.width else if (left.width) .auto else layout.width;
+    box.height = if (is_height_set) computed.height else if (left.height) .auto else layout.height;
     box.padding = computed.padding;
     box.border.widths = computed.border_widths;
     box.box_sizing = computed.box_sizing;
