@@ -3594,6 +3594,19 @@ test "a list of features of any length reaches HarfBuzz" {
     try testing.expectEqual(2, glyphs.items.len);
 }
 
+test "a weight of 800 draws Inter at 800, where lane paint-layers saw the regular face" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    // Inter takes each weight on its axis.
+    const inter_face = stack.faces.items[@backingInt(stack.ownerOf(try stack.matchFont(.{ .family = .named("Inter"), .weight = .of(800) })))];
+    try testing.expectEqual(800, inter_face.weight);
+    try testing.expect(!inter_face.made.bold);
+    // Roboto here has only a regular face, which takes a bold made up.
+    const roboto_face = stack.faces.items[@backingInt(stack.ownerOf(try stack.matchFont(.{ .family = .named("Roboto"), .weight = .of(800) })))];
+    try testing.expect(roboto_face.made.bold);
+}
+
 test "a @font-face rule serves by its descriptors, from a file or the bundled Inter" {
     const gpa = testing.allocator;
     var stack = try robotoStack(gpa);

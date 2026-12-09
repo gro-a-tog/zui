@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* `cap` and `lh` measure the element's own font (css-values-4 §6.1.1),
+   here a family by its name that a sheet's `@font-face` offers, as lane
+   css-color-logical saw zui measure Inter in its place. At 40px Roboto's
+   capitals are 28.4px high and Inter's 29.1px, and `line-height: normal`
+   gives Roboto 46.9px and Inter 48.4px, so each bar is five capitals or
+   two lines long, where the two fonts differ by 3 pixels or more. */
+@font-face { font-family: Roboto; src: url("Roboto-Subset.ttf"); }
+.page { padding: 10px; gap: 8px; font-size: 40px }
+.roboto { font-family: Roboto }
+.inter { font-family: Inter }
+.cap { width: 5cap; height: 16px; background-color: #dc2626 }
+.lh { width: 2lh; height: 16px; background-color: #2563eb }
+</style>
+<div class="page">
+  <div class="roboto cap"></div>
+  <div class="inter cap"></div>
+  <div class="roboto lh"></div>
+  <div class="inter lh"></div>
+</div>
