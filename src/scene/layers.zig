@@ -399,9 +399,10 @@ pub const Piece = struct {
 
 /// The pieces that draw `shown`, a tile cut to `painted`, a box with
 /// `radii`, into `out`. A tile that reaches into no corner's curve, or
-/// only into the curves of corners it shares with the box and whose radius
-/// is at most half its shorter side, is one piece with those corners
-/// rounded and the rest square, as a quad draws its own. Any other is cut
+/// only into the curves of corners it shares with the box and whose radii
+/// a renderer would draw as large on the tile, as `scene.isFitted` says,
+/// is one piece with those corners rounded and the rest square, as a quad
+/// draws its own. Any other is cut
 /// at the box's middle between each two corners it reaches, and each piece
 /// is cut by the corner it reaches, as `Record.Ramp.Cut` says.
 pub fn piecesOf(shown: Rect, painted: Rect, radii: geometry.Corners, out: *[4]Piece) []Piece {
@@ -1055,6 +1056,27 @@ fn gradientRecords(records: *std.ArrayList(Record), image: style.paint.Image) !v
     var target: scene.Scene = .{};
     const box: Rect = .{ .x = 0, .y = 0, .w = 100, .h = 10 };
     _ = try appendLayer(testing.allocator, records, .{ .target = &target, .atlas = undefined }, .of(box, .{}, .{}, .{}), .{ .image = image });
+}
+
+test "a tile smaller than the curve over it is cut by the box's curve, not rounded as one quad" {
+    // A tile 12 square in the corner of a box 80 square whose radius is 30
+    // shares the corner, but a renderer would scale a radius of 30 on a
+    // quad 12 square down to 12, as css-backgrounds-3 §corner-overlap
+    // says, and draw a curve the box has not.
+    const box: Rect = .{ .x = 0, .y = 0, .w = 80, .h = 80 };
+    var out: [4]Piece = undefined;
+    const pieces = piecesOf(.{ .x = 0, .y = 0, .w = 12, .h = 12 }, box, .all(30), &out);
+    try testing.expectEqual(1, pieces.len);
+    const by = pieces[0].cut orelse return error.TestExpectedCut;
+    try testing.expectEqual(.top_left, by.corner);
+    try testing.expectEqual(30, by.radius);
+
+    // One 40 square in the same corner holds the curve and reaches no
+    // other, so it is one quad rounded by the box's corner.
+    const whole = piecesOf(.{ .x = 0, .y = 0, .w = 40, .h = 40 }, box, .all(30), &out);
+    try testing.expectEqual(1, whole.len);
+    try testing.expectEqual(null, whole[0].cut);
+    try testing.expectEqual(30, whole[0].radii.top_left);
 }
 
 test "a gradient in oklch mixes its colors in Oklch, round the hue the shorter way, and one in sRGB straight" {
