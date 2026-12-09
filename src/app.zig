@@ -228,6 +228,9 @@ pub fn App(comptime Backend: type) type {
             /// `Core.Options.filters` takes them. The window keeps the
             /// slice, so it lives as long as the window.
             filters: []const FilterElement = &.{},
+            /// The window this one belongs to, as a tool or a dialog does,
+            /// which the compositor keeps it above, or null.
+            parent: ?*Window = null,
         };
 
         /// One open window.
@@ -529,6 +532,7 @@ pub fn App(comptime Backend: type) type {
                 .decorations = options.decorations,
                 .maximized = options.maximized,
                 .fullscreen = options.fullscreen,
+                .parent = if (options.parent) |parent| parent.platform.id() else null,
             });
             errdefer app.platform.closeWindow(platform_window);
             window.* = .{ .platform = platform_window, .content = undefined, .desktop = undefined };
@@ -595,6 +599,7 @@ pub fn App(comptime Backend: type) type {
                 .title = "zui inspector",
                 .size = .{ .w = session.panel_width, .h = window.platform.size().h },
                 .theme = .dark,
+                .parent = window,
             });
             panel.inspected = window;
             window.panel = panel;
@@ -3149,6 +3154,9 @@ test "F12 opens the inspector's panel in a window of its own, the inspected one 
     const panel = window.panel.?;
     try testing.expectEqualStrings("zui inspector", panel.platform.options.title);
     try testing.expectEqual(geometry.Size{ .w = 460, .h = 600 }, panel.platform.options.size);
+    // It belongs to the inspected window, which the compositor keeps it
+    // above.
+    try testing.expectEqual(windowId(0), panel.platform.options.parent.?);
     try wake(&app, &.{resized(1, 460, 600)});
     try testing.expect(shows(panel, "zui inspector"));
     try testing.expect(shows(panel, "Point at an element, and press to select it."));

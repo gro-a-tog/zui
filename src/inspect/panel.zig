@@ -25,7 +25,7 @@ const Color = geometry.Color;
 
 /// The colors of the panel, which reads as a tool over any app.
 const look = struct {
-    const page: Color = .rgba(0x15191eee);
+    const page: Color = .rgb(0x15191e);
     const text: Color = .rgb(0xe8eaed);
     const muted: Color = .rgb(0x9aa0a6);
     const heading: Color = .rgb(0x8ab4f8);
