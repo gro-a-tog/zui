@@ -178,10 +178,10 @@ pub const Shown = struct {
     /// transparent shadow also stands for while it moves.
     is_none: bool = false,
     /// Of a margin or an inset, the sides that are `auto`, top first, whose
-    /// numbers are zero. The other sides move while these stay `auto` at
-    /// both ends, as `top` and `left` move with `right` and `bottom` left
-    /// `auto` (css-position-3 §3.1 gives each side its own value), and a
-    /// side that turns to or from `auto` makes the value jump.
+    /// numbers are zero. Each side is a property of its own (css-box-4
+    /// §margin-physical, css-position-3 §3.1): a side that stays `auto`
+    /// stays, one that turns to or from `auto` jumps, as a value that does
+    /// not interpolate does, and the others move.
     autos: u4 = 0,
 
     pub const Class = enum(u2) {
@@ -201,9 +201,10 @@ pub const Shown = struct {
     }
 
     /// Whether a value can move from `a` to `b`, which CSS asks before it
-    /// starts a transition (css-transitions-1 §3).
+    /// starts a transition (css-transitions-1 §3). Of a margin or an inset,
+    /// whether some side can: those that turn to or from `auto` jump.
     pub fn isInterpolable(a: Shown, b: Shown) bool {
-        return a.class == b.class and a.class != .discrete and a.autos == b.autos;
+        return a.class == b.class and a.class != .discrete;
     }
 };
 
@@ -613,7 +614,24 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
     }
     if (needs_decor) try ensureDecor(tape, gpa, node);
     if (needs_text.count() != 0) try ownText(tape, gpa, node, needs_text);
-    if (movesRareLayout(transition, animated)) try ensureRareLayout(tape, gpa, node);
+    // Only what the element's motions move is read: an element pays for a
+    // property its motions leave alone nothing, and the color and what the
+    // element gives its text, which walk what is inside the element, are
+    // read for a motion of them alone.
+    var wanted: Property.Set = .empty;
+    if (transition) |list| {
+        var at: ?*const style.Transition = list;
+        while (at) |item| : (at = item.next) wanted.setUnion(item.properties);
+    }
+    item_at = animated;
+    while (item_at) |item| : (item_at = item.next) wanted.setUnion(item.keyframes.properties());
+    wanted.remove(.transform);
+    if (wanted.intersectWith(mixed_properties).count() != 0) {
+        try ensureRareLayout(tape, gpa, node);
+        try ensureLengths(tape, gpa, node);
+    } else if (showsContentSize(animated, starting)) {
+        try ensureRareLayout(tape, gpa, node);
+    }
     const moves_transform = (if (transition) |list| list.movesPlane() else false) or
         (if (animated) |list| list.setsPlane() else false);
     if (moves_transform) try giveMotion(tape, gpa, node, transition, animated);
@@ -633,18 +651,6 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         }
         try declareFunctions(core, key, segment, rest, rest_functions, functions);
     };
-    // Only what the element's motions move is read: an element pays for a
-    // property its motions leave alone nothing, and the color and what the
-    // element gives its text, which walk what is inside the element, are
-    // read for a motion of them alone.
-    var wanted: Property.Set = .empty;
-    if (transition) |list| {
-        var at: ?*const style.Transition = list;
-        while (at) |item| : (at = item.next) wanted.setUnion(item.properties);
-    }
-    item_at = animated;
-    while (item_at) |item| : (item_at = item.next) wanted.setUnion(item.keyframes.properties());
-    wanted.remove(.transform);
     var fresh: [property_count]Shown = undefined;
     var wanted_each = wanted.iterator();
     while (wanted_each.next()) |property| fresh[@backingInt(property)] = read(tape, node, property);
@@ -672,6 +678,7 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
             // (css-transitions-1 §starting, css-transitions-2
             // §defining-before-change-style).
             const start = startOf(core, row, key, property, starting, is_hidden);
+            if (start) |from| if (isSize(property) and from.class == .discrete and sizingOf(from).isIntrinsic()) try ensureRareLayout(tape, gpa, node);
             found.value_ptr.* = .{ .segment = segment, .seen = table.pass, .value = .{ .property = .{
                 .view = row,
                 .node = node,
@@ -774,7 +781,7 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
                 keyframed.paused = null;
             },
         }
-        applyKeyframes(table, tape, keyframed, now);
+        applyKeyframes(table, tape, key, keyframed, now);
     }
 }
 
@@ -809,22 +816,29 @@ fn pruneStored(table: *Table, gpa: Allocator) void {
     }
 }
 
-/// Whether `transition` or `animated` moves a property that the flexbox
-/// record holds.
-fn movesRareLayout(transition: ?*const style.Transition, animated: ?*const style.Animation) bool {
-    if (transition) |list| {
-        var at: ?*const style.Transition = list;
-        while (at) |item| : (at = item.next) {
-            var properties = item.properties.iterator();
-            while (properties.next()) |property| if (property.isRareLayout()) return true;
-        }
-    }
+/// The properties whose percentages add pixels that `style.Lengths` holds
+/// beside the rare layout record, which a motion between a length and a
+/// percentage writes, as `calc()` holds both parts.
+const mixed_properties: Property.Set = .initMany(&.{ .margin, .inset, .min_width, .max_width, .min_height, .max_height });
+
+/// Whether a keyframe of `animated` or `starting` gives a width or a height
+/// a size of content, which layout sizes only for an element with a rare
+/// layout record, as `style.Box.hasRareLayout` gives one to an element that
+/// declares such a size.
+fn showsContentSize(animated: ?*const style.Animation, starting: ?*const Starting) bool {
     var at = animated;
     while (at) |item| : (at = item.next) {
-        var properties = item.keyframes.properties().iterator();
-        while (properties.next()) |property| if (property.isRareLayout()) return true;
+        for (item.keyframes.frames) |*frame| {
+            if (isContentSize(frame.width) or isContentSize(frame.height)) return true;
+        }
     }
-    return false;
+    const found = starting orelse return false;
+    return isContentSize(found.values.width) or isContentSize(found.values.height);
+}
+
+fn isContentSize(sizing: ?style.Sizing) bool {
+    const found = sizing orelse return false;
+    return found.isIntrinsic();
 }
 
 /// Gives the 3D record of the element at `node` of `tape` the transition
@@ -1167,35 +1181,74 @@ fn restart(moving: *Moving, after: Shown, now: Io.Timestamp) void {
         moving.running = null;
         return;
     }
-    if (moving.running) |running| {
-        if (!running.isDone(now)) {
-            moving.running = running.change(after.vector, now, moving.timing, moving.delay);
-            return;
+    const running: ?css.Transition = if (moving.running) |found| (if (found.isDone(now)) null else found) else null;
+    if (moving.target.autos == after.autos) {
+        moving.running = if (running) |found|
+            found.change(after.vector, now, moving.timing, moving.delay)
+        else
+            css.Transition.init(moving.target.vector, after.vector, now, moving.timing, moving.delay);
+        return;
+    }
+    // A side that turns from `auto` starts at its new length, and one that
+    // turns to `auto` keeps its numbers, which it no longer shows, so that
+    // neither moves while the other sides do. A change back finds the
+    // numbers it started from, and reverses.
+    const from = if (running) |found| found.at(now) else moving.target.vector;
+    const start = alignSides(from, moving.target.autos, after.vector, after.autos);
+    const to = alignSides(after.vector, after.autos, from, moving.target.autos);
+    if (running) |found| if (css.eql(found.reversing_from, to)) {
+        moving.running = found.change(to, now, moving.timing, moving.delay);
+        return;
+    };
+    moving.running = css.Transition.init(start, to, now, moving.timing, moving.delay);
+}
+
+/// `vector`, the sides of a margin or an inset whose `auto` sides are
+/// `autos`, with the numbers of `other` for each side that is `auto` in
+/// `autos` and not in `other_autos`.
+fn alignSides(vector: Vector, autos: u4, other: Vector, other_autos: u4) Vector {
+    var aligned = vector;
+    const only = autos & ~other_autos;
+    inline for (0..4) |side| {
+        if ((only & (@as(u4, 1) << side)) != 0) {
+            aligned[side * 2] = other[side * 2];
+            aligned[side * 2 + 1] = other[side * 2 + 1];
         }
     }
-    moving.running = css.Transition.init(moving.target.vector, after.vector, now, moving.timing, moving.delay);
+    return aligned;
 }
 
 /// Writes what `keyframed` shows at `now` into the columns of its element
 /// in `tape`, or the element's own values when it has just stopped
 /// applying. Its transform goes to its plane at paint, through `shownOf`,
 /// and in a step.
-fn applyKeyframes(table: *const Table, tape: *Tape, keyframed: *Keyframed, now: Io.Timestamp) void {
-    const sets = keyframed.keyframes.properties();
-    const at = css.sample(keyframed.timing, keyframed.elapsed(now)) orelse {
-        if (!keyframed.applied) return;
-        keyframed.applied = false;
-        var properties = sets.iterator();
-        while (properties.next()) |property| {
-            if (property != .transform) _ = write(table, tape, keyframed.node, property, keyframed.base[@backingInt(property)]);
-        }
-        return;
-    };
-    keyframed.applied = true;
-    var properties = sets.iterator();
+fn applyKeyframes(table: *const Table, tape: *Tape, key: Tape.Key, keyframed: *Keyframed, now: Io.Timestamp) void {
+    const applies = css.sample(keyframed.timing, keyframed.elapsed(now)) != null;
+    if (!applies and !keyframed.applied) return;
+    keyframed.applied = applies;
+    var properties = keyframed.keyframes.properties().iterator();
     while (properties.next()) |property| {
-        if (property != .transform) _ = write(table, tape, keyframed.node, property, keyframeValue(keyframed, property, at));
+        if (property != .transform) _ = write(table, tape, keyframed.node, property, stacked(table, key, property, keyframed.base[@backingInt(property)], now));
     }
+}
+
+/// What the animations of the element with `key` show of `property` at
+/// `now`, each in the order of its list over what those before it show,
+/// the first over `base`, the element's own value, as the effect stack of
+/// web-animations-1 §the-effect-stack composes them. An animation that
+/// applies nothing at `now`, in its delay or after its end with no fill,
+/// leaves what is under it.
+fn stacked(table: *const Table, key: Tape.Key, property: Property, base: Shown, now: Io.Timestamp) Shown {
+    var under = base;
+    var index: u8 = 1;
+    while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
+        if (entry.value != .keyframes) break;
+        const keyframed = &entry.value.keyframes;
+        if (!keyframed.keyframes.properties().contains(property)) continue;
+        const at = css.sample(keyframed.timing, keyframed.elapsed(now)) orelse continue;
+        under = keyframeValue(keyframed, property, at, under);
+    }
+    return under;
 }
 
 /// The most keyframes of one property that an animation reads, with the
@@ -1203,16 +1256,15 @@ fn applyKeyframes(table: *const Table, tape: *Tape, keyframed: *Keyframed, now: 
 const max_stops = 32;
 
 /// The value of `property` that `keyframed` gives at `at`, a progress
-/// through its iteration: between the two keyframes that set it on either
-/// side, along the easing of the first, with the element's own value at 0
-/// and at 1 where no keyframe sets it there (css-animations-1 §3). Two
-/// values that cannot move from one to the other change half way, as CSS
-/// animates a discrete value.
-fn keyframeValue(keyframed: *const Keyframed, property: Property, at: f32) Shown {
+/// through its iteration, over `base`, what is under it: between the two
+/// keyframes that set it on either side, along the easing of the first,
+/// with `base` at 0 and at 1 where no keyframe sets it there
+/// (css-animations-1 §3). Two values that cannot move from one to the other
+/// change half way, as CSS animates a discrete value.
+fn keyframeValue(keyframed: *const Keyframed, property: Property, at: f32, base: Shown) Shown {
     var stops: [max_stops]css.Stop = undefined;
     var values: [max_stops]Shown = undefined;
     var len: usize = 0;
-    const base = keyframed.base[@backingInt(property)];
     for (keyframed.keyframes.frames) |*frame| {
         if (!frame.sets(property)) continue;
         if (len == 0 and frame.offset > 0) {
@@ -1236,21 +1288,91 @@ fn keyframeValue(keyframed: *const Keyframed, property: Property, at: f32) Shown
     const from = values[interval.first];
     const to = values[interval.second];
     if (!from.isInterpolable(to)) return if (interval.fraction < 0.5) from else to;
+    if (from.autos != to.autos) return betweenSides(from, to, interval.fraction);
     return .{ .vector = css.lerp(from.vector, to.vector, interval.fraction), .class = from.class, .autos = from.autos };
 }
 
-/// `value`, a keyframe's, over `under`, the element's own, as `composition`
-/// combines them: a keyframe that adds or accumulates adds its numbers to
-/// those of a value it interpolates with (web-animations-1
+/// The sides of a margin or an inset `fraction` of the way from `from` to
+/// `to`, each side on its own: one that is `auto` at one end only shows
+/// that end's value up to half way and the other's after, as an animation
+/// flips a value that does not interpolate (web-animations-1
+/// §discrete-animation-type), and the others move.
+fn betweenSides(from: Shown, to: Shown, fraction: f32) Shown {
+    const autos = if (fraction < 0.5) from.autos else to.autos;
+    const start = alignSides(from.vector, from.autos, to.vector, to.autos);
+    const end = alignSides(to.vector, to.autos, from.vector, from.autos);
+    return .{ .vector = css.lerp(start, end, fraction), .class = from.class, .autos = autos };
+}
+
+/// `value`, a keyframe's, over `under`, what is under it, as `composition`
+/// combines them (web-animations-1
 /// §the-effect-value-of-a-keyframe-animation-effect). For the numbers zui
 /// moves, a length, a fraction, a color's channels or an opacity, adding
-/// and accumulating are the same, and `write` clamps the sum. A shadow, a
-/// `rotate` and a `scale` replace: CSS adds a shadow to the list and turns
-/// or scales on from the one under it, which their numbers cannot say.
+/// and accumulating are the same, and `write` clamps the sum. A `rotate`
+/// and a `scale` go after the one under them, as a list of transforms adds
+/// one (css-transforms-2 §combining-transform-lists): two turns about one
+/// axis add their angles, two about others make the turn of both, and two
+/// scales multiply, or accumulate as `a + b - 1` (css-transforms-2
+/// §accumulation-for-one-based-values). A shadow accumulates number by
+/// number. CSS adds a shadow to the list, and zui keeps one shadow of a
+/// box, so an added shadow replaces.
 fn compose(property: Property, under: Shown, value: Shown, composition: style.Animation.Composition) Shown {
-    if (composition == .replace or property == .shadow or property == .rotate or property == .scale) return value;
-    if (!under.isInterpolable(value) or under.is_none or value.is_none) return value;
+    if (composition == .replace) return value;
+    switch (property) {
+        .rotate => return if (under.is_none) value else if (value.is_none) under else composeTurns(under.vector, value.vector),
+        .scale => {
+            if (under.is_none) return value;
+            if (value.is_none) return under;
+            const ones: Vector = @splat(1);
+            return .{ .vector = if (composition == .add) under.vector * value.vector else under.vector + value.vector - ones };
+        },
+        .shadow => {
+            if (composition == .add or under.is_none or value.is_none) return value;
+            const a = shadowOf(under.vector);
+            const b = shadowOf(value.vector);
+            if (a.inset != b.inset) return value;
+            var sum = shadowShown(.{ .offset = .{ .x = a.offset.x + b.offset.x, .y = a.offset.y + b.offset.y }, .blur = a.blur + b.blur, .spread = a.spread + b.spread, .color = b.color, .inset = b.inset });
+            // The colors add as their channels do, the alpha in.
+            inline for (4..8) |i| sum.vector[i] = under.vector[i] + value.vector[i];
+            return sum;
+        },
+        else => {},
+    }
+    if (!under.isInterpolable(value) or under.autos != value.autos or under.is_none or value.is_none) return value;
     return .{ .vector = under.vector + value.vector, .class = value.class, .autos = value.autos };
+}
+
+/// The turn of `first` and then `second`, each an axis and an angle in
+/// degrees as `rotateShown` holds them, as the matrix of `rotate(first)
+/// rotate(second)` turns: about one axis, the sum of the angles, which
+/// keeps whole turns, and about two, the turn of the product of their
+/// quaternions.
+fn composeTurns(first: Vector, second: Vector) Shown {
+    const a: space.Vec3 = .{ .x = first[0], .y = first[1], .z = first[2] };
+    const b: space.Vec3 = .{ .x = second[0], .y = second[1], .z = second[2] };
+    const a_axis = a.normalized();
+    const b_axis = b.normalized();
+    if (first[3] == 0) return .{ .vector = second };
+    if (second[3] == 0) return .{ .vector = first };
+    if (a_axis.innerProd(b_axis) > 1 - 1e-6) return numbers(4, .{ b.x, b.y, b.z, first[3] + second[3] });
+    const half_a = first[3] * std.math.pi / 360;
+    const half_b = second[3] * std.math.pi / 360;
+    const va = a_axis.scaled(@sin(half_a));
+    const vb = b_axis.scaled(@sin(half_b));
+    const wa = @cos(half_a);
+    const wb = @cos(half_b);
+    // The Hamilton product, whose matrix is the product of theirs in this
+    // order.
+    const w = std.math.clamp(wa * wb - va.innerProd(vb), -1, 1);
+    const v: space.Vec3 = .{
+        .x = wa * vb.x + wb * va.x + (va.y * vb.z - va.z * vb.y),
+        .y = wa * vb.y + wb * va.y + (va.z * vb.x - va.x * vb.z),
+        .z = wa * vb.z + wb * va.z + (va.x * vb.y - va.y * vb.x),
+    };
+    const length = v.mag();
+    if (length < 1e-6) return numbers(4, .{ 0, 0, 1, 0 });
+    const axis = v.scaled(1 / length);
+    return numbers(4, .{ axis.x, axis.y, axis.z, 2 * std.math.atan2(length, w) * 180 / std.math.pi });
 }
 
 /// A transform at a keyframe: the functions it lists, or, for the element's
@@ -1278,15 +1400,16 @@ fn inBox(transforms: style.Transforms, size: geometry.Size) style.Transforms {
 }
 
 /// The transform that `keyframed` gives at `at` to an element whose border
-/// box is of `size`. Two lists of functions move function by function, and
-/// a list and the element's own matrix move as css-transforms-2
+/// box is of `size`, over `under`, the element's own transform or what the
+/// animations before it in its list show. Two lists of functions move
+/// function by function, and a list and a matrix move as css-transforms-2
 /// interpolates two matrices. A percentage of a translation is of the box
 /// as it is, so two of them move as the lengths they come to.
-fn keyframeTransform(keyframed: *const Keyframed, at: f32, size: geometry.Size) Mat4 {
+fn keyframeTransform(keyframed: *const Keyframed, at: f32, size: geometry.Size, under: Mat4) Mat4 {
     var stops: [max_stops]css.Stop = undefined;
     var values: [max_stops]Turn = undefined;
     var len: usize = 0;
-    const own = keyframed.base_transform;
+    const own = under;
     const base: Turn = if (std.meta.eql(own, Mat4.identity)) .{ .functions = .identity } else .{ .matrix = own };
     for (keyframed.keyframes.frames) |*frame| {
         const functions = frame.transform orelse continue;
@@ -1342,7 +1465,7 @@ fn animatedTransform(table: *const Table, key: Tape.Key, size: geometry.Size) ?M
         const keyframed = &entry.value.keyframes;
         if (!keyframed.keyframes.properties().contains(.transform)) continue;
         const at = css.sample(keyframed.timing, keyframed.elapsed(table.now)) orelse continue;
-        shown = keyframeTransform(keyframed, at, size);
+        shown = keyframeTransform(keyframed, at, size, shown orelse keyframed.base_transform);
     }
     return shown;
 }
@@ -1836,7 +1959,7 @@ pub fn step(core: *Core) Allocator.Error!void {
         .keyframes => {},
     };
     // An animation's value wins over a transition's.
-    for (table.entries.values()) |*entry| switch (entry.value) {
+    for (table.entries.keys(), table.entries.values()) |key, *entry| switch (entry.value) {
         .keyframes => |*keyframed| {
             if (!keyframed.isMoving(now) and !keyframed.applied) continue;
             if (keyframed.hidden or keyframed.paused != null) continue;
@@ -1850,8 +1973,7 @@ pub fn step(core: *Core) Allocator.Error!void {
                     table.moved.items[table.moved.items.len - 1].plane = true;
                     continue;
                 }
-                const value = if (at) |progress| keyframeValue(keyframed, property, progress) else keyframed.base[@backingInt(property)];
-                try move(core, keyframed.view, keyframed.node, property, value);
+                try move(core, keyframed.view, keyframed.node, property, stacked(table, key.element, property, keyframed.base[@backingInt(property)], now));
             }
             keyframed.applied = at != null;
         },
@@ -2228,7 +2350,7 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
         .rotate => rotateShown(individualOf(tape, node).rotate),
         .scale => scaleShown(individualOf(tape, node).scale),
         .margin, .min_width, .max_width, .min_height, .max_height => rareLayoutShown(tape, node, property),
-        .inset => sidesShown(if (positionOf(tape, node)) |found| tape.declaredPositions()[found].inset else style.Inset{}),
+        .inset => sidesShown(if (positionOf(tape, node)) |found| tape.declaredPositions()[found].inset else style.Inset{}, if (lengthsAt(tape, node)) |lengths| lengths.inset else .{}),
         .filter => filterShown(if (decor) |found| found.effect.filter else &.{}),
         .clip_path => clipShown(if (decor) |found| found.effect.clip_path else null),
         .offset_distance => distanceShown(individualOf(tape, node).distance),
@@ -2314,14 +2436,26 @@ fn clipOf(shown: Shown) style.ClipPath {
 /// `node` of `tape`, or its default for an element with no record.
 fn rareLayoutShown(tape: *const Tape, node: u32, property: Property) Shown {
     const record: Tape.RareLayout = if (rareLayoutOf(tape, node)) |found| tape.rare_layouts.items[found] else .{ .node = node };
+    const lengths = tape.lengthsOf(&record) orelse &no_lengths;
     return switch (property) {
-        .margin => sidesShown(record.margin),
-        .min_width => lengthShown(record.min_width),
-        .max_width => lengthShown(record.max_width),
-        .min_height => lengthShown(record.min_height),
-        .max_height => lengthShown(record.max_height),
+        .margin => sidesShown(record.margin, lengths.margin),
+        .min_width => lengthShown(record.min_width, lengths.min_width),
+        .max_width => lengthShown(record.max_width, lengths.max_width),
+        .min_height => lengthShown(record.min_height, lengths.min_height),
+        .max_height => lengthShown(record.max_height, lengths.max_height),
         else => unreachable,
     };
+}
+
+const no_lengths: style.Lengths = .{};
+
+/// What the rare layout record of element `node` of `tape` holds past its
+/// fields, or null for an element with no record or none of it.
+fn lengthsAt(tape: *const Tape, node: u32) ?*style.Lengths {
+    const found = rareLayoutOf(tape, node) orelse return null;
+    const index = tape.rare_layouts.items[found].lengths;
+    if (index == Tape.RareLayout.none) return null;
+    return &tape.declaredLengths()[index];
 }
 
 /// The rare layout record of element `node` of `tape`, as an index into
@@ -2343,11 +2477,30 @@ fn positionOf(tape: *const Tape, node: u32) ?u32 {
 }
 
 /// Gives element `node` of `tape` a rare layout record when it has none, so
-/// that its margin and its limits can move. One with every field at its
+/// that its margin and its limits can move, in the order of the elements,
+/// which `layout/position.zig` searches. One with every field at its
 /// default lays out as none.
 fn ensureRareLayout(tape: *Tape, gpa: Allocator, node: u32) Allocator.Error!void {
     if (rareLayoutOf(tape, node) != null) return;
-    try tape.rare_layouts.append(gpa, .{ .node = node });
+    const at = std.sort.lowerBound(Tape.RareLayout, tape.rare_layouts.items, node, orderRareLayout);
+    // `appendRareLayout` gives the tape the scratch that layout looks for
+    // a record in.
+    try tape.appendRareLayout(gpa, .{ .node = node }, null);
+    const records = tape.rare_layouts.items;
+    std.mem.rotate(Tape.RareLayout, records[at..], records.len - 1 - at);
+}
+
+fn orderRareLayout(node: u32, record: Tape.RareLayout) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
+/// Gives the rare layout record of element `node` of `tape` lengths of its
+/// own when it names none, so that a motion between a length and a
+/// percentage can write both parts. Empty lengths lay out as none.
+fn ensureLengths(tape: *Tape, gpa: Allocator, node: u32) Allocator.Error!void {
+    const found = rareLayoutOf(tape, node) orelse return;
+    if (tape.rare_layouts.items[found].lengths != Tape.RareLayout.none) return;
+    try tape.putLengths(gpa, found, &no_lengths);
 }
 
 /// The individual transforms of element `node` of `tape`, or none for an
@@ -2533,18 +2686,28 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         .margin, .min_width, .max_width, .min_height, .max_height => {
             const found = rareLayoutOf(tape, node) orelse return false;
             const record = &tape.rare_layouts.items[found];
+            // A value between a length and a percentage keeps both parts
+            // where the take-in gave the record lengths of its own.
+            const lengths = lengthsAt(tape, node);
             switch (property) {
-                .margin => record.margin = sidesOf(style.Margin, shown),
-                .min_width => record.min_width = lengthOf(v, 0),
-                .max_width => record.max_width = lengthOf(v, 0),
-                .min_height => record.min_height = lengthOf(v, 0),
-                .max_height => record.max_height = lengthOf(v, 0),
+                .margin => record.margin = sidesOf(style.Margin, shown, if (lengths) |found_lengths| &found_lengths.margin else null),
+                inline .min_width, .max_width, .min_height, .max_height => |limit| {
+                    const name = @tagName(limit);
+                    if (lengths) |found_lengths| {
+                        const mixed = mixedOf(v, 0);
+                        @field(record, name) = mixed.length;
+                        @field(found_lengths, name) = mixed.offset;
+                    } else {
+                        @field(record, name) = lengthOf(v, 0);
+                    }
+                },
                 else => unreachable,
             }
         },
         .inset => {
             const found = positionOf(tape, node) orelse return false;
-            tape.positionScratch().?.records.items[found].inset = sidesOf(style.Inset, shown);
+            const lengths = lengthsAt(tape, node);
+            tape.positionScratch().?.records.items[found].inset = sidesOf(style.Inset, shown, if (lengths) |found_lengths| &found_lengths.inset else null);
         },
         // A new filter list or clip path draws other layers, which the
         // records of the element cannot say, so the view paints again.
@@ -2669,20 +2832,16 @@ fn sizingShown(sizing: style.Sizing) Shown {
     };
 }
 
-/// The size `shown` gives element `node` of `tape`. A keyframe may show a
-/// size of content, which a discrete value takes halfway, and layout sizes
-/// one only by flexbox's code, which an element with a rare layout record
-/// takes: one with none, which no body and no sheet gave such a size, shows
-/// `auto`, as the rows and columns of layout.zig need.
+/// The size `shown` gives element `node` of `tape`. A keyframe, a starting
+/// style or a before-change value may show a size of content, which a
+/// discrete value takes halfway, and layout sizes one only by flexbox's
+/// code, which an element with a rare layout record takes. The take-in
+/// gives such an element a record. One with none still shows `auto`, as
+/// the rows and columns of layout.zig need.
 fn shownSizing(tape: *const Tape, node: u32, shown: Shown) style.Sizing {
     const sizing = sizingOf(shown);
     if (!sizing.isIntrinsic()) return sizing;
-    const has_record = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, node, struct {
-        fn order(key: u32, record: Tape.RareLayout) std.math.Order {
-            return std.math.order(key, record.node);
-        }
-    }.order) != null;
-    return if (has_record) sizing else .auto;
+    return if (rareLayoutOf(tape, node) != null) sizing else .auto;
 }
 
 fn sizingOf(shown: Shown) style.Sizing {
@@ -2721,12 +2880,12 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property) Shown {
         .translate => translateShown(keyframe.translate.?),
         .rotate => rotateShown(keyframe.rotate.?),
         .scale => scaleShown(keyframe.scale.?),
-        .margin => sidesShown(keyframe.margin.?),
-        .inset => sidesShown(keyframe.inset.?),
-        .min_width => lengthShown(keyframe.min_width.?),
-        .max_width => lengthShown(keyframe.max_width.?),
-        .min_height => lengthShown(keyframe.min_height.?),
-        .max_height => lengthShown(keyframe.max_height.?),
+        .margin => sidesShown(keyframe.margin.?, .{}),
+        .inset => sidesShown(keyframe.inset.?, .{}),
+        .min_width => lengthShown(keyframe.min_width.?, 0),
+        .max_width => lengthShown(keyframe.max_width.?, 0),
+        .min_height => lengthShown(keyframe.min_height.?, 0),
+        .max_height => lengthShown(keyframe.max_height.?, 0),
         .filter => filterShown(keyframe.filter.?),
         .clip_path => clipShown(&keyframe.clip_path.?),
         .offset_distance => distanceShown(keyframe.offset_distance.?),
@@ -2738,45 +2897,61 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property) Shown {
 }
 
 /// A length as CSS interpolates a `<length-percentage>`: its pixels and its
-/// fraction of the parent, each on its own, with `auto`, `none` and a size
-/// of content as values that do not move. Those take minus infinity for
-/// their pixels and a second number of their own.
-fn lengthShown(length: style.Length) Shown {
+/// fraction of the parent, each on its own, as the sum `calc()` would hold
+/// them (css-values-4 §combine-math), with `offset` the pixels a
+/// percentage adds, as `style.Lengths` holds them. `auto`, `none` and a
+/// size of content do not move. Those take minus infinity for their pixels
+/// and a second number of their own.
+fn lengthShown(length: style.Length, offset: f32) Shown {
     return switch (length) {
         .auto => .{ .vector = numbers(2, .{ -std.math.inf(f32), 0 }).vector, .class = .discrete },
         .fixed => |px| numbers(2, .{ px, 0 }),
-        .percent => |fraction| numbers(2, .{ 0, fraction }),
+        .percent => |fraction| numbers(2, .{ offset, fraction }),
         .min_content => .{ .vector = numbers(2, .{ -std.math.inf(f32), 1 }).vector, .class = .discrete },
         .max_content => .{ .vector = numbers(2, .{ -std.math.inf(f32), 2 }).vector, .class = .discrete },
         .fit_content => .{ .vector = numbers(2, .{ -std.math.inf(f32), 3 }).vector, .class = .discrete },
     };
 }
 
+/// A length and the pixels it adds to its percentage, as a field and
+/// `style.Lengths` hold the two parts of a `<length-percentage>`.
+const Mixed = struct { length: style.Length, offset: f32 = 0 };
+
 /// The length the two numbers of `vector` from `at` on hold, as
-/// `lengthShown` wrote them. A value between a length and a percentage,
-/// which `style.Length` cannot hold, takes the side it is nearer.
-fn lengthOf(vector: Vector, comptime at: usize) style.Length {
+/// `lengthShown` wrote them: a percentage with the pixels it adds where it
+/// has both, as `calc(10px + 50%)` is.
+fn mixedOf(vector: Vector, comptime at: usize) Mixed {
     const px = vector[at];
     const fraction = vector[at + 1];
     if (px == -std.math.inf(f32)) {
-        return if (fraction == 1) .min_content else if (fraction == 2) .max_content else if (fraction == 3) .fit_content else .auto;
+        return .{ .length = if (fraction == 1) .min_content else if (fraction == 2) .max_content else if (fraction == 3) .fit_content else .auto };
     }
-    if (fraction == 0) return .{ .fixed = px };
-    if (px == 0) return .{ .percent = fraction };
-    return if (@abs(px) >= @abs(fraction) * 100) .{ .fixed = px } else .{ .percent = fraction };
+    if (fraction == 0) return .{ .length = .{ .fixed = px } };
+    return .{ .length = .{ .percent = fraction }, .offset = px };
 }
 
+/// The length `mixedOf` reads, for a field with nowhere to keep the pixels
+/// a percentage adds: a value with both takes the side it is nearer.
+fn lengthOf(vector: Vector, comptime at: usize) style.Length {
+    const mixed = mixedOf(vector, at);
+    if (mixed.offset == 0) return mixed.length;
+    return if (@abs(mixed.offset) >= @abs(mixed.length.percent) * 100) .{ .fixed = mixed.offset } else mixed.length;
+}
+
+const side_names = .{ "top", "right", "bottom", "left" };
+
 /// The four sides of a margin or an inset, each as `lengthShown` holds a
-/// length, and those that are `auto` in `autos`, with numbers of zero.
-fn sidesShown(sides: anytype) Shown {
+/// length with what `offsets` adds to its percentage, and those that are
+/// `auto` in `autos`, with numbers of zero.
+fn sidesShown(sides: anytype, offsets: geometry.Edges) Shown {
     var vector: Vector = @splat(0);
     var autos: u4 = 0;
-    inline for (.{ "top", "right", "bottom", "left" }, 0..) |side, i| {
+    inline for (side_names, 0..) |side, i| {
         const length: style.Length = @field(sides, side);
         if (length == .auto) {
             autos |= @as(u4, 1) << i;
         } else {
-            const one = lengthShown(length);
+            const one = lengthShown(length, @field(offsets, side));
             vector[i * 2] = one.vector[0];
             vector[i * 2 + 1] = one.vector[1];
         }
@@ -2784,16 +2959,25 @@ fn sidesShown(sides: anytype) Shown {
     return .{ .vector = vector, .autos = autos };
 }
 
-/// The sides `sidesShown` wrote into `shown`.
-fn sidesOf(comptime T: type, shown: Shown) T {
+/// The sides `sidesShown` wrote into `shown`, and in `offsets`, when it is
+/// not null, what each adds to its percentage. With no `offsets`, a side
+/// with both takes the part it is nearer.
+fn sidesOf(comptime T: type, shown: Shown, offsets: ?*geometry.Edges) T {
     const v = shown.vector;
-    const autos = shown.autos;
-    return .{
-        .top = if ((autos & 1) != 0) .auto else lengthOf(v, 0),
-        .right = if ((autos & 2) != 0) .auto else lengthOf(v, 2),
-        .bottom = if ((autos & 4) != 0) .auto else lengthOf(v, 4),
-        .left = if ((autos & 8) != 0) .auto else lengthOf(v, 6),
-    };
+    var sides: T = .{};
+    inline for (side_names, 0..) |side, i| {
+        if ((shown.autos & (@as(u4, 1) << i)) != 0) {
+            @field(sides, side) = .auto;
+            if (offsets) |found| @field(found, side) = 0;
+        } else if (offsets) |found| {
+            const mixed = mixedOf(v, i * 2);
+            @field(sides, side) = mixed.length;
+            @field(found, side) = mixed.offset;
+        } else {
+            @field(sides, side) = lengthOf(v, i * 2);
+        }
+    }
+    return sides;
 }
 
 const testing = std.testing;
@@ -3390,25 +3574,101 @@ test "a sheet's keyframes, paused part of the way in by a negative delay, show t
 
 test "a size limit of content or auto moves as a discrete value and reads back as itself" {
     inline for (.{ style.Length.auto, style.Length.min_content, style.Length.max_content, style.Length.fit_content }) |length| {
-        const shown = lengthShown(length);
+        const shown = lengthShown(length, 0);
         try testing.expectEqual(Shown.Class.discrete, shown.class);
         try testing.expectEqual(length, lengthOf(shown.vector, 0));
     }
 }
 
-test "a sheet's keyframe that shows a size of content gives an element with no flexbox record auto" {
+/// A swatch styled by the window's sheet that holds two boxes, 40 and 60
+/// wide, so that its sizes of content differ where it wraps them.
+const Wrapped = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Wrapped, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const swatch = ui.open(.{ .id = .named("swatch"), .classes = &.{.named("swatch")} });
+        defer ui.close(swatch);
+        ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 10 } }));
+        ui.close(ui.open(.{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 10 } }));
+    }
+};
+
+/// The width of the swatch of a window of `Wrapped` that reads `sheet`.
+fn wrappedWidth(sheet: [:0]const u8) !f32 {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Wrapped, .{}, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+    return (try driver.find(.{ .id = .named("swatch") })).rect.w;
+}
+
+test "a sheet's keyframe that shows a size of content lays the element out at it, as its own declaration of that size does (css-sizing-3 §3.2)" {
+    // The least is the wider box, and the most both in a row.
+    inline for (.{ .{ "min-content", 60 }, .{ "max-content", 100 } }) |size| {
+        // A quarter of the way in, the width, which is discrete here, shows
+        // its first keyframe, on a swatch whose own fixed width gives it no
+        // rare layout record.
+        const animated = try wrappedWidth("@keyframes size { from { width: " ++ size[0] ++ "; } to { width: 300px; } }\n" ++
+            ".swatch { flex-direction: row; flex-wrap: wrap; height: 50px; width: 10px; animation: size 4s linear -1s paused; }");
+        try testing.expectEqual(@as(f32, size[1]), animated);
+        try testing.expectEqual(animated, try wrappedWidth(".swatch { flex-direction: row; flex-wrap: wrap; height: 50px; width: " ++ size[0] ++ "; }"));
+    }
+}
+
+test "each side of an inset moves on its own: one that turns to or from auto jumps, the others move, and a change back reverses them (css-position-3 §3.1)" {
     var on = false;
     var renders: u32 = 0;
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
-    // A quarter of the way in, the width, which is discrete here, shows its
-    // first keyframe, on a swatch whose own fixed width gives it no flexbox
-    // record. The rows and columns that lay it out take no size of content.
     const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
-        \\@keyframes size { from { width: min-content; } to { width: 300px; } }
-        \\.swatch { height: 50px; width: 10px; animation: size 4s linear -1s paused; }
+        \\.swatch { position: absolute; top: 0px; right: 0px; width: 40px; height: 40px; transition: inset 1s linear; }
+        \\.swatch:open { top: 40px; left: 20px; right: auto; }
     });
-    try testing.expectEqual(@as(f32, 0), (try sheetedSwatch(driver)).rect.w);
+    try testing.expectEqual(@as(f32, 280), (try sheetedSwatch(driver)).rect.x);
+    try setOn(&harness, driver, &on, true);
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    // The left side, from auto, stands at its length at once, and the top
+    // stands half way.
+    var half = (try sheetedSwatch(driver)).rect;
+    try testing.expectApproxEqAbs(@as(f32, 20), half.x, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 20), half.y, 0.01);
+    try setOn(&harness, driver, &on, false);
+    try harness.advance(.fromMilliseconds(250));
+    // Back from half way in the half second it ran: the top at a quarter,
+    // and the right side at its length again at once.
+    half = (try sheetedSwatch(driver)).rect;
+    try testing.expectApproxEqAbs(@as(f32, 280), half.x, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 10), half.y, 0.01);
+    try harness.advance(.fromMilliseconds(300));
+    try testing.expectEqual(@as(f32, 0), (try sheetedSwatch(driver)).rect.y);
+    try testing.expect(!driver.window.hasFrameTimers());
+}
+
+test "a margin, an inset and a limit between a length and a percentage move through the sum calc() holds (css-values-4 §combine-math)" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { position: relative; top: 10px; width: 300px; max-width: 300px; height: 40px; margin-left: 20px; transition: margin 1s linear, top 1s linear, max-width 1s linear; }
+        \\.swatch:open { top: 50%; margin-left: 50%; max-width: 50%; }
+    });
+    try setOn(&harness, driver, &on, true);
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    // Half way: calc(10px + 25%) of 320 across, calc(5px + 25%) of 240
+    // down, and calc(150px + 25%) of 320 wide.
+    const half = (try sheetedSwatch(driver)).rect;
+    try testing.expectApproxEqAbs(@as(f32, 90), half.x, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 65), half.y, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 230), half.w, 0.01);
+    try harness.advance(.fromMilliseconds(600));
+    const end = (try sheetedSwatch(driver)).rect;
+    try testing.expectApproxEqAbs(@as(f32, 160), end.x, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 120), end.y, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 160), end.w, 0.01);
 }
 
 /// A transition of the text color alone, in a second, at an even pace.
@@ -4425,6 +4685,75 @@ test "an animation that adds or accumulates goes over the element's own value, a
         try harness.advance(.fromMilliseconds(500));
         try testing.expectApproxEqAbs(width, (try sheetedSwatch(driver)).rect.w, 0.01);
     }
+}
+
+test "an animation composes onto what the animations before it in the list show, and one with no keyframe at an end starts there (web-animations-1 §the-effect-stack)" {
+    const sheets = [_][:0]const u8{
+        \\@keyframes widen { from { width: 20px; } to { width: 100px; } }
+        \\@keyframes more { from { width: 10px; } to { width: 30px; } }
+        \\.swatch { width: 50px; height: 50px; animation: widen 1s linear -0.5s paused, more 1s linear -0.5s paused; animation-composition: replace, add; }
+        ,
+        \\@keyframes widen { from { width: 20px; } to { width: 100px; } }
+        \\@keyframes reach { to { width: 200px; } }
+        \\.swatch { width: 50px; height: 50px; animation: widen 1s linear -0.5s paused, reach 1s linear -0.5s paused; }
+    };
+    // Half way, the first shows 60, the second adds its 20 to it, or moves
+    // from it to 200.
+    for (sheets, [_]f32{ 80, 130 }) |sheet, width| {
+        var on = false;
+        var renders: u32 = 0;
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+        try testing.expectApproxEqAbs(width, (try sheetedSwatch(driver)).rect.w, 0.01);
+    }
+}
+
+test "an animation that adds or accumulates goes after the element's own rotate and scale: the turns add, and the scales multiply or accumulate as a + b - 1 (css-transforms-2 §combining-transform-lists)" {
+    const cases = [_]struct { sheet: [:0]const u8, plane: Mat4 }{
+        .{ .sheet =
+        \\@keyframes turn { from { rotate: 0deg; } to { rotate: 90deg; } }
+        \\.swatch { width: 40px; height: 40px; rotate: 30deg; animation: turn 1s linear -0.5s paused; animation-composition: add; }
+        , .plane = (style.Rotate{ .angle = 75 }).matrix() },
+        .{ .sheet =
+        \\@keyframes grow { from { scale: 1; } to { scale: 3; } }
+        \\.swatch { width: 40px; height: 40px; scale: 2; animation: grow 1s linear -0.5s paused; animation-composition: add; }
+        , .plane = .scaling(.{ .x = 4, .y = 4, .z = 1 }) },
+        .{ .sheet =
+        \\@keyframes grow { from { scale: 1; } to { scale: 3; } }
+        \\.swatch { width: 40px; height: 40px; scale: 2; animation: grow 1s linear -0.5s paused; animation-composition: accumulate; }
+        , .plane = .scaling(.{ .x = 3, .y = 3, .z = 1 }) },
+    };
+    for (cases) |case| {
+        var on = false;
+        var renders: u32 = 0;
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = case.sheet });
+        try expectNear(case.plane, try swatchPlane(driver));
+    }
+}
+
+test "two turns about other axes compose into the turn whose matrix is theirs in order" {
+    const shown = composeTurns(numbers(4, .{ 1, 0, 0, 90 }).vector, numbers(4, .{ 0, 1, 0, 90 }).vector);
+    const turn: style.Rotate = .{ .axis = .{ .x = shown.vector[0], .y = shown.vector[1], .z = shown.vector[2] }, .angle = shown.vector[3] };
+    try expectNear((style.Rotate{ .axis = .{ .x = 1, .y = 0, .z = 0 }, .angle = 90 }).matrix().times((style.Rotate{ .axis = .{ .x = 0, .y = 1, .z = 0 }, .angle = 90 }).matrix()), turn.matrix());
+}
+
+test "an animation that accumulates a shadow adds its offsets, blur, spread and color to the element's own" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\@keyframes cast { from { box-shadow: 2px 4px 6px rgba(0, 0, 255, 0.25); } to { box-shadow: 2px 4px 6px rgba(0, 0, 255, 0.25); } }
+        \\.swatch { width: 40px; height: 40px; box-shadow: 10px 0px 4px rgba(255, 0, 0, 0.25); animation: cast 1s linear -0.5s paused; animation-composition: accumulate; }
+    });
+    const shadow = (try swatchDecor(driver)).shadow.?;
+    try testing.expectApproxEqAbs(@as(f32, 12), shadow.offset.x, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 4), shadow.offset.y, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 10), shadow.blur, 0.01);
+    try testing.expectEqual(Color{ .r = 0x80, .g = 0, .b = 0x80, .a = 0x80 }, shadow.color);
 }
 
 test "an element on a motion path stands where its distance along the path puts its anchor, turned with the path, and a transition of the distance moves its plane (css-motion-1)" {
