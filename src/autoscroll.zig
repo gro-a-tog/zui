@@ -64,8 +64,9 @@ pub fn isPending(core: *const Core) bool {
 
 /// Scrolls each container whose edge the drag holds the pointer near or
 /// past, by its speed for the time since the step before, and tells the
-/// dragged element's body of the move when anything scrolled. The first
-/// step of a drag that reaches a zone scrolls nothing and starts the clock.
+/// dragged element's body of the move when the content moved by a device
+/// pixel or more. The first step of a drag that reaches a zone scrolls
+/// nothing and starts the clock.
 pub fn step(core: *Core) Allocator.Error!void {
     const state = &core.autoscrolling;
     const held = core.pointer.held orelse {
@@ -107,7 +108,11 @@ pub fn step(core: *Core) Allocator.Error!void {
         has_x = has_x or velocity.x != 0;
         has_y = has_y or velocity.y != 0;
         is_scrolling = true;
-        if (core.scrollTo(each.view, clip, .{ .x = entry.offset.x + (velocity.x * elapsed), .y = entry.offset.y + (velocity.y * elapsed) })) has_moved = true;
+        _ = core.scrollTo(each.view, clip, .{ .x = entry.offset.x + (velocity.x * elapsed), .y = entry.offset.y + (velocity.y * elapsed) });
+        // A step that moves the content by less than a device pixel draws
+        // nothing new, as `Window.scrollTo` says, and tells the body nothing.
+        const scale = core.scene.scale;
+        if (!std.meta.eql(tape.clips.items[clip].placed(scale), entry.placed(scale))) has_moved = true;
     }
     state.last = if (is_scrolling) now else null;
     if (has_moved) try deliverMove(core, held, target, dragged, before);
@@ -300,11 +305,16 @@ test "each step of an autoscroll extends a drag's selection to the row under the
     // The first frame starts the clock, and each next one scrolls the list
     // by 128 under a pointer that stays, which the selection follows.
     try harness.advance(.fromMilliseconds(16));
+    // A step that moves the list by less than a pixel runs no body, as the
+    // app's second step of a frame, right after the first, does.
+    try harness.advance(.fromMicroseconds(100));
+    try testing.expectEqual(0, driver.lastFrame().stats.event_passes);
+    try testing.expectEqual(4, log.selection.?.end);
     for ([_]u32{ 8, 13 }, 1..) |end, step_count| {
         const runs = log.runs;
         const sibling_runs = log.sibling_runs;
         try harness.advance(.fromMilliseconds(100));
-        try testing.expectApproxEqAbs(@as(f32, @floatFromInt(128 * step_count)), (try driver.scrollOffset(.{ .id = .named("list") })).y, 0.01);
+        try testing.expectApproxEqAbs(0.128 + @as(f32, @floatFromInt(128 * step_count)), (try driver.scrollOffset(.{ .id = .named("list") })).y, 0.01);
         try testing.expectEqual(1, log.selection.?.start);
         try testing.expectEqual(end, log.selection.?.end);
         // One event pass, which runs the body that holds the selection, and
