@@ -869,12 +869,19 @@ pub const Animatable = enum(u6) {
     /// `Individual.distance`, how far along its motion path the element
     /// stands, which moves its plane.
     offset_distance,
+    /// `Offset.rotate`, how the element turns on its motion path, which
+    /// moves its plane. An angle that follows the path and one that does
+    /// not, do not interpolate.
+    offset_rotate,
     /// The color of the lines the element draws across its text, which
     /// paints its view again.
     text_decoration_color,
     /// The one shadow that the texts inside the element cast, which paints
     /// its view again. A list of more than one moves at once.
     text_shadow,
+    /// `Visibility`, which shows through the whole of a motion that has
+    /// `visible` at either end, and paints the view again when it flips.
+    visibility,
 
     pub const Set = std.EnumSet(Animatable);
 
@@ -900,13 +907,13 @@ pub const Animatable = enum(u6) {
     /// sets the plane's matrix and paints nothing.
     pub fn isPlane(property: Animatable) bool {
         return switch (property) {
-            .transform, .translate, .rotate, .scale, .offset_distance => true,
+            .transform, .translate, .rotate, .scale, .offset_distance, .offset_rotate => true,
             else => false,
         };
     }
 
     /// The properties that move an element's plane.
-    pub const planes: Set = .initMany(&.{ .transform, .translate, .rotate, .scale, .offset_distance });
+    pub const planes: Set = .initMany(&.{ .transform, .translate, .rotate, .scale, .offset_distance, .offset_rotate });
 };
 
 /// How an element moves to new values of the properties it names instead
@@ -1245,8 +1252,10 @@ pub const Keyframe = struct {
     filter: ?[]const Filter = null,
     clip_path: ?ClipPath = null,
     offset_distance: ?paint.Distance = null,
+    offset_rotate: ?Offset.Rotation = null,
     text_decoration_color: ?Color = null,
     text_shadow: ?TextShadow = null,
+    visibility: ?Visibility = null,
 
     /// Whether it sets `property`.
     pub fn sets(keyframe: *const Keyframe, property: Animatable) bool {

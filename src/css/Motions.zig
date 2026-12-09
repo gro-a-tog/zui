@@ -193,8 +193,12 @@ pub const Key = struct {
             return if (key.has_starting) std.hash.Wyhash.hash(winners, std.mem.asBytes(&key.starting)) else winners;
         }
 
+        /// Compares the winners as one vector of their known length, as
+        /// `std.mem.eqlBytes` compares a chunk, which spares the checks of
+        /// length and the loop that a slice of any length needs.
         pub fn eql(_: Context, a: Key, b: Key) bool {
-            if (a.has_starting != b.has_starting or !std.mem.eql(u32, &a.winners, &b.winners)) return false;
+            const Lanes = @Vector(longhand_count, u32);
+            if (a.has_starting != b.has_starting or @reduce(.Or, @as(Lanes, a.winners) != @as(Lanes, b.winners))) return false;
             return !a.has_starting or std.mem.eql(u32, &a.starting, &b.starting);
         }
     };
@@ -463,6 +467,8 @@ fn animatableOf(property: Style.Property) ?style.Animatable {
         .filter => .filter,
         .clip_path => .clip_path,
         .offset_distance => .offset_distance,
+        .offset_rotate => .offset_rotate,
+        .visibility => .visibility,
         else => null,
     };
 }
@@ -708,6 +714,8 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "filter", &.{.filter} },
         .{ "clip-path", &.{.clip_path} },
         .{ "offset-distance", &.{.offset_distance} },
+        .{ "offset-rotate", &.{.offset_rotate} },
+        .{ "visibility", &.{.visibility} },
     };
     for (table) |entry| {
         if (std.ascii.eqlIgnoreCase(entry[0], name)) return .initMany(entry[1]);
@@ -1247,6 +1255,8 @@ const Builder = struct {
                     } else frame.clip_path = .{ .inset = .{} };
                 },
                 .offset_distance => frame.offset_distance = longhands.offset_distance orelse frame.offset_distance,
+                .offset_rotate => frame.offset_rotate = longhands.offset_rotate orelse frame.offset_rotate,
+                .visibility => frame.visibility = longhands.visibility orelse frame.visibility,
             }
         }
     }
