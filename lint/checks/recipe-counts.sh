@@ -27,6 +27,14 @@
 # "about". A count read from a file kept under `.audit/probes/` does not
 # move, and the prose may give it exactly.
 #
+# It also fails when a recipe gives a number of the benchmark's scenes,
+# such as `every one of 22 scenes is within 0.1%`, in a quote or in its
+# prose. A lane that adds a scene makes every such number stale: about
+# forty recipes said 22 after the gradients scene made 23 on 2026-12-08,
+# and one still said 16 from before the grid scenes were counted. A recipe
+# says "every scene" or "each scene", and bench-check prints no count of
+# them.
+#
 # With no file named, it reads every recipe under the map. Run from the
 # repository root.
 set -u
@@ -65,6 +73,12 @@ instructions=$(awk '
             }
         }
     }' "$@")
+# A number of scenes is stale in the prose as much as in a quote, so the
+# whole line is read.
+scenes=$(awk '
+    match($0, /[0-9]+ scenes?([^a-z]|$)/) {
+        printf "%s:%d: %s\n", FILENAME, FNR, substr($0, RSTART, RLENGTH)
+    }' "$@")
 status=0
 if [ -n "$hits" ]; then
     echo "These lines pin an exact test count, which goes stale whenever any lane adds a test:" >&2
@@ -76,6 +90,12 @@ if [ -n "$instructions" ]; then
     echo "These lines quote an exact count of instructions, which goes stale whenever any lane changes what the code costs:" >&2
     printf '%s\n' "$instructions" | sed 's/^/  /' >&2
     echo "Quote the words around the count, such as \`warm: 50 frames, median\`, say what the count shows, such as \"the same in all five runs\", and give its size in prose with \"about\". zig build bench-check guards the cost against bench/baseline.zon. .claude/skills/verify-zui/features/README.md has the rule." >&2
+    status=1
+fi
+if [ -n "$scenes" ]; then
+    echo "These lines give a number of the benchmark's scenes, which goes stale whenever a lane adds a scene:" >&2
+    printf '%s\n' "$scenes" | sed 's/^/  /' >&2
+    echo "Write \"every scene\" or \"each scene\", and quote bench-check as it prints, \`zui-bench: every scene is within 0.1% of ./bench/baseline.zon\`. .claude/skills/verify-zui/features/README.md has the rule." >&2
     status=1
 fi
 exit "$status"

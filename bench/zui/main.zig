@@ -417,19 +417,19 @@ fn check(gpa: std.mem.Allocator, io: Io, baseline_path: []const u8, update_path:
         try written.write(&writer.interface);
         try writer.interface.flush();
         switch (update) {
-            .all => std.debug.print("zui-bench: wrote the counts of {d} scenes as the new baseline. Commit {s} with the change that moved them, and say why in the message.\n", .{ now.scenes.len, baseline_path }),
+            .all => std.debug.print("zui-bench: wrote every scene's count as the new baseline. Commit {s} with the change that moved them, and say why in the message.\n", .{baseline_path}),
             .gains => std.debug.print("zui-bench: wrote each scene's lower count, the baseline's or this run's, as the new baseline, and no cost. Commit {s} with the change that gained them, and say why in the message.\n", .{baseline_path}),
         }
         return;
     }
     if (verdict.isPass()) {
-        std.debug.print("zui-bench: every one of {d} scenes is within {d}% of {s}\n", .{ now.scenes.len, Baseline.tolerance_percent, baseline_path });
-        if (verdict.cheaper != 0) std.debug.print("zui-bench: {d} of {d} scenes cost less than {s} by more than {d}%. Record the gain with `zig build bench-check -Dgains`, which writes only what costs less, so that a later change cannot spend it unnoticed.\n", .{ verdict.cheaper, now.scenes.len, baseline_path, Baseline.tolerance_percent });
+        std.debug.print("zui-bench: every scene is within {d}% of {s}\n", .{ Baseline.tolerance_percent, baseline_path });
+        if (verdict.cheaper != 0) std.debug.print("zui-bench: the table shows a scene that costs less than {s} by more than {d}%. Record the gain with `zig build bench-check -Dgains`, which writes only what costs less, so that a later change cannot spend it unnoticed.\n", .{ baseline_path, Baseline.tolerance_percent });
         return;
     }
-    std.debug.print("zui-bench: {d} of {d} scenes fail against {s}, which allows {d}% more than its counts:\n{s}" ++
+    std.debug.print("zui-bench: these scenes fail against {s}, which allows {d}% more than its counts:\n{s}" ++
         "If the cost is meant, run `zig build bench-check -Dupdate` and commit {s} in the commit that causes it, with the reason in its message.\n", .{
-        verdict.over + verdict.new + verdict.gone, now.scenes.len, baseline_path, Baseline.tolerance_percent, failures.written(), baseline_path,
+        baseline_path, Baseline.tolerance_percent, failures.written(), baseline_path,
     });
     if (!std.mem.eql(u8, baseline.zig_version, now.zig_version) or !std.mem.eql(u8, baseline.cpu, now.cpu)) {
         std.debug.print("The compiler or the CPU differs from the baseline's, as the line above the failures says. Record the counts of master with this compiler in a commit of their own first, and check again.\n", .{});
