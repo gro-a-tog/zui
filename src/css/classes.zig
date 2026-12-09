@@ -8080,7 +8080,10 @@ test "a grid track's calc() of a length and a percentage resolves against the co
     const app = comptime sheet(
         \\.g { display: grid; grid-template-columns: calc(50% - 10px) minmax(calc(10% + 4px), 1fr) fit-content(calc(20% + 2px)) }
     );
-    const columns = app.class("g").box.grid.?.?.columns;
+    const template = app.class("g").box.grid orelse null;
+    try std.testing.expect(template != null);
+    const columns = template.?.columns;
+    try std.testing.expectEqual(3, columns.len);
     try std.testing.expectEqualDeep(grid.TrackSize{ .breadth = .{ .mixed = .{ .percent = 0.5, .px = -10 } } }, columns[0].track);
     try std.testing.expectEqualDeep(grid.TrackSize.minmax(.{ .mixed = .{ .percent = 0.1, .px = 4 } }, .{ .fr = 1 }), columns[1].track);
     try std.testing.expectEqualDeep(grid.TrackSize.fitContent(.{ .mixed = .{ .percent = 0.2, .px = 2 } }), columns[2].track);
