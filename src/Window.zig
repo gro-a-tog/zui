@@ -2444,15 +2444,13 @@ pub fn Window(comptime Backend: type) type {
             if (speaks) try window.readProvider();
             try session.observe(core, .invalidated, null);
             const is_changed = try core.update(&window.text);
-            const is_overlaid = try session.update(core, &window.text, is_changed);
+            const is_overlaid = try session.update(core, is_changed);
             if (!is_changed and !is_overlaid) {
                 window.undrawn_frames += 1;
                 if (speaks) try window.updateProvider();
                 return;
             }
-            try session.push(&core.scene);
-            defer session.pop(&core.scene);
-            window.renderer.draw(&core.scene) catch |err| {
+            session.drawOver(&core.scene, &window.renderer, Backend.Renderer.draw) catch |err| {
                 core.is_stale = true;
                 return err;
             };
