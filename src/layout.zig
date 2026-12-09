@@ -199,6 +199,102 @@ pub fn leafBaselines(context: anytype, node: Tape.Node, width: f32) ?Baselines {
     return context.baseline(node, width);
 }
 
+/// Where the first and last baselines of `tape` lie below the top of the
+/// space it was last laid out in, as the slot that mounts its view takes
+/// them, or null for a tape with no element. They are found as a pass
+/// finds those of a box in a row: a block container's from the first or
+/// the last child in flow that has one, and any other box's from its first
+/// or last child, down to a leaf, whose baselines `context` tells as `run`
+/// asks it. A box with neither has its baseline at its bottom edge.
+pub fn laidOutBaselines(tape: *const Tape, context: anytype) ?Baselines {
+    if (tape.nodes.len == 0) return null;
+    return .{ .first = edgeBaseline(tape, context, 0, true), .last = edgeBaseline(tape, context, 0, false) };
+}
+
+/// The first baseline of element `n` of laid-out `tape`, or its last where
+/// `is_first` is false, as `Pass.ascentOf` and `Pass.descentOf` find it
+/// before the element has a place.
+fn edgeBaseline(tape: *const Tape, context: anytype, n: u32, comptime is_first: bool) f32 {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const ends = nodes.items(.end);
+    const rects = nodes.items(.rect);
+    var e = n;
+    while (kinds[e] == .box and ends[e] > e + 1) {
+        if (isLaidOutBlock(tape, e)) return blockEdgeBaseline(tape, context, e, is_first) orelse (rects[e].y + rects[e].h);
+        if (is_first) {
+            e += 1;
+        } else {
+            var last = e + 1;
+            while (ends[last] < ends[e]) last = ends[last];
+            e = last;
+        }
+    }
+    return leafEdgeBaseline(tape, context, e, is_first) orelse (rects[e].y + rects[e].h);
+}
+
+/// The first baseline of block container `n` of laid-out `tape`, or its
+/// last, as `Pass.blockBaseline` finds it: that of the first or last child
+/// in flow that has one, or null when none has.
+fn blockEdgeBaseline(tape: *const Tape, context: anytype, n: u32, comptime is_first: bool) ?f32 {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const ends = nodes.items(.end);
+    var found: ?f32 = null;
+    var c = n + 1;
+    while (c < ends[n]) : (c = ends[c]) {
+        if (laidOutRecord(tape, c).float != .none) continue;
+        const own = if (kinds[c] != .box)
+            leafEdgeBaseline(tape, context, c, is_first)
+        else if (ends[c] == c + 1)
+            null
+        else if (isLaidOutBlock(tape, c))
+            blockEdgeBaseline(tape, context, c, is_first)
+        else
+            edgeBaseline(tape, context, c, is_first);
+        found = own orelse continue;
+        if (is_first) break;
+    }
+    return found;
+}
+
+/// What `context` says of the first or last baseline of leaf `n` of
+/// laid-out `tape`, below the top of the space, or null when it says
+/// nothing of it.
+fn leafEdgeBaseline(tape: *const Tape, context: anytype, n: u32, comptime is_first: bool) ?f32 {
+    const nodes = tape.nodes.slice();
+    const kind = nodes.items(.kind)[n];
+    if (kind != .text and kind != .slot) return null;
+    const rect = nodes.items(.rect)[n];
+    const padding = nodes.items(.layout)[n].padding;
+    const found = leafBaselines(context, @fromBackingInt(n), @max(rect.w - padding.left - padding.right, 0)) orelse return null;
+    return rect.y + padding.top + if (is_first) found.first else found.last;
+}
+
+/// Whether element `n` of laid-out `tape` lays out its children as blocks,
+/// as `Columns.isBlock` asks it of a tape being laid out.
+fn isLaidOutBlock(tape: *const Tape, n: u32) bool {
+    const display = laidOutRecord(tape, n).display;
+    if (!display.isBlockOrPart() and !(n == 0 and display == .contents)) return false;
+    const found = std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) orelse return true;
+    return tape.grids.items[found].template == null;
+}
+
+/// The rare layout record of element `n` of `tape`, or the default one,
+/// which lays out as none.
+fn laidOutRecord(tape: *const Tape, n: u32) *const Tape.RareLayout {
+    const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return &default_rare_layout;
+    return &tape.rare_layouts.items[found];
+}
+
+fn orderRareLayout(node: u32, record: Tape.RareLayout) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
+fn orderGrid(node: u32, record: Tape.Grid) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
 /// The margin box of a float, as a text cut around floats is handed them.
 pub const FloatArea = css_float.Area;
 
