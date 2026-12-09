@@ -128,6 +128,7 @@ const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
+const scrollbar = @import("../../scrollbar.zig");
 const classes = @import("../classes.zig");
 const color_scheme = @import("../color_scheme.zig");
 const system_colors = @import("../system_colors.zig");
@@ -1103,17 +1104,21 @@ fn movingElement(core: *const Core, key: Tape.Key, view: Tape.Key, hint: ?u32) ?
 /// the window changed since they were last evaluated, and returns the bits
 /// of the gates that opened or shut.
 fn followEnvironment(styles: *Styles, core: *const Core) u64 {
-    if (!styles.rules.gates.has_media and styles.rules.test_nodes.len == 0) return 0;
+    if (!styles.rules.gates.has_media and styles.rules.test_nodes.len == 0 and !styles.customs.hasMediaTests()) return 0;
     const environment = core.environment();
     if (styles.environment) |was| {
         if (was.eql(environment)) return 0;
     }
     styles.environment = environment;
     styles.rules.evaluateTests(environment);
-    if (!styles.rules.gates.has_media) return 0;
+    // A test that flipped in a value an app declared changes what every
+    // element that reads it computes, which a restyle of every view finds.
+    const declared: u64 = if (styles.customs.evaluateTests(environment)) 1 else 0;
+    if (declared != 0) styles.is_reordered = true;
+    if (!styles.rules.gates.has_media) return declared;
     const flipped = styles.rules.gates.evaluateMedia(environment, styles.media_open);
     if (flipped & styles.rules.layer_order.reach != 0 and styles.rules.placeLayers(styles.media_open)) styles.is_reordered = true;
-    return flipped;
+    return flipped | declared;
 }
 
 /// Follows a change of the window's size, scale or preferences, which the
@@ -1722,7 +1727,7 @@ fn isExtended(styles: *const Styles, core: *const Core, row: u32) bool {
     for (core.views.items(.tape)[row].inherited.items) |record| {
         if (!record.attached.eql(.empty)) return true;
     }
-    return text_shadows.isWriting(&styles.rules);
+    return text_shadows.isWriting(&styles.rules) or styles.rules.sets.contains(.scrollbar_color);
 }
 
 fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool) Allocator.Error!void {
@@ -1793,6 +1798,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // writes.
     const writes_shadows = extended and text_shadows.isWriting(&styles.rules);
     if (writes_shadows) try text_shadows.begin(gpa, core, row);
+    const writes_scrollbars = extended and styles.rules.sets.contains(.scrollbar_color);
     const groups = core.restyles.groups.items;
     const sources = core.restyles.sources.items;
     const base = core.handed.items[row].group;
@@ -1928,6 +1934,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             }
             if (generated != null and try styles.writeGenerated(gpa, tape, view, node, content, has_run)) change = .layout;
             if (writes_shadows) try text_shadows.note(gpa, tape, node, computed);
+            if (writes_scrollbars) try scrollbar.noteStyled(core, row, node, computed.rare(.scrollbars).scrollbar_color);
             // A record the sheet's direction added for this element goes
             // where the next one was to be read.
             next_record += tape.inherited.items.len - directions;
@@ -2758,6 +2765,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     // A text shadow inherits, so a change of the element's reaches the
     // views inside it.
     const has_new_shadows = text_shadows.isWriting(&styles.rules) and try text_shadows.noteAlone(gpa, tape, node, &styled.computed);
+    if (styles.rules.sets.contains(.scrollbar_color)) try scrollbar.noteStyled(core, row, node, styled.computed.rare(.scrollbars).scrollbar_color);
     // The whole restyle finds them as it left them, so the view is marked
     // here.
     if (has_new_shadows and hasViewInside(core, element)) {
@@ -3563,6 +3571,8 @@ fn offerDeclaredCustoms(styles: *Styles, core: *const Core, element: tree.Elemen
     if (declared.len == 0) return;
     const gpa = core.gpa;
     const held = tape.customs.?;
+    // A `media()` test in a value that is new is evaluated as it is kept.
+    styles.customs.environment = core.environment();
     // Each value is read once all are kept, since keeping one may move the
     // tokens of those before it.
     var runs: [max_declared_customs]Sheet.Range = undefined;

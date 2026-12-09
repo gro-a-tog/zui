@@ -94,6 +94,7 @@ const tokenizer = @import("tokenizer.zig");
 const svg2tvg = @import("svg2tvg");
 const css_values = @import("values.zig");
 const pictures = @import("../image.zig");
+const scrollbar = @import("../scrollbar.zig");
 const TextShadow = @import("../scene/text_shadow.zig").Shadow;
 const fonts = @import("fonts.zig");
 const Color = geometry.Color;
@@ -186,22 +187,59 @@ pub const Class = struct {
         return result;
     }
 
+    /// The class with `over` put over it, as `with` puts it, with the
+    /// lengths group that a merge makes written into `arena`. A merge at
+    /// run time in `with` has nowhere to keep a new group, so where each
+    /// class holds a part of the group that the other leaves, it keeps
+    /// `over`'s alone; this keeps each part that `over` leaves unset, as a
+    /// merge in the compiler does.
+    pub fn withIn(class: Class, arena: Allocator, over: Class) Allocator.Error!Class {
+        var result = class.with(over);
+        const bottom = (class.box.lengths orelse return result) orelse return result;
+        if (over.box.lengths == null) return result;
+        const merged = mergedLengths(bottom.*, over.box, over.parts);
+        if (std.meta.eql(merged, style.Lengths{})) {
+            result.box.lengths = @as(?*const style.Lengths, null);
+            return result;
+        }
+        const made = try arena.create(style.Lengths);
+        made.* = merged;
+        result.box.lengths = made;
+        return result;
+    }
+
     /// The lengths group of `under` with each part that a field `over`
     /// sets taken from `over`'s group, or 0 where it holds none, so that a
     /// later size takes away what an earlier sum added, as the cascade
     /// takes each field on its own. A merge at run time keeps no new
     /// group, so there `over`'s group goes over `under`'s whole, as
-    /// `style.merge` puts a field.
+    /// `style.merge` puts a field, unless one of the two groups is the
+    /// merge already; `withIn` keeps the new group.
     inline fn mergeLengths(under: style.Partial(style.Box), over: style.Partial(style.Box), set: Parts) ??*const style.Lengths {
         const bottom = (under.lengths orelse return over.lengths) orelse return over.lengths;
         if (!@inComptime()) {
             const top = over.lengths orelse return under.lengths;
             return if (top == null and bottom.isLeftBy(over)) under.lengths else top;
         }
+        const merged = mergedLengths(bottom.*, over, set);
+        if (std.meta.eql(merged, style.Lengths{})) return @as(?*const style.Lengths, null);
+        const frozen = merged;
+        return &frozen;
+    }
+
+    /// The lengths `bottom` with each part that a field `over` sets taken
+    /// from `over`'s group, which `mergeLengths` and `withIn` keep.
+    fn mergedLengths(bottom: style.Lengths, over: style.Partial(style.Box), set: Parts) style.Lengths {
         const top = lengthsOf(over);
-        var merged = bottom.*;
-        if (over.width != null) merged.width = top.width;
-        if (over.height != null) merged.height = top.height;
+        var merged = bottom;
+        if (over.width != null) {
+            merged.width = top.width;
+            merged.is_width_calc_size = top.is_width_calc_size;
+        }
+        if (over.height != null) {
+            merged.height = top.height;
+            merged.is_height_calc_size = top.is_height_calc_size;
+        }
         if (over.inset != null) merged.inset = top.inset;
         if (over.aspect_ratio != null) merged.is_ratio_auto = top.is_ratio_auto;
         inline for (.{ "min_width", "max_width", "min_height", "max_height" }) |name| {
@@ -214,9 +252,7 @@ pub const Class = struct {
             const flex_parts: Parts = .initMany(&.{ .flex_grow, .flex_shrink, .flex_basis });
             if (set.contains(.flex_basis) or set.intersectWith(flex_parts).count() == 0) merged.basis = top.basis;
         }
-        if (std.meta.eql(merged, style.Lengths{})) return @as(?*const style.Lengths, null);
-        const frozen = merged;
-        return &frozen;
+        return merged;
     }
 
     /// The field `over` with the parts it does not set taken from `under`,
@@ -650,6 +686,15 @@ pub const Longhands = struct {
     /// writes it into the tape's inherited records, as `Ui.styleVisibility`
     /// declares it.
     visibility: ?style.Visibility = null,
+    /// css-scrollbars-1's `scrollbar-width` (§2) and `scrollbar-color`
+    /// (§3), whose `auto` is the colors with neither set, and
+    /// css-overflow-4's `scrollbar-gutter` (§3.1). No field of the box holds
+    /// them, since a body asks with `Ui.styleScrollbar`: the cascade writes
+    /// the width into the element's clip, keeps the gutter's room in its
+    /// padding, and gives the window the colors.
+    scrollbar_width: ?scrollbar.Width = null,
+    scrollbar_color: ?scrollbar.Colors = null,
+    scrollbar_gutter: ?scrollbar.Gutter = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
@@ -670,7 +715,7 @@ pub const Longhands = struct {
     pub const of_motion = [_]Name{ .translate, .rotate, .scale, .transform_box, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
-    pub const of_records = [_]Name{.visibility};
+    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter };
 
     /// The lists of a background past its images, which a class composes
     /// only with an image.
@@ -942,6 +987,14 @@ pub fn overflowOf(x: Overflow, y: Overflow) struct { clip: bool, scroll: style.S
     return .{ .clip = used_x != .visible or used_y != .visible, .scroll = scroll };
 }
 
+/// Whether a box with these overflows keeps css-overflow-4's scrollbar
+/// gutter at its inline edges when `scrollbar-gutter` asks for one: when its
+/// vertical overflow, once used, is `hidden`, `scroll` or `auto` (§3.1).
+pub fn hasGutter(x: Overflow, y: Overflow) bool {
+    const used_y = if (isScrollContainer(x) or isScrollContainer(y)) computedOverflow(y) else y;
+    return isScrollContainer(used_y);
+}
+
 fn isScrollContainer(overflow: Overflow) bool {
     return overflow == .hidden or overflow == .scroll or overflow == .auto;
 }
@@ -1016,6 +1069,19 @@ pub const Compiled = struct {
     /// error.
     pub fn class(comptime compiled: Compiled, comptime name: []const u8) Class {
         const found = comptime compiled.find(name) orelse @compileError("the sheet has no class '." ++ name ++ "'");
+        return found;
+    }
+
+    /// The class `name` for an element whose direction is `direction`: its
+    /// flow-relative properties set the inline sides that the direction
+    /// names, the right ones under `rtl` (css-logical-1 §box), where
+    /// `class` reads them as under `ltr`. The class for each direction
+    /// is a constant folded in the compiler, so a body that knows the
+    /// element's direction picks one at no cost:
+    /// `if (is_rtl) app.classIn("card", .right_to_left) else app.class("card")`.
+    pub fn classIn(comptime compiled: Compiled, comptime name: []const u8, comptime direction: text.bidi.Direction) Class {
+        if (direction == .left_to_right) return compiled.class(name);
+        const found = comptime compileIn(compiled.sheet, .{ .direction = direction }).find(name) orelse @compileError("the sheet has no class '." ++ name ++ "'");
         return found;
     }
 
@@ -1155,6 +1221,9 @@ const Outcome = struct {
     holds: usize = 0,
     /// Whether every `@media` rule holds, which `Bounds` sizes room by.
     is_all: bool = false,
+    /// The direction of the element the class is for, which the inline
+    /// sides of its flow-relative properties follow.
+    direction: text.bidi.Direction = .left_to_right,
 
     fn isHeld(outcome: Outcome, rule: u32) bool {
         if (outcome.is_all) return true;
@@ -1740,8 +1809,21 @@ const Builder = struct {
             if (applyLook(box, lookOf(box, s), mapping.property, &values)) |reason| b.skip(index, reason);
             return;
         }
-        if (!b.apply(class, mapping.property, &values) or !values.isEnd()) return b.skip(index, values.reason());
-        b.entries[class].class.parts.setUnion(partsOf(mapping.property));
+        if (!b.applyDirected(class, mapping.property, &values) or !values.isEnd()) return b.skip(index, values.reason());
+        const named = if (b.outcome.direction == .right_to_left) logical.otherSide(mapping.property) orelse mapping.property else mapping.property;
+        b.entries[class].class.parts.setUnion(partsOf(named));
+    }
+
+    /// Applies `property` as the direction of the element the class is for
+    /// reads it. Under `rtl` a flow-relative property of one inline side
+    /// sets the other side, and one of both inline sides takes its two
+    /// values the other way round (css-logical-1 §box).
+    fn applyDirected(b: *Builder, class: usize, property: []const u8, values: *Values) bool {
+        if (b.outcome.direction == .left_to_right or !logical.isMirrored(property)) return b.apply(class, property, values);
+        if (logical.otherSide(property)) |other| return b.apply(class, other, values);
+        if (!b.apply(class, property, values)) return false;
+        swapInline(&b.entries[class], property);
+        return true;
     }
 
     /// Gives a value's reader what the class knows: its own font size and
@@ -1838,13 +1920,16 @@ const Builder = struct {
         } else if (eql(u8, property, "width") or eql(u8, property, "height")) {
             // What a percent adds goes with it, and any other size adds
             // nothing, so that a later size takes away an earlier sum.
+            const is_calc_size = values.opens("calc-size(");
             const read = values.boxSize() orelse return false;
             if (eql(u8, property, "width")) {
                 box.width = read.length;
                 entry.lengths.width = read.offset;
+                entry.lengths.is_width_calc_size = is_calc_size;
             } else {
                 box.height = read.length;
                 entry.lengths.height = read.offset;
+                entry.lengths.is_height_calc_size = is_calc_size;
             }
         } else if (eql(u8, property, "background-color")) {
             box.background = values.color() orelse return false;
@@ -1982,6 +2067,14 @@ const Builder = struct {
             setLonghand(entry, .visibility, values.keyword(style.Visibility, &.{
                 .{ "visible", .visible }, .{ "hidden", .hidden }, .{ "collapse", .collapse },
             }) orelse return false, values.declaration);
+        } else if (eql(u8, property, "scrollbar-width")) {
+            setLonghand(entry, .scrollbar_width, values.keyword(scrollbar.Width, &.{
+                .{ "auto", .auto }, .{ "thin", .thin }, .{ "none", .none },
+            }) orelse return false, values.declaration);
+        } else if (eql(u8, property, "scrollbar-color")) {
+            setLonghand(entry, .scrollbar_color, values.scrollbarColor() orelse return false, values.declaration);
+        } else if (eql(u8, property, "scrollbar-gutter")) {
+            setLonghand(entry, .scrollbar_gutter, values.scrollbarGutter() orelse return false, values.declaration);
         } else unreachable;
         return true;
     }
@@ -3076,6 +3169,9 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (spacing_longhands.get(property)) |names| return names;
     if (motion_longhands.get(property)) |names| return names;
     if (std.mem.eql(u8, property, "visibility")) return &.{.visibility};
+    if (std.mem.eql(u8, property, "scrollbar-width")) return &.{.scrollbar_width};
+    if (std.mem.eql(u8, property, "scrollbar-color")) return &.{.scrollbar_color};
+    if (std.mem.eql(u8, property, "scrollbar-gutter")) return &.{.scrollbar_gutter};
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
     return switch (layout) {
         .display => &.{.display},
@@ -3256,6 +3352,44 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
 /// Reads `border-block-width`, `border-inline-style` and the rest of
 /// `pair`'s kind: a value for its start side and one for its end side,
 /// which is the start's where it is left out.
+/// Swaps the left and the right sides that `property`, a flow-relative
+/// property of both inline sides, set under `ltr`, which is how it sets
+/// them under `rtl`.
+fn swapInline(entry: *Entry, property: []const u8) void {
+    const l = &entry.longhands;
+    const names: [2]Longhands.Name = if (std.mem.eql(u8, property, "margin-inline"))
+        .{ .margin_left, .margin_right }
+    else if (std.mem.eql(u8, property, "inset-inline"))
+        .{ .inset_left, .inset_right }
+    else if (std.mem.eql(u8, property, "border-inline-style"))
+        .{ .border_left_style, .border_right_style }
+    else if (std.mem.eql(u8, property, "border-inline-color"))
+        .{ .border_left_color, .border_right_color }
+    else {
+        if (std.mem.eql(u8, property, "padding-inline")) {
+            if (entry.class.box.padding) |*padding| std.mem.swap(f32, &padding.left, &padding.right);
+            std.mem.swap(f32, &entry.lengths.padding.left, &entry.lengths.padding.right);
+        } else if (std.mem.eql(u8, property, "border-inline-width")) {
+            if (entry.class.box.border.widths) |*widths| std.mem.swap(f32, &widths.left, &widths.right);
+        }
+        return;
+    };
+    switch (names[0]) {
+        inline .margin_left, .inset_left, .border_left_style, .border_left_color => |left| {
+            const right: Longhands.Name = comptime switch (left) {
+                .margin_left => .margin_right,
+                .inset_left => .inset_right,
+                .border_left_style => .border_right_style,
+                .border_left_color => .border_right_color,
+                else => unreachable,
+            };
+            std.mem.swap(@FieldType(Longhands, @tagName(left)), &@field(l, @tagName(left)), &@field(l, @tagName(right)));
+            std.mem.swap(u32, &entry.sources[@backingInt(left)], &entry.sources[@backingInt(right)]);
+        },
+        else => unreachable,
+    }
+}
+
 fn applyPair(entry: *Entry, pair: logical.Pair, values: *Values) bool {
     const prefix = "border-";
     const start = sideOf(pair.start[prefix.len..std.mem.findScalarLast(u8, pair.start, '-').?]).?;
@@ -3606,6 +3740,30 @@ fn decode(raw: []const u8, out: []u8) usize {
 }
 
 /// The tokens of one value, read with the whitespace between them skipped.
+/// What a `calc-size()` comes to once its basis is simplified
+/// (css-sizing-4 §7.2.1): the size that `keyword` lays out at, times
+/// `scale`, plus `sum`. A basis of `any`, a length or a percentage keeps no
+/// keyword, and `sum` is then the whole size.
+const CalcSize = struct {
+    keyword: ?style.Sizing = null,
+    scale: f64 = 0,
+    sum: css_values.LengthPercentage = .{ .length = 0, .fraction = 0 },
+
+    /// The width or the height it gives, as `Values.boxSize` reads one, or
+    /// null when it scales a size of content or adds to one, which layout
+    /// keeps no field for. For sizing it resolves to its calculation
+    /// (css-sizing-4 §7), so one that does not name `size` is that
+    /// calculation.
+    fn resolved(size: CalcSize) ?style.Mixed(style.Sizing) {
+        if (size.keyword != null and size.scale != 0) {
+            const is_size = std.math.approxEqAbs(f64, size.scale, 1, 1e-9) and size.sum.length == 0 and size.sum.fraction == 0;
+            return if (is_size) .{ .length = size.keyword.? } else null;
+        }
+        if (size.sum.fraction == 0) return .{ .length = .{ .fixed = @floatCast(@max(size.sum.length, 0)) } };
+        return .{ .length = .{ .percent = @floatCast(size.sum.fraction) }, .offset = @floatCast(size.sum.length) };
+    }
+};
+
 const Values = struct {
     sheet: *const Sheet,
     index: u32,
@@ -3894,16 +4052,145 @@ const Values = struct {
     }
 
     /// A width or a height: its sizing, with what a percent adds, which a
-    /// calculation of a length and a percentage gives, or one of the
-    /// sizes of content of css-sizing-3 §3.2.
+    /// calculation of a length and a percentage gives, one of the sizes of
+    /// content of css-sizing-3 §3.2, or a `calc-size()` of css-sizing-4 §7
+    /// that resolves to one of those.
     fn boxSize(v: *Values) ?style.Mixed(style.Sizing) {
-        if (v.isKeyword("auto")) return .{ .length = .auto };
-        if (v.isKeyword("min-content")) return .{ .length = .min_content };
-        if (v.isKeyword("max-content")) return .{ .length = .max_content };
-        if (v.isKeyword("fit-content")) return .{ .length = .fit_content_stretch };
-        if (v.fitContentLimit()) |found| return .{ .length = .{ .fit_content = found orelse return null } };
-        const read = v.mixed(style.Sizing, .non_negative) orelse return null;
-        return read;
+        if (v.sizeKeyword()) |found| return .{ .length = found orelse return null };
+        if (v.opens("calc-size(")) {
+            v.index += 1;
+            const size = v.calcSize() orelse return null;
+            return size.resolved();
+        }
+        return v.mixed(style.Sizing, .non_negative);
+    }
+
+    /// A keyword of a size of content, or `fit-content(limit)`, when the
+    /// next token is one, which it reads, or null with nothing read. The
+    /// inner null is a limit that does not read.
+    fn sizeKeyword(v: *Values) ??style.Sizing {
+        if (v.isKeyword("auto")) return @as(style.Sizing, .auto);
+        if (v.isKeyword("min-content")) return @as(style.Sizing, .min_content);
+        if (v.isKeyword("max-content")) return @as(style.Sizing, .max_content);
+        if (v.isKeyword("fit-content")) return @as(style.Sizing, .fit_content_stretch);
+        const found = v.fitContentLimit() orelse return null;
+        const limit = found orelse return @as(?style.Sizing, null);
+        return @as(style.Sizing, .{ .fit_content = limit });
+    }
+
+    /// Whether the next token opens the function `name`, given with its
+    /// `(`, which it leaves unread.
+    fn opens(v: *Values, name: []const u8) bool {
+        const token = v.peek() orelse return false;
+        return token.tag == .function and tokenizer.eqlKeyword(v.textOf(token), name);
+    }
+
+    /// What the arguments of a `calc-size()` come to, read after its name
+    /// up to its `)`, which it reads too: its basis simplified as
+    /// css-sizing-4 §7.2.1 says, and its calculation with the basis put in
+    /// for `size`. Null when it does not read, and when its calculation is
+    /// no line in a `size` that a keyword gives, which layout could not
+    /// resolve.
+    fn calcSize(v: *Values) ?CalcSize {
+        const basis: CalcSize = basis: {
+            if (v.isKeyword("any")) {
+                // The calculation cannot name `size`, which then reads as
+                // no value.
+                if (!v.isComma()) return null;
+                const sum = v.sizeSum(null) orelse return null;
+                return if (v.isClose()) .{ .sum = sum } else null;
+            }
+            if (v.sizeKeyword()) |found| break :basis .{ .keyword = found orelse return null, .scale = 1 };
+            if (v.opens("calc-size(")) {
+                v.index += 1;
+                break :basis v.calcSize() orelse return null;
+            }
+            break :basis .{ .sum = v.sizeSum(null) orelse return null };
+        };
+        if (!v.isComma()) return null;
+        const size = v.substituted(basis) orelse return null;
+        return if (v.isClose()) size else null;
+    }
+
+    /// The calculation of a `calc-size()` that the next token starts, with
+    /// `size` standing for what `basis` comes to: as it is when that is a
+    /// length, and otherwise as a line in it, which it is unless a
+    /// function other than `calc()` holds `size`.
+    fn substituted(v: *Values, basis: CalcSize) ?CalcSize {
+        if (basis.keyword == null and basis.sum.fraction == 0) {
+            return .{ .sum = v.sizeSum(basis.sum.length) orelse return null };
+        }
+        if (!v.isLinear()) return null;
+        const start = v.index;
+        const at_zero = v.sizeSum(0) orelse return null;
+        v.index = start;
+        const at_one = v.sizeSum(1) orelse return null;
+        const slope = at_one.length - at_zero.length;
+        return .{
+            .keyword = basis.keyword,
+            .scale = slope * basis.scale,
+            .sum = .{
+                .length = slope * basis.sum.length + at_zero.length,
+                .fraction = slope * basis.sum.fraction + at_zero.fraction,
+            },
+        };
+    }
+
+    /// Whether the calculation that the next token starts is a line in
+    /// `size`, which a calculation of sums, products and `calc()` is in
+    /// each length it holds (css-values-4 §10.9): whether it names no
+    /// other function, or does not name `size`.
+    fn isLinear(v: *Values) bool {
+        var names_size = false;
+        var has_function = false;
+        var depth: u32 = 0;
+        for (v.all()[v.index..v.end]) |token| switch (token.tag) {
+            .function => {
+                depth += 1;
+                if (!tokenizer.eqlKeyword(v.textOf(token), "calc(")) has_function = true;
+            },
+            .l_paren => depth += 1,
+            .r_paren => {
+                if (depth == 0) break;
+                depth -= 1;
+            },
+            .comma => if (depth == 0) break,
+            .ident => if (tokenizer.eqlKeyword(v.textOf(token), "size")) {
+                names_size = true;
+            },
+            else => {},
+        };
+        return !(names_size and has_function);
+    }
+
+    /// A `<calc-sum>` that the next token starts, as an argument of
+    /// `calc-size()` stands, in which `size` is `size` pixels, or names
+    /// nothing where `size` is null: the sum of a length and a fraction,
+    /// with the reader past it. Null when it does not read.
+    fn sizeSum(v: *Values, size: ?f64) ?css_values.LengthPercentage {
+        var reader = v.readerAt(v.index);
+        const keywords = [_]css_values.Reader.Keyword{.{ .name = "size", .value = size orelse 0, .unit = .px }};
+        if (size != null) reader.keywords = &keywords;
+        var nodes: [css_values.max_nodes]css_values.Node = undefined;
+        var table: css_values.Table = .{ .nodes = &nodes };
+        const value = css_values.parseSum(&reader, .length_percentage, &table) orelse return null;
+        const sum: css_values.LengthPercentage = switch (value) {
+            .numeric => |numeric| if (numeric.unit == .percent)
+                .{ .length = 0, .fraction = numeric.value / 100 }
+            else
+                .{ .length = (value.resolve(&.{}, .{ .font = v.font }, .length_percentage) orelse return null).value, .fraction = 0 },
+            .calc => value.lengthPercentage(nodes[0..@min(table.len, nodes.len)], .{ .font = v.font }) orelse return null,
+        };
+        v.index = @intCast(reader.index);
+        return sum;
+    }
+
+    /// Whether the next token is a comma, which it reads.
+    fn isComma(v: *Values) bool {
+        const token = v.peek() orelse return false;
+        if (token.tag != .comma) return false;
+        v.index += 1;
+        return true;
     }
 
     /// The limit of `fit-content(limit)` when the next token opens one,
@@ -3947,6 +4234,25 @@ const Values = struct {
 
     /// A keyword of CSS's `cursor`, which names a shape of `style.Cursor`
     /// with `_` for `-`.
+    /// A value of `scrollbar-color`: `auto`, which leaves both colors to
+    /// the platform, or the thumb's color and then the track's
+    /// (css-scrollbars-1 §3).
+    fn scrollbarColor(v: *Values) ?scrollbar.Colors {
+        if (v.isKeyword("auto")) return .{};
+        const thumb = v.color() orelse return null;
+        const track = v.color() orelse return null;
+        return .{ .thumb = thumb, .track = track };
+    }
+
+    /// A value of `scrollbar-gutter`: `auto`, or `stable` with
+    /// `both-edges` before or after it (css-overflow-4 §3.1).
+    fn scrollbarGutter(v: *Values) ?scrollbar.Gutter {
+        if (v.isKeyword("auto")) return .auto;
+        if (v.isKeyword("both-edges")) return if (v.isKeyword("stable")) .stable_both_edges else null;
+        if (!v.isKeyword("stable")) return null;
+        return if (v.isKeyword("both-edges")) .stable_both_edges else .stable;
+    }
+
     fn cursor(v: *Values) ?style.Cursor {
         const token = v.next() orelse return null;
         if (token.tag != .ident) return null;
@@ -5761,6 +6067,9 @@ const Values = struct {
         if (flexible) {
             if (v.numericOf(css_values.Accepts.flex.nonNegative(), null)) |factor| return .{ .fr = @floatCast(factor.value) };
         }
+        // A calculation of a length and a percentage resolves against the
+        // container's content box once it is known (css-grid-2 §7.2.1).
+        if (v.calcSum()) |sum| return .{ .mixed = .{ .percent = @floatCast(sum.fraction), .px = @floatCast(sum.length) } };
         const numeric = v.numericOf(css_values.Accepts.length_percentage.nonNegative(), null) orelse return null;
         if (numeric.unit == .percent) return .{ .percent = @floatCast(numeric.value / 100) };
         return .{ .fixed = @floatCast(numeric.value) };
@@ -5786,6 +6095,7 @@ const Values = struct {
                 return switch (limit) {
                     .fixed => |pixels| .fitContent(.{ .fixed = pixels }),
                     .percent => |part| .fitContent(.{ .percent = part }),
+                    .mixed => |sum| .fitContent(.{ .mixed = sum }),
                     else => null,
                 };
             }
@@ -7736,4 +8046,123 @@ test "translate, rotate, scale and transform-box read into their longhands, each
     try std.testing.expectEqual(null, bad.rotate);
     try std.testing.expectEqual(null, bad.scale);
     try std.testing.expectEqual(null, bad.transform_box);
+}
+
+test "a class merged at run time with withIn keeps each length the later class leaves unset, as a merge in the compiler does" {
+    const source =
+        \\.a { padding: 10%; width: calc(50% - 10px); min-height: calc(20% + 3px) }
+        \\.b { width: 100px }
+        \\.c { padding: 10% }
+        \\.d { width: calc(50% + 1px) }
+    ;
+    const app = comptime sheet(source);
+    var parsed = try Sheet.parse(std.testing.allocator, source, null);
+    defer parsed.deinit(std.testing.allocator);
+    var at_run_time = try compile(std.testing.allocator, &parsed);
+    defer at_run_time.deinit(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const classes = at_run_time.classes;
+    for ([_][2]usize{ .{ 0, 1 }, .{ 2, 3 }, .{ 3, 2 } }, [_]Class{ comptime app.class("a").with(app.class("b")), comptime app.class("c").with(app.class("d")), comptime app.class("d").with(app.class("c")) }) |pair, in_compiler| {
+        const merged = try classes[pair[0]].class.withIn(arena.allocator(), classes[pair[1]].class);
+        try std.testing.expectEqual(lengthsOf(in_compiler.box), lengthsOf(merged.box));
+        try std.testing.expectEqual(in_compiler.box.width, merged.box.width);
+    }
+    // The size that `.b` sets takes away what `.a`'s sum added, and the
+    // share of the padding and the minimum stay.
+    const kept = lengthsOf((try classes[0].class.withIn(arena.allocator(), classes[1].class)).box);
+    try std.testing.expectEqual(0, kept.width);
+    try std.testing.expectEqual(geometry.Edges{ .top = 0.1, .right = 0.1, .bottom = 0.1, .left = 0.1 }, kept.padding);
+    try std.testing.expectEqual(3, kept.min_height);
+}
+
+test "a grid track's calc() of a length and a percentage resolves against the container's content box (css-grid-2 §7.2.1)" {
+    const app = comptime sheet(
+        \\.g { display: grid; grid-template-columns: calc(50% - 10px) minmax(calc(10% + 4px), 1fr) fit-content(calc(20% + 2px)) }
+    );
+    const template = app.class("g").box.grid orelse null;
+    try std.testing.expect(template != null);
+    const columns = template.?.columns;
+    try std.testing.expectEqual(3, columns.len);
+    try std.testing.expectEqualDeep(grid.TrackSize{ .breadth = .{ .mixed = .{ .percent = 0.5, .px = -10 } } }, columns[0].track);
+    try std.testing.expectEqualDeep(grid.TrackSize.minmax(.{ .mixed = .{ .percent = 0.1, .px = 4 } }, .{ .fr = 1 }), columns[1].track);
+    try std.testing.expectEqualDeep(grid.TrackSize.fitContent(.{ .mixed = .{ .percent = 0.2, .px = 2 } }), columns[2].track);
+
+    const Grid = struct {
+        pub const Props = struct {};
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const g = ui.open((style.Box{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 20 } }).with(comptime app.class("g").box));
+            defer ui.close(g);
+            for (0..3) |i| ui.close(ui.open(.{ .id = .index(i) }));
+        }
+    };
+    var harness: Harness = .init(std.testing.allocator, std.testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Grid, .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    // Half of 200 less 10, then the rest less the empty third track.
+    try std.testing.expectEqual(90, (try driver.find(.{ .id = .index(0) })).rect.w);
+    try std.testing.expectEqual(110, (try driver.find(.{ .id = .index(1) })).rect.w);
+}
+
+test "a calc-size() resolves its calculation with its basis put in for size, and marks the size it was written as (css-sizing-4 §7)" {
+    const app = comptime sheet(
+        \\.a { width: calc-size(auto, size); height: calc-size(min-content, size) }
+        \\.b { width: calc-size(100px, size * 2); height: calc-size(50%, size - 10px) }
+        \\.c { width: calc-size(any, 30px); height: calc-size(calc-size(40px, size + 10px), size * 2) }
+        \\.d { width: calc-size(auto, 0px); height: calc-size(auto, 25%) }
+        \\.e { width: calc-size(50%, (size + 4px) / 2); height: calc-size(calc-size(max-content, size), size) }
+        \\.p { width: 10px }
+        \\.x { width: calc-size(any, size) } .y { width: calc-size(auto, size + 10px) } .z { width: calc-size(auto, min(size, 10px)) }
+    );
+    try expectSome(style.Sizing, .auto, app.class("a").box.width);
+    try expectSome(style.Sizing, .min_content, app.class("a").box.height);
+    try std.testing.expect(lengthsOf(app.class("a").box).is_width_calc_size);
+    try std.testing.expect(lengthsOf(app.class("a").box).is_height_calc_size);
+    try expectSome(style.Sizing, .{ .fixed = 200 }, app.class("b").box.width);
+    try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("b").box.height);
+    try std.testing.expectEqual(-10, lengthsOf(app.class("b").box).height);
+    try expectSome(style.Sizing, .{ .fixed = 30 }, app.class("c").box.width);
+    try expectSome(style.Sizing, .{ .fixed = 100 }, app.class("c").box.height);
+    // A calculation that does not name `size` is the size, whatever the
+    // basis.
+    try expectSome(style.Sizing, .{ .fixed = 0 }, app.class("d").box.width);
+    try expectSome(style.Sizing, .{ .percent = 0.25 }, app.class("d").box.height);
+    try expectSome(style.Sizing, .{ .percent = 0.25 }, app.class("e").box.width);
+    try std.testing.expectEqual(2, lengthsOf(app.class("e").box).width);
+    try expectSome(style.Sizing, .max_content, app.class("e").box.height);
+    // A plain size is not marked, and takes the mark away from an earlier
+    // one.
+    try std.testing.expect(!lengthsOf(app.class("p").box).is_width_calc_size);
+    try std.testing.expect(!lengthsOf(app.class("a").with(app.class("p")).box).is_width_calc_size);
+    // `size` with a basis of `any`, and a size of content that a
+    // calculation scales or adds to, which layout has no field for.
+    try expectReasons(app, &.{ .value, .value, .value });
+}
+
+const Harness = @import("../testing.zig").Harness;
+const Ui = @import("../Ui.zig");
+
+test "a class compiled for an element that reads right to left sets the other inline side of each flow-relative property (css-logical-1 §box)" {
+    const app = comptime sheet(
+        \\.c { margin-inline-start: 7px; margin-top: 1px; padding-inline: 1px 2px; border-start-start-radius: 4px; border-inline-end-width: 3px }
+        \\.d { margin-inline-start: 7px; margin-left: 3px; inset-inline: 5px 6px; position: relative }
+    );
+    const ltr = app.class("c").box;
+    try std.testing.expectEqual(style.Margin{ .top = .{ .fixed = 1 }, .left = .{ .fixed = 7 } }, ltr.margin.?);
+    try std.testing.expectEqual(geometry.Edges{ .left = 1, .right = 2 }, ltr.padding.?);
+    try std.testing.expectEqual(geometry.Corners{ .top_left = 4 }, ltr.radius.?);
+    try std.testing.expectEqual(geometry.Edges{ .right = 3 }, ltr.border.widths.?);
+    const rtl = app.classIn("c", .right_to_left).box;
+    try std.testing.expectEqual(style.Margin{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 7 } }, rtl.margin.?);
+    try std.testing.expectEqual(geometry.Edges{ .left = 2, .right = 1 }, rtl.padding.?);
+    try std.testing.expectEqual(geometry.Corners{ .top_right = 4 }, rtl.radius.?);
+    try std.testing.expectEqual(geometry.Edges{ .left = 3 }, rtl.border.widths.?);
+    try std.testing.expect(app.classIn("c", .right_to_left).parts.contains(.margin_right));
+    // A physical side declared later still wins its side, and a pair of
+    // both inline sides takes its values the other way round.
+    const d = app.classIn("d", .right_to_left).box;
+    try std.testing.expectEqual(style.Margin{ .right = .{ .fixed = 7 }, .left = .{ .fixed = 3 } }, d.margin.?);
+    try std.testing.expectEqual(style.Length{ .fixed = 6 }, d.inset.?.?.left);
+    try std.testing.expectEqual(style.Length{ .fixed = 5 }, d.inset.?.?.right);
+    try std.testing.expectEqual(app.class("d"), app.classIn("d", .left_to_right));
 }

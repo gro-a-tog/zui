@@ -60,6 +60,8 @@ const registered = @import("../registered.zig");
 const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
 const values = @import("../values.zig");
+const query = @import("../query.zig");
+const Rules = @import("Rules.zig");
 const Token = tokenizer.Token;
 const Customs = @This();
 
@@ -79,6 +81,19 @@ buffer: []Token = &.{},
 /// Whether each `media()` and `supports()` test of the sheet's `if()`
 /// functions holds, which `Rules.tests` keeps for the window.
 tests: []const values.Test = &.{},
+/// The same for the tests in the values that `declare` kept past the
+/// sheet's source, such as a custom property an app declared, by where
+/// each is written in `text`, which grows, so they stay sorted.
+/// `declared_queries` holds the media query list of each in `test_nodes`,
+/// or `query.Node.none` for a `supports()` test, which `Rules.readTest`
+/// decided once.
+declared_tests: std.ArrayList(values.Test) = .empty,
+declared_queries: std.ArrayList(u32) = .empty,
+test_nodes: std.ArrayList(query.Node) = .empty,
+/// The window's size, scale and preferences, which the cascade gives
+/// before it declares an app's values and when the window changes, and
+/// which the `media()` tests of `declared_tests` were evaluated for.
+environment: ?query.Environment = null,
 found: std.ArrayList(values.Custom) = .empty,
 computed: std.ArrayList(Computed) = .empty,
 /// Empty, or a copy of the sheet's source and a NUL, then each value that
@@ -240,6 +255,9 @@ pub fn deinit(customs: *Customs, gpa: Allocator) void {
     customs.live.deinit(gpa);
     customs.places.deinit(gpa);
     customs.computes.deinit(gpa);
+    customs.declared_tests.deinit(gpa);
+    customs.declared_queries.deinit(gpa);
+    customs.test_nodes.deinit(gpa);
     customs.* = undefined;
 }
 
@@ -280,6 +298,9 @@ fn forgetMaps(customs: *Customs, gpa: Allocator) void {
     customs.sheet_len = 0;
     customs.places.clearRetainingCapacity();
     customs.computes.clearRetainingCapacity();
+    customs.declared_tests.clearRetainingCapacity();
+    customs.declared_queries.clearRetainingCapacity();
+    customs.test_nodes.clearRetainingCapacity();
 }
 
 /// Whether the customs hold more maps or values than `limit` allows, after
@@ -417,7 +438,60 @@ pub fn declare(customs: *Customs, gpa: Allocator, sheet_source: []const u8, valu
     }
     const run: Sheet.Range = .{ .start = first, .end = @intCast(customs.tokens.items.len) };
     customs.by_bytes.putAssumeCapacityNoClobberContext(start, run, .{ .bytes = &customs.text });
+    try customs.findTests(gpa, run);
     return run;
+}
+
+/// Reads each `media()` and `supports()` test of `if()` in the value whose
+/// tokens are the run `run`, which `declare` just kept: decides each
+/// `supports()` test, and evaluates each `media()` test for `environment`,
+/// or as false while the cascade has given none.
+fn findTests(customs: *Customs, gpa: Allocator, run: Sheet.Range) Allocator.Error!void {
+    const tokens = customs.tokens.items[run.start..run.end];
+    for (tokens, 0..) |token, open| {
+        if (token.tag != .function) continue;
+        _ = values.windowTestOf(token.loc.slice(customs.text.items)) orelse continue;
+        var depth: u32 = 0;
+        const close = for (tokens[open..], open..) |inner, at| switch (inner.tag) {
+            .function, .l_paren, .l_bracket, .l_brace => depth += 1,
+            .r_paren, .r_bracket, .r_brace => {
+                depth -= 1;
+                if (depth == 0) break at;
+            },
+            else => {},
+        } else continue;
+        const read = try Rules.readTest(gpa, customs.text.items[token.loc.start..tokens[close].loc.end], &customs.test_nodes) orelse continue;
+        const is_true = if (read.query == query.Node.none) read.is_true else if (customs.environment) |environment| query.evaluate.media(customs.test_nodes.items, read.query, environment) else false;
+        try customs.declared_tests.ensureUnusedCapacity(gpa, 1);
+        try customs.declared_queries.ensureUnusedCapacity(gpa, 1);
+        customs.declared_tests.appendAssumeCapacity(.{ .at = token.loc.start, .is_true = is_true });
+        customs.declared_queries.appendAssumeCapacity(read.query);
+    }
+}
+
+/// Whether a value that `declare` kept holds a `media()` test, which a
+/// change of the window may flip.
+pub fn hasMediaTests(customs: *const Customs) bool {
+    for (customs.declared_queries.items) |root| {
+        if (root != query.Node.none) return true;
+    }
+    return false;
+}
+
+/// Evaluates each `media()` test of the values that `declare` kept for
+/// `environment`, as `Rules.evaluateTests` evaluates the sheet's, and
+/// returns whether one of them flipped, which changes what the values
+/// that hold it compute to.
+pub fn evaluateTests(customs: *Customs, environment: query.Environment) bool {
+    customs.environment = environment;
+    var is_flipped = false;
+    for (customs.declared_tests.items, customs.declared_queries.items) |*one, root| {
+        if (root == query.Node.none) continue;
+        const now = query.evaluate.media(customs.test_nodes.items, root, environment);
+        if (now != one.is_true) is_flipped = true;
+        one.is_true = now;
+    }
+    return is_flipped;
 }
 
 /// Opens a live value that holds `typed` now, in one region, or in two
@@ -833,7 +907,7 @@ fn substitutionOver(customs: *Customs, gpa: Allocator, sheet_source: []const u8,
     const all = try customs.withInitials(gpa, properties);
     try customs.memo.resize(gpa, all.len);
     @memset(customs.memo.items, .{});
-    return .{ .source = customs.sourceOf(sheet_source), .properties = all, .memo = customs.memo.items, .buffer = customs.buffer, .tests = customs.tests };
+    return .{ .source = customs.sourceOf(sheet_source), .properties = all, .memo = customs.memo.items, .buffer = customs.buffer, .tests = customs.tests, .declared_tests = customs.declared_tests.items };
 }
 
 fn ensureRoom(customs: *Customs, gpa: Allocator) Allocator.Error!void {
@@ -1222,3 +1296,42 @@ test {
     _ = @import("custom_examples.zig");
     _ = @import("holes_examples.zig");
 }
+
+/// A page whose elements take a custom property that the program declares
+/// with an `if()` of a `media()` test and of a `supports()` test.
+const Tested = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Tested, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{});
+        defer ui.close(page);
+        ui.setCustom(page, "--w", "if(media(width > 300px): #00ff00; else: #ff0000)");
+        ui.setCustom(page, "--s", "if(supports(display: grid): #0000ff; else: #ff0000)");
+        ui.setCustom(page, "--n", "if(supports(no-such-property: 1): #ff0000; else: #00ffff)");
+        inline for (.{ "w", "s", "n" }) |name| ui.close(ui.open(.{ .id = .named(name), .classes = &.{.named(name)} }));
+    }
+};
+
+test "if() reads the media() and supports() tests of a custom property the program declares, and follows the window (css-values-5 §if)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Tested, .{}, .{
+        .size = .{ .w = 400, .h = 100 },
+        .sheet = ".w { background-color: var(--w) } .s { background-color: var(--s) } .n { background-color: var(--n) }",
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(Color.rgb(0x00ff00), examples.computed(&window, .named("w")).background);
+    try testing.expectEqual(Color.rgb(0x0000ff), examples.computed(&window, .named("s")).background);
+    try testing.expectEqual(Color.rgb(0x00ffff), examples.computed(&window, .named("n")).background);
+    // A narrower window flips the media() test, and its value with it.
+    try window.resize(.{ .w = 200, .h = 100 }, 1);
+    try window.frame();
+    try testing.expectEqual(Color.rgb(0xff0000), examples.computed(&window, .named("w")).background);
+    try window.resize(.{ .w = 500, .h = 100 }, 1);
+    try window.frame();
+    try testing.expectEqual(Color.rgb(0x00ff00), examples.computed(&window, .named("w")).background);
+}
+
+const TestWindow = @import("../../testing.zig").Window;
+const Ui = @import("../../Ui.zig");
+const examples = @import("examples.zig");
+const Color = @import("../../geometry.zig").Color;
