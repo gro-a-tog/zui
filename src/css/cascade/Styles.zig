@@ -1104,17 +1104,21 @@ fn movingElement(core: *const Core, key: Tape.Key, view: Tape.Key, hint: ?u32) ?
 /// the window changed since they were last evaluated, and returns the bits
 /// of the gates that opened or shut.
 fn followEnvironment(styles: *Styles, core: *const Core) u64 {
-    if (!styles.rules.gates.has_media and styles.rules.test_nodes.len == 0) return 0;
+    if (!styles.rules.gates.has_media and styles.rules.test_nodes.len == 0 and !styles.customs.hasMediaTests()) return 0;
     const environment = core.environment();
     if (styles.environment) |was| {
         if (was.eql(environment)) return 0;
     }
     styles.environment = environment;
     styles.rules.evaluateTests(environment);
-    if (!styles.rules.gates.has_media) return 0;
+    // A test that flipped in a value an app declared changes what every
+    // element that reads it computes, which a restyle of every view finds.
+    const declared: u64 = if (styles.customs.evaluateTests(environment)) 1 else 0;
+    if (declared != 0) styles.is_reordered = true;
+    if (!styles.rules.gates.has_media) return declared;
     const flipped = styles.rules.gates.evaluateMedia(environment, styles.media_open);
     if (flipped & styles.rules.layer_order.reach != 0 and styles.rules.placeLayers(styles.media_open)) styles.is_reordered = true;
-    return flipped;
+    return flipped | declared;
 }
 
 /// Follows a change of the window's size, scale or preferences, which the
@@ -3567,6 +3571,8 @@ fn offerDeclaredCustoms(styles: *Styles, core: *const Core, element: tree.Elemen
     if (declared.len == 0) return;
     const gpa = core.gpa;
     const held = tape.customs.?;
+    // A `media()` test in a value that is new is evaluated as it is kept.
+    styles.customs.environment = core.environment();
     // Each value is read once all are kept, since keeping one may move the
     // tokens of those before it.
     var runs: [max_declared_customs]Sheet.Range = undefined;

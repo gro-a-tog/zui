@@ -1716,9 +1716,12 @@ pub const Substitution = struct {
     buffer: []Token,
     /// Whether each `media()` and `supports()` test of `if()` holds, which
     /// only the window and what zui supports decide, sorted by where each
-    /// is written. A test it does not hold, such as one in a custom
-    /// property an app declared, is false.
+    /// is written. A test it does not hold is false.
     tests: []const Test = &.{},
+    /// The same for the tests of the values written past the sheet's
+    /// source, such as a custom property an app declared, which the
+    /// window's customs read when they keep each value.
+    declared_tests: []const Test = &.{},
     len: u32 = 0,
     stack: [max_stack]u16 = undefined,
     depth: u16 = 0,
@@ -1903,7 +1906,10 @@ pub const Substitution = struct {
     /// Whether the `media()` or `supports()` test whose function token
     /// starts at `at` in the source holds.
     fn holds(s: *const Substitution, at: usize) bool {
-        const found = std.sort.binarySearch(Test, s.tests, at, Test.order) orelse return false;
+        const found = std.sort.binarySearch(Test, s.tests, at, Test.order) orelse {
+            const declared = std.sort.binarySearch(Test, s.declared_tests, at, Test.order) orelse return false;
+            return s.declared_tests[declared].is_true;
+        };
         return s.tests[found].is_true;
     }
 

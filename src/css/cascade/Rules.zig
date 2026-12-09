@@ -810,6 +810,29 @@ fn findTestsIn(gpa: Allocator, sheet: *const Sheet, value: Sheet.Range, decider:
     return has_media;
 }
 
+/// The first `media()` or `supports()` test of `if()` in `text`, CSS that
+/// starts at the test's function token, as a value that an app declared
+/// holds it: whether a `supports()` test holds, which `query` names none
+/// for, or the media query list that `evaluateTests` would evaluate, read
+/// into `nodes`. It reads the test as `findTests` reads one of the sheet,
+/// from a sheet of its own. Null when `text` reads as no such test.
+pub fn readTest(gpa: Allocator, text: []const u8, nodes: *std.ArrayList(query.Node)) Allocator.Error!?struct { is_true: bool, query: u32 } {
+    const source = try gpa.printSentinel("a{{--t:{s}}}", .{text}, 0);
+    defer gpa.free(source);
+    var sheet = Sheet.parse(gpa, source, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.ParseCss => return null,
+    };
+    defer sheet.deinit(gpa);
+    if (sheet.declarations.len == 0) return null;
+    var found: std.ArrayList(FoundTest) = .empty;
+    defer found.deinit(gpa);
+    var decider: SupportsDecider = .{ .gpa = gpa };
+    _ = try findTestsIn(gpa, &sheet, sheet.declarations[0].value, &decider, &found, nodes);
+    if (found.items.len == 0) return null;
+    return .{ .is_true = found.items[0].is_true, .query = found.items[0].query };
+}
+
 /// The index of the `)` that closes the function at `open`, or `end`.
 fn closingOf(tokens: []const Token, open: u32, end: u32) u32 {
     var depth: u32 = 0;
