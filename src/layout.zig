@@ -144,10 +144,6 @@ pub const Space = struct {
     height: f32,
     /// Device pixels for each logical pixel. Every edge lands on one.
     scale: f32 = 1,
-    /// The width a share of the root's padding is of, where it is not
-    /// `width`: an element out of flow lays out in the room its insets
-    /// leave, and its padding is of its containing block (CSS 2.2 §8.4).
-    padding_basis: ?f32 = null,
 };
 
 /// Writes the `rect` of every element of `tape` and returns the root's size
@@ -429,7 +425,8 @@ fn runAs(
         }
         scratch.is_ordered = has_order;
         scratch.has_padding_share = has_share;
-        if (has_share) resetPadding(tape, space.padding_basis orelse space.width);
+        scratch.has_content_limit = false;
+        if (has_share) resetPadding(tape, scratch.padding_basis orelse space.width);
     }
     if (gridded) {
         const index = &scratch.grid_index;
@@ -1063,6 +1060,7 @@ fn Pass(
                     const flexbox = columns.rareLayoutOf(i);
                     if (isContentLimit(axis.minimum(flexbox)) or isContentLimit(axis.maximum(flexbox))) {
                         @branchHint(.unlikely);
+                        pass.scratch.has_content_limit = true;
                         axis.extent(rect).* = try pass.clampContent(axis, i, null, padded, axis.extent(rect).*);
                     }
                 }
@@ -2317,6 +2315,17 @@ fn Pass(
             defer maxima.shrinkRetainingCapacity(mark);
             var each = items;
             while (each.next()) |c| try pass.prepare(axis, c, inner, basis);
+            // The pass going up noted whether any element of the tape has a
+            // limit that is a size of content, where it clamps one. A tape
+            // with none runs what it ran before such a maximum capped
+            // growth. Tested in `prepare`, each item's maximum cost sheet
+            // apply 0.07% more, and a second instance of this body, which
+            // gave `prepare`, `resolve` and `place` a second caller that
+            // LLVM no longer inlined, cost sheet class 1.3%.
+            if (pass.scratch.has_content_limit) {
+                @branchHint(.unlikely);
+                try pass.noteMaxima(axis, items, inner, basis);
+            }
             if (axis == .vertical) pass.markDefiniteItems(n, items);
             const has_maxima = maxima.items.len != mark;
 
@@ -2389,13 +2398,23 @@ fn Pass(
                 .auto => try pass.automaticMinimum(axis, c, inner, base, measured),
                 .min_content, .max_content, .fit_content => try pass.contentLimit(axis, c, axis.minimum(flexbox), inner - pass.margins(axis, c, basis)),
             };
-            if (isContentLimit(axis.maximum(flexbox))) {
-                @branchHint(.unlikely);
-                const most = try pass.contentLimit(axis, c, axis.maximum(flexbox), inner - pass.margins(axis, c, basis));
-                try pass.scratch.content_maxima.append(pass.scratch.gpa, .{ .node = @intCast(c), .size = most });
-            }
             axis.position(rect).* = base;
             axis.extent(rect).* = least;
+        }
+
+        /// Notes in the layout scratch the maximum of each of `items` that
+        /// is a size of content, as `contentLimit` measures it with the
+        /// room `inner` leaves outside its margins, for the sharing of free
+        /// space to cap its growth at (css-flexbox-1 §9.7). `basis` is what
+        /// a percent margin is a fraction of.
+        noinline fn noteMaxima(pass: Self, comptime axis: Axis, items: Items, inner: f32, basis: ?f32) Error!void {
+            var each = items;
+            while (each.next()) |c| {
+                const most = axis.maximum(pass.columns.rareLayoutOf(c));
+                if (!isContentLimit(most)) continue;
+                const size = try pass.contentLimit(axis, c, most, inner - pass.margins(axis, c, basis));
+                try pass.scratch.content_maxima.append(pass.scratch.gpa, .{ .node = @intCast(c), .size = size });
+            }
         }
 
         /// The extent of child `c`, whose size is `fit`, before its limits

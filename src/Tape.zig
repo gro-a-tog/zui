@@ -1822,6 +1822,17 @@ pub const LayoutScratch = struct {
     /// measures nothing, can read it. A container takes away what its
     /// items noted once it has shared out its lines, as a stack.
     content_maxima: std.ArrayList(ContentMaximum) = .empty,
+    /// Written by layout: whether an element measured in this layout has a
+    /// limit that is a size of content, so that a flex container looks
+    /// for maxima to note only on a tape that has one.
+    has_content_limit: bool = false,
+    /// Written by the positioned layout: the width a share of the root's
+    /// padding is of while it lays out an element out of flow, which lays
+    /// out in the room its insets leave though its padding is of its
+    /// containing block (CSS 2.2 §8.4), or null where it is the space's
+    /// width. Kept here rather than in `layout.Space`, whose field every
+    /// view's layout paid to fill.
+    padding_basis: ?f32 = null,
     /// Written by layout: whether a flex or a grid container of the last
     /// layout has items that their `order` moves, which paint follows too.
     is_ordered: bool = false,

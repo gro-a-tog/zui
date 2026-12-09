@@ -873,7 +873,10 @@ fn placeOut(
     const down = along(root.height, cb.h, top, bottom, top orelse if (bottom == null) start.y else 0, (margin_top orelse 0) + (margin_bottom orelse 0));
     root.width = across.sizing;
     root.height = down.sizing;
-    const room: layout.Space = .{ .width = across.space, .height = down.space, .scale = space.scale, .padding_basis = cb.w };
+    const room: layout.Space = .{ .width = across.space, .height = down.space, .scale = space.scale };
+    const layout_scratch = tape.layout_scratch.?;
+    layout_scratch.padding_basis = cb.w;
+    defer layout_scratch.padding_basis = null;
     _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{});
     // A width that shrinks to fit is the content's, bounded by the room the
     // insets leave but never narrower than the content's least width (CSS
