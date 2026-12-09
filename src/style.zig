@@ -875,6 +875,9 @@ pub const Animatable = enum(u6) {
     /// The one shadow that the texts inside the element cast, which paints
     /// its view again. A list of more than one moves at once.
     text_shadow,
+    /// `Visibility`, which shows through the whole of a motion that has
+    /// `visible` at either end, and paints the view again when it flips.
+    visibility,
 
     pub const Set = std.EnumSet(Animatable);
 
@@ -1247,6 +1250,7 @@ pub const Keyframe = struct {
     offset_distance: ?paint.Distance = null,
     text_decoration_color: ?Color = null,
     text_shadow: ?TextShadow = null,
+    visibility: ?Visibility = null,
 
     /// Whether it sets `property`.
     pub fn sets(keyframe: *const Keyframe, property: Animatable) bool {

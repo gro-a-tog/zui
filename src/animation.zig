@@ -71,6 +71,7 @@ const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
+const visibility = @import("visibility.zig");
 const Core = @import("Window.zig");
 const Color = geometry.Color;
 const Mat4 = space.Mat4;
@@ -202,9 +203,11 @@ pub const Shown = struct {
 
     /// Whether a value can move from `a` to `b`, which CSS asks before it
     /// starts a transition (css-transitions-1 §3). Of a margin or an inset,
-    /// whether some side can: those that turn to or from `auto` jump.
+    /// whether some side can: those that turn to or from `auto` jump. Two
+    /// values that are both `none` and differ, which only two visibilities
+    /// other than `visible` are, do not.
     pub fn isInterpolable(a: Shown, b: Shown) bool {
-        return a.class == b.class and a.class != .discrete;
+        return a.class == b.class and a.class != .discrete and !(a.is_none and b.is_none and !css.eql(a.vector, b.vector));
     }
 };
 
@@ -626,6 +629,7 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
     item_at = animated;
     while (item_at) |item| : (item_at = item.next) wanted.setUnion(item.keyframes.properties());
     wanted.remove(.transform);
+    if (wanted.contains(.visibility) and inheritedOf(tape, node) == null) try tape.declareVisibility(gpa, node, null);
     if (wanted.intersectWith(mixed_properties).count() != 0) {
         try ensureRareLayout(tape, gpa, node);
         try ensureLengths(tape, gpa, node);
@@ -2006,7 +2010,7 @@ fn move(core: *Core, view: u32, node: u32, property: Property, shown: Shown) All
     const reshaped = write(&core.scene.animations, &core.views.items(.tape)[view], node, property, shown);
     const element = try noteMoved(core, view, node);
     element.layout = element.layout or property.isLayout();
-    element.own = element.own or (!property.isLayout() and property != .color and !property.isPlane());
+    element.own = element.own or (!property.isLayout() and property != .color and property != .visibility and !property.isPlane());
     element.opacity = element.opacity or property == .opacity;
     element.recolor = element.recolor or property == .color;
     element.reshaped = element.reshaped or reshaped;
@@ -2357,7 +2361,38 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
         .offset_distance => distanceShown(individualOf(tape, node).distance),
         .text_decoration_color => decorationColorShown(tape, node),
         .text_shadow => textShadowShown(tape, node),
+        .visibility => visibilityShown(visibility.visibilityOf(tape, node)),
     };
+}
+
+/// A visibility as css-transitions-1 §animatable-css moves one: `visible`
+/// is 1, so that a motion between it and another shows `visible` while its
+/// progress is between 0 and 1 and the nearer end past them, and `hidden`
+/// and `collapse` are 0, told apart by a second number. Two of those do not
+/// interpolate, which `is_none` says of both.
+fn visibilityShown(shown: visibility.Visibility) Shown {
+    return switch (shown) {
+        .visible => numbers(2, .{ 1, 0 }),
+        .hidden => .{ .is_none = true },
+        .collapse => .{ .vector = numbers(2, .{ 0, 1 }).vector, .is_none = true },
+    };
+}
+
+fn visibilityOf(vector: Vector) visibility.Visibility {
+    if (vector[0] > 0) return .visible;
+    return if (vector[1] > 0.5) .collapse else .hidden;
+}
+
+/// The record of element `node` of `tape` that holds the visibility it
+/// declares, or null for none.
+fn inheritedOf(tape: *const Tape, node: u32) ?*Tape.Inherited {
+    const records = tape.inherited.items;
+    const at = std.sort.binarySearch(Tape.Inherited, records, node, orderInherited) orelse return null;
+    return &records[at];
+}
+
+fn orderInherited(node: u32, record: Tape.Inherited) std.math.Order {
+    return std.math.order(node, record.node);
 }
 
 fn distanceShown(distance: style.Distance) Shown {
@@ -2741,6 +2776,15 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             entry.moved = if (shown.is_none) null else .{ .offset = .{ .x = v[0], .y = v[1] }, .blur = @max(v[2], 0), .color = colorOf(v, 3) };
             return true;
         },
+        // A visibility that flips paints the view again, and one that does
+        // not asks for nothing.
+        .visibility => {
+            const record = inheritedOf(tape, node) orelse return false;
+            const next = visibilityOf(v);
+            const was = record.visibility orelse visibility.visibilityOf(tape, node);
+            record.visibility = next;
+            return was != next;
+        },
     }
     return false;
 }
@@ -2896,6 +2940,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
         // as it shows when the keyframe is read, its motion included
         // (css-color-4 §currentcolor-color).
         .text_shadow => textShadowVector(keyframe.text_shadow.?, if (keyframe.text_shadow.?.color == null) colorOf(textColorShown(tape, node).vector, 0) else .transparent),
+        .visibility => visibilityShown(keyframe.visibility.?),
     };
 }
 
@@ -4773,6 +4818,59 @@ test "an animation that accumulates a shadow adds its offsets, blur, spread and 
     try testing.expectApproxEqAbs(@as(f32, 4), shadow.offset.y, 0.01);
     try testing.expectApproxEqAbs(@as(f32, 10), shadow.blur, 0.01);
     try testing.expectEqual(Color{ .r = 0x80, .g = 0, .b = 0x80, .a = 0x80 }, shadow.color);
+}
+
+/// The visibility of the swatch of `driver`'s window.
+fn swatchVisibility(driver: *const Harness.Driver) !visibility.Visibility {
+    const tape = &driver.window.core.views.items(.tape)[0];
+    const found = try driver.find(.{ .id = .named("swatch") });
+    const node: u32 = @intCast(std.mem.findScalar(Tape.Key, tape.nodes.items(.key), found.key).?);
+    return visibility.visibilityOf(tape, node);
+}
+
+test "a transition of visibility shows visible through the whole of its time when either end is visible, and paints only when it flips (css-transitions-1 §animatable-css)" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 40px; height: 40px; background-color: #ff0000; visibility: hidden; transition: visibility 1s linear; }
+        \\.swatch:open { visibility: visible; }
+    });
+    try testing.expectEqual(.hidden, try swatchVisibility(driver));
+    try setOn(&harness, driver, &on, true);
+    try testing.expectEqual(.hidden, try swatchVisibility(driver));
+    try harness.advance(.fromMilliseconds(100));
+    try testing.expectEqual(.visible, try swatchVisibility(driver));
+    try testing.expectEqual(1, driver.lastFrame().stats.segments_painted);
+    try harness.advance(.fromMilliseconds(1000));
+    try testing.expectEqual(.visible, try swatchVisibility(driver));
+    try testing.expect(!driver.window.hasFrameTimers());
+    // Back to hidden, it shows visible until its time is up.
+    try setOn(&harness, driver, &on, false);
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(.visible, try swatchVisibility(driver));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try testing.expectEqual(0, driver.lastFrame().stats.segments_painted);
+    try harness.advance(.fromMilliseconds(400));
+    try testing.expectEqual(.visible, try swatchVisibility(driver));
+    try harness.advance(.fromMilliseconds(200));
+    try testing.expectEqual(.hidden, try swatchVisibility(driver));
+    try testing.expectEqual(1, driver.lastFrame().stats.segments_painted);
+}
+
+test "a visibility between hidden and collapse does not interpolate, and keyframes of it flip half way" {
+    try testing.expect(!visibilityShown(.hidden).isInterpolable(visibilityShown(.collapse)));
+    try testing.expect(visibilityShown(.hidden).isInterpolable(visibilityShown(.visible)));
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\@keyframes blink { from { visibility: hidden; } to { visibility: collapse; } }
+        \\.swatch { width: 40px; height: 40px; animation: blink 1s linear -0.75s paused; }
+    });
+    try testing.expectEqual(.collapse, try swatchVisibility(driver));
 }
 
 test "an element on a motion path stands where its distance along the path puts its anchor, turned with the path, and a transition of the distance moves its plane (css-motion-1)" {
