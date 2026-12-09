@@ -873,7 +873,7 @@ fn placeOut(
     const down = along(root.height, cb.h, top, bottom, top orelse if (bottom == null) start.y else 0, (margin_top orelse 0) + (margin_bottom orelse 0));
     root.width = across.sizing;
     root.height = down.sizing;
-    const room: layout.Space = .{ .width = across.space, .height = down.space, .scale = space.scale };
+    const room: layout.Space = .{ .width = across.space, .height = down.space, .scale = space.scale, .padding_basis = cb.w };
     _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{});
     // A width that shrinks to fit is the content's, bounded by the room the
     // insets leave but never narrower than the content's least width (CSS
@@ -3414,4 +3414,32 @@ test "a sticky inset of a sum keeps both its length and its percent of the scrol
     // 100 and 5 more below the scrollport's top.
     try testing.expectEqual(red, placed[placed.len - 1].record.color);
     try testing.expectEqual(Rect{ .y = 15, .w = 200, .h = 20 }, placed[placed.len - 1].shown());
+}
+
+/// An element 200 wide holds an absolutely positioned element with both
+/// insets and a padding of 10% on each side.
+const SharedPadding = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *SharedPadding, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const block = ui.open(sized(200, 80, gray, .{ .position = .relative }));
+        defer ui.close(block);
+        const out = ui.open(.{ .id = .named("out"), .position = .absolute, .inset = &.{ .left = fixed(10), .right = fixed(30), .top = fixed(0) }, .lengths = &.{ .padding = .{ .left = 0.1 } }, .background = red });
+        defer ui.close(out);
+        declare(ui, .{ .id = .named("inside"), .width = .fill, .height = .{ .fixed = 10 }, .background = blue });
+    }
+};
+
+test "a share of the padding of an absolutely positioned element with both insets is of its containing block (CSS 2.2 §8.4, §10.3.7)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(SharedPadding, .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    // The insets leave it 160 across, and its padding is 10% of the
+    // containing block's 200, not of the 160.
+    const out = (try driver.find(.{ .id = .named("out") })).rect;
+    try testing.expectEqual(Rect{ .x = 10, .w = 160, .h = 10 }, out);
+    const child = (try driver.find(.{ .id = .named("inside") })).rect;
+    try testing.expectEqual(Rect{ .x = 30, .w = 140, .h = 10 }, child);
 }

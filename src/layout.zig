@@ -144,6 +144,10 @@ pub const Space = struct {
     height: f32,
     /// Device pixels for each logical pixel. Every edge lands on one.
     scale: f32 = 1,
+    /// The width a share of the root's padding is of, where it is not
+    /// `width`: an element out of flow lays out in the room its insets
+    /// leave, and its padding is of its containing block (CSS 2.2 §8.4).
+    padding_basis: ?f32 = null,
 };
 
 /// Writes the `rect` of every element of `tape` and returns the root's size
@@ -329,7 +333,7 @@ fn runAs(
         }
         scratch.is_ordered = has_order;
         scratch.has_padding_share = has_share;
-        if (has_share) resetPadding(tape, space.width);
+        if (has_share) resetPadding(tape, space.padding_basis orelse space.width);
     }
     if (gridded) {
         const index = &scratch.grid_index;
