@@ -47,33 +47,73 @@ pub const Family = enum(u32) {
     /// as css-fonts-4 §5.1 compares them. Asserts that each generic entry
     /// is `sans`, `serif` or `mono`.
     pub fn list(entries: []const Entry) Family {
-        if (entries.len == 1 and entries[0] == .generic) return entries[0].generic;
-        var hasher: std.hash.Wyhash = .init(0);
-        var fallback: ?Family = null;
+        var builder: Builder = .{};
         for (entries) |entry| switch (entry) {
-            .name => |name| {
-                var lower: [64]u8 = undefined;
-                var rest = name;
-                while (rest.len != 0) {
-                    const part = rest[0..@min(rest.len, lower.len)];
-                    const lowered = lower[0..part.len];
-                    std.ascii.lowerString(lowered, part);
-                    hasher.update(lowered);
-                    rest = rest[part.len..];
-                }
-                // A separator, so that "a" "bc" and "ab" "c" differ.
-                hasher.update(&.{0});
-            },
-            .generic => |kind| {
-                std.debug.assert(@backingInt(kind) <= @backingInt(Family.mono));
-                hasher.update(&.{ 1, @intCast(@backingInt(kind)) });
-                if (fallback == null) fallback = kind;
-            },
+            .name => |name| builder.addName(name),
+            .generic => |kind| builder.addGeneric(kind),
         };
-        const hash: u32 = @truncate(hasher.final());
-        const kind: u32 = @backingInt(fallback orelse Family.sans);
-        return @fromBackingInt((1 << 31) | (hash & ~@as(u32, 0b11)) | kind);
+        return builder.final();
     }
+
+    /// Makes the family of a list one entry at a time, as `list` makes it
+    /// at once, so that a reader of a list of any length keeps none of its
+    /// entries to know its family. A name may come in parts, as the words
+    /// of a name of several identifiers come. Modelled on the streaming
+    /// `update` and `final` of std/hash/wyhash.zig.
+    pub const Builder = struct {
+        hasher: std.hash.Wyhash = .init(0),
+        /// The first generic family the list names.
+        fallback: ?Family = null,
+        /// How many entries it has.
+        len: usize = 0,
+        /// The first entry, when it is a generic family, which a list of
+        /// it alone is.
+        first: ?Family = null,
+
+        /// Adds one entry, a family by its name.
+        pub fn addName(builder: *Builder, name: []const u8) void {
+            builder.addNamePart(name);
+            builder.endName();
+        }
+
+        /// Adds a part of a name. The parts of a name are its bytes in
+        /// order, and `endName` ends it.
+        pub fn addNamePart(builder: *Builder, part: []const u8) void {
+            var lower: [64]u8 = undefined;
+            var rest = part;
+            while (rest.len != 0) {
+                const chunk = rest[0..@min(rest.len, lower.len)];
+                const lowered = lower[0..chunk.len];
+                std.ascii.lowerString(lowered, chunk);
+                builder.hasher.update(lowered);
+                rest = rest[chunk.len..];
+            }
+        }
+
+        /// Ends the name whose parts came last, as one entry.
+        pub fn endName(builder: *Builder) void {
+            // A separator, so that "a" "bc" and "ab" "c" differ.
+            builder.hasher.update(&.{0});
+            builder.len += 1;
+        }
+
+        /// Adds one entry, a generic family.
+        pub fn addGeneric(builder: *Builder, kind: Family) void {
+            std.debug.assert(@backingInt(kind) <= @backingInt(Family.mono));
+            builder.hasher.update(&.{ 1, @intCast(@backingInt(kind)) });
+            if (builder.fallback == null) builder.fallback = kind;
+            if (builder.len == 0) builder.first = kind;
+            builder.len += 1;
+        }
+
+        /// The family of the entries added.
+        pub fn final(builder: *Builder) Family {
+            if (builder.len == 1) if (builder.first) |kind| return kind;
+            const hash: u32 = @truncate(builder.hasher.final());
+            const kind: u32 = @backingInt(builder.fallback orelse Family.sans);
+            return @fromBackingInt((1 << 31) | (hash & ~@as(u32, 0b11)) | kind);
+        }
+    };
 
     /// Whether it is a list of families by name rather than a generic
     /// family.
@@ -506,6 +546,14 @@ test Family {
     // A generic family alone is that family, and no list.
     try std.testing.expectEqual(Family.serif, Family.list(&.{.{ .generic = .serif }}));
     try std.testing.expect(!Family.serif.isList());
+    // A name in parts is the name whole.
+    var builder: Family.Builder = .{};
+    builder.addNamePart("Liberation");
+    builder.addNamePart(" ");
+    builder.addNamePart("Serif");
+    builder.endName();
+    builder.addGeneric(.serif);
+    try std.testing.expectEqual(Family.list(&.{ .{ .name = "Liberation Serif" }, .{ .generic = .serif } }), builder.final());
 }
 
 test "Font.Weight" {

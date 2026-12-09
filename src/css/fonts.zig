@@ -119,37 +119,28 @@ fn unquoted(raw: []const u8) ?[]const u8 {
     return raw[1 .. raw.len - 1];
 }
 
-/// A list of families as `font-family` gives one, with room for its
-/// names, which a name of several identifiers joins with one space.
+/// A list of families as `font-family` gives one: its family, which the
+/// reader makes entry by entry, and its entries, which a reader keeps only
+/// when it reads into an arena, so that a list may be as long as a sheet
+/// makes it and a reader that wants only its family allocates nothing.
 pub const FamilyList = struct {
-    entries: [max_entries]text.Family.Entry = undefined,
-    len: usize = 0,
-    names: [256]u8 = undefined,
-    names_len: usize = 0,
-
-    /// The most families a list keeps. A sheet that names more keeps the
-    /// first.
-    pub const max_entries = 16;
+    builder: text.Family.Builder = .{},
+    /// The entries, which `readFamiliesInto` keeps with their names.
+    entries: std.ArrayList(text.Family.Entry) = .empty,
 
     pub fn slice(list: *const FamilyList) []const text.Family.Entry {
-        return list.entries[0..list.len];
+        return list.entries.items;
+    }
+
+    /// How many entries the list has, kept or not.
+    pub fn len(list: *const FamilyList) usize {
+        return list.builder.len;
     }
 
     /// The family of the list, which a text holds.
     pub fn family(list: *const FamilyList) text.Family {
-        return .list(list.slice());
-    }
-
-    fn append(list: *FamilyList, entry: text.Family.Entry) void {
-        if (list.len == max_entries) return;
-        list.entries[list.len] = entry;
-        list.len += 1;
-    }
-
-    fn appendName(list: *FamilyList, bytes: []const u8) ?void {
-        if (list.names_len + bytes.len > list.names.len) return null;
-        @memcpy(list.names[list.names_len..][0..bytes.len], bytes);
-        list.names_len += bytes.len;
+        var builder = list.builder;
+        return builder.final();
     }
 };
 
@@ -167,15 +158,29 @@ const generics = [_]struct { []const u8, text.Family }{
 /// unquoted name one (§2.1.1). The generic families that no stack serves,
 /// as `cursive` and `fantasy`, are names a stack may find. Returns false
 /// when the list does not read: an entry of no identifier and no string, or
-/// no comma between two entries.
+/// no comma between two entries. Keeps no entry, so it allocates nothing.
 pub fn readFamilies(r: *Reader, list: *FamilyList) bool {
+    return readEntries(null, r, list) catch |err| switch (err) {
+        // With no arena nothing is allocated.
+        error.OutOfMemory => unreachable,
+    };
+}
+
+/// Reads a list of families as `readFamilies` does, and keeps each entry
+/// in `list`, with the names in `arena`.
+pub fn readFamiliesInto(arena: Allocator, r: *Reader, list: *FamilyList) Allocator.Error!bool {
+    return readEntries(arena, r, list);
+}
+
+fn readEntries(arena: ?Allocator, r: *Reader, list: *FamilyList) Allocator.Error!bool {
     list.* = .{};
     while (true) {
         const first = r.next() orelse return false;
         switch (first.tag) {
             .string => {
                 const name = unquoted(r.textOf(first)) orelse return false;
-                list.append(.{ .name = name });
+                list.builder.addName(name);
+                if (arena) |kept| try list.entries.append(kept, .{ .name = try kept.dupe(u8, name) });
             },
             .ident => {
                 const start = first.loc.start;
@@ -187,21 +192,28 @@ pub fn readFamilies(r: *Reader, list: *FamilyList) bool {
                     end = token.loc.end;
                     is_one = false;
                 }
-                if (is_one) {
-                    const word = r.textOf(first);
-                    const generic = for (generics) |entry| {
-                        if (tokenizer.eqlKeyword(word, entry[0])) break entry[1];
-                    } else null;
-                    list.append(if (generic) |found| .{ .generic = found } else .{ .name = word });
+                const word = r.textOf(first);
+                const generic = if (is_one) for (generics) |entry| {
+                    if (tokenizer.eqlKeyword(word, entry[0])) break entry[1];
+                } else null else null;
+                if (generic) |found| {
+                    list.builder.addGeneric(found);
+                    if (arena) |kept| try list.entries.append(kept, .{ .generic = found });
                 } else {
                     // The identifiers of a name with one space between each.
-                    const name_start = list.names_len;
+                    var name: std.ArrayList(u8) = .empty;
                     var words = std.mem.tokenizeAny(u8, r.source[start..end], " \t\n\r\x0c");
-                    while (words.next()) |word| {
-                        if (list.names_len != name_start) list.appendName(" ") orelse return false;
-                        list.appendName(word) orelse return false;
+                    var is_first = true;
+                    while (words.next()) |part| : (is_first = false) {
+                        if (!is_first) list.builder.addNamePart(" ");
+                        list.builder.addNamePart(part);
+                        if (arena) |kept| {
+                            if (!is_first) try name.append(kept, ' ');
+                            try name.appendSlice(kept, part);
+                        }
                     }
-                    list.append(.{ .name = list.names[name_start..list.names_len] });
+                    list.builder.endName();
+                    if (arena) |kept| try list.entries.append(kept, .{ .name = name.items });
                 }
             },
             else => return false,
@@ -583,7 +595,8 @@ pub fn find(sheet: *const Sheet, found: *Found) Allocator.Error!void {
         }
         for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |declaration| {
             if (!tokenizer.eqlKeyword(sheet.propertyName(declaration), "font-family")) continue;
-            var r: Reader = .{ .tokens = sheet.tokens, .source = sheet.source, .index = declaration.value.start, .end = declaration.value.end };
+            const value: Reader = .{ .tokens = sheet.tokens, .source = sheet.source, .index = declaration.value.start, .end = declaration.value.end };
+            var r = value;
             var list: FamilyList = .{};
             if (!readFamilies(&r, &list)) continue;
             const family = list.family();
@@ -592,12 +605,9 @@ pub fn find(sheet: *const Sheet, found: *Found) Allocator.Error!void {
                 if (held.family == family) break true;
             } else false;
             if (known) continue;
-            const entries = try arena.dupe(text.Family.Entry, list.slice());
-            for (entries) |*entry| switch (entry.*) {
-                .name => |name| entry.* = .{ .name = try arena.dupe(u8, name) },
-                .generic => {},
-            };
-            try found.lists.append(arena, .{ .family = family, .entries = entries });
+            r = value;
+            _ = try readFamiliesInto(arena, &r, &list);
+            try found.lists.append(arena, .{ .family = family, .entries = list.slice() });
         }
     }
 }
@@ -615,8 +625,8 @@ fn faceOf(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule) Allocator.Err
         var r: Reader = .{ .tokens = sheet.tokens, .source = sheet.source, .index = declaration.value.start, .end = declaration.value.end };
         if (tokenizer.eqlKeyword(name, "font-family")) {
             var list: FamilyList = .{};
-            if (!readFamilies(&r, &list) or list.len != 1 or list.entries[0] != .name) continue;
-            face.family = try arena.dupe(u8, list.entries[0].name);
+            if (!try readFamiliesInto(arena, &r, &list) or list.len() != 1 or list.slice()[0] != .name) continue;
+            face.family = list.slice()[0].name;
             has_family = true;
         } else if (tokenizer.eqlKeyword(name, "src")) {
             face.sources = try readSources(arena, &r) orelse continue;
@@ -711,16 +721,20 @@ fn readerOf(source: [:0]const u8, tokens: []Token) Reader {
 }
 
 test readFamilies {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
     var tokens: [64]Token = undefined;
     var r = readerOf("\"No Such\", Liberation   Serif, cursive, monospace", &tokens);
     var list: FamilyList = .{};
-    try testing.expect(readFamilies(&r, &list));
-    try testing.expectEqual(4, list.len);
-    try testing.expectEqualStrings("No Such", list.entries[0].name);
-    try testing.expectEqualStrings("Liberation Serif", list.entries[1].name);
-    try testing.expectEqualStrings("cursive", list.entries[2].name);
-    try testing.expectEqual(text.Family.mono, list.entries[3].generic);
+    try testing.expect(try readFamiliesInto(arena, &r, &list));
+    try testing.expectEqual(4, list.len());
+    try testing.expectEqualStrings("No Such", list.slice()[0].name);
+    try testing.expectEqualStrings("Liberation Serif", list.slice()[1].name);
+    try testing.expectEqualStrings("cursive", list.slice()[2].name);
+    try testing.expectEqual(text.Family.mono, list.slice()[3].generic);
     try testing.expectEqual(text.Family.mono, list.family().generic());
+    try testing.expectEqual(text.Family.list(list.slice()), list.family());
     // Case does not matter, and neither does how the names are written.
     var again = readerOf("'no such', liberation serif, CURSIVE, monospace", &tokens);
     var other: FamilyList = .{};
@@ -728,13 +742,40 @@ test readFamilies {
     try testing.expectEqual(list.family(), other.family());
     // A quoted generic name is a name.
     var quoted = readerOf("\"serif\"", &tokens);
-    try testing.expect(readFamilies(&quoted, &other));
-    try testing.expectEqualStrings("serif", other.entries[0].name);
+    try testing.expect(try readFamiliesInto(arena, &quoted, &other));
+    try testing.expectEqualStrings("serif", other.slice()[0].name);
     var lone = readerOf("serif", &tokens);
     try testing.expect(readFamilies(&lone, &other));
     try testing.expectEqual(text.Family.serif, other.family());
     var broken = readerOf("Inter Serif 12px", &tokens);
     try testing.expect(!readFamilies(&broken, &other));
+}
+
+test "a list of families keeps every family a sheet names" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // Forty families, past what a list once kept, with more than 256
+    // bytes of names, the last of them generic.
+    var source: std.ArrayList(u8) = .empty;
+    for (0..39) |index| try source.print(arena, "\"A Family Of A Long Name {d}\", ", .{index});
+    try source.appendSlice(arena, "serif");
+    const sentinel = try arena.dupeSentinel(u8, source.items, 0);
+    const tokens = try arena.alloc(Token, 200);
+    var r = readerOf(sentinel, tokens);
+    var list: FamilyList = .{};
+    try testing.expect(try readFamiliesInto(arena, &r, &list));
+    try testing.expectEqual(40, list.slice().len);
+    try testing.expectEqualStrings("A Family Of A Long Name 38", list.slice()[38].name);
+    try testing.expectEqual(text.Family.serif, list.slice()[39].generic);
+    // The list falls back to the generic family at its end, and a reader
+    // that keeps nothing gets the same family.
+    try testing.expectEqual(text.Family.serif, list.family().generic());
+    var hashed = readerOf(sentinel, tokens);
+    var only: FamilyList = .{};
+    try testing.expect(readFamilies(&hashed, &only));
+    try testing.expectEqual(list.family(), only.family());
+    try testing.expectEqual(0, only.slice().len);
 }
 
 test "font-weight, font-style and font-width read as css-fonts-4 writes them" {

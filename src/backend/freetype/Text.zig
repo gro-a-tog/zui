@@ -82,6 +82,16 @@ rules: std.ArrayList(Rule),
 named: std.ArrayList(fontconfig.FontSet),
 /// The families `familyNames` listed last, whose names it handed out.
 listed: ?fontconfig.FontSet = null,
+/// The faces of one family that `select` chooses among, and where each
+/// comes from: a rule's index, or a file's and its face's. Kept between
+/// requests, so that a family of any size costs a request no allocation
+/// once one as large has been seen.
+candidates: std.ArrayList(select.Face) = .empty,
+places: std.ArrayList([2]u32) = .empty,
+/// The faces of a list's later families, as `match` gathers them.
+later: std.ArrayList(FontId) = .empty,
+/// The features a run is shaped with, as `Features.collect` lists them.
+features: std.ArrayList(harfbuzz.Feature) = .empty,
 /// Rasterizes icons with the same FreeType.
 icons: Icons = .{},
 /// Rasterizes the paths a view's code builds with the same FreeType.
@@ -445,6 +455,10 @@ pub fn deinit(stack: *Text) void {
     stack.variant_matches.deinit(gpa);
     stack.bundled.deinit(gpa);
     deinitFamilies(&stack.families, gpa);
+    stack.candidates.deinit(gpa);
+    stack.places.deinit(gpa);
+    stack.later.deinit(gpa);
+    stack.features.deinit(gpa);
     stack.fallback_buffer.deinit();
     stack.buffer.deinit();
     stack.icons.deinit(gpa);
@@ -677,22 +691,21 @@ fn match(stack: *Text, font: text.Font, choice: Choice) MatchError!FontId {
     const entries = stack.entriesOf(font.family, &one);
     var primary: ?FontId = null;
     var generic_face: ?FontId = null;
-    var later: std.ArrayList(FontId) = .empty;
-    defer later.deinit(stack.gpa);
+    stack.later.clearRetainingCapacity();
     for (entries) |entry| {
         const id = try stack.matchEntry(entry, font, choice) orelse continue;
         if (entry == .generic and generic_face == null) generic_face = id;
         if (primary == null) {
             primary = id;
-        } else if (id != primary.? and std.mem.findScalar(FontId, later.items, id) == null) {
-            try later.append(stack.gpa, id);
+        } else if (id != primary.? and std.mem.findScalar(FontId, stack.later.items, id) == null) {
+            try stack.later.append(stack.gpa, id);
         }
     }
     // A list none of whose families is here takes its generic family, as
     // css-fonts-4 §5 takes the default font then.
     const first = primary orelse (try stack.matchEntry(.{ .generic = font.family.generic() }, font, choice)).?;
-    if (later.items.len == 0) return first;
-    return stack.listFace(first, later.items, generic_face);
+    if (stack.later.items.len == 0) return first;
+    return stack.listFace(first, stack.later.items, generic_face);
 }
 
 /// The entries of the list `family`: those the stack was told, the one
@@ -1011,17 +1024,15 @@ fn requestOf(font: text.Font, choice: Choice) select.Request {
 /// family `name`, or null when none does or none of the chosen rule's
 /// sources loads.
 fn matchRule(stack: *Text, name: []const u8, font: text.Font, choice: Choice) MatchError!?FontId {
-    var candidates: [32]select.Face = undefined;
-    var rules: [32]u32 = undefined;
-    var count: usize = 0;
+    stack.candidates.clearRetainingCapacity();
+    stack.places.clearRetainingCapacity();
     for (stack.rules.items, 0..) |rule, index| {
-        if (count == candidates.len or !std.ascii.eqlIgnoreCase(rule.family, name)) continue;
-        candidates[count] = rule.serves;
-        rules[count] = @intCast(index);
-        count += 1;
+        if (!std.ascii.eqlIgnoreCase(rule.family, name)) continue;
+        try stack.candidates.append(stack.gpa, rule.serves);
+        try stack.places.append(stack.gpa, .{ @intCast(index), 0 });
     }
-    const chosen = select.best(candidates[0..count], requestOf(font, choice)) orelse return null;
-    const rule = stack.rules.items[rules[chosen]];
+    const chosen = select.best(stack.candidates.items, requestOf(font, choice)) orelse return null;
+    const rule = stack.rules.items[stack.places.items[chosen][0]];
     for (rule.sources) |source| {
         if (try stack.loadSource(source, font, choice, rule.serves)) |id| return id;
     }
@@ -1084,19 +1095,18 @@ fn openFace(stack: *Text, source: Face.Source, bytes: []const u8, index: u32, se
 /// The face of a file the app handed over for `font` under the family
 /// `name`, or null when no file holds that family.
 fn matchFile(stack: *Text, name: []const u8, font: text.Font, choice: Choice) MatchError!?FontId {
-    var candidates: [32]select.Face = undefined;
-    var places: [32][2]u32 = undefined;
-    var count: usize = 0;
+    stack.candidates.clearRetainingCapacity();
+    stack.places.clearRetainingCapacity();
     for (stack.files.items, 0..) |file, file_index| {
         for (file.faces) |face| {
-            if (count == candidates.len or !std.ascii.eqlIgnoreCase(face.family, name)) continue;
-            candidates[count] = face.serves;
-            places[count] = .{ @intCast(file_index), face.index };
-            count += 1;
+            if (!std.ascii.eqlIgnoreCase(face.family, name)) continue;
+            try stack.candidates.append(stack.gpa, face.serves);
+            try stack.places.append(stack.gpa, .{ @intCast(file_index), face.index });
         }
     }
-    const chosen = select.best(candidates[0..count], requestOf(font, choice)) orelse return null;
-    return try stack.openFile(places[chosen][0], places[chosen][1], font, choice, candidates[chosen]);
+    const chosen = select.best(stack.candidates.items, requestOf(font, choice)) orelse return null;
+    const place = stack.places.items[chosen];
+    return try stack.openFile(place[0], place[1], font, choice, stack.candidates.items[chosen]);
 }
 
 /// Opens face `index` of the app's file `file` for `font`, as one that
