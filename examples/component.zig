@@ -8,8 +8,10 @@
 //! Near the list's right edge the bar widens and shows its track, a press
 //! on the track pages, and a drag of the thumb scrolls. A drag across the
 //! rows selects them, and held past the list's edge it scrolls the list,
-//! faster the farther the pointer goes. None of the bar's fade, its thumb's
-//! drag or the autoscroll runs a body.
+//! faster the farther the pointer goes. Neither the bar's fade nor its
+//! thumb's drag runs a body, and each step of the autoscroll that moves the
+//! list tells the drag where the pointer is, which runs this body alone, so
+//! that the selection grows while the list scrolls.
 //!
 //! The button `Counters` logs the app's counters as the frames before the
 //! click left them, so that two clicks around an action show how many
