@@ -77,6 +77,23 @@ comptime {
     ));
 }
 
+/// How many bytes a `Value` holds. Each declaration of a sheet keeps one,
+/// and the cascade resolves, copies and compares one for each property it
+/// sets on each element, so a kind of value wider than the rest costs every
+/// declaration, though few properties take it. Such a kind goes behind a
+/// pointer, as `clip_path` and `image_group` do, or into a kind of its own
+/// that the rare cascade reads, as `calc_size` does. A change of the size
+/// sets this number in the commit that makes it, and the commit says why.
+/// The number holds on a 64-bit target, where a pointer takes 8 bytes.
+const value_size = 72;
+
+comptime {
+    if (@sizeOf(usize) == 8 and @sizeOf(Value) != value_size) @compileError(std.fmt.comptimePrint(
+        "css.cascade.Style.Value is {d} bytes, and value_size in src/css/cascade/Style.zig records {d}. A feature costs nothing where it is not used (AGENTS.md, \"Speed is the point\"): put a wide kind of value behind a pointer or into a kind of its own. If the size must change, set value_size to {d} in the commit that changes it, and say why in its message.",
+        .{ @sizeOf(Value), value_size, @sizeOf(Value) },
+    ));
+}
+
 direction: style.Direction = .column,
 align_main: style.AlignMain = .start,
 align_cross: style.AlignCross = .start,

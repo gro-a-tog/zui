@@ -1,0 +1,141 @@
+//! The plain copy of the restyle, which a view takes when it needs none of
+//! the work that `Rules.features` and `Styles.isExtended` name. The
+//! benchmark's sheet runs it for every view, and a window held to it with a
+//! sheet that uses a feature shows none of that feature's work, which the
+//! same window not held to it shows. A feature whose work or data moves
+//! into the plain copy fails the second test.
+//!
+//! Modelled on the tests of `Styles.zig`, with a page of views as
+//! `bench/zui/sheet.zig` declares it.
+
+const std = @import("std");
+const testing = std.testing;
+const Ui = @import("../../Ui.zig");
+const Tape = @import("../../Tape.zig");
+const TestWindow = @import("../../testing.zig").Window;
+const Rules = @import("Rules.zig");
+
+/// A copy of `source` in `bench/zui/sheet.zig`, the benchmark's sheet,
+/// which uses no feature that `Rules.Feature` names.
+const bench_sheet =
+    \\@layer base, theme;
+    \\@layer base {
+    \\  .grid { padding: 8px; gap: 2px }
+    \\  .row { padding: 1px; background-color: #202020; border-radius: 4px }
+    \\  .cells { flex-direction: row; gap: 2px }
+    \\  .cell { height: 6px; border: 1px solid #ffffff; border-radius: 3px; background-color: #e5e7eb }
+    \\}
+    \\@layer theme {
+    \\  .c1 { background-color: #3b82f6 }
+    \\  .c2 { background-color: #10b981 }
+    \\  .c3 { background-color: #f59e0b }
+    \\  .c4 { background-color: #b91c1c }
+    \\}
+    \\.cell:nth-child(2n+1) { flex-grow: 1 }
+    \\.cell:nth-child(2n) { width: 8px }
+    \\.row:nth-child(2n) .c5 { background-color: #8b5cf6 }
+    \\.cell.hot { border-color: #111827 }
+    \\.grid .row .c6 { background-color: #ec4899 !important }
+    \\.cell.on { background-color: #ff0000 }
+    \\.cell:hover { background-color: #ffff00 }
+;
+
+/// The benchmark's grid, smaller: rows, each a view, of cells of every
+/// class its sheet names.
+const Grid = struct {
+    const rows = 4;
+    const cells = 14;
+    const kinds = [_][]const Tape.Class{
+        &.{ .named("cell"), .named("c0") },
+        &.{ .named("cell"), .named("c1"), .named("hot") },
+        &.{ .named("cell"), .named("c2") },
+        &.{ .named("cell"), .named("c3"), .named("on") },
+        &.{ .named("cell"), .named("c4") },
+        &.{ .named("cell"), .named("c5") },
+        &.{ .named("cell"), .named("c6") },
+    };
+
+    pub const Props = struct {};
+
+    pub fn render(_: *Grid, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .classes = &.{.named("grid")} });
+        defer ui.close(root);
+        for (0..rows) |row| _ = ui.mount(Row, .{}, .{ .id = .index(row), .width = .fill, .classes = &.{.named("row")} });
+    }
+
+    const Row = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Row, ui: *Ui, _: Row.Props) !void {
+            const box = ui.open(.{ .width = .fill, .classes = &.{.named("cells")} });
+            defer ui.close(box);
+            for (0..cells) |index| ui.close(ui.open(.{ .classes = kinds[index % kinds.len] }));
+        }
+    };
+};
+
+test "the benchmark's sheet uses no feature and restyles every view with the plain copy" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Grid, .{}, .{ .sheet = bench_sheet });
+    defer window.deinit();
+    try window.frame();
+    const styles = window.core.styles.?;
+    try testing.expectEqual(0, styles.rules.features.count());
+    try testing.expect(styles.stats.views > Grid.rows);
+    try testing.expectEqual(0, styles.stats.extended);
+}
+
+/// A box with a paragraph inside, which each feature's sheet styles.
+const Note = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Note, ui: *Ui, _: Props) !void {
+        const box = ui.open(.{ .classes = &.{.named("a")} });
+        defer ui.close(box);
+        const paragraph = ui.openParagraph(.{ .classes = &.{.named("p")} }, .{});
+        defer ui.closeParagraph(paragraph);
+        ui.write("some words", .{});
+    }
+};
+
+/// A sheet that uses `feature` on the box of `Note`.
+fn sheetOf(feature: Rules.Feature) []const u8 {
+    return switch (feature) {
+        .cursor => ".a { cursor: pointer }",
+        .text_align => ".a { text-align: center }",
+        .direction => ".a { direction: rtl }",
+        .generated => ".a::before { content: \"x\" }",
+        .firsts => ".p::first-line { color: #ff0000 }",
+        .text_shadows => ".a { text-shadow: 1px 1px #000000 }",
+        .scrollbar_colors => ".a { scrollbar-color: #ff0000 #0000ff }",
+    };
+}
+
+/// Whether a window of `Note` styled by `feature`'s sheet holds what that
+/// feature's work writes in the restyle, held to the plain copy or not.
+fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Note, .{}, .{ .sheet = sheetOf(feature) });
+    defer window.deinit();
+    const styles = window.core.styles.?;
+    styles.is_plain_forced = is_plain_forced;
+    try window.frame();
+    try testing.expect(styles.rules.features.contains(feature));
+    const view = &styles.views.items[0];
+    const tape = &window.core.views.items(.tape)[0];
+    return switch (feature) {
+        .cursor => view.weighs_cursor,
+        .text_align => view.aligns.items.len != 0,
+        .direction => view.directions.items.len != 0,
+        .generated => view.rooms.list.items.len != 0,
+        .firsts => if (tape.paragraphScratch()) |paragraphs| paragraphs.firsts.items.len != 0 else false,
+        .text_shadows => if (tape.text_shadows) |shadows| shadows.entries.items.len != 0 else false,
+        .scrollbar_colors => window.core.scrollbars.styled.count() != 0,
+    };
+}
+
+test "a window held to the plain copy holds none of the work of each feature its sheet uses" {
+    for (std.enums.values(Rules.Feature)) |feature| {
+        errdefer std.debug.print("feature {t}\n", .{feature});
+        try testing.expect(try holdsWork(feature, false));
+        try testing.expect(!try holdsWork(feature, true));
+    }
+}

@@ -100,6 +100,7 @@
 //! steady frame allocates nothing here.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const animation = @import("../../animation.zig");
 const layers = @import("../../scene/layers.zig");
@@ -177,6 +178,11 @@ seen: Seen = .{},
 has_input_change: bool = false,
 /// Whether some element's columns follow a user action state.
 has_followers: bool = false,
+/// Whether every view restyles with the plain copy, whatever it needs, so
+/// that a test sees what that copy does with a feature. Only a test sets
+/// it, and a program carries none of it, as `std.testing.allocator` is
+/// none outside a test.
+is_plain_forced: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
 /// The elements a change reaches, to match again, and those whose rules
 /// read a state that changed on them, to restyle again.
 pending: std.ArrayList(tree.Element) = .empty,
@@ -707,6 +713,9 @@ pub const Error = Allocator.Error || Sheet.Error;
 pub const Stats = struct {
     /// Views whose elements were restyled.
     views: u32 = 0,
+    /// Views among those restyled with the extended copy of the loop over
+    /// their elements, as `restyleView` says.
+    extended: u32 = 0,
     /// Elements whose rules were applied.
     elements: u64 = 0,
     /// Elements among those that took what the cascade gave a sibling that
@@ -1700,7 +1709,8 @@ fn restyleTree(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 /// which `.audit/probes/cascade-finish/README.md` measures.
 fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     if (styles.views.items.len <= row) try styles.views.appendNTimes(core.gpa, .{}, row + 1 - styles.views.items.len);
-    if (styles.isExtended(core, row)) return @call(.never_inline, restyleViewIn, .{ styles, core, row, true });
+    const is_plain_forced = if (builtin.is_test) styles.is_plain_forced else false;
+    if (!is_plain_forced and styles.isExtended(core, row)) return @call(.never_inline, restyleViewIn, .{ styles, core, row, true });
     return @call(.always_inline, restyleViewIn, .{ styles, core, row, false });
 }
 
@@ -1751,6 +1761,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     view.renders = renders;
     view.pass = styles.pass;
     styles.stats.views += 1;
+    if (extended) styles.stats.extended += 1;
     styles.sharing.clear();
     _ = styles.rare.reset(.retain_capacity);
     std.mem.swap(std.ArrayList(QueryContainer), &view.containers, &view.last_containers);
@@ -4528,4 +4539,8 @@ test "a cell takes what a sibling that declared the same computed, and one that 
     for ([_]u32{ 5, 6, 7, 8 }) |node| {
         try testing.expectEqual(geometry.Edges.all(if (node == 6) 3 else 1), (try styles.declaredOf(tape, node)).padding);
     }
+}
+
+test {
+    _ = @import("plain_examples.zig");
 }
