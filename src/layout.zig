@@ -1782,20 +1782,18 @@ fn Pass(
         }
 
         /// Places text `c` as `textBesideFloats` does, but with each of its
-        /// rows cut in the room the floats beside that row leave, as CSS
-        /// 2.2 section 9.5 shortens each line box beside a float and
-        /// leaves the line boxes below them whole. Where the room beside
-        /// its first row holds less than `least`, the width of its widest
-        /// piece that no break cuts, the text moves down past the floats
-        /// beside that row, as a line box with no room for its content
-        /// does. Returns where its top border edge goes, and leaves its
-        /// height in its rectangle, or null where the context cuts a text
-        /// at one width.
-        ///
-        /// Where zui departs from CSS: a row after the first beside a
-        /// float that leaves it less room than its content stays where it
-        /// is and runs past the room, where CSS moves that line box down.
-        fn textAround(pass: Self, c: usize, flow: f32, least: f32, floats: *css_float.Scratch) Error!?f32 {
+        /// rows cut in the room the floats beside that row leave, and moved
+        /// down past them where that room holds less than the row's first
+        /// piece that no break cuts, as CSS 2.2 section 9.5 lays each line
+        /// box beside floats and leaves the line boxes below them whole.
+        /// The context answers no size for a text whose first row moves
+        /// so, and the text then moves down past the first float beside
+        /// that row and asks again, so that its box starts at its first
+        /// row. Returns where its top border edge goes, from the top of the
+        /// root's content box, and leaves its height in its rectangle, or
+        /// returns null where the context cuts a text at one width. The
+        /// context finds each row's first piece, so `least` goes unread.
+        fn textAround(pass: Self, c: usize, flow: f32, _: f32, floats: *css_float.Scratch) Error!?f32 {
             if (comptime !std.meta.hasMethod(Context, "sizeAround")) return null;
             const columns = pass.columns;
             const rect = &columns.rect[c];
@@ -1803,24 +1801,21 @@ fn Pass(
             const node: Tape.Node = @fromBackingInt(@intCast(c));
             const start = rect.x + padding.left;
             const width = @max(rect.w - padding.left - padding.right, 0);
-            const above = padding.top;
             const baselines = leafBaselines(pass.context, node, width) orelse return null;
             if (baselines.row_height <= 0) return null;
-            const row = baselines.row_height;
             var y = flow;
-            for (0..8) |_| {
-                const first = css_float.room(floats.current(), y + above, y + above + row, start, start + width);
-                if (!first.has_beside or first.width() + css_float.tolerance >= least) break;
-                y = (css_float.below(floats.current(), y + above, y + above + row) orelse break) - above;
+            while (true) {
+                const top = y + padding.top;
+                floats.asked.clearRetainingCapacity();
+                for (floats.current()) |area| {
+                    if (area.bottom > top) try floats.asked.append(pass.scratch.gpa, area.seenFrom(start, top, pass.scale));
+                }
+                if (try leafSizeAround(Error, pass.context, node, width, floats.asked.items)) |size| {
+                    rect.h = pass.flowExtent(c, size.h);
+                    return y;
+                }
+                y = (css_float.below(floats.current(), top, top + baselines.row_height) orelse return null) - padding.top;
             }
-            const top = y + above;
-            floats.asked.clearRetainingCapacity();
-            for (floats.current()) |area| {
-                if (area.bottom > top) try floats.asked.append(pass.scratch.gpa, area.seenFrom(start, top, pass.scale));
-            }
-            const size = (try leafSizeAround(Error, pass.context, node, width, floats.asked.items)) orelse return null;
-            rect.h = pass.flowExtent(c, size.h);
-            return y;
         }
 
         /// The extent down of element `c` whose content is `content` high,
