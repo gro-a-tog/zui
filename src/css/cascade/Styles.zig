@@ -3787,9 +3787,11 @@ fn restore(tape: *Tape, view: *View) bool {
         } else if (found) |index| {
             _ = tape.decors.orderedRemove(index);
         }
-        const values: Style.Records.Values = if (kept.extra == Kept.none) .{} else view.extras.items[kept.extra].records;
+        // Pointed at, not copied: a copy cleared or moved the whole of
+        // `Values` for each element, and each record that grows grew it.
+        const values: *const Style.Records.Values = if (kept.extra == Kept.none) &.{} else &view.extras.items[kept.extra].records;
         if (Style.Records.of(tape, saved.node).handed.direction != values.handed.direction) has_direction = true;
-        Style.restoreRecords(tape, saved.node, &values);
+        Style.restoreRecords(tape, saved.node, values);
     }
     if (has_direction) text_element.assignDirectionsFrom(tape, view.handed_direction);
     const had_any = view.saved.items.len != 0;

@@ -1889,18 +1889,20 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
     }
     // The clip of an element whose `display` is `none` keeps the pointer
     // out, and clips nothing that shows.
-    if (records.clip) |clip| if (clip.scroll == .none and result.display != .none) {
-        result.overflow_x = .hidden;
-        result.overflow_y = .hidden;
-    };
+    if (records.clip) |clip| {
+        if (clip.scroll == .none and result.display != .none) {
+            result.overflow_x = .hidden;
+            result.overflow_y = .hidden;
+        }
+        // The width of the bars that `Ui.styleScrollbar` asked of the clip.
+        if (clip.scrollbar != .auto) try result.set(arena, .scrollbar_width, .{ .scrollbar_width = clip.scrollbar });
+    }
     if (records.text_align) |text_align| result.text_align = text_align;
     if (records.inline_align) |found| result.vertical_align = found.vertical_align;
     if (records.handed.direction.unwrap()) |direction| result.text_direction = direction;
     const inline_bidi: ?text.bidi.UnicodeBidi = if (records.inline_align) |found| found.unicode_bidi else null;
     if (records.paragraph_bidi orelse inline_bidi) |unicode_bidi| result.unicode_bidi = unicode_bidi;
     if (records.handed.visibility.unwrap()) |visibility| try result.set(arena, .visibility, .{ .visibility = visibility });
-    // The width of the bars that `Ui.styleScrollbar` asked of the clip.
-    if (records.clip) |clip| if (clip.scrollbar != .auto) try result.set(arena, .scrollbar_width, .{ .scrollbar_width = clip.scrollbar });
 }
 
 /// The `vertical-align` that puts an element on its line where a cell's
