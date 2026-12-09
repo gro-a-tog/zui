@@ -187,20 +187,51 @@ pub const Class = struct {
         return result;
     }
 
+    /// The class with `over` put over it, as `with` puts it, with the
+    /// lengths group that a merge makes written into `arena`. A merge at
+    /// run time in `with` has nowhere to keep a new group, so where each
+    /// class holds a part of the group that the other leaves, it keeps
+    /// `over`'s alone; this keeps each part that `over` leaves unset, as a
+    /// merge in the compiler does.
+    pub fn withIn(class: Class, arena: Allocator, over: Class) Allocator.Error!Class {
+        var result = class.with(over);
+        const bottom = (class.box.lengths orelse return result) orelse return result;
+        if (over.box.lengths == null) return result;
+        const merged = mergedLengths(bottom.*, over.box, over.parts);
+        if (std.meta.eql(merged, style.Lengths{})) {
+            result.box.lengths = @as(?*const style.Lengths, null);
+            return result;
+        }
+        const made = try arena.create(style.Lengths);
+        made.* = merged;
+        result.box.lengths = made;
+        return result;
+    }
+
     /// The lengths group of `under` with each part that a field `over`
     /// sets taken from `over`'s group, or 0 where it holds none, so that a
     /// later size takes away what an earlier sum added, as the cascade
     /// takes each field on its own. A merge at run time keeps no new
     /// group, so there `over`'s group goes over `under`'s whole, as
-    /// `style.merge` puts a field.
+    /// `style.merge` puts a field, unless one of the two groups is the
+    /// merge already; `withIn` keeps the new group.
     inline fn mergeLengths(under: style.Partial(style.Box), over: style.Partial(style.Box), set: Parts) ??*const style.Lengths {
         const bottom = (under.lengths orelse return over.lengths) orelse return over.lengths;
         if (!@inComptime()) {
             const top = over.lengths orelse return under.lengths;
             return if (top == null and bottom.isLeftBy(over)) under.lengths else top;
         }
+        const merged = mergedLengths(bottom.*, over, set);
+        if (std.meta.eql(merged, style.Lengths{})) return @as(?*const style.Lengths, null);
+        const frozen = merged;
+        return &frozen;
+    }
+
+    /// The lengths `bottom` with each part that a field `over` sets taken
+    /// from `over`'s group, which `mergeLengths` and `withIn` keep.
+    fn mergedLengths(bottom: style.Lengths, over: style.Partial(style.Box), set: Parts) style.Lengths {
         const top = lengthsOf(over);
-        var merged = bottom.*;
+        var merged = bottom;
         if (over.width != null) merged.width = top.width;
         if (over.height != null) merged.height = top.height;
         if (over.inset != null) merged.inset = top.inset;
@@ -215,9 +246,7 @@ pub const Class = struct {
             const flex_parts: Parts = .initMany(&.{ .flex_grow, .flex_shrink, .flex_basis });
             if (set.contains(.flex_basis) or set.intersectWith(flex_parts).count() == 0) merged.basis = top.basis;
         }
-        if (std.meta.eql(merged, style.Lengths{})) return @as(?*const style.Lengths, null);
-        const frozen = merged;
-        return &frozen;
+        return merged;
     }
 
     /// The field `over` with the parts it does not set taken from `under`,
@@ -5809,6 +5838,9 @@ const Values = struct {
         if (flexible) {
             if (v.numericOf(css_values.Accepts.flex.nonNegative(), null)) |factor| return .{ .fr = @floatCast(factor.value) };
         }
+        // A calculation of a length and a percentage resolves against the
+        // container's content box once it is known (css-grid-2 §7.2.1).
+        if (v.calcSum()) |sum| return .{ .mixed = .{ .percent = @floatCast(sum.fraction), .px = @floatCast(sum.length) } };
         const numeric = v.numericOf(css_values.Accepts.length_percentage.nonNegative(), null) orelse return null;
         if (numeric.unit == .percent) return .{ .percent = @floatCast(numeric.value / 100) };
         return .{ .fixed = @floatCast(numeric.value) };
@@ -5834,6 +5866,7 @@ const Values = struct {
                 return switch (limit) {
                     .fixed => |pixels| .fitContent(.{ .fixed = pixels }),
                     .percent => |part| .fitContent(.{ .percent = part }),
+                    .mixed => |sum| .fitContent(.{ .mixed = sum }),
                     else => null,
                 };
             }
@@ -7785,3 +7818,59 @@ test "translate, rotate, scale and transform-box read into their longhands, each
     try std.testing.expectEqual(null, bad.scale);
     try std.testing.expectEqual(null, bad.transform_box);
 }
+
+test "a class merged at run time with withIn keeps each length the later class leaves unset, as a merge in the compiler does" {
+    const source =
+        \\.a { padding: 10%; width: calc(50% - 10px); min-height: calc(20% + 3px) }
+        \\.b { width: 100px }
+        \\.c { padding: 10% }
+        \\.d { width: calc(50% + 1px) }
+    ;
+    const app = comptime sheet(source);
+    var parsed = try Sheet.parse(std.testing.allocator, source, null);
+    defer parsed.deinit(std.testing.allocator);
+    var at_run_time = try compile(std.testing.allocator, &parsed);
+    defer at_run_time.deinit(std.testing.allocator);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const classes = at_run_time.classes;
+    for ([_][2]usize{ .{ 0, 1 }, .{ 2, 3 }, .{ 3, 2 } }, [_]Class{ comptime app.class("a").with(app.class("b")), comptime app.class("c").with(app.class("d")), comptime app.class("d").with(app.class("c")) }) |pair, in_compiler| {
+        const merged = try classes[pair[0]].class.withIn(arena.allocator(), classes[pair[1]].class);
+        try std.testing.expectEqual(lengthsOf(in_compiler.box), lengthsOf(merged.box));
+        try std.testing.expectEqual(in_compiler.box.width, merged.box.width);
+    }
+    // The size that `.b` sets takes away what `.a`'s sum added, and the
+    // share of the padding and the minimum stay.
+    const kept = lengthsOf((try classes[0].class.withIn(arena.allocator(), classes[1].class)).box);
+    try std.testing.expectEqual(0, kept.width);
+    try std.testing.expectEqual(geometry.Edges{ .top = 0.1, .right = 0.1, .bottom = 0.1, .left = 0.1 }, kept.padding);
+    try std.testing.expectEqual(3, kept.min_height);
+}
+
+test "a grid track's calc() of a length and a percentage resolves against the container's content box (css-grid-2 §7.2.1)" {
+    const app = comptime sheet(
+        \\.g { display: grid; grid-template-columns: calc(50% - 10px) minmax(calc(10% + 4px), 1fr) fit-content(calc(20% + 2px)) }
+    );
+    const columns = app.class("g").box.grid.?.?.columns;
+    try std.testing.expectEqualDeep(grid.TrackSize{ .breadth = .{ .mixed = .{ .percent = 0.5, .px = -10 } } }, columns[0].track);
+    try std.testing.expectEqualDeep(grid.TrackSize.minmax(.{ .mixed = .{ .percent = 0.1, .px = 4 } }, .{ .fr = 1 }), columns[1].track);
+    try std.testing.expectEqualDeep(grid.TrackSize.fitContent(.{ .mixed = .{ .percent = 0.2, .px = 2 } }), columns[2].track);
+
+    const Grid = struct {
+        pub const Props = struct {};
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const g = ui.open((style.Box{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 20 } }).with(comptime app.class("g").box));
+            defer ui.close(g);
+            for (0..3) |i| ui.close(ui.open(.{ .id = .index(i) }));
+        }
+    };
+    var harness: Harness = .init(std.testing.allocator, std.testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Grid, .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    // Half of 200 less 10, then the rest less the empty third track.
+    try std.testing.expectEqual(90, (try driver.find(.{ .id = .index(0) })).rect.w);
+    try std.testing.expectEqual(110, (try driver.find(.{ .id = .index(1) })).rect.w);
+}
+
+const Harness = @import("../testing.zig").Harness;
+const Ui = @import("../Ui.zig");
