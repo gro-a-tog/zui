@@ -211,3 +211,17 @@ const conic_sheet =
 test "a conic gradient in a border image turns with each slice, as the software renderer draws it" {
     try compareWindow(Row(&.{ "wheel", "stripes", "offset" }), conic_sheet, "conic", .{ .w = 420, .h = 240 });
 }
+
+const blend_sheet =
+    \\.multiply, .screen, .difference, .two, .rounded, .bare { width: 112px; height: 64px }
+    \\.multiply { background: linear-gradient(to right, #ff0000, #0000ff), #ffff00; background-blend-mode: multiply }
+    \\.screen { background-image: linear-gradient(#00ff00, #000000); background-color: #ff0000; background-blend-mode: screen }
+    \\.difference { background-image: linear-gradient(to right, #ffffff, #000000); background-color: #3366cc; background-blend-mode: difference }
+    \\.two { background-image: linear-gradient(to right, #ffffff, #000000), radial-gradient(circle, #ff0000, #0000ff); background-color: #222222; background-blend-mode: difference, screen }
+    \\.rounded { border-radius: 24px; background-image: linear-gradient(to bottom, #000000, #ffffff); background-color: #ff8800; background-blend-mode: overlay }
+    \\.bare { background-image: linear-gradient(to right, #ff0000, #00ff00), linear-gradient(to bottom, #ffffff, #0000ff); background-blend-mode: multiply, normal }
+;
+
+test "background layers that blend draw the same pixels as the software renderer draws them" {
+    try compareWindow(Row(&.{ "multiply", "screen", "difference", "two", "rounded", "bare" }), blend_sheet, "blend", .{ .w = 420, .h = 240 });
+}

@@ -2970,6 +2970,8 @@ fn appendEffect(
     }
     const has_layers = effect.backgrounds.len != 0;
     var quad: EffectQuad = .of(effect, has_inset, insets, scene.scale);
+    const layer_paint: LayerPaint = if (has_layers) .of(effect.backgrounds) else .plain;
+    quad.is_blended = layer_paint == .blended;
     const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas };
     const imaged: ?style.BorderImage = if (effect.images) |images| images.border else null;
     if (imaged) |border| quad.is_imaged = border_image.isReady(pictures, border);
@@ -2991,10 +2993,11 @@ fn appendEffect(
         appendSides(records, rect, look, effect, false);
     }
     if (has_layers) {
-        const painted = if (isClippedToText(effect.backgrounds))
-            try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, boxes, effect.backgrounds, look.background)
-        else
-            try layers.append(gpa, records, pictures, boxes, effect.backgrounds);
+        const painted = switch (layer_paint) {
+            .plain => try layers.append(gpa, records, pictures, boxes, effect.backgrounds),
+            .clipped_to_text => try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, boxes, effect.backgrounds, look.background),
+            .blended => try appendBlended(scene, gpa, segment, index, pictures, boxes, effect.backgrounds, look.background),
+        };
         if (painted) |layer_rect| {
             drawn = if (drawn) |inside| hull(inside, layer_rect) else layer_rect;
         }
@@ -3047,13 +3050,85 @@ fn appendEffect(
     return drawn;
 }
 
-/// Whether a layer of `backgrounds` clips to the text, as
-/// css-backgrounds-4 §background-clip's `text` does.
-fn isClippedToText(backgrounds: []const style.Background) bool {
-    for (backgrounds) |layer| {
-        if (layer.clip == .text) return true;
+/// How paint draws an element's background layers, which one walk of them
+/// finds.
+const LayerPaint = enum {
+    /// Each over the ones under it, as `layers.append` draws them.
+    plain,
+    /// A layer clips to the text, as css-backgrounds-4 §background-clip's
+    /// `text` does, and `appendClippedToText` draws them, each layer
+    /// normally.
+    clipped_to_text,
+    /// A layer blends with the layers and the color under it, as
+    /// compositing-1 §background-blend-mode says, and `appendBlended` draws
+    /// them.
+    blended,
+
+    fn of(backgrounds: []const style.Background) LayerPaint {
+        var blends = false;
+        for (backgrounds) |layer| {
+            if (layer.clip == .text) return .clipped_to_text;
+            blends = blends or layer.blend != .normal;
+        }
+        return if (blends) .blended else .plain;
     }
-    return false;
+};
+
+/// Appends the layers `backgrounds` of an element, painted in `boxes`, from
+/// the last to the first, as compositing-1 §background-blend-mode blends
+/// them: in an effect group whose texture starts clear, so that they blend
+/// with the element's background color `color` and with each other and
+/// not with what lies behind the element, with the color at the bottom,
+/// clipped as the bottom layer is, and each layer of an image whose blend
+/// mode is not `normal` in a group of its own that blends with what the color and the
+/// layers under it drew. `index` is the segment's index among the scene's
+/// segments, as `appendClippedToText` takes it. Returns a rectangle that
+/// holds what the records draw, or null. Out of line, as few elements
+/// blend their layers.
+noinline fn appendBlended(
+    scene: *Scene,
+    gpa: Allocator,
+    segment: *Segment,
+    index: u32,
+    pictures: layers.Pictures,
+    boxes: layers.Boxes,
+    backgrounds: []const style.Background,
+    color: Color,
+) Allocator.Error!?Rect {
+    const records = &segment.records;
+    if (scene.effects.items.len <= index) try scene.effects.appendNTimes(gpa, .{}, index + 1 - scene.effects.items.len);
+    const groups = &scene.effects.items[index].groups;
+    const box = boxes.border;
+    try groups.append(gpa, .{ .box = box, .radii = .{} });
+    const outer: u32 = @intCast(groups.items.len - 1);
+    // Not `ensureUnusedCapacity`, which `paintText` calls for every text:
+    // a second caller kept LLVM from inlining it there.
+    try records.ensureTotalCapacity(gpa, records.items.len + 2);
+    records.appendAssumeCapacity(.group(outer, box, .open));
+    var drawn: ?Rect = null;
+    const bottom = backgrounds[backgrounds.len - 1].clip;
+    if (color.a != 0) {
+        const painted = boxes.clipOf(bottom);
+        records.appendAssumeCapacity(.quad(.{ .rect = painted, .background = color, .corner_radii = boxes.radiiOf(bottom) }));
+        drawn = painted;
+    }
+    var i = backgrounds.len;
+    while (i > 0) {
+        i -= 1;
+        const layer = backgrounds[i];
+        // A layer of `none` draws nothing to blend.
+        if (layer.blend == .normal or layer.image == .none) {
+            if (try layers.appendLayer(gpa, records, pictures, boxes, layer)) |rect| drawn = if (drawn) |inside| hull(inside, rect) else rect;
+            continue;
+        }
+        try groups.append(gpa, .{ .box = box, .radii = .{}, .blend = layer.blend });
+        const group: u32 = @intCast(groups.items.len - 1);
+        try records.append(gpa, .group(group, box, .open));
+        if (try layers.appendLayer(gpa, records, pictures, boxes, layer)) |rect| drawn = if (drawn) |inside| hull(inside, rect) else rect;
+        try records.append(gpa, .group(group, box, .close));
+    }
+    try records.append(gpa, .group(outer, box, .close));
+    return drawn;
 }
 
 /// Appends the layers `backgrounds` of element `n` of `tape`, painted in
@@ -3190,6 +3265,9 @@ pub const EffectQuad = struct {
     has_inset: bool,
     /// Whether a border image draws in place of the border's styles.
     is_imaged: bool = false,
+    /// Whether a layer blends with those under it, so that the color
+    /// paints in the group of the layers, as `appendBlended` draws it.
+    is_blended: bool = false,
     /// The element's layout padding, which holds its border.
     insets: geometry.Edges,
     scale: f32,
@@ -3238,8 +3316,9 @@ pub const EffectQuad = struct {
         var drawn: Record.Quad = .{
             .rect = rect,
             // A color clipped to the text paints in the group of the
-            // layers that are, as `appendClippedToText` draws it.
-            .background = if (quad.clip == .text) .transparent else look.background,
+            // layers that are, as `appendClippedToText` draws it, and so
+            // does a color that layers blend with.
+            .background = if (quad.clip == .text or quad.is_blended) .transparent else look.background,
             .border_color = if (border_apart or quad.is_imaged) .transparent else look.border_color,
             .border_widths = if (quad.clip != null) .{} else look.border_widths,
             .corner_radii = look.radius,
@@ -6660,4 +6739,56 @@ test "a sheet's image-rendering draws a picture's records by nearest texels" {
     }
     try testing.expectEqual(3, count);
     try testing.expectEqualSlices(bool, &.{ true, true, false }, &nearest);
+}
+
+/// One element 40 by 20 that the sheet names `swatch`.
+const Swatch = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Swatch, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(page);
+        const swatch = ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .classes = &.{.named("swatch")} });
+        ui.close(swatch);
+    }
+};
+
+test "a layer that blends paints in a group of its own inside a group that holds the color, and the element's quad leaves the color to it" {
+    const gpa = testing.allocator;
+    const Harness = @import("testing.zig").Harness;
+    var harness: Harness = .init(gpa, testing.io, .{});
+    defer harness.deinit();
+    const sheet = ".swatch { background: linear-gradient(to right, #ff0000, #0000ff), #ffff00; background-blend-mode: multiply }";
+    const driver = try harness.openWindow(Swatch, .{}, .{ .size = .{ .w = 100, .h = 40 }, .sheet = sheet });
+    const records = try driver.records(gpa);
+    defer gpa.free(records);
+    var first: ?usize = null;
+    for (records, 0..) |record, i| {
+        if (record.groupOf() != null) {
+            first = i;
+            break;
+        }
+        // The element's own quad, if it draws one, shows no color.
+        if (record.kind == .quad) try testing.expectEqual(0, record.color.a);
+    }
+    const at = first.?;
+    const groups = driver.window.core.scene.effects.items[0].groups.items;
+    const outer = records[at].groupOf().?;
+    try testing.expectEqual(.open, outer.part);
+    try testing.expectEqual(.normal, groups[outer.index].blend);
+    // The color, clipped as the bottom layer is, to the border box.
+    try testing.expectEqual(Record.Kind.quad, records[at + 1].kind);
+    try testing.expectEqual(Color.rgb(0xffff00), records[at + 1].color);
+    try testing.expectEqual(Rect{ .x = 10, .y = 10, .w = 40, .h = 20 }, records[at + 1].rect);
+    const inner = records[at + 2].groupOf().?;
+    try testing.expectEqual(.open, inner.part);
+    try testing.expectEqual(.multiply, groups[inner.index].blend);
+    var ramps: usize = 0;
+    var i = at + 3;
+    while (records[i].groupOf() == null) : (i += 1) ramps += 1;
+    try testing.expect(ramps != 0);
+    try testing.expectEqual(inner.index, records[i].groupOf().?.index);
+    try testing.expectEqual(.close, records[i].groupOf().?.part);
+    try testing.expectEqual(outer.index, records[i + 1].groupOf().?.index);
+    try testing.expectEqual(.close, records[i + 1].groupOf().?.part);
 }
