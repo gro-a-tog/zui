@@ -13,8 +13,8 @@
 //! may be a list item, and `Ui` declares it a marker, which the cascade
 //! hides where the element's `display` turns out to be another.
 //!
-//! An entry inside `@scope`, or whose selector holds a part that matches
-//! nothing, is not filed, and makes no box.
+//! An entry whose selector holds a part that matches nothing is not filed,
+//! and makes no box, nor one inside an `@scope` that matches no element.
 //!
 //! Modelled on `Index`, and so on std/zig/Ast.zig: one list built by `init`
 //! and freed by `deinit`, sorted by key, whose runs for one key
@@ -69,7 +69,7 @@ pub fn init(gpa: Allocator, index: *const Index) Allocator.Error!Generated {
     for (index.entries, 0..) |entry, i| {
         const complex = index.complexes[entry.selector];
         const generated = complex.generates orelse continue;
-        if (complex.is_never or scoped[entry.rule]) continue;
+        if (complex.is_never or isOutOfScope(index, scoped, entry.rule)) continue;
         const subject = index.compounds[complex.compounds.end - 1];
         try filings.append(gpa, .{ .key = keyOf(index, subject.start, subject.end - 1), .entry = @intCast(i), .generated = generated });
     }
@@ -117,7 +117,7 @@ fn itemFilings(gpa: Allocator, index: *const Index, scoped: []const bool) Alloca
     var filings: std.ArrayList(Filing) = .empty;
     defer filings.deinit(gpa);
     for (index.entries, 0..) |entry, i| {
-        if (!makes[entry.rule] or scoped[entry.rule]) continue;
+        if (!makes[entry.rule] or isOutOfScope(index, scoped, entry.rule)) continue;
         const complex = index.complexes[entry.selector];
         if (complex.is_never or complex.generates != null or complex.typographic != null) continue;
         const subject = index.compounds[complex.compounds.end - 1];
@@ -248,6 +248,15 @@ pub fn scopedRules(gpa: Allocator, index: *const Index) Allocator.Error![]bool {
         if (rule.kind == .at and rule.at == .scope) @memset(scoped[i + 1 .. rule.end], true);
     }
     return scoped;
+}
+
+/// Whether rule `rule`, which `scoped` says is inside `@scope` or not,
+/// stands in no scope that can match, as `Index` files no element's entry
+/// of such a rule.
+fn isOutOfScope(index: *const Index, scoped: []const bool, rule: u32) bool {
+    if (!scoped[rule]) return false;
+    const in_scope = index.scopeOf(rule);
+    return in_scope == Index.none or index.scopes[in_scope].is_invalid;
 }
 
 fn hasName(attributes: []const Tape.Attribute, name: Tape.Attribute.Name) bool {

@@ -1898,7 +1898,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 .is_item = computed.display == .list_item,
                 .has_box = computed.display != .none,
                 .use = use,
-            });
+            }, &subject);
             pointer = shared.pointer;
             if (is_styled) {
                 looks = shared.styled.looks;
@@ -2135,8 +2135,9 @@ fn styleGenerated(
     if (up.failure) |err| return err;
     slot.styled.looks = null;
     slot.styled.follows = conditional;
-    var made: GeneratedStyle = .{ .shared = slot, .content = styles.generated.contentOf(&styles.rules, slot.applicable.items) };
-    if (which == .marker) made = try styles.styleMarker(core, element, parent, slot);
+    const owner: Rules.Subject = .{ .core = core, .element = .{ .view = element.view, .node = parent } };
+    var made: GeneratedStyle = .{ .shared = slot, .content = styles.generated.contentOf(&styles.rules, slot.applicable.items, &owner) };
+    if (which == .marker) made = try styles.styleMarker(core, element, parent, slot, &owner);
     switch (made.content) {
         .none, .normal => if (made.use == .none) {
             slot.styled.computed.display = .none;
@@ -2159,10 +2160,10 @@ fn styleGenerated(
 /// an atomic inline that layout hangs before the first line, and an inside
 /// one the first inline box of that line (css-lists-3 §3.4). Out of line,
 /// as few sheets make a list item.
-noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Element, parent: u32, slot: *Sharing.Shared) Allocator.Error!GeneratedStyle {
+noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, owner: *const Rules.Subject) Allocator.Error!GeneratedStyle {
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (!styles.counters.isItem(element.view, parent)) return made;
-    made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items) orelse .normal;
+    made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items, owner) orelse .normal;
     const item: tree.Element = .{ .view = element.view, .node = parent };
     const marker = styles.counters.markerOf(styles, core, item, slot.applicable.items);
     if (made.content == .normal) {
@@ -2692,7 +2693,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         .is_item = styled.computed.display == .list_item,
         .has_box = styled.computed.display != .none,
         .use = use,
-    });
+    }, &subject);
     // The transitions the element's new values call for start as a body's
     // change starts them.
     try styles.setMotions(core, row, node, try styles.motions.resolve(gpa, &styles.rules, applicable, &subject));

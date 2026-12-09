@@ -487,20 +487,23 @@ fn orderSkipped(d: u32, skipped: Rules.Skipped) std.math.Order {
 
 /// The `content` of the declaration that wins among those of the rules of
 /// `entries`, ranked as `Rules` ranks the declarations of an entry, or
-/// `none` where no rule sets it.
-pub fn contentOf(generated: *const Generated, rules: *const Rules, entries: []const u32) Content {
-    return generated.winnerOf(rules, entries) orelse .none;
+/// `none` where no rule sets it. `subject` is the element the box belongs
+/// to, from which an entry inside `@scope` ranks by the proximity of its
+/// scoping root, as `Rules.ranksAt` gives it.
+pub fn contentOf(generated: *const Generated, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) Content {
+    return generated.winnerOf(rules, entries, subject) orelse .none;
 }
 
 /// The `content` of the declaration that wins among those of the rules of
 /// `entries`, or null where no rule sets it, which on a marker is
 /// `normal`.
-pub fn winnerOf(generated: *const Generated, rules: *const Rules, entries: []const u32) ?Content {
+pub fn winnerOf(generated: *const Generated, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) ?Content {
     var best: ?Content = null;
     var best_rank: u64 = 0;
     for (entries) |entry| {
         const run = generated.runs[rules.index.entries[entry].rule];
-        const ranks = rules.ranks[entry];
+        if (run.len() == 0) continue;
+        const ranks = rules.ranksAt(entry, subject);
         for (generated.declarations[run.start..run.end]) |declaration| {
             var rank = if (declaration.is_important) ranks.important else ranks.normal;
             rank.order = declaration.order;
@@ -710,4 +713,37 @@ test "a text written after a child whose ::after box holds a text keeps its own 
     while (child < nodes.items(.end)[outer]) : (child = nodes.items(.end)[child]) last = child;
     try testing.expectEqual(Tape.Kind.text, nodes.items(.kind)[last]);
     try testing.expectEqualStrings("after", tape.textBytes(tape.texts.items[nodes.items(.payload)[last]]));
+}
+
+/// The text of the box `which` of the element named `id` of the root view.
+fn shownBy(window: *const @import("../../testing.zig").Window, id: Tape.Id, which: Tape.Generated) []const u8 {
+    const tape = &window.core.views.items(.tape)[0];
+    const nodes = tape.nodes.slice();
+    const box = Tape.generatedBoxes(nodes, examples.find(window, id))[@backingInt(which)].?;
+    return tape.textBytes(tape.texts.items[nodes.items(.payload)[box + 1]]);
+}
+
+test "the nearer @scope root decides the content of ::before and ::after, though its rule comes first (css-cascade-6 §cascade-proximity)" {
+    const box: examples.Element = .{ .box = .{ .classes = examples.classes(&.{"box"}) } };
+    const root: examples.Element = .{ .children = &.{
+        .{ .box = .{ .classes = examples.classes(&.{"light"}) }, .children = &.{
+            .{ .box = .{ .classes = examples.classes(&.{"dark"}) }, .children = &.{
+                .{ .box = .{ .id = .named("in-dark"), .classes = box.box.classes } },
+            } },
+        } },
+        .{ .box = .{ .classes = examples.classes(&.{"dark"}) }, .children = &.{
+            .{ .box = .{ .classes = examples.classes(&.{"light"}) }, .children = &.{
+                .{ .box = .{ .id = .named("in-light"), .classes = box.box.classes } },
+            } },
+        } },
+    } };
+    var window = try examples.open(&root,
+        \\@scope (.dark) { .box::before { content: "dark" } .box::after { content: "D" } }
+        \\@scope (.light) { .box::before { content: "light" } .box::after { content: "L" } }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("dark", shownBy(&window, .named("in-dark"), .before));
+    try testing.expectEqualStrings("D", shownBy(&window, .named("in-dark"), .after));
+    try testing.expectEqualStrings("light", shownBy(&window, .named("in-light"), .before));
+    try testing.expectEqualStrings("L", shownBy(&window, .named("in-light"), .after));
 }
