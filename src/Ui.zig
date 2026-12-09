@@ -1427,9 +1427,7 @@ fn appendImage(ui: *Ui, source: images.Source, box: style.Box, look: images.Look
             .fit = look.fit,
             .position = look.position,
             .tint = look.tint,
-            .width = box.width,
-            .height = box.height,
-            .natural = .{ .w = @floatFromInt(picture.width), .h = @floatFromInt(picture.height) },
+            .left = .{ .width = box.width == .fit or box.width.isIntrinsic(), .height = box.height == .fit or box.height.isIntrinsic() },
         };
     }
     return .shown;

@@ -134,6 +134,7 @@ const system_colors = @import("../system_colors.zig");
 const css_color = @import("../color.zig");
 const geometry = @import("../../geometry.zig");
 const hit = @import("../../hit.zig");
+const images = @import("../../image.zig");
 const inherit = @import("../../inherit.zig");
 const position = @import("../../layout/position.zig");
 const text_element = @import("../../text/element.zig");
@@ -2008,21 +2009,23 @@ noinline fn followFirsts(
 }
 
 /// Sizes the element of a picture whose style the cascade computed as
-/// `computed`: each side the sheet set, and the side the body gave it for
-/// each it did not, with what those leave to the content sized by the
-/// picture `picture` as `Ui.image` sizes it, so that a side the sheet sets
+/// `computed`: each side the sheet set, and for each it did not, the side
+/// the body gave it, which `layout` holds, or the picture's size where the
+/// body left that side to it, as `left` says, so that a side the sheet sets
 /// takes the other along by the picture's ratio, as CSS 2.2 §10.3.2 and
-/// §10.6.2 size a replaced element whose other side is `auto`.
-fn sizePicture(computed: *Style, picture: Tape.Image) void {
-    if (picture.natural.w <= 0 or picture.natural.h <= 0) return;
+/// §10.6.2 size a replaced element whose other side is `auto`. A side the
+/// body left to the picture within limits takes the picture's size with
+/// none, since the tape keeps no limits for it.
+fn sizePicture(computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture) void {
+    if (picture.state != .ready or picture.width == 0 or picture.height == 0) return;
     var box: style.Box = .{};
-    box.width = if (computed.hasAgentValue(.width)) picture.width else computed.width;
-    box.height = if (computed.hasAgentValue(.height)) picture.height else computed.height;
+    box.width = if (!computed.hasAgentValue(.width)) computed.width else if (left.width) .auto else layout.width;
+    box.height = if (!computed.hasAgentValue(.height)) computed.height else if (left.height) .auto else layout.height;
     box.padding = computed.padding;
     box.border.widths = computed.border_widths;
     box.box_sizing = computed.box_sizing;
     box.aspect_ratio = computed.aspect_ratio;
-    const sized = Ui.imageBox(box, picture.natural.w, picture.natural.h);
+    const sized = Ui.imageBox(box, @floatFromInt(picture.width), @floatFromInt(picture.height));
     computed.width = sized.width;
     computed.height = sized.height;
     computed.aspect_ratio = sized.aspect_ratio;
@@ -2080,7 +2083,7 @@ fn shareOrCascade(
     // The size the body gave a picture is a hint, which any declaration
     // of the sheet wins over, as css-cascade-5 §preshint ranks the
     // presentational hints of HTML below the author's declarations.
-    const picture: ?Tape.Image = if (declared.decor) |decor| decor.image else null;
+    const picture: ?*const Tape.Image = if (declared.decor) |*decor| (if (decor.image) |*shown| shown else null) else null;
     if (picture != null) {
         slot.declared.width = Style.agent.width;
         slot.declared.height = Style.agent.height;
@@ -2094,7 +2097,7 @@ fn shareOrCascade(
     }
     const applicable = try styles.styleOne(core, entries, conditional, now, has_view_inside, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
-    if (picture) |shown| sizePicture(&slot.styled.computed, shown);
+    if (picture) |shown| sizePicture(&slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture]);
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&slot.styled.computed, &up);
     slot.applicable.clearRetainingCapacity();
