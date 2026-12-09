@@ -161,6 +161,75 @@ float coverage(vec2 from_corner, vec2 corner_radii, vec2 half_size, float limit)
     return along.x * along.y;
 }
 
+// The direction of corner `corner`, top-left, top-right, bottom-right or
+// bottom-left from 0, from a rectangle's center.
+vec2 cornerSign(int corner) {
+    return vec2(corner == 1 || corner == 2 ? 1.0 : -1.0, corner >= 2 ? 1.0 : -1.0);
+}
+
+// The factor `fitInner` scales a side's two radii by: one, or the side over
+// their sum where that is longer.
+float sideFactor(float side, float sum) {
+    return sum > side ? max(side, 0.0) / sum : 1.0;
+}
+
+// The radii across, `rx`, and down, `ry`, of the corners of what a border
+// of `widths` surrounds, a rectangle of `size`: each outer radius of
+// `radii` less the two widths that meet at its corner, all scaled together
+// where they overlap along a side, as `fitEllipses` in
+// `software/Renderer.zig` scales them.
+void fitInner(vec4 radii, vec4 widths, vec2 size, out vec4 rx, out vec4 ry) {
+    rx = max(radii - widths.wyyw, 0.0);
+    ry = max(radii - widths.xxzz, 0.0);
+    float factor = min(min(sideFactor(size.x, rx.x + rx.y), sideFactor(size.y, ry.y + ry.z)), min(sideFactor(size.x, rx.z + rx.w), sideFactor(size.y, ry.w + ry.x)));
+    if (factor < 1.0) {
+        rx *= factor;
+        ry *= factor;
+    }
+}
+
+// The share of a pixel that a rectangle of `half_size` covers at `p` from
+// its center, with each corner's radii across in `rx` and down in `ry`, as
+// `coverageNear` in `software/Renderer.zig` measures it: each of the
+// corner of its quarter and the two beside that one whose curve's box
+// holds the pixel cuts it, the deepest cut counting, and the edges are the
+// rectangle's own. Where only the quarter's own corner holds it, it is
+// `coverage`.
+float coverageNear(vec2 p, vec2 half_size, vec4 rx, vec4 ry, float limit) {
+    vec2 edges = abs(p) - half_size;
+    float distance = max(edges.x, edges.y);
+    bool is_curved = false;
+    bool is_left = p.x < 0.0;
+    bool is_top = p.y < 0.0;
+    int near[3] = int[3](
+        is_top ? (is_left ? 0 : 1) : (is_left ? 3 : 2),
+        !is_top ? (is_left ? 0 : 1) : (is_left ? 3 : 2),
+        is_top ? (!is_left ? 0 : 1) : (!is_left ? 3 : 2));
+    for (int i = 0; i < 3; i++) {
+        int corner = near[i];
+        vec2 r = vec2(rx[corner], ry[corner]);
+        vec2 from_arc_center = cornerSign(corner) * p - half_size + r;
+        if (!(min(r.x, r.y) > 0.0 && min(from_arc_center.x, from_arc_center.y) > 0.0)) continue;
+        float k0 = length(from_arc_center / r);
+        float k1 = length(from_arc_center / (r * r));
+        distance = max(distance, k0 * (k0 - 1.0) / k1);
+        is_curved = true;
+    }
+    if (is_curved) return clamp(0.5 - distance, 0.0, limit);
+    vec2 along = clamp(0.5 - edges, vec2(0.0), clamp(2.0 * half_size, 0.0, 1.0));
+    return along.x * along.y;
+}
+
+// `coverageNear` of what a border of `widths` surrounds, a rectangle of
+// `half_size`, at `p` from its center, with its corners as `fitInner` takes
+// them from the outer `radii`.
+float innerCoverage(vec2 p, vec2 half_size, vec4 radii, vec4 widths, float limit) {
+    vec4 rx;
+    vec4 ry;
+    fitInner(radii, widths, 2.0 * half_size, rx, ry);
+    return coverageNear(p, half_size, rx, ry, limit);
+}
+
 // The signed distance from a pixel's center to the edge of a rectangle
 // with rounded corners, negative inside, from the terms of `coverage`.
 float edgeDistance(vec2 from_corner, vec2 corner_radii) {
@@ -661,7 +730,7 @@ void main() {
         } else {
             covered = is_projective
                 ? coverageInPlane(from_outer, outer.zw, cornerRadius(from_outer), dx, dy)
-                : coverage(abs(from_outer) - outer.zw, vec2(cornerRadius(from_outer)), outer.zw, limits.x);
+                : coverageNear(from_outer, outer.zw, radii, radii, limits.x);
         }
         uint shape = flags & 3u;
         bool repeating = (flags & 4u) != 0u;
@@ -692,7 +761,7 @@ void main() {
         vec2 from_outer = at_pixel - outer.xy;
         float outer_coverage = is_projective
             ? coverageInPlane(from_outer, outer.zw, cornerRadius(from_outer), dx, dy)
-            : coverage(abs(from_outer) - outer.zw, vec2(cornerRadius(from_outer)), outer.zw, limits.x);
+            : coverageNear(from_outer, outer.zw, radii, radii, limits.x);
 
         // What the border surrounds: the rectangle moved in by the width of
         // each side, with each corner's radius less the two widths that
@@ -704,7 +773,7 @@ void main() {
             from_inner.y < 0.0 ? widths.x : widths.z);
         float inner_coverage = min(outer_coverage, is_projective
             ? coverageInPlane(from_inner, inner.zw, max(cornerRadius(from_inner) - max(width_at.x, width_at.y), 0.0), dx, dy)
-            : coverage(abs(from_inner) - inner.zw, max(cornerRadius(from_inner) - width_at, 0.0), inner.zw, limits.y));
+            : innerCoverage(from_inner, inner.zw, radii, widths, limits.y));
 
         vec4 background = fill;
         vec4 border = band;
@@ -735,7 +804,7 @@ void main() {
         vec2 from_box = at_pixel - texel_bounds.xy;
         float box_coverage = is_projective
             ? coverageInPlane(from_box, texel_bounds.zw, cornerOf(fill_end, from_box), dx, dy)
-            : coverage(abs(from_box) - texel_bounds.zw, vec2(cornerOf(fill_end, from_box)), texel_bounds.zw, band.x);
+            : coverageNear(from_box, texel_bounds.zw, fill_end, fill_end, band.x);
         vec2 padding_center = texel_bounds.xy + vec2(band_end.w - band_end.y, band_end.x - band_end.z) * 0.5;
         vec2 padding_half = texel_bounds.zw - vec2(band_end.w + band_end.y, band_end.x + band_end.z) * 0.5;
         vec2 from_padding = at_pixel - padding_center;
@@ -744,7 +813,7 @@ void main() {
             from_padding.y < 0.0 ? band_end.x : band_end.z);
         float inside = min(box_coverage, is_projective
             ? coverageInPlane(from_padding, padding_half, max(cornerOf(fill_end, from_padding) - max(width_at.x, width_at.y), 0.0), dx, dy)
-            : coverage(abs(from_padding) - padding_half, max(vec2(cornerOf(fill_end, from_padding)) - width_at, 0.0), padding_half, band.y));
+            : innerCoverage(from_padding, padding_half, fill_end, band_end, band.y));
         float hole;
         if (layer > 0.5) {
             hole = blurredAlpha(at_pixel);
@@ -752,7 +821,7 @@ void main() {
             vec2 from_hole = at_pixel - outer.xy;
             hole = is_projective
                 ? coverageInPlane(from_hole, outer.zw, cornerRadius(from_hole), dx, dy)
-                : coverage(abs(from_hole) - outer.zw, vec2(cornerRadius(from_hole)), outer.zw, limits.x);
+                : coverageNear(from_hole, outer.zw, radii, radii, limits.x);
         }
         pixel = fill * (inside * (1.0 - hole));
     } else {
@@ -774,7 +843,7 @@ void main() {
                 vec2 from_outer = at_pixel - outer.xy;
                 pixel *= is_projective
                     ? coverageInPlane(from_outer, outer.zw, cornerRadius(from_outer), dx, dy)
-                    : coverage(abs(from_outer) - outer.zw, vec2(cornerRadius(from_outer)), outer.zw, limits.x);
+                    : coverageNear(from_outer, outer.zw, radii, radii, limits.x);
             }
         }
     }

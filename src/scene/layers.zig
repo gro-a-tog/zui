@@ -71,7 +71,9 @@ pub const Boxes = struct {
             .border = rect,
             .padding = inset(rect, widths),
             .content = inset(rect, insets),
-            .radii = radii,
+            // The corners of the inner boxes lose the widths from the
+            // radii a renderer draws the border box with.
+            .radii = scene.fitCorners(radii, .{ .w = rect.w, .h = rect.h }),
             .widths = widths,
             .padding_widths = padding_widths,
             .border_clip = rect,
@@ -403,24 +405,25 @@ pub const Piece = struct {
 /// at the box's middle between each two corners it reaches, and each piece
 /// is cut by the corner it reaches, as `Record.Ramp.Cut` says.
 pub fn piecesOf(shown: Rect, painted: Rect, radii: geometry.Corners, out: *[4]Piece) []Piece {
-    // A renderer rounds the box's own quad no more than half its shorter
-    // side, and the layers follow that curve.
-    const largest = @min(painted.w, painted.h) / 2;
-    const r: [4]f32 = .{ @min(radii.top_left, largest), @min(radii.top_right, largest), @min(radii.bottom_right, largest), @min(radii.bottom_left, largest) };
+    // A renderer scales the radii of the box's own quad where they overlap
+    // along a side, and the layers follow the curves it draws.
+    const r = scene.fitRadii(.{ radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left }, painted.w, painted.h);
     const reached = reachedCorners(shown, painted, r);
     const left = shown.x <= painted.x + 0.01;
     const top = shown.y <= painted.y + 0.01;
     const right = shown.x + shown.w >= painted.x + painted.w - 0.01;
     const bottom = shown.y + shown.h >= painted.y + painted.h - 0.01;
     const shares: [4]bool = .{ top and left, top and right, bottom and right, bottom and left };
-    const fits = @min(shown.w, shown.h) / 2;
     var is_whole = true;
     var own: [4]f32 = @splat(0);
     for (reached, shares, r, &own) |is_reached, is_shared, radius, *corner| {
         if (!is_reached) continue;
-        if (!is_shared or radius > fits) is_whole = false;
+        if (!is_shared) is_whole = false;
         corner.* = radius;
     }
+    // The tile's own quad holds the box's curves where a renderer draws
+    // them as large on the tile as on the box.
+    if (is_whole and !scene.isFitted(own, shown.w, shown.h)) is_whole = false;
     if (is_whole) {
         out[0] = .{ .rect = shown, .radii = .{ .top_left = own[0], .top_right = own[1], .bottom_right = own[2], .bottom_left = own[3] } };
         return out[0..1];
@@ -428,8 +431,10 @@ pub fn piecesOf(shown: Rect, painted: Rect, radii: geometry.Corners, out: *[4]Pi
 
     const split_x = (reached[0] or reached[3]) and (reached[1] or reached[2]);
     const split_y = (reached[0] or reached[1]) and (reached[2] or reached[3]);
-    const middle_x = painted.x + painted.w / 2;
-    const middle_y = painted.y + painted.h / 2;
+    // The middle lies between the curves of every two corners, unless one
+    // is rounder than half a side: then the cut moves to lie past it.
+    const middle_x = between(painted.x + painted.w / 2, painted.x + @max(r[0], r[3]), painted.x + painted.w - @max(r[1], r[2]));
+    const middle_y = between(painted.y + painted.h / 2, painted.y + @max(r[0], r[1]), painted.y + painted.h - @max(r[2], r[3]));
     const columns: [2][2]f32 = if (split_x) .{ .{ shown.x, middle_x }, .{ middle_x, shown.x + shown.w } } else .{ .{ shown.x, shown.x + shown.w }, undefined };
     const rows: [2][2]f32 = if (split_y) .{ .{ shown.y, middle_y }, .{ middle_y, shown.y + shown.h } } else .{ .{ shown.y, shown.y + shown.h }, undefined };
     var count: usize = 0;
@@ -460,6 +465,13 @@ pub fn piecesOf(shown: Rect, painted: Rect, radii: geometry.Corners, out: *[4]Pi
         }
     }
     return out[0..count];
+}
+
+/// `middle` moved to lie from `low` to `high`, or left where those leave no
+/// room.
+fn between(middle: f32, low: f32, high: f32) f32 {
+    if (low > high) return middle;
+    return std.math.clamp(middle, low, high);
 }
 
 /// Which corners of `painted`, whose radii are `r`, `rect` reaches into:

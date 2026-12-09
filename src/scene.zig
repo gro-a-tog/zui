@@ -681,6 +681,52 @@ comptime {
     std.debug.assert(@offsetOf(Record, "end_color") == 44);
 }
 
+/// The radii `radii`, top-left, top-right, bottom-right and bottom-left, of
+/// a box `w` wide and `h` high, each scaled by the factor css-backgrounds-3
+/// §corner-overlap gives where the radii at the two ends of a side add up
+/// to more than the side: the least of each side over that sum, so that no
+/// two curves along a side overlap. A corner here has one radius, which
+/// counts along both of its sides. Both renderers scale a record's radii
+/// so, and paint follows the curves they draw. A pure function of its
+/// values, as `std.math.clamp` is.
+pub fn fitRadii(radii: [4]f32, w: f32, h: f32) [4]f32 {
+    const r: Radii = radii;
+    const sums = sidesOf(r);
+    const lengths = lengthsOf(w, h);
+    if (@reduce(.And, sums <= lengths)) return radii;
+    const ones: Radii = @splat(1);
+    const factor = @reduce(.Min, @select(f32, sums > lengths, lengths / sums, ones));
+    return r * @as(Radii, @splat(factor));
+}
+
+/// Whether `fitRadii` leaves the radii `radii` of a box `w` wide and `h`
+/// high as they are.
+pub fn isFitted(radii: [4]f32, w: f32, h: f32) bool {
+    return @reduce(.And, sidesOf(radii) <= lengthsOf(w, h));
+}
+
+/// `fitRadii` for the corners of a box of `size`.
+pub fn fitCorners(corners: geometry.Corners, size: Size) geometry.Corners {
+    const fitted = fitRadii(.{ corners.top_left, corners.top_right, corners.bottom_right, corners.bottom_left }, size.w, size.h);
+    return .{ .top_left = fitted[0], .top_right = fitted[1], .bottom_right = fitted[2], .bottom_left = fitted[3] };
+}
+
+/// Four radii in the order of `fitRadii`, or four lengths that go with
+/// them, one to a lane.
+const Radii = @Vector(4, f32);
+
+/// The lengths of the top, the right, the bottom and the left side of a box
+/// `w` wide and `h` high, none less than zero.
+fn lengthsOf(w: f32, h: f32) Radii {
+    return @max(Radii{ w, h, w, h }, @as(Radii, @splat(0)));
+}
+
+/// The sum of the radii at the two ends of each side of a box, the top, the
+/// right, the bottom and the left, whose corners are `r`.
+fn sidesOf(r: Radii) Radii {
+    return r + @shuffle(f32, r, undefined, @Vector(4, i32){ 1, 2, 3, 0 });
+}
+
 /// Where one segment is drawn in a frame.
 pub const Placement = extern struct {
     /// Added to every record's rectangle, giving window coordinates.
@@ -3354,7 +3400,8 @@ fn allNone(styles: style.BorderStyles) bool {
 /// its element's list.
 fn appendShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast: style.Shadow, later: bool) Rect {
     const spread = cast.spread;
-    const radii = look.radius;
+    // The spread grows the radii the border box is drawn with.
+    const radii = fitCorners(look.radius, .{ .w = rect.w, .h = rect.h });
     const shape: Rect = .{
         .x = rect.x + cast.offset.x - spread,
         .y = rect.y + cast.offset.y - spread,

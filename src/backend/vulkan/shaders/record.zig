@@ -242,7 +242,7 @@ export fn vertex() callconv(.spirv_vertex) void {
         const to_device = frame.scale / fixed_steps;
 
         outer = .{ center[0], center[1], half_size[0], half_size[1] };
-        radii = @min(a * vec4(to_device), vec4(@min(half_size[0], half_size[1])));
+        radii = fitRadii(a * vec4(to_device), half_size * vec2(2.0));
         widths = b * vec4(to_device);
         const inner_center = center + Vec2{ widths[3] - widths[1], widths[0] - widths[2] } * vec2(0.5);
         const inner_half_size = half_size - Vec2{ widths[3] + widths[1], widths[0] + widths[2] } * vec2(0.5);
@@ -326,7 +326,7 @@ export fn vertex() callconv(.spirv_vertex) void {
         const to_device = frame.scale / fixed_steps;
         const box_widths = b * vec4(to_device);
         texel_bounds = .{ center[0], center[1], half_size[0], half_size[1] };
-        fill_end = @min(a * vec4(to_device), vec4(@min(half_size[0], half_size[1])));
+        fill_end = fitRadii(a * vec4(to_device), half_size * vec2(2.0));
         band_end = box_widths;
         const padding_half = half_size - Vec2{ box_widths[3] + box_widths[1], box_widths[0] + box_widths[2] } * vec2(0.5);
         band = .{ coverageLimit(half_size), coverageLimit(padding_half), 0.0, 0.0 };
@@ -336,7 +336,7 @@ export fn vertex() callconv(.spirv_vertex) void {
         const shift = Vec2{ signed16(offset_bytes[0] | (offset_bytes[1] << 8)), signed16(offset_bytes[2] | (offset_bytes[3] << 8)) } / vec2(inset_steps);
         const spread = signed16(spread_bytes[0] | (spread_bytes[1] << 8)) / inset_steps;
         const w = b / vec4(fixed_steps);
-        const r = a / vec4(fixed_steps);
+        const r = fitRadii(a / vec4(fixed_steps), size);
         const hole_origin = origin + Vec2{ w[3], w[0] } + shift + vec2(spread);
         const hole_size = size - Vec2{ w[3] + w[1], w[0] + w[2] } - vec2(2.0 * spread);
         const hole_radii: Vec4 = .{
@@ -359,7 +359,7 @@ export fn vertex() callconv(.spirv_vertex) void {
             const hole_half = open * vec2(frame.scale * 0.5);
             const hole_center = (hole_origin + open * vec2(0.5)) * vec2(frame.scale);
             outer = .{ hole_center[0], hole_center[1], hole_half[0], hole_half[1] };
-            radii = @min(hole_radii * vec4(frame.scale), vec4(@min(hole_half[0], hole_half[1])));
+            radii = fitRadii(hole_radii * vec4(frame.scale), hole_half * vec2(2.0));
             limits = .{ coverageLimit(hole_half), 0.0 };
             out.layer.* = 0.0;
         }
@@ -387,7 +387,7 @@ export fn vertex() callconv(.spirv_vertex) void {
             const half_size = cut_size * vec2(frame.scale * 0.5);
             const center = (cut_origin + cut_size * vec2(0.5)) * vec2(frame.scale);
             outer = .{ center[0], center[1], half_size[0], half_size[1] };
-            radii = @min(b * vec4(frame.scale / fixed_steps), vec4(@min(half_size[0], half_size[1])));
+            radii = fitRadii(b * vec4(frame.scale / fixed_steps), half_size * vec2(2.0));
             limits = .{ coverageLimit(half_size), 0.0 };
         }
     }
@@ -491,12 +491,7 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
         const outer_coverage = if (is_projective)
             coverageInPlane(from_outer, outer_half_size, cornerRadius(from_outer, radii), dx, dy)
         else
-            coverage(
-                @abs(from_outer) - outer_half_size,
-                vec2(cornerRadius(from_outer, radii)),
-                outer_half_size,
-                limits[0],
-            );
+            coverageNear(from_outer, outer_half_size, radii, radii, limits[0]);
 
         const inner = in.inner.*;
         const from_inner = at - Vec2{ inner[0], inner[1] };
@@ -508,12 +503,7 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
         const inner_coverage = @min(outer_coverage, if (is_projective)
             coverageInPlane(from_inner, inner_half_size, @max(cornerRadius(from_inner, radii) - @max(width[0], width[1]), 0.0), dx, dy)
         else
-            coverage(
-                @abs(from_inner) - inner_half_size,
-                @max(vec2(cornerRadius(from_inner, radii)) - width, vec2(0)),
-                inner_half_size,
-                limits[1],
-            ));
+            innerCoverage(from_inner, inner_half_size, radii, widths, limits[1]));
 
         var background = fill;
         var border = in.band.*;
@@ -540,7 +530,7 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
         const box_coverage = if (is_projective)
             coverageInPlane(from_box, box_half, cornerRadius(from_box, corners), dx, dy)
         else
-            coverage(@abs(from_box) - box_half, vec2(cornerRadius(from_box, corners)), box_half, box_limits[0]);
+            coverageNear(from_box, box_half, corners, corners, box_limits[0]);
         const padding_center = Vec2{ box[0], box[1] } + Vec2{ box_widths[3] - box_widths[1], box_widths[0] - box_widths[2] } * vec2(0.5);
         const padding_half = box_half - Vec2{ box_widths[3] + box_widths[1], box_widths[0] + box_widths[2] } * vec2(0.5);
         const from_padding = at - padding_center;
@@ -551,7 +541,7 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
         const inside = @min(box_coverage, if (is_projective)
             coverageInPlane(from_padding, padding_half, @max(cornerRadius(from_padding, corners) - @max(width[0], width[1]), 0.0), dx, dy)
         else
-            coverage(@abs(from_padding) - padding_half, @max(vec2(cornerRadius(from_padding, corners)) - width, vec2(0)), padding_half, box_limits[1]));
+            innerCoverage(from_padding, padding_half, corners, box_widths, box_limits[1]));
         var hole: f32 = undefined;
         if (in.layer.* > 0.5) {
             hole = blurredAlpha(at);
@@ -562,7 +552,7 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
             hole = if (is_projective)
                 coverageInPlane(from_hole, hole_half, cornerRadius(from_hole, in.radii.*), dx, dy)
             else
-                coverage(@abs(from_hole) - hole_half, vec2(cornerRadius(from_hole, in.radii.*)), hole_half, in.limits.*[0]);
+                coverageNear(from_hole, hole_half, in.radii.*, in.radii.*, in.limits.*[0]);
         }
         pixel.* = fill * vec4(inside * (1.0 - hole));
     } else {
@@ -583,7 +573,7 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
                 image *= vec4(if (is_projective)
                     coverageInPlane(from_outer, half_size, cornerRadius(from_outer, radii), dx, dy)
                 else
-                    coverage(@abs(from_outer) - half_size, vec2(cornerRadius(from_outer, radii)), half_size, in.limits.*[0]));
+                    coverageNear(from_outer, half_size, radii, radii, in.limits.*[0]));
             }
             pixel.* = image;
         }
@@ -622,7 +612,7 @@ fn ramp(at: Vec2, is_projective: bool, dx: Vec2, dy: Vec2) Vec4 {
     else if (is_projective)
         coverageInPlane(from_outer, outer_half_size, cornerRadius(from_outer, radii), dx, dy)
     else
-        coverage(@abs(from_outer) - outer_half_size, vec2(cornerRadius(from_outer, radii)), outer_half_size, in.limits.*[0]);
+        coverageNear(from_outer, outer_half_size, radii, radii, in.limits.*[0]);
     const shape = flags & 3;
     const repeating = flags & 4 != 0;
     const from_origin = at - Vec2{ bounds[0], bounds[1] };
@@ -882,7 +872,7 @@ fn blurredShape(origin: Vec2, size: Vec2, device_radii: Vec4, blur: f32) Blurred
     const s_inv = 1.0 / s;
     const min_edge = @min(device_size[0], device_size[1]);
     const largest = 0.5 * min_edge;
-    const corners = @min(device_radii, vec4(largest));
+    const corners = @min(fitRadii(device_radii, device_size), vec4(largest));
     const r0 = @min(@sqrt(corners * corners + vec4(1.15 * 1.15 * s * s)), vec4(largest));
     const r1 = @min(@sqrt(corners * corners + vec4(4.0 * s * s)), vec4(largest));
     const half_extent = device_size * vec2(0.5 * s_inv);
@@ -902,6 +892,20 @@ fn blurredShape(origin: Vec2, size: Vec2, device_radii: Vec4, blur: f32) Blurred
         .limits = .{ s_inv, min_edge },
         .sigma = sigma,
     };
+}
+
+/// The radii `r` of a box of `size`, as `record.vert`'s `fitRadii` scales
+/// them where two along a side overlap.
+fn fitRadii(r: Vec4, size: Vec2) Vec4 {
+    const factor = @min(
+        @min(sideFactor(size[0], r[0] + r[1]), sideFactor(size[1], r[1] + r[2])),
+        @min(sideFactor(size[0], r[2] + r[3]), sideFactor(size[1], r[3] + r[0])),
+    );
+    return if (factor >= 1.0) r else r * vec4(factor);
+}
+
+fn sideFactor(side: f32, sum: f32) f32 {
+    return if (sum > side) @max(side, 0.0) / sum else 1.0;
 }
 
 /// A hole's corner, as `record.vert`'s `holeRadius` takes it.
@@ -996,6 +1000,58 @@ fn coverage(from_corner: Vec2, corner_radii: Vec2, half_size: Vec2, limit: f32) 
     }
     const along = @min(@max(vec2(0.5) - from_corner, vec2(0.0)), span);
     return along[0] * along[1];
+}
+
+/// The direction of corner `corner` from a rectangle's center, as
+/// `record.frag`'s `cornerSign` gives it.
+fn cornerSign(corner: u32) Vec2 {
+    return .{ if (corner == 1 or corner == 2) 1.0 else -1.0, if (corner >= 2) 1.0 else -1.0 };
+}
+
+/// The share of a pixel that a rectangle covers at `point` from its center,
+/// cut by the curve of each corner near it whose box holds it, the deepest
+/// cut counting, as `record.frag`'s `coverageNear` measures it.
+fn coverageNear(point: Vec2, half_size: Vec2, rx: Vec4, ry: Vec4, limit: f32) f32 {
+    const edges = @abs(point) - half_size;
+    var distance = @max(edges[0], edges[1]);
+    var is_curved = false;
+    const is_left = point[0] < 0.0;
+    const is_top = point[1] < 0.0;
+    const near = [3]u32{
+        if (is_top) (if (is_left) 0 else 1) else (if (is_left) 3 else 2),
+        if (!is_top) (if (is_left) 0 else 1) else (if (is_left) 3 else 2),
+        if (is_top) (if (!is_left) 0 else 1) else (if (!is_left) 3 else 2),
+    };
+    inline for (near) |corner| {
+        const r: Vec2 = .{ component(rx, corner), component(ry, corner) };
+        const from_arc_center = cornerSign(corner) * point - half_size + r;
+        if (@min(r[0], r[1]) > 0.0 and @min(from_arc_center[0], from_arc_center[1]) > 0.0) {
+            const k0 = length(from_arc_center / r);
+            const k1 = length(from_arc_center / (r * r));
+            distance = @max(distance, k0 * (k0 - 1.0) / k1);
+            is_curved = true;
+        }
+    }
+    if (is_curved) return clamp(0.5 - distance, 0.0, limit);
+    const along = @min(@max(vec2(0.5) - edges, vec2(0.0)), @min(@max(half_size * vec2(2.0), vec2(0.0)), vec2(1.0)));
+    return along[0] * along[1];
+}
+
+/// `coverageNear` of what a border of `widths` surrounds, with its corners
+/// fitted as `record.frag`'s `fitInner` takes them from the outer `radii`.
+fn innerCoverage(point: Vec2, half_size: Vec2, radii: Vec4, widths: Vec4, limit: f32) f32 {
+    var rx = @max(radii - Vec4{ widths[3], widths[1], widths[1], widths[3] }, vec4(0));
+    var ry = @max(radii - Vec4{ widths[0], widths[0], widths[2], widths[2] }, vec4(0));
+    const size = half_size * vec2(2.0);
+    const factor = @min(
+        @min(sideFactor(size[0], rx[0] + rx[1]), sideFactor(size[1], ry[1] + ry[2])),
+        @min(sideFactor(size[0], rx[2] + rx[3]), sideFactor(size[1], ry[3] + ry[0])),
+    );
+    if (factor < 1.0) {
+        rx *= vec4(factor);
+        ry *= vec4(factor);
+    }
+    return coverageNear(point, half_size, rx, ry, limit);
 }
 
 /// The share of a pixel that a rectangle with rounded corners covers in a

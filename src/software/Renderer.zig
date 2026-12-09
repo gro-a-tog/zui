@@ -64,6 +64,8 @@ const PlaneItem = @import("../scene.zig").PlaneItem;
 const Record = @import("../scene.zig").Record;
 const Scene = @import("../scene.zig").Scene;
 const drawnRect = @import("../scene.zig").drawnRect;
+const fitCorners = @import("../scene.zig").fitCorners;
+const fitRadii = @import("../scene.zig").fitRadii;
 const emitContext = @import("../scene.zig").emitContext;
 const space = @import("../space.zig");
 const atlas_max_pages = @import("../scene.zig").atlas_max_pages;
@@ -1054,13 +1056,13 @@ const Projected = struct {
     fn init(record: Record) Projected {
         const r = record.rect;
         const half: Vec2 = .{ r.w / 2, r.h / 2 };
-        const largest = @min(half[0], half[1]);
         var radii: [4]f32 = undefined;
         var widths: [4]f32 = undefined;
         for (&radii, &widths, record.a, record.b) |*radius, *width, a, b| {
-            radius.* = @min(@as(f32, @floatFromInt(a)) / Record.fixed_steps, largest);
+            radius.* = @as(f32, @floatFromInt(a)) / Record.fixed_steps;
             width.* = if (record.kind == .shadow) 0 else @as(f32, @floatFromInt(b)) / Record.fixed_steps;
         }
+        radii = fitRadii(radii, r.w, r.h);
         const top, const right, const bottom, const left = widths;
         const center: Vec2 = .{ r.x + half[0], r.y + half[1] };
         var inner_radii: [4]f32 = undefined;
@@ -1372,6 +1374,30 @@ const Quad = struct {
             return along[0] * along[1];
         }
 
+        /// The share of the pixel centered `from_center` from the
+        /// rectangle's center that it covers, with `corners` the radii of
+        /// each corner across and down, top-left, top-right, bottom-right
+        /// and bottom-left. Each corner of `nearCorners` whose curve's box
+        /// holds the pixel cuts it, the deepest cut counting, and the edges
+        /// are the rectangle's own, so a corner rounder than half a side
+        /// keeps its curve past the middle of it. Where only the corner of
+        /// the pixel's quarter holds it, this is `coverage`.
+        fn coverageNear(rectangle: Rectangle, from_center: Vec2, corners: [4]Vec2) f32 {
+            const edges = @abs(from_center) - rectangle.half_size;
+            var distance = @reduce(.Max, edges);
+            var is_curved = false;
+            for (nearCorners(from_center)) |corner| {
+                const radii = corners[corner];
+                const from_arc_center = cornerSign(corner) * from_center - rectangle.half_size + radii;
+                if (!(@reduce(.Min, radii) > 0 and @reduce(.Min, from_arc_center) > 0)) continue;
+                distance = @max(distance, ellipseDistance(from_arc_center, radii));
+                is_curved = true;
+            }
+            if (is_curved) return std.math.clamp(0.5 - distance, 0, rectangle.limit);
+            const along = std.math.clamp(@as(Vec2, @splat(0.5)) - edges, zero2, spanOf(rectangle.half_size));
+            return along[0] * along[1];
+        }
+
         /// The signed distance from the pixel's center to the edge of the
         /// rectangle with rounded corners, negative inside, from the same
         /// terms as `coverage`.
@@ -1388,14 +1414,14 @@ const Quad = struct {
     fn init(record: Record, box: Box, scale: f32) Quad {
         const half_size = (box.max - box.min) / @as(Vec2, @splat(2));
         const center = box.min + half_size;
-        // A corner cannot be rounder than half the shorter side.
-        const largest_radius = @min(half_size[0], half_size[1]);
         var radii: [4]f32 = undefined;
         var border_widths: [4]f32 = undefined;
         for (&radii, &border_widths, record.a, record.b) |*radius, *border_width, a, b| {
-            radius.* = @min(@as(f32, a) / Record.fixed_steps * scale, largest_radius);
+            radius.* = @as(f32, a) / Record.fixed_steps * scale;
             border_width.* = @as(f32, b) / Record.fixed_steps * scale;
         }
+        // Radii that overlap along a side shrink together.
+        radii = fitRadii(radii, 2 * half_size[0], 2 * half_size[1]);
         const top, const right, const bottom, const left = border_widths;
         const inner_center = center + @as(Vec2, .{ left - right, top - bottom }) / @as(Vec2, @splat(2));
         const inner_half_size = half_size - @as(Vec2, .{ left + right, top + bottom }) / @as(Vec2, @splat(2));
@@ -1429,23 +1455,19 @@ const Quad = struct {
     /// The share of the pixel centered on `point` that the quad covers, and
     /// the share that what its border surrounds covers.
     fn coverageAt(quad: Quad, point: Vec2) [2]f32 {
-        const from_outer = point - quad.outer.center;
-        const outer = quad.outer.coverage(
-            @abs(from_outer) - quad.outer.half_size,
-            @splat(quad.cornerRadius(from_outer)),
-        );
+        var outer_radii: [4]Vec2 = undefined;
+        for (&outer_radii, quad.radii) |*corner, radius| corner.* = @splat(radius);
+        const outer = quad.outer.coverageNear(point - quad.outer.center, outer_radii);
 
         // Each corner of what the border surrounds has the outer radius
-        // less the two widths that meet there.
-        const from_inner = point - quad.inner.center;
-        const border_width: Vec2 = .{
-            quad.border_widths[if (from_inner[0] < 0) 3 else 1],
-            quad.border_widths[if (from_inner[1] < 0) 0 else 2],
-        };
-        const inner = @min(outer, quad.inner.coverage(
-            @abs(from_inner) - quad.inner.half_size,
-            @max(@as(Vec2, @splat(quad.cornerRadius(from_inner))) - border_width, zero2),
-        ));
+        // less the two widths that meet there, and those radii scale
+        // together where they overlap along a side of it, as WebKit's
+        // `RoundedRect::adjustRadii` scales them.
+        const top, const right, const bottom, const left = quad.border_widths;
+        const meeting = [4]Vec2{ .{ left, top }, .{ right, top }, .{ right, bottom }, .{ left, bottom } };
+        var inner_radii: [4]Vec2 = undefined;
+        for (&inner_radii, quad.radii, meeting) |*corner, radius, widths| corner.* = @max(@as(Vec2, @splat(radius)) - widths, zero2);
+        const inner = @min(outer, quad.inner.coverageNear(point - quad.inner.center, fitEllipses(inner_radii, quad.inner.half_size * @as(Vec2, @splat(2)))));
 
         return .{ outer, inner };
     }
@@ -1833,11 +1855,9 @@ const RampShape = struct {
         const half_size = (box.max - box.min) / @as(Vec2, @splat(2));
         const center = box.min + half_size;
         const cut = record.rampOf().cut orelse {
-            // A corner cannot be rounder than half the shorter side.
-            const largest = @min(half_size[0], half_size[1]);
             var radii: [4]f32 = undefined;
-            for (&radii, record.a) |*radius, a| radius.* = @min(@as(f32, @floatFromInt(a)) / Record.fixed_steps * scale, largest);
-            return .{ .center = center, .half_size = half_size, .radii = radii, .cut = null };
+            for (&radii, record.a) |*radius, a| radius.* = @as(f32, @floatFromInt(a)) / Record.fixed_steps * scale;
+            return .{ .center = center, .half_size = half_size, .radii = fitRadii(radii, 2 * half_size[0], 2 * half_size[1]), .cut = null };
         };
         const corner = @backingInt(cut.corner);
         const outward: Vec2 = .{ if (corner == 1 or corner == 2) 1 else -1, if (corner >= 2) 1 else -1 };
@@ -1862,7 +1882,9 @@ const RampShape = struct {
         const past = @abs(from) - shape.half_size;
         const cut = shape.cut orelse {
             const own: Quad.Rectangle = .init(shape.center, shape.half_size);
-            return own.coverage(past, @splat(cornerOf(shape.radii, from)));
+            var corners: [4]Vec2 = undefined;
+            for (&corners, shape.radii) |*corner, radius| corner.* = @splat(radius);
+            return own.coverageNear(from, corners);
         };
         var along = std.math.clamp(@as(Vec2, @splat(0.5)) - past, zero2, spanOf(shape.half_size));
         inline for (0..2) |axis| {
@@ -1903,6 +1925,50 @@ const RampShape = struct {
         return if (from < 0) past <= 0 else past < 0;
     }
 };
+
+/// The radii across and down of each corner of a rectangle of `size`, each
+/// scaled by the factor of `scene.fitRadii`: the least of each side over
+/// the sum of the radii along it at its two ends, where that sum is
+/// longer.
+fn fitEllipses(corners: [4]Vec2, size: Vec2) [4]Vec2 {
+    const factor = @min(
+        sideFactor(size[0], corners[0][0] + corners[1][0]),
+        sideFactor(size[1], corners[1][1] + corners[2][1]),
+        sideFactor(size[0], corners[2][0] + corners[3][0]),
+        sideFactor(size[1], corners[3][1] + corners[0][1]),
+    );
+    if (factor >= 1) return corners;
+    var fitted = corners;
+    for (&fitted) |*corner| corner.* *= @splat(factor);
+    return fitted;
+}
+
+fn sideFactor(side: f32, sum: f32) f32 {
+    return if (sum > side) @max(side, 0) / sum else 1;
+}
+
+/// The corners of a rectangle, top-left, top-right, bottom-right or
+/// bottom-left from 0, whose curves can cut the point `from_center` from
+/// its center: the corner of its quarter, and the two beside that one along
+/// its sides, which a corner rounder than half a side reaches past the
+/// middle with. css-backgrounds-3 §corner-overlap leaves a side room for
+/// the curves at both its ends, so the corner across the diagonal cuts
+/// nothing there. When no radius is over half its side, only the
+/// quarter's own corner can.
+fn nearCorners(from_center: Vec2) [3]usize {
+    const is_left = from_center[0] < 0;
+    const is_top = from_center[1] < 0;
+    return .{ cornerIndex(is_left, is_top), cornerIndex(is_left, !is_top), cornerIndex(!is_left, is_top) };
+}
+
+fn cornerIndex(is_left: bool, is_top: bool) usize {
+    return if (is_top) (if (is_left) 0 else 1) else (if (is_left) 3 else 2);
+}
+
+/// The direction of corner `corner` from a rectangle's center.
+fn cornerSign(corner: usize) Vec2 {
+    return .{ if (corner == 1 or corner == 2) 1 else -1, if (corner >= 2) 1 else -1 };
+}
 
 /// The value of `corners`, top-left, top-right, bottom-right, bottom-left,
 /// for the corner of the quarter that `from_center` points into.
@@ -2013,11 +2079,16 @@ const Shadow = struct {
         const half_extent = size * @as(Vec2, @splat(0.5 * s_inv));
         const delta = 1.25 * s * (@exp(-half_extent[0] * half_extent[0]) - @exp(-half_extent[1] * half_extent[1]));
         const adjusted: Vec2 = .{ size[0] + @min(delta, 0), size[1] - @max(delta, 0) };
+        var corners: [4]f32 = undefined;
+        for (&corners, record.a) |*corner, a| corner.* = @as(f32, @floatFromInt(a)) / Record.fixed_steps * scale;
+        // The closed form holds for a corner no rounder than half the
+        // shorter side, and radii that overlap along a side shrink first.
+        corners = fitRadii(corners, size[0], size[1]);
         var radii: [4]f32 = undefined;
         var exponents: [4]f32 = undefined;
         var scales: [4]f32 = undefined;
-        for (&radii, &exponents, &scales, record.a) |*radius, *exponent, *alpha_scale, a| {
-            const corner = @min(@as(f32, @floatFromInt(a)) / Record.fixed_steps * scale, largest_radius);
+        for (&radii, &exponents, &scales, corners) |*radius, *exponent, *alpha_scale, fitted| {
+            const corner = @min(fitted, largest_radius);
             const r0 = @min(@sqrt(corner * corner + 1.15 * 1.15 * s * s), largest_radius);
             const r1 = @min(@sqrt(corner * corner + 4 * s * s), largest_radius);
             radius.* = r1;
@@ -2081,7 +2152,10 @@ const InsetShadow = struct {
     color: Premultiplied,
 
     fn init(record: Record, offset: Point, scale: f32) InsetShadow {
-        const cast = record.insetOf();
+        var cast = record.insetOf();
+        // The hole's corners shrink from those the border box is drawn
+        // with.
+        cast.corner_radii = fitCorners(cast.corner_radii, .{ .w = cast.rect.w, .h = cast.rect.h });
         const hole = holeOf(cast);
         const shape: Record = .shadow(.{ .rect = hole.rect, .corner_radii = hole.radii, .blur = cast.blur, .color = cast.color });
         const hole_box: Box = .init(hole.rect, offset, scale);
@@ -2561,6 +2635,40 @@ test "a radius larger than half the shorter side makes a pill" {
     try expectPixel(&renderer, 30, 24, amber);
     try expectPixel(&renderer, 7, 7, black);
     try expectPixel(&renderer, 52, 22, black);
+}
+
+test "radii that overlap along a side shrink together, by the side over their sum" {
+    // On the left side 30 and 20 add up to 50 on a side of 40, so each
+    // radius takes four fifths of itself, as css-backgrounds-3
+    // §corner-overlap says: 24 at the top left and 16 at the bottom left.
+    var renderer = try drawRecords(.{ 120, 60 }, &.{
+        .quad(.{ .rect = .{ .x = 0, .y = 0, .w = 100, .h = 40 }, .background = amber, .corner_radii = .{ .top_left = 30, .bottom_left = 20 } }),
+    });
+    defer renderer.deinit();
+
+    // The center of pixel (6, 6) is 24.75 from (24, 24), past the curve,
+    // and inside the curve of 20 that a clamp at half the side would give.
+    try expectPixel(&renderer, 6, 6, black);
+    try expectPixel(&renderer, 8, 8, amber);
+    // The bottom left curve is 16 around (16, 24).
+    try expectPixel(&renderer, 3, 36, black);
+    try expectPixel(&renderer, 5, 34, amber);
+}
+
+test "a corner rounder than half a side keeps its curve past the middle of the side" {
+    // 30 on a side of 40 overlaps nothing, so it stays 30, around (30, 30).
+    var renderer = try drawRecords(.{ 120, 60 }, &.{
+        .quad(.{ .rect = .{ .x = 0, .y = 0, .w = 100, .h = 40 }, .background = amber, .corner_radii = .{ .top_left = 30 } }),
+    });
+    defer renderer.deinit();
+
+    // Below the middle of the left side the curve still cuts: the center
+    // of pixel (0, 21) is 30.7 from (30, 30).
+    try expectPixel(&renderer, 0, 21, black);
+    try expectPixel(&renderer, 2, 21, amber);
+    // Past the curve's box the bottom left corner is square.
+    try expectPixel(&renderer, 0, 39, amber);
+    try expectPixel(&renderer, 99, 39, amber);
 }
 
 /// Whether the pixel is a gray within a step of `level`.
