@@ -326,9 +326,19 @@ pub const FaceRule = struct {
     /// The range of weights it serves, as `font-weight` with one or two
     /// values gives it.
     weight: [2]Font.Weight = .{ .regular, .regular },
-    /// Whether it serves a slanted style, as `font-style` gives it.
-    italic: bool = false,
+    /// The style it serves, as `font-style` gives it.
+    style: Style = .normal,
     stretch: [2]Stretch = .{ .normal, .normal },
+
+    /// A style as the descriptor `font-style` gives it (css-fonts-4
+    /// §4.6), which tells an italic face from an oblique one, as matching
+    /// does (§5.2).
+    pub const Style = union(enum) {
+        normal,
+        italic,
+        /// The angles in degrees an oblique face serves, the lesser first.
+        oblique: [2]i8,
+    };
 
     pub const Source = union(enum) {
         /// A face installed on the machine, by its full or PostScript name.

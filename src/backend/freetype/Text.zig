@@ -134,6 +134,10 @@ const inter = struct {
 /// `oblique` names.
 const made_slant = 0.25;
 
+/// The angle of an oblique face whose font says it is oblique and gives no
+/// angle, as `oblique` alone asks for in css-fonts-4 §2.3.
+const default_oblique = 14;
+
 /// How much a bold the stack makes up widens an outline at `size`, in
 /// sixty-fourths of a pixel, as Skia's fake bold strokes it for WebKit:
 /// a 24th of the size at 9 pixels and under, a 32nd at 36 and over, and
@@ -531,7 +535,7 @@ pub fn addFile(stack: *Text, file: text.File) AddFileError!void {
         const family = font.familyName(&name_buffer);
         if (family.len == 0) continue;
         try described.ensureUnusedCapacity(gpa, 1);
-        described.appendAssumeCapacity(.{ .index = index, .family = try gpa.dupe(u8, family), .serves = servesOf(font) });
+        described.appendAssumeCapacity(.{ .index = index, .family = try gpa.dupe(u8, family), .serves = servesOf(font, bytes, index) });
     }
     if (described.items.len == 0) return error.UnsupportedFont;
     stack.files.appendAssumeCapacity(.{ .name = name, .bytes = bytes, .faces = try described.toOwnedSlice(gpa) });
@@ -539,9 +543,21 @@ pub fn addFile(stack: *Text, file: text.File) AddFileError!void {
 }
 
 /// What a face serves by its own account: its weight and width, or their
-/// ranges for a variable font, and whether it is italic.
-fn servesOf(font: harfbuzz.Font) select.Face {
-    var serves: select.Face = .{ .italic = font.style("ital".*) > 0 or font.style("slnt".*) != 0 };
+/// ranges for a variable font, and its style. A face whose OS/2 table
+/// says it is oblique is oblique at its slant, 14deg where it gives none,
+/// as is one that slants and does not say it is italic, as WebKit's
+/// FontPlatformDataFreeType.cpp tells them apart by the same table.
+fn servesOf(font: harfbuzz.Font, bytes: []const u8, index: u32) select.Face {
+    // HarfBuzz gives the slant counterclockwise, and CSS clockwise.
+    const slant = -font.style("slnt".*);
+    const is_italic = font.style("ital".*) > 0;
+    var serves: select.Face = .{};
+    if (sfnt.isOblique(bytes, index) or (!is_italic and slant != 0)) {
+        const angle = if (slant != 0) slant else default_oblique;
+        serves.style = .{ .oblique = .{ angle, angle } };
+    } else if (is_italic) {
+        serves.style = .italic;
+    }
     const weight = font.style("wght".*);
     serves.weight = if (font.axis("wght".*)) |axis| .{ axis.min, axis.max } else .{ weight, weight };
     const width = font.style("wdth".*);
@@ -558,7 +574,11 @@ pub fn addFaceRule(stack: *Text, rule: text.FaceRule) Allocator.Error!bool {
     const gpa = stack.gpa;
     const serves: select.Face = .{
         .weight = .{ rule.weight[0].number(), rule.weight[1].number() },
-        .italic = rule.italic,
+        .style = switch (rule.style) {
+            .normal => .normal,
+            .italic => .italic,
+            .oblique => |range| .{ .oblique = .{ @floatFromInt(range[0]), @floatFromInt(range[1]) } },
+        },
         .stretch = .{ rule.stretch[0].percent(), rule.stretch[1].percent() },
     };
     for (stack.rules.items) |held| {
@@ -916,7 +936,7 @@ fn settingsFor(font: text.Font, choice: Choice, serves: select.Face, weight_axis
         if (choice.stretch != .normal or axis.default != 100) settings.width = std.math.clamp(choice.stretch.percent(), low, @max(low, high));
     }
     if (font.weight.isBold() and !choice.synthesis.no_weight and heaviest < text.Font.Weight.semibold.number()) settings.made.bold = true;
-    if (font.italic and !choice.synthesis.no_style and !serves.italic) settings.made.slant = made_slant;
+    if (font.italic and !choice.synthesis.no_style and !serves.style.isSlanted()) settings.made.slant = made_slant;
     return settings;
 }
 
@@ -952,7 +972,11 @@ fn load(stack: *Text, pattern: fontconfig.Pattern, preference: u32, font: text.F
     // that stands for every weight of a variable font at once opens at
     // its default and is set on its axes.
     const instance = index >> 16;
-    var serves: select.Face = .{ .italic = pattern.slant() != .roman };
+    var serves: select.Face = .{ .style = switch (pattern.slant()) {
+        .roman => .normal,
+        .oblique => .{ .oblique = .{ default_oblique, default_oblique } },
+        else => .italic,
+    } };
     const weight = pattern.weight().css();
     serves.weight = .{ weight, weight };
     var settings: Settings = .{};
@@ -974,6 +998,15 @@ fn load(stack: *Text, pattern: fontconfig.Pattern, preference: u32, font: text.F
     return stack.open(.{ .file = .{ .path = path, .index = index } }, &.{}, index, if (instance == 0) null else instance - 1, preference, settings);
 }
 
+/// What `select` matches a face against for `font` and `choice`.
+fn requestOf(font: text.Font, choice: Choice) select.Request {
+    return .{
+        .weight = font.weight.number(),
+        .style = if (!font.italic) .normal else if (choice.oblique != 0) .{ .oblique = @floatFromInt(choice.oblique) } else .italic,
+        .stretch = choice.stretch.percent(),
+    };
+}
+
 /// The face that a sheet's `@font-face` rules offer for `font` under the
 /// family `name`, or null when none does or none of the chosen rule's
 /// sources loads.
@@ -987,7 +1020,7 @@ fn matchRule(stack: *Text, name: []const u8, font: text.Font, choice: Choice) Ma
         rules[count] = @intCast(index);
         count += 1;
     }
-    const chosen = select.best(candidates[0..count], .{ .weight = font.weight.number(), .italic = font.italic, .stretch = choice.stretch.percent() }) orelse return null;
+    const chosen = select.best(candidates[0..count], requestOf(font, choice)) orelse return null;
     const rule = stack.rules.items[rules[chosen]];
     for (rule.sources) |source| {
         if (try stack.loadSource(source, font, choice, rule.serves)) |id| return id;
@@ -1062,7 +1095,7 @@ fn matchFile(stack: *Text, name: []const u8, font: text.Font, choice: Choice) Ma
             count += 1;
         }
     }
-    const chosen = select.best(candidates[0..count], .{ .weight = font.weight.number(), .italic = font.italic, .stretch = choice.stretch.percent() }) orelse return null;
+    const chosen = select.best(candidates[0..count], requestOf(font, choice)) orelse return null;
     return try stack.openFile(places[chosen][0], places[chosen][1], font, choice, candidates[chosen]);
 }
 
@@ -1226,6 +1259,17 @@ const sfnt = struct {
             units.strikeout_position = @floatFromInt(read(i16, os2, 28) orelse 0);
         }
         return units;
+    }
+
+    /// Whether the OS/2 table of face `index` of `bytes` says the face is
+    /// oblique: bit 9 of `fsSelection`, which version 4 of the table
+    /// added.
+    fn isOblique(bytes: []const u8, index: u32) bool {
+        const directory = directoryOf(bytes, index) orelse return false;
+        const os2 = table(bytes, directory, "OS/2") orelse return false;
+        const version = read(u16, os2, 0) orelse return false;
+        const selection = read(u16, os2, 62) orelse return false;
+        return version >= 4 and selection & (1 << 9) != 0;
     }
 
     /// Where the table directory of face `index` of `bytes` starts.
@@ -2790,6 +2834,30 @@ test "a @font-face rule serves by its descriptors, from a file or the bundled In
     try testing.expectEqual(bold, try stack.matchFont(.{ .family = family, .weight = .black }));
     // 300 looks lighter first, finds nothing, and takes the lightest.
     try testing.expectEqual(try stack.matchFont(.{ .family = family }), try stack.matchFont(.{ .family = family, .weight = .light }));
+}
+
+test "an oblique request takes a family's oblique face before its italic one" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    // The italic rule comes first, so a request that told the two styles
+    // apart only by a slant would take it.
+    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = "InterVariable-Italic.ttf" }}, .style = .italic });
+    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = "Roboto-Subset.ttf" }}, .style = .{ .oblique = .{ 10, 16 } } });
+    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = "InterVariable.ttf" }} });
+    const family: text.Family = .named("Slant");
+    _ = try stack.addFamily(family, &.{.{ .name = "Slant" }});
+
+    const roboto_face = try stack.matchFont(.{ .family = .named("Roboto") });
+    const oblique = try stack.matchVariant(.{ .family = family, .italic = true }, &.{ .oblique = 12 });
+    try testing.expectEqual(Face.Source{ .app = .{ .file = 0, .index = 0 } }, stack.faces.items[@backingInt(oblique)].source);
+    // The face is oblique by its rule, so nothing slants it more.
+    try testing.expectEqual(0, stack.faces.items[@backingInt(oblique)].made.slant);
+    try testing.expectEqual(roboto_face, oblique);
+    const italic = try stack.matchFont(.{ .family = family, .italic = true });
+    try testing.expectEqual(Face.Source{ .bundled = true }, stack.faces.items[@backingInt(italic)].source);
+    const upright = try stack.matchFont(.{ .family = family });
+    try testing.expectEqual(Face.Source{ .bundled = false }, stack.faces.items[@backingInt(upright)].source);
 }
 
 test "the families a font may name are Inter's, the files' and the installed ones" {

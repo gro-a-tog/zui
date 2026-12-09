@@ -256,6 +256,24 @@ pub fn readStyle(r: *Reader) ?Slant {
     return .{ .italic = true, .oblique = rounded };
 }
 
+/// Reads the descriptor `font-style` of `@font-face` (css-fonts-4
+/// §4.6): `normal`, `italic`, or `oblique` with the one or two angles of
+/// the range it serves, 14deg when it names none. Null for a value that
+/// does not read, or an angle past 90deg either way.
+pub fn readFaceStyle(r: *Reader) ?text.FaceRule.Style {
+    if (r.isKeyword("normal")) return if (r.isEnd()) .normal else null;
+    if (r.isKeyword("italic")) return if (r.isEnd()) .italic else null;
+    if (!r.isKeyword("oblique")) return null;
+    if (r.isEnd()) return .{ .oblique = .{ default_oblique, default_oblique } };
+    const first = r.angle() orelse return null;
+    const second = if (r.isEnd()) first else r.angle() orelse return null;
+    if (!r.isEnd()) return null;
+    for ([_]f64{ first, second }) |degrees| if (degrees < -90 or degrees > 90) return null;
+    const low: i8 = @intFromFloat(@round(@min(first, second)));
+    const high: i8 = @intFromFloat(@round(@max(first, second)));
+    return .{ .oblique = .{ low, high } };
+}
+
 /// A `font-width`, or `font-stretch` as css-fonts-4 §2.4 keeps its old
 /// name: one of nine keywords or a percentage that is not negative.
 pub fn readStretch(r: *Reader) ?text.Stretch {
@@ -610,8 +628,7 @@ fn faceOf(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule) Allocator.Err
             const heavier = @max(low.weight.number(), high.weight.number());
             face.weight = .{ .of(lighter), .of(heavier) };
         } else if (tokenizer.eqlKeyword(name, "font-style")) {
-            const slant = readStyle(&r) orelse continue;
-            face.italic = slant.italic;
+            face.style = readFaceStyle(&r) orelse continue;
         } else if (tokenizer.eqlKeyword(name, "font-stretch") or tokenizer.eqlKeyword(name, "font-width")) {
             const low = readStretch(&r) orelse continue;
             const high = if (r.isEnd()) low else readStretch(&r) orelse continue;
@@ -781,5 +798,19 @@ test find {
     try testing.expectEqualStrings("Missing Face", rule.sources[0].local);
     try testing.expectEqualStrings("Roboto-Subset.ttf", rule.sources[1].url);
     try testing.expectEqual([2]text.Font.Weight{ .light, .bold }, rule.weight);
-    try testing.expect(rule.italic);
+    try testing.expectEqual(text.FaceRule.Style.italic, rule.style);
+}
+
+test readFaceStyle {
+    var tokens: [16]Token = undefined;
+    var r = readerOf("oblique 16deg 10deg", &tokens);
+    try testing.expectEqual(text.FaceRule.Style{ .oblique = .{ 10, 16 } }, readFaceStyle(&r).?);
+    r = readerOf("oblique", &tokens);
+    try testing.expectEqual(text.FaceRule.Style{ .oblique = .{ 14, 14 } }, readFaceStyle(&r).?);
+    r = readerOf("italic", &tokens);
+    try testing.expectEqual(text.FaceRule.Style.italic, readFaceStyle(&r).?);
+    r = readerOf("oblique 100deg", &tokens);
+    try testing.expectEqual(null, readFaceStyle(&r));
+    r = readerOf("italic 10deg", &tokens);
+    try testing.expectEqual(null, readFaceStyle(&r));
 }
