@@ -76,15 +76,24 @@ fn finish(report: []const u8, name: []const u8, failed: bool) !void {
 }
 
 /// Draws a frame of `View` from `sheet` at scales 1 and 2, compares each,
-/// and saves the report as `name`.
+/// and saves the report as `name`. A `View` with a `prepare` function
+/// gets the window to prepare after its first frame, is drawn again, and
+/// puts back with `uploadAgain` the uploads the window emptied.
 fn compareWindow(comptime View: type, sheet: []const u8, name: []const u8, size: zui.geometry.Size) !void {
     var report: std.Io.Writer.Allocating = .init(gpa);
     defer report.deinit();
     var failed = false;
     for ([_]f32{ 1, 2 }) |scale| {
-        var window: zui.testing.Window = try .init(gpa, testing.io, View, .{}, .{ .size = size, .scale = scale, .background = .rgb(0xffffff), .sheet = sheet });
+        var state: View.State = .{};
+        var window: zui.testing.Window = try .init(gpa, testing.io, View, .{ .state = &state }, .{ .size = size, .scale = scale, .background = .rgb(0xffffff), .sheet = sheet });
         defer window.deinit();
         try window.frame();
+        if (@hasDecl(View, "prepare")) {
+            try View.prepare(&window, &state);
+            window.invalidate();
+            try window.frame();
+            try View.uploadAgain(&window.core.scene);
+        }
         var name_buffer: [48]u8 = undefined;
         const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "{s}-scale-{d}", .{ name, scale }), &report.writer);
         failed = failed or difference.over != 0;
@@ -96,7 +105,8 @@ fn compareWindow(comptime View: type, sheet: []const u8, name: []const u8, size:
 /// A row of boxes, each named by its class, which the sheet styles.
 fn Row(comptime names: []const []const u8) type {
     return struct {
-        pub const Props = struct {};
+        pub const State = struct {};
+        pub const Props = struct { state: *State };
 
         pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
             const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .row, .padding = .all(12), .gap = 12, .wrap = .wrap });
@@ -120,4 +130,72 @@ const corners_sheet =
 
 test "corners that overlap along a side scale together, and a corner rounder than half a side keeps its curve, as the software renderer draws them" {
     try compareWindow(Row(&.{ "overlap", "single", "bordered", "lens", "inset", "layered", "pill", "spread", "padded" }), corners_sheet, "corners", .{ .w = 520, .h = 140 });
+}
+
+/// A picture of 4 by 4 texels in the sizes `sizes` gives, each of the
+/// classes `classes` names, once `prepare` has added it to the window.
+fn Pictures(comptime sizes: []const [2]f32, comptime classes: []const []const u8) type {
+    return struct {
+        pub const State = struct { handle: ?zui.image.Handle = null };
+        pub const Props = struct { state: *State };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .row, .padding = .all(12), .gap = 12, .wrap = .wrap });
+            defer ui.close(root);
+            const handle = props.state.handle orelse return;
+            inline for (sizes, classes) |size, name| {
+                _ = ui.image(.{ .handle = handle }, .{ .width = .{ .fixed = size[0] }, .height = .{ .fixed = size[1] }, .classes = &.{.named(name)} }, .{});
+            }
+        }
+
+        pub fn prepare(window: *zui.testing.Window, state: *State) !void {
+            state.handle = try window.addImage(.{ .width = 4, .height = 4, .pixels = try gpa.dupe(u8, &texels) });
+        }
+
+        /// Uploads the picture's texels again under each image record's
+        /// source, since the window empties a frame's uploads once it has
+        /// drawn it, and the renderers of `compare` start with none.
+        pub fn uploadAgain(drawn: *zui.scene.Scene) !void {
+            for (drawn.segments.items) |segment| {
+                for (segment.records.items) |record| {
+                    if (record.kind != .image) continue;
+                    try testing.expectEqual([2]u16{ 4, 4 }, [2]u16{ record.a[2], record.a[3] });
+                    try drawn.uploads.append(gpa, .{
+                        .format = .rgba8,
+                        .page = record.page,
+                        .rect = .{ .x = record.a[0], .y = record.a[1], .w = 4, .h = 4 },
+                        .start = @intCast(drawn.upload_bytes.items.len),
+                    });
+                    try drawn.upload_bytes.appendSlice(gpa, &texels);
+                }
+            }
+        }
+
+        /// Red, amber, green and blue over a checker of white and slate,
+        /// and violet, pink, cyan and lime over the checker turned.
+        const texels = texels: {
+            const colors = [16]u32{
+                0xdc2626, 0xf59e0b, 0x16a34a, 0x2563eb,
+                0xffffff, 0x0f172a, 0xffffff, 0x0f172a,
+                0x7c3aed, 0xdb2777, 0x06b6d4, 0x84cc16,
+                0x0f172a, 0xffffff, 0x0f172a, 0xffffff,
+            };
+            var bytes: [colors.len * 4]u8 = undefined;
+            for (colors, 0..) |color, i| bytes[i * 4 ..][0..4].* = .{ @truncate(color >> 16), @truncate(color >> 8), @truncate(color), 0xff };
+            break :texels bytes;
+        };
+    };
+}
+
+const pictures_sheet =
+    \\.pixelated { image-rendering: pixelated }
+    \\.crisp { image-rendering: crisp-edges }
+    \\.rounded { image-rendering: pixelated; border-radius: 12px }
+    \\.contained { image-rendering: pixelated; object-fit: contain; background-color: #e2e8f0 }
+;
+
+test "a picture that image-rendering scales by nearest texels draws the same pixels as the software renderer" {
+    const sizes = [_][2]f32{ .{ 48, 48 }, .{ 64, 32 }, .{ 44, 44 }, .{ 20, 20 }, .{ 48, 48 }, .{ 72, 48 } };
+    const classes = [_][]const u8{ "pixelated", "crisp", "pixelated", "crisp", "rounded", "contained" };
+    try compareWindow(Pictures(&sizes, &classes), pictures_sheet, "pictures", .{ .w = 420, .h = 140 });
 }

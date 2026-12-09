@@ -24,6 +24,6 @@
         .{ .name = "sheet apply", .instructions_per_frame = 102459102 },
         .{ .name = "sheet class", .instructions_per_frame = 1651017 },
         .{ .name = "sheet hover", .instructions_per_frame = 10427 },
-        .{ .name = "gradients radius", .instructions_per_frame = 2084315 },
+        .{ .name = "gradients radius", .instructions_per_frame = 2087215 },
     },
 }

@@ -51,6 +51,7 @@ const kind_ramp = 5;
 const kind_styled = 6;
 const kind_inset = 7;
 const kind_corrected = 8;
+const kind_nearest = 9;
 const kind_blur_across = 16;
 const kind_blur_down = 17;
 const kind_color = 18;
@@ -221,6 +222,7 @@ export fn vertex() callconv(.spirv_vertex) void {
     if (kind == kind_gradient and flags != 0) drawn_kind = kind_ramp;
     if (kind == kind_quad and page != 0) drawn_kind = kind_styled;
     if (kind == kind_glyph and flags & 1 != 0) drawn_kind = kind_corrected;
+    if (kind == kind_image and flags & 1 != 0) drawn_kind = kind_nearest;
 
     var texel = vec2(0);
     var texel_bounds = vec4(0);
@@ -557,7 +559,8 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
         pixel.* = fill * vec4(inside * (1.0 - hole));
     } else {
         const bounds = in.texel_bounds.*;
-        const texel = @min(@max(in.texel.*, Vec2{ bounds[0], bounds[1] }), Vec2{ bounds[2], bounds[3] });
+        const clamped = @min(@max(in.texel.*, Vec2{ bounds[0], bounds[1] }), Vec2{ bounds[2], bounds[3] });
+        const texel = if (in.kind.* == kind_nearest) @floor(clamped) + vec2(0.5) else clamped;
         if (in.kind.* == kind_glyph or in.kind.* == kind_corrected) {
             var covered = sample(a8, texel, in.layer.*)[0];
             if (in.kind.* == kind_corrected) covered = correctedCoverage(covered, fill);

@@ -1301,6 +1301,9 @@ const Source = struct {
     /// stops so that it mixes in none of the texels around the source.
     first: Vec2,
     last: Vec2,
+    /// Whether a lookup takes the texel it falls in alone, as
+    /// `Record.nearest_flag` asks.
+    is_nearest: bool,
 
     /// Null when the record names no texels.
     fn init(record: Record, box: Box) ?Source {
@@ -1314,15 +1317,20 @@ const Source = struct {
             .size = size,
             .first = origin + inset,
             .last = origin + size - inset,
+            .is_nearest = record.isNearest(),
         };
     }
 
     /// The position in the atlas page that lies under `point`, in texels.
     /// The rectangle maps onto its source evenly, and a position past the
-    /// center of an outermost texel stays on that center.
+    /// center of an outermost texel stays on that center. A nearest source
+    /// moves it to the center of the texel it falls in, where a mix of the
+    /// four nearest is that texel alone.
     fn positionUnder(source: Source, point: Vec2) Vec2 {
         const along = (point - source.box.min) / (source.box.max - source.box.min);
-        return std.math.clamp(source.origin + along * source.size, source.first, source.last);
+        const under = std.math.clamp(source.origin + along * source.size, source.first, source.last);
+        if (!source.is_nearest) return under;
+        return @floor(under) + @as(Vec2, @splat(0.5));
     }
 };
 
@@ -3021,6 +3029,27 @@ test "a stretched image mixes each pixel from the texels nearest to it" {
     try expectPixel(&renderer, 5, 2, .rgb(0x0000c8));
     try expectPixel(&renderer, 1, 2, black);
     try expectPixel(&renderer, 6, 2, black);
+}
+
+test "a nearest image takes each pixel from the texel it falls in alone" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = black;
+    try addTexels(&scene, .rgba8, 0, .{ .x = 0, .y = 0, .w = 2, .h = 1 }, &.{
+        0xc8, 0x00, 0x00, 0xff, 0x00, 0x00, 0xc8, 0xff,
+    });
+    try place(&scene, everywhere, &.{
+        Record.image(.{ .x = 2, .y = 2, .w = 4, .h = 1 }, .{ .x = 0, .y = 0, .w = 2, .h = 1 }, 0, .rgb(0xffffff)).sampled(true),
+    });
+    var renderer = try drawScene(.{ 8, 5 }, &scene);
+    defer renderer.deinit();
+
+    // Where `image-rendering: auto` mixes the two texels in the middle
+    // pixels, each pixel takes the one texel it falls in.
+    try expectPixel(&renderer, 2, 2, .rgb(0xc80000));
+    try expectPixel(&renderer, 3, 2, .rgb(0xc80000));
+    try expectPixel(&renderer, 4, 2, .rgb(0x0000c8));
+    try expectPixel(&renderer, 5, 2, .rgb(0x0000c8));
 }
 
 test "two glyphs packed side by side in an atlas take none of each other's texels" {

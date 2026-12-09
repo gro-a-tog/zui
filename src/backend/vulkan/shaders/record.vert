@@ -137,6 +137,8 @@ const uint kind_styled = 6;
 const uint kind_inset = 7;
 // A glyph with `scene.Record.corrected_flag` in its flags, likewise.
 const uint kind_corrected = 8;
+// An image with `scene.Record.nearest_flag` in its flags, likewise.
+const uint kind_nearest = 9;
 // The first kind of a pass of an effect group, as `Effects.zig` numbers
 // them.
 const uint kind_pass = 16u;
@@ -276,6 +278,7 @@ void main() {
     if (kind == kind_gradient && flags != 0u) record_kind = kind_ramp;
     if (kind == kind_quad && page != 0u) record_kind = kind_styled;
     if (kind == kind_glyph && (flags & 1u) != 0u) record_kind = kind_corrected;
+    if (kind == kind_image && (flags & 1u) != 0u) record_kind = kind_nearest;
 
     texel = vec2(0.0);
     texel_bounds = vec4(0.0);

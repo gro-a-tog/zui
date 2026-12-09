@@ -48,6 +48,8 @@ const uint kind_styled = 6;
 const uint kind_inset = 7;
 // A glyph whose coverage `correctedCoverage` corrects.
 const uint kind_corrected = 8;
+// An image whose pixels take the texel nearest to them.
+const uint kind_nearest = 9;
 // The passes of an effect group, as `Effects.zig` numbers them.
 const uint kind_blur_across = 16u;
 const uint kind_blur_down = 17u;
@@ -826,6 +828,9 @@ void main() {
         pixel = fill * (inside * (1.0 - hole));
     } else {
         vec2 at = clamp(texel, texel_bounds.xy, texel_bounds.zw);
+        // At the center of the texel it falls in, a lookup that mixes the
+        // four nearest takes that texel alone.
+        if (record_kind == kind_nearest) at = floor(at) + 0.5;
         // The atlases have one level, and naming it keeps the lookup free of
         // derivatives, which are undefined inside a branch.
         if (record_kind == kind_glyph || record_kind == kind_corrected) {

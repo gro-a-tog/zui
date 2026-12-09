@@ -311,6 +311,24 @@ pub const Record = extern struct {
         return .{ .rect = rect, .a = .{ source.x, source.y, source.w, source.h }, .color = tint, .kind = .image, .page = page };
     }
 
+    /// The bit of an image's `padding` that asks a renderer to take each
+    /// pixel from the texel nearest to it, as `image-rendering: pixelated`
+    /// and `crisp-edges` scale a picture by css-images-3
+    /// §the-image-rendering, where it would otherwise mix the four nearest.
+    pub const nearest_flag: u8 = 0x01;
+
+    /// The image record `record`, drawn by nearest texels when `is_nearest`.
+    pub fn sampled(record: Record, is_nearest: bool) Record {
+        var result = record;
+        if (record.kind == .image) result.padding = if (is_nearest) nearest_flag else 0;
+        return result;
+    }
+
+    /// Whether the record is an image drawn by nearest texels.
+    pub fn isNearest(record: Record) bool {
+        return record.kind == .image and record.padding & nearest_flag != 0;
+    }
+
     /// Steps of a logical pixel in how far an image's cut reaches past its
     /// rectangle.
     pub const cut_steps = 16;
@@ -2781,7 +2799,9 @@ noinline fn paintDecorated(
     }
     switch (nodes.items(.kind)[n]) {
         .box => if (decor.image) |picture| {
+            const first = segment.records.items.len;
             if (try image_element.paint(scene, gpa, &system.atlas, picture, tape, segment, n)) |image_rect| {
+                if (picture.rendering.isNearest()) sampleNearest(segment.records.items[first..]);
                 drawn = if (drawn) |inside| hull(inside, image_rect) else image_rect;
             }
         } else if (decor.path != Tape.Decor.none) {
@@ -3570,6 +3590,13 @@ fn borderWidthsOf(widths: geometry.Edges, styles: style.BorderStyles) geometry.E
 /// stays square.
 fn grownRadius(radius: f32, spread: f32) f32 {
     return if (radius > 0) @max(radius + spread, 0) else 0;
+}
+
+/// Asks a renderer to draw each of the image records `records` by the
+/// texel nearest to each pixel, as `image-rendering: pixelated` and
+/// `crisp-edges` ask of a picture.
+fn sampleNearest(records: []Record) void {
+    for (records) |*record| record.* = record.sampled(true);
 }
 
 /// The smallest rectangle that holds both.
@@ -6550,4 +6577,49 @@ test "a warm frame with shadows, gradients and opacity allocates nothing" {
         try testing.expectEqual(before.allocations, failing.allocations);
         try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
     }
+}
+
+/// Three pictures of one handle, of the classes "sharp", "edges" and none,
+/// once the handle is set.
+const Pictures = struct {
+    pub const Props = struct { handle: *const ?@import("image.zig").Handle };
+
+    pub fn render(_: *Pictures, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .direction = .row, .gap = 4 });
+        defer ui.close(page);
+        const handle = props.handle.* orelse return;
+        const names = [_][]const Tape.Class{ &.{.named("sharp")}, &.{.named("edges")}, &.{} };
+        for (names) |classes| {
+            _ = ui.image(.{ .handle = handle }, .{ .width = .{ .fixed = 16 }, .height = .{ .fixed = 16 }, .classes = classes }, .{});
+        }
+    }
+};
+
+test "a sheet's image-rendering draws a picture's records by nearest texels" {
+    const gpa = testing.allocator;
+    const Harness = @import("testing.zig").Harness;
+    var harness: Harness = .init(gpa, testing.io, .{});
+    defer harness.deinit();
+    var handle: ?@import("image.zig").Handle = null;
+    // Only the look of the picture differs from what the body declared,
+    // so the restyle must see a change of the picture alone.
+    const sheet = ".sharp { image-rendering: pixelated } .edges { image-rendering: crisp-edges }";
+    const driver = try harness.openWindow(Pictures, .{ .handle = &handle }, .{ .size = .{ .w = 100, .h = 40 }, .sheet = sheet });
+    const pixels = try gpa.alloc(u8, 2 * 2 * 4);
+    @memset(pixels, 0xff);
+    handle = try driver.window.addImage(.{ .width = 2, .height = 2, .pixels = pixels });
+    driver.window.invalidate();
+    try driver.settle();
+
+    const records = try driver.records(gpa);
+    defer gpa.free(records);
+    var nearest: [3]bool = undefined;
+    var count: usize = 0;
+    for (records) |record| {
+        if (record.kind != .image) continue;
+        nearest[count] = record.isNearest();
+        count += 1;
+    }
+    try testing.expectEqual(3, count);
+    try testing.expectEqualSlices(bool, &.{ true, true, false }, &nearest);
 }
