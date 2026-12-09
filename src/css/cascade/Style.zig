@@ -2238,14 +2238,18 @@ pub inline fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
     };
     column.gap = s.flexGaps().gap.px;
     column.scroll = classes.overflowOf(s.overflow_x, s.overflow_y).scroll;
-    if (s.layers != null and classes.hasGutter(s.overflow_x, s.overflow_y)) column.padding = s.withGutter(column.padding);
+    // Two comparisons keep the gutter off the path of a box that does not
+    // clip, which most boxes are.
+    if (s.overflow_x != .visible or s.overflow_y != .visible) column.padding = s.withGutter(column.padding);
     return column;
 }
 
 /// `padding` with the room of a stable gutter, which `gutter` gives, at the
-/// right, and at the left too for `both-edges`. Out of line, since the
-/// restyle calls it only for a scroll container whose style holds layers.
+/// right, and at the left too for `both-edges`, where this style is of a
+/// scroll container that holds layers. Out of line, since the restyle
+/// calls it only for a box that clips.
 noinline fn withGutter(s: *const Style, padding: geometry.Edges) geometry.Edges {
+    if (s.layers == null or !classes.hasGutter(s.overflow_x, s.overflow_y)) return padding;
     const room = s.gutter();
     var result = padding;
     result.right += room;
