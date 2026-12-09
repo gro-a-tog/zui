@@ -47,6 +47,7 @@ const geometry = @import("../geometry.zig");
 const inherit = @import("../inherit.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
+const visibility = @import("../visibility.zig");
 const Color = geometry.Color;
 
 /// No element, no group, or no cell.
@@ -115,6 +116,9 @@ pub const Column = struct {
     group: u32 = none,
     width: Width = .auto,
     border: Border = .{},
+    /// Whether it or its group is `visibility: collapse`, which takes its
+    /// width and the spacing after it out of the table (CSS 2.2 §17.5.5).
+    is_collapsed: bool = false,
     /// Written by `measure`: the least and the largest width the column
     /// takes, the width that the cells and the column declare, which a
     /// spanning cell may change, and whether no cell in it has content.
@@ -145,6 +149,9 @@ pub const Row = struct {
     /// The height it declares, a fixed one, or null.
     height: ?f32 = null,
     border: Border = .{},
+    /// Whether it or its group is `visibility: collapse`, which takes its
+    /// height and the spacing after it out of the table (CSS 2.2 §17.5.5).
+    is_collapsed: bool = false,
     /// Written by `sizeRows`: where it starts from the top of the table's
     /// content box, its height, and how far its baseline is below its top.
     offset: f32 = 0,
@@ -250,6 +257,14 @@ pub const Table = struct {
     height: f32 = 0,
     /// The columns the grid has, once `finish` ran.
     column_count: u32 = 0,
+    /// How many rows and columns are collapsed, which only a table that
+    /// has one pays for.
+    collapsed_rows: u32 = 0,
+    collapsed_columns: u32 = 0,
+    /// Written by `measure`: what the collapsed columns and the spacing
+    /// after each take of the grid's least and largest width.
+    collapsed_min: f32 = 0,
+    collapsed_max: f32 = 0,
 
     pub const empty: Table = .{};
 
@@ -291,6 +306,10 @@ pub const Table = struct {
         table.max = 0;
         table.height = 0;
         table.column_count = 0;
+        table.collapsed_rows = 0;
+        table.collapsed_columns = 0;
+        table.collapsed_min = 0;
+        table.collapsed_max = 0;
     }
 
     /// The horizontal spacing, which the collapsing model has none of.
@@ -316,6 +335,7 @@ pub const Table = struct {
         added.group = if (is_grouped and table.column_groups.items.len != 0) @intCast(table.column_groups.items.len - 1) else none;
         for (0..@max(span, 1)) |_| try table.columns.append(gpa, added);
         if (added.group != none) table.column_groups.items[added.group].count += @max(span, 1);
+        if (added.is_collapsed) table.collapsed_columns += @max(span, 1);
     }
 
     /// Starts a group of rows, whose rows follow it. A cell spans rows only
@@ -336,6 +356,7 @@ pub const Table = struct {
         added.group = @intCast(table.row_groups.items.len - 1);
         try table.rows.append(gpa, added);
         table.row_groups.items[added.group].count += 1;
+        table.collapsed_rows += @intFromBool(added.is_collapsed);
     }
 
     /// Adds a cell to the last row started, at the first slot that no cell
@@ -589,7 +610,12 @@ pub const Table = struct {
     /// in, and the widths the cells and the columns declare. Fixed layout
     /// reads the columns and the first row's cells alone (§17.5.2.1).
     pub fn measure(table: *Table) void {
-        if (table.options.layout == .fixed) return table.measureFixed();
+        if (table.options.layout == .fixed) table.measureFixed() else table.measureAuto();
+        if (table.collapsed_columns != 0) table.measureCollapsed();
+    }
+
+    /// `measure` for automatic layout.
+    fn measureAuto(table: *Table) void {
         const columns = table.columns.items;
         for (columns) |*column| {
             column.min = 0;
@@ -800,6 +826,32 @@ pub const Table = struct {
         table.max = used + spacing;
     }
 
+    /// Takes the collapsed columns and the spacing after each out of the
+    /// grid's least and largest width, and notes what they took, which
+    /// `sizeColumns` gives back while it shares a width: CSS 2.2 §17.5.5
+    /// sizes the columns as though a collapsed one showed, and then makes
+    /// its space available, as WebKit narrows the table by it.
+    fn measureCollapsed(table: *Table) void {
+        const spacing = table.spacingAcross();
+        var min: f32 = 0;
+        var max: f32 = 0;
+        for (table.columns.items) |column| {
+            if (!column.is_collapsed) continue;
+            const fixed: f32 = switch (column.declared) {
+                .fixed => |length| length,
+                .auto, .percent => 0,
+            };
+            const least = if (table.options.layout == .fixed) fixed else column.min;
+            const most = if (table.options.layout == .fixed) fixed else column.max;
+            min += least + spacing;
+            max += most + spacing;
+        }
+        table.min -= min;
+        table.max -= max;
+        table.collapsed_min = min;
+        table.collapsed_max = max;
+    }
+
     /// Shares `width`, the width of the table's content box, among the
     /// columns, and writes where each starts and how wide it is. Automatic
     /// layout gives each column its least width, then percent columns
@@ -807,12 +859,36 @@ pub const Table = struct {
     /// columns with neither in proportion to their largest widths, as
     /// WebKit's `AutoTableLayout::layout` does (§17.5.2.2).
     pub fn sizeColumns(table: *Table, width: f32) void {
+        if (table.collapsed_columns != 0) return table.sizeCollapsed(width);
         const spacing = table.spacingAcross();
         const available_width = width - spacing * @as(f32, @floatFromInt(table.column_count + 1));
         if (table.options.layout == .fixed) table.sizeFixed(available_width) else table.sizeAuto(available_width);
         var offset = spacing;
         for (table.columns.items) |*column| {
             column.offset = offset;
+            offset += column.size + spacing;
+        }
+    }
+
+    /// `sizeColumns` for a grid with collapsed columns: shares `width` and
+    /// what `measureCollapsed` took out, between the least and the largest,
+    /// as though they showed, and then gives each collapsed column no width
+    /// and no spacing after it, so that the columns after it move over
+    /// (CSS 2.2 §17.5.5).
+    fn sizeCollapsed(table: *Table, width: f32) void {
+        const spacing = table.spacingAcross();
+        const range = table.max - table.min;
+        const part = if (range > 0) std.math.clamp((width - table.min) / range, 0, 1) else @as(f32, if (width > table.min) 1 else 0);
+        const full = width + std.math.lerp(table.collapsed_min, table.collapsed_max, part);
+        const available_width = full - spacing * @as(f32, @floatFromInt(table.column_count + 1));
+        if (table.options.layout == .fixed) table.sizeFixed(available_width) else table.sizeAuto(available_width);
+        var offset = spacing;
+        for (table.columns.items) |*column| {
+            column.offset = offset;
+            if (column.is_collapsed) {
+                column.size = 0;
+                continue;
+            }
             offset += column.size + spacing;
         }
     }
@@ -1062,7 +1138,8 @@ pub const Table = struct {
         const spacing = table.spacingAcross();
         if (columns.len == 0) return 0;
         const last = columns[columns.len - 1];
-        return last.offset + last.size + spacing;
+        // A collapsed column starts where the next would, past the spacing.
+        return if (last.is_collapsed) last.offset else last.offset + last.size + spacing;
     }
 
     // -- Row heights, CSS 2.2 §17.5.3 ---------------------------------------
@@ -1107,6 +1184,26 @@ pub const Table = struct {
             top = top + row.size + spacing;
         }
         table.height = top;
+        if (table.collapsed_rows != 0) table.placeRows();
+    }
+
+    /// Writes where each row starts and the height of the grid from the
+    /// rows' heights, and takes each collapsed row out: CSS 2.2 §17.5.5
+    /// lays the table out with it and then gives its height and the
+    /// spacing after it to the rows below, as WebKit's
+    /// `RenderTableSection::layoutRows` does.
+    fn placeRows(table: *Table) void {
+        const spacing = table.spacingDown();
+        var top = spacing;
+        for (table.rows.items) |*row| {
+            row.offset = top;
+            if (row.is_collapsed) {
+                row.size = 0;
+                continue;
+            }
+            top += row.size + spacing;
+        }
+        table.height = top;
     }
 
     /// Gives a grid that must be `height` tall the room it lacks: first in
@@ -1120,11 +1217,11 @@ pub const Table = struct {
         if (rows.len == 0) return;
         var auto_count: u32 = 0;
         for (rows) |row| {
-            if (row.height == null) auto_count += 1;
+            if (row.height == null and !row.is_collapsed) auto_count += 1;
         }
         if (auto_count != 0) {
             for (rows) |*row| {
-                if (row.height != null) continue;
+                if (row.height != null or row.is_collapsed) continue;
                 const share = extra / @as(f32, @floatFromInt(auto_count));
                 row.size += share;
                 extra -= share;
@@ -1134,17 +1231,14 @@ pub const Table = struct {
         if (extra > 0) {
             var total: f32 = 0;
             for (rows) |row| total += row.size;
+            const shown: f32 = @floatFromInt(rows.len - table.collapsed_rows);
             for (rows) |*row| {
-                const share = if (total > 0) extra * row.size / total else extra / @as(f32, @floatFromInt(rows.len));
+                if (row.is_collapsed) continue;
+                const share = if (total > 0) extra * row.size / total else extra / shown;
                 row.size += share;
             }
         }
-        var top = table.spacingDown();
-        for (rows) |*row| {
-            row.offset = top;
-            top += row.size + table.spacingDown();
-        }
-        table.height = top;
+        table.placeRows();
     }
 
     /// The height of the border box of cell `i`: its rows and the spacing
@@ -1245,7 +1339,9 @@ pub const Table = struct {
     fn columnsWidth(table: *const Table) f32 {
         const columns = table.columns.items;
         if (columns.len == 0) return 0;
-        return columns[columns.len - 1].offset + columns[columns.len - 1].size - columns[0].offset;
+        const last = columns[columns.len - 1];
+        const end = if (last.is_collapsed) last.offset - table.spacingAcross() else last.offset + last.size;
+        return @max(end - columns[0].offset, 0);
     }
 };
 
@@ -1756,6 +1852,16 @@ pub const Source = struct {
     /// of each side, or none for a tape gathered without them.
     decors: []const Tape.Decor = &.{},
     scale: f32 = 1,
+    /// The tape, whose records of `Tape.Inherited` say which rows, groups
+    /// and columns collapse, or none for a tape gathered without them.
+    tape: ?*const Tape = null,
+
+    /// Whether element `n` is `visibility: collapse`, from the nearest
+    /// element at or above it that declares a visibility.
+    fn isCollapsed(source: Source, n: usize) bool {
+        const tape = source.tape orelse return false;
+        return visibility.visibilityOf(tape, @intCast(n)) == .collapse;
+    }
 
     fn displayOf(source: Source, n: usize) style.Display {
         const index = source.flexbox[n];
@@ -1971,9 +2077,11 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: usize,
                     if (source.displayOf(k) != .table_column) continue;
                     has_column = true;
                     places[k] = .{ .role = .column, .table = index, .index = @intCast(table.columns.items.len) };
-                    try table.addColumn(gpa, columnOf(source, k), spanOf(source, k), true);
+                    var column = columnOf(source, k);
+                    column.is_collapsed = column.is_collapsed or source.isCollapsed(c);
+                    try table.addColumn(gpa, column, spanOf(source, k), true);
                 }
-                if (!has_column) try table.addColumn(gpa, .{}, spanOf(source, c), true);
+                if (!has_column) try table.addColumn(gpa, .{ .is_collapsed = source.isCollapsed(c) }, spanOf(source, c), true);
             },
             .table_column => {
                 places[c] = .{ .role = .column, .table = index, .index = @intCast(table.columns.items.len) };
@@ -2017,7 +2125,7 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: usize,
         }
         if (display == .table_row) {
             is_row_open = false;
-            try addRow(gpa, table, places, handed, index, source, c);
+            try addRow(gpa, table, places, handed, index, source, c, false);
             continue;
         }
         // A cell or a box out of place goes in a row CSS makes, which
@@ -2034,7 +2142,7 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: usize,
 }
 
 fn columnOf(source: Source, n: usize) Column {
-    return .{ .node = @intCast(n), .width = source.widthOf(n), .border = source.borderOf(n) };
+    return .{ .node = @intCast(n), .width = source.widthOf(n), .border = source.borderOf(n), .is_collapsed = source.isCollapsed(n) };
 }
 
 fn spanOf(source: Source, n: usize) u32 {
@@ -2045,25 +2153,27 @@ fn spanOf(source: Source, n: usize) u32 {
 fn addGroup(gpa: Allocator, table: *Table, places: []Place, handed: []const inherit.TableValues, index: u32, source: Source, g: u32) Allocator.Error!void {
     places[g] = .{ .role = .row_group, .table = index, .index = @intCast(table.row_groups.items.len) };
     try table.startGroup(gpa, .{ .node = g, .first = 0, .border = source.borderOf(g) });
+    const is_collapsed = source.isCollapsed(g);
     var children: Children = .init(&source, g);
     var is_open = false;
     while (children.next()) |c| {
         if (source.displayOf(c) == .table_row) {
             is_open = false;
-            try addRow(gpa, table, places, handed, index, source, c);
+            try addRow(gpa, table, places, handed, index, source, c, is_collapsed);
             continue;
         }
         if (!is_open) {
-            try table.startRow(gpa, .{});
+            try table.startRow(gpa, .{ .is_collapsed = is_collapsed });
             is_open = true;
         }
         try addCellOrContent(gpa, table, places, handed, index, source, c, &children, false);
     }
 }
 
-fn addRow(gpa: Allocator, table: *Table, places: []Place, handed: []const inherit.TableValues, index: u32, source: Source, r: u32) Allocator.Error!void {
+/// Adds row element `r`, which collapses when it or its group does.
+fn addRow(gpa: Allocator, table: *Table, places: []Place, handed: []const inherit.TableValues, index: u32, source: Source, r: u32, is_group_collapsed: bool) Allocator.Error!void {
     places[r] = .{ .role = .row, .table = index, .index = @intCast(table.rows.items.len) };
-    try table.startRow(gpa, .{ .node = r, .height = source.heightOf(r), .border = source.borderOf(r) });
+    try table.startRow(gpa, .{ .node = r, .height = source.heightOf(r), .border = source.borderOf(r), .is_collapsed = is_group_collapsed or source.isCollapsed(r) });
     var children: Children = .init(&source, r);
     while (children.next()) |c| try addCellOrContent(gpa, table, places, handed, index, source, c, &children, true);
 }
@@ -2971,4 +3081,79 @@ test "caption-side and empty-cells inherit, and an element's own value holds ove
     }
     try testing.expectEqual(0, red);
     try testing.expectEqual(1, blue);
+}
+
+const Collapse = struct {
+    pub const Props = struct {};
+
+    fn row(ui: *Ui, comptime name: []const u8, widths: []const f32, is_collapsed: bool) void {
+        const element = ui.open(.{ .id = .named(name), .display = .table_row });
+        defer ui.close(element);
+        if (is_collapsed) ui.styleVisibility(.collapse);
+        for (widths) |w| {
+            const cell = ui.open(.{ .display = .table_cell });
+            defer ui.close(cell);
+            fixedBox(ui, .none, w, 10);
+        }
+    }
+
+    pub fn render(_: *Collapse, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .row, .align_cross = .start, .gap = 10 });
+        defer ui.close(root);
+        {
+            const table = ui.open(.{ .id = .named("rows"), .display = .table, .border_spacing = .all(4) });
+            defer ui.close(table);
+            row(ui, "r1", &.{ 20, 20 }, false);
+            row(ui, "r2", &.{ 70, 20 }, true);
+            {
+                const group = ui.open(.{ .display = .table_row_group });
+                defer ui.close(group);
+                ui.styleVisibility(.collapse);
+                row(ui, "r3", &.{ 20, 20 }, false);
+            }
+            row(ui, "r4", &.{ 20, 20 }, false);
+        }
+        {
+            const table = ui.open(.{ .id = .named("columns"), .display = .table, .border_spacing = .all(4) });
+            defer ui.close(table);
+            ui.close(ui.open(.{ .display = .table_column }));
+            {
+                const column = ui.open(.{ .display = .table_column });
+                defer ui.close(column);
+                ui.styleVisibility(.collapse);
+            }
+            row(ui, "c1", &.{ 20, 70, 30 }, false);
+        }
+        const table = ui.open(.{ .id = .named("tall"), .display = .table, .height = .{ .fixed = 100 }, .border_spacing = .all(4) });
+        defer ui.close(table);
+        row(ui, "t1", &.{20}, false);
+        row(ui, "t2", &.{20}, true);
+        row(ui, "t3", &.{20}, false);
+    }
+};
+
+test "visibility: collapse takes a row, a group or a column out of the table, which keeps their widths (CSS 2.2 §17.5.5)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Collapse, .{}, .{ .size = .{ .w = 400, .h = 200 } });
+    // The collapsed row and group take no height and no spacing, and the
+    // collapsed row's 70-wide cell still widens the first column.
+    try expectRect(driver, .named("rows"), .{ .w = 4 + 70 + 4 + 20 + 4, .h = 4 + 10 + 4 + 10 + 4 });
+    try expectRect(driver, .named("r1"), .{ .x = 4, .y = 4, .w = 94, .h = 10 });
+    try testing.expectEqual(0, (try driver.find(.{ .id = .named("r2") })).rect.h);
+    try testing.expectEqual(0, (try driver.find(.{ .id = .named("r3") })).rect.h);
+    try expectRect(driver, .named("r4"), .{ .x = 4, .y = 18, .w = 94, .h = 10 });
+    // The collapsed column takes no width and no spacing, and the table
+    // narrows by them.
+    const columns = (try driver.find(.{ .id = .named("columns") })).rect;
+    try testing.expectEqual(4 + 20 + 4 + 30 + 4, columns.w);
+    try expectRect(driver, .named("c1"), .{ .x = columns.x + 4, .y = 4, .w = 20 + 4 + 30, .h = 10 });
+    // A table taller than its rows gives the room to the rows that show.
+    const tall = (try driver.find(.{ .id = .named("tall") })).rect;
+    try testing.expectEqual(100, tall.h);
+    const first = (try driver.find(.{ .id = .named("t1") })).rect;
+    const third = (try driver.find(.{ .id = .named("t3") })).rect;
+    try testing.expectEqual((100 - 3 * 4) / 2, first.h);
+    try testing.expectEqual(first.h, third.h);
+    try testing.expectEqual(first.y + first.h + 4, third.y);
 }

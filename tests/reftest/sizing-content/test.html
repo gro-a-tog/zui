@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A root of fit-content wider than its space shrinks to it and wraps, an
+   item of fit-content across a column fits the column, and an item that
+   grows stops at a maximum of max-content (css-sizing-3 §3.2,
+   css-flexbox-1 §9.7). */
+.page { width: fit-content; padding: 10px; gap: 10px; flex-direction: row; flex-wrap: wrap; background-color: #f1f5f9 }
+.column { width: 150px; background-color: #e2e8f0 }
+.fit { width: fit-content; flex-direction: row; flex-wrap: wrap; background-color: #fca5a5 }
+.row { width: 300px; flex-direction: row; background-color: #e2e8f0 }
+.capped { flex-grow: 1; max-width: max-content; background-color: #86efac }
+.rest { flex-grow: 1; height: 12px; background-color: #93c5fd }
+.wide { width: 150px; height: 20px; background-color: #c4b5fd }
+.b40 { width: 40px; height: 12px; background-color: #6366f1 }
+.b60 { width: 60px; height: 12px; background-color: #4338ca }
+.b80 { width: 80px; height: 12px; background-color: #312e81 }
+.b50 { width: 50px; height: 12px; background-color: #166534 }
+</style>
+<div class="page">
+<div class="column"><div class="fit"><div class="b40"></div><div class="b60"></div><div class="b80"></div></div></div>
+<div class="row"><div class="capped"><div class="b50"></div></div><div class="rest"></div></div>
+<div class="wide"></div>
+</div>

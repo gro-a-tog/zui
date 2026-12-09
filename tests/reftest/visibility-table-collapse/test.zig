@@ -4,8 +4,6 @@
 
 const zui = @import("zui");
 
-pub const known_difference = "zui treats visibility: collapse as hidden, so the collapsed row keeps its height and the third row of the second table stands where WebKit's second row does, as .audit/probes/element-state/README.md says.";
-
 fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     return comptime list: {
         var atoms: [names.len]zui.Tape.Class = undefined;
