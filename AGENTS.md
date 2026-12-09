@@ -57,7 +57,7 @@ removed on master. Find what replaced it in Zig's history.
 
 ## Speed is the point
 
-zui exists to build a frame faster than gpui. Three rules keep it so.
+zui exists to build a frame faster than gpui. These rules keep it so.
 
 - **Work follows what changed.** A view's body runs only when its props
   hash changes or an event, wake or timer targets it or a descendant. Hover,
@@ -69,10 +69,20 @@ zui exists to build a frame faster than gpui. Three rules keep it so.
 - **No landing makes a frame cost more by accident.** `zig build
   bench-check` counts the instructions of every scene of the benchmark and
   fails when one costs more than 0.1% over `bench/baseline.zon`. `land.sh`
-  runs it. A cost you mean goes into the baseline with `zig build
-  bench-check -Dupdate`, in the commit that causes it, with the reason. A
-  gain goes in with `-Dgains`, which writes each scene's lower count and so
-  no cost that crept in under the tolerance beside it.
+  runs it. A raise of the baseline is the owner's decision: the commit hook
+  refuses one unless the message carries `Raise-approved-by: the owner on
+  YYYY-MM-DD`, which the lander adds once the owner approves. A gain goes
+  in with `-Dgains`, which writes each scene's lower count and so no cost
+  that crept in under the tolerance beside it.
+- **A feature costs nothing where it is not used.** A sheet, a scene or an
+  element that uses none of a feature runs none of its code and carries
+  none of its data. Put its work behind what the sheet sets
+  (`rules.sets`), in the extended copy of the restyle, which `isExtended`
+  in `src/css/cascade/Styles.zig` picks only for a view that needs it, or
+  out of line, as a rare group or a value of its own, never as a field
+  that every element computes, copies or compares. The benchmark's sheet
+  uses no feature added since it was written, so a raise of a sheet scene
+  is such a cost or a cost to every sheet, and either way the owner's.
 - **Speed is how the program runs.** The measures are what a built zui
   program does: the instructions and time of a frame, start-up, memory and
   idle. Build and compile times are no measure and no goal, and no tool
@@ -160,7 +170,7 @@ A directory that would need a list of its files keeps none: `docs/research/`, `.
 | A steady frame allocates nothing. | The test "a warm frame allocates nothing" in `src/Window.zig`. |
 | A build step has an entry in the verification map. | `lint/checks/steps-in-map.sh`. |
 | A project that fetches zui can build it, so the build reads only files that `.paths` of `build.zig.zon` names. | `lint/checks/package.sh`. |
-| No landing makes a scene of the benchmark cost more instructions per frame than `bench/baseline.zon` allows, unless its commit raises the baseline and says why. | `zig build bench-check`, which `land.sh` runs after the tests and the linters. |
+| No landing makes a scene of the benchmark cost more instructions per frame than `bench/baseline.zon` allows, unless the owner approved a raise of the baseline in the commit that causes it. | `zig build bench-check`, which `land.sh` runs after the tests and the linters, and `.githooks/commit-msg` with `baseline.sh`, which refuses a commit that raises a scene over every parent's count, and on master a landing that raises one over master's, unless its message carries `Raise-approved-by: the owner on YYYY-MM-DD`. A commit that only records the counts of another compiler or CPU passes. Between 2026-12-08 and 2026-12-09 five lanes raised the sheet scenes by 0.15% to 0.73% each, each with a reason its brief allowed and mostly for features the benchmark's sheet does not use, and only a lane sent to win cost back brought them down. |
 | A report of zui's speed, memory or idle cost puts gpui's number beside zui's, and beside Electron's and Tauri's where the measure has them. | `bench/run.sh` times gpui's frames beside zui's, and `bench/run-web.sh` runs gpui's windows as a side of every start-up, memory and idle round, so every result file holds gpui's numbers and `bench/web/summarize.py` sets gpui against zui. The owner asked for gpui in every report on 2026-12-01. |
 | A test binary runs each time it is asked and prints its count. | `lint/checks/test-runs.sh`, which refuses a test run that does not go through `build/tests.zig`. |
 | A lane's build output does not outlive its landing. | `.audit/swarm/clean.sh`, which `land.sh` runs before each landing: it deletes the caches and build folders, at any depth, of every worktree whose lane has landed and of the lane it lands, and from every cache in the main checkout, nested ones included, the artifacts no build has written for two days. Under 60 GB free, it deletes those no build has written for three hours, from the main checkout and from every lane's worktree, and under 30 GB those no build has written for an hour: the disk filled on 2026-12-02 with 46 GB in the main checkout's caches written within the day, and again that afternoon with six lanes' caches at 22 to 26 GB each. On 2026-12-03 zig died of SIGBUS with 826 MB free while `land.sh` built transform-context, whose own worktree held 33 GB that nothing would use again. `.audit/swarm/guard.sh`, which `land.sh` and `overlap.py` start, runs it whenever under 30 GB are free while a lane is left to land, looking every 30 seconds, since five lanes once took the disk from 45 GB to 1.8 GB between two landings. When an hour's cut leaves under 30 GB, it deletes what no build has written for 30, 10 and then 2 minutes, until 30 GB are free: on 2026-12-08 fourteen running lanes took the disk from 21 GB to 4 GB in four minutes, no artifact was an hour old, and three runs freed nothing. While under 60 GB are free, every zig-out loses its files by the same ages, and `zig build programs` installs nothing: when the disk filled again that afternoon, each lane's zig-out held about 10 GB of Debug programs that its cache held too. `doctor.sh` of the `verify-zui` skill fails under 5 GB free. |

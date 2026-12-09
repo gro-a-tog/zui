@@ -417,7 +417,7 @@ fn check(gpa: std.mem.Allocator, io: Io, baseline_path: []const u8, update_path:
         try written.write(&writer.interface);
         try writer.interface.flush();
         switch (update) {
-            .all => std.debug.print("zui-bench: wrote every scene's count as the new baseline. Commit {s} with the change that moved them, and say why in the message.\n", .{baseline_path}),
+            .all => std.debug.print("zui-bench: wrote every scene's count as the new baseline. A raise is the owner's decision: commit {s} once the owner approved it, with the line `Raise-approved-by: the owner on YYYY-MM-DD` and the reason in the message.\n", .{baseline_path}),
             .gains => std.debug.print("zui-bench: wrote each scene's lower count, the baseline's or this run's, as the new baseline, and no cost. Commit {s} with the change that gained them, and say why in the message.\n", .{baseline_path}),
         }
         return;
@@ -428,7 +428,7 @@ fn check(gpa: std.mem.Allocator, io: Io, baseline_path: []const u8, update_path:
         return;
     }
     std.debug.print("zui-bench: these scenes fail against {s}, which allows {d}% more than its counts:\n{s}" ++
-        "If the cost is meant, run `zig build bench-check -Dupdate` and commit {s} in the commit that causes it, with the reason in its message.\n", .{
+        "A feature costs nothing for a scene that does not use it: run bench/compare.py to find what moved, and make it free there. A raise of {s} is the owner's decision, and the commit hook refuses one the owner did not approve.\n", .{
         baseline_path, Baseline.tolerance_percent, failures.written(), baseline_path,
     });
     if (!std.mem.eql(u8, baseline.zig_version, now.zig_version) or !std.mem.eql(u8, baseline.cpu, now.cpu)) {
