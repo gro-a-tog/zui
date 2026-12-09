@@ -3870,7 +3870,8 @@ noinline fn cascadeRare(rules: *const Rules, entries: []const u32, declared: *co
 
 /// The body of `cascade`, compiled once for a plain sheet and once, with
 /// `is_rare`, for one that holds a rule inside `@scope`, a flow-relative
-/// property or a value that measures the element's font, as `llaccum` of
+/// property, a value that measures the element's font or a size that
+/// `calc-size()` may write, as `llaccum` of
 /// std/math/big/int.zig is compiled once for each of its operations.
 inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
     // A rank and a value are read only where `set` holds their property,
@@ -3908,6 +3909,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
         }
         const value = resolve(rules, entries, &winners, property, declared, parent, computed.color orelse parent.color) orelse continue;
         try computed.set(parent.arena, property, value);
+        if (is_rare and value == .calc_size) try computed.markCalcSize(parent.arena, property);
     }
     if (parent.own) |own| finishOwn(&winners, declared, parent, own, computed);
     // No origin sets `border-color` in CSS, so a border that no rule and

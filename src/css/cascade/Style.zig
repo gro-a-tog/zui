@@ -2004,16 +2004,13 @@ fn sideOf(comptime property: Property) []const u8 {
 /// rest.
 inline fn setLengthField(s: *Style, comptime property: Property, value: Value) bool {
     const adds = switch (property) {
-        .width, .height => switch (value) {
-            .extent => |size| adds: {
-                @field(s, @tagName(property)) = size.sizing;
-                break :adds size.offset != 0;
-            },
-            .calc_size => |size| adds: {
-                @field(s, @tagName(property)) = size.sizing;
-                break :adds true;
-            },
-            else => unreachable,
+        // A size written as `calc-size()` adds its mark only where this
+        // style has `lengths`: elsewhere the rare cascade marks it
+        // (`markCalcSize`), so that no other size tests for the mark.
+        .width, .height => adds: {
+            const size = value.asSize();
+            @field(s, @tagName(property)) = size.sizing;
+            break :adds size.offset != 0;
         },
         .flex_basis => adds: {
             s.flex_basis = value.mixed_basis.length;
@@ -2070,6 +2067,18 @@ noinline fn setOffset(s: *Style, arena: Allocator, property: Property, value: Va
         inline .min_width, .max_width, .min_height, .max_height => |tag| @field(lengths, @tagName(tag)) = value.mixed.offset,
         inline .margin_top, .margin_right, .margin_bottom, .margin_left => |tag| @field(lengths.margin, sideOf(tag)) = value.mixed.offset,
         inline .padding_top, .padding_right, .padding_bottom, .padding_left => |tag| @field(lengths.padding, sideOf(tag)) = value.gap.percent,
+        else => unreachable,
+    }
+    try s.setLengths(arena, lengths);
+}
+
+/// Marks the width or the height `property` as written with `calc-size()`,
+/// which `set` leaves to the rare cascade. Out of line, as few sheets
+/// write one.
+pub noinline fn markCalcSize(s: *Style, arena: Allocator, property: Property) Allocator.Error!void {
+    var lengths: style.Lengths = if (s.lengths) |found| found.* else .{};
+    switch (property) {
+        inline .width, .height => |tag| @field(lengths, "is_" ++ @tagName(tag) ++ "_calc_size") = true,
         else => unreachable,
     }
     try s.setLengths(arena, lengths);
