@@ -184,6 +184,10 @@ pub const Shown = struct {
     /// stays, one that turns to or from `auto` jumps, as a value that does
     /// not interpolate does, and the others move.
     autos: u4 = 0,
+    /// Of a width or a height, whether it was written as `calc-size()`,
+    /// which moves between a size of content and a length whatever
+    /// `interpolate-size` says (css-sizing-4 §7.2).
+    is_calc_size: bool = false,
 
     pub const Class = enum(u2) {
         /// Numbers that move: a color, a length, edges, corners, a shadow.
@@ -198,7 +202,7 @@ pub const Shown = struct {
     };
 
     pub fn eql(a: Shown, b: Shown) bool {
-        return a.class == b.class and a.is_none == b.is_none and a.autos == b.autos and css.eql(a.vector, b.vector);
+        return a.class == b.class and a.is_none == b.is_none and a.autos == b.autos and a.is_calc_size == b.is_calc_size and css.eql(a.vector, b.vector);
     }
 
     /// Whether a value can move from `a` to `b`, which CSS asks before it
@@ -699,8 +703,9 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
                 .is_hidden = is_hidden,
             } } };
             if (start) |from| {
-                const past = if (allows.keywords and isKeyword(from)) spareSize(core, row, key, property) else null;
-                sendOn(table, &found.value_ptr.value.property, after, now, allows, past);
+                const between = allowsBetween(allows, from, after);
+                const past = if (between.keywords and isKeyword(from)) spareSize(core, row, key, property) else null;
+                sendOn(table, &found.value_ptr.value.property, after, now, between, past);
             }
         } else if (is_hidden or found.value_ptr.value.property.is_hidden) {
             // An element whose `display` is `none` moves nothing, and one that
@@ -737,8 +742,9 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
             moving.timing = item.timing;
             moving.delay = item.delay;
             if (!moving.target.eql(after)) {
-                const past = if (allows.keywords and isKeyword(moving.target)) pastSize(core, row, key, node, property, was_renders == renders) else null;
-                sendOn(table, moving, after, now, allows, past);
+                const between = allowsBetween(allows, moving.target, after);
+                const past = if (between.keywords and isKeyword(moving.target)) pastSize(core, row, key, node, property, was_renders == renders) else null;
+                sendOn(table, moving, after, now, between, past);
             }
         }
         _ = write(table, tape, node, property, found.value_ptr.value.property.at(now));
@@ -2352,8 +2358,8 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
         .radius => numbers(4, .{ paint.radius.top_left, paint.radius.top_right, paint.radius.bottom_right, paint.radius.bottom_left }),
         .shadow => shadowShown(if (decor) |found| found.shadow else null),
         .opacity => numbers(1, .{if (decor) |found| found.opacity else 1}),
-        .width => sizingShown(layout.width),
-        .height => sizingShown(layout.height),
+        .width => sizeShown(tape, node, layout.width, .width),
+        .height => sizeShown(tape, node, layout.height, .height),
         .padding => edgesShown(minus(layout.padding, paint.border_widths)),
         .gap => numbers(1, .{layout.gap}),
         .border_widths => edgesShown(paint.border_widths),
@@ -2919,6 +2925,23 @@ fn sizingShown(sizing: style.Sizing) Shown {
         .max_content => .{ .vector = numbers(1, .{3}).vector, .class = .discrete },
         .fit_content => |limit| .{ .vector = numbers(3, .{ 4, limit.px, limit.percent }).vector, .class = .discrete },
     };
+}
+
+/// The width or the height `sizing` of element `node` of `tape`, marked
+/// when its lengths say that it was written as `calc-size()`.
+fn sizeShown(tape: *const Tape, node: u32, sizing: style.Sizing, comptime property: Property) Shown {
+    var shown = sizingShown(sizing);
+    if (lengthsAt(tape, node)) |lengths| shown.is_calc_size = @field(lengths, "is_" ++ @tagName(property) ++ "_calc_size");
+    return shown;
+}
+
+/// What `allows` lets a size move between `before` and `after`: to and
+/// from a keyword also where either side was written as `calc-size()`,
+/// which interpolates with a length (css-sizing-4 §7.2).
+fn allowsBetween(allows: Allows, before: Shown, after: Shown) Allows {
+    var both = allows;
+    both.keywords = allows.keywords or before.is_calc_size or after.is_calc_size;
+    return both;
 }
 
 /// The size `shown` gives element `node` of `tape`. A keyframe, a starting
@@ -4711,6 +4734,53 @@ test "a height that a sheet moves to auto, where an element around it allows key
     jumps.window.invalidate();
     try harness_still.advance(.zero);
     try testing.expectEqual(@as(f32, 120), try panelHeight(jumps));
+}
+
+test "a height written as calc-size() moves to and from auto where nothing allows keywords (css-sizing-4 §7.2)" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Accordion, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.panel { height: 0; overflow: hidden; transition: height 1s linear; }
+        \\.panel:open { height: calc-size(auto, size); }
+    });
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try testing.expectEqual(@as(f32, 0), try panelHeight(driver));
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try testing.expectApproxEqAbs(@as(f32, 60), try panelHeight(driver), 0.01);
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(@as(f32, 120), try panelHeight(driver));
+    // Back to a plain length, which the side written as calc-size() moves
+    // from.
+    on = false;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try testing.expectEqual(@as(f32, 120), try panelHeight(driver));
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectApproxEqAbs(@as(f32, 60), try panelHeight(driver), 0.01);
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(@as(f32, 0), try panelHeight(driver));
+
+    // The spec's own example: a plain `auto` moves to and from
+    // `calc-size(any, 0px)`.
+    var open = false;
+    var harness_any: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness_any.deinit();
+    const any = try harness_any.openWindow(Accordion, .{ .on = &open, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.panel { height: calc-size(any, 0px); overflow: hidden; transition: height 1s linear; }
+        \\.panel:open { height: auto; }
+    });
+    open = true;
+    any.window.invalidate();
+    try harness_any.advance(.zero);
+    try harness_any.advance(.fromMilliseconds(500));
+    try testing.expectApproxEqAbs(@as(f32, 60), try panelHeight(any), 0.01);
+    try harness_any.advance(.fromMilliseconds(500));
+    try testing.expectEqual(@as(f32, 120), try panelHeight(any));
 }
 
 test "a transition that allows discrete motion flips a size that does not interpolate halfway through its time (css-transitions-2 §transition-behavior)" {

@@ -232,8 +232,14 @@ pub const Class = struct {
     fn mergedLengths(bottom: style.Lengths, over: style.Partial(style.Box), set: Parts) style.Lengths {
         const top = lengthsOf(over);
         var merged = bottom;
-        if (over.width != null) merged.width = top.width;
-        if (over.height != null) merged.height = top.height;
+        if (over.width != null) {
+            merged.width = top.width;
+            merged.is_width_calc_size = top.is_width_calc_size;
+        }
+        if (over.height != null) {
+            merged.height = top.height;
+            merged.is_height_calc_size = top.is_height_calc_size;
+        }
         if (over.inset != null) merged.inset = top.inset;
         if (over.aspect_ratio != null) merged.is_ratio_auto = top.is_ratio_auto;
         inline for (.{ "min_width", "max_width", "min_height", "max_height" }) |name| {
@@ -1914,13 +1920,16 @@ const Builder = struct {
         } else if (eql(u8, property, "width") or eql(u8, property, "height")) {
             // What a percent adds goes with it, and any other size adds
             // nothing, so that a later size takes away an earlier sum.
+            const is_calc_size = values.opens("calc-size(");
             const read = values.boxSize() orelse return false;
             if (eql(u8, property, "width")) {
                 box.width = read.length;
                 entry.lengths.width = read.offset;
+                entry.lengths.is_width_calc_size = is_calc_size;
             } else {
                 box.height = read.length;
                 entry.lengths.height = read.offset;
+                entry.lengths.is_height_calc_size = is_calc_size;
             }
         } else if (eql(u8, property, "background-color")) {
             box.background = values.color() orelse return false;
@@ -3731,6 +3740,30 @@ fn decode(raw: []const u8, out: []u8) usize {
 }
 
 /// The tokens of one value, read with the whitespace between them skipped.
+/// What a `calc-size()` comes to once its basis is simplified
+/// (css-sizing-4 §7.2.1): the size that `keyword` lays out at, times
+/// `scale`, plus `sum`. A basis of `any`, a length or a percentage keeps no
+/// keyword, and `sum` is then the whole size.
+const CalcSize = struct {
+    keyword: ?style.Sizing = null,
+    scale: f64 = 0,
+    sum: css_values.LengthPercentage = .{ .length = 0, .fraction = 0 },
+
+    /// The width or the height it gives, as `Values.boxSize` reads one, or
+    /// null when it scales a size of content or adds to one, which layout
+    /// keeps no field for. For sizing it resolves to its calculation
+    /// (css-sizing-4 §7), so one that does not name `size` is that
+    /// calculation.
+    fn resolved(size: CalcSize) ?style.Mixed(style.Sizing) {
+        if (size.keyword != null and size.scale != 0) {
+            const is_size = std.math.approxEqAbs(f64, size.scale, 1, 1e-9) and size.sum.length == 0 and size.sum.fraction == 0;
+            return if (is_size) .{ .length = size.keyword.? } else null;
+        }
+        if (size.sum.fraction == 0) return .{ .length = .{ .fixed = @floatCast(@max(size.sum.length, 0)) } };
+        return .{ .length = .{ .percent = @floatCast(size.sum.fraction) }, .offset = @floatCast(size.sum.length) };
+    }
+};
+
 const Values = struct {
     sheet: *const Sheet,
     index: u32,
@@ -4019,16 +4052,145 @@ const Values = struct {
     }
 
     /// A width or a height: its sizing, with what a percent adds, which a
-    /// calculation of a length and a percentage gives, or one of the
-    /// sizes of content of css-sizing-3 §3.2.
+    /// calculation of a length and a percentage gives, one of the sizes of
+    /// content of css-sizing-3 §3.2, or a `calc-size()` of css-sizing-4 §7
+    /// that resolves to one of those.
     fn boxSize(v: *Values) ?style.Mixed(style.Sizing) {
-        if (v.isKeyword("auto")) return .{ .length = .auto };
-        if (v.isKeyword("min-content")) return .{ .length = .min_content };
-        if (v.isKeyword("max-content")) return .{ .length = .max_content };
-        if (v.isKeyword("fit-content")) return .{ .length = .fit_content_stretch };
-        if (v.fitContentLimit()) |found| return .{ .length = .{ .fit_content = found orelse return null } };
-        const read = v.mixed(style.Sizing, .non_negative) orelse return null;
-        return read;
+        if (v.sizeKeyword()) |found| return .{ .length = found orelse return null };
+        if (v.opens("calc-size(")) {
+            v.index += 1;
+            const size = v.calcSize() orelse return null;
+            return size.resolved();
+        }
+        return v.mixed(style.Sizing, .non_negative);
+    }
+
+    /// A keyword of a size of content, or `fit-content(limit)`, when the
+    /// next token is one, which it reads, or null with nothing read. The
+    /// inner null is a limit that does not read.
+    fn sizeKeyword(v: *Values) ??style.Sizing {
+        if (v.isKeyword("auto")) return @as(style.Sizing, .auto);
+        if (v.isKeyword("min-content")) return @as(style.Sizing, .min_content);
+        if (v.isKeyword("max-content")) return @as(style.Sizing, .max_content);
+        if (v.isKeyword("fit-content")) return @as(style.Sizing, .fit_content_stretch);
+        const found = v.fitContentLimit() orelse return null;
+        const limit = found orelse return @as(?style.Sizing, null);
+        return @as(style.Sizing, .{ .fit_content = limit });
+    }
+
+    /// Whether the next token opens the function `name`, given with its
+    /// `(`, which it leaves unread.
+    fn opens(v: *Values, name: []const u8) bool {
+        const token = v.peek() orelse return false;
+        return token.tag == .function and tokenizer.eqlKeyword(v.textOf(token), name);
+    }
+
+    /// What the arguments of a `calc-size()` come to, read after its name
+    /// up to its `)`, which it reads too: its basis simplified as
+    /// css-sizing-4 §7.2.1 says, and its calculation with the basis put in
+    /// for `size`. Null when it does not read, and when its calculation is
+    /// no line in a `size` that a keyword gives, which layout could not
+    /// resolve.
+    fn calcSize(v: *Values) ?CalcSize {
+        const basis: CalcSize = basis: {
+            if (v.isKeyword("any")) {
+                // The calculation cannot name `size`, which then reads as
+                // no value.
+                if (!v.isComma()) return null;
+                const sum = v.sizeSum(null) orelse return null;
+                return if (v.isClose()) .{ .sum = sum } else null;
+            }
+            if (v.sizeKeyword()) |found| break :basis .{ .keyword = found orelse return null, .scale = 1 };
+            if (v.opens("calc-size(")) {
+                v.index += 1;
+                break :basis v.calcSize() orelse return null;
+            }
+            break :basis .{ .sum = v.sizeSum(null) orelse return null };
+        };
+        if (!v.isComma()) return null;
+        const size = v.substituted(basis) orelse return null;
+        return if (v.isClose()) size else null;
+    }
+
+    /// The calculation of a `calc-size()` that the next token starts, with
+    /// `size` standing for what `basis` comes to: as it is when that is a
+    /// length, and otherwise as a line in it, which it is unless a
+    /// function other than `calc()` holds `size`.
+    fn substituted(v: *Values, basis: CalcSize) ?CalcSize {
+        if (basis.keyword == null and basis.sum.fraction == 0) {
+            return .{ .sum = v.sizeSum(basis.sum.length) orelse return null };
+        }
+        if (!v.isLinear()) return null;
+        const start = v.index;
+        const at_zero = v.sizeSum(0) orelse return null;
+        v.index = start;
+        const at_one = v.sizeSum(1) orelse return null;
+        const slope = at_one.length - at_zero.length;
+        return .{
+            .keyword = basis.keyword,
+            .scale = slope * basis.scale,
+            .sum = .{
+                .length = slope * basis.sum.length + at_zero.length,
+                .fraction = slope * basis.sum.fraction + at_zero.fraction,
+            },
+        };
+    }
+
+    /// Whether the calculation that the next token starts is a line in
+    /// `size`, which a calculation of sums, products and `calc()` is in
+    /// each length it holds (css-values-4 §10.9): whether it names no
+    /// other function, or does not name `size`.
+    fn isLinear(v: *Values) bool {
+        var names_size = false;
+        var has_function = false;
+        var depth: u32 = 0;
+        for (v.all()[v.index..v.end]) |token| switch (token.tag) {
+            .function => {
+                depth += 1;
+                if (!tokenizer.eqlKeyword(v.textOf(token), "calc(")) has_function = true;
+            },
+            .l_paren => depth += 1,
+            .r_paren => {
+                if (depth == 0) break;
+                depth -= 1;
+            },
+            .comma => if (depth == 0) break,
+            .ident => if (tokenizer.eqlKeyword(v.textOf(token), "size")) {
+                names_size = true;
+            },
+            else => {},
+        };
+        return !(names_size and has_function);
+    }
+
+    /// A `<calc-sum>` that the next token starts, as an argument of
+    /// `calc-size()` stands, in which `size` is `size` pixels, or names
+    /// nothing where `size` is null: the sum of a length and a fraction,
+    /// with the reader past it. Null when it does not read.
+    fn sizeSum(v: *Values, size: ?f64) ?css_values.LengthPercentage {
+        var reader = v.readerAt(v.index);
+        const keywords = [_]css_values.Reader.Keyword{.{ .name = "size", .value = size orelse 0, .unit = .px }};
+        if (size != null) reader.keywords = &keywords;
+        var nodes: [css_values.max_nodes]css_values.Node = undefined;
+        var table: css_values.Table = .{ .nodes = &nodes };
+        const value = css_values.parseSum(&reader, .length_percentage, &table) orelse return null;
+        const sum: css_values.LengthPercentage = switch (value) {
+            .numeric => |numeric| if (numeric.unit == .percent)
+                .{ .length = 0, .fraction = numeric.value / 100 }
+            else
+                .{ .length = (value.resolve(&.{}, .{ .font = v.font }, .length_percentage) orelse return null).value, .fraction = 0 },
+            .calc => value.lengthPercentage(nodes[0..@min(table.len, nodes.len)], .{ .font = v.font }) orelse return null,
+        };
+        v.index = @intCast(reader.index);
+        return sum;
+    }
+
+    /// Whether the next token is a comma, which it reads.
+    fn isComma(v: *Values) bool {
+        const token = v.peek() orelse return false;
+        if (token.tag != .comma) return false;
+        v.index += 1;
+        return true;
     }
 
     /// The limit of `fit-content(limit)` when the next token opens one,
@@ -7937,6 +8099,41 @@ test "a grid track's calc() of a length and a percentage resolves against the co
     // Half of 200 less 10, then the rest less the empty third track.
     try std.testing.expectEqual(90, (try driver.find(.{ .id = .index(0) })).rect.w);
     try std.testing.expectEqual(110, (try driver.find(.{ .id = .index(1) })).rect.w);
+}
+
+test "a calc-size() resolves its calculation with its basis put in for size, and marks the size it was written as (css-sizing-4 §7)" {
+    const app = comptime sheet(
+        \\.a { width: calc-size(auto, size); height: calc-size(min-content, size) }
+        \\.b { width: calc-size(100px, size * 2); height: calc-size(50%, size - 10px) }
+        \\.c { width: calc-size(any, 30px); height: calc-size(calc-size(40px, size + 10px), size * 2) }
+        \\.d { width: calc-size(auto, 0px); height: calc-size(auto, 25%) }
+        \\.e { width: calc-size(50%, (size + 4px) / 2); height: calc-size(calc-size(max-content, size), size) }
+        \\.p { width: 10px }
+        \\.x { width: calc-size(any, size) } .y { width: calc-size(auto, size + 10px) } .z { width: calc-size(auto, min(size, 10px)) }
+    );
+    try expectSome(style.Sizing, .auto, app.class("a").box.width);
+    try expectSome(style.Sizing, .min_content, app.class("a").box.height);
+    try std.testing.expect(lengthsOf(app.class("a").box).is_width_calc_size);
+    try std.testing.expect(lengthsOf(app.class("a").box).is_height_calc_size);
+    try expectSome(style.Sizing, .{ .fixed = 200 }, app.class("b").box.width);
+    try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("b").box.height);
+    try std.testing.expectEqual(-10, lengthsOf(app.class("b").box).height);
+    try expectSome(style.Sizing, .{ .fixed = 30 }, app.class("c").box.width);
+    try expectSome(style.Sizing, .{ .fixed = 100 }, app.class("c").box.height);
+    // A calculation that does not name `size` is the size, whatever the
+    // basis.
+    try expectSome(style.Sizing, .{ .fixed = 0 }, app.class("d").box.width);
+    try expectSome(style.Sizing, .{ .percent = 0.25 }, app.class("d").box.height);
+    try expectSome(style.Sizing, .{ .percent = 0.25 }, app.class("e").box.width);
+    try std.testing.expectEqual(2, lengthsOf(app.class("e").box).width);
+    try expectSome(style.Sizing, .max_content, app.class("e").box.height);
+    // A plain size is not marked, and takes the mark away from an earlier
+    // one.
+    try std.testing.expect(!lengthsOf(app.class("p").box).is_width_calc_size);
+    try std.testing.expect(!lengthsOf(app.class("a").with(app.class("p")).box).is_width_calc_size);
+    // `size` with a basis of `any`, and a size of content that a
+    // calculation scales or adds to, which layout has no field for.
+    try expectReasons(app, &.{ .value, .value, .value });
 }
 
 const Harness = @import("../testing.zig").Harness;
