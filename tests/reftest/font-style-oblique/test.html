@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Slant has an italic face, Inter's, an oblique face from 8deg to 12deg,
+   Roboto's upright one, and an upright face, Inter's. The italic rule comes
+   first, so a request that told the two styles apart by a slant alone would
+   take it for an oblique. An oblique takes the oblique face, drawn as it
+   is, and an italic the italic face. A family with only an oblique face
+   serves an italic with it.
+   WebKitGTK matches an italic as an oblique of 14deg, so Slant's oblique
+   range leaves out 14deg and ObliqueOnly's holds it, and the page asks for
+   no angle on which WebKit and css-fonts-4 5.2 part: WebKitGTK draws an
+   oblique of 20deg in a family of an italic and an upright face with the
+   upright face slanted, where 5.2 takes the italic face. */
+@font-face { font-family: Slant; src: url("InterVariable-Italic.ttf"); font-style: italic; font-weight: 100 900 }
+@font-face { font-family: Slant; src: url("Roboto-Subset.ttf"); font-style: oblique 8deg 12deg }
+@font-face { font-family: Slant; src: url("InterVariable.ttf"); font-weight: 100 900 }
+@font-face { font-family: ObliqueOnly; src: url("Roboto-Subset.ttf"); font-style: oblique 10deg 16deg }
+@font-face { font-family: ObliqueOnly; src: url("InterVariable.ttf"); font-weight: 100 900 }
+.column { padding: 10px; gap: 6px; font-size: 20px }
+.slant { font-family: Slant }
+.oblique-only { font-family: ObliqueOnly }
+.normal { font-style: normal }
+.italic { font-style: italic }
+.oblique-10 { font-style: oblique 10deg }
+.oblique-12 { font-style: oblique 12deg }
+</style>
+<div class="column">
+<p class="slant normal">Upright, the upright face</p>
+<p class="slant italic">Italic, the italic face</p>
+<p class="slant oblique-10">Oblique at 10deg, oblique</p>
+<p class="slant oblique-12">Oblique at 12deg, oblique</p>
+<p class="oblique-only italic">Italic, from an oblique face</p>
+</div>

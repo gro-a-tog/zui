@@ -119,37 +119,28 @@ fn unquoted(raw: []const u8) ?[]const u8 {
     return raw[1 .. raw.len - 1];
 }
 
-/// A list of families as `font-family` gives one, with room for its
-/// names, which a name of several identifiers joins with one space.
+/// A list of families as `font-family` gives one: its family, which the
+/// reader makes entry by entry, and its entries, which a reader keeps only
+/// when it reads into an arena, so that a list may be as long as a sheet
+/// makes it and a reader that wants only its family allocates nothing.
 pub const FamilyList = struct {
-    entries: [max_entries]text.Family.Entry = undefined,
-    len: usize = 0,
-    names: [256]u8 = undefined,
-    names_len: usize = 0,
-
-    /// The most families a list keeps. A sheet that names more keeps the
-    /// first.
-    pub const max_entries = 16;
+    builder: text.Family.Builder = .{},
+    /// The entries, which `readFamiliesInto` keeps with their names.
+    entries: std.ArrayList(text.Family.Entry) = .empty,
 
     pub fn slice(list: *const FamilyList) []const text.Family.Entry {
-        return list.entries[0..list.len];
+        return list.entries.items;
+    }
+
+    /// How many entries the list has, kept or not.
+    pub fn len(list: *const FamilyList) usize {
+        return list.builder.len;
     }
 
     /// The family of the list, which a text holds.
     pub fn family(list: *const FamilyList) text.Family {
-        return .list(list.slice());
-    }
-
-    fn append(list: *FamilyList, entry: text.Family.Entry) void {
-        if (list.len == max_entries) return;
-        list.entries[list.len] = entry;
-        list.len += 1;
-    }
-
-    fn appendName(list: *FamilyList, bytes: []const u8) ?void {
-        if (list.names_len + bytes.len > list.names.len) return null;
-        @memcpy(list.names[list.names_len..][0..bytes.len], bytes);
-        list.names_len += bytes.len;
+        var builder = list.builder;
+        return builder.final();
     }
 };
 
@@ -167,15 +158,29 @@ const generics = [_]struct { []const u8, text.Family }{
 /// unquoted name one (§2.1.1). The generic families that no stack serves,
 /// as `cursive` and `fantasy`, are names a stack may find. Returns false
 /// when the list does not read: an entry of no identifier and no string, or
-/// no comma between two entries.
+/// no comma between two entries. Keeps no entry, so it allocates nothing.
 pub fn readFamilies(r: *Reader, list: *FamilyList) bool {
+    return readEntries(null, r, list) catch |err| switch (err) {
+        // With no arena nothing is allocated.
+        error.OutOfMemory => unreachable,
+    };
+}
+
+/// Reads a list of families as `readFamilies` does, and keeps each entry
+/// in `list`, with the names in `arena`.
+pub fn readFamiliesInto(arena: Allocator, r: *Reader, list: *FamilyList) Allocator.Error!bool {
+    return readEntries(arena, r, list);
+}
+
+fn readEntries(arena: ?Allocator, r: *Reader, list: *FamilyList) Allocator.Error!bool {
     list.* = .{};
     while (true) {
         const first = r.next() orelse return false;
         switch (first.tag) {
             .string => {
                 const name = unquoted(r.textOf(first)) orelse return false;
-                list.append(.{ .name = name });
+                list.builder.addName(name);
+                if (arena) |kept| try list.entries.append(kept, .{ .name = try kept.dupe(u8, name) });
             },
             .ident => {
                 const start = first.loc.start;
@@ -187,21 +192,28 @@ pub fn readFamilies(r: *Reader, list: *FamilyList) bool {
                     end = token.loc.end;
                     is_one = false;
                 }
-                if (is_one) {
-                    const word = r.textOf(first);
-                    const generic = for (generics) |entry| {
-                        if (tokenizer.eqlKeyword(word, entry[0])) break entry[1];
-                    } else null;
-                    list.append(if (generic) |found| .{ .generic = found } else .{ .name = word });
+                const word = r.textOf(first);
+                const generic = if (is_one) for (generics) |entry| {
+                    if (tokenizer.eqlKeyword(word, entry[0])) break entry[1];
+                } else null else null;
+                if (generic) |found| {
+                    list.builder.addGeneric(found);
+                    if (arena) |kept| try list.entries.append(kept, .{ .generic = found });
                 } else {
                     // The identifiers of a name with one space between each.
-                    const name_start = list.names_len;
+                    var name: std.ArrayList(u8) = .empty;
                     var words = std.mem.tokenizeAny(u8, r.source[start..end], " \t\n\r\x0c");
-                    while (words.next()) |word| {
-                        if (list.names_len != name_start) list.appendName(" ") orelse return false;
-                        list.appendName(word) orelse return false;
+                    var is_first = true;
+                    while (words.next()) |part| : (is_first = false) {
+                        if (!is_first) list.builder.addNamePart(" ");
+                        list.builder.addNamePart(part);
+                        if (arena) |kept| {
+                            if (!is_first) try name.append(kept, ' ');
+                            try name.appendSlice(kept, part);
+                        }
                     }
-                    list.append(.{ .name = list.names[name_start..list.names_len] });
+                    list.builder.endName();
+                    if (arena) |kept| try list.entries.append(kept, .{ .name = name.items });
                 }
             },
             else => return false,
@@ -256,6 +268,24 @@ pub fn readStyle(r: *Reader) ?Slant {
     return .{ .italic = true, .oblique = rounded };
 }
 
+/// Reads the descriptor `font-style` of `@font-face` (css-fonts-4
+/// §4.6): `normal`, `italic`, or `oblique` with the one or two angles of
+/// the range it serves, 14deg when it names none. Null for a value that
+/// does not read, or an angle past 90deg either way.
+pub fn readFaceStyle(r: *Reader) ?text.FaceRule.Style {
+    if (r.isKeyword("normal")) return if (r.isEnd()) .normal else null;
+    if (r.isKeyword("italic")) return if (r.isEnd()) .italic else null;
+    if (!r.isKeyword("oblique")) return null;
+    if (r.isEnd()) return .{ .oblique = .{ default_oblique, default_oblique } };
+    const first = r.angle() orelse return null;
+    const second = if (r.isEnd()) first else r.angle() orelse return null;
+    if (!r.isEnd()) return null;
+    for ([_]f64{ first, second }) |degrees| if (degrees < -90 or degrees > 90) return null;
+    const low: i8 = @intFromFloat(@round(@min(first, second)));
+    const high: i8 = @intFromFloat(@round(@max(first, second)));
+    return .{ .oblique = .{ low, high } };
+}
+
 /// A `font-width`, or `font-stretch` as css-fonts-4 §2.4 keeps its old
 /// name: one of nine keywords or a percentage that is not negative.
 pub fn readStretch(r: *Reader) ?text.Stretch {
@@ -270,25 +300,43 @@ pub fn readStretch(r: *Reader) ?text.Stretch {
 }
 
 /// The features of `font-feature-settings` (css-fonts-4 §7.1), each a
-/// tag of four characters and a value.
-pub const Settings = struct {
-    list: [text.Variant.max_settings]text.Setting = @splat(.{}),
-    len: u8 = 0,
+/// tag of four characters and a value, as many as a sheet names, by the
+/// hash of the list, which the window tells its text stack when it takes
+/// the sheet. `normal` is the empty list.
+pub const Settings = text.FeatureList;
 
-    pub const normal: Settings = .{};
+/// Where a reader keeps the entries of a list of features it reads, for
+/// the window to tell the stack, when it keeps them.
+pub const Kept = struct {
+    arena: Allocator,
+    entries: *std.ArrayList(text.FeatureList.Entry),
 
-    pub fn slice(settings: *const Settings) []const text.Setting {
-        return settings.list[0..settings.len];
+    fn add(kept: ?Kept, entry: text.FeatureList.Entry) Allocator.Error!void {
+        const into = kept orelse return;
+        const copy: text.FeatureList.Entry = switch (entry) {
+            .setting => entry,
+            .alternate => |alternate| .{ .alternate = .{ .kind = alternate.kind, .name = try into.arena.dupe(u8, alternate.name) } },
+        };
+        try into.entries.append(into.arena, copy);
     }
 };
 
 /// Reads `normal` or a list of features: a quoted tag of four characters
 /// from U+20 to U+7E, then `on`, `off` or a whole number that is not
-/// negative, 1 where it gives none. A list longer than a variant keeps
-/// keeps its first features.
+/// negative, 1 where it gives none. Keeps no entry, so it allocates
+/// nothing.
 pub fn readSettings(r: *Reader) ?Settings {
-    if (r.isKeyword("normal")) return .normal;
-    var settings: Settings = .{};
+    return readSettingsKept(null, r) catch |err| switch (err) {
+        // With nowhere to keep them nothing is allocated.
+        error.OutOfMemory => unreachable,
+    };
+}
+
+/// Reads a list of features as `readSettings` does, and keeps each entry
+/// where `kept` says.
+pub fn readSettingsKept(kept: ?Kept, r: *Reader) Allocator.Error!?Settings {
+    if (r.isKeyword("normal")) return .none;
+    var builder: text.FeatureList.Builder = .{};
     while (true) {
         const token = r.next() orelse return null;
         if (token.tag != .string) return null;
@@ -305,14 +353,116 @@ pub fn readSettings(r: *Reader) ?Settings {
             if (read < 0 or read != @floor(read)) return null;
             value = std.math.lossyCast(u32, read);
         };
-        if (settings.len < settings.list.len) {
-            settings.list[settings.len] = .{ .tag = tag[0..4].*, .value = value };
-            settings.len += 1;
-        }
-        if (r.isEnd()) return settings;
+        const entry: text.FeatureList.Entry = .{ .setting = .{ .tag = tag[0..4].*, .value = value } };
+        builder.add(entry);
+        try Kept.add(kept, entry);
+        if (r.isEnd()) return builder.final();
         if (!r.isAtComma()) return null;
         r.index += 1;
     }
+}
+
+/// What `font-variant-alternates` (css-fonts-4 §6.8) sets: the names its
+/// functions give, as a list whose entries the face's family's
+/// `@font-feature-values` turns into features, and `historical-forms`.
+pub const Alternates = struct {
+    list: text.FeatureList = .none,
+    historical_forms: bool = false,
+
+    pub const normal: Alternates = .{};
+};
+
+/// What a reader of `font-variant-alternates` has read so far: the list
+/// it makes, and which of its parts came, each of which may come once.
+const AlternatesState = struct {
+    builder: text.FeatureList.Builder = .{},
+    historical_forms: bool = false,
+    /// The functions that came, by `text.Alternate.Kind`.
+    seen: std.EnumSet(text.Alternate.Kind) = .empty,
+
+    fn alternates(state: *const AlternatesState) Alternates {
+        var builder = state.builder;
+        return .{ .list = builder.final(), .historical_forms = state.historical_forms };
+    }
+};
+
+/// The functions of `font-variant-alternates`, and whether each takes a
+/// list of names.
+const alternate_functions = [_]struct { []const u8, text.Alternate.Kind, bool }{
+    .{ "stylistic(", .stylistic, false },
+    .{ "styleset(", .styleset, true },
+    .{ "character-variant(", .character_variant, true },
+    .{ "swash(", .swash, false },
+    .{ "ornaments(", .ornaments, false },
+    .{ "annotation(", .annotation, false },
+};
+
+/// Reads `normal` or the parts of `font-variant-alternates` in any order:
+/// `historical-forms` and the functions, each once, a function with one
+/// name, or with a list of names for `styleset()` and
+/// `character-variant()`. Keeps no entry, so it allocates nothing.
+pub fn readAlternates(r: *Reader) ?Alternates {
+    return readAlternatesKept(null, r) catch |err| switch (err) {
+        // With nowhere to keep them nothing is allocated.
+        error.OutOfMemory => unreachable,
+    };
+}
+
+/// Reads `font-variant-alternates` as `readAlternates` does, and keeps each
+/// name of its functions where `kept` says.
+pub fn readAlternatesKept(kept: ?Kept, r: *Reader) Allocator.Error!?Alternates {
+    if (r.isKeyword("normal")) return if (r.isEnd()) .normal else null;
+    var state: AlternatesState = .{};
+    var read = false;
+    while (!r.isEnd()) : (read = true) {
+        if (!try readAlternatePart(kept, r, &state)) return null;
+    }
+    return if (read) state.alternates() else null;
+}
+
+/// Reads one part of `font-variant-alternates` into `state`, and returns
+/// whether one came next: `historical-forms` or one function, each of
+/// which may come once. Reads nothing when none comes.
+fn readAlternatePart(kept: ?Kept, r: *Reader, state: *AlternatesState) Allocator.Error!bool {
+    const start = r.index;
+    if (r.isKeyword("historical-forms")) {
+        if (state.historical_forms) {
+            r.index = start;
+            return false;
+        }
+        state.historical_forms = true;
+        return true;
+    }
+    const token = r.peek() orelse return false;
+    if (token.tag != .function) return false;
+    const raw = r.textOf(token);
+    const function = for (alternate_functions) |function| {
+        if (tokenizer.eqlKeyword(raw, function[0])) break function;
+    } else return false;
+    if (state.seen.contains(function[1])) return false;
+    r.index += 1;
+    var names: usize = 0;
+    while (true) {
+        const name = r.next() orelse break;
+        if (name.tag != .ident) break;
+        const alternate: text.FeatureList.Entry = .{ .alternate = .{ .kind = function[1], .name = r.textOf(name) } };
+        state.builder.add(alternate);
+        try Kept.add(kept, alternate);
+        names += 1;
+        const after = r.next() orelse break;
+        if (after.tag == .r_paren and (names == 1 or function[2])) {
+            state.seen.insert(function[1]);
+            return true;
+        }
+        if (after.tag != .comma or !function[2]) break;
+    }
+    r.index = start;
+    return false;
+}
+
+/// `font-variant-emoji` (css-fonts-4 §9.3).
+pub fn readEmoji(r: *Reader) ?Features.Emoji {
+    return r.keyword(Features.Emoji, &.{ .{ "normal", .normal }, .{ "text", .text }, .{ "emoji", .emoji }, .{ "unicode", .unicode } });
 }
 
 /// What `font-variant-ligatures` (css-fonts-4 §6.4) sets: each of its four
@@ -459,36 +609,53 @@ pub fn readSynthesis(r: *Reader) ?text.Synthesis {
 pub const Variants = struct {
     ligatures: Ligatures = .normal,
     caps: Features.Caps = .normal,
+    alternates: Alternates = .normal,
     numeric: Numeric = .normal,
     east_asian: EastAsian = .normal,
     position: Features.Position = .normal,
+    emoji: Features.Emoji = .normal,
 };
 
 /// Reads `font-variant`: `normal`, `none`, which sets the ligatures to
-/// `none` and the rest to `normal`, or the keywords of its longhands in any
-/// order, each longhand it leaves out at `normal`. A keyword of
-/// `font-variant-alternates` and `font-variant-emoji` reads as no value,
-/// since zui has neither.
+/// `none` and the rest to `normal`, or the parts of its longhands in any
+/// order, each longhand it leaves out at `normal`. Keeps no entry of its
+/// alternates, so it allocates nothing.
 pub fn readVariants(r: *Reader) ?Variants {
+    return readVariantsKept(null, r) catch |err| switch (err) {
+        // With nowhere to keep them nothing is allocated.
+        error.OutOfMemory => unreachable,
+    };
+}
+
+/// Reads `font-variant` as `readVariants` does, and keeps each name of the
+/// functions of its alternates where `kept` says.
+pub fn readVariantsKept(kept: ?Kept, r: *Reader) Allocator.Error!?Variants {
     if (r.isKeyword("normal")) return .{};
     if (r.isKeyword("none")) return .{ .ligatures = .none };
     var variants: Variants = .{};
+    var alternates: AlternatesState = .{};
     var read = false;
     while (r.peek()) |token| : (read = true) {
-        // Each keyword is one longhand's, so a reader of one keyword of
-        // each longhand takes it.
+        _ = token;
+        // A function of the alternates spans several tokens.
+        if (try readAlternatePart(kept, r, &alternates)) continue;
+        // Each other part is one keyword of one longhand, so a reader of
+        // one keyword of each longhand takes it.
         const start = r.index;
         var one: Reader = .{ .tokens = r.tokens, .source = r.source, .index = start, .end = @min(r.end, start + 1) };
-        _ = token;
         if (readLigatureKeyword(&one, &variants.ligatures)) {} else if (readCaps(&one)) |caps| {
             if (caps == .normal or variants.caps != .normal) return null;
             variants.caps = caps;
         } else if (readNumericKeyword(&one, &variants.numeric)) {} else if (readEastAsianKeyword(&one, &variants.east_asian)) {} else if (readPosition(&one)) |position| {
             if (position == .normal or variants.position != .normal) return null;
             variants.position = position;
+        } else if (readEmoji(&one)) |emoji| {
+            if (emoji == .normal or variants.emoji != .normal) return null;
+            variants.emoji = emoji;
         } else return null;
         r.index = start + 1;
     }
+    variants.alternates = alternates.alternates();
     return if (read) variants else null;
 }
 
@@ -530,17 +697,26 @@ fn readEastAsianKeyword(r: *Reader, east_asian: *EastAsian) bool {
 }
 
 /// What a sheet tells a text stack: each family list its declarations
-/// name, and each face its `@font-face` rules offer, with names that point
-/// into the sheet's source or into `arena`.
+/// name, each face its `@font-face` rules offer, each list of features its
+/// declarations name, and each name its `@font-feature-values` rules give
+/// values, with names that point into the sheet's source or into `arena`.
 pub const Found = struct {
     arena: std.heap.ArenaAllocator,
     lists: std.ArrayList(List) = .empty,
     rules: std.ArrayList(text.FaceRule) = .empty,
+    feature_lists: std.ArrayList(Listed) = .empty,
+    feature_values: std.ArrayList(text.FeatureValues) = .empty,
 
     /// One list of families, by the family a text holds for it.
     pub const List = struct {
         family: text.Family,
         entries: []const text.Family.Entry,
+    };
+
+    /// One list of features, by the list a text's variant holds for it.
+    pub const Listed = struct {
+        list: text.FeatureList,
+        entries: []const text.FeatureList.Entry,
     };
 
     pub fn init(gpa: Allocator) Found {
@@ -554,18 +730,35 @@ pub const Found = struct {
 };
 
 /// Finds in `sheet` each list that a `font-family` declaration names, once
-/// for each family, and each face of an `@font-face` rule whose family and
-/// sources read, in order. A list of one generic family needs no telling.
+/// for each family, each face of an `@font-face` rule whose family and
+/// sources read, in order, each list of features that
+/// `font-feature-settings`, `font-variant-alternates` or `font-variant`
+/// names, once for each list, and each name of an `@font-feature-values`
+/// rule for each family it names. A list of one generic family needs no
+/// telling, and neither does an empty list of features.
 pub fn find(sheet: *const Sheet, found: *Found) Allocator.Error!void {
     const arena = found.arena.allocator();
-    for (sheet.rules) |rule| {
-        if (rule.kind == .at and rule.at == .font_face) {
-            if (try faceOf(arena, sheet, rule)) |face| try found.rules.append(arena, face);
-            continue;
-        }
+    for (sheet.rules, 0..) |rule, index| {
+        if (rule.kind == .at) switch (rule.at) {
+            .font_face => {
+                if (try faceOf(arena, sheet, rule)) |face| try found.rules.append(arena, face);
+                continue;
+            },
+            .font_feature_values => {
+                try findFeatureValues(arena, sheet, index, &found.feature_values);
+                continue;
+            },
+            .stylistic, .historical_forms, .styleset, .character_variant, .swash, .ornaments, .annotation => continue,
+            else => {},
+        };
         for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |declaration| {
-            if (!tokenizer.eqlKeyword(sheet.propertyName(declaration), "font-family")) continue;
-            var r: Reader = .{ .tokens = sheet.tokens, .source = sheet.source, .index = declaration.value.start, .end = declaration.value.end };
+            const value: Reader = .{ .tokens = sheet.tokens, .source = sheet.source, .index = declaration.value.start, .end = declaration.value.end };
+            const property = sheet.propertyName(declaration);
+            if (!tokenizer.eqlKeyword(property, "font-family")) {
+                try findFeatures(arena, property, value, &found.feature_lists);
+                continue;
+            }
+            var r = value;
             var list: FamilyList = .{};
             if (!readFamilies(&r, &list)) continue;
             const family = list.family();
@@ -574,12 +767,97 @@ pub fn find(sheet: *const Sheet, found: *Found) Allocator.Error!void {
                 if (held.family == family) break true;
             } else false;
             if (known) continue;
-            const entries = try arena.dupe(text.Family.Entry, list.slice());
-            for (entries) |*entry| switch (entry.*) {
-                .name => |name| entry.* = .{ .name = try arena.dupe(u8, name) },
+            r = value;
+            _ = try readFamiliesInto(arena, &r, &list);
+            try found.lists.append(arena, .{ .family = family, .entries = list.slice() });
+        }
+    }
+}
+
+/// Adds to `lists` the list of features a declaration of `property` with
+/// `value` names, unless it holds it already: the settings of
+/// `font-feature-settings`, or the functions of the alternates of
+/// `font-variant-alternates` or `font-variant`.
+fn findFeatures(arena: Allocator, property: []const u8, value: Reader, lists: *std.ArrayList(Found.Listed)) Allocator.Error!void {
+    const Kind = enum { settings, alternates, variant };
+    const kind: Kind = if (tokenizer.eqlKeyword(property, "font-feature-settings"))
+        .settings
+    else if (tokenizer.eqlKeyword(property, "font-variant-alternates"))
+        .alternates
+    else if (tokenizer.eqlKeyword(property, "font-variant"))
+        .variant
+    else
+        return;
+    var entries: std.ArrayList(text.FeatureList.Entry) = .empty;
+    const list: text.FeatureList = for (0..2) |pass| {
+        // The first pass names the list, and the second, for a list not
+        // held, keeps its entries.
+        const kept: ?Kept = if (pass == 0) null else .{ .arena = arena, .entries = &entries };
+        var r = value;
+        const list: text.FeatureList = switch (kind) {
+            .settings => try readSettingsKept(kept, &r) orelse return,
+            .alternates => (try readAlternatesKept(kept, &r) orelse return).list,
+            .variant => (try readVariantsKept(kept, &r) orelse return).alternates.list,
+        };
+        if (list == .none) return;
+        if (pass == 1) break list;
+        for (lists.items) |held| if (held.list == list) return;
+    } else unreachable;
+    try lists.append(arena, .{ .list = list, .entries = entries.items });
+}
+
+/// Adds to `values` each name that the blocks of the `@font-feature-values`
+/// rule at `index` of `sheet`'s rules give (css-fonts-4 §6.9.1), once for
+/// each family its prelude names. A name that `values` holds for the same
+/// family and kind of block takes the later values, as §6.9.1 uses the
+/// last one defined in the document. A declaration whose count of values
+/// its block does not allow is passed over: one for `@stylistic`,
+/// `@swash`, `@ornaments` and `@annotation`, one or two for
+/// `@character-variant`, and one or more for `@styleset`.
+fn findFeatureValues(arena: Allocator, sheet: *const Sheet, index: usize, values: *std.ArrayList(text.FeatureValues)) Allocator.Error!void {
+    const rule = sheet.rules[index];
+    var prelude: Reader = .{ .tokens = sheet.tokens, .source = sheet.source, .index = rule.prelude.start, .end = rule.prelude.end };
+    var families: FamilyList = .{};
+    if (!try readFamiliesInto(arena, &prelude, &families)) return;
+    for (sheet.rules[index + 1 .. rule.end]) |block| {
+        if (block.kind != .at) continue;
+        const kind: text.Alternate.Kind = switch (block.at) {
+            .stylistic => .stylistic,
+            .styleset => .styleset,
+            .character_variant => .character_variant,
+            .swash => .swash,
+            .ornaments => .ornaments,
+            .annotation => .annotation,
+            else => continue,
+        };
+        for (sheet.declarations[block.declarations.start..block.declarations.end]) |declaration| {
+            var r: Reader = .{ .tokens = sheet.tokens, .source = sheet.source, .index = declaration.value.start, .end = declaration.value.end };
+            var numbers: std.ArrayList(u32) = .empty;
+            const is_whole = while (!r.isEnd()) {
+                const number = r.number() orelse break false;
+                if (number < 0 or number != @floor(number)) break false;
+                try numbers.append(arena, std.math.lossyCast(u32, number));
+            } else true;
+            if (!is_whole) continue;
+            const count = numbers.items.len;
+            const allowed = switch (kind) {
+                .styleset => count >= 1,
+                .character_variant => count == 1 or count == 2,
+                else => count == 1,
+            };
+            if (!allowed) continue;
+            const name = sheet.propertyName(declaration);
+            for (families.slice()) |entry| switch (entry) {
+                .name => |family| {
+                    for (values.items) |*held| {
+                        if (held.kind == kind and std.mem.eql(u8, held.name, name) and std.ascii.eqlIgnoreCase(held.family, family)) {
+                            held.values = numbers.items;
+                            break;
+                        }
+                    } else try values.append(arena, .{ .family = family, .kind = kind, .name = name, .values = numbers.items });
+                },
                 .generic => {},
             };
-            try found.lists.append(arena, .{ .family = family, .entries = entries });
         }
     }
 }
@@ -597,8 +875,8 @@ fn faceOf(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule) Allocator.Err
         var r: Reader = .{ .tokens = sheet.tokens, .source = sheet.source, .index = declaration.value.start, .end = declaration.value.end };
         if (tokenizer.eqlKeyword(name, "font-family")) {
             var list: FamilyList = .{};
-            if (!readFamilies(&r, &list) or list.len != 1 or list.entries[0] != .name) continue;
-            face.family = try arena.dupe(u8, list.entries[0].name);
+            if (!try readFamiliesInto(arena, &r, &list) or list.len() != 1 or list.slice()[0] != .name) continue;
+            face.family = list.slice()[0].name;
             has_family = true;
         } else if (tokenizer.eqlKeyword(name, "src")) {
             face.sources = try readSources(arena, &r) orelse continue;
@@ -610,8 +888,7 @@ fn faceOf(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule) Allocator.Err
             const heavier = @max(low.weight.number(), high.weight.number());
             face.weight = .{ .of(lighter), .of(heavier) };
         } else if (tokenizer.eqlKeyword(name, "font-style")) {
-            const slant = readStyle(&r) orelse continue;
-            face.italic = slant.italic;
+            face.style = readFaceStyle(&r) orelse continue;
         } else if (tokenizer.eqlKeyword(name, "font-stretch") or tokenizer.eqlKeyword(name, "font-width")) {
             const low = readStretch(&r) orelse continue;
             const high = if (r.isEnd()) low else readStretch(&r) orelse continue;
@@ -694,16 +971,20 @@ fn readerOf(source: [:0]const u8, tokens: []Token) Reader {
 }
 
 test readFamilies {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
     var tokens: [64]Token = undefined;
     var r = readerOf("\"No Such\", Liberation   Serif, cursive, monospace", &tokens);
     var list: FamilyList = .{};
-    try testing.expect(readFamilies(&r, &list));
-    try testing.expectEqual(4, list.len);
-    try testing.expectEqualStrings("No Such", list.entries[0].name);
-    try testing.expectEqualStrings("Liberation Serif", list.entries[1].name);
-    try testing.expectEqualStrings("cursive", list.entries[2].name);
-    try testing.expectEqual(text.Family.mono, list.entries[3].generic);
+    try testing.expect(try readFamiliesInto(arena, &r, &list));
+    try testing.expectEqual(4, list.len());
+    try testing.expectEqualStrings("No Such", list.slice()[0].name);
+    try testing.expectEqualStrings("Liberation Serif", list.slice()[1].name);
+    try testing.expectEqualStrings("cursive", list.slice()[2].name);
+    try testing.expectEqual(text.Family.mono, list.slice()[3].generic);
     try testing.expectEqual(text.Family.mono, list.family().generic());
+    try testing.expectEqual(text.Family.list(list.slice()), list.family());
     // Case does not matter, and neither does how the names are written.
     var again = readerOf("'no such', liberation serif, CURSIVE, monospace", &tokens);
     var other: FamilyList = .{};
@@ -711,13 +992,40 @@ test readFamilies {
     try testing.expectEqual(list.family(), other.family());
     // A quoted generic name is a name.
     var quoted = readerOf("\"serif\"", &tokens);
-    try testing.expect(readFamilies(&quoted, &other));
-    try testing.expectEqualStrings("serif", other.entries[0].name);
+    try testing.expect(try readFamiliesInto(arena, &quoted, &other));
+    try testing.expectEqualStrings("serif", other.slice()[0].name);
     var lone = readerOf("serif", &tokens);
     try testing.expect(readFamilies(&lone, &other));
     try testing.expectEqual(text.Family.serif, other.family());
     var broken = readerOf("Inter Serif 12px", &tokens);
     try testing.expect(!readFamilies(&broken, &other));
+}
+
+test "a list of families keeps every family a sheet names" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // Forty families, past what a list once kept, with more than 256
+    // bytes of names, the last of them generic.
+    var source: std.ArrayList(u8) = .empty;
+    for (0..39) |index| try source.print(arena, "\"A Family Of A Long Name {d}\", ", .{index});
+    try source.appendSlice(arena, "serif");
+    const sentinel = try arena.dupeSentinel(u8, source.items, 0);
+    const tokens = try arena.alloc(Token, 200);
+    var r = readerOf(sentinel, tokens);
+    var list: FamilyList = .{};
+    try testing.expect(try readFamiliesInto(arena, &r, &list));
+    try testing.expectEqual(40, list.slice().len);
+    try testing.expectEqualStrings("A Family Of A Long Name 38", list.slice()[38].name);
+    try testing.expectEqual(text.Family.serif, list.slice()[39].generic);
+    // The list falls back to the generic family at its end, and a reader
+    // that keeps nothing gets the same family.
+    try testing.expectEqual(text.Family.serif, list.family().generic());
+    var hashed = readerOf(sentinel, tokens);
+    var only: FamilyList = .{};
+    try testing.expect(readFamilies(&hashed, &only));
+    try testing.expectEqual(list.family(), only.family());
+    try testing.expectEqual(0, only.slice().len);
 }
 
 test "font-weight, font-style and font-width read as css-fonts-4 writes them" {
@@ -747,17 +1055,80 @@ test "the variants and the settings of a font read into their features" {
     r = readerOf("tabular-nums oldstyle-nums slashed-zero", &tokens);
     try testing.expectEqual(Numeric{ .figures = .oldstyle, .spacing = .tabular, .slashed_zero = true }, readNumeric(&r).?);
     r = readerOf("\"liga\" off, \"ss01\", \"cv05\" 3", &tokens);
-    const settings = readSettings(&r).?;
-    try testing.expectEqual(3, settings.len);
-    try testing.expectEqual(text.Setting{ .tag = "liga".*, .value = 0 }, settings.list[0]);
-    try testing.expectEqual(text.Setting{ .tag = "ss01".*, .value = 1 }, settings.list[1]);
-    try testing.expectEqual(text.Setting{ .tag = "cv05".*, .value = 3 }, settings.list[2]);
+    // The entries grow in the arena, as `find` keeps them.
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var entries: std.ArrayList(text.FeatureList.Entry) = .empty;
+    const settings = (try readSettingsKept(.{ .arena = arena_state.allocator(), .entries = &entries }, &r)).?;
+    try testing.expectEqual(3, entries.items.len);
+    try testing.expectEqual(text.Setting{ .tag = "liga".*, .value = 0 }, entries.items[0].setting);
+    try testing.expectEqual(text.Setting{ .tag = "ss01".*, .value = 1 }, entries.items[1].setting);
+    try testing.expectEqual(text.Setting{ .tag = "cv05".*, .value = 3 }, entries.items[2].setting);
+    try testing.expectEqual(text.FeatureList.of(entries.items), settings);
+    r = readerOf("normal", &tokens);
+    try testing.expectEqual(text.FeatureList.none, readSettings(&r).?);
     r = readerOf("\"lig\" on", &tokens);
     try testing.expectEqual(null, readSettings(&r));
     r = readerOf("small-caps no-common-ligatures tabular-nums super", &tokens);
     try testing.expectEqual(Variants{ .caps = .small_caps, .ligatures = .{ .common = .off }, .numeric = .{ .spacing = .tabular }, .position = .super }, readVariants(&r).?);
     r = readerOf("weight style", &tokens);
     try testing.expectEqual(text.Synthesis{ .no_small_caps = true, .no_position = true }, readSynthesis(&r).?);
+}
+
+test "font-variant-alternates and font-variant-emoji read as css-fonts-4 writes them" {
+    var tokens: [32]Token = undefined;
+    var r = readerOf("styleset(fancy, plain) historical-forms swash(flourish)", &tokens);
+    const alternates = readAlternates(&r).?;
+    try testing.expect(alternates.historical_forms);
+    try testing.expectEqual(text.FeatureList.of(&.{
+        .{ .alternate = .{ .kind = .styleset, .name = "fancy" } },
+        .{ .alternate = .{ .kind = .styleset, .name = "plain" } },
+        .{ .alternate = .{ .kind = .swash, .name = "flourish" } },
+    }), alternates.list);
+    r = readerOf("historical-forms", &tokens);
+    try testing.expectEqual(Alternates{ .historical_forms = true }, readAlternates(&r).?);
+    // A function comes once, and one of a single name takes one.
+    r = readerOf("swash(a) swash(b)", &tokens);
+    try testing.expectEqual(null, readAlternates(&r));
+    r = readerOf("stylistic(a, b)", &tokens);
+    try testing.expectEqual(null, readAlternates(&r));
+    r = readerOf("emoji", &tokens);
+    try testing.expectEqual(Features.Emoji.emoji, readEmoji(&r).?);
+    // The shorthand reads both among its other parts.
+    r = readerOf("small-caps styleset(fancy) text", &tokens);
+    const variants = readVariants(&r).?;
+    try testing.expectEqual(Features.Caps.small_caps, variants.caps);
+    try testing.expectEqual(Features.Emoji.text, variants.emoji);
+    try testing.expectEqual(text.FeatureList.of(&.{.{ .alternate = .{ .kind = .styleset, .name = "fancy" } }}), variants.alternates.list);
+}
+
+test "find tells each list of features and each name of @font-feature-values" {
+    var sheet: Sheet = try .parse(testing.allocator,
+        \\@font-feature-values Roboto, "Face Test" { @styleset { alt-g: 1; both: 1 2; bad: x } @swash { flourish: 2; many: 1 2 } }
+        \\.a { font-feature-settings: "ss01", "liga" 0 }
+        \\.b { font-feature-settings: "ss01", "liga" off }
+        \\.c { font-variant-alternates: styleset(alt-g) }
+        \\.d { font-variant: small-caps styleset(alt-g) }
+        \\.e { font-feature-settings: normal }
+    , null);
+    defer sheet.deinit(testing.allocator);
+    var found: Found = .init(testing.allocator);
+    defer found.deinit();
+    try find(&sheet, &found);
+    // The first two lists are one, and so are the last two.
+    try testing.expectEqual(2, found.feature_lists.items.len);
+    try testing.expectEqual(2, found.feature_lists.items[0].entries.len);
+    try testing.expectEqualStrings("alt-g", found.feature_lists.items[1].entries[0].alternate.name);
+    // Three names that read, for each of two families.
+    try testing.expectEqual(6, found.feature_values.items.len);
+    const first = found.feature_values.items[0];
+    try testing.expectEqualStrings("Roboto", first.family);
+    try testing.expectEqual(text.Alternate.Kind.styleset, first.kind);
+    try testing.expectEqualStrings("alt-g", first.name);
+    try testing.expectEqualSlices(u32, &.{1}, first.values);
+    try testing.expectEqualSlices(u32, &.{ 1, 2 }, found.feature_values.items[2].values);
+    try testing.expectEqualStrings("Face Test", found.feature_values.items[1].family);
+    try testing.expectEqual(text.Alternate.Kind.swash, found.feature_values.items[5].kind);
 }
 
 test find {
@@ -781,5 +1152,19 @@ test find {
     try testing.expectEqualStrings("Missing Face", rule.sources[0].local);
     try testing.expectEqualStrings("Roboto-Subset.ttf", rule.sources[1].url);
     try testing.expectEqual([2]text.Font.Weight{ .light, .bold }, rule.weight);
-    try testing.expect(rule.italic);
+    try testing.expectEqual(text.FaceRule.Style.italic, rule.style);
+}
+
+test readFaceStyle {
+    var tokens: [16]Token = undefined;
+    var r = readerOf("oblique 16deg 10deg", &tokens);
+    try testing.expectEqual(text.FaceRule.Style{ .oblique = .{ 10, 16 } }, readFaceStyle(&r).?);
+    r = readerOf("oblique", &tokens);
+    try testing.expectEqual(text.FaceRule.Style{ .oblique = .{ 14, 14 } }, readFaceStyle(&r).?);
+    r = readerOf("italic", &tokens);
+    try testing.expectEqual(text.FaceRule.Style.italic, readFaceStyle(&r).?);
+    r = readerOf("oblique 100deg", &tokens);
+    try testing.expectEqual(null, readFaceStyle(&r));
+    r = readerOf("italic 10deg", &tokens);
+    try testing.expectEqual(null, readFaceStyle(&r));
 }

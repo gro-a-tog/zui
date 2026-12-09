@@ -82,6 +82,28 @@ rules: std.ArrayList(Rule),
 named: std.ArrayList(fontconfig.FontSet),
 /// The families `familyNames` listed last, whose names it handed out.
 listed: ?fontconfig.FontSet = null,
+/// The faces of one family that `select` chooses among, and where each
+/// comes from: a rule's index, or a file's and its face's. Kept between
+/// requests, so that a family of any size costs a request no allocation
+/// once one as large has been seen.
+candidates: std.ArrayList(select.Face) = .empty,
+places: std.ArrayList([2]u32) = .empty,
+/// The faces of a list's later families, as `match` gathers them.
+later: std.ArrayList(FontId) = .empty,
+/// The features a run is shaped with, as `collectFeatures` lists them.
+features: std.ArrayList(harfbuzz.Feature) = .empty,
+/// A copy of a line whose letters the stack makes up as small capitals,
+/// with those letters uppercase, and the stretches of the line it makes up
+/// or not, as `shapeCaps` finds them.
+cased: std.ArrayList(u8) = .empty,
+segments: std.ArrayList(Segment) = .empty,
+/// The entries of each list of features the stack was told, by the hash
+/// that `text.FeatureList.of` gives it, with the stack's own copy of each
+/// name.
+feature_lists: std.hash_map.Auto(text.FeatureList, []const text.FeatureList.Entry) = .empty,
+/// What each name of a sheet's `@font-feature-values` gives, with the
+/// stack's own copies.
+feature_values: std.ArrayList(text.FeatureValues) = .empty,
 /// Rasterizes icons with the same FreeType.
 icons: Icons = .{},
 /// Rasterizes the paths a view's code builds with the same FreeType.
@@ -133,6 +155,10 @@ const inter = struct {
 /// WebKit asks to be oblique: a quarter of its height, whatever angle an
 /// `oblique` names.
 const made_slant = 0.25;
+
+/// The angle of an oblique face whose font says it is oblique and gives no
+/// angle, as `oblique` alone asks for in css-fonts-4 §2.3.
+const default_oblique = 14;
 
 /// How much a bold the stack makes up widens an outline at `size`, in
 /// sixty-fourths of a pixel, as Skia's fake bold strokes it for WebKit:
@@ -243,6 +269,15 @@ const Face = struct {
     /// The faces of the later families of a list, which a run tries in
     /// order for a character this face lacks, before `preference`.
     fallbacks: []const FontId = &.{},
+    /// The share of the size asked for that the face draws its glyphs at,
+    /// in percent: under 100 for a face that `scaledFace` made, whose
+    /// glyphs are small capitals or superscripts the stack makes up.
+    percent: u8 = 100,
+    /// The family the face serves, whose `@font-feature-values` give the
+    /// names of `font-variant-alternates` their values, as `nameFace`
+    /// gives it. The name belongs to a rule, a file, a preference or the
+    /// binary.
+    family: []const u8 = "",
 
     /// Where the font of a face comes from.
     const Source = union(enum) {
@@ -441,6 +476,17 @@ pub fn deinit(stack: *Text) void {
     stack.variant_matches.deinit(gpa);
     stack.bundled.deinit(gpa);
     deinitFamilies(&stack.families, gpa);
+    stack.candidates.deinit(gpa);
+    stack.places.deinit(gpa);
+    stack.later.deinit(gpa);
+    stack.features.deinit(gpa);
+    stack.cased.deinit(gpa);
+    stack.segments.deinit(gpa);
+    var lists = stack.feature_lists.valueIterator();
+    while (lists.next()) |entries| freeFeatureEntries(gpa, entries.*);
+    stack.feature_lists.deinit(gpa);
+    for (stack.feature_values.items) |values| freeFeatureValues(gpa, values);
+    stack.feature_values.deinit(gpa);
     stack.fallback_buffer.deinit();
     stack.buffer.deinit();
     stack.icons.deinit(gpa);
@@ -531,7 +577,7 @@ pub fn addFile(stack: *Text, file: text.File) AddFileError!void {
         const family = font.familyName(&name_buffer);
         if (family.len == 0) continue;
         try described.ensureUnusedCapacity(gpa, 1);
-        described.appendAssumeCapacity(.{ .index = index, .family = try gpa.dupe(u8, family), .serves = servesOf(font) });
+        described.appendAssumeCapacity(.{ .index = index, .family = try gpa.dupe(u8, family), .serves = servesOf(font, bytes, index) });
     }
     if (described.items.len == 0) return error.UnsupportedFont;
     stack.files.appendAssumeCapacity(.{ .name = name, .bytes = bytes, .faces = try described.toOwnedSlice(gpa) });
@@ -539,9 +585,21 @@ pub fn addFile(stack: *Text, file: text.File) AddFileError!void {
 }
 
 /// What a face serves by its own account: its weight and width, or their
-/// ranges for a variable font, and whether it is italic.
-fn servesOf(font: harfbuzz.Font) select.Face {
-    var serves: select.Face = .{ .italic = font.style("ital".*) > 0 or font.style("slnt".*) != 0 };
+/// ranges for a variable font, and its style. A face whose OS/2 table
+/// says it is oblique is oblique at its slant, 14deg where it gives none,
+/// as is one that slants and does not say it is italic, as WebKit's
+/// FontPlatformDataFreeType.cpp tells them apart by the same table.
+fn servesOf(font: harfbuzz.Font, bytes: []const u8, index: u32) select.Face {
+    // HarfBuzz gives the slant counterclockwise, and CSS clockwise.
+    const slant = -font.style("slnt".*);
+    const is_italic = font.style("ital".*) > 0;
+    var serves: select.Face = .{};
+    if (sfnt.isOblique(bytes, index) or (!is_italic and slant != 0)) {
+        const angle = if (slant != 0) slant else default_oblique;
+        serves.style = .{ .oblique = .{ angle, angle } };
+    } else if (is_italic) {
+        serves.style = .italic;
+    }
     const weight = font.style("wght".*);
     serves.weight = if (font.axis("wght".*)) |axis| .{ axis.min, axis.max } else .{ weight, weight };
     const width = font.style("wdth".*);
@@ -558,7 +616,11 @@ pub fn addFaceRule(stack: *Text, rule: text.FaceRule) Allocator.Error!bool {
     const gpa = stack.gpa;
     const serves: select.Face = .{
         .weight = .{ rule.weight[0].number(), rule.weight[1].number() },
-        .italic = rule.italic,
+        .style = switch (rule.style) {
+            .normal => .normal,
+            .italic => .italic,
+            .oblique => |range| .{ .oblique = .{ @floatFromInt(range[0]), @floatFromInt(range[1]) } },
+        },
         .stretch = .{ rule.stretch[0].percent(), rule.stretch[1].percent() },
     };
     for (stack.rules.items) |held| {
@@ -594,6 +656,84 @@ pub fn addFaceRule(stack: *Text, rule: text.FaceRule) Allocator.Error!bool {
     stack.rules.appendAssumeCapacity(.{ .family = family, .sources = sources, .serves = serves });
     stack.forgetMatches();
     return true;
+}
+
+/// Tells the stack the entries of the list of features `list`, which is
+/// `text.FeatureList.of(entries)`, so that a run whose variant names the
+/// list is shaped with them, and returns whether it learned something. The
+/// stack keeps a copy. Telling it a list it knows changes nothing.
+pub fn addFeatures(stack: *Text, list: text.FeatureList, entries: []const text.FeatureList.Entry) Allocator.Error!bool {
+    if (list == .none or stack.feature_lists.contains(list)) return false;
+    const gpa = stack.gpa;
+    try stack.feature_lists.ensureUnusedCapacity(gpa, 1);
+    const kept = try gpa.alloc(text.FeatureList.Entry, entries.len);
+    var made: usize = 0;
+    errdefer {
+        for (kept[0..made]) |entry| freeFeatureName(gpa, entry);
+        gpa.free(kept);
+    }
+    for (entries, kept) |entry, *copy| {
+        copy.* = switch (entry) {
+            .setting => entry,
+            .alternate => |alternate| .{ .alternate = .{ .kind = alternate.kind, .name = try gpa.dupe(u8, alternate.name) } },
+        };
+        made += 1;
+    }
+    stack.feature_lists.putAssumeCapacityNoClobber(list, kept);
+    return true;
+}
+
+fn freeFeatureName(gpa: Allocator, entry: text.FeatureList.Entry) void {
+    switch (entry) {
+        .setting => {},
+        .alternate => |alternate| gpa.free(alternate.name),
+    }
+}
+
+fn freeFeatureEntries(gpa: Allocator, entries: []const text.FeatureList.Entry) void {
+    for (entries) |entry| freeFeatureName(gpa, entry);
+    gpa.free(entries);
+}
+
+/// Gives the stack what a sheet's `@font-feature-values` says of one name,
+/// of which it keeps a copy, and returns whether it learned something. A
+/// name it holds for the same family and kind of block takes the new
+/// values, as the later of two rules that give one name wins in
+/// css-fonts-4 §6.9. A family matches whatever its case, and a name only
+/// in the same case, as Firefox's gfxFontFeatureValueSet keys them.
+pub fn addFeatureValues(stack: *Text, values: text.FeatureValues) Allocator.Error!bool {
+    const gpa = stack.gpa;
+    for (stack.feature_values.items) |*held| {
+        if (held.kind != values.kind or !std.mem.eql(u8, held.name, values.name) or !std.ascii.eqlIgnoreCase(held.family, values.family)) continue;
+        if (std.mem.eql(u32, held.values, values.values)) return false;
+        const numbers = try gpa.dupe(u32, values.values);
+        gpa.free(held.values);
+        held.values = numbers;
+        return true;
+    }
+    try stack.feature_values.ensureUnusedCapacity(gpa, 1);
+    const family = try gpa.dupe(u8, values.family);
+    errdefer gpa.free(family);
+    const name = try gpa.dupe(u8, values.name);
+    errdefer gpa.free(name);
+    const numbers = try gpa.dupe(u32, values.values);
+    stack.feature_values.appendAssumeCapacity(.{ .family = family, .kind = values.kind, .name = name, .values = numbers });
+    return true;
+}
+
+fn freeFeatureValues(gpa: Allocator, values: text.FeatureValues) void {
+    gpa.free(values.values);
+    gpa.free(values.name);
+    gpa.free(values.family);
+}
+
+/// The values the family `family`'s `@font-feature-values` gives the name
+/// of `alternate`, or null when it gives none.
+fn valuesOf(stack: *const Text, family: []const u8, alternate: text.Alternate) ?[]const u32 {
+    for (stack.feature_values.items) |values| {
+        if (values.kind == alternate.kind and std.mem.eql(u8, values.name, alternate.name) and std.ascii.eqlIgnoreCase(values.family, family)) return values.values;
+    }
+    return null;
 }
 
 /// Appends to `out` the name of each family a font may name: those of the
@@ -657,22 +797,21 @@ fn match(stack: *Text, font: text.Font, choice: Choice) MatchError!FontId {
     const entries = stack.entriesOf(font.family, &one);
     var primary: ?FontId = null;
     var generic_face: ?FontId = null;
-    var later: std.ArrayList(FontId) = .empty;
-    defer later.deinit(stack.gpa);
+    stack.later.clearRetainingCapacity();
     for (entries) |entry| {
         const id = try stack.matchEntry(entry, font, choice) orelse continue;
         if (entry == .generic and generic_face == null) generic_face = id;
         if (primary == null) {
             primary = id;
-        } else if (id != primary.? and std.mem.findScalar(FontId, later.items, id) == null) {
-            try later.append(stack.gpa, id);
+        } else if (id != primary.? and std.mem.findScalar(FontId, stack.later.items, id) == null) {
+            try stack.later.append(stack.gpa, id);
         }
     }
     // A list none of whose families is here takes its generic family, as
     // css-fonts-4 §5 takes the default font then.
     const first = primary orelse (try stack.matchEntry(.{ .generic = font.family.generic() }, font, choice)).?;
-    if (later.items.len == 0) return first;
-    return stack.listFace(first, later.items, generic_face);
+    if (stack.later.items.len == 0) return first;
+    return stack.listFace(first, stack.later.items, generic_face);
 }
 
 /// The entries of the list `family`: those the stack was told, the one
@@ -814,7 +953,16 @@ fn bundledFace(stack: *Text, font: text.Font, preference: ?u32) MatchError!FontI
         error.Unusable => error.FontNotFound,
     };
     stack.bundled.putAssumeCapacityNoClobber(key, id);
+    stack.nameFace(id, "Inter");
     return id;
+}
+
+/// Gives the face `id` the family `family`, unless it has one. A face that
+/// serves several families, as a file that a sheet's rule offers under a
+/// name of its own and the app under its own, keeps the first it served.
+fn nameFace(stack: *Text, id: FontId, family: []const u8) void {
+    const face = &stack.faces.items[@backingInt(id)];
+    if (face.family.len == 0) face.family = family;
 }
 
 /// What a face is opened as: the settings of its axes, and what the stack
@@ -916,7 +1064,7 @@ fn settingsFor(font: text.Font, choice: Choice, serves: select.Face, weight_axis
         if (choice.stretch != .normal or axis.default != 100) settings.width = std.math.clamp(choice.stretch.percent(), low, @max(low, high));
     }
     if (font.weight.isBold() and !choice.synthesis.no_weight and heaviest < text.Font.Weight.semibold.number()) settings.made.bold = true;
-    if (font.italic and !choice.synthesis.no_style and !serves.italic) settings.made.slant = made_slant;
+    if (font.italic and !choice.synthesis.no_style and !serves.style.isSlanted()) settings.made.slant = made_slant;
     return settings;
 }
 
@@ -930,13 +1078,15 @@ fn candidate(stack: *Text, preference: u32, index: usize) Allocator.Error!?FontI
         .unusable => return null,
         .loaded => |id| return id,
     }
-    const id = stack.load(entry.set.pattern(index), preference, entry.font, entry.choice) catch |err| switch (err) {
+    const pattern = entry.set.pattern(index);
+    const id = stack.load(pattern, preference, entry.font, entry.choice) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Unusable => {
             slot.* = .unusable;
             return null;
         },
     };
+    stack.nameFace(id, pattern.family(0) orelse "");
     stack.preferences.items[preference].slots[index] = .{ .loaded = id };
     return id;
 }
@@ -952,7 +1102,11 @@ fn load(stack: *Text, pattern: fontconfig.Pattern, preference: u32, font: text.F
     // that stands for every weight of a variable font at once opens at
     // its default and is set on its axes.
     const instance = index >> 16;
-    var serves: select.Face = .{ .italic = pattern.slant() != .roman };
+    var serves: select.Face = .{ .style = switch (pattern.slant()) {
+        .roman => .normal,
+        .oblique => .{ .oblique = .{ default_oblique, default_oblique } },
+        else => .italic,
+    } };
     const weight = pattern.weight().css();
     serves.weight = .{ weight, weight };
     var settings: Settings = .{};
@@ -974,23 +1128,32 @@ fn load(stack: *Text, pattern: fontconfig.Pattern, preference: u32, font: text.F
     return stack.open(.{ .file = .{ .path = path, .index = index } }, &.{}, index, if (instance == 0) null else instance - 1, preference, settings);
 }
 
+/// What `select` matches a face against for `font` and `choice`.
+fn requestOf(font: text.Font, choice: Choice) select.Request {
+    return .{
+        .weight = font.weight.number(),
+        .style = if (!font.italic) .normal else if (choice.oblique != 0) .{ .oblique = @floatFromInt(choice.oblique) } else .italic,
+        .stretch = choice.stretch.percent(),
+    };
+}
+
 /// The face that a sheet's `@font-face` rules offer for `font` under the
 /// family `name`, or null when none does or none of the chosen rule's
 /// sources loads.
 fn matchRule(stack: *Text, name: []const u8, font: text.Font, choice: Choice) MatchError!?FontId {
-    var candidates: [32]select.Face = undefined;
-    var rules: [32]u32 = undefined;
-    var count: usize = 0;
+    stack.candidates.clearRetainingCapacity();
+    stack.places.clearRetainingCapacity();
     for (stack.rules.items, 0..) |rule, index| {
-        if (count == candidates.len or !std.ascii.eqlIgnoreCase(rule.family, name)) continue;
-        candidates[count] = rule.serves;
-        rules[count] = @intCast(index);
-        count += 1;
+        if (!std.ascii.eqlIgnoreCase(rule.family, name)) continue;
+        try stack.candidates.append(stack.gpa, rule.serves);
+        try stack.places.append(stack.gpa, .{ @intCast(index), 0 });
     }
-    const chosen = select.best(candidates[0..count], .{ .weight = font.weight.number(), .italic = font.italic, .stretch = choice.stretch.percent() }) orelse return null;
-    const rule = stack.rules.items[rules[chosen]];
+    const chosen = select.best(stack.candidates.items, requestOf(font, choice)) orelse return null;
+    const rule = stack.rules.items[stack.places.items[chosen][0]];
     for (rule.sources) |source| {
-        if (try stack.loadSource(source, font, choice, rule.serves)) |id| return id;
+        const id = try stack.loadSource(source, font, choice, rule.serves) orelse continue;
+        stack.nameFace(id, rule.family);
+        return id;
     }
     log.debug("no source of a @font-face rule of {s} loads", .{name});
     return null;
@@ -1051,19 +1214,22 @@ fn openFace(stack: *Text, source: Face.Source, bytes: []const u8, index: u32, se
 /// The face of a file the app handed over for `font` under the family
 /// `name`, or null when no file holds that family.
 fn matchFile(stack: *Text, name: []const u8, font: text.Font, choice: Choice) MatchError!?FontId {
-    var candidates: [32]select.Face = undefined;
-    var places: [32][2]u32 = undefined;
-    var count: usize = 0;
+    stack.candidates.clearRetainingCapacity();
+    stack.places.clearRetainingCapacity();
     for (stack.files.items, 0..) |file, file_index| {
         for (file.faces) |face| {
-            if (count == candidates.len or !std.ascii.eqlIgnoreCase(face.family, name)) continue;
-            candidates[count] = face.serves;
-            places[count] = .{ @intCast(file_index), face.index };
-            count += 1;
+            if (!std.ascii.eqlIgnoreCase(face.family, name)) continue;
+            try stack.candidates.append(stack.gpa, face.serves);
+            try stack.places.append(stack.gpa, .{ @intCast(file_index), face.index });
         }
     }
-    const chosen = select.best(candidates[0..count], .{ .weight = font.weight.number(), .italic = font.italic, .stretch = choice.stretch.percent() }) orelse return null;
-    return try stack.openFile(places[chosen][0], places[chosen][1], font, choice, candidates[chosen]);
+    const chosen = select.best(stack.candidates.items, requestOf(font, choice)) orelse return null;
+    const place = stack.places.items[chosen];
+    const id = try stack.openFile(place[0], place[1], font, choice, stack.candidates.items[chosen]) orelse return null;
+    for (stack.files.items[place[0]].faces) |face| {
+        if (face.index == place[1]) stack.nameFace(id, face.family);
+    }
+    return id;
 }
 
 /// Opens face `index` of the app's file `file` for `font`, as one that
@@ -1087,7 +1253,7 @@ fn openFile(stack: *Text, file: u32, index: u32, font: text.Font, choice: Choice
 /// `first`. Two lists of the same faces share it.
 fn listFace(stack: *Text, first: FontId, later: []const FontId, generic_face: ?FontId) MatchError!FontId {
     for (stack.faces.items, 0..) |face, id| {
-        if (face.owner == first and std.mem.eql(FontId, face.fallbacks, later)) return @fromBackingInt(@intCast(id));
+        if (face.owner == first and face.percent == 100 and std.mem.eql(FontId, face.fallbacks, later)) return @fromBackingInt(@intCast(id));
     }
     const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return first;
     try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
@@ -1228,6 +1394,31 @@ const sfnt = struct {
         return units;
     }
 
+    /// Whether the OS/2 table of face `index` of `bytes` says the face is
+    /// oblique: bit 9 of `fsSelection`, which version 4 of the table
+    /// added.
+    fn isOblique(bytes: []const u8, index: u32) bool {
+        const directory = directoryOf(bytes, index) orelse return false;
+        const os2 = table(bytes, directory, "OS/2") orelse return false;
+        const version = read(u16, os2, 0) orelse return false;
+        const selection = read(u16, os2, 62) orelse return false;
+        return version >= 4 and selection & (1 << 9) != 0;
+    }
+
+    /// Whether the `GSUB` table of face `index` of `bytes` lists the
+    /// feature `tag` in its feature list, for any script.
+    fn hasSubstitution(bytes: []const u8, index: u32, tag: *const [4]u8) bool {
+        const directory = directoryOf(bytes, index) orelse return false;
+        const gsub = table(bytes, directory, "GSUB") orelse return false;
+        const list = read(u16, gsub, 6) orelse return false;
+        const count = read(u16, gsub, list) orelse return false;
+        for (0..count) |i| {
+            const name = slice(gsub, list + 2 + 6 * i, 4) orelse return false;
+            if (std.mem.eql(u8, name, tag)) return true;
+        }
+        return false;
+    }
+
     /// Where the table directory of face `index` of `bytes` starts.
     fn directoryOf(bytes: []const u8, index: u32) ?usize {
         if (!std.mem.eql(u8, slice(bytes, 0, 4) orelse return null, "ttcf")) return 0;
@@ -1300,168 +1491,540 @@ pub fn shape(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, px: f
 /// those Fontconfig prefers, and its glyphs name that face. A character no
 /// face has keeps glyph 0 of `font`, and so does every character `font`
 /// lacks when the installed fonts are off and the list has no later family.
+/// A cluster that must show as emoji or as text, by its variation selector
+/// or by `font-variant-emoji` (css-fonts-4 §9.3), takes the first such
+/// face whose glyphs are in color or not, when `font`'s are not or are.
+/// Small capitals, superscripts and subscripts that `font` lacks are made
+/// up, as `Plan` says, unless `font-synthesis` says otherwise.
 pub fn shapeWith(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, px: f32, way: text.Direction, options: text.ShapeOptions, out: *std.ArrayList(text.ShapedGlyph)) ShapeError!void {
-    var features: Features = .{};
-    features.collect(options);
-    const size = text.GlyphKey.sizeFromPixels(px);
-    const owner = stack.ownerOf(font);
-    const primary = stack.faces.items[@backingInt(owner)];
-    primary.font.setSize(size * shape_units);
-    const direction: harfbuzz.Direction = switch (way) {
-        .left_to_right => .left_to_right,
-        .right_to_left => .right_to_left,
+    const primary = stack.faces.items[@backingInt(stack.ownerOf(font))];
+    var run: Run = .{
+        .font = font,
+        .size = text.GlyphKey.sizeFromPixels(px),
+        .direction = switch (way) {
+            .left_to_right => .left_to_right,
+            .right_to_left => .right_to_left,
+        },
+        .options = options,
+        .plan = .of(&primary, options.variant),
     };
-    try stack.buffer.shapeWith(primary.font, line, 0, line.len, direction, features.slice());
+    if (run.plan.position != null and !options.variant.synthesis.no_position and !try stack.hasPosition(line, primary, &run)) {
+        run.plan.position = null;
+        run.plan.shifted = options.variant.features.position;
+    }
+    const first_glyph = out.items.len;
+    var pen: Pen = .{};
+    if (run.plan.shifted != .normal) run.percent = percentOf(positionScale(px));
+    if (run.plan.lower or run.plan.upper) {
+        try stack.shapeCaps(gpa, &run, line, &pen, out);
+    } else {
+        try stack.shapeRange(gpa, &run, line, 0, line.len, run.percent, &pen, out);
+    }
+    const shift: f32 = switch (run.plan.shifted) {
+        .normal => return,
+        .super => -superscript_rise * px,
+        .sub => subscript_drop * px,
+    };
+    for (out.items[first_glyph..]) |*glyph| glyph.y += shift;
+}
+
+/// What one call of `shapeWith` shapes with.
+const Run = struct {
+    font: FontId,
+    /// The size asked for, in sixty-fourths of a pixel.
+    size: u32,
+    direction: harfbuzz.Direction,
+    options: text.ShapeOptions,
+    plan: Plan,
+    /// The share of `size` the run draws at, in percent, which is under
+    /// 100 for a superscript or a subscript the stack makes up.
+    percent: u8 = 100,
+};
+
+/// How a run shows the capitals and the position its variant asks for in
+/// the face of its font: by the features the face has, or by glyphs the
+/// stack makes up where the face lacks them and `font-synthesis` lets it,
+/// as css-fonts-4 §6.6 and §6.5 make them up.
+const Plan = struct {
+    /// The features of `font-variant-caps` that the face has.
+    caps: [2]?*const [4]u8 = .{ null, null },
+    /// Whether lowercase letters show as uppercase ones at
+    /// `small_caps_percent` of the size, and whether uppercase ones do.
+    lower: bool = false,
+    upper: bool = false,
+    /// The feature of `font-variant-position` the run is shaped with.
+    position: ?*const [4]u8 = null,
+    /// The position the stack makes up, by shrinking every glyph of the
+    /// run and moving it off the baseline.
+    shifted: text.Features.Position = .normal,
+
+    /// The plan for a run of `variant` in a face whose font is `font`.
+    /// Petite capitals that the face lacks fall back on its small
+    /// capitals, as §6.6 has them behave as small capitals, and unicase
+    /// makes up only its uppercase letters. Whether the face has the
+    /// glyphs of `font-variant-position` for every character of a run is
+    /// for `shapeWith` to find out.
+    fn of(face: *const Face, variant: *const text.Variant) Plan {
+        var plan: Plan = .{};
+        const font: Sfnt = .{ .bytes = face.blob.bytes(), .index = faceIndex(face) };
+        const may_make = !variant.synthesis.no_small_caps;
+        switch (variant.features.caps) {
+            .normal => {},
+            .small_caps => plan.addSmallCaps(font, false, may_make),
+            .all_small_caps => plan.addSmallCaps(font, true, may_make),
+            .petite_caps => if (font.hasSubstitution("pcap")) {
+                plan.caps[0] = "pcap";
+            } else plan.addSmallCaps(font, false, may_make),
+            .all_petite_caps => if (font.hasSubstitution("pcap") and font.hasSubstitution("c2pc")) {
+                plan.caps = .{ "pcap", "c2pc" };
+            } else plan.addSmallCaps(font, true, may_make),
+            .unicase => if (font.hasSubstitution("unic")) {
+                plan.caps[0] = "unic";
+            } else {
+                plan.upper = may_make;
+            },
+            .titling_caps => plan.caps[0] = "titl",
+        }
+        plan.position = switch (variant.features.position) {
+            .normal => null,
+            .sub => "subs",
+            .super => "sups",
+        };
+        if (plan.position) |tag| {
+            if (!font.hasSubstitution(tag) and !variant.synthesis.no_position) {
+                plan.position = null;
+                plan.shifted = variant.features.position;
+            }
+        }
+        return plan;
+    }
+
+    fn addSmallCaps(plan: *Plan, font: Sfnt, is_all: bool, may_make: bool) void {
+        if (font.hasSubstitution("smcp")) plan.caps[0] = "smcp" else plan.lower = may_make;
+        if (!is_all) return;
+        if (font.hasSubstitution("c2sc")) plan.caps[1] = "c2sc" else plan.upper = may_make;
+    }
+};
+
+/// One face of a font file, whose tables `sfnt` reads.
+const Sfnt = struct {
+    bytes: []const u8,
+    index: u32,
+
+    fn hasSubstitution(font: Sfnt, tag: *const [4]u8) bool {
+        return sfnt.hasSubstitution(font.bytes, font.index, tag);
+    }
+};
+
+/// The share of the size a small capital that the stack makes up is drawn
+/// at, in percent, as WebKit's `smallCapsFontSizeMultiplier` draws it.
+const small_caps_percent = 70;
+
+/// How far a superscript that the stack makes up rises and a subscript
+/// drops, in ems of the size asked for, as Firefox's gfxFont.h places
+/// them.
+const superscript_rise = 0.34;
+const subscript_drop = 0.20;
+
+/// The share of the size a superscript or a subscript that the stack makes
+/// up is drawn at for a font of `px` pixels, as Firefox's gfxFont.h sizes
+/// them: 0.82 at 20 pixels and under, 0.667 at 45 and over, and between
+/// them on the line from one to the other.
+fn positionScale(px: f32) f32 {
+    const at = std.math.clamp((px - 20) / (45 - 20), 0, 1);
+    return std.math.lerp(@as(f32, 0.82), 0.667, at);
+}
+
+fn percentOf(scale: f32) u8 {
+    return @intFromFloat(@round(std.math.clamp(scale, 0, 1) * 100));
+}
+
+/// `size` at `percent` of itself, rounded to the nearest unit.
+fn scaledSize(size: u32, percent: u8) u32 {
+    return @intCast((@as(u64, size) * percent + 50) / 100);
+}
+
+/// Whether `face` has a glyph of the feature of `run`'s position for every
+/// character of `line` it draws, which shaping the line with the feature
+/// and without it shows: a character whose glyph stays the same has none,
+/// and css-fonts-4 §6.5 then makes up the position of the whole run, so
+/// that its glyphs line up. A space and a character the face lacks prove
+/// nothing.
+fn hasPosition(stack: *Text, line: []const u8, face: Face, run: *const Run) Allocator.Error!bool {
+    face.font.setSize(run.size * shape_units);
+    try stack.collectFeatures(run.options, face.family, run.plan);
+    try stack.buffer.shapeWith(face.font, line, 0, line.len, run.direction, stack.features.items);
+    var plain = run.plan;
+    plain.position = null;
+    try stack.collectFeatures(run.options, face.family, plain);
+    try stack.fallback_buffer.shapeWith(face.font, line, 0, line.len, run.direction, stack.features.items);
+    const shifted = stack.buffer.glyphs();
+    const unshifted = stack.fallback_buffer.glyphs();
+    if (shifted.len != unshifted.len) return true;
+    for (shifted, unshifted) |a, b| {
+        if (a.codepoint != b.codepoint or a.codepoint == 0) continue;
+        if (line[a.cluster] == ' ' or line[a.cluster] == '\t') continue;
+        return false;
+    }
+    return true;
+}
+
+/// A stretch of a line whose letters the stack makes up as small capitals,
+/// or leaves as they are, as `shapeCaps` finds them.
+const Segment = struct {
+    start: u32,
+    end: u32,
+    is_made: bool,
+};
+
+/// Shapes `line` with the small capitals that `run`'s plan makes up: each
+/// letter it makes up in its uppercase form, by the mappings of
+/// `text-transform`, at `small_caps_percent` of the size, and every other
+/// character as it is. The made-up letters come from a copy of the line in
+/// which they are uppercase, so that each glyph's cluster still names its
+/// byte of `line`, and a letter whose uppercase form is longer in UTF-8
+/// stays as it is. A character that neither case changes is caseless and
+/// never made up, as §6.6 asks, and a combining mark joins the letter
+/// before it.
+fn shapeCaps(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, pen: *Pen, out: *std.ArrayList(text.ShapedGlyph)) ShapeError!void {
+    stack.cased.clearRetainingCapacity();
+    try stack.cased.appendSlice(stack.gpa, line);
+    stack.segments.clearRetainingCapacity();
+    var upper: text.transform.Iterator = .init(line, .{ .case = .uppercase });
+    var lower: text.transform.Iterator = .init(line, .{ .case = .lowercase });
+    while (upper.next()) |up| {
+        const down = lower.next().?;
+        const is_lower = !isUnchanged(&up, line);
+        const is_upper = !is_lower and !isUnchanged(&down, line);
+        var is_made = (run.plan.lower and is_lower and up.encodedLen() == up.len) or (run.plan.upper and is_upper);
+        if (!is_lower and !is_upper and isCombining(up.code_points[0]) and stack.segments.items.len != 0) {
+            is_made = stack.segments.items[stack.segments.items.len - 1].is_made;
+        }
+        if (is_made and is_lower) {
+            var at = up.start;
+            for (up.slice()) |shown| at += std.unicode.utf8Encode(shown, stack.cased.items[at..]) catch unreachable;
+        }
+        const start: u32 = @intCast(up.start);
+        const end: u32 = @intCast(up.start + up.len);
+        if (stack.segments.items.len != 0 and stack.segments.items[stack.segments.items.len - 1].is_made == is_made) {
+            stack.segments.items[stack.segments.items.len - 1].end = end;
+        } else {
+            try stack.segments.append(stack.gpa, .{ .start = start, .end = end, .is_made = is_made });
+        }
+    }
+    const segments = stack.segments.items;
+    for (0..segments.len) |position| {
+        // Glyphs go out in visual order.
+        const segment = segments[if (run.direction == .right_to_left) segments.len - 1 - position else position];
+        const bytes = if (segment.is_made) stack.cased.items else line;
+        const percent: u8 = if (segment.is_made) @intCast(@as(u32, run.percent) * small_caps_percent / 100) else run.percent;
+        const first = out.items.len;
+        try stack.shapeRange(gpa, run, bytes, segment.start, segment.end, percent, pen, out);
+        // An uppercase form of more characters, as the SS of ß, has a
+        // glyph whose cluster falls inside the letter in `line`, and it
+        // takes the letter's start.
+        if (!segment.is_made) continue;
+        for (out.items[first..]) |*glyph| {
+            while (glyph.cluster > segment.start and line[glyph.cluster] & 0xC0 == 0x80) glyph.cluster -= 1;
+        }
+    }
+}
+
+/// Whether a code point of `line` maps to itself and nothing else.
+fn isUnchanged(mapped: *const text.transform.Mapped, line: []const u8) bool {
+    if (mapped.count != 1) return false;
+    var encoded: [4]u8 = undefined;
+    const len = std.unicode.utf8Encode(mapped.code_points[0], &encoded) catch return false;
+    return std.mem.eql(u8, encoded[0..len], line[mapped.start..][0..mapped.len]);
+}
+
+/// Whether `code_point` is in one of the blocks of combining diacritical
+/// marks, which attach to the character before.
+fn isCombining(code_point: u21) bool {
+    return switch (code_point) {
+        0x0300...0x036F, 0x1AB0...0x1AFF, 0x1DC0...0x1DFF, 0x20D0...0x20FF, 0xFE20...0xFE2F => true,
+        else => false,
+    };
+}
+
+/// Appends the glyphs of bytes `start` to `end` of `line`, shaped for
+/// `run` with the rest of the line as their context, at `percent` of the
+/// run's size, as `shapeWith` describes. Each glyph names the face that
+/// draws it, or one that draws its glyphs at `percent` of the size.
+fn shapeRange(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, start: usize, end: usize, percent: u8, pen: *Pen, out: *std.ArrayList(text.ShapedGlyph)) ShapeError!void {
+    const size = scaledSize(run.size, percent);
+    const owner = stack.ownerOf(run.font);
+    const primary = stack.faces.items[@backingInt(owner)];
+    var family = primary.family;
+    try stack.collectFeatures(run.options, family, run.plan);
+    primary.font.setSize(size * shape_units);
+    try stack.buffer.shapeWith(primary.font, line, start, end, run.direction, stack.features.items);
     const glyphs = stack.buffer.glyphs();
     const positions = stack.buffer.positions();
+    const drawn = try stack.scaledFace(owner, percent);
+    // A range with no variation selector of U+FE00 to U+FE0F, all of which
+    // UTF-8 starts with these two bytes, and no `font-variant-emoji` looks
+    // at no cluster's presentation.
+    const emoji = run.options.variant.features.emoji;
+    const presentations: ?text.Features.Emoji = if (emoji != .normal or std.mem.find(u8, line[start..end], "\xEF\xB8") != null) emoji else null;
+    const is_color = primary.raster.hasColor();
 
-    var pen: Pen = .{};
     var first: usize = 0;
     while (first < glyphs.len) {
-        const cluster: Cluster = .at(glyphs, first, line.len, direction);
-        const fallback = if (isMissing(glyphs[first..cluster.glyph_end]))
-            try stack.fallbackFor(font, line[cluster.start..cluster.end])
+        const cluster: Cluster = .at(glyphs, first, end, run.direction);
+        const bytes = line[cluster.start..cluster.end];
+        const need: Need = .of(glyphs[first..cluster.glyph_end], bytes, presentations);
+        const fallback = if (!need.callsForOther(is_color))
+            null
+        else if (try stack.fallbackFor(run.font, bytes, need.presentation)) |id|
+            id
+        else if (need.is_missing and need.presentation != null)
+            // No face shows it as asked, and one that shows it at all
+            // beats glyph 0.
+            try stack.fallbackFor(run.font, bytes, null)
         else
             null;
         const id = fallback orelse {
-            try pen.append(gpa, out, owner, glyphs[first..cluster.glyph_end], positions[first..cluster.glyph_end]);
+            try pen.append(gpa, out, drawn, glyphs[first..cluster.glyph_end], positions[first..cluster.glyph_end]);
             first = cluster.glyph_end;
             continue;
         };
 
-        // The run takes in each following cluster that the font lacks and
-        // the other face has, so that the face shapes them together.
+        // The run takes in each following cluster that calls for another
+        // face as this one does and that the other face has, so that the
+        // face shapes them together.
         const face = stack.faces.items[@backingInt(id)];
-        var start = cluster.start;
-        var end = cluster.end;
+        var from = cluster.start;
+        var to = cluster.end;
         var glyph_end = cluster.glyph_end;
         while (glyph_end < glyphs.len) {
-            const next: Cluster = .at(glyphs, glyph_end, line.len, direction);
-            if (!isMissing(glyphs[glyph_end..next.glyph_end])) break;
-            if (!hasEvery(face.font, line[next.start..next.end])) break;
-            start = @min(start, next.start);
-            end = @max(end, next.end);
+            const next: Cluster = .at(glyphs, glyph_end, end, run.direction);
+            const next_bytes = line[next.start..next.end];
+            const next_need: Need = .of(glyphs[glyph_end..next.glyph_end], next_bytes, presentations);
+            if (!next_need.callsForOther(is_color) or next_need.presentation != need.presentation) break;
+            if (!hasEvery(face.font, next_bytes)) break;
+            from = @min(from, next.start);
+            to = @max(to, next.end);
             glyph_end = next.glyph_end;
         }
 
+        // The names of `font-variant-alternates` take the values of the
+        // face's own family.
+        if (run.options.variant.alternates != .none and !std.ascii.eqlIgnoreCase(face.family, family)) {
+            family = face.family;
+            try stack.collectFeatures(run.options, family, run.plan);
+        }
         face.font.setSize(size * shape_units);
-        try stack.fallback_buffer.shapeWith(face.font, line, start, end, direction, features.slice());
-        try pen.append(gpa, out, id, stack.fallback_buffer.glyphs(), stack.fallback_buffer.positions());
+        try stack.fallback_buffer.shapeWith(face.font, line, from, to, run.direction, stack.features.items);
+        try pen.append(gpa, out, try stack.scaledFace(id, percent), stack.fallback_buffer.glyphs(), stack.fallback_buffer.positions());
         first = glyph_end;
     }
 }
 
-/// The OpenType features a run is shaped with, in the order of css-fonts-4
-/// §7.2, where a later feature of the same tag wins: kerning, the
-/// ligatures that letter spacing turns off, the `font-variant-*`
-/// properties, and last `font-feature-settings`. Held in place, so that
-/// shaping allocates nothing for them.
-const Features = struct {
-    list: [max]harfbuzz.Feature = undefined,
-    len: usize = 0,
+/// The face that draws the glyphs of `font` at `percent` of the size asked
+/// for: `font` itself at 100, and else a face that shares its handles,
+/// made on first use, as a small capital or a superscript that the stack
+/// makes up asks for.
+fn scaledFace(stack: *Text, font: FontId, percent: u8) Allocator.Error!FontId {
+    if (percent == 100) return font;
+    const owner = stack.ownerOf(font);
+    for (stack.faces.items, 0..) |face, id| {
+        if (face.owner == owner and face.percent == percent) return @fromBackingInt(@intCast(id));
+    }
+    const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return owner;
+    try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
+    var face = stack.faces.items[@backingInt(owner)];
+    face.owner = owner;
+    face.fallbacks = &.{};
+    face.percent = percent;
+    stack.faces.appendAssumeCapacity(face);
+    return @fromBackingInt(id);
+}
 
-    const max = 32;
+/// What one cluster of a shaped line calls for of the face that draws it.
+const Need = struct {
+    /// Whether the line's face had no glyph for a character of it.
+    is_missing: bool,
+    /// How it must show, where its variation selector or
+    /// `font-variant-emoji` says, as `presentationOf` finds it.
+    presentation: ?text.Presentation,
 
-    fn slice(features: *const Features) []const harfbuzz.Feature {
-        return features.list[0..features.len];
+    /// What the cluster of `glyphs`, shaped from `bytes`, calls for, where
+    /// `emoji` is the line's `font-variant-emoji`, or null when no cluster
+    /// of the line can call for a presentation.
+    fn of(glyphs: []const harfbuzz.Glyph, bytes: []const u8, emoji: ?text.Features.Emoji) Need {
+        return .{
+            .is_missing = isMissing(glyphs),
+            .presentation = if (emoji) |keyword| presentationOf(bytes, keyword) else null,
+        };
     }
 
-    fn add(features: *Features, tag: *const [4]u8, value: u32) void {
-        if (features.len == max) return;
-        features.list[features.len] = .of(tag.*, value);
-        features.len += 1;
-    }
-
-    fn toggle(features: *Features, toggled: text.Features.Toggle, tags: []const *const [4]u8) void {
-        if (toggled == .normal) return;
-        for (tags) |tag| features.add(tag, @intFromBool(toggled == .on));
-    }
-
-    fn collect(features: *Features, options: text.ShapeOptions) void {
-        const variant = options.variant;
-        const keywords = variant.features;
-        switch (keywords.kerning) {
-            .auto => {},
-            .normal => features.add("kern", 1),
-            .none => features.add("kern", 0),
-        }
-        features.toggle(keywords.common_ligatures, &.{ "liga", "clig" });
-        features.toggle(keywords.discretionary_ligatures, &.{"dlig"});
-        features.toggle(keywords.historical_ligatures, &.{"hlig"});
-        features.toggle(keywords.contextual, &.{"calt"});
-        // css-text-3 §8.2 asks that spaced letters take no optional
-        // ligature, and WebKit turns off these five. It comes after the
-        // keywords and before the settings, which an author writes to have
-        // a feature whatever else holds.
-        if (options.is_letter_spaced) {
-            for ([_]*const [4]u8{ "liga", "clig", "dlig", "hlig", "calt" }) |tag| features.add(tag, 0);
-        }
-        switch (keywords.caps) {
-            .normal => {},
-            .small_caps => features.add("smcp", 1),
-            .all_small_caps => {
-                features.add("smcp", 1);
-                features.add("c2sc", 1);
-            },
-            .petite_caps => features.add("pcap", 1),
-            .all_petite_caps => {
-                features.add("pcap", 1);
-                features.add("c2pc", 1);
-            },
-            .unicase => features.add("unic", 1),
-            .titling_caps => features.add("titl", 1),
-        }
-        switch (keywords.figures) {
-            .normal => {},
-            .lining => features.add("lnum", 1),
-            .oldstyle => features.add("onum", 1),
-        }
-        switch (keywords.figure_spacing) {
-            .normal => {},
-            .proportional => features.add("pnum", 1),
-            .tabular => features.add("tnum", 1),
-        }
-        switch (keywords.fractions) {
-            .normal => {},
-            .diagonal => features.add("frac", 1),
-            .stacked => features.add("afrc", 1),
-        }
-        if (keywords.ordinal) features.add("ordn", 1);
-        if (keywords.slashed_zero) features.add("zero", 1);
-        switch (keywords.east_asian) {
-            .normal => {},
-            .jis78 => features.add("jp78", 1),
-            .jis83 => features.add("jp83", 1),
-            .jis90 => features.add("jp90", 1),
-            .jis04 => features.add("jp04", 1),
-            .simplified => features.add("smpl", 1),
-            .traditional => features.add("trad", 1),
-        }
-        switch (keywords.east_asian_width) {
-            .normal => {},
-            .full_width => features.add("fwid", 1),
-            .proportional_width => features.add("pwid", 1),
-        }
-        if (keywords.ruby) features.add("ruby", 1);
-        switch (keywords.position) {
-            .normal => {},
-            .sub => features.add("subs", 1),
-            .super => features.add("sups", 1),
-        }
-        for (variant.featureSettings()) |setting| features.add(&setting.tag, setting.value);
+    /// Whether the cluster needs a face other than the line's, whose
+    /// glyphs are in color when `is_color`.
+    fn callsForOther(need: Need, is_color: bool) bool {
+        const presentation = need.presentation orelse return need.is_missing;
+        return need.is_missing or is_color != (presentation == .emoji);
     }
 };
 
-/// Finds a face for a cluster that `font` cannot draw: the first of the
-/// later families of its list that has every character of `cluster`, or
-/// else the first that Fontconfig prefers, after the face of `font`.
-fn fallbackFor(stack: *Text, font: FontId, cluster: []const u8) Allocator.Error!?FontId {
+/// How a cluster must show, as css-fonts-4 §9.3 has it: as its variation
+/// selector says, U+FE0F emoji and U+FE0E text, whatever `emoji` says;
+/// else, under `text`, `emoji` and `unicode`, as that says of a character
+/// that has an emoji variation sequence. Null where nothing says, and the
+/// face shows it as it draws it.
+fn presentationOf(cluster: []const u8, emoji: text.Features.Emoji) ?text.Presentation {
+    if (std.mem.find(u8, cluster, "\u{FE0F}") != null) return .emoji;
+    if (std.mem.find(u8, cluster, "\u{FE0E}") != null) return .text;
+    if (emoji == .normal) return null;
+    const view = std.unicode.Utf8View.init(cluster) catch return null;
+    var code_points = view.iterator();
+    const code_point = code_points.nextCodepoint() orelse return null;
+    const default = text.emojiDefault(code_point) orelse return null;
+    return switch (emoji) {
+        .normal => null,
+        .text => .text,
+        .emoji => .emoji,
+        .unicode => default,
+    };
+}
+
+/// Lists in `stack.features` the OpenType features a run in a face of the
+/// family `family` is shaped with, in the order of css-fonts-4 §7.2, where
+/// a later feature of the same tag wins: kerning, the ligatures that
+/// letter spacing turns off, the `font-variant-*` properties, of which
+/// `plan` gives the capitals and the position the face has, the features
+/// that the family's `@font-feature-values` give the names of
+/// `font-variant-alternates`, and last `font-feature-settings`. The list
+/// keeps its capacity, so that shaping allocates nothing for it once a run
+/// with as many features was shaped.
+fn collectFeatures(stack: *Text, options: text.ShapeOptions, family: []const u8, plan: Plan) Allocator.Error!void {
+    const features: Features = .{ .list = &stack.features, .gpa = stack.gpa };
+    features.list.clearRetainingCapacity();
+    const variant = options.variant;
+    const keywords = variant.features;
+    switch (keywords.kerning) {
+        .auto => {},
+        .normal => try features.add("kern", 1),
+        .none => try features.add("kern", 0),
+    }
+    try features.toggle(keywords.common_ligatures, &.{ "liga", "clig" });
+    try features.toggle(keywords.discretionary_ligatures, &.{"dlig"});
+    try features.toggle(keywords.historical_ligatures, &.{"hlig"});
+    try features.toggle(keywords.contextual, &.{"calt"});
+    // css-text-3 §8.2 asks that spaced letters take no optional ligature,
+    // and WebKit turns off these five. It comes after the keywords and
+    // before the settings, which an author writes to have a feature
+    // whatever else holds.
+    if (options.is_letter_spaced) {
+        for ([_]*const [4]u8{ "liga", "clig", "dlig", "hlig", "calt" }) |tag| try features.add(tag, 0);
+    }
+    for (plan.caps) |tag| try features.add(tag orelse continue, 1);
+    switch (keywords.figures) {
+        .normal => {},
+        .lining => try features.add("lnum", 1),
+        .oldstyle => try features.add("onum", 1),
+    }
+    switch (keywords.figure_spacing) {
+        .normal => {},
+        .proportional => try features.add("pnum", 1),
+        .tabular => try features.add("tnum", 1),
+    }
+    switch (keywords.fractions) {
+        .normal => {},
+        .diagonal => try features.add("frac", 1),
+        .stacked => try features.add("afrc", 1),
+    }
+    if (keywords.ordinal) try features.add("ordn", 1);
+    if (keywords.slashed_zero) try features.add("zero", 1);
+    switch (keywords.east_asian) {
+        .normal => {},
+        .jis78 => try features.add("jp78", 1),
+        .jis83 => try features.add("jp83", 1),
+        .jis90 => try features.add("jp90", 1),
+        .jis04 => try features.add("jp04", 1),
+        .simplified => try features.add("smpl", 1),
+        .traditional => try features.add("trad", 1),
+    }
+    switch (keywords.east_asian_width) {
+        .normal => {},
+        .full_width => try features.add("fwid", 1),
+        .proportional_width => try features.add("pwid", 1),
+    }
+    if (keywords.ruby) try features.add("ruby", 1);
+    if (plan.position) |tag| try features.add(tag, 1);
+    if (keywords.historical_forms) try features.add("hist", 1);
+    if (variant.alternates != .none) {
+        for (stack.feature_lists.get(variant.alternates) orelse &.{}) |entry| switch (entry) {
+            .setting => {},
+            .alternate => |alternate| try features.addAlternate(alternate, stack.valuesOf(family, alternate) orelse continue),
+        };
+    }
+    if (variant.settings != .none) {
+        for (stack.feature_lists.get(variant.settings) orelse &.{}) |entry| switch (entry) {
+            .setting => |setting| try features.add(&setting.tag, setting.value),
+            .alternate => {},
+        };
+    }
+}
+
+/// The list `collectFeatures` fills, and the allocator it grows with.
+const Features = struct {
+    list: *std.ArrayList(harfbuzz.Feature),
+    gpa: Allocator,
+
+    fn add(features: Features, tag: *const [4]u8, value: u32) Allocator.Error!void {
+        try features.list.append(features.gpa, .of(tag.*, value));
+    }
+
+    fn toggle(features: Features, toggled: text.Features.Toggle, tags: []const *const [4]u8) Allocator.Error!void {
+        if (toggled == .normal) return;
+        for (tags) |tag| try features.add(tag, @intFromBool(toggled == .on));
+    }
+
+    /// Adds the features of one name of `font-variant-alternates`, to which
+    /// `@font-feature-values` gives `values`, as css-fonts-4 §6.8 maps each
+    /// function to features.
+    fn addAlternate(features: Features, alternate: text.Alternate, values: []const u32) Allocator.Error!void {
+        if (values.len == 0) return;
+        switch (alternate.kind) {
+            .stylistic => try features.add("salt", values[0]),
+            .styleset => for (values) |value| {
+                if (numbered("ss", value)) |tag| try features.add(&tag, 1);
+            },
+            .character_variant => if (numbered("cv", values[0])) |tag| {
+                try features.add(&tag, if (values.len > 1) values[1] else 1);
+            },
+            .swash => {
+                try features.add("swsh", values[0]);
+                try features.add("cswh", values[0]);
+            },
+            .ornaments => try features.add("ornm", values[0]),
+            .annotation => try features.add("nalt", values[0]),
+        }
+    }
+};
+
+/// The tag of `prefix` and `number` in two digits, as `ss07` or `cv12`, or
+/// null for a number that two digits cannot hold or that is 0.
+fn numbered(prefix: *const [2]u8, number: u32) ?[4]u8 {
+    if (number < 1 or number > 99) return null;
+    const digits: u8 = @intCast(number);
+    return .{ prefix[0], prefix[1], '0' + digits / 10, '0' + digits % 10 };
+}
+
+/// Finds a face for a cluster that `font` cannot draw, or cannot draw as
+/// `presentation` asks: the first of the later families of its list that
+/// has every character of `cluster`, or else the first that Fontconfig
+/// prefers, after the face of `font`. Under a presentation, only a face
+/// whose glyphs are in color serves `emoji`, and only one whose glyphs are
+/// not serves `text`.
+fn fallbackFor(stack: *Text, font: FontId, cluster: []const u8, presentation: ?text.Presentation) Allocator.Error!?FontId {
     var characters: Characters = .init(cluster);
     if (characters.next() == null) return null;
 
     const requested = stack.faces.items[@backingInt(font)];
     for (requested.fallbacks) |id| {
-        if (hasEvery(stack.faces.items[@backingInt(id)].font, cluster)) return id;
+        if (stack.servesCluster(id, cluster, presentation)) return id;
     }
     const owner = stack.ownerOf(font);
     const preference = requested.preference orelse return null;
@@ -1472,9 +2035,19 @@ fn fallbackFor(stack: *Text, font: FontId, cluster: []const u8) Allocator.Error!
         if (!recordHasEvery(set.pattern(index), cluster)) continue;
         const id = try stack.candidate(preference, index) orelse continue;
         if (id == owner) continue;
-        if (hasEvery(stack.faces.items[@backingInt(id)].font, cluster)) return id;
+        if (stack.servesCluster(id, cluster, presentation)) return id;
     }
     return null;
+}
+
+/// Whether the face `id` has every character of `cluster`, and shows it as
+/// `presentation` asks.
+fn servesCluster(stack: *const Text, id: FontId, cluster: []const u8, presentation: ?text.Presentation) bool {
+    const face = stack.faces.items[@backingInt(id)];
+    if (presentation) |wanted| {
+        if (face.raster.hasColor() != (wanted == .emoji)) return false;
+    }
+    return hasEvery(face.font, cluster);
 }
 
 fn hasEvery(font: harfbuzz.Font, bytes: []const u8) bool {
@@ -1640,17 +2213,19 @@ pub const RasterizeError = Allocator.Error || error{
 /// size when the face carries it at another. A glyph with no ink has an
 /// empty image, and so has any glyph at size zero.
 pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) RasterizeError!text.GlyphImage {
+    // A face that `scaledFace` made draws at its share of the key's size.
+    const size = scaledSize(key.size, stack.faces.items[@backingInt(key.font)].percent);
     // FreeType renders nothing smaller than one pixel and would draw this
     // at that size.
-    if (key.size == 0) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = .a8 };
+    if (size == 0) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = .a8 };
     const face = &stack.faces.items[@backingInt(stack.ownerOf(key.font))];
-    const rendered_size = try face.setRasterSize(key.size);
+    const rendered_size = try face.setRasterSize(size);
     const bitmap = try face.raster.render(key.glyph, .{
         .offset_x = @as(u8, key.subpixel_x) * (64 / 4),
         // A face with outlines and no color draws from its outlines alone,
         // so that every size of it looks alike.
         .embedded_bitmaps = face.raster.hasColor() or !face.raster.isScalable(),
-        .embolden = if (face.made.bold) madeBoldStrength(key.size) else 0,
+        .embolden = if (face.made.bold) madeBoldStrength(size) else 0,
         .slant = face.made.slant,
     });
     const format: zui.scene.AtlasFormat = if (bitmap.format == .bgra) .rgba8 else .a8;
@@ -1658,7 +2233,7 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
         return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = format };
     }
 
-    const scale = @as(f32, @floatFromInt(key.size)) / @as(f32, @floatFromInt(rendered_size));
+    const scale = @as(f32, @floatFromInt(size)) / @as(f32, @floatFromInt(rendered_size));
     const image: text.GlyphImage = .{
         .width = try pixelCount(u16, @max(1, @as(f32, @floatFromInt(bitmap.width)) * scale)),
         .height = try pixelCount(u16, @max(1, @as(f32, @floatFromInt(bitmap.height)) * scale)),
@@ -1669,7 +2244,7 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
 
     const channels: usize = if (format == .rgba8) 4 else 1;
     try out.ensureUnusedCapacity(gpa, @as(usize, image.width) * image.height * channels);
-    if (bitmap.format == .gray and rendered_size == key.size) {
+    if (bitmap.format == .gray and rendered_size == size) {
         for (0..bitmap.height) |y| out.appendSliceAssumeCapacity(bitmap.row(y)[0..bitmap.width]);
     } else {
         appendResized(out, bitmap, image.width, image.height);
@@ -2744,7 +3319,8 @@ test "a variant's features reach HarfBuzz, and letter spacing turns off ligature
     defer glyphs.deinit(gpa);
     const Case = struct { line: []const u8, options: text.ShapeOptions };
     const no_ligatures: text.Variant = .{ .features = .{ .common_ligatures = .off } };
-    const forced: text.Variant = .{ .settings = .{ .{ .tag = "liga".*, .value = 1 }, .{}, .{}, .{}, .{}, .{} }, .settings_len = 1 };
+    const liga: []const text.FeatureList.Entry = &.{.{ .setting = .{ .tag = "liga".*, .value = 1 } }};
+    const forced: text.Variant = .{ .settings = .of(liga) };
     const small_caps: text.Variant = .{ .features = .{ .caps = .small_caps } };
     const oldstyle: text.Variant = .{ .features = .{ .figures = .oldstyle } };
     const cases = [_]struct { Case, usize }{
@@ -2755,6 +3331,12 @@ test "a variant's features reach HarfBuzz, and letter spacing turns off ligature
         // A setting is an author's last word, over the spacing too.
         .{ .{ .line = "fi", .options = .{ .variant = &forced, .is_letter_spaced = true } }, 1 },
     };
+    // A list the stack was never told adds no feature.
+    glyphs.clearRetainingCapacity();
+    try stack.shapeWith(gpa, "fi", font, 16, .left_to_right, .{ .variant = &forced, .is_letter_spaced = true }, &glyphs);
+    try testing.expectEqual(2, glyphs.items.len);
+    try testing.expect(try stack.addFeatures(forced.settings, liga));
+    try testing.expect(!try stack.addFeatures(forced.settings, liga));
     for (cases) |case| {
         glyphs.clearRetainingCapacity();
         try stack.shapeWith(gpa, case[0].line, font, 16, .left_to_right, case[0].options, &glyphs);
@@ -2767,6 +3349,262 @@ test "a variant's features reach HarfBuzz, and letter spacing turns off ligature
         try stack.shapeWith(gpa, case[0], font, 16, .left_to_right, .{ .variant = case[1] }, &glyphs);
         try testing.expect(glyphs.items[0].glyph != glyphs.items[1].glyph);
     }
+}
+
+test "the names of font-variant-alternates take the values of the face's own family" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    const inter_font = try stack.matchFont(.{ .family = .named("Inter") });
+    const roboto_font = try stack.matchFont(.{ .family = .named("Roboto") });
+
+    // Inter's first style set opens the 4, 6 and 9, and its eleventh
+    // character variant gives the a one storey.
+    const entries: []const text.FeatureList.Entry = &.{
+        .{ .alternate = .{ .kind = .styleset, .name = "open-digits" } },
+        .{ .alternate = .{ .kind = .character_variant, .name = "single-a" } },
+    };
+    const variant: text.Variant = .{ .alternates = .of(entries) };
+    try testing.expect(try stack.addFeatures(variant.alternates, entries));
+
+    var plain: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer plain.deinit(gpa);
+    var varied: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer varied.deinit(gpa);
+    try stack.shape(gpa, "a6", inter_font, 16, .left_to_right, &plain);
+    // A name no `@font-feature-values` gives draws nothing new.
+    try stack.shapeWith(gpa, "a6", inter_font, 16, .left_to_right, .{ .variant = &variant }, &varied);
+    try testing.expectEqual(plain.items[0].glyph, varied.items[0].glyph);
+    try testing.expectEqual(plain.items[1].glyph, varied.items[1].glyph);
+
+    // A family matches in any case, and a name only in its own.
+    try testing.expect(try stack.addFeatureValues(.{ .family = "inter", .kind = .styleset, .name = "open-digits", .values = &.{1} }));
+    try testing.expect(try stack.addFeatureValues(.{ .family = "Inter", .kind = .character_variant, .name = "Single-A", .values = &.{11} }));
+    try testing.expect(!try stack.addFeatureValues(.{ .family = "Inter", .kind = .styleset, .name = "open-digits", .values = &.{1} }));
+    varied.clearRetainingCapacity();
+    try stack.shapeWith(gpa, "a6", inter_font, 16, .left_to_right, .{ .variant = &variant }, &varied);
+    try testing.expectEqual(plain.items[0].glyph, varied.items[0].glyph);
+    try testing.expect(plain.items[1].glyph != varied.items[1].glyph);
+
+    try testing.expect(try stack.addFeatureValues(.{ .family = "Inter", .kind = .character_variant, .name = "single-a", .values = &.{11} }));
+    varied.clearRetainingCapacity();
+    try stack.shapeWith(gpa, "a6", inter_font, 16, .left_to_right, .{ .variant = &variant }, &varied);
+    try testing.expect(plain.items[0].glyph != varied.items[0].glyph);
+
+    // Roboto's faces take none of Inter's values.
+    plain.clearRetainingCapacity();
+    varied.clearRetainingCapacity();
+    try stack.shape(gpa, "a6", roboto_font, 16, .left_to_right, &plain);
+    try stack.shapeWith(gpa, "a6", roboto_font, 16, .left_to_right, .{ .variant = &variant }, &varied);
+    try testing.expectEqual(plain.items[0].glyph, varied.items[0].glyph);
+    try testing.expectEqual(plain.items[1].glyph, varied.items[1].glyph);
+}
+
+test "a variation selector or font-variant-emoji picks a face in color or not" {
+    const gpa = testing.allocator;
+    // U+263A, a smiling face, shows as text by default, and U+231B, an
+    // hourglass, as emoji. Both have both presentations.
+    try skipUnlessInstalled("\u{263A}\u{231B}");
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const font = try stack.matchFont(.{ .family = .sans });
+    try skipUnlessBoth(&stack, font, "\u{263A}");
+    try skipUnlessBoth(&stack, font, "\u{231B}");
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    const Case = struct { []const u8, text.Features.Emoji, bool };
+    for ([_]Case{
+        .{ "\u{263A}", .emoji, true },
+        .{ "\u{263A}", .text, false },
+        .{ "\u{263A}", .unicode, false },
+        .{ "\u{231B}", .unicode, true },
+        .{ "\u{231B}", .text, false },
+        // A selector overrides the property.
+        .{ "\u{263A}\u{FE0F}", .text, true },
+        .{ "\u{231B}\u{FE0E}", .emoji, false },
+        .{ "\u{263A}\u{FE0F}", .normal, true },
+        .{ "\u{231B}\u{FE0E}", .normal, false },
+    }) |case| {
+        const variant: text.Variant = .{ .features = .{ .emoji = case[1] } };
+        glyphs.clearRetainingCapacity();
+        try stack.shapeWith(gpa, case[0], font, 16, .left_to_right, .{ .variant = &variant }, &glyphs);
+        const drawn = stack.faces.items[@backingInt(stack.ownerOf(glyphs.items[0].font))];
+        testing.expectEqual(case[2], drawn.raster.hasColor()) catch |err| {
+            std.debug.print("{s} under {t}: drawn in {s}\n", .{ case[0], case[1], drawn.family });
+            return err;
+        };
+    }
+}
+
+/// Skips a test unless the installed fonts that `font` falls back on have
+/// `cluster` both in color and not.
+fn skipUnlessBoth(stack: *Text, font: FontId, cluster: []const u8) !void {
+    const preference = stack.faces.items[@backingInt(font)].preference.?;
+    var has = [2]bool{ false, false };
+    for (0..stack.preferences.items[preference].set.len()) |index| {
+        const id = try stack.candidate(preference, index) orelse continue;
+        const face = stack.faces.items[@backingInt(id)];
+        if (hasEvery(face.font, cluster)) has[@intFromBool(face.raster.hasColor())] = true;
+    }
+    if (!has[0] or !has[1]) {
+        std.debug.print("skipped: no installed font has {s} in {s}\n", .{ cluster, if (has[0]) "color" else "black" });
+        return error.SkipZigTest;
+    }
+}
+
+test "small capitals that a face lacks are its capitals at 70 percent of the size" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false });
+    defer stack.deinit();
+    // Inter has no feature for small capitals.
+    const font = try stack.matchFont(.{ .family = .named("Inter") });
+    var capitals: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer capitals.deinit(gpa);
+    var plain: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer plain.deinit(gpa);
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, "AB1", font, 20, .left_to_right, &capitals);
+    try stack.shape(gpa, "Ab1", font, 20, .left_to_right, &plain);
+
+    const Case = struct { text.Features.Caps, text.Synthesis, [3]u8 };
+    // For each of A, b and 1: 70 where it is a capital at 70 percent, 100
+    // where it is the capital, and 0 where it is as it was.
+    for ([_]Case{
+        .{ .small_caps, .{}, .{ 100, 70, 0 } },
+        .{ .all_small_caps, .{}, .{ 70, 70, 0 } },
+        .{ .petite_caps, .{}, .{ 100, 70, 0 } },
+        .{ .all_petite_caps, .{}, .{ 70, 70, 0 } },
+        .{ .unicase, .{}, .{ 70, 0, 0 } },
+        .{ .all_small_caps, .{ .no_small_caps = true }, .{ 100, 0, 0 } },
+    }) |case| {
+        const variant: text.Variant = .{ .features = .{ .caps = case[0] }, .synthesis = case[1] };
+        glyphs.clearRetainingCapacity();
+        try stack.shapeWith(gpa, "Ab1", font, 20, .left_to_right, .{ .variant = &variant }, &glyphs);
+        errdefer std.debug.print("under {t}\n", .{case[0]});
+        try testing.expectEqual(3, glyphs.items.len);
+        for (glyphs.items, capitals.items, plain.items, case[2]) |glyph, capital, was, expected| {
+            const percent = stack.faces.items[@backingInt(glyph.font)].percent;
+            if (expected == 0) {
+                try testing.expectEqual(was.glyph, glyph.glyph);
+                try testing.expectEqual(100, percent);
+                continue;
+            }
+            try testing.expectEqual(capital.glyph, glyph.glyph);
+            try testing.expectEqual(expected, percent);
+            try testing.expectApproxEqAbs(capital.advance * @as(f32, @floatFromInt(expected)) / 100, glyph.advance, 0.1);
+        }
+    }
+
+    // The two capitals of ß stand for the one letter.
+    const small_caps: text.Variant = .{ .features = .{ .caps = .small_caps } };
+    glyphs.clearRetainingCapacity();
+    try stack.shapeWith(gpa, "a\u{DF}", font, 20, .left_to_right, .{ .variant = &small_caps }, &glyphs);
+    try testing.expectEqual(3, glyphs.items.len);
+    try testing.expectEqual(0, glyphs.items[0].cluster);
+    try testing.expectEqual(1, glyphs.items[1].cluster);
+    try testing.expectEqual(1, glyphs.items[2].cluster);
+    try testing.expectEqual(glyphs.items[1].glyph, glyphs.items[2].glyph);
+}
+
+test "a face with small capitals of its own shows them, and petite capitals fall back on them" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    const font = try stack.matchFont(.{ .family = .named("Roboto") });
+    var small: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer small.deinit(gpa);
+    var petite: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer petite.deinit(gpa);
+    // Roboto-Subset.ttf has `smcp` and no `pcap`.
+    const small_caps: text.Variant = .{ .features = .{ .caps = .small_caps } };
+    const petite_caps: text.Variant = .{ .features = .{ .caps = .petite_caps } };
+    try stack.shapeWith(gpa, "ab", font, 16, .left_to_right, .{ .variant = &small_caps }, &small);
+    try stack.shapeWith(gpa, "ab", font, 16, .left_to_right, .{ .variant = &petite_caps }, &petite);
+    for (small.items, petite.items) |a, b| {
+        try testing.expectEqual(a.glyph, b.glyph);
+        try testing.expectEqual(font, b.font);
+    }
+}
+
+test "a superscript or a subscript that a face lacks for any character of a run is made up for the run" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    // Roboto-Subset.ttf has a superscript and a subscript of 1 and of no
+    // letter, and Inter has them of a and of 1.
+    const roboto_font = try stack.matchFont(.{ .family = .named("Roboto") });
+    const inter_font = try stack.matchFont(.{ .family = .named("Inter") });
+    var plain: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer plain.deinit(gpa);
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+
+    const Case = struct { FontId, []const u8, text.Features.Position, text.Synthesis, bool };
+    for ([_]Case{
+        .{ roboto_font, "1", .super, .{}, false },
+        .{ roboto_font, "a1", .super, .{}, true },
+        .{ roboto_font, "a1", .sub, .{}, true },
+        .{ roboto_font, "a1", .super, .{ .no_position = true }, false },
+        .{ inter_font, "a1", .super, .{}, false },
+        .{ inter_font, "a1", .sub, .{}, false },
+    }) |case| {
+        const font, const line, const position, const synthesis, const is_made = case;
+        const variant: text.Variant = .{ .features = .{ .position = position }, .synthesis = synthesis };
+        plain.clearRetainingCapacity();
+        glyphs.clearRetainingCapacity();
+        try stack.shape(gpa, line, font, 16, .left_to_right, &plain);
+        try stack.shapeWith(gpa, line, font, 16, .left_to_right, .{ .variant = &variant }, &glyphs);
+        errdefer std.debug.print("{s} {t}\n", .{ line, position });
+        try testing.expectEqual(plain.items.len, glyphs.items.len);
+        // A made-up one is the plain glyph at 82 percent of 16 pixels,
+        // 0.34em up or 0.2em down. The face's own is another glyph.
+        const shift: f32 = if (position == .super) -0.34 * 16 else 0.2 * 16;
+        for (plain.items, glyphs.items) |was, glyph| {
+            const percent = stack.faces.items[@backingInt(glyph.font)].percent;
+            if (is_made) {
+                try testing.expectEqual(was.glyph, glyph.glyph);
+                try testing.expectEqual(82, percent);
+                try testing.expectApproxEqAbs(was.y + shift, glyph.y, 0.01);
+            } else {
+                try testing.expectEqual(100, percent);
+                try testing.expectEqual(was.y, glyph.y);
+            }
+        }
+        if (!is_made and synthesis.no_position == false) {
+            for (plain.items, glyphs.items) |was, glyph| try testing.expect(was.glyph != glyph.glyph);
+        }
+    }
+}
+
+test "a list of features of any length reaches HarfBuzz" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    const font = try stack.matchFont(.{ .family = .named("Roboto") });
+    // Forty settings, the last of which turns ligatures off.
+    var entries: [40]text.FeatureList.Entry = @splat(.{ .setting = .{ .tag = "kern".*, .value = 1 } });
+    entries[39] = .{ .setting = .{ .tag = "liga".*, .value = 0 } };
+    const variant: text.Variant = .{ .settings = .of(&entries) };
+    try testing.expect(try stack.addFeatures(variant.settings, &entries));
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shapeWith(gpa, "fi", font, 16, .left_to_right, .{ .variant = &variant }, &glyphs);
+    try testing.expectEqual(2, glyphs.items.len);
+}
+
+test "a weight of 800 draws Inter at 800, where lane paint-layers saw the regular face" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    // Inter takes each weight on its axis.
+    const inter_face = stack.faces.items[@backingInt(stack.ownerOf(try stack.matchFont(.{ .family = .named("Inter"), .weight = .of(800) })))];
+    try testing.expectEqual(800, inter_face.weight);
+    try testing.expect(!inter_face.made.bold);
+    // Roboto here has only a regular face, which takes a bold made up.
+    const roboto_face = stack.faces.items[@backingInt(stack.ownerOf(try stack.matchFont(.{ .family = .named("Roboto"), .weight = .of(800) })))];
+    try testing.expect(roboto_face.made.bold);
 }
 
 test "a @font-face rule serves by its descriptors, from a file or the bundled Inter" {
@@ -2790,6 +3628,30 @@ test "a @font-face rule serves by its descriptors, from a file or the bundled In
     try testing.expectEqual(bold, try stack.matchFont(.{ .family = family, .weight = .black }));
     // 300 looks lighter first, finds nothing, and takes the lightest.
     try testing.expectEqual(try stack.matchFont(.{ .family = family }), try stack.matchFont(.{ .family = family, .weight = .light }));
+}
+
+test "an oblique request takes a family's oblique face before its italic one" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    // The italic rule comes first, so a request that told the two styles
+    // apart only by a slant would take it.
+    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = "InterVariable-Italic.ttf" }}, .style = .italic });
+    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = "Roboto-Subset.ttf" }}, .style = .{ .oblique = .{ 10, 16 } } });
+    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = "InterVariable.ttf" }} });
+    const family: text.Family = .named("Slant");
+    _ = try stack.addFamily(family, &.{.{ .name = "Slant" }});
+
+    const roboto_face = try stack.matchFont(.{ .family = .named("Roboto") });
+    const oblique = try stack.matchVariant(.{ .family = family, .italic = true }, &.{ .oblique = 12 });
+    try testing.expectEqual(Face.Source{ .app = .{ .file = 0, .index = 0 } }, stack.faces.items[@backingInt(oblique)].source);
+    // The face is oblique by its rule, so nothing slants it more.
+    try testing.expectEqual(0, stack.faces.items[@backingInt(oblique)].made.slant);
+    try testing.expectEqual(roboto_face, oblique);
+    const italic = try stack.matchFont(.{ .family = family, .italic = true });
+    try testing.expectEqual(Face.Source{ .bundled = true }, stack.faces.items[@backingInt(italic)].source);
+    const upright = try stack.matchFont(.{ .family = family });
+    try testing.expectEqual(Face.Source{ .bundled = false }, stack.faces.items[@backingInt(upright)].source);
 }
 
 test "the families a font may name are Inter's, the files' and the installed ones" {

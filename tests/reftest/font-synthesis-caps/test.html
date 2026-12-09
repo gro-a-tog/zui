@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Inter has no small capitals, so css-fonts-4 §6.6 makes them up from its
+   capitals at a smaller size: the lowercase letters for `small-caps`, every
+   letter for `all-small-caps`, and petite capitals as small capitals. A
+   digit has no case and stays as it is. `font-synthesis` without
+   `small-caps` makes none, and the letters stay as they are. WebKitGTK
+   2.54 also shrinks a space between two made-up capitals under
+   `all-small-caps`, where §6.6 leaves a caseless character as it is, so
+   those lines hold one word each. */
+.column { padding: 10px; gap: 8px; font-size: 20px }
+.small-caps { font-variant-caps: small-caps }
+.all-small-caps { font-variant-caps: all-small-caps }
+.petite-caps { font-variant-caps: petite-caps }
+.all-petite-caps { font-variant-caps: all-petite-caps }
+.shorthand { font-variant: small-caps }
+.none { font-variant-caps: small-caps; font-synthesis: weight style }
+</style>
+<div class="column">
+<p class="small-caps">Small Capitals 1170</p>
+<p class="all-small-caps">Shrunken</p>
+<p class="petite-caps">Petite Capitals</p>
+<p class="all-petite-caps">Petite</p>
+<p class="shorthand">From the Shorthand</p>
+<p class="none">None Made Up</p>
+</div>
