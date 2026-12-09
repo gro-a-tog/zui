@@ -938,10 +938,11 @@ fn beforeOf(core: *const Core, row: u32, key: Tape.Key, property: Property) ?Bef
 /// tape that `Window.allowKeep` let the window keep while the view's body
 /// ran in this frame, as it does for a body an event pass ran: none when
 /// the element was not there or its `display` was `none`. Null when the
-/// window kept no tape of the view, and for a text color, whose texts the
-/// kept tape need not hold.
+/// window kept no tape of the view. The kept tape leaves its texts to the
+/// view's tape, which holds them as those of the render before, so a text
+/// color is read there.
 fn spareBefore(core: *const Core, row: u32, key: Tape.Key, property: Property) ?Before.Showed {
-    if (core.kept.items.len == 0 or property == .color) return null;
+    if (core.kept.items.len == 0) return null;
     const renders = core.views.items(.renders)[row];
     const was_kept = for (core.kept.items) |kept| {
         if (kept.view == row and kept.renders == renders) break true;
@@ -954,6 +955,7 @@ fn spareBefore(core: *const Core, row: u32, key: Tape.Key, property: Property) ?
     if (isHidden(old, node)) return .none;
     return switch (property) {
         .transform => .{ .transform = ownTransform(old, node) },
+        .color => .{ .shown = textColorAmong(old, node, core.views.items(.tape)[row].last_texts.items) },
         else => .{ .shown = read(old, node, property) },
     };
 }
@@ -2635,13 +2637,21 @@ fn textShadowVector(shadow: style.TextShadow, current: Color) Shown {
 /// what a transition of `color` moves (css-color-4 §3.2, `color`, which they
 /// inherit).
 fn textColorShown(tape: *const Tape, node: u32) Shown {
+    return textColorAmong(tape, node, tape.texts.items);
+}
+
+/// `textColorShown` with the tape's texts in `texts`, which a kept tape
+/// leaves to the view's tape. A text that `texts` does not hold shows no
+/// color.
+fn textColorAmong(tape: *const Tape, node: u32, texts: []const Tape.Text) Shown {
     const nodes = tape.nodes.slice();
     for (node + 1..nodes.items(.end)[node]) |n| {
         const payload = nodes.items(.payload)[n];
         switch (nodes.items(.kind)[n]) {
             .box, .slot => {},
             .text => {
-                const run = tape.texts.items[payload];
+                if (payload >= texts.len) return .{ .class = .discrete };
+                const run = texts[payload];
                 if (run.color_source <= node) return colorShown(run.color);
             },
             .icon => {
@@ -4371,6 +4381,36 @@ test "a click whose body gives an element a transition it had none of starts it 
     try harness.advance(.fromMilliseconds(250));
     try testing.expectEqual(@as(f32, 125), (try sheetedSwatch(driver)).rect.w);
     try testing.expectEqual(Color.rgb(0xbf0040), (try sheetedSwatch(driver)).record.color);
+}
+
+/// A label whose text a click opens, which `:open` reads.
+const ToggledLabel = struct {
+    is_open: bool = false,
+
+    pub const Props = struct {};
+
+    pub fn render(toggled: *ToggledLabel, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const label = ui.open(.{ .id = .named("label"), .classes = &.{.named("label")}, .states = .init(.{ .open = toggled.is_open }), .clickable = true });
+        defer ui.close(label);
+        if (ui.wasClicked(label)) toggled.is_open = !toggled.is_open;
+        ui.write("ok", .{});
+    }
+};
+
+test "a click whose body gives an element its first transition of the text color starts it from the color its text showed (css-transitions-1 §starting)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(ToggledLabel, .{}, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.label { width: 100px; height: 40px; font-size: 10px; color: #ff0000; }
+        \\.label:open { color: #0000ff; transition: color 1s linear; }
+    });
+    try driver.click(.{ .id = .named("label") });
+    try harness.advance(.zero);
+    try harness.advance(.fromMilliseconds(250));
+    var buffer: [4]Color = undefined;
+    try testing.expectEqualSlices(Color, &.{ .rgb(0xbf0040), .rgb(0xbf0040) }, try glyphColors(driver, &buffer));
 }
 
 test "@starting-style gives an element's first style the values its transitions start from (css-transitions-2 §defining-before-change-style)" {
