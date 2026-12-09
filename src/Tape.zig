@@ -1785,6 +1785,12 @@ pub const LayoutScratch = struct {
     /// What layout and paint keep for the tables, or null for a tape that
     /// never laid one out.
     tables: ?*css_table.Scratch = null,
+    /// Written by layout: the largest main size of each flex item whose
+    /// maximum along its container's direction is a size of content, which
+    /// only a measure finds, so that the sharing of free space, which
+    /// measures nothing, can read it. A container takes away what its
+    /// items noted once it has shared out its lines, as a stack.
+    content_maxima: std.ArrayList(ContentMaximum) = .empty,
     /// Written by layout: whether a flex or a grid container of the last
     /// layout has items that their `order` moves, which paint follows too.
     is_ordered: bool = false,
@@ -1793,8 +1799,12 @@ pub const LayoutScratch = struct {
     /// copy of a tape then hands back with its rectangles.
     has_padding_share: bool = false,
 
+    /// A flex item and its largest main size.
+    pub const ContentMaximum = struct { node: u32, size: f32 };
+
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
+        scratch.content_maxima.deinit(gpa);
         scratch.flexbox_index.deinit(gpa);
         scratch.grid_index.deinit(gpa);
         scratch.lengths.deinit(gpa);
