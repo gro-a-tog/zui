@@ -211,6 +211,9 @@ pub fn create(connection: *Connection, options: zui.backend.WindowOptions) Alloc
 
     toplevel.setTitle(title);
     toplevel.setAppId(if (app_id) |owned| owned.ptr else connection.app_id.ptr);
+    if (options.parent) |parent| for (connection.windows.items) |other| {
+        if (other.number == parent) toplevel.setParent(other.toplevel);
+    };
     const fixed: ?geometry.Size = if (options.is_resizable) null else options.size;
     if (fixed orelse options.min_size) |least| toplevel.setMinSize(wholePixels(least.w), wholePixels(least.h));
     if (fixed orelse options.max_size) |most| toplevel.setMaxSize(wholePixels(most.w), wholePixels(most.h));

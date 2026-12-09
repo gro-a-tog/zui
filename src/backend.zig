@@ -57,6 +57,10 @@ pub const WindowOptions = struct {
     decorations: windowing.Decorations = .server,
     maximized: bool = false,
     fullscreen: bool = false,
+    /// The window of the platform's that this one belongs to, as a tool or
+    /// a dialog does, by its id, or null. The compositor keeps this one
+    /// above it.
+    parent: ?input.WindowId = null,
 };
 
 /// Fails to compile unless `Platform` is a platform. A platform declares:
