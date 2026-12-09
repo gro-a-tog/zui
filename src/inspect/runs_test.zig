@@ -85,9 +85,7 @@ const Counted = struct {
 };
 
 /// The row of the one view of type `V`, whose key is that of the slot
-/// the page mounts it in. Not `view.Instance(V).owns`: these views keep no
-/// state, and a release build folds their `free` functions into one, so
-/// that `owns` takes any of them for each.
+/// the page mounts it in.
 fn rowOf(driver: *const Harness.Driver, comptime V: type) u32 {
     const id: Tape.Id = .named(switch (V) {
         Button => "button-view",

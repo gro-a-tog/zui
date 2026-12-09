@@ -65,6 +65,10 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // Meniscus is a product of the CSS engine, so zui's code draws it by no
     // special case and never names it.
     lint_step.dependOn(&script(b, "lint/checks/no-meniscus-in-code.sh").step);
+
+    // A release build folds functions whose code is the same into one, so
+    // a function's address names no type, and a header keeps a type tag.
+    lint_step.dependOn(&script(b, "lint/checks/no-function-identity.sh").step);
 }
 
 /// Runs a shell script from the repository root.

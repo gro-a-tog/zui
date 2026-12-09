@@ -15,6 +15,10 @@
 //! `Allocating` does in std/Io/Writer.zig. The header's alignment is part of
 //! the pointer type that names it, so no cast is needed.
 //!
+//! The header names its type by `type_tag.of`, and not by those function
+//! pointers: a release build folds into one the functions whose code is the
+//! same, such as the `free` of two view types of one size.
+//!
 //! A destroyed view is retired before it is freed: its `deinit` runs, and its
 //! memory waits for the next view of the same type, which takes it over with
 //! `Instance.reuse` and starts from the defaults. This is how
@@ -26,6 +30,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const geometry = @import("geometry.zig");
 const Tape = @import("Tape.zig");
+const type_tag = @import("type_tag.zig");
 const Ui = @import("Ui.zig");
 
 /// The most alignment a view's state or props may need.
@@ -36,6 +41,8 @@ pub const max_align = 16;
 pub const Header = struct {
     retireFn: *const fn (header: *align(max_align) Header, io: Io) void,
     freeFn: *const fn (header: *align(max_align) Header, gpa: Allocator) void,
+    /// The tag of the `Instance` or `Root` type the header starts.
+    type_tag: type_tag.Tag,
 
     /// Runs the view's `deinit`, if it has one, and frees the instance.
     pub fn destroy(header: *align(max_align) Header, gpa: Allocator, io: Io) void {
@@ -69,7 +76,7 @@ pub fn Instance(comptime V: type) type {
 
         pub fn create(gpa: Allocator) Allocator.Error!*align(max_align) Header {
             const self = try gpa.create(Self);
-            self.* = .{ .header = .{ .retireFn = retire, .freeFn = free }, .state = .{} };
+            self.* = .{ .header = .{ .retireFn = retire, .freeFn = free, .type_tag = type_tag.of(Self) }, .state = .{} };
             return &self.header;
         }
 
@@ -79,10 +86,9 @@ pub fn Instance(comptime V: type) type {
             stateOf(retired).* = .{};
         }
 
-        /// Whether `header` starts an instance of this view type. Each type
-        /// has its own `free`, so the function pointer names the type.
+        /// Whether `header` starts an instance of this view type.
         pub fn owns(header: *align(max_align) const Header) bool {
-            return header.freeFn == &free;
+            return header.type_tag == type_tag.of(Self);
         }
 
         /// The view's state. `header` must start an instance of this type.
@@ -121,7 +127,7 @@ pub fn Root(comptime V: type) type {
 
         pub fn create(gpa: Allocator, props: V.Props) Allocator.Error!*align(max_align) Header {
             const self = try gpa.create(Self);
-            self.* = .{ .header = .{ .retireFn = retire, .freeFn = free }, .state = .{}, .props = props };
+            self.* = .{ .header = .{ .retireFn = retire, .freeFn = free, .type_tag = type_tag.of(Self) }, .state = .{}, .props = props };
             return &self.header;
         }
 
@@ -461,4 +467,30 @@ test "a retired view's memory serves the next view of its type, which starts fro
     header.retire(std.testing.io);
     header.free(gpa);
     try std.testing.expectEqual(1, dropped);
+}
+
+test "a header names its view type where a release build folds the types' functions into one" {
+    // Two view types of one size with no `deinit`, and two that keep no
+    // state: a release build folds the `free` of each pair into one
+    // function, which is how `owns` once took each view for the other.
+    const Count = struct { count: u32 = 0 };
+    const Ratio = struct { ratio: f32 = 0 };
+    const Bare = struct {};
+    const Blank = struct {};
+
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const count = try Instance(Count).create(gpa);
+    defer count.destroy(gpa, io);
+    const ratio = try Instance(Ratio).create(gpa);
+    defer ratio.destroy(gpa, io);
+    const bare = try Instance(Bare).create(gpa);
+    defer bare.destroy(gpa, io);
+    const blank = try Instance(Blank).create(gpa);
+    defer blank.destroy(gpa, io);
+
+    try std.testing.expect(Instance(Count).owns(count) and !Instance(Ratio).owns(count));
+    try std.testing.expect(Instance(Ratio).owns(ratio) and !Instance(Count).owns(ratio));
+    try std.testing.expect(Instance(Bare).owns(bare) and !Instance(Blank).owns(bare));
+    try std.testing.expect(Instance(Blank).owns(blank) and !Instance(Bare).owns(blank));
 }
