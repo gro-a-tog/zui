@@ -1815,25 +1815,29 @@ pub const Box = struct {
     }
 
     /// Whether the element declares anything past rows and columns, which
-    /// is whether the tape keeps a `Tape.RareLayout` for it. Baselines are
-    /// part of flexbox, though `align_cross` is in every layout, and so are
-    /// a `display` other than zui's default, a float, a clear, what its
-    /// lengths hold past their fields, a size of content, which layout
-    /// lays out by flexbox's code, a clip, which takes away an item's
-    /// automatic minimum, a span, which no sheet can give a cell whose
-    /// `display` a sheet sets, and a `caption_side` or `empty_cells`, which
-    /// the elements inside take. Every field that `Tape.RareLayout.init`
-    /// reads is here, the table's and `vertical_align` too, since a sheet
-    /// can make a table or a cell of an element whose body declared them,
-    /// and only a kept record hands them to the cascade. The test "a field
-    /// that changes a box's record is one whose predicate keeps the record"
-    /// in Tape.zig fails when one is left out.
+    /// is whether the tape keeps a `Tape.RareLayout` for it: whether a
+    /// field of `Box` that the record copies by its name differs from its
+    /// default, so that a field the record gains is tested with no line
+    /// here. The test "a field that changes a box's record is one whose
+    /// predicate keeps the record" in Tape.zig fails when one is left out.
+    ///
+    /// Three more terms keep a record for what it holds under another name
+    /// or not at all. Baselines are part of flexbox, though `align_cross`
+    /// is in every layout. A clip takes away an item's automatic minimum,
+    /// as the record's `is_clipping` says. A size of content is laid out by
+    /// flexbox's code, though the record holds no size.
     pub inline fn hasRareLayout(box: Box) bool {
-        return box.display != .flex or box.align_cross == .baseline or box.align_cross == .last_baseline or box.reverse or box.wrap != .nowrap or box.line_gap != 0 or box.align_content != .stretch or
-            box.align_self != .auto or box.flex.grow != 0 or box.flex.shrink != 0 or box.flex.basis != .auto or
-            box.order != 0 or !box.margin.isZero() or box.min_width != .auto or box.max_width != .auto or
-            box.min_height != .auto or box.max_height != .auto or box.aspect_ratio != 0 or box.box_sizing != .border_box or
-            box.float != .none or box.clear != .none or box.lengths != null or box.clip or
+        // `Ui.open` compares a box known at compile time there, where each
+        // field the loop visits counts against the caller's quota of
+        // backward branches: about a hundred for each element, which a
+        // body of a dozen elements took past the default of 1000.
+        @setEvalBranchQuota(1_000_000);
+        const default: Box = .{};
+        inline for (@typeInfo(Tape.RareLayout).@"struct".field_names) |name| {
+            if (comptime !@hasField(Box, name)) continue;
+            if (!isSame(@field(box, name), @field(default, name))) return true;
+        }
+        return box.clip or
             // A size of content in either size: its tag is 4 to 6, as
             // `Sizing.Kind` says, and every other tag is below 4, so the two
             // tags together reach 4 exactly when one does. One test, where a
@@ -1842,10 +1846,7 @@ pub const Box = struct {
             // box known then, and each call there counts against the
             // caller's branch quota.
             (@backingInt(@as(Sizing.Kind, box.width)) | @backingInt(@as(Sizing.Kind, box.height))) >= @backingInt(Sizing.Kind.min_content) or
-            box.gap_percent != 0 or box.line_gap_percent != 0 or
-            box.column_span != 1 or box.row_span != 1 or box.caption_side != null or box.empty_cells != null or
-            box.table_layout != .auto or box.border_collapse != .separate or !std.meta.eql(box.border_spacing, BorderSpacing{}) or
-            box.vertical_align != .baseline;
+            box.align_cross == .baseline or box.align_cross == .last_baseline;
     }
 
     /// Whether the element declares any of CSS grid, which is whether the
@@ -2315,4 +2316,50 @@ test {
     _ = paint;
     _ = line_height;
     _ = text_spacing;
+}
+
+/// Whether `a` holds what `b` holds, as `std.meta.eql` of std/meta.zig
+/// says, but inlined into its caller at every level, so that comparing a
+/// box the compiler knows with a default folds to a constant. Where the
+/// optimizer declines to inline `std.meta.eql`, each nested or union field
+/// is a call: comparing each field of the box by it cost the benchmark's
+/// table 0.32% more (.audit/probes/isflexbox/).
+inline fn isSame(a: anytype, b: @TypeOf(a)) bool {
+    const T = @TypeOf(a);
+    switch (@typeInfo(T)) {
+        .@"struct" => |info| {
+            if (info.layout == .@"bitpack") return a == b;
+            inline for (info.field_names) |name| {
+                if (!isSame(@field(a, name), @field(b, name))) return false;
+            }
+            return true;
+        },
+        .@"union" => |info| {
+            if (info.layout == .@"bitpack") return a == b;
+            // An untagged union has no tag to unwrap, and fails to compile
+            // here, as it does in `std.meta.eql`.
+            if (@as(info.tag_type.?, a) != @as(info.tag_type.?, b)) return false;
+            // On `b`, which is mostly a default the compiler knows, so that
+            // only its own field is compared.
+            return switch (b) {
+                inline else => |value, tag| isSame(@field(a, @tagName(tag)), value),
+            };
+        },
+        .optional => {
+            const some_b = b orelse return a == null;
+            const some_a = a orelse return false;
+            return isSame(some_a, some_b);
+        },
+        .array => {
+            inline for (a, b) |x, y| {
+                if (!isSame(x, y)) return false;
+            }
+            return true;
+        },
+        .pointer => |info| return switch (info.size) {
+            .slice => a.ptr == b.ptr and a.len == b.len,
+            .one, .many, .c => a == b,
+        },
+        else => return a == b,
+    }
 }

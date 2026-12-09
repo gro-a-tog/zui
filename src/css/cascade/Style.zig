@@ -1455,13 +1455,12 @@ fn inside(insets: geometry.Edges, border: geometry.Edges) geometry.Edges {
     };
 }
 
-/// What an element's records hold past its columns and decor: its flexbox
-/// and what its lengths hold past their fields, its grid, its 3D record,
-/// its clip and its position, each one or none,
-/// and the alignment of the paragraph it opens and of its place on a line,
-/// or none. Of the paragraph and the place it keeps the alignment alone,
-/// so that every element restyled copies and compares two bytes more and
-/// not two records.
+/// What an element's records hold past its columns and decor: its rare
+/// layout and what its lengths hold past their fields, its grid, its 3D
+/// record, its clip, its position and its place on a line, each one or
+/// none, and the alignment of the paragraph it opens, or none. Of the
+/// paragraph it keeps the alignment alone, so that every element restyled
+/// copies and compares two bytes more and not a record.
 pub const Records = struct {
     flexbox: ?Tape.RareLayout = null,
     /// The records few elements hold, each a pointer, so that an element
@@ -1473,20 +1472,24 @@ pub const Records = struct {
     transform: ?*const Tape.Transform = null,
     clip: ?*const Tape.Clip = null,
     position: ?*const Tape.Position = null,
+    /// Its place on a line: its `vertical-align` and the `unicode-bidi`
+    /// of its inline box, which few elements set. In line, the kind and
+    /// the amount of `vertical-align` made every element restyled build and
+    /// compare them, and behind a pointer sheet apply costs 0.09% less and
+    /// sheet class 0.11% less.
+    inline_align: ?*const Tape.InlineAlign = null,
     /// What the rare layout record's lengths hold past their fields, which the
     /// tape keeps beside the record, as `Tape.RareLayout.lengths` says, so
     /// that the record's own `lengths` names a place in one tape and
     /// counts for nothing here.
     lengths: ?*const style.Lengths = null,
     text_align: ?inline_layout.TextAlign = null,
-    vertical_align: ?inline_layout.VerticalAlign = null,
     /// The direction and the visibility its record of `Tape.Inherited`
     /// holds, each none where it holds none, which inherits.
     handed: Handed = .{},
     /// The `unicode-bidi` of the paragraph it opens, null when it opens
-    /// none, and of its place on a line, null with `vertical_align`.
+    /// none.
     paragraph_bidi: ?text.bidi.UnicodeBidi = null,
-    inline_bidi: ?text.bidi.UnicodeBidi = null,
 
     /// What an element's record of `Tape.Inherited` hands down beside what
     /// it declared, its direction and its visibility, in one byte, as
@@ -1541,11 +1544,10 @@ pub const Records = struct {
             .transform = if (tape.transformOf(node)) |i| &tape.declaredTransforms()[i] else null,
             .clip = if (tape.clipOf(node)) |i| &tape.clips.items[i] else null,
             .position = if (find(Tape.Position, tape.declaredPositions(), node)) |i| &tape.declaredPositions()[i] else null,
+            .inline_align = alignment,
             .text_align = if (paragraph) |found| found.text_align else null,
-            .vertical_align = if (alignment) |found| found.vertical_align else null,
             .handed = if (inherited) |found| .of(found.direction, found.visibility) else .{},
             .paragraph_bidi = if (paragraph) |found| found.unicode_bidi else null,
-            .inline_bidi = if (alignment) |found| found.unicode_bidi else null,
         };
     }
 
@@ -1561,7 +1563,7 @@ pub const Records = struct {
     }
 
     /// The names of the rare records.
-    const rare_names = .{ "grid", "transform", "clip", "position", "lengths" };
+    const rare_names = .{ "grid", "transform", "clip", "position", "inline_align", "lengths" };
 
     /// The records as values, which outlive any restyle: what a view keeps
     /// of what an element declared.
@@ -1571,12 +1573,11 @@ pub const Records = struct {
         transform: ?Tape.Transform = null,
         clip: ?Tape.Clip = null,
         position: ?Tape.Position = null,
+        inline_align: ?Tape.InlineAlign = null,
         lengths: ?style.Lengths = null,
         text_align: ?inline_layout.TextAlign = null,
-        vertical_align: ?inline_layout.VerticalAlign = null,
         handed: Handed = .{},
         paragraph_bidi: ?text.bidi.UnicodeBidi = null,
-        inline_bidi: ?text.bidi.UnicodeBidi = null,
 
         /// The records these values hold, the rare ones pointing at them,
         /// good while the values stand where they are.
@@ -1632,15 +1633,15 @@ pub const Records = struct {
     pub fn eql(a: Records, b: Records) bool {
         return eqlRareLayout(a.flexbox, b.flexbox) and eqlLengths(a.lengths, b.lengths) and eqlGrid(a.grid, b.grid) and
             eqlTransform(a.transform, b.transform) and eqlClip(a.clip, b.clip) and eqlPosition(a.position, b.position) and
-            a.text_align == b.text_align and a.vertical_align == b.vertical_align and
-            a.handed == b.handed and a.paragraph_bidi == b.paragraph_bidi and a.inline_bidi == b.inline_bidi;
+            eqlInlineAlign(a.inline_align, b.inline_align) and a.text_align == b.text_align and
+            a.handed == b.handed and a.paragraph_bidi == b.paragraph_bidi;
     }
 
     /// Whether the element holds no record, nor a direction or a
     /// visibility.
     pub fn isEmpty(records: Records) bool {
         return records.flexbox == null and records.grid == null and records.transform == null and records.clip == null and records.position == null and
-            records.text_align == null and records.vertical_align == null and records.handed == Handed{};
+            records.inline_align == null and records.text_align == null and records.handed == Handed{};
     }
 
     /// Whether two rare layout records are the same, past the place each names
@@ -1690,6 +1691,14 @@ pub const Records = struct {
         const p = a.offset orelse return b.offset == null;
         const q = b.offset orelse return false;
         return std.meta.eql(p.*, q.*);
+    }
+
+    /// Whether two places on a line are the same, wherever each element
+    /// is.
+    fn eqlInlineAlign(a: ?*const Tape.InlineAlign, b: ?*const Tape.InlineAlign) bool {
+        const x = a orelse return b == null;
+        const y = b orelse return false;
+        return x.vertical_align == y.vertical_align and x.unicode_bidi == y.unicode_bidi;
     }
 
     fn eqlClip(a: ?*const Tape.Clip, b: ?*const Tape.Clip) bool {
@@ -1831,9 +1840,10 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
         result.overflow_y = .hidden;
     };
     if (records.text_align) |text_align| result.text_align = text_align;
-    if (records.vertical_align) |vertical_align| result.vertical_align = vertical_align;
+    if (records.inline_align) |found| result.vertical_align = found.vertical_align;
     if (records.handed.direction.unwrap()) |direction| result.text_direction = direction;
-    if (records.paragraph_bidi orelse records.inline_bidi) |unicode_bidi| result.unicode_bidi = unicode_bidi;
+    const inline_bidi: ?text.bidi.UnicodeBidi = if (records.inline_align) |found| found.unicode_bidi else null;
+    if (records.paragraph_bidi orelse inline_bidi) |unicode_bidi| result.unicode_bidi = unicode_bidi;
     if (records.handed.visibility.unwrap()) |visibility| try result.set(arena, .visibility, .{ .visibility = visibility });
 }
 
@@ -2416,10 +2426,9 @@ pub fn nextRecords(
         result.text_align = s.text_align;
         result.paragraph_bidi = s.unicode_bidi;
     }
-    const inline_bidi = if (is_paragraph) declared_records.inline_bidi orelse .normal else s.unicode_bidi;
-    if (declared_records.vertical_align != null or s.vertical_align != inline_layout.VerticalAlign.baseline or inline_bidi != .normal) {
-        result.vertical_align = s.vertical_align;
-        result.inline_bidi = inline_bidi;
+    const inline_bidi = if (is_paragraph) (if (declared_records.inline_align) |own| own.unicode_bidi else .normal) else s.unicode_bidi;
+    if (declared_records.inline_align != null or s.vertical_align != inline_layout.VerticalAlign.baseline or inline_bidi != .normal) {
+        result.inline_align = try Records.copyOne(arena, Tape.InlineAlign{ .node = node, .vertical_align = s.vertical_align, .unicode_bidi = inline_bidi });
     }
     result.handed = .of(s.text_direction, s.rare(.layers).visibility);
     return result;
@@ -2489,14 +2498,15 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
         if (next.handed.visibility != current.handed.visibility) try tape.declareVisibility(gpa, node, next.handed.visibility.unwrap());
     }
 
-    if (next.vertical_align) |vertical_align| {
-        const record: Tape.InlineAlign = .{ .node = node, .vertical_align = vertical_align, .unicode_bidi = next.inline_bidi orelse .normal };
+    if (next.inline_align) |own| {
+        var record = own.*;
+        record.node = node;
         const found = if (tape.paragraphScratch()) |paragraphs| find(Tape.InlineAlign, paragraphs.alignments.items, node) else null;
         if (found) |i| tape.paragraphScratch().?.alignments.items[i] = record else {
             try tape.appendInlineAlign(gpa, record);
             moveIntoPlace(Tape.InlineAlign, tape.paragraphScratch().?.alignments.items);
         }
-    } else if (current.vertical_align != null) {
+    } else if (current.inline_align != null) {
         const alignments = &tape.paragraphScratch().?.alignments;
         _ = alignments.orderedRemove(find(Tape.InlineAlign, alignments.items, node).?);
     }
@@ -2940,7 +2950,7 @@ test "direction and unicode-bidi from a sheet read at run time and from classes 
     // the box isolates, and the second paragraph reads as its first strong
     // character does.
     try testing.expectEqual(text.bidi.Direction.right_to_left, Records.of(zig, 1).handed.direction.unwrap().?);
-    try testing.expectEqual(text.bidi.UnicodeBidi.isolate, Records.of(zig, 4).inline_bidi.?);
+    try testing.expectEqual(text.bidi.UnicodeBidi.isolate, Records.of(zig, 4).inline_align.?.unicode_bidi);
     try testing.expectEqual(text.bidi.UnicodeBidi.plaintext, Records.of(zig, 7).paragraph_bidi.?);
     for (windows[1..]) |*window| {
         const tape = &window.core.views.items(.tape)[0];
@@ -2951,7 +2961,9 @@ test "direction and unicode-bidi from a sheet read at run time and from classes 
             const got = Records.of(tape, node);
             try testing.expectEqual(want.handed.direction, got.handed.direction);
             try testing.expectEqual(want.paragraph_bidi, got.paragraph_bidi);
-            try testing.expectEqual(want.inline_bidi orelse .normal, got.inline_bidi orelse .normal);
+            const want_bidi: text.bidi.UnicodeBidi = if (want.inline_align) |found| found.unicode_bidi else .normal;
+            const got_bidi: text.bidi.UnicodeBidi = if (got.inline_align) |found| found.unicode_bidi else .normal;
+            try testing.expectEqual(want_bidi, got_bidi);
             try testing.expectEqual(zig.nodes.items(.rect)[node], tape.nodes.items(.rect)[node]);
         }
         for (zig.texts.items, tape.texts.items) |want, got| try testing.expectEqual(want.bidi, got.bidi);
@@ -3174,7 +3186,7 @@ test "a run-time sheet sets a side's padding and border, a float, the alignments
     try testing.expectEqual(hit.Handle{ .cursor = .pointer }, hit.handleOf(actual, 2));
     try testing.expect(actual.targets.items[actual.targetOf(2).?].flags.handle);
     try testing.expectEqual(inline_layout.TextAlign.center, actual.declaredParagraphs()[0].text_align);
-    try testing.expectEqual(inline_layout.VerticalAlign.middle, Records.of(actual, 7).vertical_align.?);
+    try testing.expectEqual(inline_layout.VerticalAlign.middle, Records.of(actual, 7).inline_align.?.vertical_align);
 }
 
 test "a part goes over its field only where it ranks above the declaration that set the field whole" {
