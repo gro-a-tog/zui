@@ -2064,7 +2064,6 @@ pub fn get(s: *const Style, property: Property) Value {
         .line_height => if (s.line_height) |height| .{ .length = height } else .inherit,
         .text_direction => if (s.text_direction) |direction| .{ .text_direction = direction } else .inherit,
         .visibility => if (s.rare(.layers).visibility) |visibility| .{ .visibility = visibility } else .inherit,
-        .scrollbar_color => if (s.rare(.scrollbars).scrollbar_color) |colors| .{ .scrollbar_colors = colors } else .inherit,
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
@@ -2212,8 +2211,9 @@ pub fn eqlDeep(a: anytype, b: @TypeOf(a)) bool {
 }
 
 /// The layout column of an element of this style, over `base`, which keeps
-/// what the cascade does not set.
-pub fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
+/// what the cascade does not set. Inline into each restyle that calls it:
+/// called, it cost the benchmark's sheet scenes 0.3% more.
+pub inline fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
     var column = base;
     column.direction = s.direction;
     column.align_main = s.align_main;
@@ -2228,25 +2228,32 @@ pub fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
     };
     column.gap = s.flexGaps().gap.px;
     column.scroll = classes.overflowOf(s.overflow_x, s.overflow_y).scroll;
-    if (s.layers != null) {
-        const room = s.gutter();
-        column.padding.right += room;
-        if (s.rare(.scrollbars).scrollbar_gutter == .stable_both_edges) column.padding.left += room;
-    }
+    if (s.layers != null and classes.hasGutter(s.overflow_x, s.overflow_y)) column.padding = s.withGutter(column.padding);
     return column;
+}
+
+/// `padding` with the room of a stable gutter, which `gutter` gives, at the
+/// right, and at the left too for `both-edges`. Out of line, since the
+/// restyle calls it only for a scroll container whose style holds layers.
+noinline fn withGutter(s: *const Style, padding: geometry.Edges) geometry.Edges {
+    const room = s.gutter();
+    var result = padding;
+    result.right += room;
+    if (s.rare(.scrollbars).scrollbar_gutter == .stable_both_edges) result.left += room;
+    return result;
 }
 
 /// The room that css-overflow-4's `scrollbar-gutter: stable` keeps for the
 /// vertical bar at the right edge of a scroll container, inside its border
-/// (§3.1), or 0. zui's bars lie over the content, which CSS gives no
-/// gutter, so a stable gutter keeps the room the bar takes when the pointer
-/// widens it, which `scrollbar.gutterOf` says, and the content no longer
-/// runs under it. The room goes into the padding the layout column holds,
-/// so layout needs no field for it, and `both-edges` keeps it at the left
-/// too.
+/// (§3.1), or 0, of a style that `classes.hasGutter` says is one. zui's
+/// bars lie over the content, which CSS gives no gutter, so a stable
+/// gutter keeps the room the bar takes when the pointer widens it, which
+/// `scrollbar.gutterOf` says, and the content no longer runs under it. The
+/// room goes into the padding the layout column holds, so layout needs no
+/// field for it, and `both-edges` keeps it at the left too.
 fn gutter(s: *const Style) f32 {
     const bars = s.rare(.scrollbars);
-    if (bars.scrollbar_gutter == .auto or !classes.hasGutter(s.overflow_x, s.overflow_y)) return 0;
+    if (bars.scrollbar_gutter == .auto) return 0;
     return scrollbar.gutterOf(bars.scrollbar_width);
 }
 
