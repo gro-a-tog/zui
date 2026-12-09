@@ -6693,3 +6693,38 @@ test "fit-content shrinks at the root and across a column, and a maximum of cont
     try std.testing.expectEqual(50, tape.nodes.items(.rect)[1].w);
     try std.testing.expectEqual(geometry.Rect{ .x = 50, .y = 0, .w = 250, .h = 0 }, tape.nodes.items(.rect)[3]);
 }
+
+const KeptShare = struct {
+    clicks: u32 = 0,
+
+    pub const Props = struct {};
+
+    pub fn render(self: *KeptShare, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const padded = ui.open(.{ .id = .named("padded"), .lengths = &.{ .padding = .all(0.1) }, .clickable = true, .background = .rgb(0x336699) });
+        defer ui.close(padded);
+        if (ui.wasClicked(padded)) self.clicks += 1;
+        ui.close(ui.open(.{ .id = .named("inside"), .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 } }));
+    }
+};
+
+test "a tape with a share of padding whose body declares what it declared is kept, and lays out nothing" {
+    const Harness = @import("testing.zig").Harness;
+    var harness: Harness = .init(std.testing.allocator, std.testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(KeptShare, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    const at: geometry.Point = .{ .x = 30, .y = 30 };
+    try driver.act(&.{.{ .pointer_move = at }});
+    const undrawn = driver.window.undrawn_frames;
+    try driver.act(&.{
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },
+    });
+    // The click ran the body, which declared what it declared, and the tape
+    // it kept, with its shares, is the one laid out before.
+    try std.testing.expect(driver.window.undrawn_frames > undrawn);
+    try std.testing.expectEqual(0, driver.lastFrame().stats.layouts);
+    try std.testing.expectEqual(geometry.Rect{ .w = 60, .h = 60 }, (try driver.find(.{ .id = .named("padded") })).rect);
+    try std.testing.expectEqual(geometry.Rect{ .x = 20, .y = 20, .w = 20, .h = 20 }, (try driver.find(.{ .id = .named("inside") })).rect);
+}
