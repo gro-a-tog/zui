@@ -4167,6 +4167,7 @@ noinline fn prepareTables(scratch: *Tape.LayoutScratch, tape: *const Tape, colum
         .rare_layouts = columns.rare_layouts,
         .decors = tape.decors.items,
         .scale = scale,
+        .tape = tape,
     });
     return if (has_table) tables else null;
 }
