@@ -1991,6 +1991,8 @@ fn cornerOf(corners: [4]f32, from_center: Vec2) f32 {
 /// its stops, or nothing where `t` is outside them.
 const RampFill = struct {
     span: Record.Ramp,
+    /// As `Record.stretched` gives it, for a conic span.
+    stretch: f32,
     /// The origin in device pixels.
     origin: Vec2,
     scale: f32,
@@ -2001,6 +2003,7 @@ const RampFill = struct {
         const span = record.rampOf();
         return .{
             .span = span,
+            .stretch = if (span.shape == .conic) record.stretchOf() else 1,
             .origin = box.min + @as(Vec2, .{ span.origin.x, span.origin.y }) * @as(Vec2, @splat(scale)),
             .scale = scale,
             .from = premultiply(span.from),
@@ -2040,8 +2043,10 @@ const RampFill = struct {
                 break :radial length(from_origin / radii) - span.angle;
             },
             .conic => conic: {
-                // Clockwise from up, as a share of a turn.
-                const turn = std.math.atan2(from_origin[0], -from_origin[1]) / std.math.tau;
+                // Clockwise from up, as a share of a turn, in the
+                // gradient's own box.
+                const own = if (ramp.stretch <= 1) from_origin * Vec2{ ramp.stretch, 1 } else from_origin * Vec2{ 1, 1 / ramp.stretch };
+                const turn = std.math.atan2(own[0], -own[1]) / std.math.tau;
                 break :conic @mod(turn - span.angle / 360.0, 1) / @max(span.size[0], 1e-6);
             },
         };
@@ -3029,6 +3034,29 @@ test "a stretched image mixes each pixel from the texels nearest to it" {
     try expectPixel(&renderer, 5, 2, .rgb(0x0000c8));
     try expectPixel(&renderer, 1, 2, black);
     try expectPixel(&renderer, 6, 2, black);
+}
+
+test "a stretched conic gradient takes each pixel's angle in its own box" {
+    // A quarter turn from red to blue around the bottom-left corner of a
+    // box 40 wide, stretched twice as much across as down. The center of
+    // pixel (10, 10), 10.5 across and 9.5 up from the corner, lies 5.25
+    // across in the gradient's own box, at 29 degrees and not at 48.
+    var renderer = try drawRecords(.{ 40, 20 }, &.{
+        Record.ramp(.{ .x = 0, .y = 0, .w = 40, .h = 20 }, .{}, .{
+            .shape = .conic,
+            .extends_before = true,
+            .extends_after = true,
+            .origin = .{ .x = 0, .y = 20 },
+            .size = .{ 1, 0 },
+            .range = .{ 0, 0.25 },
+            .from = .rgb(0xff0000),
+            .to = .rgb(0x0000ff),
+        }).stretched(0.5),
+    });
+    defer renderer.deinit();
+    const share = std.math.atan2(@as(f32, 5.25), 9.5) / (std.math.pi / 2.0);
+    const pixel = pixelAt(&renderer, 10, 10);
+    try testing.expectApproxEqAbs(255 * share, @as(f32, @floatFromInt(pixel.b)), 2);
 }
 
 test "a nearest image takes each pixel from the texel it falls in alone" {

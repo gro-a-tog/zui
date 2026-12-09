@@ -548,7 +548,8 @@ pub fn place(stops: []const style.Stop, basis: f32, out: []f32) []f32 {
 /// gradient of the stretched box whose direction the stretch turns, since
 /// css-images-3 §linear-gradients draws the line's ends through the
 /// corners of any box, and a radial one is the ellipse with its radii
-/// stretched. A conic one keeps its angles.
+/// stretched. A conic one takes each point's angle in its own box, from
+/// the point's offset with the stretch taken back out.
 fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.paint.Image, tile: Rect, own: geometry.Size, pieces: []const Piece, expansion: ?*const Expanded) Allocator.Error!void {
     const stops = stopsOf(image);
     if (stops.len == 0) return;
@@ -563,6 +564,7 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
     var origin: geometry.Point = undefined;
     var size: [2]f32 = undefined;
     var angle: f32 = 0;
+    var turn_stretch: f32 = 1;
     var repeating = false;
     const center: geometry.Point = .{ .x = tile.x + tile.w / 2, .y = tile.y + tile.h / 2 };
     const own_rect: Rect = .{ .x = 0, .y = 0, .w = own.w, .h = own.h };
@@ -613,16 +615,21 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
             const first, const period = periodOf(placed, repeating);
             size = .{ period, 0 };
             angle = g.from + first * 360;
+            turn_stretch = stretch[1] / stretch[0];
         },
         .none, .picture, .url => unreachable,
     }
     const first, const period = periodOf(placed, repeating);
     const ramp: RampOf = .{ .shape = shape, .repeating = repeating, .origin = origin, .size = size, .angle = angle, .first = first, .period = period };
+    const start = records.items.len;
     if (expansion) |found| {
         ramp.append(records, pieces, found.at[0..found.len], found.colors[0..found.len]);
     } else {
         ramp.append(records, pieces, placed, stops);
     }
+    if (turn_stretch != 1) for (records.items[start..]) |*record| {
+        record.* = record.stretched(turn_stretch);
+    };
 }
 
 /// The parts of every ramp of one tile of a gradient: its shape, where it

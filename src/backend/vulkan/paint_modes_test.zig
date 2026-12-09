@@ -2,7 +2,9 @@
 //! by `zui.software.Renderer` and compared pixel by pixel: corners that
 //! overlap along a side and scale as css-backgrounds-3 §corner-overlap
 //! says, and a corner rounder than half a side that keeps its curve past
-//! the middle of it, each in one window at two scales.
+//! the middle of it, a picture scaled by nearest texels, and a conic
+//! gradient that turns with the slices of a border image, each in one
+//! window at two scales.
 //!
 //! The two are held to the tolerance of `effects_test.zig`, two steps of
 //! 255, and each comparison saves both pictures and a line of its report
@@ -198,4 +200,14 @@ test "a picture that image-rendering scales by nearest texels draws the same pix
     const sizes = [_][2]f32{ .{ 48, 48 }, .{ 64, 32 }, .{ 44, 44 }, .{ 20, 20 }, .{ 48, 48 }, .{ 72, 48 } };
     const classes = [_][]const u8{ "pixelated", "crisp", "pixelated", "crisp", "rounded", "contained" };
     try compareWindow(Pictures(&sizes, &classes), pictures_sheet, "pictures", .{ .w = 420, .h = 140 });
+}
+
+const conic_sheet =
+    \\.wheel { width: 170px; height: 90px; border: 16px solid #000000; border-image: conic-gradient(from 30deg, #dc2626, #f59e0b, #16a34a, #2563eb, #7c3aed, #dc2626) 30 fill / 16px }
+    \\.stripes { width: 170px; height: 90px; border: 14px solid #000000; border-image: repeating-conic-gradient(#0f172a 0deg, #fde68a 15deg, #0f172a 30deg) 24 fill / 14px }
+    \\.offset { width: 120px; height: 90px; border: 12px solid #000000; border-image: conic-gradient(at 25% 75%, #0891b2, #fde68a, #be123c, #0891b2) 20 fill / 12px }
+;
+
+test "a conic gradient in a border image turns with each slice, as the software renderer draws it" {
+    try compareWindow(Row(&.{ "wheel", "stripes", "offset" }), conic_sheet, "conic", .{ .w = 420, .h = 240 });
 }

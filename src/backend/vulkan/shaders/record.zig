@@ -77,6 +77,7 @@ const cut_steps = 16.0;
 const ramp_length_steps = 16.0;
 const ramp_range_steps = 4096.0;
 const ramp_turn_steps = 32768.0;
+const ramp_stretch_steps = 32767.0;
 
 const Frame = extern struct {
     /// The size of the target, in logical pixels.
@@ -267,7 +268,8 @@ export fn vertex() callconv(.spirv_vertex) void {
             const shape = flags & 3;
             const raw = record.b.*;
             const ramp_origin = (origin + Vec2{ signed16(raw[0]), signed16(raw[1]) } / vec2(ramp_length_steps)) * vec2(frame.scale);
-            const ramp_size: Vec2 = if (shape == 2) .{ b[2] / ramp_turn_steps, 0.0 } else Vec2{ b[2], b[3] } / vec2(ramp_length_steps) * vec2(frame.scale);
+            const stretch = if (raw[3] & 32767 == 0) 1.0 else @as(f32, @floatFromInt(raw[3] & 32767)) / ramp_stretch_steps;
+            const ramp_size: Vec2 = if (shape == 2) .{ b[2] / ramp_turn_steps, if (raw[3] & 32768 != 0) -stretch else stretch } else Vec2{ b[2], b[3] } / vec2(ramp_length_steps) * vec2(frame.scale);
             texel_bounds = .{ ramp_origin[0], ramp_origin[1], ramp_size[0], ramp_size[1] };
             const range_bytes: @Vector(4, u32) = @intFromFloat(@round(record.border_color.* * vec4(255.0)));
             const t0 = signed16(range_bytes[0] | (range_bytes[1] << 8)) / ramp_range_steps;
@@ -632,7 +634,8 @@ fn ramp(at: Vec2, is_projective: bool, dx: Vec2, dy: Vec2) Vec4 {
     } else if (shape == 1) {
         t = glslLength(from_origin / @max(Vec2{ bounds[2], bounds[3] }, vec2(1e-6))) - inner[2];
     } else {
-        const turn = atan2(from_origin[0], -from_origin[1]) / 6.28318530717959;
+        const own: Vec2 = if (bounds[3] < 0.0) .{ from_origin[0], from_origin[1] * -bounds[3] } else .{ from_origin[0] * bounds[3], from_origin[1] };
+        const turn = atan2(own[0], -own[1]) / 6.28318530717959;
         t = fmod(turn - inner[2], 1.0) / @max(bounds[2], 1e-6);
     }
     if (repeating) t -= @floor(t);

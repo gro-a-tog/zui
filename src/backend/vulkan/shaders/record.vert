@@ -160,6 +160,7 @@ const float cut_steps = 16.0;
 const float ramp_length_steps = 16.0;
 const float ramp_range_steps = 4096.0;
 const float ramp_turn_steps = 32768.0;
+const float ramp_stretch_steps = 32767.0;
 
 // The relative luminance of WCAG 2, of a color with straight alpha.
 float luminance(vec3 c) {
@@ -331,7 +332,10 @@ void main() {
             // the range, the angle and the flags, in `inner`.
             uint shape = flags & 3u;
             vec2 ramp_origin = (origin + vec2(signed16(b.x), signed16(b.y)) / ramp_length_steps) * frame.scale;
-            vec2 ramp_size = shape == 2u ? vec2(float(b.z) / ramp_turn_steps, 0.0) : vec2(b.zw) / ramp_length_steps * frame.scale;
+            // A conic gradient's period and its stretch, negative where it
+            // scales the offset down in place of across, and 1 for 0.
+            float stretch = (b.w & 32767u) == 0u ? 1.0 : float(b.w & 32767u) / ramp_stretch_steps;
+            vec2 ramp_size = shape == 2u ? vec2(float(b.z) / ramp_turn_steps, (b.w & 32768u) != 0u ? -stretch : stretch) : vec2(b.zw) / ramp_length_steps * frame.scale;
             texel_bounds = vec4(ramp_origin, ramp_size);
             uvec4 range_bytes = uvec4(round(border_color * 255.0));
             float t0 = signed16(range_bytes.x | (range_bytes.y << 8)) / ramp_range_steps;

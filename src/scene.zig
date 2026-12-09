@@ -557,6 +557,40 @@ pub const Record = extern struct {
         };
     }
 
+    /// The ramp `record` of a conic gradient drawn stretched to a box of
+    /// another shape, as css-backgrounds-3 §border-image-slice stretches a
+    /// slice of a border image, by `stretch` more down than across: a
+    /// point's angle is taken from its offset across times this, which is
+    /// its angle in the gradient's own box. `b` keeps it where a conic ramp
+    /// has no second size, as the smaller of it and its inverse in steps
+    /// of `stretch_steps`, with `stretched_down` set when that is its
+    /// inverse, which scales the offset down in place of across, and as 0
+    /// when it is 1. Apart from `ramp`, which makes far more ramps of
+    /// other shapes than conic ones.
+    pub fn stretched(record: Record, stretch: f32) Record {
+        var result = record;
+        result.b[3] = if (stretch == 1)
+            0
+        else if (stretch < 1)
+            @max(unsignedSteps(stretch * stretch_steps), 1)
+        else
+            stretched_down | @max(unsignedSteps(stretch_steps / stretch), 1);
+        return result;
+    }
+
+    /// The stretch of a conic ramp, as `stretched` keeps it.
+    pub fn stretchOf(record: Record) f32 {
+        const steps = record.b[3];
+        const kept = @as(f32, @floatFromInt(steps & ~stretched_down)) / stretch_steps;
+        if (kept == 0) return 1;
+        return if (steps & stretched_down != 0) 1 / kept else kept;
+    }
+
+    /// Steps of 1 in the smaller of a conic ramp's stretch and its inverse,
+    /// and the bit that marks the inverse.
+    pub const stretch_steps = 32767;
+    pub const stretched_down: u16 = 0x8000;
+
     /// The bit of `padding` that marks a gradient record as a ramp.
     pub const ramp_flag: u8 = 0x80;
 

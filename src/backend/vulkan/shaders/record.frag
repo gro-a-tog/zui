@@ -752,7 +752,10 @@ void main() {
         } else if (shape == 1u) {
             t = length(from_origin / max(texel_bounds.zw, vec2(1e-6))) - inner.z;
         } else {
-            float turn = atan(from_origin.x, -from_origin.y) / 6.28318530717959;
+            // In the gradient's own box, its stretch taken out across, or
+            // down where `record.vert` made it negative.
+            vec2 own = texel_bounds.w < 0.0 ? vec2(from_origin.x, from_origin.y * -texel_bounds.w) : vec2(from_origin.x * texel_bounds.w, from_origin.y);
+            float turn = atan(own.x, -own.y) / 6.28318530717959;
             t = mod(turn - inner.z, 1.0) / max(texel_bounds.z, 1e-6);
         }
         if (repeating) t -= floor(t);
