@@ -548,6 +548,9 @@ pub const Recorder = struct {
         renders: u32,
         space: view.Space,
         scrolled: u64,
+        /// What its slot hands it, which hides its elements or shows them
+        /// with no render.
+        inherited: visibility.Visibility,
 
         fn of(core: *const Core, index: u32) Sent {
             const views = core.views.slice();
@@ -556,6 +559,7 @@ pub const Recorder = struct {
                 .renders = views.items(.renders)[index],
                 .space = views.items(.space)[index],
                 .scrolled = scrollHash(core, index),
+                .inherited = visibility.inheritedBy(core, index),
             };
         }
     };
@@ -687,7 +691,8 @@ pub const Recorder = struct {
         const own = viewNode(core, index);
         try recorder.open(gpa, own, len);
         if (mode == .whole) recorder.slots.clearRetainingCapacity();
-        const hides = visibility.hasHidden(tape);
+        const inherited = visibility.inheritedBy(core, index);
+        const hides = !inherited.isShown() or visibility.hasHidden(tape);
         var record: usize = 0;
         var n: u32 = 0;
         while (n < len) {
@@ -695,8 +700,9 @@ pub const Recorder = struct {
             // A walk that skips what is inside a node skips its records.
             while (record < records.len and records[record].node < n) record += 1;
             // A hidden element is no node, and what shows inside it goes to
-            // the node around it.
-            if (hides and visibility.isHidden(tape, n)) {
+            // the node around it. A hidden slot whose view shows something
+            // stays, as a node that `viewNode` leaves bare.
+            if (hides and visibility.isHiddenUnder(tape, n, inherited) and !isShownSlot(core, tape, n)) {
                 n += 1;
                 continue;
             }
@@ -816,10 +822,20 @@ fn isChild(core: *const Core, parent: u32, child: u32) bool {
     return child != Core.root and child < core.views.len and core.views.items(.parent)[child] == parent and isLive(core, child);
 }
 
+/// Whether element `n` of `tape` is a slot whose view shows something
+/// though the slot is hidden, as `visibility.showsAny` says.
+fn isShownSlot(core: *const Core, tape: *const Tape, n: u32) bool {
+    const nodes = tape.nodes.slice();
+    if (nodes.items(.kind)[n] != .slot) return false;
+    const child = nodes.items(.payload)[n];
+    return child != Core.root and child < core.views.len and visibility.showsAny(core, child);
+}
+
 /// The node of view `index`: the window's for the root, named by its title
 /// and active while it has the keyboard's focus, and for any other view,
 /// that of the slot that mounts it, whose role is `generic` unless the slot
-/// described itself.
+/// described itself. A hidden slot is a bare `generic` node, which holds
+/// what shows of its view.
 fn viewNode(core: *const Core, index: u32) Recorder.Opened {
     if (index == Core.root) return .{ .node = .{
         .id = window_id,
@@ -833,6 +849,7 @@ fn viewNode(core: *const Core, index: u32) Recorder.Opened {
     const parent = &views.items(.tape)[views.items(.parent)[index]];
     const slot = views.items(.slot)[index];
     var opened = elementNode(parent, slot, core.scene.scale);
+    if (!visibility.inheritedBy(core, index).isShown()) opened = .{ .node = .{ .id = opened.node.id, .role = .generic, .bounds = opened.node.bounds } };
     const padding = parent.nodes.items(.layout)[slot].padding;
     opened.node.origin = .{ .x = opened.node.bounds.x + padding.left, .y = opened.node.bounds.y + padding.top };
     return opened;

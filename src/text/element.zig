@@ -154,12 +154,15 @@ pub fn paint(
 
 /// The size of text `index` of `tape` in logical pixels in a box `width`
 /// logical pixels wide, with each row cut in the room that the floats of
-/// `around` leave beside it, as CSS 2.2 section 9.5 shortens each line box
-/// beside a float: their margin boxes from the corner of the box in device
-/// pixels. Notes `around` in the tape's float scratch for element `node`,
-/// so that paint cuts the text as it was measured. Null, with nothing
-/// noted, for a text that is cut otherwise than by wrapping or that reads
-/// right to left, which layout narrows to the room beside all its rows.
+/// `around` leave beside it, and moved down past them where that room holds
+/// none of its content, as CSS 2.2 section 9.5 lays line boxes beside
+/// floats: their margin boxes from the corner of the box in device pixels.
+/// Notes `around` in the tape's float scratch for element `node`, so that
+/// paint cuts the text as it was measured. Null, with nothing noted, for
+/// the anchor of a paragraph, whose lines go around floats by themselves,
+/// and for a text whose first row has no room for its first piece at the
+/// top of the box, which layout moves down past the floats beside that row
+/// before it asks again, so that the text's box starts at its first row.
 pub fn measureAround(
     system: anytype,
     gpa: Allocator,
@@ -172,16 +175,14 @@ pub fn measureAround(
     around: []const float.Area,
 ) @TypeOf(system.*).Error!?geometry.Size {
     const run = &tape.texts.items[index];
-    const cut = cutOf(run.*);
-    if (!cut.wrap or cut.max_rows != wrap.Cut.unlimited or cut.ellipsis or run.max_lines == Tape.paragraph_lines) return null;
+    if (run.max_lines == Tape.paragraph_lines) return null;
     try find(system, gpa, tape, run, scale, frame);
     const line = system.lines.at(run.line);
-    if (line.isRightToLeft()) return null;
+    try system.lines.cutAround(gpa, line, width * scale, cutOf(run.*), Around{ .areas = around, .width = width * scale });
+    defer line.forgetCut();
+    if (line.row_count != 0 and line.tops[0] > 0) return null;
     const floats = tape.layout_scratch.?.floats.?;
     try floats.noteText(tape.layout_scratch.?.gpa, node, around);
-    var buffer: [max_bands]LineCache.Band = undefined;
-    line.cutAround(width * scale, cut, bandsOf(line, around, width * scale, &buffer));
-    defer line.forgetCut();
     return .{ .w = line.wrapped.w / scale, .h = line.wrapped.h / scale };
 }
 
@@ -202,8 +203,7 @@ pub fn cutAround(system: anytype, gpa: Allocator, tape: *Tape, index: u32, rect:
     const run = &tape.texts.items[index];
     try find(system, gpa, tape, run, scale, frame);
     const line = system.lines.at(run.line);
-    var buffer: [max_bands]LineCache.Band = undefined;
-    line.cutAround(rect.w * scale, cutOf(run.*), bandsOf(line, around, rect.w * scale, &buffer));
+    try system.lines.cutAround(gpa, line, rect.w * scale, cutOf(run.*), Around{ .areas = around, .width = rect.w * scale });
 }
 
 /// Undoes `cutAround` once text `index` of `tape` is painted.
@@ -211,25 +211,22 @@ pub fn forgetAround(system: anytype, tape: *const Tape, index: u32) void {
     system.lines.at(tape.texts.items[index].line).forgetCut();
 }
 
-/// The most rows of a text that `measureAround` cuts each in its own band.
-/// The rows after them take the whole width, which a float as tall as
-/// that many rows beside one text is rare enough to leave.
-const max_bands = 64;
+/// The floats around a text, as `LineCache.cutAround` asks for the band of
+/// each row: their margin boxes from the corner of a box `width` device
+/// pixels wide.
+const Around = struct {
+    areas: []const float.Area,
+    width: f32,
 
-/// The band of each row of `line` beside the floats of `around`, whose
-/// margin boxes stand from the corner of a box `width` device pixels wide,
-/// down to the last row that the lowest float stands beside, in `buffer`.
-fn bandsOf(line: *const LineCache.Line, around: []const float.Area, width: f32, buffer: []LineCache.Band) []LineCache.Band {
-    const lowest = float.lowest(around);
-    var count: usize = 0;
-    while (count < buffer.len) : (count += 1) {
-        const top = line.line_height * @as(f32, @floatFromInt(count));
-        if (top >= lowest) break;
-        const room = float.room(around, top, top + line.line_height, 0, width);
-        buffer[count] = .{ .left = room.left, .width = @max(room.right - room.left, 0) };
+    pub fn band(around: Around, top: f32, bottom: f32) LineCache.Band {
+        const room = float.room(around.areas, top, bottom, 0, around.width);
+        return .{ .left = room.left, .width = @max(room.width(), 0), .has_beside = room.has_beside };
     }
-    return buffer[0..count];
-}
+
+    pub fn below(around: Around, top: f32, bottom: f32) ?f32 {
+        return float.below(around.areas, top, bottom);
+    }
+};
 
 /// Fills `out` with where a caret can stand in text `index` of `tape`, as
 /// `caret.edges` finds it, in logical pixels from the text's origin, and
@@ -1337,4 +1334,68 @@ fn makeParagraphRecords(
 test {
     _ = caret;
     _ = typographic;
+}
+
+const testing = std.testing;
+const Core = @import("../Window.zig");
+const TestWindow = @import("../testing.zig").Window;
+const Ui = @import("../Ui.zig");
+
+/// A view of a block 100 wide that holds a float 84 wide and a text of
+/// `words` words of one glyph beside it, in text 16 pixels high, whose
+/// glyphs the test stack makes 8 wide: the float leaves each row 16, which
+/// holds one word.
+fn ManyRows(comptime words: usize) type {
+    return struct {
+        pub const Props = struct {};
+
+        const bytes = bytes: {
+            var made: [2 * words - 1]u8 = @splat(' ');
+            for (0..words) |word| made[2 * word] = 'a';
+            const kept = made;
+            break :bytes kept;
+        };
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 100 } });
+            defer ui.close(root);
+            ui.styleText(.{ .size = 16 });
+            ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 84 }, .height = .{ .fixed = 16 * words } }));
+            ui.write(&bytes, .{ .wrap = .words });
+        }
+    };
+}
+
+test "a text beside a float lays out every row it has in the room the float leaves, past sixty-four rows (CSS 2.2 9.5)" {
+    const words = 80;
+    var window: TestWindow = try .init(testing.allocator, testing.io, ManyRows(words), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var row: usize = 0;
+    for (records) |record| {
+        if (record.kind != .glyph) continue;
+        try testing.expectEqual(84, record.rect.x);
+        try testing.expectEqual(16 * @as(f32, @floatFromInt(row)), record.rect.y);
+        row += 1;
+    }
+    try testing.expectEqual(words, row);
+    try testing.expectEqual(16 * words, window.core.tapeOf(Core.root).nodes.items(.rect)[2].h);
+}
+
+test "a warm frame of a text cut beside a float allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: TestWindow = try .init(failing.allocator(), testing.io, ManyRows(80), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    window.invalidate();
+    try window.frame();
+    for (0..2) |_| {
+        const before = failing;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+    }
 }

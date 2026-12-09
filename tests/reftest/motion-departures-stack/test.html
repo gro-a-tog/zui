@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* Each box runs its keyframes paused half way through. The blue bar's
+   first animation shows 60 of its widths from 20 to 100, and its second
+   adds 20 of its widths from 10 to 30 onto that, so it is 80 wide. The
+   green bar's second animation has no first keyframe, so it moves from
+   the first's 60 to 200 and is 130 wide. The red square adds a turn of 45
+   degrees to its own 30, so it turns 75. The orange squares scale from 1
+   to 3 over their own scale of 2: the first adds, which multiplies, so it
+   shows 4, and the second accumulates, which takes a + b - 1, so it shows
+   3. */
+@keyframes widen { from { width: 20px; } to { width: 100px; } }
+@keyframes more { from { width: 10px; } to { width: 30px; } }
+@keyframes reach { to { width: 200px; } }
+@keyframes turn { from { rotate: 0deg; } to { rotate: 90deg; } }
+@keyframes grow { from { scale: 1; } to { scale: 3; } }
+.page { width: 400px; height: 300px; padding: 20px; gap: 24px; }
+.a { width: 50px; height: 30px; background-color: #2563eb; animation: widen 2s linear -1s paused, more 2s linear -1s paused; animation-composition: replace, add; }
+.b { width: 50px; height: 30px; background-color: #16a34a; animation: widen 2s linear -1s paused, reach 2s linear -1s paused; }
+.row { flex-direction: row; gap: 60px; padding: 30px; }
+.c { width: 40px; height: 40px; background-color: #dc2626; rotate: 30deg; animation: turn 2s linear -1s paused; animation-composition: add; }
+.d { width: 20px; height: 20px; background-color: #f59e0b; scale: 2; animation: grow 2s linear -1s paused; animation-composition: add; }
+.e { width: 20px; height: 20px; background-color: #f59e0b; scale: 2; animation: grow 2s linear -1s paused; animation-composition: accumulate; }
+</style>
+<div class="page">
+  <div class="a"></div>
+  <div class="b"></div>
+  <div class="row">
+    <div class="c"></div>
+    <div class="d"></div>
+    <div class="e"></div>
+  </div>
+</div>

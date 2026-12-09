@@ -1,21 +1,30 @@
-//! An inspector over one window, drawn by zui over the window's own scene.
+//! An inspector over one window, drawn by zui over the window's own scene
+//! and in a window of the panel's own.
 //!
 //! F12 turns picking on and off. While it is on, the element under the
 //! pointer is marked, a press selects the element under it, and a panel
-//! down the window's right side shows the element: its box, the view that
-//! declared it and why that view's body last ran, and each value of its
-//! computed style with what set it and what that overrode. Shift+F12 turns
-//! the outlines of gpui's debug mode on and off, which `outlines.zig`
-//! draws. A pick reads the last layout and takes the pointer's events from
-//! the window, so it runs no body of the app.
+//! shows the element: its box, the view that declared it and why that
+//! view's body last ran, and each value of its computed style with what
+//! set it and what that overrode. Shift+F12 turns the outlines of gpui's
+//! debug mode on and off, which `outlines.zig` draws. A pick reads the last
+//! layout and takes the pointer's events from the window, so it runs no
+//! body of the app.
 //!
-//! The panel is `Panel`, a zui view in a window of its own that has no
-//! platform and no renderer. It lays out and paints with the inspected
-//! window's text system, so that its glyphs land in the atlas the window's
-//! renderer reads, and `push` lays its segments over the window's scene
-//! before the renderer draws, and `pop` takes them off after. A segment
-//! pushed gets a generation that no segment of the window has, which the
-//! renderer's copy of the segments, kept by index, tells apart.
+//! The panel is `Panel`, a zui view that the app shows in a second window
+//! of the platform's while picking is on, beside the inspected one, which
+//! keeps its whole width. That window lays out and paints the panel with a
+//! text system and a renderer of its own, as it would any root view, and
+//! the session marks it to run when what the panel shows may have changed.
+//! Closing it ends picking, as F12 does.
+//!
+//! The marks and the outlines lie over the inspected window's scene for
+//! one draw: `drawOver` lays them on, draws, and takes them off, and a
+//! frame and the redraw of a frame that a renderer drew on a stand-in both
+//! draw through it. Each run of them that one clip cuts gets a placement of
+//! its own, so an outline is cut by the scroll containers around its
+//! element, as the element is. The segment pushed gets a generation that no
+//! segment of the window has, which the renderer's copy of the segments,
+//! kept by index, tells apart.
 //!
 //! The session owns what it allocates, and a window it draws over keeps
 //! the capacity its pushes needed, so that a steady inspected frame
@@ -26,7 +35,6 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const geometry = @import("../geometry.zig");
 const input = @import("../input.zig");
 const scene = @import("../scene.zig");
 const css_classes = @import("../css/classes.zig");
@@ -34,10 +42,8 @@ const inspect = @import("../inspect.zig");
 const Core = @import("../Window.zig");
 const origins = @import("origins.zig");
 const outlines = @import("outlines.zig");
-const Panel = @import("panel.zig").Panel;
 const Runs = @import("Runs.zig");
 const SheetFile = @import("SheetFile.zig");
-const Rect = geometry.Rect;
 const Session = @This();
 
 gpa: Allocator,
@@ -50,18 +56,22 @@ is_outlined: bool,
 hovered: ?inspect.Picked = null,
 /// The element a press selected, which stays selected while picking is off.
 selected: ?inspect.Picked = null,
-/// The window the panel's body reads, while `update` runs it.
-target: ?*const Core = null,
+/// The window the session inspects, which the panel's body reads.
+target: *const Core,
 /// The compiled sheets whose classes `origins` names.
 options: origins.Options,
-/// What the panel's body explains into, which `update` resets.
+/// What the panel's body explains into, which it resets each time it runs.
 arena: std.heap.ArenaAllocator,
-/// The window the panel is the root view of.
-panel: Core,
+/// The core of the window that shows the panel, whose root view is a
+/// `Panel`, while one does.
+panel: ?*Core = null,
+/// How wide the panel's window opens.
 panel_width: f32,
-/// What draws over the window under the panel: the outlines and the marks
-/// of the hovered and the selected element.
+/// What draws over the window: the outlines and the marks of the hovered
+/// and the selected element.
 marks: std.ArrayList(scene.Record) = .empty,
+/// The runs of `marks` that each clip cuts, in order.
+cuts: std.ArrayList(outlines.Cut) = .empty,
 /// Moves on whenever `marks` changes.
 marks_generation: u32 = 0,
 /// The sheet file the session watches, or null.
@@ -78,9 +88,8 @@ was_drawn: bool = false,
 /// Whether the next draw draws all of the window again, since what the
 /// session draws changed, or went.
 is_damaged: bool = false,
-/// What each pushed segment carried the last time, by its place among the
-/// session's segments: the marks first, then the panel's.
-pushed: std.ArrayList(Pushed) = .empty,
+/// What the pushed segment carried the last time.
+pushed: Pushed = .{},
 /// The generation the next pushed segment that changed gets.
 stamp: u32 = first_stamp,
 /// Where `push` found the window's lists, which `pop` puts back.
@@ -94,10 +103,13 @@ pub const Options = struct {
     sheet_path: ?[]const u8 = null,
     is_picking: bool = false,
     is_outlined: bool = false,
-    /// How wide the panel is, in logical pixels, at most: never more than
-    /// two fifths of the window.
+    /// How wide the panel's window opens, in logical pixels.
     panel_width: f32 = 460,
 };
+
+/// The view that shows the picked element, which the panel's window has
+/// for its root view, with the session in its props.
+pub const Panel = @import("panel.zig").Panel;
 
 /// A generation no segment that zui paints reaches, since each paint moves
 /// a segment's generation on by one.
@@ -126,14 +138,12 @@ pub fn create(gpa: Allocator, io: Io, core: *Core, options: Options) !*Session {
         .io = io,
         .is_picking = options.is_picking,
         .is_outlined = options.is_outlined,
+        .target = core,
         .options = .{ .classes = options.classes },
         .arena = .init(gpa),
-        .panel = undefined,
         .panel_width = options.panel_width,
     };
     errdefer session.arena.deinit();
-    session.panel = try .init(gpa, io, Panel, .{ .session = session }, .{ .size = sizeOf(session.panelRect(core.scene.viewport)), .scale = core.scene.scale });
-    errdefer session.panel.deinit();
     if (comptime Runs.is_hooked) try core.runs.start(gpa, core) else try session.runs.start(gpa, core);
     if (options.sheet_path) |path| session.sheet = .init(.cwd(), path);
     return session;
@@ -141,10 +151,9 @@ pub fn create(gpa: Allocator, io: Io, core: *Core, options: Options) !*Session {
 
 pub fn destroy(session: *Session) void {
     const gpa = session.gpa;
-    session.panel.deinit();
     session.arena.deinit();
     session.marks.deinit(gpa);
-    session.pushed.deinit(gpa);
+    session.cuts.deinit(gpa);
     if (session.sheet) |*file| file.deinit(gpa);
     if (comptime !Runs.is_hooked) session.runs.deinit(gpa);
     gpa.destroy(session);
@@ -300,12 +309,36 @@ pub fn nextDeadline(session: *const Session) ?Io.Timestamp {
     return file.deadline orelse .{ .nanoseconds = 0 };
 }
 
-/// Brings what the session draws up to date with `core`, whose `update`
-/// ran just before and returned `is_window_changed`, and returns whether
-/// it changed. `system` is the window's text system.
-pub fn update(session: *Session, core: *Core, system: anytype, is_window_changed: bool) !bool {
+/// Shows the panel in the window whose core is `panel`, whose root view is
+/// a `Panel` with this session in its props, until `closePanel`. The
+/// session marks that root to run whenever what the panel shows may have
+/// changed.
+pub fn showPanel(session: *Session, panel: *Core) void {
+    session.panel = panel;
+    panel.invalidate(Core.root);
+}
+
+/// Says that the panel's window closed, which ends picking, as F12 does.
+pub fn closePanel(session: *Session) void {
+    session.panel = null;
+    if (!session.is_picking) return;
+    session.is_picking = false;
+    session.hovered = null;
+    session.is_changed = true;
+}
+
+/// Brings what the session draws over `core` up to date, after `core`'s
+/// `update` ran and returned `is_window_changed`, and returns whether it
+/// changed. Marks the panel's window to run the panel's body when what it
+/// shows may have changed: a pick, a frame of the window that drew, or a
+/// reload.
+pub fn update(session: *Session, core: *Core, is_window_changed: bool) Allocator.Error!bool {
     // A debug build's window keeps the record after every render.
     if (comptime !Runs.is_hooked) session.runs.scan(core);
+    if (session.is_stale or is_window_changed) {
+        if (session.panel) |panel| panel.invalidate(Core.root);
+        session.is_stale = false;
+    }
     const is_drawn = session.is_picking or session.is_outlined;
     if (!is_drawn and !session.was_drawn) {
         session.is_changed = false;
@@ -316,16 +349,6 @@ pub fn update(session: *Session, core: *Core, system: anytype, is_window_changed
     if (is_window_changed or session.is_changed) {
         try session.mark(core);
         is_changed = true;
-    }
-    if (session.is_picking) {
-        if (is_window_changed) session.is_stale = true;
-        session.panel.setViewport(sizeOf(session.panelRect(core.scene.viewport)), core.scene.scale);
-        if (session.is_stale) session.panel.invalidate(Core.root);
-        session.is_stale = false;
-        _ = session.arena.reset(.retain_capacity);
-        session.target = core;
-        defer session.target = null;
-        if (try session.panel.update(system)) is_changed = true;
     }
     session.was_drawn = is_drawn;
     session.is_changed = false;
@@ -338,83 +361,53 @@ pub fn update(session: *Session, core: *Core, system: anytype, is_window_changed
 fn mark(session: *Session, core: *const Core) Allocator.Error!void {
     const gpa = session.gpa;
     session.marks.clearRetainingCapacity();
+    session.cuts.clearRetainingCapacity();
     session.marks_generation +%= 1;
-    if (session.is_outlined) try outlines.appendAll(gpa, core, &session.marks);
+    if (session.is_outlined) try outlines.appendAll(gpa, core, &session.marks, &session.cuts);
     if (!session.is_picking) return;
-    if (session.hovered) |picked| if (picked.find(core)) |element| try outlines.appendMark(gpa, core, element, .rgb(0x8ab4f8), &session.marks);
-    if (session.selected) |picked| if (picked.find(core)) |element| try outlines.appendMark(gpa, core, element, .rgb(0xf7cf6a), &session.marks);
+    if (session.hovered) |picked| if (picked.find(core)) |element| try outlines.appendMark(gpa, core, element, .rgb(0x8ab4f8), &session.marks, &session.cuts);
+    if (session.selected) |picked| if (picked.find(core)) |element| try outlines.appendMark(gpa, core, element, .rgb(0xf7cf6a), &session.marks, &session.cuts);
 }
 
-/// Where the panel stands in a window of size `viewport`.
-fn panelRect(session: *const Session, viewport: geometry.Size) Rect {
-    const w = @min(session.panel_width, @max(viewport.w * 0.4, 1));
-    return .{ .x = viewport.w - w, .y = 0, .w = w, .h = @max(viewport.h, 1) };
+/// Draws `window`, the inspected window's scene, with `draw(renderer,
+/// window)`, with what the session lays over it for that one draw: the
+/// outlines and the marks of the hovered and the selected element. The
+/// frame of an inspected window and the redraw of a frame that its renderer
+/// drew on a stand-in both draw through it, so that whatever the one lays
+/// over the scene the other lays too. A context and a function of it, as
+/// `std.sort.insertion` takes them, with the function's type left open,
+/// since each renderer's draw fails in its own ways.
+pub fn drawOver(session: *Session, window: *scene.Scene, renderer: anytype, comptime draw: anytype) !void {
+    try session.push(window);
+    defer session.pop(window);
+    return draw(renderer, window);
 }
 
 /// Lays what the session draws over `window`, the inspected window's
-/// scene, for one draw: the marks, and the panel's segments moved to its
-/// place, with the texels its glyphs added. `pop` takes them off.
+/// scene, for one draw: the marks, a run of them for each clip that cuts
+/// them, each run with a placement of its own. `pop` takes them off.
 pub fn push(session: *Session, window: *scene.Scene) Allocator.Error!void {
     const gpa = session.gpa;
-    const panel = &session.panel.scene;
-    const shows = session.is_picking;
-    const segments = 1 + if (shows) panel.segments.items.len else 0;
-    try window.segments.ensureUnusedCapacity(gpa, segments);
-    try window.placements.ensureUnusedCapacity(gpa, 1 + panel.placements.items.len);
-    try window.items.ensureUnusedCapacity(gpa, 1 + panel.items.items.len);
-    try window.uploads.ensureUnusedCapacity(gpa, panel.uploads.items.len);
-    try window.upload_bytes.ensureUnusedCapacity(gpa, panel.upload_bytes.items.len);
-    if (session.pushed.items.len < segments) try session.pushed.appendNTimes(gpa, .{}, segments - session.pushed.items.len);
+    const cuts = session.cuts.items;
+    try window.segments.ensureUnusedCapacity(gpa, 1);
+    try window.placements.ensureUnusedCapacity(gpa, cuts.len);
+    try window.items.ensureUnusedCapacity(gpa, cuts.len);
     session.bases = .{ .segments = window.segments.items.len, .placements = window.placements.items.len, .items = window.items.items.len };
     if (session.is_damaged) window.damageAll();
+    if (session.marks.items.len == 0) return;
 
-    const whole: Rect = .{ .w = window.viewport.w, .h = window.viewport.h };
-    if (session.marks.items.len != 0) {
-        const at: u32 = @intCast(window.segments.items.len);
-        window.segments.appendAssumeCapacity(.{
-            .generation = session.stampOf(0, at, session.marks_generation),
-            .records = session.marks,
-            .bounds = whole,
-        });
-        window.items.appendAssumeCapacity(.{ .segment = at, .first = 0, .len = @intCast(session.marks.items.len), .placement = @intCast(window.placements.items.len) });
-        window.placements.appendAssumeCapacity(.{ .clip = whole });
-    }
-    if (!shows) return;
-
-    const rect = session.panelRect(window.viewport);
-    const first_segment: u32 = @intCast(window.segments.items.len);
-    const first_placement: u32 = @intCast(window.placements.items.len);
-    for (panel.segments.items, 0..) |segment, i| {
-        var moved = segment;
-        const at = first_segment + @as(u32, @intCast(i));
-        moved.generation = session.stampOf(1 + i, at, segment.generation);
-        window.segments.appendAssumeCapacity(moved);
-    }
-    for (panel.placements.items) |placement| {
-        const clip = moveRect(placement.clip, rect.x, rect.y);
-        window.placements.appendAssumeCapacity(.{
-            .offset = .{ .x = placement.offset.x + rect.x, .y = placement.offset.y + rect.y },
-            .clip = intersect(clip, rect),
-            .opacity = placement.opacity,
-        });
-    }
-    for (panel.items.items) |item| window.items.appendAssumeCapacity(.{
-        .segment = item.segment + first_segment,
-        .first = item.first,
-        .len = item.len,
-        .placement = item.placement + first_placement,
+    const at: u32 = @intCast(window.segments.items.len);
+    window.segments.appendAssumeCapacity(.{
+        .generation = session.stampOf(at),
+        .records = session.marks,
+        .bounds = .{ .w = window.viewport.w, .h = window.viewport.h },
     });
-    // The panel's window has no renderer, so its texels go to this one's,
-    // once.
-    const bytes: u32 = @intCast(window.upload_bytes.items.len);
-    for (panel.uploads.items) |upload| {
-        var moved = upload;
-        moved.start += bytes;
-        window.uploads.appendAssumeCapacity(moved);
+    var first: u32 = 0;
+    for (cuts) |cut| {
+        window.items.appendAssumeCapacity(.{ .segment = at, .first = first, .len = cut.end - first, .placement = @intCast(window.placements.items.len) });
+        window.placements.appendAssumeCapacity(.{ .clip = cut.clip });
+        first = cut.end;
     }
-    window.upload_bytes.appendSliceAssumeCapacity(panel.upload_bytes.items);
-    panel.uploads.clearRetainingCapacity();
-    panel.upload_bytes.clearRetainingCapacity();
 }
 
 /// Takes off what `push` laid over `window`, once its renderer has drawn.
@@ -425,28 +418,122 @@ pub fn pop(session: *Session, window: *scene.Scene) void {
     window.items.shrinkRetainingCapacity(bases.items);
 }
 
-/// The generation for the session's segment `slot` pushed at index `at`
-/// with generation `source` of its own: the same as last time when both
-/// are, and a stamp the renderer has never seen otherwise.
-fn stampOf(session: *Session, slot: usize, at: u32, source: u32) u32 {
-    const pushed = &session.pushed.items[slot];
-    if (pushed.index == at and pushed.source == source and pushed.stamp != 0) return pushed.stamp;
+/// The generation for the session's segment pushed at index `at`: the same
+/// as last time when its index and its marks are, and a stamp the renderer
+/// has never seen otherwise.
+fn stampOf(session: *Session, at: u32) u32 {
+    const pushed = &session.pushed;
+    if (pushed.index == at and pushed.source == session.marks_generation and pushed.stamp != 0) return pushed.stamp;
     session.stamp = if (session.stamp == std.math.maxInt(u32)) first_stamp else session.stamp + 1;
-    pushed.* = .{ .index = at, .source = source, .stamp = session.stamp };
+    pushed.* = .{ .index = at, .source = session.marks_generation, .stamp = session.stamp };
     return session.stamp;
 }
 
-fn moveRect(rect: Rect, x: f32, y: f32) Rect {
-    return .{ .x = rect.x + x, .y = rect.y + y, .w = rect.w, .h = rect.h };
-}
+const testing = std.testing;
+const Harness = @import("../testing/Harness.zig");
+const Ui = @import("../Ui.zig");
+const geometry = @import("../geometry.zig");
 
-/// What `a` and `b` share, which is empty at `a`'s corner when nothing.
-fn intersect(a: Rect, b: Rect) Rect {
-    const x = @max(a.x, b.x);
-    const y = @max(a.y, b.y);
-    return .{ .x = x, .y = y, .w = @max(@min(a.x + a.w, b.x + b.w) - x, 0), .h = @max(@min(a.y + a.h, b.y + b.h) - y, 0) };
-}
+/// Under a header, a list 100 high that scrolls ten rows 30 high, each of
+/// a color of its own, the fifth a view of its own whose box is its row.
+const Scrolled = struct {
+    pub const Props = struct {};
 
-fn sizeOf(rect: Rect) geometry.Size {
-    return .{ .w = rect.w, .h = rect.h };
+    pub fn render(_: *Scrolled, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10), .gap = 10 });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 20 } }));
+        const list = ui.open(.{ .id = .named("list"), .width = .{ .fixed = 200 }, .height = .{ .fixed = 100 }, .scroll = .vertical });
+        defer ui.close(list);
+        for (0..10) |i| {
+            if (i == 4) {
+                _ = ui.mount(Row, .{}, .{ .id = .index(i), .width = .fill, .height = .{ .fixed = 30 } });
+                continue;
+            }
+            ui.close(ui.open(.{ .id = .index(i), .width = .fill, .height = .{ .fixed = 30 }, .background = colorOf(i) }));
+        }
+    }
+
+    fn colorOf(i: usize) geometry.Color {
+        return .rgb(0x100000 * @as(u24, @intCast(i + 1)) + 0x40);
+    }
+};
+
+const Row = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Row, ui: *Ui, _: Props) !void {
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = Scrolled.colorOf(4) }));
+    }
+};
+
+/// A renderer's draw that keeps each record it was handed, as it shows,
+/// and whether the session laid it over the scene.
+const Kept = struct {
+    records: std.ArrayList(Placed) = .empty,
+
+    const Placed = struct {
+        record: scene.Record,
+        clip: geometry.Rect,
+        is_laid_over: bool,
+    };
+
+    fn deinit(kept: *Kept) void {
+        kept.records.deinit(testing.allocator);
+    }
+
+    fn draw(kept: *Kept, drawn: *const scene.Scene) Allocator.Error!void {
+        for (drawn.items.items) |item| {
+            const segment = &drawn.segments.items[item.segment];
+            const placement = drawn.placements.items[item.placement];
+            for (segment.records.items[item.first..][0..item.len]) |each| {
+                var moved = each;
+                moved.rect.x += placement.offset.x;
+                moved.rect.y += placement.offset.y;
+                try kept.records.append(testing.allocator, .{ .record = moved, .clip = placement.clip, .is_laid_over = segment.generation >= first_stamp });
+            }
+        }
+    }
+
+    /// What shows of the record drawn at `rect`, laid over by the session
+    /// or not, with a background of `color` when one is given, or null
+    /// when nothing of one shows or there is none.
+    fn shown(kept: *const Kept, rect: geometry.Rect, is_laid_over: bool, color: ?geometry.Color) ?geometry.Rect {
+        for (kept.records.items) |placed| {
+            if (placed.is_laid_over != is_laid_over or !std.meta.eql(placed.record.rect, rect)) continue;
+            if (color) |wanted| if (!std.meta.eql(placed.record.color, wanted)) continue;
+            const seen = scene.intersect(placed.record.rect, placed.clip);
+            return if (seen.w > 0 and seen.h > 0) seen else null;
+        }
+        return null;
+    }
+};
+
+test "an outline is cut by the scroll containers around its element, as the element is" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Scrolled, .{}, .{});
+    const session: *Session = try .create(testing.allocator, testing.io, &driver.window.core, .{ .is_outlined = true });
+    defer session.destroy();
+    try driver.scroll(.{ .id = .named("list") }, .{ .y = 45 });
+    try testing.expectEqual(45, (try driver.scrollOffset(.{ .id = .named("list") })).y);
+    try driver.window.frameInspected(session);
+
+    var kept: Kept = .{};
+    defer kept.deinit();
+    const core = &driver.window.core;
+    try session.drawOver(&core.scene, &kept, Kept.draw);
+    const list = try driver.find(.{ .id = .named("list") });
+    var cut_rows: u32 = 0;
+    for (0..10) |i| {
+        const row = (try driver.find(.{ .id = .index(i) })).rect;
+        const own = kept.shown(row, false, Scrolled.colorOf(i));
+        try testing.expectEqual(own, kept.shown(row, true, null));
+        const outline = own orelse continue;
+        if (outline.h < row.h) cut_rows += 1;
+        try testing.expect(outline.y >= list.rect.y and outline.y + outline.h <= list.rect.y + list.rect.h);
+    }
+    // The second row shows its lower half at the list's top edge, and the
+    // fifth its upper half at the bottom one.
+    try testing.expectEqual(2, cut_rows);
 }

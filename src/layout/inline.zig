@@ -1003,6 +1003,54 @@ pub const Lines = struct {
         }
     }
 
+    /// `bidi.reorderSpans` over the glyphs of `line`, whose starts `xs`
+    /// are their pens from the line's and whose levels are `levels`, with
+    /// each edge of an inline box that the line holds whole turned with
+    /// the glyph beside it: its start edge and margin before its first
+    /// glyph and its end edge and margin after its last. A stretch then
+    /// turns within the room of its boxes' edges too, so a box's edges stay
+    /// inside the line where the box opens or closes a stretch, as WebKit
+    /// keeps them. An edge goes with its glyph only where that glyph's
+    /// level is the lowest of the box's and has the parity of the box's
+    /// direction, so that the glyph turns as often as the box does and the
+    /// start edge lands on the side the box's direction starts.
+    fn reorderWithEdges(content: Content, line: Line, levels: []const bidi.Level, xs: []f32, advances: []f32) void {
+        for (content.boxes[1..]) |box| {
+            const edges = edgesOf(content, line, levels, box) orelse continue;
+            xs[box.first - line.first] -= edges[0];
+            advances[box.first - line.first] += edges[0];
+            advances[box.end - 1 - line.first] += edges[1];
+        }
+        bidi.reorderSpans(levels, xs, advances);
+        for (content.boxes[1..]) |box| {
+            const edges = edgesOf(content, line, levels, box) orelse continue;
+            const first = box.first - line.first;
+            const last = box.end - 1 - line.first;
+            if (levels[first] & 1 == 0) xs[first] += edges[0];
+            if (levels[last] & 1 == 1) xs[last] += edges[1];
+        }
+    }
+
+    /// The widths on the long line of the start and the end edges of
+    /// `box`, margins included, where `line` holds the whole box and the
+    /// glyphs at its ends turn with it, as `reorderWithEdges` says, or
+    /// null.
+    fn edgesOf(content: Content, line: Line, levels: []const bidi.Level, box: Box) ?[2]f32 {
+        if (box.first >= box.end or box.first < line.first or box.end > line.end) return null;
+        const parity: bidi.Level = @backingInt(box.direction);
+        var lowest: bidi.Level = std.math.maxInt(bidi.Level);
+        for (levels[box.first - line.first .. box.end - line.first]) |level| lowest = @min(lowest, level);
+        if (lowest & 1 != parity) return null;
+        const first = content.glyphs[box.first];
+        const last = content.glyphs[box.end - 1];
+        const lead = first.x - content.offsets[box.first] - box.start_x;
+        const trail = box.end_x - (last.x - content.offsets[box.end - 1] + last.advance);
+        return .{
+            if (levels[box.first - line.first] == lowest) @max(lead, 0) else 0,
+            if (levels[box.end - 1 - line.first] == lowest) @max(trail, 0) else 0,
+        };
+    }
+
     /// `place` for a line of a paragraph with levels: the glyphs go where
     /// `place` puts them, and then into visual order by rules L1 and L2,
     /// each moved within the room of the stretch it reads in, with the
@@ -1042,7 +1090,7 @@ pub const Lines = struct {
         // for a line with no edges between its glyphs.
         const offsets = content.offsets[line.first..line.end];
         for (xs, offsets) |*x, offset| x.* -= offset;
-        bidi.reorderSpans(lines.row_levels.items, xs, lines.row_advances.items);
+        reorderWithEdges(content, line, lines.row_levels.items, xs, lines.row_advances.items);
         for (xs, offsets, shaped) |*x, offset, level| x.* += if (level & 1 == 1) -offset else offset;
         var hang: f32 = 0;
         if (content.isRightToLeft()) {

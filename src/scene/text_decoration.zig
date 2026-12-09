@@ -585,11 +585,10 @@ const Painter = struct {
         const line = system.lines.at(run.line);
         for (line.rowSlice(), 0..) |row, index| {
             if (!(row.width > 0)) continue;
-            const row_index: f32 = @floatFromInt(index);
             const top = rect.y * painter.scale;
             span.x = rect.x * painter.scale + line.rowOffset(row);
             span.width = row.width;
-            span.baseline = top + @round(line.baseline + line.line_height * row_index);
+            span.baseline = top + @round(line.baseline + line.rowTop(index));
             // A row that bidi reorders puts its glyphs where only paint
             // knows, and skips no ink.
             const glyphs: Glyphs = if (line.levels.len != 0) .{} else .{

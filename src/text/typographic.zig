@@ -300,7 +300,68 @@ pub noinline fn splitUnits(
     }
     if (typographic.letter_unit == Typographic.none) return;
     const letter = firsts.letter.?;
-    if (letter.float != .none) try floatLetter(system, gpa, tape, paragraphs, p, firsts, letter, scale);
+    if (letter.float != .none) {
+        try floatLetter(system, gpa, tape, paragraphs, p, firsts, letter, scale);
+    } else if (letter.hasBox() or hasFrame(letter)) {
+        try boxLetter(system, gpa, tape, paragraphs, p, firsts, letter, scale);
+    }
+}
+
+/// Whether the margins, the border or the padding of a first letter take
+/// room on the line.
+fn hasFrame(letter: inline_layout.FirstLetter) bool {
+    const frame = frameOf(letter);
+    return frame.left != 0 or frame.right != 0 or frame.top != 0 or frame.bottom != 0;
+}
+
+/// Gives the first letter of paragraph `p`, which does not float, an
+/// inline box of its own around its unit, as css-pseudo-4 §2.2 makes
+/// `::first-letter` an inline box: its border and padding grow its
+/// fragment from its font's content area, its start and end edges and its
+/// margins take room on the line, and `paintRun` paints its background and
+/// border under its glyphs. The box is the run's element's, inside the box
+/// around the run, and its edges stand in `edges` where its unit starts and
+/// ends, inside the edges of the boxes around it.
+fn boxLetter(
+    system: anytype,
+    gpa: Allocator,
+    tape: *const Tape,
+    paragraphs: *inline_layout.Scratch,
+    p: u32,
+    firsts: Firsts,
+    letter: inline_layout.FirstLetter,
+    scale: f32,
+) @TypeOf(system.*).Error!void {
+    const own_gpa = paragraphs.gpa;
+    const declared = paragraphs.declared.items[p];
+    const shaped = &paragraphs.kept.items[p].shaped;
+    const u = paragraphs.kept.items[p].typographic.letter_unit;
+    const unit = shaped.units.items[u];
+    var made = try element.boxMetrics(system, gpa, runOf(tape, declared, firsts, unit), scale);
+    const border = letter.border_widths;
+    const padding = letter.padding;
+    made.element = unit.element;
+    made.parent = unit.box;
+    made.vertical_align = letter.vertical_align;
+    made.direction = shaped.boxes.items[unit.box].direction;
+    made.padding = .{
+        .top = (border.top + padding.top) * scale,
+        .right = (border.right + padding.right) * scale,
+        .bottom = (border.bottom + padding.bottom) * scale,
+        .left = (border.left + padding.left) * scale,
+    };
+    made.margin_left = letter.margin.left * scale;
+    made.margin_right = letter.margin.right * scale;
+    const index: u32 = @intCast(shaped.boxes.items.len);
+    try shaped.boxes.append(own_gpa, made);
+    shaped.units.items[u].box = index;
+    const edges = &paragraphs.edges;
+    var at: usize = 0;
+    while (at < edges.items.len and edges.items[at].offset <= unit.text_start) at += 1;
+    try edges.insert(own_gpa, at, .{ .offset = unit.text_start, .box = index, .is_start = true });
+    at += 1;
+    while (at < edges.items.len and edges.items[at].offset < unit.text_end) at += 1;
+    try edges.insert(own_gpa, at, .{ .offset = unit.text_end, .box = index, .is_start = false });
 }
 
 /// The first unit of a paragraph that is a run, or null: a first letter is
@@ -644,6 +705,10 @@ pub noinline fn paintRun(
     var count: usize = 2;
     for (start..end) |u| count += kept.unit_records.items[u][1] - kept.unit_records.items[u][0];
     if (is_floating) count += typographic.letter_records[1] - typographic.letter_records[0];
+    const letter_box = if (!is_floating and letter_unit >= start and letter_unit < end) letterBox(kept) else null;
+    if (letter_box) |b| {
+        for (kept.lines.fragments.items) |fragment| count += @intFromBool(fragment.box == b);
+    }
     // Not `ensureUnusedCapacity`, which paint calls on the path of every
     // text: a second caller kept LLVM from inlining it there, and cost the
     // benchmark's text scene 1.8% a frame, as `element.paintRun` says.
@@ -674,6 +739,18 @@ pub noinline fn paintRun(
                 .corner_radii = letter.radius,
             }));
         }
+        if (letter_box) |b| {
+            if (letter.hasBox()) for (kept.lines.fragments.items) |fragment| {
+                if (fragment.box != b) continue;
+                out.appendAssumeCapacity(.quad(.{
+                    .rect = inline_layout.Fragments.rectOf(fragment, origin, scale),
+                    .background = letter.background,
+                    .border_color = letter.border_color,
+                    .border_widths = letter.border_widths,
+                    .corner_radii = letter.radius,
+                }));
+            };
+        }
     }
     run.first_record = @intCast(out.items.len);
     for (start..end) |u| {
@@ -689,6 +766,18 @@ pub noinline fn paintRun(
         place(out, kept.records.items[middle..range[1]], origin, run.color);
     }
     run.end_record = @intCast(out.items.len);
+}
+
+/// The box that `boxLetter` gave the first letter of the paragraph `kept`
+/// holds, as an index into its boxes, or null where the letter has none:
+/// the box of the letter's unit, when that box is its run's element's own,
+/// which no box around a run is.
+fn letterBox(kept: *const inline_layout.Kept) ?u32 {
+    const u = kept.typographic.letter_unit;
+    if (u == Typographic.none) return null;
+    const unit = kept.shaped.units.items[u];
+    if (unit.box == 0 or kept.shaped.boxes.items[unit.box].element != unit.element) return null;
+    return unit.box;
 }
 
 /// Appends `records` to `out`, which has room for them, moved by `origin`
@@ -833,6 +922,37 @@ test "a first letter that floats is a float of its own that the lines beside it 
     try testing.expectEqual('n', kept.shaped.text.items[kept.shaped.glyphs.items[lines[0].first + 1].cluster]);
 }
 
+test "a first letter that does not float is an inline box whose edges push the text after it along, under its background (css-pseudo-4 2.2)" {
+    // At 10 pixels a glyph is 5 wide. The letter's box starts with its
+    // border and its left padding, 3 wide, and ends with its right padding,
+    // its border and its margin, 8 wide, so the glyph after the letter
+    // stands 13 past it, where it would stand 5 past it with no box.
+    var window = try open(testing.allocator, "Once upon a time",
+        \\.para { font-size: 10px; width: 200px; color: #000000 }
+        \\.para::first-letter { background-color: #00ff00; border: 1px solid #0000ff; padding: 0 3px 0 2px; margin-right: 4px }
+    );
+    defer window.deinit();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var background: ?geometry.Rect = null;
+    var xs: std.ArrayList(f32) = .empty;
+    defer xs.deinit(testing.allocator);
+    for (records) |record| {
+        if (record.kind == .quad and std.meta.eql(record.color, geometry.Color.rgb(0x00ff00))) background = record.rect;
+        if (record.kind == .glyph) try xs.append(testing.allocator, record.rect.x);
+    }
+    const rect = background orelse return error.TestExpectedBackground;
+    // The box spans its glyph, its padding and its border, and stands as
+    // tall as its font's content area, 11 at 10 pixels, with its border.
+    try testing.expectEqual(12, rect.w);
+    try testing.expectEqual(13, rect.h);
+    try testing.expectEqual(-1, rect.y);
+    try testing.expect(xs.items.len > 2);
+    try testing.expectEqual(3, xs.items[0] - rect.x);
+    try testing.expectEqual(13, xs.items[1] - xs.items[0]);
+    try testing.expectEqual(5, xs.items[2] - xs.items[1]);
+}
+
 test "a first line in letter spacing and capitals breaks where they break it, and the lines after keep the paragraph's case" {
     // At 10 pixels a glyph is 5 wide, so "aaa bbb ccc ddd" fits 100 in 75,
     // and with 2 after each character it is 105 wide, so "ddd" goes to the
@@ -911,6 +1031,24 @@ test "a warm frame of a paragraph with a first line and a floating first letter 
     defer window.deinit();
     // The first render after the first frame grows lists to hold what the
     // render before held, as it does under any sheet.
+    window.invalidate();
+    try window.frame();
+    for (0..2) |_| {
+        const before = failing;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+    }
+}
+
+test "a warm frame of a paragraph whose first letter is an inline box allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var window = try open(failing.allocator(), "Once upon a time a paragraph ran on and on",
+        \\.para { font-size: 10px; width: 100px }
+        \\.para::first-letter { font-size: 20px; background-color: #ffff00; border: 1px solid #0000ff; padding: 0 2px; margin-right: 3px }
+    );
+    defer window.deinit();
     window.invalidate();
     try window.frame();
     for (0..2) |_| {
