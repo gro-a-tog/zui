@@ -445,7 +445,7 @@ const Built = struct {
             .payload = 0,
             .rect = .{ .x = std.math.nan(f32), .y = std.math.nan(f32), .w = std.math.nan(f32), .h = std.math.nan(f32) },
         });
-        if (declared.isFlexbox()) try tape.appendFlexbox(testing.allocator, .init(index, declared));
+        if (declared.isFlexbox()) try tape.appendFlexbox(testing.allocator, .init(index, declared), declared.lengths);
         const ends = tape.nodes.items(.end);
         const parents = tape.nodes.items(.parent);
         var ancestor = parent_index;

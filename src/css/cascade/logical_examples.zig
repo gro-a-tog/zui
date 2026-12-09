@@ -47,7 +47,7 @@ test "an inline side is the left under ltr and the right under rtl (css-logical-
     try testing.expectEqual(px(3), ltr.margin_right);
     try testing.expectEqual(4, ltr.padding.left);
     try testing.expectEqual(7, ltr.padding.right);
-    try testing.expectEqual(Style.Value.of(style.Length, px(2)), valueOf(&window, .named("ltr"), .inset_left));
+    try testing.expectEqual(Style.Value.of(style.Mixed(style.Length), .{ .length = px(2) }), valueOf(&window, .named("ltr"), .inset_left));
     // An element inside one that reads right to left inherits its
     // direction, and its inline start is its right.
     const rtl = computed(&window, .named("rtl"));
@@ -55,8 +55,8 @@ test "an inline side is the left under ltr and the right under rtl (css-logical-
     try testing.expectEqual(px(3), rtl.margin_left);
     try testing.expectEqual(4, rtl.padding.right);
     try testing.expectEqual(7, rtl.padding.left);
-    try testing.expectEqual(Style.Value.of(style.Length, px(2)), valueOf(&window, .named("rtl"), .inset_right));
-    try testing.expectEqual(Style.Value.of(style.Length, .auto), valueOf(&window, .named("rtl"), .inset_left));
+    try testing.expectEqual(Style.Value.of(style.Mixed(style.Length), .{ .length = px(2) }), valueOf(&window, .named("rtl"), .inset_right));
+    try testing.expectEqual(Style.Value.of(style.Mixed(style.Length), .{ .length = .auto }), valueOf(&window, .named("rtl"), .inset_left));
     try testing.expectEqual(px(5), rtl.margin_top);
     // So is that of an element that sets the direction itself.
     const own = computed(&window, .named("own"));
@@ -160,8 +160,8 @@ test "a logical size names the same axis in either direction" {
     );
     defer window.deinit();
     const sized = computed(&window, .named("sized"));
-    try testing.expectEqual(style.Sizing{ .fixed = 40 }, sized.width.sizing);
-    try testing.expectEqual(style.Sizing{ .fixed = 20 }, sized.height.sizing);
+    try testing.expectEqual(style.Sizing{ .fixed = 40 }, sized.width);
+    try testing.expectEqual(style.Sizing{ .fixed = 20 }, sized.height);
     try testing.expectEqual(px(10), sized.min_width);
     try testing.expectEqual(px(30), sized.max_height);
 }

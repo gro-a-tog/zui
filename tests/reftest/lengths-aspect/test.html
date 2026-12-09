@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* css-sizing-4 §5: an aspect ratio gives a height from a definite width
+   and a width from a definite height, of the border box under
+   border-box, and of the content box under content-box or when the ratio
+   comes with auto. A block whose width is auto takes its width from its
+   height by the ratio. */
+.page { width: 400px; height: 300px; padding: 10px; gap: 8px; }
+.row { flex-direction: row; gap: 8px; }
+.w { width: 80px; aspect-ratio: 2 / 1; background-color: #3b82f6; }
+.h { height: 40px; aspect-ratio: 3 / 2; background-color: #22c55e; }
+.auto { width: 80px; padding: 10px; aspect-ratio: auto 2 / 1; background-color: #ef4444; }
+.border { width: 80px; padding: 10px; aspect-ratio: 2 / 1; background-color: #f59e0b; }
+.content { box-sizing: content-box; height: 30px; padding: 5px; aspect-ratio: 2; background-color: #8b5cf6; }
+.block { display: block; width: 300px; background-color: #f3f4f6; }
+.from-height { display: block; height: 30px; aspect-ratio: 4 / 1; background-color: #0ea5e9; }
+.from-width { display: block; width: 50%; aspect-ratio: 5 / 1; background-color: #ec4899; }
+</style>
+<div class="page">
+  <div class="row"><div class="w"></div><div class="h"></div><div class="auto"></div><div class="border"></div><div class="content"></div></div>
+  <div class="block"><div class="from-height"></div><div class="from-width"></div></div>
+</div>

@@ -148,6 +148,9 @@ const Length = struct {
             .auto => try w.writeAll("auto"),
             .fixed => |pixels| try w.print("{d}", .{pixels}),
             .percent => |fraction| try w.print("{d}%", .{fraction * 100}),
+            .min_content => try w.writeAll("min-content"),
+            .max_content => try w.writeAll("max-content"),
+            .fit_content => try w.writeAll("fit-content"),
         }
     }
 };

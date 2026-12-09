@@ -162,6 +162,7 @@ pub const Class = struct {
         result.box.border.widths = mergeParts(geometry.Edges, class.box.border.widths, over.box.border.widths, over.parts, sides, .{ .border_top_width, .border_right_width, .border_bottom_width, .border_left_width });
         result.box.flex = mergeParts(style.Flex, class.box.flex, over.box.flex, over.parts, .{ "grow", "shrink", "basis" }, .{ .flex_grow, .flex_shrink, .flex_basis });
         result.box.radius = mergeParts(geometry.Corners, class.box.radius, over.box.radius, over.parts, corners, .{ .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left });
+        result.box.lengths = mergeLengths(class.box, over.box, over.parts);
         inline for (@typeInfo(style.Inherited).@"struct".field_names) |name| {
             const property = @field(Inheritable, name);
             if (@field(over.text, name)) |value| {
@@ -183,6 +184,39 @@ pub const Class = struct {
             };
         }
         return result;
+    }
+
+    /// The lengths group of `under` with each part that a field `over`
+    /// sets taken from `over`'s group, or 0 where it holds none, so that a
+    /// later size takes away what an earlier sum added, as the cascade
+    /// takes each field on its own. A merge at run time keeps no new
+    /// group, so there `over`'s group goes over `under`'s whole, as
+    /// `style.merge` puts a field.
+    inline fn mergeLengths(under: style.Partial(style.Box), over: style.Partial(style.Box), set: Parts) ??*const style.Lengths {
+        const bottom = (under.lengths orelse return over.lengths) orelse return over.lengths;
+        if (!@inComptime()) {
+            const top = over.lengths orelse return under.lengths;
+            return if (top == null and bottom.isLeftBy(over)) under.lengths else top;
+        }
+        const top = lengthsOf(over);
+        var merged = bottom.*;
+        if (over.width != null) merged.width = top.width;
+        if (over.height != null) merged.height = top.height;
+        if (over.inset != null) merged.inset = top.inset;
+        if (over.aspect_ratio != null) merged.is_ratio_auto = top.is_ratio_auto;
+        inline for (.{ "min_width", "max_width", "min_height", "max_height" }) |name| {
+            if (@field(over, name) != null) @field(merged, name) = @field(top, name);
+        }
+        const sides = .{ "top", "right", "bottom", "left" };
+        if (over.margin != null) merged.margin = mergeParts(geometry.Edges, merged.margin, top.margin, set, sides, .{ .margin_top, .margin_right, .margin_bottom, .margin_left }).?;
+        if (over.padding != null) merged.padding = mergeParts(geometry.Edges, merged.padding, top.padding, set, sides, .{ .padding_top, .padding_right, .padding_bottom, .padding_left }).?;
+        if (over.flex != null) {
+            const flex_parts: Parts = .initMany(&.{ .flex_grow, .flex_shrink, .flex_basis });
+            if (set.contains(.flex_basis) or set.intersectWith(flex_parts).count() == 0) merged.basis = top.basis;
+        }
+        if (std.meta.eql(merged, style.Lengths{})) return @as(?*const style.Lengths, null);
+        const frozen = merged;
+        return &frozen;
     }
 
     /// The field `over` with the parts it does not set taken from `under`,
@@ -220,9 +254,10 @@ fn initialLonghand(comptime name: Longhands.Name) @FieldType(Longhands, @tagName
         .row_gap, .column_gap => .{},
         .flex_grow => 0,
         .flex_shrink => 1,
-        .flex_basis => .auto,
-        .margin_top, .margin_right, .margin_bottom, .margin_left => .zero,
-        .inset_top, .inset_right, .inset_bottom, .inset_left => .auto,
+        .flex_basis => .{ .length = .auto },
+        .margin_top, .margin_right, .margin_bottom, .margin_left => .{ .length = .zero },
+        .inset_top, .inset_right, .inset_bottom, .inset_left => .{ .length = .auto },
+        .min_width, .max_width, .min_height, .max_height => .{ .length = .auto },
         .overflow_x, .overflow_y => .visible,
         .border_top_style, .border_right_style, .border_bottom_style, .border_left_style => .none,
         .border_top_color, .border_right_color, .border_bottom_color, .border_left_color => @as(?Color, null),
@@ -442,11 +477,19 @@ pub const Longhands = struct {
     column_gap: ?style.Distance = null,
     flex_grow: ?f32 = null,
     flex_shrink: ?f32 = null,
-    flex_basis: ?style.Basis = null,
-    margin_top: ?style.Length = null,
-    margin_right: ?style.Length = null,
-    margin_bottom: ?style.Length = null,
-    margin_left: ?style.Length = null,
+    /// The basis and the margins, each with what a percentage of it adds,
+    /// as a `calc()` of a length and a percentage computes.
+    flex_basis: ?style.Mixed(style.Basis) = null,
+    margin_top: ?style.Mixed(style.Length) = null,
+    margin_right: ?style.Mixed(style.Length) = null,
+    margin_bottom: ?style.Mixed(style.Length) = null,
+    margin_left: ?style.Mixed(style.Length) = null,
+    /// `min-width` and its kin, with what a percentage adds, which the
+    /// cascade takes one by one as it takes the margins.
+    min_width: ?style.Mixed(style.Length) = null,
+    max_width: ?style.Mixed(style.Length) = null,
+    min_height: ?style.Mixed(style.Length) = null,
+    max_height: ?style.Mixed(style.Length) = null,
     grid_template_columns: ?Tracks = null,
     grid_template_rows: ?Tracks = null,
     grid_template_areas: ?[]const []const u8 = null,
@@ -467,10 +510,10 @@ pub const Longhands = struct {
     overflow_y: ?Overflow = null,
     /// `top`, `right`, `bottom` and `left`, which a positioned element's
     /// edges stand at inside its containing block's.
-    inset_top: ?style.Length = null,
-    inset_right: ?style.Length = null,
-    inset_bottom: ?style.Length = null,
-    inset_left: ?style.Length = null,
+    inset_top: ?style.Mixed(style.Length) = null,
+    inset_right: ?style.Mixed(style.Length) = null,
+    inset_bottom: ?style.Mixed(style.Length) = null,
+    inset_left: ?style.Mixed(style.Length) = null,
     /// The style and the color of each side of a border, which
     /// `border-style`, `border-color` and `border` set together and
     /// `border-top-style` and the like one by one (css-backgrounds-3
@@ -1381,6 +1424,11 @@ const Entry = struct {
     /// The declaration that set each longhand last, which is listed when
     /// the class cannot compose it.
     sources: [longhand_count]u32 = @splat(0),
+    /// The parts of its lengths that no field of the box has room for,
+    /// which its declarations of a width, a height, the padding and an
+    /// aspect ratio set as they come, and `compose` completes from the
+    /// longhands and puts behind `style.Box.lengths`.
+    lengths: style.Lengths = .{},
 };
 
 const longhand_count = @typeInfo(Longhands).@"struct".field_names.len;
@@ -1713,10 +1761,9 @@ const Builder = struct {
             }
         }
         // A percentage of these is of a size that only layout knows.
-        for ([_][]const u8{ "padding", "gap", "row-gap", "column-gap", "border-radius", "font-size" }) |name| {
+        for ([_][]const u8{ "gap", "row-gap", "column-gap", "border-radius", "font-size" }) |name| {
             if (eql(u8, property, name)) values.percentages = true;
         }
-        if (std.mem.startsWith(u8, property, "padding-")) values.percentages = true;
         if (std.mem.endsWith(u8, property, "-radius")) values.percentages = true;
     }
 
@@ -1781,19 +1828,19 @@ const Builder = struct {
         if (b.applyPaint(entry, property, values)) |done| return done;
         if (b.applyImages(entry, property, values)) |done| return done;
         if (eql(u8, property, "padding")) {
-            box.padding = values.edges() orelse return false;
+            const sides = values.paddings() orelse return false;
+            box.padding = sides.px;
+            entry.lengths.padding = sides.share;
         } else if (eql(u8, property, "width") or eql(u8, property, "height")) {
-            // A percent sets what it adds too, so that it takes away what
-            // a class under it added. Any other size ignores what a percent
-            // adds.
+            // What a percent adds goes with it, and any other size adds
+            // nothing, so that a later size takes away an earlier sum.
             const read = values.boxSize() orelse return false;
-            const is_percent = read.sizing == .percent;
             if (eql(u8, property, "width")) {
-                box.width = read.sizing;
-                if (is_percent) box.width_offset = read.offset;
+                box.width = read.length;
+                entry.lengths.width = read.offset;
             } else {
-                box.height = read.sizing;
-                if (is_percent) box.height_offset = read.offset;
+                box.height = read.length;
+                entry.lengths.height = read.offset;
             }
         } else if (eql(u8, property, "background-color")) {
             box.background = values.color() orelse return false;
@@ -1858,7 +1905,10 @@ const Builder = struct {
             const l = values.lengths() orelse return false;
             box.radius = .{ .top_left = l[0], .top_right = l[1], .bottom_right = l[2], .bottom_left = l[3] };
         } else if (std.mem.startsWith(u8, property, "padding-")) {
-            box.padding = values.paddingSides(box.padding orelse .{}, property["padding-".len..]) orelse return false;
+            var sides: Paddings = .{ .px = box.padding orelse .{}, .share = entry.lengths.padding };
+            if (!values.paddingSides(&sides, property["padding-".len..])) return false;
+            box.padding = sides.px;
+            entry.lengths.padding = sides.share;
         } else if (std.mem.startsWith(u8, property, "border-") and std.mem.endsWith(u8, property, "-width")) {
             const side = sideOf(property["border-".len .. property.len - "-width".len]).?;
             var widths = box.border.widths orelse geometry.Edges{};
@@ -2413,11 +2463,15 @@ const Builder = struct {
                     setLonghand(entry, .margin_right, end, at);
                 }
             },
-            .@"min-width" => box.min_width = values.sizeLength(.minimum) orelse return false,
-            .@"min-height" => box.min_height = values.sizeLength(.minimum) orelse return false,
-            .@"max-width" => box.max_width = values.sizeLength(.maximum) orelse return false,
-            .@"max-height" => box.max_height = values.sizeLength(.maximum) orelse return false,
-            .@"aspect-ratio" => box.aspect_ratio = values.aspectRatio() orelse return false,
+            .@"min-width" => setLonghand(entry, .min_width, values.sizeLength(.minimum) orelse return false, at),
+            .@"min-height" => setLonghand(entry, .min_height, values.sizeLength(.minimum) orelse return false, at),
+            .@"max-width" => setLonghand(entry, .max_width, values.sizeLength(.maximum) orelse return false, at),
+            .@"max-height" => setLonghand(entry, .max_height, values.sizeLength(.maximum) orelse return false, at),
+            .@"aspect-ratio" => {
+                const ratio = values.aspectRatio() orelse return false;
+                box.aspect_ratio = ratio.ratio;
+                entry.lengths.is_ratio_auto = ratio.is_auto and ratio.ratio != 0;
+            },
             .@"box-sizing" => box.box_sizing = values.keyword(style.BoxSizing, &.{ .{ "border-box", .border_box }, .{ "content-box", .content_box } }) orelse return false,
             .@"grid-template-columns" => setLonghand(entry, .grid_template_columns, values.tracks(.{ .subgrid = true }) orelse return false, at),
             .@"grid-template-rows" => setLonghand(entry, .grid_template_rows, values.tracks(.{ .subgrid = true }) orelse return false, at),
@@ -2515,10 +2569,10 @@ const Builder = struct {
             .bottom, .@"inset-block-end" => setLonghand(entry, .inset_bottom, values.insetLength() orelse return false, at),
             .left, .@"inset-inline-start" => setLonghand(entry, .inset_left, values.insetLength() orelse return false, at),
             .inset => {
-                var sides: [4]style.Length = undefined;
+                var sides: [4]style.Mixed(style.Length) = undefined;
                 var len: usize = 0;
                 while (len < 4 and !values.isEnd()) : (len += 1) sides[len] = values.insetLength() orelse return false;
-                const spread: [4]style.Length = switch (len) {
+                const spread: [4]style.Mixed(style.Length) = switch (len) {
                     0 => return false,
                     1 => @splat(sides[0]),
                     2 => .{ sides[0], sides[1], sides[0], sides[1] },
@@ -2555,10 +2609,21 @@ const Builder = struct {
         const box = &entry.class.box;
         const l = entry.longhands;
         if (l.flex_grow != null or l.flex_shrink != null or l.flex_basis != null) {
-            box.flex = .{ .grow = l.flex_grow orelse 0, .shrink = l.flex_shrink orelse 0, .basis = l.flex_basis orelse .auto };
+            const basis: style.Mixed(style.Basis) = l.flex_basis orelse .{ .length = .auto };
+            box.flex = .{ .grow = l.flex_grow orelse 0, .shrink = l.flex_shrink orelse 0, .basis = basis.length };
+            entry.lengths.basis = basis.offset;
         }
         if (l.margin_top != null or l.margin_right != null or l.margin_bottom != null or l.margin_left != null) {
-            box.margin = .{ .top = l.margin_top orelse .zero, .right = l.margin_right orelse .zero, .bottom = l.margin_bottom orelse .zero, .left = l.margin_left orelse .zero };
+            const zero: style.Mixed(style.Length) = .{ .length = .zero };
+            const sides = [4]style.Mixed(style.Length){ l.margin_top orelse zero, l.margin_right orelse zero, l.margin_bottom orelse zero, l.margin_left orelse zero };
+            box.margin = .{ .top = sides[0].length, .right = sides[1].length, .bottom = sides[2].length, .left = sides[3].length };
+            entry.lengths.margin = offsetsOf(sides);
+        }
+        inline for (.{ "min_width", "max_width", "min_height", "max_height" }) |name| {
+            if (@field(l, name)) |limit| {
+                @field(box, name) = limit.length;
+                @field(entry.lengths, name) = limit.offset;
+            }
         }
         if (l.grid_column_start != null or l.grid_column_end != null) {
             box.grid_column = b.keepOne(grid.Placement, .{ .start = l.grid_column_start orelse .auto, .end = l.grid_column_end orelse .auto }) orelse return;
@@ -2567,7 +2632,17 @@ const Builder = struct {
             box.grid_row = b.keepOne(grid.Placement, .{ .start = l.grid_row_start orelse .auto, .end = l.grid_row_end orelse .auto }) orelse return;
         }
         if (l.inset_top != null or l.inset_right != null or l.inset_bottom != null or l.inset_left != null) {
-            box.inset = b.keepOne(style.Inset, .{ .top = l.inset_top orelse .auto, .right = l.inset_right orelse .auto, .bottom = l.inset_bottom orelse .auto, .left = l.inset_left orelse .auto }) orelse return;
+            const auto: style.Mixed(style.Length) = .{ .length = .auto };
+            const sides = [4]style.Mixed(style.Length){ l.inset_top orelse auto, l.inset_right orelse auto, l.inset_bottom orelse auto, l.inset_left orelse auto };
+            box.inset = b.keepOne(style.Inset, .{ .top = sides[0].length, .right = sides[1].length, .bottom = sides[2].length, .left = sides[3].length }) orelse return;
+            entry.lengths.inset = offsetsOf(sides);
+        }
+        if (!std.meta.eql(entry.lengths, style.Lengths{})) {
+            box.lengths = b.keepOne(style.Lengths, entry.lengths) orelse return;
+        } else if (setsLengths(box.*)) {
+            // A field with no sum takes away what a sum under it added, as
+            // a gap's length sets its percentage.
+            box.lengths = @as(?*const style.Lengths, null);
         }
         if (l.overflow_x != null or l.overflow_y != null) {
             const used = overflowOf(l.overflow_x orelse .visible, l.overflow_y orelse .visible);
@@ -3014,6 +3089,10 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
         .@"margin-left", .@"margin-inline-start" => &.{.margin_left},
         .@"margin-block" => &.{ .margin_top, .margin_bottom },
         .@"margin-inline" => &.{ .margin_left, .margin_right },
+        .@"min-width" => &.{.min_width},
+        .@"max-width" => &.{.max_width},
+        .@"min-height" => &.{.min_height},
+        .@"max-height" => &.{.max_height},
         .@"grid-template-columns" => &.{.grid_template_columns},
         .@"grid-template-rows" => &.{.grid_template_rows},
         .@"grid-template-areas" => &.{.grid_template_areas},
@@ -3364,6 +3443,40 @@ const Side = enum {
     }
 };
 
+/// The padding a declaration gives: the length of each side, which
+/// `style.Box.padding` holds, and the share of the containing block's width
+/// that each side adds, which `style.Lengths.padding` holds.
+const Paddings = struct {
+    px: geometry.Edges = .{},
+    share: geometry.Edges = .{},
+
+    fn set(sides: *Paddings, side: Side, distance: style.Distance) void {
+        side.set(&sides.px, distance.px);
+        side.set(&sides.share, distance.percent);
+    }
+};
+
+/// What each of four lengths, top, right, bottom and left, adds to its
+/// percentage, as `style.Lengths` holds it for the margins and the insets.
+fn offsetsOf(sides: [4]style.Mixed(style.Length)) geometry.Edges {
+    return .{ .top = sides[0].offset, .right = sides[1].offset, .bottom = sides[2].offset, .left = sides[3].offset };
+}
+
+/// Whether `box` sets a field whose sum `style.Lengths` holds.
+fn setsLengths(box: style.Partial(style.Box)) bool {
+    return box.width != null or box.height != null or box.margin != null or box.inset != null or box.padding != null or
+        box.min_width != null or box.max_width != null or box.min_height != null or box.max_height != null or
+        box.flex != null or box.aspect_ratio != null;
+}
+
+/// The lengths group that a class's box holds, at zui's defaults where it
+/// holds none, which the cascade reads beside the class's fields.
+pub fn lengthsOf(box: style.Partial(style.Box)) style.Lengths {
+    const set = box.lengths orelse return .{};
+    const lengths = set orelse return .{};
+    return lengths.*;
+}
+
 /// The side that `name` names, physically or as the start or the end of a
 /// line or of the block, or null for any other name.
 fn sideOf(name: []const u8) ?Side {
@@ -3689,38 +3802,112 @@ const Values = struct {
         return .{ .top = l[0], .right = l[1], .bottom = l[2], .left = l[3] };
     }
 
-    /// `padding` with the sides that the longhand `padding-<name>` sets put
-    /// over it: one side, or the two of `block` or `inline`, which take one
-    /// length for both or one each. Text runs from left to right and lines
-    /// from top to bottom, so the start of a line is its left.
-    fn paddingSides(v: *Values, padding: geometry.Edges, name: []const u8) ?geometry.Edges {
-        var result = padding;
+    /// `sides` with the sides that the longhand `padding-<name>` sets put
+    /// over them: one side, or the two of `block` or `inline`, which take
+    /// one length for both or one each. Text runs from left to right and
+    /// lines from top to bottom, so the start of a line is its left.
+    /// Returns false, having set nothing, when the value does not read.
+    fn paddingSides(v: *Values, sides: *Paddings, name: []const u8) bool {
+        var result = sides.*;
         if (std.mem.eql(u8, name, "block") or std.mem.eql(u8, name, "inline")) {
-            const first = v.length() orelse return null;
-            const second = if (v.isEnd()) first else v.length() orelse return null;
+            const first = v.padding() orelse return false;
+            const second = if (v.isEnd()) first else v.padding() orelse return false;
             if (std.mem.eql(u8, name, "block")) {
-                result.top = first;
-                result.bottom = second;
+                result.set(.top, first);
+                result.set(.bottom, second);
             } else {
-                result.left = first;
-                result.right = second;
+                result.set(.left, first);
+                result.set(.right, second);
             }
-            return result;
+        } else {
+            const side = sideOf(name) orelse return false;
+            result.set(side, v.padding() orelse return false);
         }
-        const side = sideOf(name) orelse return null;
-        side.set(&result, v.length() orelse return null);
+        sides.* = result;
+        return true;
+    }
+
+    /// One side of the padding: a length, a percentage of the containing
+    /// block's width (CSS 2.2 §8.4), or a calculation of both, none of
+    /// them negative.
+    fn padding(v: *Values) ?style.Distance {
+        const read = v.mixed(style.Length, .non_negative) orelse return null;
+        return switch (read.length) {
+            .fixed => |px| .pixels(px),
+            .percent => |share| .{ .px = read.offset, .percent = share },
+            else => null,
+        };
+    }
+
+    /// 1 to 4 sides of the padding, spread over the four sides as
+    /// `lengths` spreads them.
+    fn paddings(v: *Values) ?Paddings {
+        var found: [4]style.Distance = undefined;
+        var len: usize = 0;
+        while (len < 4 and !v.isEnd()) : (len += 1) found[len] = v.padding() orelse return null;
+        const spread: [4]style.Distance = switch (len) {
+            0 => return null,
+            1 => @splat(found[0]),
+            2 => .{ found[0], found[1], found[0], found[1] },
+            3 => .{ found[0], found[1], found[2], found[1] },
+            else => found,
+        };
+        var result: Paddings = .{};
+        for (spread, [_]Side{ .top, .right, .bottom, .left }) |distance, side| result.set(side, distance);
         return result;
     }
 
-    /// A width or a height: its sizing, and what it adds to a percent,
-    /// which a calculation of a length and a percentage gives.
-    fn boxSize(v: *Values) ?struct { sizing: style.Sizing, offset: f32 = 0 } {
-        if (v.isKeyword("auto") or v.isKeyword("fit-content")) return .{ .sizing = .auto };
+    /// A length or a percentage, or a calculation that mixes the two, as a
+    /// `T` that holds either and the length that a percentage adds, as
+    /// css-values-4 §10.9 computes `calc(50% - 20px)`. A sum is clamped to
+    /// what the property allows once layout resolves it (§10.12).
+    fn mixed(v: *Values, comptime T: type, sign: enum { any, non_negative }) ?style.Mixed(T) {
         _ = v.next() orelse return null;
-        if (v.calcSum()) |sum| return .{ .sizing = .{ .percent = @floatCast(sum.fraction) }, .offset = @floatCast(sum.length) };
-        const numeric = v.numericOf(css_values.Accepts.length_percentage.nonNegative(), null) orelse return null;
-        if (numeric.unit == .percent) return .{ .sizing = .{ .percent = @floatCast(numeric.value / 100) } };
-        return .{ .sizing = .{ .fixed = @floatCast(numeric.value) } };
+        if (v.calcSum()) |sum| return .{ .length = .{ .percent = @floatCast(sum.fraction) }, .offset = @floatCast(sum.length) };
+        const accepts: css_values.Accepts = if (sign == .any) .length_percentage else css_values.Accepts.length_percentage.nonNegative();
+        const numeric = v.numericOf(accepts, null) orelse return null;
+        if (numeric.unit == .percent) return .{ .length = .{ .percent = @floatCast(numeric.value / 100) } };
+        return .{ .length = .{ .fixed = @floatCast(numeric.value) } };
+    }
+
+    /// A length or a percentage, or a calculation that mixes the two, as
+    /// `style.Distance` holds one.
+    fn mixedDistance(v: *Values) ?style.Distance {
+        const read = v.mixed(style.Length, .any) orelse return null;
+        return switch (read.length) {
+            .fixed => |px| .pixels(px),
+            .percent => |share| .{ .px = read.offset, .percent = share },
+            else => null,
+        };
+    }
+
+    /// A width or a height: its sizing, with what a percent adds, which a
+    /// calculation of a length and a percentage gives, or one of the
+    /// sizes of content of css-sizing-3 §3.2.
+    fn boxSize(v: *Values) ?style.Mixed(style.Sizing) {
+        if (v.isKeyword("auto")) return .{ .length = .auto };
+        if (v.isKeyword("min-content")) return .{ .length = .min_content };
+        if (v.isKeyword("max-content")) return .{ .length = .max_content };
+        if (v.isKeyword("fit-content")) return .{ .length = .fit_content_stretch };
+        if (v.fitContentLimit()) |found| return .{ .length = .{ .fit_content = found orelse return null } };
+        const read = v.mixed(style.Sizing, .non_negative) orelse return null;
+        return read;
+    }
+
+    /// The limit of `fit-content(limit)` when the next token opens one,
+    /// which it reads, or null with nothing read. The inner null is a
+    /// limit that does not read.
+    fn fitContentLimit(v: *Values) ??style.Distance {
+        const token = v.peek() orelse return null;
+        if (token.tag != .function or !tokenizer.eqlKeyword(v.textOf(token), "fit-content(")) return null;
+        v.index += 1;
+        const read = v.mixed(style.Length, .non_negative) orelse return @as(?style.Distance, null);
+        if (!v.isClose()) return @as(?style.Distance, null);
+        return switch (read.length) {
+            .fixed => |px| style.Distance.pixels(px),
+            .percent => |share| .{ .px = read.offset, .percent = share },
+            else => @as(?style.Distance, null),
+        };
     }
 
     fn keyword(v: *Values, T: type, comptime names: []const struct { []const u8, T }) ?T {
@@ -3966,7 +4153,7 @@ const Values = struct {
                 indent.each_line = true;
             } else {
                 if (has_length) return null;
-                indent.length = v.lengthPercentage() orelse return null;
+                indent.length = v.mixedDistance() orelse return null;
                 has_length = true;
             }
         }
@@ -5388,24 +5575,24 @@ const Values = struct {
 
     /// A value of `flex-basis`: `auto`, `content`, or a length or a
     /// percentage that is not negative.
-    fn flexBasis(v: *Values) ?style.Basis {
-        if (v.isKeyword("auto")) return .auto;
-        if (v.isKeyword("content")) return .content;
-        _ = v.next() orelse return null;
-        const numeric = v.numericOf(css_values.Accepts.length_percentage.nonNegative(), null) orelse return null;
-        if (numeric.unit == .percent) return .{ .percent = @floatCast(numeric.value / 100) };
-        return .{ .fixed = @floatCast(numeric.value) };
+    fn flexBasis(v: *Values) ?style.Mixed(style.Basis) {
+        if (v.isKeyword("auto")) return .{ .length = .auto };
+        if (v.isKeyword("content")) return .{ .length = .content };
+        if (v.isKeyword("min-content")) return .{ .length = .min_content };
+        if (v.isKeyword("max-content")) return .{ .length = .max_content };
+        if (v.isKeyword("fit-content")) return .{ .length = .fit_content };
+        return v.mixed(style.Basis, .non_negative);
     }
 
     /// A value of the `flex` shorthand, with what it leaves out as
     /// css-flexbox-1 §flex-common gives it: a factor left out is 1 and a
     /// basis left out is 0. A bare zero after the factors is the basis.
-    fn flex(v: *Values) ?style.Flex {
-        if (v.isKeyword("none")) return if (v.isEnd()) .{} else null;
-        if (v.isKeyword("auto")) return if (v.isEnd()) style.Flex.auto else null;
+    fn flex(v: *Values) ?struct { grow: f32, shrink: f32, basis: style.Mixed(style.Basis) } {
+        if (v.isKeyword("none")) return if (v.isEnd()) .{ .grow = 0, .shrink = 0, .basis = .{ .length = .auto } } else null;
+        if (v.isKeyword("auto")) return if (v.isEnd()) .{ .grow = 1, .shrink = 1, .basis = .{ .length = .auto } } else null;
         var grow: ?f32 = null;
         var shrink: ?f32 = null;
-        var found_basis: ?style.Basis = null;
+        var found_basis: ?style.Mixed(style.Basis) = null;
         // Whether the token before was the grow factor, which a shrink
         // factor must follow.
         var after_grow = false;
@@ -5427,7 +5614,7 @@ const Values = struct {
             after_grow = false;
         }
         if (grow == null and found_basis == null) return null;
-        return .{ .grow = grow orelse 1, .shrink = shrink orelse 1, .basis = found_basis orelse .{ .fixed = 0 } };
+        return .{ .grow = grow orelse 1, .shrink = shrink orelse 1, .basis = found_basis orelse .{ .length = .{ .fixed = 0 } } };
     }
 
     /// A value of `row-gap` or `column-gap`: `normal`, which is 0 outside
@@ -5436,7 +5623,7 @@ const Values = struct {
     /// is not negative.
     fn gapLength(v: *Values) ?style.Distance {
         if (v.isKeyword("normal")) return .{};
-        const gap = v.lengthPercentage() orelse return null;
+        const gap = v.mixedDistance() orelse return null;
         return if (gap.px < 0 or gap.percent < 0) null else gap;
     }
 
@@ -5450,23 +5637,22 @@ const Values = struct {
         return keywordEnum(Alignment, v.textOf(token));
     }
 
-    /// A margin: `auto`, or a length or a percentage of either sign.
-    fn margin(v: *Values) ?style.Length {
-        if (v.isKeyword("auto")) return .auto;
-        _ = v.next() orelse return null;
-        const numeric = v.numericOf(.length_percentage, null) orelse return null;
-        if (numeric.unit == .percent) return .{ .percent = @floatCast(numeric.value / 100) };
-        return .{ .fixed = @floatCast(numeric.value) };
+    /// A margin: `auto`, or a length or a percentage of either sign, or a
+    /// calculation of both.
+    fn margin(v: *Values) ?style.Mixed(style.Length) {
+        if (v.isKeyword("auto")) return .{ .length = .auto };
+        return v.mixed(style.Length, .any);
     }
 
-    /// An inset: `auto`, or a length or a percentage of either sign.
-    fn insetLength(v: *Values) ?style.Length {
+    /// An inset: `auto`, or a length or a percentage of either sign, or a
+    /// calculation of both.
+    fn insetLength(v: *Values) ?style.Mixed(style.Length) {
         return v.margin();
     }
 
     /// 1 to 4 margins, spread over the four sides as `lengths` spreads them.
-    fn margins(v: *Values) ?[4]style.Length {
-        var found: [4]style.Length = undefined;
+    fn margins(v: *Values) ?[4]style.Mixed(style.Length) {
+        var found: [4]style.Mixed(style.Length) = undefined;
         var len: usize = 0;
         while (len < 4 and !v.isEnd()) : (len += 1) found[len] = v.margin() orelse return null;
         return switch (len) {
@@ -5480,32 +5666,37 @@ const Values = struct {
 
     /// A minimum, whose `auto` is the automatic minimum, or a maximum,
     /// whose `none` is no maximum, as a length or a percentage that is not
-    /// negative. The sizes of content read as null.
-    fn sizeLength(v: *Values, bound: enum { minimum, maximum }) ?style.Length {
-        if (v.isKeyword(if (bound == .minimum) "auto" else "none")) return .auto;
-        _ = v.next() orelse return null;
-        const numeric = v.numericOf(css_values.Accepts.length_percentage.nonNegative(), null) orelse return null;
-        if (numeric.unit == .percent) return .{ .percent = @floatCast(numeric.value / 100) };
-        return .{ .fixed = @floatCast(numeric.value) };
+    /// negative, a calculation of both, or a size of content
+    /// (css-sizing-3 §3.2). `fit-content()` with a limit reads as null.
+    fn sizeLength(v: *Values, bound: enum { minimum, maximum }) ?style.Mixed(style.Length) {
+        if (v.isKeyword(if (bound == .minimum) "auto" else "none")) return .{ .length = .auto };
+        if (v.isKeyword("min-content")) return .{ .length = .min_content };
+        if (v.isKeyword("max-content")) return .{ .length = .max_content };
+        if (v.isKeyword("fit-content")) return .{ .length = .fit_content };
+        return v.mixed(style.Length, .non_negative);
     }
 
-    /// A value of `aspect-ratio` as width over height, 0 for `auto`. A
-    /// ratio beside `auto` is the ratio, and a ratio of a zero or an
-    /// infinity is `auto` (css-sizing-4 §aspect-ratio).
-    fn aspectRatio(v: *Values) ?f32 {
+    /// A value of `aspect-ratio` as width over height, 0 for `auto`, and
+    /// whether `auto` came with a ratio. A ratio of a zero or an infinity
+    /// is `auto` (css-sizing-4 §aspect-ratio).
+    fn aspectRatio(v: *Values) ?struct { ratio: f32, is_auto: bool } {
         var ratio: f32 = 0;
         var parts: u2 = 0;
         var has_ratio = false;
+        var is_auto = false;
         while (!v.isEnd()) : (parts += 1) {
             if (parts == 2) return null;
-            if (v.isKeyword("auto")) continue;
+            if (v.isKeyword("auto")) {
+                is_auto = true;
+                continue;
+            }
             if (has_ratio) return null;
             const width = v.number() orelse return null;
             const height: f32 = if (v.isDelim('/')) v.number() orelse return null else 1;
             ratio = if (width == 0 or height == 0 or std.math.isInf(width) or std.math.isInf(height)) 0 else width / height;
             has_ratio = true;
         }
-        return if (parts == 0) null else ratio;
+        return if (parts == 0) null else .{ .ratio = ratio, .is_auto = is_auto };
     }
 
     fn overflow(v: *Values) ?Overflow {
@@ -6185,9 +6376,10 @@ test "a sheet compiled in the compiler equals the same styles written in Zig" {
             .border = .{ .widths = .all(1), .color = .rgba(0xffffff80) },
             .radius = .all(6),
             .width = .{ .percent = 0.5 },
-            // A percent width sets what it adds, as `flex-direction` sets
-            // `reverse`, so that it takes away a sum of a class under it.
-            .width_offset = 0,
+            // A size with no sum sets the group of sums to none, as
+            // `flex-direction` sets `reverse`, so that it takes away a sum
+            // of a class under it.
+            .lengths = @as(?*const style.Lengths, null),
             // So does a gap, whose percentage it sets with its length.
             .gap_percent = 0,
             .line_gap_percent = 0,
@@ -6260,7 +6452,7 @@ test "flex and its longhands set how an item grows and shrinks" {
 
 test "what zui does not map stays in the sheet and is listed" {
     const app = comptime sheet(
-        \\.a { column-count: 2; padding: 1em; width: max-content; gap: 4px; }
+        \\.a { column-count: 2; padding: 1em; width: stretch; gap: 4px; }
         \\.a:hover { padding: 2px }
         \\.list > .item { color: red }
         \\@media (width > 600px) { .a { gap: 8px } }
@@ -6755,31 +6947,98 @@ test "a calculation of a length and a percentage is a size of both, and one that
         \\.d { width: calc((25% - 4px) * 2) } .e { width: min(50%, 20px) }
     );
     try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("a").box.width);
-    try expectSome(f32, 500, app.class("a").box.width_offset);
+    try std.testing.expectEqual(500, lengthsOf(app.class("a").box).width);
     try expectSome(style.Sizing, .{ .percent = 1 }, app.class("a").box.height);
-    try expectSome(f32, -10, app.class("a").box.height_offset);
+    try std.testing.expectEqual(-10, lengthsOf(app.class("a").box).height);
     try expectSome(style.Sizing, .{ .fixed = 15 }, app.class("b").box.width);
-    // A width that is no percent leaves alone what a percent adds, which
-    // it ignores.
-    try std.testing.expectEqual(null, app.class("b").box.width_offset);
+    try std.testing.expectEqual(0, lengthsOf(app.class("b").box).width);
     try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("c").box.width);
-    try expectSome(f32, 0, app.class("c").box.width_offset);
+    try std.testing.expectEqual(0, lengthsOf(app.class("c").box).width);
     try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("d").box.width);
-    try expectSome(f32, -8, app.class("d").box.width_offset);
-    // A later percent takes away what the sum added.
-    try std.testing.expectEqual(0, (style.Box{}).with(app.class("a").box).with(app.class("c").box).width_offset);
+    try std.testing.expectEqual(-8, lengthsOf(app.class("d").box).width);
+    // A later percent takes away what the sum added, in a class and on a
+    // box.
+    try std.testing.expectEqual(0, lengthsOf(app.class("a").with(app.class("c")).box).width);
+    try std.testing.expectEqual(null, (style.Box{}).with(app.class("a").box).with(app.class("c").box).lengths);
     // `min()` of a length and a percentage keeps its tree until layout
     // knows the basis, which zui's field cannot hold.
     try expectReasons(app, &.{.context});
 }
 
 test "a percentage waits for layout where zui's field holds pixels" {
-    // A percentage of `padding` and `border-radius` is of the box's size,
-    // and of `font-size` of the parent's font size, which the class does
-    // not know. `border-width` takes no percentage at all.
+    // A percentage of `border-radius` is of the box's size, and of
+    // `font-size` of the parent's font size, which the class does not
+    // know. `border-width` takes no percentage at all. Padding keeps its
+    // share in the box's lengths.
     const app = comptime sheet(".p { padding: 5%; border-radius: 50%; font-size: 120%; border-width: 5%; width: 25% }");
-    try expectReasons(app, &.{ .context, .context, .context, .value });
+    try expectReasons(app, &.{ .context, .context, .value });
     try expectSome(style.Sizing, .{ .percent = 0.25 }, app.class("p").box.width);
+    try std.testing.expectEqual(geometry.Edges.all(0.05), lengthsOf(app.class("p").box).padding);
+}
+
+test "padding and margins in percent and in sums keep both parts, on each side (CSS 2.2 §8.3 and §8.4)" {
+    const app = comptime sheet(
+        \\.p { padding: 5% 10px calc(2% + 3px) }
+        \\.m { margin: calc(10% + 4px) auto 0 5%; padding-left: 8% }
+        \\.i { position: absolute; inset: calc(50% - 10px) 0 auto calc(20% + 1px) }
+        \\.l { min-width: calc(25% + 5px); max-height: calc(100% - 2em); font-size: 10px }
+        \\.b { flex: 1 1 calc(30% - 14px) }
+        \\.u { padding: 4px; padding: 10% }
+    );
+    try expectReasons(app, &.{});
+    const p = app.class("p").box;
+    try expectSome(geometry.Edges, .{ .top = 0, .right = 10, .bottom = 3, .left = 10 }, p.padding);
+    try std.testing.expectEqual(geometry.Edges{ .top = 0.05, .right = 0, .bottom = 0.02, .left = 0 }, lengthsOf(p).padding);
+    const m = app.class("m").box;
+    try std.testing.expectEqual(style.Length{ .percent = 0.1 }, m.margin.?.top);
+    try std.testing.expectEqual(style.Length.auto, m.margin.?.right);
+    try std.testing.expectEqual(style.Length{ .percent = 0.05 }, m.margin.?.left);
+    try std.testing.expectEqual(4, lengthsOf(m).margin.top);
+    try std.testing.expectEqual(0.08, lengthsOf(m).padding.left);
+    const i = app.class("i").box;
+    try std.testing.expectEqual(style.Length{ .percent = 0.5 }, i.inset.?.?.top);
+    try std.testing.expectEqual(geometry.Edges{ .top = -10, .right = 0, .bottom = 0, .left = 1 }, lengthsOf(i).inset);
+    try expectSome(style.Length, .{ .percent = 0.25 }, app.class("l").box.min_width);
+    try std.testing.expectEqual(5, lengthsOf(app.class("l").box).min_width);
+    try std.testing.expectEqual(-20, lengthsOf(app.class("l").box).max_height);
+    try std.testing.expectEqual(style.Basis{ .percent = 0.3 }, app.class("b").box.flex.?.basis);
+    try std.testing.expectEqual(-14, lengthsOf(app.class("b").box).basis);
+    // A later padding in pixels takes away the share of an earlier one.
+    try expectSome(geometry.Edges, .all(0), app.class("u").box.padding);
+    try std.testing.expectEqual(geometry.Edges.all(0.1), lengthsOf(app.class("u").box).padding);
+}
+
+test "sizes of content, a ratio with auto, and the legacy names of the gaps" {
+    const app = comptime sheet(
+        \\.min { width: min-content; height: max-content }
+        \\.fit { width: fit-content; min-width: min-content; max-width: fit-content }
+        \\.limit { width: fit-content(120px); height: fit-content(50%) }
+        \\.basis { flex-basis: max-content }
+        \\.ratio { aspect-ratio: auto 2 / 1 }
+        \\.plain { aspect-ratio: 3 }
+        \\.gaps { flex-direction: row; grid-gap: 4px 8px }
+        \\.same { flex-direction: row; gap: 4px 8px }
+        \\.legacy { flex-direction: row; grid-row-gap: 6px; grid-column-gap: 2px }
+        \\.longhands { flex-direction: row; row-gap: 6px; column-gap: 2px }
+    );
+    try expectReasons(app, &.{});
+    try expectSome(style.Sizing, .min_content, app.class("min").box.width);
+    try expectSome(style.Sizing, .max_content, app.class("min").box.height);
+    try expectSome(style.Sizing, style.Sizing.fit_content_stretch, app.class("fit").box.width);
+    try expectSome(style.Length, .min_content, app.class("fit").box.min_width);
+    try expectSome(style.Length, .fit_content, app.class("fit").box.max_width);
+    try expectSome(style.Sizing, .{ .fit_content = .{ .px = 120 } }, app.class("limit").box.width);
+    try expectSome(style.Sizing, .{ .fit_content = .{ .percent = 0.5 } }, app.class("limit").box.height);
+    try std.testing.expectEqual(style.Basis.max_content, app.class("basis").box.flex.?.basis);
+    try expectSome(f32, 2, app.class("ratio").box.aspect_ratio);
+    try std.testing.expect(lengthsOf(app.class("ratio").box).is_ratio_auto);
+    try std.testing.expect(!lengthsOf(app.class("plain").box).is_ratio_auto);
+    // A legacy name sets what the property it stands for sets.
+    inline for (.{ .{ "gaps", "same" }, .{ "legacy", "longhands" } }) |names| {
+        try std.testing.expectEqual(app.class(names[1]).box.gap, app.class(names[0]).box.gap);
+        try std.testing.expectEqual(app.class(names[1]).box.line_gap, app.class(names[0]).box.line_gap);
+    }
+    try std.testing.expect(app.class("gaps").box.gap != null);
 }
 
 test "a percentage gap is a share of the content box, along the direction and between lines (css-align-3 §8.1)" {
@@ -6935,8 +7194,10 @@ test "padding's longhands, physical and logical, go over the sides the class set
     try expectSome(geometry.Edges, .{ .top = 2, .bottom = 3 }, app.class("block").box.padding);
     try expectSome(geometry.Edges, .{ .left = 5, .right = 5 }, app.class("inline").box.padding);
     try expectSome(geometry.Edges, .{ .top = 3, .right = 4, .bottom = 2, .left = 1 }, app.class("ends").box.padding);
-    // A percentage is of a size that only layout knows.
-    try expectReasons(app, &.{.context});
+    // A percentage is a share of the containing block's width, which the
+    // box's lengths keep for layout.
+    try expectReasons(app, &.{});
+    try std.testing.expectEqual(geometry.Edges{ .bottom = 0.1 }, lengthsOf(app.class("share").box).padding);
 }
 
 test "a border's sides and their widths, with each side's style and color" {
@@ -7030,7 +7291,8 @@ test "minimums, maximums, aspect-ratio and box-sizing" {
     try expectSome(style.Length, .{ .fixed = 0 }, app.class("b").box.min_width);
     try expectSome(f32, 0, app.class("c").box.aspect_ratio);
     try expectSome(f32, 0, app.class("d").box.aspect_ratio);
-    try expectReasons(app, &.{ .value, .value, .value, .value });
+    try expectSome(style.Length, .min_content, app.class("e").box.min_height);
+    try expectReasons(app, &.{ .value, .value, .value });
 }
 
 test "a grid's templates, auto tracks and gutters compose into its template" {

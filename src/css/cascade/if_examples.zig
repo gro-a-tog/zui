@@ -33,12 +33,12 @@ test "a style() test of if() reads the element's own custom properties" {
         \\.box { width: if(style(--density: compact): 10px; else: 40px); height: if(style(--density): 5px; else: 7px) }
     );
     defer window.deinit();
-    try testing.expectEqual(fixed(10), computed(&window, .named("compact")).width.sizing);
-    try testing.expectEqual(fixed(5), computed(&window, .named("compact")).height.sizing);
-    try testing.expectEqual(fixed(40), computed(&window, .named("roomy")).width.sizing);
-    try testing.expectEqual(fixed(7), computed(&window, .named("roomy")).height.sizing);
+    try testing.expectEqual(fixed(10), computed(&window, .named("compact")).width);
+    try testing.expectEqual(fixed(5), computed(&window, .named("compact")).height);
+    try testing.expectEqual(fixed(40), computed(&window, .named("roomy")).width);
+    try testing.expectEqual(fixed(7), computed(&window, .named("roomy")).height);
     // A custom property inherits, and the test reads the inherited value.
-    try testing.expectEqual(fixed(10), computed(&window, .named("inside")).width.sizing);
+    try testing.expectEqual(fixed(10), computed(&window, .named("inside")).width);
 }
 
 test "a supports() test of if() holds where zui reads the declaration" {
@@ -47,8 +47,8 @@ test "a supports() test of if() holds where zui reads the declaration" {
         \\.box { width: if(supports(display: grid): 30px; else: 5px); height: if(supports(display: no-such-display): 30px; else: 5px) }
     );
     defer window.deinit();
-    try testing.expectEqual(fixed(30), computed(&window, .named("box")).width.sizing);
-    try testing.expectEqual(fixed(5), computed(&window, .named("box")).height.sizing);
+    try testing.expectEqual(fixed(30), computed(&window, .named("box")).width);
+    try testing.expectEqual(fixed(5), computed(&window, .named("box")).height);
 }
 
 test "a media() test of if() follows the window with no body run" {
@@ -64,20 +64,20 @@ test "a media() test of if() follows the window with no body run" {
     defer window.deinit();
     try window.resize(.{ .w = 400, .h = 300 }, 1);
     try window.frame();
-    try testing.expectEqual(fixed(50), computed(&window, .named("direct")).width.sizing);
-    try testing.expectEqual(fixed(50), computed(&window, .named("custom")).width.sizing);
-    try testing.expectEqual(fixed(3), computed(&window, .named("direct")).height.sizing);
+    try testing.expectEqual(fixed(50), computed(&window, .named("direct")).width);
+    try testing.expectEqual(fixed(50), computed(&window, .named("custom")).width);
+    try testing.expectEqual(fixed(3), computed(&window, .named("direct")).height);
 
     try window.resize(.{ .w = 800, .h = 300 }, 1);
     try window.frame();
     try testing.expectEqual(0, window.core.stats.views_rendered);
-    try testing.expectEqual(fixed(100), computed(&window, .named("direct")).width.sizing);
-    try testing.expectEqual(fixed(100), computed(&window, .named("custom")).width.sizing);
+    try testing.expectEqual(fixed(100), computed(&window, .named("direct")).width);
+    try testing.expectEqual(fixed(100), computed(&window, .named("custom")).width);
 
     window.setDesktopPreferences(.{ .color_scheme = .dark });
     try window.frame();
     try testing.expectEqual(0, window.core.stats.views_rendered);
-    try testing.expectEqual(fixed(9), computed(&window, .named("direct")).height.sizing);
+    try testing.expectEqual(fixed(9), computed(&window, .named("direct")).height);
 }
 
 test "a sheet with no if() finds no test" {

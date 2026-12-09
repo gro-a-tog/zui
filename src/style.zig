@@ -53,9 +53,44 @@ pub const Sizing = union(enum) {
     fixed: f32,
     /// A fraction of the parent's content box, from 0 to 1.
     percent: f32,
+    /// Its min-content size: the least its content and padding can take
+    /// without the content running out, as css-sizing-3 §2.1 defines it,
+    /// and down the vertical axis what its content takes. Its parent
+    /// neither grows nor stretches it.
+    min_content,
+    /// Its max-content size: what its content and padding take with no
+    /// line broken that need not be, and down the vertical axis what its
+    /// content takes. Its parent neither grows nor stretches it.
+    max_content,
+    /// CSS's `fit-content(limit)` (css-sizing-3 §3.2): its max-content
+    /// size, no larger than `limit` and no smaller than its min-content
+    /// size. The limit is a length and a share of the parent's content
+    /// box. An infinite length stands for the keyword `fit-content` alone,
+    /// whose limit is the room its parent leaves it, which CSS 2.2 §10.3.5
+    /// calls shrink-to-fit.
+    fit_content: Distance,
 
     pub const auto: Sizing = .{ .fit = .{} };
     pub const fill: Sizing = .{ .grow = 1 };
+
+    /// Its tags, as `std.meta.Tag` gives them. The sizes of content come
+    /// last, from 4 on, so that `Box.isFlexbox` finds one in either of two
+    /// sizes with one test of their tags together.
+    pub const Kind = std.meta.Tag(Sizing);
+    comptime {
+        std.debug.assert(@backingInt(Kind.min_content) == 4 and @backingInt(Kind.max_content) == 5 and @backingInt(Kind.fit_content) == 6);
+    }
+    /// CSS's `fit-content` with no limit of its own.
+    pub const fit_content_stretch: Sizing = .{ .fit_content = .{ .px = std.math.inf(f32) } };
+
+    /// Whether its content alone gives it its size, as css-sizing-3 §3.2
+    /// calls the sizes `min-content`, `max-content` and `fit-content`.
+    pub inline fn isIntrinsic(sizing: Sizing) bool {
+        return switch (sizing) {
+            .min_content, .max_content, .fit_content => true,
+            .fit, .grow, .fixed, .percent => false,
+        };
+    }
 };
 
 /// What box an element makes and how it lays out its children: CSS's
@@ -359,15 +394,104 @@ pub const Length = union(enum) {
     /// A fraction of the parent's content box along the same axis, from 0
     /// to 1. A margin's is of the width, along both axes, as CSS has it.
     percent: f32,
+    /// For a minimum or a maximum alone: the element's min-content size,
+    /// as `Sizing.min_content` is. A margin or an inset never holds it.
+    min_content,
+    /// For a minimum or a maximum alone: its max-content size.
+    max_content,
+    /// For a minimum or a maximum alone: its size under `fit-content`,
+    /// whose limit is the room its parent leaves it.
+    fit_content,
 
     pub const zero: Length = .{ .fixed = 0 };
 
     /// Whether it is a length of zero, fixed or percent.
     pub inline fn isZero(length: Length) bool {
         return switch (length) {
-            .auto => false,
+            .auto, .min_content, .max_content, .fit_content => false,
             .fixed, .percent => |value| value == 0,
         };
+    }
+};
+
+/// A length of a field whose own type holds a length or a percentage, and
+/// what a percentage adds, as css-values-4 §10.9 keeps a mixed
+/// `calc(50% - 20px)` as both: a `percent` of `T` here, with an `offset`
+/// of -20. A style sheet's value comes in as one, and its field and the
+/// group `Lengths` take the two parts apart.
+pub fn Mixed(comptime T: type) type {
+    return struct {
+        length: T,
+        /// The logical pixels that a `percent` adds to its fraction. Any
+        /// other length ignores it.
+        offset: f32 = 0,
+    };
+}
+
+/// What an element's lengths hold past what their own fields have room
+/// for: the length that each percentage adds, as css-values-4 §10.9 keeps
+/// `calc(50% - 20px)` as a length and a percentage that layout adds once it
+/// knows the box, and the share of the padding that is a percentage. Few
+/// elements declare any of it, so a box holds it out of line, behind
+/// `Box.lengths`, as "How zui stores them" in
+/// `docs/research/css-engine.md` designs, and an element that declares
+/// none carries eight bytes for it.
+///
+/// Each offset adds to a field that is a `percent` and to nothing else, and
+/// a sum is never below zero where the field's own length cannot be.
+pub const Lengths = struct {
+    /// What a `percent` width and height add.
+    width: f32 = 0,
+    height: f32 = 0,
+    /// What each side of a `percent` margin adds.
+    margin: geometry.Edges = .{},
+    /// What each `percent` inset adds.
+    inset: geometry.Edges = .{},
+    /// What a `percent` minimum or maximum adds.
+    min_width: f32 = 0,
+    max_width: f32 = 0,
+    min_height: f32 = 0,
+    max_height: f32 = 0,
+    /// What a `percent` flex basis adds.
+    basis: f32 = 0,
+    /// The share of the containing block's width that each side of the
+    /// padding adds to its length in `Box.padding`, along both axes, as CSS
+    /// 2.2 §8.4 resolves a percentage of padding. Layout resolves it once
+    /// its parent's width is final, and while it measures content, as
+    /// WebKit does, it adds nothing.
+    padding: geometry.Edges = .{},
+    /// Whether `aspect_ratio` came with `auto`, as `aspect-ratio: auto 2/1`
+    /// declares it: the ratio is then of the content box, whatever
+    /// `box_sizing` says, and a picture's own ratio wins over it
+    /// (css-sizing-4 §5.1).
+    is_ratio_auto: bool = false,
+
+    /// Whether any side of the padding has a share. Not inline, since
+    /// `Tape.Flexbox.init` calls it from `Ui.open`, and each inline call
+    /// there spends a branch of the compile-time quota of the body that
+    /// opens the element.
+    pub fn hasPaddingShare(lengths: *const Lengths) bool {
+        return !std.meta.eql(lengths.padding, geometry.Edges{});
+    }
+
+    /// Whether `partial`, a class whose fields hold no sum, leaves each
+    /// sum of `lengths` in place: it sets no field whose sum `lengths`
+    /// holds. A merge at run time keeps no new group, so a class that
+    /// sets such a field takes the whole group away.
+    pub fn isLeftBy(lengths: *const Lengths, partial: Partial(Box)) bool {
+        const none: geometry.Edges = .{};
+        if (lengths.width != 0 and partial.width != null) return false;
+        if (lengths.height != 0 and partial.height != null) return false;
+        if (!std.meta.eql(lengths.margin, none) and partial.margin != null) return false;
+        if (!std.meta.eql(lengths.inset, none) and partial.inset != null) return false;
+        if (!std.meta.eql(lengths.padding, none) and partial.padding != null) return false;
+        if (lengths.min_width != 0 and partial.min_width != null) return false;
+        if (lengths.max_width != 0 and partial.max_width != null) return false;
+        if (lengths.min_height != 0 and partial.min_height != null) return false;
+        if (lengths.max_height != 0 and partial.max_height != null) return false;
+        if (lengths.basis != 0 and partial.flex != null) return false;
+        if (lengths.is_ratio_auto and partial.aspect_ratio != null) return false;
+        return true;
     }
 };
 
@@ -534,6 +658,12 @@ pub const Basis = union(enum) {
     fixed: f32,
     /// A fraction of the parent's content box, from 0 to 1.
     percent: f32,
+    /// Its min-content size, max-content size or fit-content size along
+    /// the direction, as css-flexbox-1 §7.2 takes a `<'width'>` for a
+    /// basis.
+    min_content,
+    max_content,
+    fit_content,
 };
 
 /// How a child grows into free space along its parent's direction and
@@ -1554,16 +1684,13 @@ pub const Box = struct {
     /// The floats before it that it goes below: CSS's `clear`.
     clear: Clear = .none,
 
-    /// The length, in logical pixels, that a `percent` width adds to its
-    /// fraction of the parent's content box, as CSS computes
-    /// `calc(50% - 20px)`: css-values-4 §calc-computed-value keeps such a
-    /// length-percentage as both, and layout adds them once it knows the
-    /// box, never giving a size below zero. A width that is not a percent
-    /// ignores it. The two come last, so that the fields before them keep
-    /// their places.
-    width_offset: f32 = 0,
-    /// The same for a `percent` height.
-    height_offset: f32 = 0,
+    /// What its lengths hold past their own fields: what a percentage of
+    /// its width, height, margins, insets, limits and basis adds, as CSS
+    /// computes `calc(50% - 20px)`, and the shares of its padding, or null
+    /// for none. A pointer to a constant, as `transition` is, which must
+    /// outlive the frame's layout. It comes last, so that the fields
+    /// before it keep their places.
+    lengths: ?*const Lengths = null,
     /// The fraction of its content box along the direction that `gap`
     /// adds, and across it that `line_gap` adds, as css-align-3 §8.1
     /// resolves a percentage gap: `gap: 5%` is a `gap` of 0 and a
@@ -1624,26 +1751,26 @@ pub const Box = struct {
 
     /// The fields that a sheet read at run time sets, and the parts of the
     /// border, which it sets one by one, in the order of the bits of
-    /// `Attached`. The fields of one entry share a bit, as `width_offset`
-    /// holds a part of the width.
+    /// `Attached`. The fields of one entry share a bit, as `clip` and
+    /// `scroll` hold parts of one property.
     ///
     /// A field that holds an optional, such as `shadow` or `grid`, has no
     /// entry: any value but null is one the element set, so it holds over a
     /// sheet's rule with no bit, and null leaves it to the sheet. Without
     /// them the set fits in the box's spare bytes.
     pub const attachable = [_][]const []const u8{
-        &.{"direction"},                 &.{"align_main"},       &.{"align_cross"},      &.{ "width", "width_offset" },
-        &.{ "height", "height_offset" }, &.{"padding"},          &.{"gap"},              &.{"line_gap"},
-        &.{"reverse"},                   &.{"wrap"},             &.{"align_content"},    &.{"align_self"},
-        &.{"flex"},                      &.{"order"},            &.{"margin"},           &.{"min_width"},
-        &.{"max_width"},                 &.{"min_height"},       &.{"max_height"},       &.{"aspect_ratio"},
-        &.{"box_sizing"},                &.{"justify_self"},     &.{"background"},       &.{"border.widths"},
-        &.{"border.color"},              &.{"border.styles"},    &.{"border.colors"},    &.{"radius"},
-        &.{"opacity"},                   &.{"backgrounds"},      &.{"filter"},           &.{"backdrop_filter"},
-        &.{"blend"},                     &.{"transform_origin"}, &.{"transform_style"},  &.{"perspective_origin"},
-        &.{"backface_visibility"},       &.{"cursor"},           &.{ "clip", "scroll" }, &.{"display"},
-        &.{"position"},                  &.{"float"},            &.{"clear"},            &.{"table_layout"},
-        &.{"border_collapse"},           &.{"border_spacing"},   &.{"vertical_align"},
+        &.{"direction"},           &.{"align_main"},       &.{"align_cross"},      &.{"width"},
+        &.{"height"},              &.{"padding"},          &.{"gap"},              &.{"line_gap"},
+        &.{"reverse"},             &.{"wrap"},             &.{"align_content"},    &.{"align_self"},
+        &.{"flex"},                &.{"order"},            &.{"margin"},           &.{"min_width"},
+        &.{"max_width"},           &.{"min_height"},       &.{"max_height"},       &.{"aspect_ratio"},
+        &.{"box_sizing"},          &.{"justify_self"},     &.{"background"},       &.{"border.widths"},
+        &.{"border.color"},        &.{"border.styles"},    &.{"border.colors"},    &.{"radius"},
+        &.{"opacity"},             &.{"backgrounds"},      &.{"filter"},           &.{"backdrop_filter"},
+        &.{"blend"},               &.{"transform_origin"}, &.{"transform_style"},  &.{"perspective_origin"},
+        &.{"backface_visibility"}, &.{"cursor"},           &.{ "clip", "scroll" }, &.{"display"},
+        &.{"position"},            &.{"float"},            &.{"clear"},            &.{"table_layout"},
+        &.{"border_collapse"},     &.{"border_spacing"},   &.{"vertical_align"},
     };
 
     /// The bit of `attached` that stands for `path`, a field of the box or
@@ -1690,8 +1817,10 @@ pub const Box = struct {
     /// Whether the element declares anything past rows and columns, which
     /// is whether the tape keeps a `Tape.Flexbox` for it. Baselines are
     /// part of flexbox, though `align_cross` is in every layout, and so are
-    /// a `display` other than zui's default, a float, a clear, the length a
-    /// percent size adds, a span, which no sheet can give a cell whose
+    /// a `display` other than zui's default, a float, a clear, what its
+    /// lengths hold past their fields, a size of content, which layout
+    /// lays out by flexbox's code, a clip, which takes away an item's
+    /// automatic minimum, a span, which no sheet can give a cell whose
     /// `display` a sheet sets, and a `caption_side` or `empty_cells`, which
     /// the elements inside take. Every field that `Tape.Flexbox.init`
     /// reads is here, the table's and `vertical_align` too, since a sheet
@@ -1704,7 +1833,15 @@ pub const Box = struct {
             box.align_self != .auto or box.flex.grow != 0 or box.flex.shrink != 0 or box.flex.basis != .auto or
             box.order != 0 or !box.margin.isZero() or box.min_width != .auto or box.max_width != .auto or
             box.min_height != .auto or box.max_height != .auto or box.aspect_ratio != 0 or box.box_sizing != .border_box or
-            box.float != .none or box.clear != .none or box.width_offset != 0 or box.height_offset != 0 or
+            box.float != .none or box.clear != .none or box.lengths != null or box.clip or
+            // A size of content in either size: its tag is 4 to 6, as
+            // `Sizing.Kind` says, and every other tag is below 4, so the two
+            // tags together reach 4 exactly when one does. One test, where a
+            // test of each made a frame of the benchmark's grid cost more,
+            // and no call, since `Ui.open` runs this at compile time for a
+            // box known then, and each call there counts against the
+            // caller's branch quota.
+            (@backingInt(@as(Sizing.Kind, box.width)) | @backingInt(@as(Sizing.Kind, box.height))) >= @backingInt(Sizing.Kind.min_content) or
             box.gap_percent != 0 or box.line_gap_percent != 0 or
             box.column_span != 1 or box.row_span != 1 or box.caption_side != null or box.empty_cells != null or
             box.table_layout != .auto or box.border_collapse != .separate or !std.meta.eql(box.border_spacing, BorderSpacing{}) or
@@ -1793,6 +1930,11 @@ pub const Box = struct {
     pub inline fn with(box: Box, partial: Partial(Box)) Box {
         @setEvalBranchQuota(walk_quota * 4 * @typeInfo(Box).@"struct".field_names.len);
         var result = overlay(Box, box, partial);
+        // A class with no sums keeps the element's where it sets none of
+        // their fields.
+        if (partial.lengths) |over| if (over == null) if (box.lengths) |own| if (own.isLeftBy(partial)) {
+            result.lengths = own;
+        };
         var attached = box.attached;
         inline for (@typeInfo(Box).@"struct".field_names, @typeInfo(Box).@"struct".field_types) |name, Field| {
             if (comptime Field == Border) {

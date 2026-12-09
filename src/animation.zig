@@ -2509,8 +2509,8 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             const index = tape.decorOf(node) orelse return false;
             tape.decors.items[index].opacity = std.math.clamp(v[0], 0, 1);
         },
-        .width => layout.width = sizingOf(shown),
-        .height => layout.height = sizingOf(shown),
+        .width => layout.width = shownSizing(tape, node, shown),
+        .height => layout.height = shownSizing(tape, node, shown),
         .padding => layout.padding = plus(paint.border_widths, edgesOf(v)),
         .gap => layout.gap = v[0],
         .border_widths => {
@@ -2663,7 +2663,26 @@ fn sizingShown(sizing: style.Sizing) Shown {
         .percent => |fraction| .{ .vector = numbers(1, .{fraction}).vector, .class = .percent },
         .fit => |bounds| .{ .vector = numbers(3, .{ 0, bounds.min, bounds.max }).vector, .class = .discrete },
         .grow => |weight| .{ .vector = numbers(2, .{ 1, weight }).vector, .class = .discrete },
+        .min_content => .{ .vector = numbers(1, .{2}).vector, .class = .discrete },
+        .max_content => .{ .vector = numbers(1, .{3}).vector, .class = .discrete },
+        .fit_content => |limit| .{ .vector = numbers(3, .{ 4, limit.px, limit.percent }).vector, .class = .discrete },
     };
+}
+
+/// The size `shown` gives element `node` of `tape`. A keyframe may show a
+/// size of content, which a discrete value takes halfway, and layout sizes
+/// one only by flexbox's code, which an element with a flexbox record takes:
+/// one with none, which no body and no sheet gave such a size, shows
+/// `auto`, as the rows and columns of layout.zig need.
+fn shownSizing(tape: *const Tape, node: u32, shown: Shown) style.Sizing {
+    const sizing = sizingOf(shown);
+    if (!sizing.isIntrinsic()) return sizing;
+    const has_record = std.sort.binarySearch(Tape.Flexbox, tape.flexboxes.items, node, struct {
+        fn order(key: u32, record: Tape.Flexbox) std.math.Order {
+            return std.math.order(key, record.node);
+        }
+    }.order) != null;
+    return if (has_record) sizing else .auto;
 }
 
 fn sizingOf(shown: Shown) style.Sizing {
@@ -2671,7 +2690,16 @@ fn sizingOf(shown: Shown) style.Sizing {
     return switch (shown.class) {
         .fixed, .number => .{ .fixed = @max(v[0], 0) },
         .percent => .{ .percent = @max(v[0], 0) },
-        .discrete => if (v[0] == 0) .{ .fit = .{ .min = v[1], .max = v[2] } } else .{ .grow = v[1] },
+        .discrete => if (v[0] == 0)
+            .{ .fit = .{ .min = v[1], .max = v[2] } }
+        else if (v[0] == 1)
+            .{ .grow = v[1] }
+        else if (v[0] == 2)
+            .min_content
+        else if (v[0] == 3)
+            .max_content
+        else
+            .{ .fit_content = .{ .px = v[1], .percent = v[2] } },
     };
 }
 
@@ -2710,13 +2738,17 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property) Shown {
 }
 
 /// A length as CSS interpolates a `<length-percentage>`: its pixels and its
-/// fraction of the parent, each on its own, with `auto` or `none` as a value
-/// that does not move.
+/// fraction of the parent, each on its own, with `auto`, `none` and a size
+/// of content as values that do not move. Those take minus infinity for
+/// their pixels and a second number of their own.
 fn lengthShown(length: style.Length) Shown {
     return switch (length) {
         .auto => .{ .vector = numbers(2, .{ -std.math.inf(f32), 0 }).vector, .class = .discrete },
         .fixed => |px| numbers(2, .{ px, 0 }),
         .percent => |fraction| numbers(2, .{ 0, fraction }),
+        .min_content => .{ .vector = numbers(2, .{ -std.math.inf(f32), 1 }).vector, .class = .discrete },
+        .max_content => .{ .vector = numbers(2, .{ -std.math.inf(f32), 2 }).vector, .class = .discrete },
+        .fit_content => .{ .vector = numbers(2, .{ -std.math.inf(f32), 3 }).vector, .class = .discrete },
     };
 }
 
@@ -2726,7 +2758,9 @@ fn lengthShown(length: style.Length) Shown {
 fn lengthOf(vector: Vector, comptime at: usize) style.Length {
     const px = vector[at];
     const fraction = vector[at + 1];
-    if (px == -std.math.inf(f32)) return .auto;
+    if (px == -std.math.inf(f32)) {
+        return if (fraction == 1) .min_content else if (fraction == 2) .max_content else if (fraction == 3) .fit_content else .auto;
+    }
     if (fraction == 0) return .{ .fixed = px };
     if (px == 0) return .{ .percent = fraction };
     return if (@abs(px) >= @abs(fraction) * 100) .{ .fixed = px } else .{ .percent = fraction };
@@ -3352,6 +3386,29 @@ test "a sheet's keyframes, paused part of the way in by a negative delay, show t
     try testing.expectEqual(Color.rgb(0x800080), (try sheetedSwatch(driver)).record.color);
     try testing.expectEqual(@as(f32, 150), (try sheetedSwatch(driver)).rect.w);
     try testing.expect(!driver.window.hasFrameTimers());
+}
+
+test "a size limit of content or auto moves as a discrete value and reads back as itself" {
+    inline for (.{ style.Length.auto, style.Length.min_content, style.Length.max_content, style.Length.fit_content }) |length| {
+        const shown = lengthShown(length);
+        try testing.expectEqual(Shown.Class.discrete, shown.class);
+        try testing.expectEqual(length, lengthOf(shown.vector, 0));
+    }
+}
+
+test "a sheet's keyframe that shows a size of content gives an element with no flexbox record auto" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    // A quarter of the way in, the width, which is discrete here, shows its
+    // first keyframe, on a swatch whose own fixed width gives it no flexbox
+    // record. The rows and columns that lay it out take no size of content.
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\@keyframes size { from { width: min-content; } to { width: 300px; } }
+        \\.swatch { height: 50px; width: 10px; animation: size 4s linear -1s paused; }
+    });
+    try testing.expectEqual(@as(f32, 0), (try sheetedSwatch(driver)).rect.w);
 }
 
 /// A transition of the text color alone, in a second, at an even pace.

@@ -146,8 +146,8 @@ test "viewport lengths are of the window, and a resize computes them again with 
     try expectNear(64, inherited(&window, .named("vw")).size);
     // zui's window shows and hides no interface, so the small, large and
     // dynamic viewports are one.
-    try testing.expectEqual(style.Sizing{ .fixed = 600 }, vw.height.sizing);
-    try testing.expectEqual(style.Sizing{ .fixed = 80 }, vw.width.sizing);
+    try testing.expectEqual(style.Sizing{ .fixed = 600 }, vw.height);
+    try testing.expectEqual(style.Sizing{ .fixed = 80 }, vw.width);
     try testing.expectEqual(style.Length{ .fixed = 80 }, vw.min_width);
     try testing.expectEqual(Edges.symmetric(6, 70), vw.padding);
     try expectNear(70, vw.row_gap.px);
@@ -179,8 +179,8 @@ test "the root's font size of 100vw / 35 fits 35em across the window (css-values
     defer window.deinit();
     try expectNear(800.0 / 35.0, inherited(&window, .named("root")).size);
     const line = computed(&window, .named("line"));
-    try expectNear(800, line.width.sizing.fixed);
-    try expectNear(800, line.height.sizing.fixed);
+    try expectNear(800, line.width.fixed);
+    try expectNear(800, line.height.fixed);
 }
 
 test "a negative math function clamps to the range of where it is used, and a negative literal is invalid (css-values-4 example 30)" {
@@ -196,10 +196,10 @@ test "a negative math function clamps to the range of where it is used, and a ne
     ;
     var window = try open(&root, sheet);
     defer window.deinit();
-    try testing.expectEqual(style.Sizing{ .fixed = 0 }, computed(&window, .named("a")).width.sizing);
-    try testing.expectEqual(style.Sizing{ .fixed = 0 }, computed(&window, .named("b")).width.sizing);
+    try testing.expectEqual(style.Sizing{ .fixed = 0 }, computed(&window, .named("a")).width);
+    try testing.expectEqual(style.Sizing{ .fixed = 0 }, computed(&window, .named("b")).width);
     // The literal drops its declaration, and the one before stands.
-    try testing.expectEqual(style.Sizing{ .fixed = 7 }, computed(&window, .named("c")).width.sizing);
+    try testing.expectEqual(style.Sizing{ .fixed = 7 }, computed(&window, .named("c")).width);
 
     const app = comptime classes_compiled.sheet(sheet);
     try testing.expectEqual(style.Sizing{ .fixed = 0 }, app.class("a").box.width.?);
@@ -223,8 +223,8 @@ test "calc() follows precedence, and custom properties build a calculation piece
     );
     defer window.deinit();
     const box = computed(&window, .named("box"));
-    try expectNear(1.0 / 3.0, box.width.sizing.percent);
-    try expectNear(1.0 / 3.0 / (16.0 / 9.0), box.height.sizing.percent);
+    try expectNear(1.0 / 3.0, box.width.percent);
+    try expectNear(1.0 / 3.0 / (16.0 / 9.0), box.height.percent);
     const math = computed(&window, .named("math"));
     try testing.expectEqual(14, math.flex_grow);
     try testing.expectEqual(20, math.flex_shrink);
@@ -256,7 +256,7 @@ test "round(), mod(), rem(), pow(), hypot() and log() compute as their examples 
         \\.log { flex-grow: log(1000, 10); flex-shrink: log(8, 2) }
     );
     defer window.deinit();
-    try testing.expectEqual(style.Sizing{ .fixed = 150 }, computed(&window, .named("round")).width.sizing);
+    try testing.expectEqual(style.Sizing{ .fixed = 150 }, computed(&window, .named("round")).width);
     const mod = computed(&window, .named("mod"));
     try testing.expectEqual(style.Length{ .fixed = 3 }, mod.margin_top);
     try testing.expectEqual(style.Length{ .fixed = -3 }, mod.margin_right);
@@ -289,7 +289,7 @@ test "a font size's percentage and em compute to pixels, and so does calc() of e
     );
     defer window.deinit();
     try expectNear(32, inherited(&window, .named("percent")).size);
-    try testing.expectEqual(style.Sizing{ .fixed = 21 }, computed(&window, .named("width")).width.sizing);
+    try testing.expectEqual(style.Sizing{ .fixed = 21 }, computed(&window, .named("width")).width);
     try testing.expectEqual(Edges.symmetric(52, 50), computed(&window, .named("sum")).padding);
 }
 
@@ -333,13 +333,13 @@ test "a percentage and auto compute as themselves, and layout gives their used v
         \\.inside { width: 134px; height: 176px }
     );
     defer window.deinit();
-    try testing.expectEqual(style.Sizing{ .percent = 0.8 }, computed(&window, .named("percent")).width.sizing);
+    try testing.expectEqual(style.Sizing{ .percent = 0.8 }, computed(&window, .named("percent")).width);
     // The rectangle holds the actual value, 354.2 snapped to a pixel.
     try expectNear(354, examples.rect(&window, .named("percent")).w);
-    try testing.expectEqual(style.Sizing.auto, computed(&window, .named("auto")).width.sizing);
+    try testing.expectEqual(style.Sizing.auto, computed(&window, .named("auto")).width);
     try expectNear(134, examples.rect(&window, .named("auto")).w);
     try expectNear(176, examples.rect(&window, .named("auto")).h);
-    try testing.expectEqual(style.Sizing.auto, computed(&window, .named("none")).width.sizing);
+    try testing.expectEqual(style.Sizing.auto, computed(&window, .named("none")).width);
 }
 
 test "a percentage in top is of the containing block's height (css-values-4 example 44)" {
@@ -348,7 +348,7 @@ test "a percentage in top is of the containing block's height (css-values-4 exam
     } };
     var window = try open(&root, ".block { position: relative; width: 300px; height: 200px } .abs { position: absolute; top: 10%; width: 10px; height: 10px }");
     defer window.deinit();
-    try testing.expectEqual(style.Length{ .percent = 0.1 }, computed(&window, .named("abs")).rare(.placement).inset_top);
+    try testing.expectEqual(style.Length{ .percent = 0.1 }, computed(&window, .named("abs")).rare(.placement).inset_top.length);
     try expectNear(20, examples.rect(&window, .named("abs")).y);
 }
 
@@ -366,17 +366,17 @@ test "a length and a percentage of a box in one calculation are a size that layo
     );
     defer window.deinit();
     // `calc(500px + 50%)` in a block 1000 wide is 1000 wide.
-    try testing.expectEqual(@import("Style.zig").Size{ .sizing = .{ .percent = 0.5 }, .offset = 500 }, computed(&window, .named("a")).width);
+    try testing.expectEqual(@import("Style.zig").Size{ .sizing = .{ .percent = 0.5 }, .offset = 500 }, computed(&window, .named("a")).get(.width).extent);
     try expectNear(1000, examples.rect(&window, .named("a")).w);
     // The element's font size makes the em pixels, and the sum keeps its
     // percentage for layout.
-    try testing.expectEqual(@import("Style.zig").Size{ .sizing = .{ .percent = 0.5 }, .offset = -32 }, computed(&window, .named("b")).width);
+    try testing.expectEqual(@import("Style.zig").Size{ .sizing = .{ .percent = 0.5 }, .offset = -32 }, computed(&window, .named("b")).get(.width).extent);
     try expectNear(468, examples.rect(&window, .named("b")).w);
     // Layout puts edges on whole pixels.
     try testing.expectApproxEqAbs(1000.0 / 3.0 - 22, examples.rect(&window, .named("c")).w, 0.5);
     // The element's own width wins over a normal rule, as a style
     // attribute does.
-    try testing.expectEqual(@import("Style.zig").Size{ .sizing = .{ .fixed = 9 } }, computed(&window, .named("own")).width);
+    try testing.expectEqual(@import("Style.zig").Size{ .sizing = .{ .fixed = 9 } }, computed(&window, .named("own")).get(.width).extent);
 }
 
 test "a sum of a length and a percentage resolves along a row, across it, in a block, as a height and on an absolute box" {

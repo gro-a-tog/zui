@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* css-flexbox-1 §4.5: a flex item whose minimum along the main axis is
+   auto shrinks no smaller than its content, unless its size is smaller,
+   it scrolls, or it declares a minimum of its own. Two items with a basis
+   of 150px share a row 200px wide, each holding a box 120px wide; down a
+   column 60px high, two with a basis of 50px each hold a box 40px high.
+   Across a row 20px high, an item that stretches and declares a minimum
+   of 0 takes the line's height, below the box 28px high that it holds. */
+.page { width: 400px; height: 300px; padding: 10px; gap: 10px; }
+.row { flex-direction: row; width: 200px; height: 30px; background-color: #e5e7eb; }
+.item { flex-shrink: 1; flex-basis: 150px; background-color: #3b82f6; border-right: 2px solid #1e3a8a; }
+.wide { width: 120px; height: 20px; background-color: #93c5fd; }
+.zero { min-width: 0; }
+.scroll { overflow: hidden; }
+.sized { width: 90px; }
+.column { width: 60px; height: 60px; background-color: #fde68a; }
+.down { flex-shrink: 1; flex-basis: 50px; background-color: #22c55e; border-bottom: 2px solid #14532d; }
+.tall { width: 30px; height: 40px; background-color: #86efac; }
+.cross { flex-direction: row; width: 200px; height: 20px; align-items: stretch; background-color: #e5e7eb; }
+.free { width: 60px; min-height: 0; background-color: #f97316; }
+.high { width: 30px; height: 28px; background-color: #fdba74; }
+</style>
+<div class="page">
+  <div class="row"><div class="item"><div class="wide"></div></div><div class="item"><div class="wide"></div></div></div>
+  <div class="row"><div class="item zero"><div class="wide"></div></div><div class="item zero"><div class="wide"></div></div></div>
+  <div class="row"><div class="item scroll"><div class="wide"></div></div><div class="item scroll"><div class="wide"></div></div></div>
+  <div class="row"><div class="item sized"><div class="wide"></div></div><div class="item"><div class="wide"></div></div></div>
+  <div class="cross"><div class="free"><div class="high"></div></div></div>
+  <div class="column"><div class="down"><div class="tall"></div></div><div class="down"><div class="tall"></div></div></div>
+</div>

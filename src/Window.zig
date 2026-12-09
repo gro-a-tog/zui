@@ -1528,9 +1528,18 @@ fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
         layouts.padding = .{};
         layouts.scroll = .none;
         nodes.items(.paint)[slot] = .{ .background = .transparent, .border_color = .transparent, .border_widths = .{}, .radius = .{} };
-        var stand: Tape.Flexbox = if (view_tape.flexboxes.items.len != 0 and view_tape.flexboxes.items[0].node == 0) view_tape.flexboxes.items[0] else .{ .node = 0 };
+        const own: ?*const Tape.Flexbox = if (view_tape.flexboxes.items.len != 0 and view_tape.flexboxes.items[0].node == 0) &view_tape.flexboxes.items[0] else null;
+        var stand: Tape.Flexbox = if (own) |element| element.* else .{ .node = 0 };
         stand.node = slot;
         stand.display = .contents;
+        // The element's lengths name a place in its own tape. The slot's
+        // place, when it has one, takes what they hold, and a slot with
+        // none, which this cannot give one, takes no sums.
+        stand.lengths = record.lengths;
+        if (record.lengths != Tape.Flexbox.none) {
+            const lengths = if (own) |element| view_tape.lengthsOf(element) else null;
+            tape.layout_scratch.?.lengths.items[record.lengths] = if (lengths) |held| held.* else .{};
+        } else stand.has_padding_share = false;
         if (first.width == .grow) growStandIn(nodes.items(.layout)[nodes.items(.parent)[slot]].direction, layouts, &stand);
         record.* = stand;
         const marks = &views.items(.dirty)[child];

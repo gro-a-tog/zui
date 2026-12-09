@@ -87,16 +87,46 @@ pub const Length = union(enum) {
     fixed: f32,
     /// A fraction from 0 to 1 of the length CSS resolves it against.
     percent: f32,
+    /// A fraction and a length added to it, as css-values-4 §10.9 keeps
+    /// `calc(50% - 20px)`.
+    mixed: Mixed,
+    /// For an item's size and its limits alone: its min-content size, its
+    /// max-content size, and its max-content size no larger than its area
+    /// and no smaller than its min-content size (css-sizing-3 §3.2).
+    min_content,
+    max_content,
+    fit_content,
 
     pub const zero: Length = .{ .fixed = 0 };
 
-    /// Its length against `basis`, or null where it is `auto` or a fraction
-    /// of a length that is not known.
+    /// A fraction of a length and what it adds.
+    pub const Mixed = struct { percent: f32, px: f32 };
+
+    /// Its length against `basis`, or null where it is `auto`, a size of
+    /// content, or a fraction of a length that is not known.
     fn resolve(length: Length, basis: ?f32) ?f32 {
         return switch (length) {
-            .auto => null,
+            .auto, .min_content, .max_content, .fit_content => null,
             .fixed => |value| value,
             .percent => |fraction| if (basis) |known| fraction * known else null,
+            .mixed => |mixed| if (basis) |known| mixed.percent * known + mixed.px else null,
+        };
+    }
+
+    /// Whether it holds a fraction of the length it resolves against.
+    fn isShare(length: Length) bool {
+        return length == .percent or length == .mixed;
+    }
+
+    /// What a size of content comes to for an item whose min-content and
+    /// max-content sizes are `content`, in an area that leaves it `room`,
+    /// or null for any other length.
+    fn ofContent(length: Length, content: [2]f32, room: f32) ?f32 {
+        return switch (length) {
+            .min_content => content[0],
+            .max_content => content[1],
+            .fit_content => @min(content[1], @max(content[0], room)),
+            .auto, .fixed, .percent, .mixed => null,
         };
     }
 };
@@ -2013,15 +2043,22 @@ pub const Layout = struct {
     fn contributions(axis: Axis, item: *const Item, placed: *const Placed, automatic: f32) Contribution {
         const index = @backingInt(axis);
         const margins = marginSum(axis, item, placed, true) + placed.extra[index][0] + placed.extra[index][1];
-        const preferred = item.size(axis).resolve(null);
-        const least = item.minimum(axis).resolve(0) orelse 0;
-        const most = item.maximum(axis).resolve(null) orelse inf;
-        const min_content = clampSize(preferred orelse placed.content[index][0], least, most) + margins;
-        const max_content = clampSize(preferred orelse placed.content[index][1], least, most) + margins;
+        const content = placed.content[index];
+        // A size of content contributes as such under either constraint,
+        // and `fit-content` as `auto` does.
+        const preferred = item.size(axis).resolve(null) orelse switch (item.size(axis)) {
+            .min_content => content[0],
+            .max_content => content[1],
+            else => null,
+        };
+        const least = item.minimum(axis).resolve(0) orelse item.minimum(axis).ofContent(content, content[1]) orelse 0;
+        const most = item.maximum(axis).resolve(null) orelse item.maximum(axis).ofContent(content, content[1]) orelse inf;
+        const min_content = clampSize(preferred orelse content[0], least, most) + margins;
+        const max_content = clampSize(preferred orelse content[1], least, most) + margins;
         const minimum = if (preferred != null)
             min_content
         else switch (item.minimum(axis)) {
-            .fixed, .percent => least + margins,
+            .fixed, .percent, .mixed, .min_content, .max_content, .fit_content => least + margins,
             .auto => automatic + margins,
         };
         return .{ .minimum = minimum, .min_content = min_content, .max_content = max_content };
@@ -2737,17 +2774,19 @@ pub const Layout = struct {
         const alignment = item.alignment(axis, template);
         const room = area - before - after;
 
+        const content = placed.content[index];
         const least = switch (item.minimum(axis)) {
-            .fixed, .percent => item.minimum(axis).resolve(area).?,
+            .fixed, .percent, .mixed => item.minimum(axis).resolve(area).?,
+            .min_content, .max_content, .fit_content => item.minimum(axis).ofContent(content, room).?,
             // Only a percent size or maximum, or a percent margin inside
             // fixed tracks, make it depend on the area.
-            .auto => if (item.size(axis) == .percent or item.maximum(axis) == .percent or hasPercentMargin(item, axis))
+            .auto => if (item.size(axis).isShare() or item.maximum(axis).isShare() or hasPercentMargin(item, axis))
                 layout.automaticMinimum(axis, item, placed, area)
             else
                 placed.automatic[index],
         };
-        const most = item.maximum(axis).resolve(area) orelse inf;
-        const preferred = item.size(axis).resolve(area) orelse
+        const most = item.maximum(axis).resolve(area) orelse item.maximum(axis).ofContent(content, room) orelse inf;
+        const preferred = item.size(axis).resolve(area) orelse item.size(axis).ofContent(content, room) orelse
             if (alignment == .stretch and !is_auto_margin)
                 room
             else
@@ -2781,7 +2820,7 @@ pub const Layout = struct {
 /// Whether a track size, a `fit-content()` limit or the gap along `axis`
 /// is a percent, which resolves only once the container's size is known.
 fn hasPercent(template: *const Template, axis: Axis) bool {
-    if (template.gap(axis) == .percent) return true;
+    if (template.gap(axis).isShare()) return true;
     for (template.autoTracks(axis)) |size| {
         if (isPercent(size)) return true;
     }
@@ -2799,7 +2838,7 @@ fn isPercent(size: TrackSize) bool {
     return switch (size) {
         .breadth => |breadth| breadth == .percent,
         .range => |range| range.min == .percent or range.max == .percent,
-        .fit_content => |limit| limit == .percent,
+        .fit_content => |limit| limit.isShare(),
     };
 }
 
@@ -2814,12 +2853,13 @@ fn isPlain(item: *const Item, axis: Axis, template: *const Template) bool {
 fn isZero(length: Length) bool {
     return switch (length) {
         .fixed, .percent => |value| value == 0,
-        .auto => false,
+        .mixed => |mixed| mixed.percent == 0 and mixed.px == 0,
+        .auto, .min_content, .max_content, .fit_content => false,
     };
 }
 
 fn hasPercentMargin(item: *const Item, axis: Axis) bool {
-    return item.margin.start(axis) == .percent or item.margin.end(axis) == .percent;
+    return item.margin.start(axis).isShare() or item.margin.end(axis).isShare();
 }
 
 /// How many items after item `index`, a subgrid, are its own and theirs.
@@ -3036,7 +3076,8 @@ fn hashLength(hasher: *std.hash.Wyhash, length: Length) void {
     hasher.update(&.{@backingInt(length)});
     switch (length) {
         .fixed, .percent => |value| hasher.update(std.mem.asBytes(&value)),
-        .auto => {},
+        .mixed => |mixed| hasher.update(std.mem.asBytes(&[2]f32{ mixed.percent, mixed.px })),
+        .auto, .min_content, .max_content, .fit_content => {},
     }
 }
 

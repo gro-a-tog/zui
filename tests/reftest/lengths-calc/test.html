@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* css-values-4 §10.9: a calc() of a length and a percentage keeps both,
+   and each resolves against the basis of its property: margins against
+   the containing block's width, insets against its width or height,
+   limits and flex-basis against the container, a grid item's against its
+   area. The page's content box is 380px wide. */
+.page { width: 400px; height: 300px; padding: 10px; gap: 8px; }
+.margin { width: 100px; height: 16px; margin-left: calc(10% + 12px); background-color: #3b82f6; }
+.min { width: 10px; height: 16px; min-width: calc(25% + 5px); background-color: #22c55e; }
+.max { width: 300px; height: 16px; max-width: calc(50% - 40px); background-color: #ef4444; }
+.row { flex-direction: row; width: 100%; height: 20px; background-color: #e5e7eb; }
+.basis { flex-basis: calc(30% - 14px); height: 20px; background-color: #f59e0b; }
+.rest { flex-basis: calc(20% + 4px); height: 20px; margin-left: calc(5% - 9px); background-color: #0ea5e9; }
+.pos { position: relative; width: 380px; height: 40px; background-color: #f3f4f6; }
+.abs { position: absolute; left: calc(20% + 4px); top: calc(50% - 10px); width: 30px; height: 20px; background-color: #8b5cf6; }
+.end { position: absolute; right: calc(10% - 8px); bottom: calc(25% - 6px); width: 20px; height: 20px; background-color: #14b8a6; }
+.grid { display: grid; grid-template-columns: 200px 180px; width: 380px; height: 40px; background-color: #fde68a; }
+.item { width: calc(50% + 10px); margin-left: calc(10% - 5px); height: 20px; background-color: #ec4899; }
+.tall { height: calc(50% + 6px); width: 30px; background-color: #84cc16; }
+</style>
+<div class="page">
+  <div class="margin"></div>
+  <div class="min"></div>
+  <div class="max"></div>
+  <div class="row"><div class="basis"></div><div class="rest"></div></div>
+  <div class="pos"><div class="abs"></div><div class="end"></div></div>
+  <div class="grid"><div class="item"></div><div class="tall"></div></div>
+</div>

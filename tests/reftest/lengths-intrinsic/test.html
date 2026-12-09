@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* css-sizing-3 §3.2: min-content, max-content and fit-content as a
+   width and as its limits, of a row that wraps three boxes 40, 60 and
+   80px wide with gaps of 4px: its min-content width is 80px, its
+   max-content width 188px. In a block a width of auto fills, so each
+   keyword shows, and fit-content takes the 150px a narrow block leaves
+   it; in a flex row and in a grid it is the item's size, and in a column
+   of the grid 180px wide fit-content takes the column. WebKitGTK 2.54
+   reads fit-content(120px) as a width as nothing, so no row here holds
+   it, and zui's tests check it. */
+.page { width: 400px; height: 300px; padding: 10px; gap: 6px; }
+.block { display: block; width: 380px; background-color: #f3f4f6; }
+.wrap { flex-direction: row; flex-wrap: wrap; gap: 4px; background-color: #d1d5db; margin-bottom: 4px; }
+.a { width: 40px; height: 10px; background-color: #3b82f6; }
+.b { width: 60px; height: 10px; background-color: #22c55e; }
+.c { width: 80px; height: 10px; background-color: #ef4444; }
+.min { width: min-content; }
+.max { width: max-content; }
+.fit { width: fit-content; }
+.floor { width: 10px; min-width: min-content; }
+.ceiling { width: 300px; max-width: max-content; }
+.narrow { display: block; width: 150px; background-color: #f3f4f6; }
+.flexrow { flex-direction: row; width: 380px; gap: 8px; align-items: flex-start; background-color: #fde68a; }
+.grid { display: grid; grid-template-columns: 200px 180px; align-items: start; width: 380px; background-color: #e9d5ff; }
+</style>
+<div class="page">
+  <div class="block">
+    <div class="wrap min"><div class="a"></div><div class="b"></div><div class="c"></div></div>
+    <div class="wrap max"><div class="a"></div><div class="b"></div><div class="c"></div></div>
+    <div class="wrap fit"><div class="a"></div><div class="b"></div><div class="c"></div></div>
+    <div class="wrap floor"><div class="a"></div><div class="b"></div><div class="c"></div></div>
+    <div class="wrap ceiling"><div class="a"></div><div class="b"></div><div class="c"></div></div>
+  </div>
+  <div class="narrow">
+    <div class="wrap fit"><div class="a"></div><div class="b"></div><div class="c"></div></div>
+  </div>
+  <div class="flexrow">
+    <div class="wrap min"><div class="a"></div><div class="b"></div><div class="c"></div></div>
+    <div class="wrap fit"><div class="a"></div><div class="b"></div><div class="c"></div></div>
+  </div>
+  <div class="grid">
+    <div class="wrap min"><div class="a"></div><div class="b"></div><div class="c"></div></div>
+    <div class="wrap fit"><div class="a"></div><div class="b"></div><div class="c"></div></div>
+  </div>
+</div>

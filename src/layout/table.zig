@@ -1791,14 +1791,14 @@ pub const Source = struct {
         return switch (source.layouts[n].width) {
             .fixed => |length| .{ .fixed = length + extraOf(source, n, .horizontal) },
             .percent => |fraction| .{ .percent = fraction },
-            .fit, .grow => .auto,
+            .fit, .grow, .min_content, .max_content, .fit_content => .auto,
         };
     }
 
     fn heightOf(source: Source, n: usize) ?f32 {
         return switch (source.layouts[n].height) {
             .fixed => |length| length + extraOf(source, n, .vertical),
-            .fit, .grow, .percent => null,
+            .fit, .grow, .percent, .min_content, .max_content, .fit_content => null,
         };
     }
 

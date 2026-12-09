@@ -1479,8 +1479,11 @@ fn imageBox(box: style.Box, w: f32, h: f32) style.Box {
     switch (box.width) {
         .fit => |limits| sized.width = .{ .fixed = std.math.clamp(switch (box.height) {
             .fixed => |length| @max(length - extra_h, 0) * w / h,
-            .fit, .grow, .percent => w,
+            .fit, .grow, .percent, .min_content, .max_content, .fit_content => w,
         } + extra_w, limits.min, limits.max) },
+        // A picture's min-content and max-content widths are its natural
+        // width (css-sizing-3 §5.1).
+        .min_content, .max_content, .fit_content => sized.width = .{ .fixed = w + extra_w },
         .fixed => |length| if (box.height == .fit) {
             const limits = box.height.fit;
             sized.height = .{ .fixed = std.math.clamp(@max(length - extra_w, 0) * h / w + extra_h, limits.min, limits.max) };
@@ -1492,7 +1495,7 @@ fn imageBox(box: style.Box, w: f32, h: f32) style.Box {
             sized.box_sizing = .content_box;
         },
     }
-    if (box.width == .fit and box.height == .fit) {
+    if ((box.width == .fit or box.width.isIntrinsic()) and box.height == .fit) {
         const limits = box.height.fit;
         sized.height = .{ .fixed = std.math.clamp(h + extra_h, limits.min, limits.max) };
     }
@@ -2632,7 +2635,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box, payload: u32) Al
     if (kind == .box or kind == .slot) if (!box.attached.eql(.empty)) try ui.appendAttached(index, box.attached);
     if (box.isClip()) try ui.appendClip(index, key, box.scroll);
     if (box.hasDecor()) try ui.appendDecor(.init(index, box));
-    if (box.isFlexbox()) try ui.appendFlexbox(.init(index, box));
+    if (box.isFlexbox()) try ui.appendFlexbox(.init(index, box), box.lengths);
     if (box.isGrid()) try ui.appendGrid(.init(index, box));
     if (box.hasTransform()) try ui.appendTransform(.init(index, box));
     if (box.isPositioned()) try ui.appendPosition(.init(index, box), box.dismiss, box.autofocus);
@@ -2647,12 +2650,12 @@ noinline fn appendAttached(ui: *Ui, index: u32, fields: style.Box.Attached) Allo
     try ui.tape.declareAttached(ui.core.gpa, index, fields);
 }
 
-/// Keeps what an element declared of flexbox. Out of line for the reason
-/// `appendTarget` is.
-noinline fn appendFlexbox(ui: *Ui, flexbox: Tape.Flexbox) Allocator.Error!void {
+/// Keeps what an element declared of flexbox, with what its lengths hold
+/// past their fields. Out of line for the reason `appendTarget` is.
+noinline fn appendFlexbox(ui: *Ui, flexbox: Tape.Flexbox, lengths: ?*const style.Lengths) Allocator.Error!void {
     // An event pass lays nothing out.
     if (ui.mode == .event) return;
-    try ui.tape.appendFlexbox(ui.core.gpa, flexbox);
+    try ui.tape.appendFlexbox(ui.core.gpa, flexbox, lengths);
 }
 
 /// Keeps what an element declared of CSS grid. Out of line for the reason

@@ -46,8 +46,26 @@ pub fn lookup(raw: []const u8) ?Name {
     }
     const key: []const u8 = buffer[0..len];
     const index = std.sort.binarySearch([]const u8, &names, key, orderName) orelse return null;
+    inline for (aliases) |alias| {
+        if (index == comptime indexOf(alias[0])) return @fromBackingInt(@as(u16, comptime indexOf(alias[1])));
+    }
     return @fromBackingInt(@intCast(index));
 }
+
+/// The place of `name` in `names`, which holds it.
+fn indexOf(comptime name: []const u8) usize {
+    @setEvalBranchQuota(100_000);
+    return std.sort.binarySearch([]const u8, &names, name, orderName).?;
+}
+
+/// The legacy names that css-align-3 §8.3 keeps for the gaps, each with
+/// the property it is an alias of, which a declaration that names it
+/// names instead, as CSS parses a legacy name alias.
+const aliases = [_]struct { []const u8, []const u8 }{
+    .{ "grid-column-gap", "column-gap" },
+    .{ "grid-gap", "gap" },
+    .{ "grid-row-gap", "row-gap" },
+};
 
 fn orderName(key: []const u8, name: []const u8) std.math.Order {
     return std.mem.order(u8, key, name);
@@ -382,12 +400,15 @@ pub fn mapping(name: Name) ?*const Mapping {
     return null;
 }
 
-/// The properties CSS defines that zui does not map yet, sorted.
-pub const unmapped: [names.len - mapped.len][]const u8 = list: {
+/// The properties CSS defines that zui does not map yet, sorted. A legacy
+/// name is in neither list, since `lookup` gives the property it is an
+/// alias of.
+pub const unmapped: [names.len - mapped.len - aliases.len][]const u8 = list: {
     @setEvalBranchQuota(1_000_000);
-    var result: [names.len - mapped.len][]const u8 = undefined;
+    var result: [names.len - mapped.len - aliases.len][]const u8 = undefined;
     var len: usize = 0;
     for (names) |name| {
+        if (isAlias(name)) continue;
         for (mapped) |entry| {
             if (std.mem.eql(u8, entry.property, name)) break;
         } else {
@@ -398,6 +419,13 @@ pub const unmapped: [names.len - mapped.len][]const u8 = list: {
     break :list result;
 };
 
+fn isAlias(name: []const u8) bool {
+    for (aliases) |alias| {
+        if (std.mem.eql(u8, name, alias[0])) return true;
+    }
+    return false;
+}
+
 test lookup {
     try std.testing.expectEqualStrings("padding", lookup("padding").?.text().?);
     try std.testing.expectEqualStrings("grid-template-areas", lookup("GRID-template-areas").?.text().?);
@@ -405,11 +433,19 @@ test lookup {
     try std.testing.expectEqual(Name.custom, lookup("--accent"));
     try std.testing.expectEqual(Name.vendor, lookup("-webkit-appearance"));
     try std.testing.expectEqual(null, lookup("colour"));
+    // A legacy name is the property it is an alias of.
+    try std.testing.expectEqualStrings("gap", lookup("grid-gap").?.text().?);
+    try std.testing.expectEqualStrings("row-gap", lookup("Grid-Row-Gap").?.text().?);
+    try std.testing.expectEqualStrings("column-gap", lookup("grid-column-gap").?.text().?);
 }
 
 test "every mapped property is a CSS property, and the lists split them" {
     for (mapped) |entry| try std.testing.expect(lookup(entry.property) != null);
-    try std.testing.expectEqual(names.len, mapped.len + unmapped.len);
+    try std.testing.expectEqual(names.len, mapped.len + unmapped.len + aliases.len);
+    for (aliases) |alias| {
+        try std.testing.expect(std.sort.binarySearch([]const u8, &names, alias[0], orderName) != null);
+        try std.testing.expect(mapping(lookup(alias[1]).?) != null);
+    }
     try std.testing.expect(mapping(lookup("column-count").?) == null);
     try std.testing.expectEqualStrings("table_layout", mapping(lookup("table-layout").?).?.fields[0]);
     try std.testing.expectEqualStrings("float", mapping(lookup("float").?).?.fields[0]);
