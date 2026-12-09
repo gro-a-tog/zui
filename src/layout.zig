@@ -2176,6 +2176,9 @@ fn Pass(
         /// so a child whose width its content gives grows by as much.
         fn resolvePadding(pass: Self, n: usize, inner: f32) void {
             const columns = pass.columns;
+            // A grid item's padding is of its area, which `gridArrange`
+            // knows.
+            if (gridded and columns.isGridRoot(n)) return;
             var c = n + 1;
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 const index = columns.flexbox[c];
@@ -2683,6 +2686,32 @@ fn Pass(
                         target.h = rect.h;
                     },
                 }
+            }
+            if (flexible and axis == .horizontal and pass.has_padding_share) {
+                @branchHint(.unlikely);
+                pass.resolveGridPadding(parts);
+            }
+        }
+
+        /// Gives each item of a grid whose padding has a share of its
+        /// containing block's width that share of its area's width, since
+        /// a grid item's containing block is its area (css-grid-2 §5.2,
+        /// CSS 2.2 §8.4), and makes one whose content sizes it larger by
+        /// as much, as `resolvePadding` does in any other container.
+        fn resolveGridPadding(pass: Self, parts: GridParts) void {
+            const columns = pass.columns;
+            for (parts.nodes, parts.items, 0..) |node, *item, index| {
+                const at = columns.flexbox[node];
+                if (at == Tape.RareLayout.none) continue;
+                const flexbox = &columns.rare_layouts[at];
+                if (!flexbox.has_padding_share) continue;
+                const added = sharesOf(columns.lengthsOf(flexbox).padding, parts.layout.areaWidth(index));
+                const layout = &columns.layout[node];
+                // A grid laid out across again finds its shares in place.
+                layout.padding = addEdges(subtractEdges(layout.padding, flexbox.padding_added), added);
+                const grown = (added.left + added.right) - (flexbox.padding_added.left + flexbox.padding_added.right);
+                flexbox.padding_added = added;
+                if (item.isContentSized(.horizontal, parts.template)) columns.rect[node].w += grown;
             }
         }
 
@@ -4291,14 +4320,14 @@ fn gridLength(length: style.Length, offset: f32, extra: f32) css_grid.Length {
         .percent => |fraction| if (offset + extra == 0) .{ .percent = fraction } else .{ .mixed = .{ .percent = fraction, .px = offset + extra } },
         .min_content => .min_content,
         .max_content => .max_content,
-        .fit_content => .fit_content,
+        .fit_content => css_grid.Length.fit_content_stretch,
     };
 }
 
 /// An item's size along `axis` and its limits from zui's sizing: `fit`
 /// is `auto` within its own limits, `grow` is `auto`, which the grid
 /// stretches, `fixed` and `percent` are lengths, and a size of content is
-/// one. A `fit-content` limit of its own is the area's here.
+/// one, `fit-content(L)` with its limit of the area.
 fn gridSizing(comptime axis: Axis, layout: *const Tape.Layout, flexbox: *const Tape.RareLayout, lengths: *const style.Lengths, extra: f32, size: *css_grid.Length, least: *css_grid.Length, most: *css_grid.Length) void {
     const sizing = axis.sizing(layout);
     size.* = switch (sizing) {
@@ -4307,7 +4336,7 @@ fn gridSizing(comptime axis: Axis, layout: *const Tape.Layout, flexbox: *const T
         .percent => |fraction| gridLength(.{ .percent = fraction }, axis.offset(lengths), extra),
         .min_content => .min_content,
         .max_content => .max_content,
-        .fit_content => .fit_content,
+        .fit_content => |limit| .{ .fit_content = .{ .percent = limit.percent, .px = limit.px + extra } },
     };
     least.* = gridLength(axis.minimum(flexbox), axis.minimumOffset(lengths), extra);
     most.* = gridLength(axis.maximum(flexbox), axis.maximumOffset(lengths), extra);
@@ -6529,5 +6558,31 @@ test "a grid lays its items out inside its border and its padding" {
         .{ .x = 0, .y = 0, .w = 100, .h = 40 },
         .{ .x = 10, .y = 10, .w = 50, .h = 20 },
         .{ .x = 60, .y = 10, .w = 26, .h = 20 },
+    }, tape);
+}
+
+test "a grid item's fit-content(L) takes its own limit, and a share of its padding is of its area (css-sizing-3 §3.2, css-grid-2 §5.2)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const template: css_grid.Template = .{ .columns = &.{ .{ .track = .fixed(100) }, .{ .track = .fixed(200) } }, .justify_items = .start, .align_items = .start };
+    const root = try appendGridded(&tape, .box, null, .{ .width = .{ .fixed = 300 }, .grid = &template });
+    // Boxes 40 and 30 wide that wrap: 40 at the least and 70 at the most,
+    // in an area 100 wide that a limit of 60 cuts to 60.
+    const limited = try appendGridded(&tape, .box, root, .{ .direction = .row, .wrap = .wrap, .width = .{ .fit_content = .{ .px = 60 } } });
+    _ = try appendGridded(&tape, .box, limited, fixed(40, 10));
+    _ = try appendGridded(&tape, .box, limited, fixed(30, 10));
+    // 10% of its area's 200 on the left, not of the grid's 300.
+    const padded = try appendGridded(&tape, .box, root, .{ .lengths = &.{ .padding = .{ .left = 0.1 } } });
+    _ = try appendGridded(&tape, .box, padded, fixed(20, 10));
+
+    for (0..2) |_| _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 300, .h = 20 },
+        .{ .x = 0, .y = 0, .w = 60, .h = 20 },
+        .{ .x = 0, .y = 0, .w = 40, .h = 10 },
+        .{ .x = 0, .y = 10, .w = 30, .h = 10 },
+        .{ .x = 100, .y = 0, .w = 40, .h = 10 },
+        .{ .x = 120, .y = 0, .w = 20, .h = 10 },
     }, tape);
 }
