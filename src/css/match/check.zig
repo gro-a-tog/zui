@@ -114,14 +114,26 @@ pub const Context = struct {
 
     /// Whether the selector of entry `entry` with the last part of its
     /// subject compound left out, a pseudo-element, matches `element`.
+    /// An entry inside `@scope` matches under each scoping root that
+    /// `element` is in the scope of, as `scopedMatch` matches it.
     fn matchesWithoutLast(context: *Context, entry: u32, element: tree.Element) bool {
         const filed = context.index.entries[entry];
+        const complex = context.index.complexes[filed.selector];
+        if (filed.requires.count() != 0) context.deferred = .{ .element = element, .compound = context.index.compounds[complex.compounds.end - 1].start };
+        defer context.deferred = null;
+        const in_scope = context.index.scopeOf(filed.rule);
+        if (in_scope != Index.none) return context.scopedMatch(filed, in_scope, element) != null;
+        return context.matchesSubjectWithoutLast(filed, element);
+    }
+
+    /// Whether the selector of `filed` with the last part of its subject
+    /// compound left out matches `element`, with the user action
+    /// pseudo-classes that `deferred` names left to the cascade.
+    fn matchesSubjectWithoutLast(context: *Context, filed: Index.Entry, element: tree.Element) bool {
         const complex = context.index.complexes[filed.selector];
         const at = complex.compounds.end - 1;
         var subject = context.index.compounds[at];
         subject.end -= 1;
-        if (filed.requires.count() != 0) context.deferred = .{ .element = element, .compound = subject.start };
-        defer context.deferred = null;
         const scope: Scope = .{ .rule = filed.rule, .anchor = null };
         if (!context.matchesCompound(subject, element, scope)) return false;
         const left: ?u32 = if (at > complex.compounds.start) at - 1 else null;
@@ -175,10 +187,14 @@ pub const Context = struct {
     /// Matches entry `filed` of the `@scope` at `in_scope` against
     /// `element` under each scoping root that `element` is in the scope
     /// of, nearest first, and returns how far up the first it matches
-    /// under stands.
+    /// under stands. An entry that ends with a pseudo-element matches
+    /// `element`, the element its box or its line belongs to, by its
+    /// selector without that last part.
     fn scopedMatch(context: *Context, filed: Index.Entry, in_scope: u32, element: tree.Element) ?u32 {
         const around = context.scope_root;
         defer context.scope_root = around;
+        const complex = context.index.complexes[filed.selector];
+        const is_pseudo = complex.generates != null or complex.typographic != null;
         var steps: u32 = 0;
         var at: ?tree.Element = element;
         while (at) |root| : ({
@@ -187,7 +203,8 @@ pub const Context = struct {
         }) {
             if (!context.isInScope(in_scope, root, element)) continue;
             context.scope_root = root;
-            if (context.matchesComplex(filed.selector, element, .{ .rule = filed.rule, .anchor = null })) return steps;
+            const is_matched = if (is_pseudo) context.matchesSubjectWithoutLast(filed, element) else context.matchesComplex(filed.selector, element, .{ .rule = filed.rule, .anchor = null });
+            if (is_matched) return steps;
         }
         return null;
     }

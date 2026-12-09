@@ -1422,7 +1422,13 @@ fn appendImage(ui: *Ui, source: images.Source, box: style.Box, look: images.Look
     if (ui.mode == .render) {
         if (!sized.hasDecor()) try ui.appendDecor(.init(element.index, sized));
         const decors = ui.tape.decors.items;
-        decors[decors.len - 1].image = .{ .picture = index, .fit = look.fit, .position = look.position, .tint = look.tint };
+        decors[decors.len - 1].image = .{
+            .picture = index,
+            .fit = look.fit,
+            .position = look.position,
+            .tint = look.tint,
+            .left = .{ .width = box.width == .fit or box.width.isIntrinsic(), .height = box.height == .fit or box.height.isIntrinsic() },
+        };
     }
     return .shown;
 }
@@ -1469,7 +1475,7 @@ fn appendPath(ui: *Ui, drawn: paths.Path, box: style.Box, look: paths.Look) Allo
 
 /// `box` with the sides it leaves to its content sized by a picture of
 /// `w` by `h` texels, as `image` says.
-fn imageBox(box: style.Box, w: f32, h: f32) style.Box {
+pub fn imageBox(box: style.Box, w: f32, h: f32) style.Box {
     var sized = box;
     const insets = box.insets();
     const is_content_box = box.box_sizing == .content_box;

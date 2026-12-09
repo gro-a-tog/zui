@@ -883,10 +883,11 @@ fn placeOut(
     }
 
     const placed = scratch.part.nodes.items(.rect)[0];
-    const static = staticPosition(scratch, tape, n, parent, content, .{
+    var static = staticPosition(scratch, tape, n, parent, content, .{
         .w = placed.w + (margin_left orelse 0) + (margin_right orelse 0),
         .h = placed.h + (margin_top orelse 0) + (margin_bottom orelse 0),
     }, left == null and right == null, top == null and bottom == null);
+    if (Tape.generatedOf(nodes, n) == .marker) static.y = markerTop(scratch, tape, context, n, parent, margin_top orelse 0) orelse static.y;
     const is_wide = declared_width == .fixed or declared_width == .percent or declared_width.isIntrinsic();
     const is_high = declared_height == .fixed or declared_height == .percent or declared_height.isIntrinsic();
     const x = cb.x + placeAlong(cb.w, left, right, is_wide, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true);
@@ -1020,6 +1021,40 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, n: u32, space: layout.Space) 
     const low_x = @round(x * scale) / scale;
     const low_y = @round(y * scale) / scale;
     rects[n] = .{ .x = low_x, .y = low_y, .w = @round((x + w) * scale) / scale - low_x, .h = @round((y + h) * scale) / scale - low_y };
+}
+
+/// Where the margin box of the outside marker `n` of list item `item`
+/// stands so that the first baseline of its text is the item's: that of
+/// the first text in flow inside the item, the first line box of a
+/// paragraph or the first row of a text, as WebKit puts an outside marker
+/// on the first line box of its item (css-lists-3 §3.4). The marker's part
+/// is laid out, and `margin_top` is its top margin. Null when the item
+/// holds no text in flow, or `context` gives no baseline for it.
+fn markerTop(scratch: *const Scratch, tape: *const Tape, context: anytype, n: u32, item: u32, margin_top: f32) ?f32 {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const ends = nodes.items(.end);
+    const rects = nodes.items(.rect);
+    const layouts = nodes.items(.layout);
+    const part = scratch.part.nodes.slice();
+    if (part.len < 2 or part.items(.kind)[1] != .text) return null;
+    const own = part.items(.rect)[1];
+    const own_line = layout.leafBaselines(context, @fromBackingInt(n + 1), own.w) orelse return null;
+    const below_top = own.y - part.items(.rect)[0].y + part.items(.layout)[1].padding.top + own_line.first;
+    var c = item + 1;
+    while (c < ends[item]) {
+        if (c == n or scratch.positionOf(c).isOutOfFlow() or scratch.isHidden(ends, c) or isFloating(tape, c)) {
+            c = ends[c];
+            continue;
+        }
+        if (kinds[c] == .text) {
+            const padding = layouts[c].padding;
+            const line = layout.leafBaselines(context, @fromBackingInt(c), rects[c].w - padding.left - padding.right) orelse return null;
+            return rects[c].y + padding.top + line.first - below_top - margin_top;
+        }
+        c += 1;
+    }
+    return null;
 }
 
 /// The static position of element `n`, out of flow, whose margin box is

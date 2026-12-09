@@ -298,6 +298,85 @@ pub const FirstLetter = struct {
     }
 };
 
+/// The triangle WebKitGTK 2.54 draws for a disclosure marker. Its
+/// `RenderListMarker` draws the marker's text, the glyph that
+/// `CSSRegisteredCounterStyle` gives `disclosure-closed` (U+25B6) or
+/// `disclosure-open` (U+25BC) and a space, in the `system-ui` font. On the
+/// machines the reference pages run on that font is Liberation Sans, which
+/// has U+25BC and the space, and U+25B6 falls back to DejaVu Sans. The
+/// numbers are those glyphs' outlines and advances, in units of
+/// `Disclosure.em` of the font size, from the start of the marker's text on
+/// its baseline, with y upward.
+pub const Disclosure = struct {
+    advance: f32,
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+    /// Whether the triangle points down, its top edge flat. A closed one
+    /// points along the line, its left edge flat.
+    is_open: bool,
+
+    pub const em: f32 = 2048;
+    /// The advance of Liberation Sans's space, which follows the glyph.
+    pub const space: f32 = 569;
+
+    pub const closed: Disclosure = .{ .advance = 1575, .left = 6, .right = 1569, .top = 1316, .bottom = -252, .is_open = false };
+    pub const open: Disclosure = .{ .advance = 2027, .left = 414, .right = 1612, .top = 1171, .bottom = -27, .is_open = true };
+
+    pub fn of(shape: Tape.Bullet.Shape) ?Disclosure {
+        return switch (shape) {
+            .disclosure_open => open,
+            .disclosure_closed => closed,
+            .disc, .circle, .square => null,
+        };
+    }
+
+    /// How far the marker's text, the glyph and the space, advances its
+    /// line, for a font of `size`, in the units of `size`.
+    pub fn width(disclosure: Disclosure, size: f32) f32 {
+        return (disclosure.advance + space) * size / em;
+    }
+};
+
+/// The glyphs of an inside marker of `shape`, as `shaped` gives its text,
+/// with the advances of what WebKitGTK 2.54 draws in their place, written
+/// to `buffer`, or `shaped` when it has more glyphs than `buffer` holds.
+/// The text of a disclosure marker advances as its glyph and Liberation
+/// Sans's space do, and a bullet's as WebKit's `RenderListMarker` makes an
+/// inside bullet's box: the ascent of its font in whole pixels, `ascent`,
+/// with no room after it. The first glyph takes the shape's advance and the
+/// last the space's, and those between none, so the text takes the width
+/// whatever font shaped it. `size` and `ascent` are in device pixels.
+pub fn markerGlyphs(buffer: []text.ShapedGlyph, shaped: []const text.ShapedGlyph, shape: Tape.Bullet.Shape, size: f32, ascent: f32) []const text.ShapedGlyph {
+    if (shaped.len == 0 or shaped.len > buffer.len) return shaped;
+    const glyphs = buffer[0..shaped.len];
+    @memcpy(glyphs, shaped);
+    for (glyphs) |*glyph| glyph.advance = 0;
+    if (Disclosure.of(shape)) |disclosure| {
+        glyphs[0].advance = disclosure.advance * size / Disclosure.em;
+        glyphs[glyphs.len - 1].advance += Disclosure.space * size / Disclosure.em;
+    } else {
+        glyphs[0].advance = ascent;
+    }
+    var pen: f32 = 0;
+    for (glyphs) |*glyph| {
+        glyph.x = pen;
+        glyph.y = 0;
+        pen += glyph.advance;
+    }
+    return glyphs;
+}
+
+/// The shape of the bullet whose text is element `n`, when `bullets` has
+/// one.
+pub fn bulletOf(bullets: []const Tape.Bullet, n: u32) ?Tape.Bullet.Shape {
+    for (bullets) |bullet| {
+        if (bullet.node == n) return bullet.shape;
+    }
+    return null;
+}
+
 /// What a sheet gives the first line and the first letter of one paragraph,
 /// as the cascade computed them.
 pub const Firsts = struct {
@@ -3041,4 +3120,74 @@ test "a paragraph in a view that positions an element lays out and paints its ru
     try testing.expectEqual(12, glyphs.len);
     try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 8, .h = 12 }, glyphs[6]);
     try testing.expectEqual(Rect{ .x = 48, .y = 16, .w = 8, .h = 12 }, glyphs[11]);
+}
+
+/// Three list items whose markers stand inside them, a disc, a closed
+/// disclosure triangle and an open one.
+const InsideMarkers = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *InsideMarkers, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill });
+        defer ui.close(page);
+        inline for (.{ "disc", "closed", "open" }) |name| {
+            const p = ui.openParagraph(.{ .id = .named(name), .classes = comptime &.{ .fromName("li"), .fromName(name) } }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("item", .{});
+        }
+    }
+};
+
+test "an inside marker drawn as a shape takes the width WebKit gives it, and a disclosure marker draws its triangle (css-counter-styles-3 §6.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, InsideMarkers, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet =
+        \\.li { display: list-item; list-style-position: inside; font-size: 16px; color: #102030 }
+        \\.disc { list-style-type: disc }
+        \\.closed { list-style-type: disclosure-closed }
+        \\.open { list-style-type: disclosure-open }
+    });
+    defer window.deinit();
+    try window.frame();
+    // The test font's ascent is 12 pixels at 16px, and each of its glyphs
+    // advances 8, so the text of each marker, a glyph and a space, would
+    // take 16. A box's edges stand on whole pixels.
+    const widths: [3]f32 = .{ 12, Disclosure.closed.width(16), Disclosure.open.width(16) };
+    const nodes = window.core.views.items(.tape)[Core.root].nodes.slice();
+    var item: usize = 0;
+    for (0..nodes.len) |n| {
+        if (Tape.generatedOf(nodes, @intCast(n)) != .marker) continue;
+        try testing.expectEqual(@round(widths[item]), nodes.items(.rect)[n].w);
+        item += 1;
+    }
+    try testing.expectEqual(3, item);
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    // The marker's own glyphs give way to its shape, so each item shows
+    // the four glyphs of its word, after the marker, in whole pixels.
+    try testing.expectEqual(12, glyphs.len);
+    for (widths, 0..) |width, at| try testing.expectEqual(@floor(width), glyphs[4 * at].x);
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var triangles: std.ArrayList(scene.Record) = .empty;
+    defer triangles.deinit(testing.allocator);
+    for (records) |record| {
+        if (record.kind == .quad and record.page != 0) try triangles.append(testing.allocator, record);
+    }
+    try testing.expectEqual(2, triangles.items.len);
+    const unit: f32 = 16 / Disclosure.em;
+    // The closed one stands at the start of the second line, whose
+    // baseline is 12 below its top at 16, and its box reaches as far
+    // again past its point.
+    const closed = triangles.items[0];
+    try testing.expectEqual(0b1001_1001, closed.padding);
+    try testing.expectEqual(geometry.Color.rgb(0x102030), closed.border_color);
+    try testing.expectApproxEqAbs(6 * unit, closed.rect.x, 0.01);
+    try testing.expectApproxEqAbs(28 - 1316 * unit, closed.rect.y, 0.01);
+    try testing.expectApproxEqAbs(2 * 1563 * unit, closed.rect.w, 0.01);
+    try testing.expectApproxEqAbs(1568 * unit, closed.rect.h, 0.01);
+    const open = triangles.items[1];
+    try testing.expectEqual(0b0011, open.padding);
+    try testing.expectApproxEqAbs(414 * unit, open.rect.x, 0.01);
+    try testing.expectApproxEqAbs(44 - 1171 * unit, open.rect.y, 0.01);
+    try testing.expectApproxEqAbs(1198 * unit, open.rect.w, 0.01);
+    try testing.expectApproxEqAbs(2 * 1198 * unit, open.rect.h, 0.01);
 }

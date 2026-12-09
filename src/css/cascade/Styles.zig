@@ -134,6 +134,7 @@ const system_colors = @import("../system_colors.zig");
 const css_color = @import("../color.zig");
 const geometry = @import("../../geometry.zig");
 const hit = @import("../../hit.zig");
+const images = @import("../../image.zig");
 const inherit = @import("../../inherit.zig");
 const position = @import("../../layout/position.zig");
 const text_element = @import("../../text/element.zig");
@@ -1898,7 +1899,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 .is_item = computed.display == .list_item,
                 .has_box = computed.display != .none,
                 .use = use,
-            });
+            }, &subject);
             pointer = shared.pointer;
             if (is_styled) {
                 looks = shared.styled.looks;
@@ -2007,6 +2008,34 @@ noinline fn followFirsts(
     styles.has_followers = true;
 }
 
+/// Sizes the element of a picture whose style the cascade computed as
+/// `computed`: each side the sheet set, and for each it did not, the side
+/// the body gave it, which `layout` holds, or the picture's size where the
+/// body left that side to it, as `left` says, so that a side the sheet sets
+/// takes the other along by the picture's ratio, as CSS 2.2 §10.3.2 and
+/// §10.6.2 size a replaced element whose other side is `auto`. A side the
+/// body left to the picture within limits takes the picture's size with
+/// none, since the tape keeps no limits for it.
+fn sizePicture(computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture) void {
+    if (picture.state != .ready or picture.width == 0 or picture.height == 0) return;
+    var box: style.Box = .{};
+    // Compared here, not with `Style.hasAgentValue`, whose one caller
+    // `isLeft` keeps it in line on the path every element takes.
+    const is_width_set = !std.meta.eql(computed.width, Style.agent.width);
+    const is_height_set = !std.meta.eql(computed.height, Style.agent.height);
+    box.width = if (is_width_set) computed.width else if (left.width) .auto else layout.width;
+    box.height = if (is_height_set) computed.height else if (left.height) .auto else layout.height;
+    box.padding = computed.padding;
+    box.border.widths = computed.border_widths;
+    box.box_sizing = computed.box_sizing;
+    box.aspect_ratio = computed.aspect_ratio;
+    const sized = Ui.imageBox(box, @floatFromInt(picture.width), @floatFromInt(picture.height));
+    computed.width = sized.width;
+    computed.height = sized.height;
+    computed.aspect_ratio = sized.aspect_ratio;
+    computed.box_sizing = sized.box_sizing;
+}
+
 /// What the body of view `tape` declared for the element at `node`, with
 /// its rare groups in the arena of the restyles, which the next restyle
 /// takes back.
@@ -2055,6 +2084,14 @@ fn shareOrCascade(
     slot.declared = try declared.style(styles.rare.allocator());
     if (extended) slot.declared.cursor = cursor;
     try attach(&slot.declared, styles.rare.allocator(), attached);
+    // The size the body gave a picture is a hint, which any declaration
+    // of the sheet wins over, as css-cascade-5 §preshint ranks the
+    // presentational hints of HTML below the author's declarations.
+    const picture: ?*const Tape.Image = if (declared.decor) |*decor| (if (decor.image) |*shown| shown else null) else null;
+    if (picture != null) {
+        slot.declared.width = Style.agent.width;
+        slot.declared.height = Style.agent.height;
+    }
     var up: Parent = .init(styles, core, element, core.groups.get(outer), customs);
     var own: Own = undefined;
     if (extended) {
@@ -2064,6 +2101,7 @@ fn shareOrCascade(
     }
     const applicable = try styles.styleOne(core, entries, conditional, now, has_view_inside, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
+    if (picture) |shown| sizePicture(&slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture]);
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&slot.styled.computed, &up);
     slot.applicable.clearRetainingCapacity();
@@ -2135,8 +2173,9 @@ fn styleGenerated(
     if (up.failure) |err| return err;
     slot.styled.looks = null;
     slot.styled.follows = conditional;
-    var made: GeneratedStyle = .{ .shared = slot, .content = styles.generated.contentOf(&styles.rules, slot.applicable.items) };
-    if (which == .marker) made = try styles.styleMarker(core, element, parent, slot);
+    const owner: Rules.Subject = .{ .core = core, .element = .{ .view = element.view, .node = parent } };
+    var made: GeneratedStyle = .{ .shared = slot, .content = styles.generated.contentOf(&styles.rules, slot.applicable.items, &owner) };
+    if (which == .marker) made = try styles.styleMarker(core, element, parent, slot, &owner);
     switch (made.content) {
         .none, .normal => if (made.use == .none) {
             slot.styled.computed.display = .none;
@@ -2159,10 +2198,10 @@ fn styleGenerated(
 /// an atomic inline that layout hangs before the first line, and an inside
 /// one the first inline box of that line (css-lists-3 §3.4). Out of line,
 /// as few sheets make a list item.
-noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Element, parent: u32, slot: *Sharing.Shared) Allocator.Error!GeneratedStyle {
+noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, owner: *const Rules.Subject) Allocator.Error!GeneratedStyle {
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (!styles.counters.isItem(element.view, parent)) return made;
-    made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items) orelse .normal;
+    made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items, owner) orelse .normal;
     const item: tree.Element = .{ .view = element.view, .node = parent };
     const marker = styles.counters.markerOf(styles, core, item, slot.applicable.items);
     if (made.content == .normal) {
@@ -2692,7 +2731,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         .is_item = styled.computed.display == .list_item,
         .has_box = styled.computed.display != .none,
         .use = use,
-    });
+    }, &subject);
     // The transitions the element's new values call for start as a body's
     // change starts them.
     try styles.setMotions(core, row, node, try styles.motions.resolve(gpa, &styles.rules, applicable, &subject));

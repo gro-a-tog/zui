@@ -450,21 +450,24 @@ const Keyword = enum {
 };
 
 /// The declaration of each property that wins among those of the rules of
-/// `entries`, ranked as `Rules` ranks the declarations of an entry.
-pub fn winnersOf(counters: *const Counters, rules: *const Rules, entries: []const u32) Found {
-    return counters.winnersIn(rules, entries, null);
+/// `entries`, ranked as `Rules` ranks the declarations of an entry, with
+/// the proximity of an entry's scoping root to `subject`, the element the
+/// entries matched, as `Rules.ranksAt` gives it.
+pub fn winnersOf(counters: *const Counters, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) Found {
+    return counters.winnersIn(rules, entries, null, subject);
 }
 
 /// `winnersOf` for the entries whose user action states hold in `now`, or
 /// for all of them where `now` is null.
-fn winnersIn(counters: *const Counters, rules: *const Rules, entries: []const u32, now: ?Input.States) Found {
+fn winnersIn(counters: *const Counters, rules: *const Rules, entries: []const u32, now: ?Input.States, subject: ?*const Rules.Subject) Found {
     var found: Found = .{};
     var ranks: [@typeInfo(Declaration.Value).@"union".field_names.len]u64 = @splat(0);
     var is_set: [ranks.len]bool = @splat(false);
     for (entries) |entry| {
         if (now) |states| if (!rules.index.entries[entry].requires.subsetOf(states)) continue;
         const run = counters.runs[rules.index.entries[entry].rule];
-        const entry_ranks = rules.ranks[entry];
+        if (run.len() == 0) continue;
+        const entry_ranks = rules.ranksAt(entry, subject);
         for (counters.declarations[run.start..run.end]) |declaration| {
             var rank = if (declaration.is_important) entry_ranks.important else entry_ranks.normal;
             rank.order = declaration.order;
@@ -546,9 +549,9 @@ pub const Noted = struct {
 };
 
 /// Writes down what the restyle of view `row` gives element `noted.node`,
-/// whose rules are `entries`: whether it is a list item, and what its box
-/// shows that the walk writes.
-pub fn noteElement(counters: *Counters, gpa: Allocator, rules: *const Rules, row: u32, entries: []const u32, noted: Noted) Allocator.Error!void {
+/// whose rules are `entries` and which is `subject`: whether it is a list
+/// item, and what its box shows that the walk writes.
+pub fn noteElement(counters: *Counters, gpa: Allocator, rules: *const Rules, row: u32, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!void {
     const view = &counters.views.items[row];
     if (noted.node < counters.hidden_end) return;
     if (!noted.has_box) {
@@ -556,13 +559,13 @@ pub fn noteElement(counters: *Counters, gpa: Allocator, rules: *const Rules, row
         return;
     }
     if (noted.is_item) try view.items.append(gpa, noted.node);
-    const step = counters.stepOf(rules, entries, noted);
+    const step = counters.stepOf(rules, entries, noted, subject);
     if (!step.isEmpty()) try view.steps.append(gpa, step);
 }
 
-fn stepOf(counters: *const Counters, rules: *const Rules, entries: []const u32, noted: Noted) Step {
+fn stepOf(counters: *const Counters, rules: *const Rules, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Step {
     if (!noted.has_box) return .{ .node = noted.node };
-    const found = counters.winnersOf(rules, entries);
+    const found = if (rules.index.scopes.len == 0) counters.winnersOf(rules, entries, null) else counters.winnersOf(rules, entries, &ownerOf(subject));
     return .{
         .node = noted.node,
         .reset = found.reset orelse .empty,
@@ -621,14 +624,14 @@ fn restore(view: *const View, generated: *const Generated, tape: *Tape, rooms: *
 /// Writes down what a restyle of element `node` of view `row` alone gives
 /// it, in the place of what the view's restyle found, as `noteElement`
 /// writes it, and has the counters walk when it changed.
-pub fn noteAlone(counters: *Counters, gpa: Allocator, rules: *const Rules, row: u32, entries: []const u32, noted: Noted) Allocator.Error!void {
+pub fn noteAlone(counters: *Counters, gpa: Allocator, rules: *const Rules, row: u32, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!void {
     const view = try counters.viewOf(gpa, row);
     const node = noted.node;
     // The elements inside one that makes no box change no counter either
     // (css-lists-3 §4.5), and count again once it makes one.
     const has_moved = if (noted.has_box) try view.showInside(gpa, node, noted.end) else try view.hideInside(gpa, node, noted.end);
     if (has_moved) counters.is_stale = true;
-    const step = counters.stepOf(rules, entries, noted);
+    const step = counters.stepOf(rules, entries, noted, subject);
     const at = std.sort.lowerBound(Step, view.steps.items, node, orderStep);
     const is_kept = at < view.steps.items.len and view.steps.items[at].node == node;
     if (is_kept) {
@@ -639,6 +642,16 @@ pub fn noteAlone(counters: *Counters, gpa: Allocator, rules: *const Rules, row: 
         try view.steps.insert(gpa, at, step);
     }
     counters.is_stale = true;
+}
+
+/// The element whose rules `subject`'s are, from which an entry inside
+/// `@scope` ranks by proximity: `subject` itself, or the element a box of
+/// `::before`, `::after` or `::marker` belongs to, which its rules matched.
+fn ownerOf(subject: *const Rules.Subject) Rules.Subject {
+    const element = subject.element;
+    const nodes = subject.core.views.items(.tape)[element.view].nodes.slice();
+    if (Tape.generatedOf(nodes, element.node) == null) return subject.*;
+    return .{ .core = subject.core, .element = .{ .view = element.view, .node = nodes.items(.parent)[element.node] } };
 }
 
 fn orderStep(node: u32, step: Step) std.math.Order {
@@ -683,7 +696,7 @@ pub const MarkerStyle = struct {
 pub fn markerOf(counters: *const Counters, styles: *const Styles, core: *const Core, item: tree.Element, own: []const u32) MarkerStyle {
     var style: MarkerStyle = .{};
     const rules = &styles.rules;
-    const first = counters.winnersOf(rules, own);
+    const first = counters.winnersOf(rules, own, &.{ .core = core, .element = item });
     var marker = first.marker;
     var position = first.position;
     var image = first.image;
@@ -692,7 +705,7 @@ pub fn markerOf(counters: *const Counters, styles: *const Styles, core: *const C
         if (marker != null and position != null and image != null) break;
         const entries = styles.matched.rulesOf(element);
         if (entries.len == 0) continue;
-        const found = counters.winnersIn(rules, entries, styles.matched.input.of(element));
+        const found = counters.winnersIn(rules, entries, styles.matched.input.of(element), &.{ .core = core, .element = element });
         if (marker == null) marker = found.marker;
         if (position == null) position = found.position;
         if (image == null) image = found.image;
@@ -737,7 +750,7 @@ fn quotingOf(counters: *const Counters, styles: *const Styles, core: *const Core
         const entries = styles.matched.rulesOf(element);
         if (entries.len == 0) continue;
         const stated = if (element.node == box.node) tree.parent(core, box) orelse box else element;
-        quotes = counters.winnersIn(rules, entries, styles.matched.input.of(stated)).quotes;
+        quotes = counters.winnersIn(rules, entries, styles.matched.input.of(stated), &.{ .core = core, .element = stated }).quotes;
     }
     if (quotes) |value| quoting.quotes = value;
     return quoting;
@@ -1030,14 +1043,16 @@ fn write(counters: *Counters, gpa: Allocator, styles: *const Styles, core: *cons
     return Generated.writeText(tape, step.node, w.buffered(), room);
 }
 
-/// The shape paint draws for the marker of `style`, a bullet of
-/// css-counter-styles-3 §6.1, which no `@counter-style` rule redefines.
-/// The disclosure styles keep their glyphs, where WebKit fills a triangle.
+/// The shape paint draws for the marker of `style`, a bullet or a
+/// disclosure triangle of css-counter-styles-3 §6.1, which no
+/// `@counter-style` rule redefines.
 fn bulletOf(style: lists.Style) ?Tape.Bullet.Shape {
     return switch (style) {
         .disc => .disc,
         .circle => .circle,
         .square => .square,
+        .disclosure_open => .disclosure_open,
+        .disclosure_closed => .disclosure_closed,
         else => null,
     };
 }
@@ -1152,6 +1167,30 @@ test "open-quote and close-quote nest, each depth taking its pair of quotes, and
     try testing.expectEqualStrings("", shownBy(&window, .named("bare"), .before));
     try testing.expectEqualStrings("\u{201E}", shownBy(&window, .named("deutsch"), .before));
     try testing.expectEqualStrings("\u{201C}", shownBy(&window, .named("deutsch"), .after));
+}
+
+test "the nearer @scope root decides a counter's increment and a marker's list style, though its rule comes first (css-cascade-6 §cascade-proximity)" {
+    const root: examples.Element = .{ .children = &.{
+        .{ .box = .{ .classes = examples.classes(&.{"light"}) }, .children = &.{
+            .{ .box = .{ .classes = examples.classes(&.{"dark"}) }, .children = &.{listItem("in-dark", &.{"item"})} },
+        } },
+        .{ .box = .{ .classes = examples.classes(&.{"dark"}) }, .children = &.{
+            .{ .box = .{ .classes = examples.classes(&.{"light"}) }, .children = &.{listItem("in-light", &.{"item"})} },
+        } },
+    } };
+    var window = try examples.open(&root,
+        \\:root { counter-reset: n }
+        \\.item { display: list-item }
+        \\.light, .dark { counter-reset: list-item }
+        \\.item::before { content: counter(n) }
+        \\@scope (.dark) { .item { counter-increment: n 10; list-style-type: upper-roman } }
+        \\@scope (.light) { .item { counter-increment: n 1; list-style-type: lower-alpha } }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("10", shownBy(&window, .named("in-dark"), .before));
+    try testing.expectEqualStrings("11", shownBy(&window, .named("in-light"), .before));
+    try testing.expectEqualStrings("I. ", shownBy(&window, .named("in-dark"), .marker));
+    try testing.expectEqualStrings("a. ", shownBy(&window, .named("in-light"), .marker));
 }
 
 /// The texts of the markers of view `row`, in order, into `out`.

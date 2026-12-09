@@ -1763,6 +1763,8 @@ fn bulletRecord(shape: Tape.Bullet.Shape, place: BulletPlace, color: Color) Reco
     const x = if (place.is_inside) place.rect.x else place.rect.x + place.rect.w - (@floor(offset) + 7);
     const rect: Rect = .{ .x = x, .y = top, .w = side, .h = side };
     return switch (shape) {
+        .disclosure_open => triangleRecord(.open, place, baseline, color),
+        .disclosure_closed => triangleRecord(.closed, place, baseline, color),
         .square => .quad(.{ .rect = rect, .background = color }),
         // A ring stroked one pixel wide across the edge of the square.
         .circle => .quad(.{
@@ -1773,6 +1775,45 @@ fn bulletRecord(shape: Tape.Bullet.Shape, place: BulletPlace, color: Color) Reco
         }),
         .disc => .quad(.{ .rect = rect, .background = color, .corner_radii = .all(side / 2) }),
     };
+}
+
+/// The record of the triangle `disclosure` in `color` at `place`, whose
+/// line has its baseline at `baseline`: the outline of WebKit's glyph,
+/// which starts at the start of the line for a marker inside its item and
+/// as far before the item's content as the marker's text advances for one
+/// outside, and stands on the baseline, both rounded to device pixels as
+/// WebKit places text. It is a border with one side shown, in a box twice
+/// the triangle's size toward its point, so that each slanted edge is the
+/// mitre of a corner whose sides blend, antialiased as a glyph's edge is.
+/// The shown side is the left or the top, so it comes after the hidden one
+/// at the left's corners, which mixes its coverage in a straight line.
+fn triangleRecord(disclosure: inline_layout.Disclosure, place: BulletPlace, baseline: f32, color: Color) Record {
+    const scale = place.scale;
+    const size = place.metrics.size;
+    const start = if (place.is_inside) place.rect.x * scale else (place.rect.x + place.rect.w) * scale - disclosure.width(size);
+    const x = @round(start);
+    const y = @round(baseline * scale);
+    const unit = size / inline_layout.Disclosure.em;
+    const left = (x + disclosure.left * unit) / scale;
+    const top = (y - disclosure.top * unit) / scale;
+    const w = (disclosure.right - disclosure.left) * unit / scale;
+    const h = (disclosure.top - disclosure.bottom) * unit / scale;
+    if (disclosure.is_open) {
+        var record: Record = .styledQuad(.{
+            .rect = .{ .x = left, .y = top, .w = w, .h = 2 * h },
+            .border_color = color,
+            .border_widths = .{ .top = h, .right = w / 2, .bottom = h, .left = w / 2 },
+        }, .{ .top = .solid, .right = .none, .bottom = .none, .left = .none });
+        record.padding = 0b0011;
+        return record;
+    }
+    var record: Record = .styledQuad(.{
+        .rect = .{ .x = left, .y = top, .w = 2 * w, .h = h },
+        .border_color = color,
+        .border_widths = .{ .top = h / 2, .right = w, .bottom = h / 2, .left = w },
+    }, .{ .top = .none, .right = .none, .bottom = .none, .left = .solid });
+    record.padding = 0b1001_1001;
+    return record;
 }
 
 /// The paint of `paintPositioned`, in its line.
