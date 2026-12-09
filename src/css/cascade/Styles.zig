@@ -2007,6 +2007,28 @@ noinline fn followFirsts(
     styles.has_followers = true;
 }
 
+/// Sizes the element of a picture whose style the cascade computed as
+/// `computed`: each side the sheet set, and the side the body gave it for
+/// each it did not, with what those leave to the content sized by the
+/// picture `picture` as `Ui.image` sizes it, so that a side the sheet sets
+/// takes the other along by the picture's ratio, as CSS 2.2 §10.3.2 and
+/// §10.6.2 size a replaced element whose other side is `auto`.
+fn sizePicture(computed: *Style, picture: Tape.Image) void {
+    if (picture.natural.w <= 0 or picture.natural.h <= 0) return;
+    var box: style.Box = .{};
+    box.width = if (computed.hasAgentValue(.width)) picture.width else computed.width;
+    box.height = if (computed.hasAgentValue(.height)) picture.height else computed.height;
+    box.padding = computed.padding;
+    box.border.widths = computed.border_widths;
+    box.box_sizing = computed.box_sizing;
+    box.aspect_ratio = computed.aspect_ratio;
+    const sized = Ui.imageBox(box, picture.natural.w, picture.natural.h);
+    computed.width = sized.width;
+    computed.height = sized.height;
+    computed.aspect_ratio = sized.aspect_ratio;
+    computed.box_sizing = sized.box_sizing;
+}
+
 /// What the body of view `tape` declared for the element at `node`, with
 /// its rare groups in the arena of the restyles, which the next restyle
 /// takes back.
@@ -2055,6 +2077,14 @@ fn shareOrCascade(
     slot.declared = try declared.style(styles.rare.allocator());
     if (extended) slot.declared.cursor = cursor;
     try attach(&slot.declared, styles.rare.allocator(), attached);
+    // The size the body gave a picture is a hint, which any declaration
+    // of the sheet wins over, as css-cascade-5 §preshint ranks the
+    // presentational hints of HTML below the author's declarations.
+    const picture: ?Tape.Image = if (declared.decor) |decor| decor.image else null;
+    if (picture != null) {
+        slot.declared.width = Style.agent.width;
+        slot.declared.height = Style.agent.height;
+    }
     var up: Parent = .init(styles, core, element, core.groups.get(outer), customs);
     var own: Own = undefined;
     if (extended) {
@@ -2064,6 +2094,7 @@ fn shareOrCascade(
     }
     const applicable = try styles.styleOne(core, entries, conditional, now, has_view_inside, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
+    if (picture) |shown| sizePicture(&slot.styled.computed, shown);
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&slot.styled.computed, &up);
     slot.applicable.clearRetainingCapacity();

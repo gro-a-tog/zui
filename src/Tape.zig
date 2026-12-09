@@ -855,6 +855,13 @@ pub const Image = struct {
     /// Whether a pixel takes the nearest texel, as a sheet's
     /// `image-rendering` says.
     rendering: style.paint.Rendering = .auto,
+    /// The width and the height the body gave the element, before the
+    /// picture sized the sides it left to its content, and the picture's
+    /// size in texels, by which the cascade sizes the element again where
+    /// a sheet sets a side (`Styles.sizePicture`).
+    width: style.Sizing = .auto,
+    height: style.Sizing = .auto,
+    natural: geometry.Size = .{},
 };
 
 /// What an element declares of CSS's shared 3D space: a transform, a
