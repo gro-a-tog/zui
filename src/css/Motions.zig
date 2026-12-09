@@ -193,8 +193,12 @@ pub const Key = struct {
             return if (key.has_starting) std.hash.Wyhash.hash(winners, std.mem.asBytes(&key.starting)) else winners;
         }
 
+        /// Compares the winners as one vector of their known length, as
+        /// `std.mem.eqlBytes` compares a chunk, which spares the checks of
+        /// length and the loop that a slice of any length needs.
         pub fn eql(_: Context, a: Key, b: Key) bool {
-            if (a.has_starting != b.has_starting or !std.mem.eql(u32, &a.winners, &b.winners)) return false;
+            const Lanes = @Vector(longhand_count, u32);
+            if (a.has_starting != b.has_starting or @reduce(.Or, @as(Lanes, a.winners) != @as(Lanes, b.winners))) return false;
             return !a.has_starting or std.mem.eql(u32, &a.starting, &b.starting);
         }
     };
