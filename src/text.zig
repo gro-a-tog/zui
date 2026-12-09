@@ -5,6 +5,7 @@
 //! stack is a type that `check` accepts, chosen at compile time.
 
 const std = @import("std");
+const uucode = @import("uucode");
 const geometry = @import("geometry.zig");
 const scene = @import("scene.zig");
 
@@ -211,7 +212,9 @@ pub const Font = struct {
 /// What a font asks of a face and of its shaping beyond its family, its
 /// weight and its slant: css-fonts-4's `font-width` (§2.4), an oblique's
 /// angle (§2.3), `font-synthesis` (§2.8), `font-kerning` (§6.5), the
-/// `font-variant-*` properties (§6) and `font-feature-settings` (§7.1).
+/// `font-variant-*` properties (§6), among them `font-variant-alternates`
+/// (§6.8) and `font-variant-emoji` (§9.3), and `font-feature-settings`
+/// (§7.1).
 /// Few texts set any of them, so a text holds them in its
 /// `style.TextSpacing`, behind the id it carries, and only a text that
 /// sets one asks the stack for them. Every field at its default is CSS's
@@ -220,27 +223,24 @@ pub const Font = struct {
 /// An extern struct of integers, so that the window's table of spacings
 /// keys it by its bytes.
 pub const Variant = extern struct {
-    /// The features of `font-feature-settings`, in order, of which the
-    /// first `settings_len` count. A later setting of the same tag wins.
-    settings: [max_settings]Setting = @splat(.{}),
+    /// The features of `font-feature-settings`, in order, as many as a
+    /// sheet names. A later setting of the same tag wins.
+    settings: FeatureList = .none,
+    /// The functions of `font-variant-alternates`, one entry for each name
+    /// they give, which the face's family's `@font-feature-values` turns
+    /// into features.
+    alternates: FeatureList = .none,
     features: Features = .{},
     stretch: Stretch = .normal,
-    settings_len: u8 = 0,
     /// The angle of `oblique` in degrees, or 0 where the font is upright or
     /// italic. A text whose font is not `italic` ignores it.
     oblique: i8 = 0,
     synthesis: Synthesis = .{},
-
-    /// The most features `font-feature-settings` keeps. A sheet that names
-    /// more keeps the first.
-    pub const max_settings = 6;
+    /// Fills the struct out to its size, so that its bytes, which the
+    /// window's table keys it by, hold no padding.
+    unused: u8 = 0,
 
     pub const none: Variant = .{};
-
-    /// The features of `font-feature-settings` that count.
-    pub fn featureSettings(variant: *const Variant) []const Setting {
-        return variant.settings[0..variant.settings_len];
-    }
 
     /// Whether it asks for nothing: every property at its initial value.
     pub fn isNone(variant: Variant) bool {
@@ -262,6 +262,102 @@ pub const Setting = extern struct {
     value: u32 = 0,
 };
 
+/// A list of OpenType features, as `font-feature-settings` (css-fonts-4
+/// §7.1) or the functions of `font-variant-alternates` (§6.8) give one,
+/// named by a hash of its entries, as a `Family` names a list of
+/// families, so that a text that sets one carries four bytes and declaring
+/// text never calls the stack. The stack learns the entries behind a hash
+/// from `System.addFeatures`, and shapes with no features for a list it
+/// was never told. `none` is the empty list.
+pub const FeatureList = enum(u32) {
+    none = 0,
+    _,
+
+    pub const Entry = union(enum) {
+        /// A feature and its value, as `font-feature-settings` gives it.
+        setting: Setting,
+        /// One name that a function of `font-variant-alternates` gives,
+        /// whose values the family's `@font-feature-values` holds.
+        alternate: Alternate,
+    };
+
+    /// The list of `entries`, in order.
+    pub fn of(entries: []const Entry) FeatureList {
+        var builder: Builder = .{};
+        for (entries) |entry| builder.add(entry);
+        return builder.final();
+    }
+
+    /// Makes a list one entry at a time, as `of` makes it at once, so that
+    /// a reader of a list of any length keeps none of its entries to know
+    /// it. Modelled on the streaming `update` and `final` of
+    /// std/hash/wyhash.zig, as `Family.Builder` is.
+    pub const Builder = struct {
+        hasher: std.hash.Wyhash = .init(0),
+        len: usize = 0,
+
+        pub fn add(builder: *Builder, entry: Entry) void {
+            switch (entry) {
+                .setting => |setting| {
+                    builder.hasher.update(&.{0});
+                    builder.hasher.update(std.mem.asBytes(&setting));
+                },
+                .alternate => |alternate| {
+                    builder.hasher.update(&.{ 1, @backingInt(alternate.kind) });
+                    builder.hasher.update(alternate.name);
+                    // A separator, so that two names never read as one.
+                    builder.hasher.update(&.{0});
+                },
+            }
+            builder.len += 1;
+        }
+
+        /// The list of the entries added, which is `none` for no entry and
+        /// never `none` for one or more.
+        pub fn final(builder: *Builder) FeatureList {
+            if (builder.len == 0) return .none;
+            const hash: u32 = @truncate(builder.hasher.final());
+            return @fromBackingInt(hash | (1 << 31));
+        }
+    };
+};
+
+/// A function of `font-variant-alternates` (css-fonts-4 §6.8) and one name
+/// it gives, which a block of `@font-feature-values` of the same kind
+/// gives values for the families it names (§6.9).
+pub const Alternate = struct {
+    kind: Kind,
+    name: []const u8,
+
+    /// The function, and the block of `@font-feature-values` that gives
+    /// its names values.
+    pub const Kind = enum(u8) {
+        /// `stylistic()`, the feature `salt`.
+        stylistic,
+        /// `styleset()`, a feature from `ss01` to `ss20` for each value.
+        styleset,
+        /// `character-variant()`, the feature `cvNN` of its first value
+        /// at its second.
+        character_variant,
+        /// `swash()`, the features `swsh` and `cswh`.
+        swash,
+        /// `ornaments()`, the feature `ornm`.
+        ornaments,
+        /// `annotation()`, the feature `nalt`.
+        annotation,
+    };
+};
+
+/// What a sheet's `@font-feature-values` (css-fonts-4 §6.9) says of one
+/// name: the family it serves, the kind of block that gives it, and its
+/// values.
+pub const FeatureValues = struct {
+    family: []const u8,
+    kind: Alternate.Kind,
+    name: []const u8,
+    values: []const u32,
+};
+
 /// The keyword features of `font-variant-*` and `font-kerning`, each at 0
 /// for `normal`, packed as std/coff.zig packs a section's flags.
 pub const Features = bitpack struct(u32) {
@@ -280,7 +376,9 @@ pub const Features = bitpack struct(u32) {
     ruby: bool = false,
     position: Position = .normal,
     kerning: Kerning = .auto,
-    unused: u3 = 0,
+    /// `historical-forms` of `font-variant-alternates`, the feature `hist`.
+    historical_forms: bool = false,
+    emoji: Emoji = .normal,
 
     /// A feature that `font-variant-ligatures` turns on or off, or leaves
     /// to the font.
@@ -302,7 +400,25 @@ pub const Features = bitpack struct(u32) {
     pub const Position = enum(u2) { normal, sub, super };
     /// `font-kerning`.
     pub const Kerning = enum(u2) { auto, normal, none };
+    /// `font-variant-emoji` (css-fonts-4 §9.3): whether a character that
+    /// Unicode gives both an emoji and a text presentation shows as either
+    /// as its variation selector or its font says, as text, as emoji, or
+    /// as Unicode presents it by default.
+    pub const Emoji = enum(u2) { normal, text, emoji, unicode };
 };
+
+/// How a character shows: as text, in the color of its run, or as emoji,
+/// in a face's own colors.
+pub const Presentation = enum { text, emoji };
+
+/// How `code_point` shows by default, by Unicode's emoji data (UTS #51
+/// §1.4.1), or null for a character that has no emoji variation sequence,
+/// which css-fonts-4 §9.3 leaves out of `font-variant-emoji`: `.emoji` for
+/// one whose Emoji_Presentation is true, and `.text` for any other.
+pub fn emojiDefault(code_point: u21) ?Presentation {
+    if (!uucode.get(.is_emoji_vs_base, code_point)) return null;
+    return if (uucode.get(.is_emoji_presentation, code_point)) .emoji else .text;
+}
 
 /// How wide a face is, as css-fonts-4's `font-width` gives it, in percent
 /// of the normal width from 50 to 200, with the names CSS gives the nine
@@ -475,16 +591,20 @@ pub const GlyphImage = struct {
 ///     addFamily(stack: *Stack, family: Family, entries: []const Family.Entry) !bool
 ///     addFile(stack: *Stack, file: File) !void
 ///     addFaceRule(stack: *Stack, rule: FaceRule) !bool
+///     addFeatures(stack: *Stack, list: FeatureList, entries: []const FeatureList.Entry) !bool
+///     addFeatureValues(stack: *Stack, values: FeatureValues) !bool
 ///     familyNames(stack: *Stack, gpa: Allocator, out: *std.ArrayList([]const u8)) !void
 ///
 /// `matchVariant` finds the face for a font and the variant of a text that
 /// sets one, and `shapeWith` shapes a run with the variant's features.
 /// `addFamily` tells the stack the names of a list, `addFile` gives it a
-/// font file the app holds, `addFaceRule` a sheet's `@font-face`, and
-/// `familyNames` lists the families a font may name. The first and the
-/// third return whether the stack learned something, which one it holds
-/// already does not, and each of the three forgets the face it found for
-/// a font it may now match anew.
+/// font file the app holds, `addFaceRule` a sheet's `@font-face`,
+/// `addFeatures` the entries of a list of features, `addFeatureValues` one
+/// name of a sheet's `@font-feature-values`, and `familyNames` lists the
+/// families a font may name. Each that adds returns whether the stack
+/// learned something, which one it holds already does not, except
+/// `addFile`, and the first three forget the face they found for a font
+/// they may now match anew.
 pub fn check(comptime Stack: type) void {
     inline for (.{ "Options", "init", "deinit", "matchFont", "metrics", "shape", "rasterize" }) |name| {
         if (!@hasDecl(Stack, name)) @compileError(@typeName(Stack) ++ " is not a text stack: it has no `" ++ name ++ "`");
@@ -586,6 +706,29 @@ test Variant {
     try std.testing.expectEqual(Stretch.extra_condensed, Stretch.of(62.5));
     try std.testing.expectEqual(Stretch.ultra_expanded, Stretch.of(400));
     try std.testing.expectEqual(4, @sizeOf(Features));
+    // No padding, so that a variant's bytes key it.
+    try std.testing.expectEqual(16, @sizeOf(Variant));
+}
+
+test FeatureList {
+    try std.testing.expectEqual(FeatureList.none, FeatureList.of(&.{}));
+    const liga_off: FeatureList.Entry = .{ .setting = .{ .tag = "liga".*, .value = 0 } };
+    const ss01: FeatureList.Entry = .{ .setting = .{ .tag = "ss01".*, .value = 1 } };
+    try std.testing.expect(FeatureList.of(&.{liga_off}) != .none);
+    try std.testing.expect(FeatureList.of(&.{ liga_off, ss01 }) != FeatureList.of(&.{ ss01, liga_off }));
+    const fancy: FeatureList.Entry = .{ .alternate = .{ .kind = .styleset, .name = "fancy" } };
+    const fancy_swash: FeatureList.Entry = .{ .alternate = .{ .kind = .swash, .name = "fancy" } };
+    try std.testing.expect(FeatureList.of(&.{fancy}) != FeatureList.of(&.{fancy_swash}));
+}
+
+test emojiDefault {
+    try std.testing.expectEqual(null, emojiDefault('a'));
+    // A digit starts a keycap sequence, and shows as text by default.
+    try std.testing.expectEqual(Presentation.text, emojiDefault('1').?);
+    try std.testing.expectEqual(Presentation.text, emojiDefault(0x263A).?);
+    try std.testing.expectEqual(Presentation.emoji, emojiDefault(0x231B).?);
+    // A grinning face has no variation sequence: it is emoji alone.
+    try std.testing.expectEqual(null, emojiDefault(0x1F600));
 }
 
 test GlyphKey {

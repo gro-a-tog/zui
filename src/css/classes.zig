@@ -617,7 +617,9 @@ pub const Longhands = struct {
     /// The rest of a font that no field of the box holds, as `fonts.zig`
     /// reads them: css-fonts-4's `font-style` (§2.3), `font-width` (§2.4),
     /// `font-feature-settings` (§7.1), the `font-variant-*` properties
-    /// (§6), `font-kerning` (§6.5) and `font-synthesis` (§2.8).
+    /// (§6), `font-kerning` (§6.5) and `font-synthesis` (§2.8), and
+    /// among the variant properties `font-variant-alternates` (§6.8) and
+    /// `font-variant-emoji` (§9.3).
     font_style: ?fonts.Slant = null,
     font_stretch: ?text.Stretch = null,
     font_feature_settings: ?fonts.Settings = null,
@@ -628,6 +630,8 @@ pub const Longhands = struct {
     font_variant_position: ?text.Features.Position = null,
     font_kerning: ?text.Features.Kerning = null,
     font_synthesis: ?text.Synthesis = null,
+    font_variant_alternates: ?fonts.Alternates = null,
+    font_variant_emoji: ?text.Features.Emoji = null,
     /// The individual transforms of css-transforms-2 §individual-transforms,
     /// each null within for `none`, and css-transforms-1's `transform-box`.
     /// No field of the box holds them, so the cascade composes them into
@@ -655,10 +659,10 @@ pub const Longhands = struct {
     /// The longhands of the spacing and the case of text, which no class
     /// composes.
     pub const of_spacing = [_]Name{
-        .letter_spacing,    .word_spacing,         .text_indent,             .tab_size,              .text_transform,
-        .font_family,       .font_style,           .font_stretch,            .font_feature_settings, .font_variant_ligatures,
-        .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning,
-        .font_synthesis,
+        .letter_spacing,    .word_spacing,            .text_indent,             .tab_size,              .text_transform,
+        .font_family,       .font_style,              .font_stretch,            .font_feature_settings, .font_variant_ligatures,
+        .font_variant_caps, .font_variant_numeric,    .font_variant_east_asian, .font_variant_position, .font_kerning,
+        .font_synthesis,    .font_variant_alternates, .font_variant_emoji,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2323,6 +2327,8 @@ const Builder = struct {
             setLonghand(entry, .font_variant_numeric, variants.numeric, at);
             setLonghand(entry, .font_variant_east_asian, variants.east_asian, at);
             setLonghand(entry, .font_variant_position, variants.position, at);
+            setLonghand(entry, .font_variant_alternates, variants.alternates, at);
+            setLonghand(entry, .font_variant_emoji, variants.emoji, at);
         } else if (eql(u8, property, "font-variant-ligatures")) {
             setLonghand(entry, .font_variant_ligatures, fonts.readLigatures(&r) orelse return false, at);
         } else if (eql(u8, property, "font-variant-caps")) {
@@ -2337,6 +2343,10 @@ const Builder = struct {
             setLonghand(entry, .font_kerning, fonts.readKerning(&r) orelse return false, at);
         } else if (eql(u8, property, "font-synthesis")) {
             setLonghand(entry, .font_synthesis, fonts.readSynthesis(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-variant-alternates")) {
+            setLonghand(entry, .font_variant_alternates, fonts.readAlternates(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-variant-emoji")) {
+            setLonghand(entry, .font_variant_emoji, fonts.readEmoji(&r) orelse return false, at);
         } else return null;
         return r.isEnd();
     }
@@ -3231,7 +3241,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "font-stretch", &[_]Longhands.Name{.font_stretch} },
     .{ "font-width", &[_]Longhands.Name{.font_stretch} },
     .{ "font-feature-settings", &[_]Longhands.Name{.font_feature_settings} },
-    .{ "font-variant", &[_]Longhands.Name{ .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position } },
+    .{ "font-variant", &[_]Longhands.Name{ .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_variant_alternates, .font_variant_emoji } },
     .{ "font-variant-ligatures", &[_]Longhands.Name{.font_variant_ligatures} },
     .{ "font-variant-caps", &[_]Longhands.Name{.font_variant_caps} },
     .{ "font-variant-numeric", &[_]Longhands.Name{.font_variant_numeric} },
@@ -3239,6 +3249,8 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "font-variant-position", &[_]Longhands.Name{.font_variant_position} },
     .{ "font-kerning", &[_]Longhands.Name{.font_kerning} },
     .{ "font-synthesis", &[_]Longhands.Name{.font_synthesis} },
+    .{ "font-variant-alternates", &[_]Longhands.Name{.font_variant_alternates} },
+    .{ "font-variant-emoji", &[_]Longhands.Name{.font_variant_emoji} },
 });
 
 /// Reads `border-block-width`, `border-inline-style` and the rest of

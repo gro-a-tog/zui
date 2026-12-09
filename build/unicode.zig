@@ -24,6 +24,10 @@ const std = @import("std");
 ///
 /// `src/text/transform.zig` reads table "2", the case mappings that
 /// `text-transform` needs, which only a text with a transform reads.
+///
+/// `src/text.zig` reads table "3", whether a character has an emoji
+/// variation sequence and shows as emoji by default, which only a text
+/// with `font-variant-emoji` reads.
 const build_config =
     \\const config = @import("config.zig");
     \\
@@ -58,6 +62,12 @@ const build_config =
     \\        "special_titlecase_mapping_conditional",
     \\        "is_cased",
     \\        "is_case_ignorable",
+    \\    },
+    \\}, .{
+    \\    .stages = .three,
+    \\    .fields = &.{
+    \\        "is_emoji_vs_base",
+    \\        "is_emoji_presentation",
     \\    },
     \\} };
     \\

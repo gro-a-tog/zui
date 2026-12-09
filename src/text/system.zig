@@ -533,6 +533,28 @@ pub fn System(comptime Stack: type) type {
             return true;
         }
 
+        /// Tells the stack the entries of the list of features `list`,
+        /// which is `text.FeatureList.of(entries)`, where it declares
+        /// `addFeatures`. Returns whether it learned something, after which
+        /// the window forgets the lines it shaped, since a line shaped with
+        /// the list before took none of its features.
+        pub fn addFeatures(system: *Self, gpa: Allocator, list: text.FeatureList, entries: []const text.FeatureList.Entry) !bool {
+            if (comptime !@hasDecl(Stack, "addFeatures")) return false;
+            if (!try system.stack.addFeatures(list, entries)) return false;
+            system.forgetFonts(gpa);
+            return true;
+        }
+
+        /// Gives the stack one name of a sheet's `@font-feature-values`,
+        /// where it declares `addFeatureValues`. Returns whether it learned
+        /// something, after which the window forgets the lines it shaped.
+        pub fn addFeatureValues(system: *Self, gpa: Allocator, values: text.FeatureValues) !bool {
+            if (comptime !@hasDecl(Stack, "addFeatureValues")) return false;
+            if (!try system.stack.addFeatureValues(values)) return false;
+            system.forgetFonts(gpa);
+            return true;
+        }
+
         /// Appends the name of each family a font may name, where the
         /// stack declares `familyNames`, and none otherwise. The names are
         /// the stack's until the next call.

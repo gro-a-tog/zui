@@ -1900,10 +1900,11 @@ fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font) ?css_values.P
     };
 }
 
-/// Tells `system` each family list and `@font-face` that `sheet` names, and
-/// returns whether it learned something, after which a window lays out its
-/// text again. A text stack learns them in memory only, so a sheet's fonts
-/// fail it no other way.
+/// Tells `system` each family list, `@font-face`, list of features and
+/// name of `@font-feature-values` that `sheet` names, and returns whether
+/// it learned something, after which a window lays out its text again. A
+/// text stack learns them in memory only, so a sheet's fonts fail it no
+/// other way.
 fn tellFonts(system: anytype, gpa: Allocator, sheet: *const Sheet) Allocator.Error!bool {
     var found: fonts.Found = .init(gpa);
     defer found.deinit();
@@ -1914,6 +1915,12 @@ fn tellFonts(system: anytype, gpa: Allocator, sheet: *const Sheet) Allocator.Err
     }
     for (found.rules.items) |rule| {
         if (try system.addFaceRule(gpa, rule)) has_learned = true;
+    }
+    for (found.feature_lists.items) |listed| {
+        if (try system.addFeatures(gpa, listed.list, listed.entries)) has_learned = true;
+    }
+    for (found.feature_values.items) |values| {
+        if (try system.addFeatureValues(gpa, values)) has_learned = true;
     }
     return has_learned;
 }
