@@ -35,6 +35,7 @@ pub const SheetFile = @import("inspect/SheetFile.zig");
 test {
     _ = Runs;
     _ = origins;
+    _ = Session;
     _ = SheetFile;
     _ = @import("inspect/runs_test.zig");
     _ = @import("inspect/origins_test.zig");

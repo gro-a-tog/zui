@@ -385,9 +385,12 @@ pub fn needsRedraw(renderer: *Renderer) bool {
 }
 
 /// Draws the last frame again with the Vulkan renderer, which `needsRedraw`
-/// said may.
-pub fn redraw(renderer: *Renderer) !void {
-    return renderer.takeOver(renderer.stand_in.?.last.?);
+/// said may. `drawn` is the scene of that frame, which the window hands
+/// again with whatever it laid over the scene for the draw on the CPU laid
+/// over it again, since it took that off after the draw.
+pub fn redraw(renderer: *Renderer, drawn: *const Scene) !void {
+    std.debug.assert(drawn == renderer.stand_in.?.last.?);
+    return renderer.takeOver(drawn);
 }
 
 /// Queues the build of the Vulkan renderer at the renderer's size for the
