@@ -678,7 +678,7 @@ pub fn System(comptime Stack: type) type {
                 const generation = system.atlas.generation;
                 var count: u32 = 0;
                 for (cached.rowSlice(), 0..) |row, row_index| {
-                    const baseline = cached.baseline + cached.line_height * @as(f32, @floatFromInt(row_index));
+                    const baseline = cached.baseline + cached.rowTop(row_index);
                     if (cached.levels.len != 0) {
                         const placed = try system.placeRow(gpa, cached, row, if (row.ellipsis) ellipsis.width else 0);
                         for (cached.glyphs[row.first..row.end], placed) |shaped, x| {
@@ -694,7 +694,7 @@ pub fn System(comptime Stack: type) type {
                         count += 1;
                     }
                     if (!row.ellipsis) continue;
-                    const start = if (cached.isRightToLeft()) cached.rowOffset(row) else row.width - ellipsis.width;
+                    const start = cached.rowOffset(row) + if (cached.isRightToLeft()) 0 else row.width - ellipsis.width;
                     for (ellipsis.slice()) |shaped| {
                         const record = try system.glyphRecord(gpa, cached.key.size, shaped, start + shaped.x, baseline, scale, target);
                         if (system.atlas.generation != generation) continue :attempt;

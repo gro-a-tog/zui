@@ -138,8 +138,13 @@ pub const Line = struct {
     /// What the rows were cut with besides the limit.
     rule: wrap.Cut,
     /// Whether `cutAround` cut the rows, each in its own band, so that a
-    /// row's `x` is its pen less how far into the rows it starts.
+    /// row's `x` is its pen less how far into the rows it starts, and its
+    /// top is in `tops`.
     is_around: bool = false,
+    /// The top of each row that `cutAround` cut, from the top of the first
+    /// row's band, in device pixels: room for a top for each break once a
+    /// cut around asked for it, kept for the next.
+    tops: []f32 = &.{},
     /// The size of the rows for `limit` and `rule`.
     wrapped: geometry.Size,
     /// The size with no row cut by wrapping.
@@ -181,7 +186,8 @@ pub const Line = struct {
 
     /// How far right of the left of the rows `row` starts: at the left in
     /// text that reads left to right, and so that it ends where the widest
-    /// row ends in text that reads right to left.
+    /// row ends in text that reads right to left, or where `cutAround` put
+    /// it in its band.
     pub fn rowOffset(line: *const Line, row: wrap.Row) f32 {
         if (line.is_around) return line.bandLeft(row);
         return if (line.isRightToLeft()) line.wrapped.w - row.width else 0;
@@ -218,17 +224,19 @@ pub const Line = struct {
     /// first, and the row ends where the widest one does.
     pub fn placeRow(line: *const Line, row: wrap.Row, ellipsis_width: f32, levels: []bidi.Level, xs: []f32, advances: []f32) void {
         const glyphs = line.glyphs[row.first..row.end];
+        const pen = line.rowPen(row);
         var right: f32 = 0;
         for (glyphs, xs, advances) |glyph, *x, *advance| {
-            x.* = glyph.x - row.x;
+            x.* = glyph.x - pen;
             advance.* = glyph.advance;
             right = @max(right, x.* + advance.*);
         }
         const shaped = line.levels[row.first..row.end];
         lineLevels(line.text, glyphs, shaped, line.base_level, levels);
-        reorderRow(glyphs, line.rowPen(row), shaped, levels, xs, advances);
-        if (!line.isRightToLeft()) return;
-        const shift = line.rowOffset(row) + ellipsis_width - @max(0, right - (row.width - ellipsis_width));
+        reorderRow(glyphs, pen, shaped, levels, xs, advances);
+        var shift = line.rowOffset(row);
+        if (line.isRightToLeft()) shift += ellipsis_width - @max(0, right - (row.width - ellipsis_width));
+        if (shift == 0) return;
         for (xs) |*x| x.* += shift;
     }
 
@@ -275,37 +283,18 @@ pub const Line = struct {
         line.is_around = false;
     }
 
-    /// Cuts the rows for a box `width` wide that wrap by `rule`, as `cut`
-    /// does, but each of the first rows in its own band of `bands`: no
-    /// longer than the band where a break lets it be, and starting at the
-    /// band's left. A row past the last band takes the whole width. CSS 2.2
-    /// section 9.5 shortens each line box beside a float so. The rows
-    /// stand as the cut for `width` until `forgetCut`, so that `emit` and
-    /// `measure` for that width find them, and the size of the rows holds
-    /// each band's start.
-    ///
-    /// Asserts that the rule cuts nothing but by wrapping, and that the
-    /// text reads left to right.
-    pub fn cutAround(line: *Line, width: f32, rule: wrap.Cut, bands: []const Band) void {
-        assert(rule.wrap);
-        assert(rule.max_rows == wrap.Cut.unlimited);
-        assert(!rule.ellipsis);
-        assert(!line.isRightToLeft());
-        const rows = rowsAround(line.breaks, width, bands, line.rows);
-        var right: f32 = 0;
-        for (rows, 0..) |row, i| right = @max(right, row.width + if (i < bands.len) bands[i].left else 0);
-        line.row_count = @intCast(rows.len);
-        line.limit = line.limitFor(width);
-        line.rule = rule;
-        line.wrapped = .{ .w = right, .h = line.line_height * @as(f32, @floatFromInt(rows.len)) };
-        line.records_scale = 0;
-        line.is_around = true;
-    }
-
     /// Has the next `cut` cut the rows again whatever it asks, after a
     /// `cutAround` whose rows no other text should find.
     pub fn forgetCut(line: *Line) void {
         line.limit = std.math.nan(f32);
+    }
+
+    /// How far below the top of the first row's band the top of row
+    /// `index` stands: one line height a row, or where `cutAround` put it,
+    /// which moves a row down past the floats that leave it no room.
+    pub fn rowTop(line: *const Line, index: usize) f32 {
+        if (line.is_around) return line.tops[index];
+        return line.line_height * @as(f32, @floatFromInt(index));
     }
 
     /// The size of the text cut by `rule` for a box `width` wide, or of no
@@ -339,44 +328,74 @@ pub const Line = struct {
 
 /// The room one row of a text has beside the floats around it: how far
 /// right of the left of the rows it starts, and how long it may be, in
-/// device pixels.
+/// device pixels, and whether a float stands beside it, which a row with
+/// no room for its content moves down past.
 pub const Band = struct {
     left: f32,
     width: f32,
+    has_beside: bool,
 };
 
-/// `wrap.rows` with row `i` cut no longer than `bands[i].width` where
-/// `bands` has it and than `limit` past them, and its `x` less
-/// `bands[i].left`, so that a glyph's place in the rows is its pen less the
-/// row's `x`, as it is in any row.
+/// `wrap.rows` with each row cut no longer than the band `around` gives
+/// it, as CSS 2.2 section 9.5 shortens a line box beside a float, and only
+/// at mandatory breaks where `rule.wrap` is false. A row whose first piece
+/// that no break cuts, the whole row where the text does not wrap, is
+/// wider than its band beside a float moves down past the first float
+/// beside it, again until the piece fits or no float stands beside it, as
+/// a line box too short for any content is shifted down. A text that does
+/// not wrap and ends its rows in an ellipsis keeps each row beside the
+/// float, for `cutAround` to shorten within its band, as WebKit keeps a
+/// line of a block with `white-space: nowrap` and `text-overflow:
+/// ellipsis`. Writes each row's top to `tops`, from the top of the first
+/// band, and leaves each row's `x` at its pen.
 ///
-/// Asserts what `wrap.rows` asserts.
-fn rowsAround(breaks: []const wrap.Break, limit: f32, bands: []const Band, out: []wrap.Row) []wrap.Row {
+/// `around` declares `band(top, bottom) Band`, the room beside the stretch
+/// from `top` down to `bottom`, and `below(top, bottom) ?f32`, where the
+/// first float beside that stretch ends, as the context of
+/// `std.sort.insertionContext` declares what it needs.
+///
+/// Asserts what `wrap.rows` asserts, and that `tops` holds a top for each
+/// break.
+fn rowsAround(breaks: []const wrap.Break, rule: wrap.Cut, line_height: f32, around: anytype, out: []wrap.Row, tops: []f32) []wrap.Row {
     assert(breaks[breaks.len - 1].mandatory);
     assert(out.len >= breaks.len);
+    assert(tops.len >= breaks.len);
     var row: usize = 0;
     var first: u32 = 0;
     var x: f32 = 0;
+    var top: f32 = 0;
+    var band: Band = around.band(top, top + line_height);
     var candidate: ?wrap.Break = null;
+    const moves = rule.wrap or !rule.ellipsis;
     for (breaks) |b| {
+        if (!rule.wrap and !b.mandatory) continue;
         if (candidate) |cut| {
-            const room = if (row < bands.len) bands[row].width else limit;
-            if (b.content_end - x > room + wrap.tolerance) {
-                const left = if (row < bands.len) bands[row].left else 0;
-                out[row] = .{ .first = first, .end = cut.glyph, .x = x - left, .width = @max(0, cut.content_end - x) };
+            if (b.content_end - x > band.width + wrap.tolerance) {
+                out[row] = .{ .first = first, .end = cut.glyph, .x = x, .width = @max(0, cut.content_end - x) };
+                tops[row] = top;
                 row += 1;
                 first = cut.glyph;
                 x = cut.x;
                 candidate = null;
+                top += line_height;
+                band = around.band(top, top + line_height);
+            }
+        }
+        if (moves and candidate == null) {
+            while (band.has_beside and b.content_end - x > band.width + wrap.tolerance) {
+                top = around.below(top, top + line_height) orelse break;
+                band = around.band(top, top + line_height);
             }
         }
         if (b.mandatory) {
-            const left = if (row < bands.len) bands[row].left else 0;
-            out[row] = .{ .first = first, .end = b.glyph, .x = x - left, .width = b.x - x };
+            out[row] = .{ .first = first, .end = b.glyph, .x = x, .width = b.x - x };
+            tops[row] = top;
             row += 1;
             first = b.glyph;
             x = b.x;
             candidate = null;
+            top += line_height;
+            band = around.band(top, top + line_height);
         } else {
             candidate = b;
         }
@@ -621,6 +640,61 @@ pub fn reserveRecords(cache: *LineCache, gpa: Allocator, line: *Line, needed: us
     cache.bytes += bytes - old_bytes;
 }
 
+/// Cuts the rows of `line` for a box `width` wide by `rule`, as `Line.cut`
+/// does, but each row in the band that `around` gives it beside the floats
+/// around the text, as CSS 2.2 section 9.5 shortens each line box beside a
+/// float and moves down one that has no room for its content, by
+/// `rowsAround`. A row starts at the left of its band, or ends at its right
+/// in text that reads right to left, an ellipsis shortens a row to its
+/// band, and the rows past `rule.max_rows` are dropped. The rows stand as
+/// the cut for `width` until `Line.forgetCut`, so that `emit` and
+/// `measure` for that width find them, and the size of the rows holds
+/// each band's start and each row's top.
+///
+/// The line keeps the room for its rows' tops from one cut to the next, as
+/// `reserveRecords` keeps the room for its records, so a steady frame
+/// allocates nothing. Asserts that a rule with an ellipsis finds the
+/// line's ellipsis shaped.
+pub fn cutAround(cache: *LineCache, gpa: Allocator, line: *Line, width: f32, rule: wrap.Cut, around: anytype) Allocator.Error!void {
+    if (line.tops.len < line.breaks.len) {
+        const tops = try gpa.alloc(f32, line.breaks.len);
+        const bytes = @sizeOf(f32) * (tops.len - line.tops.len);
+        gpa.free(line.tops);
+        line.tops = tops;
+        line.bytes += bytes;
+        cache.bytes += bytes;
+    }
+    const line_height = line.line_height;
+    const all = rowsAround(line.breaks, rule, line_height, around, line.rows, line.tops);
+    const kept = all[0..@min(all.len, rule.max_rows)];
+    if (rule.ellipsis) {
+        const ellipsis_width = line.ellipsis_width.?;
+        for (0..kept.len) |i| {
+            // A row at a time, each shortened to its own band, and the last
+            // kept one handed with the row after it, which says that rows
+            // were dropped.
+            const goes_on = kept.len < all.len and i + 1 == kept.len;
+            const room = around.band(line.tops[i], line.tops[i] + line_height).width;
+            const rows = all[i .. i + @as(usize, if (goes_on) 2 else 1)];
+            _ = wrap.truncate(line.text, line.glyphs, rows, room, .{ .max_rows = 1, .ellipsis = true }, ellipsis_width);
+        }
+    }
+    const is_right_to_left = line.isRightToLeft();
+    var right: f32 = 0;
+    for (kept, line.tops[0..kept.len]) |*row, top| {
+        const band: Band = around.band(top, top + line_height);
+        const left = if (is_right_to_left) band.left + band.width - row.width else band.left;
+        row.x -= left;
+        right = @max(right, left + row.width);
+    }
+    line.row_count = @intCast(kept.len);
+    line.limit = if (rule.isWidthBound()) line.limitFor(width) else std.math.inf(f32);
+    line.rule = rule;
+    line.wrapped = .{ .w = right, .h = if (kept.len == 0) 0 else line.tops[kept.len - 1] + line_height };
+    line.records_scale = 0;
+    line.is_around = true;
+}
+
 /// The widest stretch between two mandatory breaks, without the white space
 /// that would hang at its end.
 fn contentWidth(breaks: []const wrap.Break) f32 {
@@ -660,6 +734,7 @@ fn release(gpa: Allocator, line: *Line) void {
     gpa.free(line.breaks);
     gpa.free(line.rows);
     gpa.free(line.records);
+    gpa.free(line.tops);
 }
 
 fn unlink(cache: *LineCache, slot: u32) void {
@@ -941,6 +1016,167 @@ test "the size keeps the fraction of the width and the line height comes from ro
     try std.testing.expectEqual(geometry.Size{ .w = 14.6, .h = 18 }, line.measure(14, .{ .wrap = true }));
     try std.testing.expectEqual(std.math.inf(f32), line.limitFor(13.7));
     try std.testing.expectEqual(13.5, line.limitFor(13.5));
+}
+
+/// A float beside the rows of a test of `cutAround`: the edge of its
+/// margin box that faces the rows, and the stretch down it stands beside.
+const TestFloat = struct {
+    side: enum { left, right },
+    edge: f32,
+    top: f32,
+    bottom: f32,
+};
+
+/// The floats around the rows of a test, as `cutAround` asks for them,
+/// beside rows `width` wide.
+const TestAround = struct {
+    width: f32,
+    floats: []const TestFloat,
+
+    pub fn band(around: TestAround, top: f32, bottom: f32) Band {
+        var result: Band = .{ .left = 0, .width = around.width, .has_beside = false };
+        var right = around.width;
+        for (around.floats) |float| {
+            if (float.bottom <= top or float.top >= bottom) continue;
+            result.has_beside = true;
+            switch (float.side) {
+                .left => result.left = @max(result.left, float.edge),
+                .right => right = @min(right, float.edge),
+            }
+        }
+        result.width = @max(right - result.left, 0);
+        return result;
+    }
+
+    pub fn below(around: TestAround, top: f32, bottom: f32) ?f32 {
+        var result: ?f32 = null;
+        for (around.floats) |float| {
+            if (float.bottom <= top or float.top >= bottom) continue;
+            result = if (result) |found| @min(found, float.bottom) else float.bottom;
+        }
+        return result;
+    }
+};
+
+test "a row whose first piece has no room beside a float moves down past it, and the rows after it follow (CSS 2.2 9.5)" {
+    const gpa = std.testing.allocator;
+    var cache: LineCache = .init(1 << 20);
+    defer cache.deinit(gpa);
+
+    // "aaa bbb ccc ddd" in rows 64 wide and 16 tall. The float leaves 20
+    // beside the second row, where "ccc" needs 24, so that row moves down
+    // to the float's bottom at 40 and holds "ccc ddd".
+    const ref = try testInsert(&cache, gpa, "aaa bbb ccc ddd", testShaped(15, &.{ 4, 8, 12 }));
+    const line = cache.at(ref);
+    const around: TestAround = .{ .width = 64, .floats = &.{.{ .side = .left, .edge = 44, .top = 16, .bottom = 40 }} };
+    try cache.cutAround(gpa, line, 64, .{}, around);
+    try std.testing.expectEqualSlices(wrap.Row, &.{
+        .{ .first = 0, .end = 8, .x = 0, .width = 56 },
+        .{ .first = 8, .end = 15, .x = 64, .width = 56 },
+    }, line.rowSlice());
+    try std.testing.expectEqual(0, line.rowTop(0));
+    try std.testing.expectEqual(40, line.rowTop(1));
+    try std.testing.expectEqual(geometry.Size{ .w = 56, .h = 56 }, line.wrapped);
+
+    // `cut` for the same width finds the rows, and after `forgetCut` it
+    // cuts them a row a line height again.
+    line.cut(64, .{});
+    try std.testing.expectEqual(40, line.rowTop(1));
+    line.forgetCut();
+    line.cut(64, .{});
+    try std.testing.expectEqual(16, line.rowTop(1));
+}
+
+test "every row beside a float takes its band, however many rows stand beside it" {
+    const gpa = std.testing.allocator;
+    var cache: LineCache = .init(1 << 20);
+    defer cache.deinit(gpa);
+
+    // A hundred words of one glyph, one to a row of the 16 that the float
+    // leaves, from 50 to 66.
+    const words = 100;
+    const bytes = comptime bytes: {
+        var bytes: [2 * words - 1]u8 = @splat(' ');
+        for (0..words) |word| bytes[2 * word] = 'a';
+        const made = bytes;
+        break :bytes made;
+    };
+    const soft = comptime soft: {
+        var soft: [words - 1]u32 = undefined;
+        for (&soft, 1..) |*glyph, word| glyph.* = 2 * word;
+        break :soft soft;
+    };
+    const ref = try testInsert(&cache, gpa, &bytes, testShaped(bytes.len, &soft));
+    const line = cache.at(ref);
+    const around: TestAround = .{ .width = 66, .floats = &.{.{ .side = .left, .edge = 50, .top = 0, .bottom = 16 * words }} };
+    try cache.cutAround(gpa, line, 66, .{}, around);
+    const rows = line.rowSlice();
+    try std.testing.expectEqual(words, rows.len);
+    for (rows, 0..) |row, index| {
+        try std.testing.expectEqual(50, line.rowOffset(row));
+        try std.testing.expectEqual(16 * @as(f32, @floatFromInt(index)), line.rowTop(index));
+    }
+    try std.testing.expectEqual(geometry.Size{ .w = 58, .h = 16 * words }, line.wrapped);
+}
+
+test "a row of text that reads right to left ends at the right of its band" {
+    const gpa = std.testing.allocator;
+    var cache: LineCache = .init(1 << 20);
+    defer cache.deinit(gpa);
+
+    // A float on the right ends the first row's band at 70, and the second
+    // row, below it, ends at the box's right at 100.
+    var shaped = testShaped(11, &.{ 4, 8 });
+    shaped.base_level = 1;
+    const ref = try cache.insert(gpa, .init("aaa bbb ccc", test_font, 1024, font_line_height, 1), "aaa bbb ccc", shaped);
+    const line = cache.at(ref);
+    const around: TestAround = .{ .width = 100, .floats = &.{.{ .side = .right, .edge = 70, .top = 0, .bottom = 10 }} };
+    try cache.cutAround(gpa, line, 100, .{}, around);
+    const rows = line.rowSlice();
+    try std.testing.expectEqual(2, rows.len);
+    try std.testing.expectEqual(70 - 56, line.rowOffset(rows[0]));
+    try std.testing.expectEqual(100 - 24, line.rowOffset(rows[1]));
+}
+
+test "a text that keeps a number of rows ends its last row in an ellipsis within that row's band" {
+    const gpa = std.testing.allocator;
+    var cache: LineCache = .init(1 << 20);
+    defer cache.deinit(gpa);
+
+    // Two rows of "aaa bbb ccc ddd eee" are kept beside a float that
+    // leaves them 60, from 40. The second row, "ccc ddd", goes on, and
+    // "ccc dd" leaves room for the ellipsis 8 wide within the 60.
+    const ref = try testInsert(&cache, gpa, "aaa bbb ccc ddd eee", testShaped(19, &.{ 4, 8, 12, 16 }));
+    const line = cache.at(ref);
+    line.ellipsis_width = 8;
+    const around: TestAround = .{ .width = 100, .floats = &.{.{ .side = .left, .edge = 40, .top = 0, .bottom = 32 }} };
+    try cache.cutAround(gpa, line, 100, .{ .max_rows = 2, .ellipsis = true }, around);
+    const rows = line.rowSlice();
+    try std.testing.expectEqual(2, rows.len);
+    try std.testing.expectEqual(wrap.Row{ .first = 0, .end = 8, .x = -40, .width = 56 }, rows[0]);
+    try std.testing.expectEqual(wrap.Row{ .first = 8, .end = 14, .x = 64 - 40, .width = 56, .ellipsis = true }, rows[1]);
+    try std.testing.expectEqual(40, line.rowOffset(rows[1]));
+    try std.testing.expectEqual(geometry.Size{ .w = 96, .h = 32 }, line.wrapped);
+}
+
+test "a row that does not wrap moves down past a float that leaves it too little room, unless an ellipsis ends it within its band" {
+    const gpa = std.testing.allocator;
+    var cache: LineCache = .init(1 << 20);
+    defer cache.deinit(gpa);
+
+    // "aaa bbb" is 56 wide, where the float leaves 50 from 50. The row
+    // moves down past the float, or with an ellipsis 8 wide it stays and
+    // keeps "aaa b" and the ellipsis within the 50.
+    const ref = try testInsert(&cache, gpa, "aaa bbb", testShaped(7, &.{4}));
+    const line = cache.at(ref);
+    line.ellipsis_width = 8;
+    const around: TestAround = .{ .width = 100, .floats = &.{.{ .side = .left, .edge = 50, .top = 0, .bottom = 20 }} };
+    try cache.cutAround(gpa, line, 100, .{ .wrap = false }, around);
+    try std.testing.expectEqualSlices(wrap.Row, &.{.{ .first = 0, .end = 7, .x = 0, .width = 56 }}, line.rowSlice());
+    try std.testing.expectEqual(20, line.rowTop(0));
+    try cache.cutAround(gpa, line, 100, .{ .wrap = false, .ellipsis = true }, around);
+    try std.testing.expectEqualSlices(wrap.Row, &.{.{ .first = 0, .end = 5, .x = -50, .width = 48, .ellipsis = true }}, line.rowSlice());
+    try std.testing.expectEqual(0, line.rowTop(0));
 }
 
 test reorderRow {
