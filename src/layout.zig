@@ -985,7 +985,11 @@ fn Pass(
             const node: Tape.Node = @fromBackingInt(@intCast(i));
             return switch (axis) {
                 .horizontal => switch (layout.width) {
-                    .fit, .min_content, .max_content, .fit_content => (try leafSize(context, node, null)).w,
+                    .fit => (try leafSize(context, node, null)).w,
+                    // Only an element with a rare layout record has a size
+                    // of content, and passes of rows and columns lay out
+                    // none, so that their switch tests one tag.
+                    .min_content, .max_content, .fit_content => if (flexible) (try leafSize(context, node, null)).w else unreachable,
                     .grow, .fixed, .percent => 0,
                 },
                 .vertical => (try leafSize(
