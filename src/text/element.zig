@@ -879,7 +879,16 @@ fn buildParagraph(
                 try shapeSpaced(system, gpa, tape, declared, firsts, unit, run, bytes, scale, opportunities.items, levels)
             else
                 try @call(.always_inline, @TypeOf(system.*).item, .{ system, gpa, bytes, run.font, run.size * scale, opportunities.items, unit.text_start, levels });
-            try builder.addItem(own_gpa, unit.text_start, system.lines.at(ref).glyphs);
+            const glyphs = system.lines.at(ref).glyphs;
+            // The text of a bullet in the paragraph is an inside marker's,
+            // which paint draws as a shape, and which takes the shape's
+            // width, not its glyphs'.
+            const bullet = if (tape.bullets) |bullets| inline_layout.bulletOf(bullets.items, first + unit.element) else null;
+            if (bullet) |shape| {
+                var buffer: [4]text.ShapedGlyph = undefined;
+                const ascent = @round(unit.ascent / scale) * scale;
+                try builder.addItem(own_gpa, unit.text_start, inline_layout.markerGlyphs(&buffer, glyphs, shape, run.size * scale, ascent));
+            } else try builder.addItem(own_gpa, unit.text_start, glyphs);
         }
         u = end;
     }

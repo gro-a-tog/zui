@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  ::marker { box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* The triangles of disclosure-closed and disclosure-open, filled where
+   a bullet would stand, outside and inside their items, at two sizes and
+   in a color (css-counter-styles-3 section 6.1). */
+.page { padding: 10px 8px; gap: 10px }
+.row { flex-direction: row; gap: 8px }
+.ul { display: block; padding-left: 30px; width: 120px }
+.li { display: list-item }
+.closed .li { list-style-type: disclosure-closed }
+.open .li { list-style-type: disclosure-open }
+.large { font-size: 24px }
+.inside { list-style-position: inside; padding-left: 8px }
+.blue { color: #1d4ed8 }
+</style>
+<div class="page">
+<div class="row">
+  <div class="ul closed"><p class="li">closed</p></div>
+  <div class="ul open"><p class="li">open</p></div>
+  <div class="ul closed inside"><p class="li">inside</p></div>
+</div>
+<div class="row">
+  <div class="ul large closed blue"><p class="li">shut</p></div>
+  <div class="ul large open"><p class="li">open</p></div>
+  <div class="ul large open inside"><p class="li">in</p></div>
+</div>
+</div>

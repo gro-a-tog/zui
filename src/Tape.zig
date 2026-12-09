@@ -481,13 +481,14 @@ pub const Text = struct {
 
 /// A `::marker` text that a counter style of a bullet shows, which paint
 /// draws as a shape in the place of its glyph, as css-counter-styles-3
-/// §6.1 lets a user agent draw disc, circle and square.
+/// §6.1 lets a user agent draw disc, circle and square, and the triangles
+/// of `disclosure-open` and `disclosure-closed`.
 pub const Bullet = struct {
     /// The text, as an index into `nodes`.
     node: u32,
     shape: Shape,
 
-    pub const Shape = enum(u8) { disc, circle, square };
+    pub const Shape = enum(u8) { disc, circle, square, disclosure_open, disclosure_closed };
 };
 
 /// What an element of kind `icon` draws, and in what color.

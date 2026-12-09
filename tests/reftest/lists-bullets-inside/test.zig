@@ -3,8 +3,8 @@
 
 const zui = @import("zui");
 
-pub const known_difference = "WebKit gives a bullet inside its item the ascent of the marker's font as its width, 14 pixels at 14px, where zui gives it the advance of its text, U+2022 and a space, 12 pixels; " ++
-    "the bullets match, and the text after each starts 2 pixels sooner in zui, by more at 24px (.audit/probes/css-lists/README.md)";
+pub const known_difference = "each bullet stands where WebKit's does and takes the ascent of its font as its width, as WebKit gives a bullet inside its item, so the text after it starts where WebKit's does; " ++
+    "WebKit's rasterizer covers less of a curve's edge, so a few pixels at the edges of the rings differ, as on lists-bullets (.audit/probes/css-lists/README.md)";
 
 fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     return comptime list: {

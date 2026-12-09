@@ -1043,14 +1043,16 @@ fn write(counters: *Counters, gpa: Allocator, styles: *const Styles, core: *cons
     return Generated.writeText(tape, step.node, w.buffered(), room);
 }
 
-/// The shape paint draws for the marker of `style`, a bullet of
-/// css-counter-styles-3 §6.1, which no `@counter-style` rule redefines.
-/// The disclosure styles keep their glyphs, where WebKit fills a triangle.
+/// The shape paint draws for the marker of `style`, a bullet or a
+/// disclosure triangle of css-counter-styles-3 §6.1, which no
+/// `@counter-style` rule redefines.
 fn bulletOf(style: lists.Style) ?Tape.Bullet.Shape {
     return switch (style) {
         .disc => .disc,
         .circle => .circle,
         .square => .square,
+        .disclosure_open => .disclosure_open,
+        .disclosure_closed => .disclosure_closed,
         else => null,
     };
 }
