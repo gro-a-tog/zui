@@ -1066,6 +1066,19 @@ pub const Compiled = struct {
         return found;
     }
 
+    /// The class `name` for an element whose direction is `direction`: its
+    /// flow-relative properties set the inline sides that the direction
+    /// names, the right ones under `rtl` (css-logical-1 §box), where
+    /// `class` reads them as under `ltr`. The class for each direction
+    /// is a constant folded in the compiler, so a body that knows the
+    /// element's direction picks one at no cost:
+    /// `if (is_rtl) app.classIn("card", .right_to_left) else app.class("card")`.
+    pub fn classIn(comptime compiled: Compiled, comptime name: []const u8, comptime direction: text.bidi.Direction) Class {
+        if (direction == .left_to_right) return compiled.class(name);
+        const found = comptime compileIn(compiled.sheet, .{ .direction = direction }).find(name) orelse @compileError("the sheet has no class '." ++ name ++ "'");
+        return found;
+    }
+
     fn find(compiled: Compiled, name: []const u8) ?Class {
         for (compiled.classes) |named| {
             if (std.mem.eql(u8, named.name, name)) return named.class;
@@ -1202,6 +1215,9 @@ const Outcome = struct {
     holds: usize = 0,
     /// Whether every `@media` rule holds, which `Bounds` sizes room by.
     is_all: bool = false,
+    /// The direction of the element the class is for, which the inline
+    /// sides of its flow-relative properties follow.
+    direction: text.bidi.Direction = .left_to_right,
 
     fn isHeld(outcome: Outcome, rule: u32) bool {
         if (outcome.is_all) return true;
@@ -1787,8 +1803,21 @@ const Builder = struct {
             if (applyLook(box, lookOf(box, s), mapping.property, &values)) |reason| b.skip(index, reason);
             return;
         }
-        if (!b.apply(class, mapping.property, &values) or !values.isEnd()) return b.skip(index, values.reason());
-        b.entries[class].class.parts.setUnion(partsOf(mapping.property));
+        if (!b.applyDirected(class, mapping.property, &values) or !values.isEnd()) return b.skip(index, values.reason());
+        const named = if (b.outcome.direction == .right_to_left) logical.otherSide(mapping.property) orelse mapping.property else mapping.property;
+        b.entries[class].class.parts.setUnion(partsOf(named));
+    }
+
+    /// Applies `property` as the direction of the element the class is for
+    /// reads it. Under `rtl` a flow-relative property of one inline side
+    /// sets the other side, and one of both inline sides takes its two
+    /// values the other way round (css-logical-1 §box).
+    fn applyDirected(b: *Builder, class: usize, property: []const u8, values: *Values) bool {
+        if (b.outcome.direction == .left_to_right or !logical.isMirrored(property)) return b.apply(class, property, values);
+        if (logical.otherSide(property)) |other| return b.apply(class, other, values);
+        if (!b.apply(class, property, values)) return false;
+        swapInline(&b.entries[class], property);
+        return true;
     }
 
     /// Gives a value's reader what the class knows: its own font size and
@@ -3314,6 +3343,44 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
 /// Reads `border-block-width`, `border-inline-style` and the rest of
 /// `pair`'s kind: a value for its start side and one for its end side,
 /// which is the start's where it is left out.
+/// Swaps the left and the right sides that `property`, a flow-relative
+/// property of both inline sides, set under `ltr`, which is how it sets
+/// them under `rtl`.
+fn swapInline(entry: *Entry, property: []const u8) void {
+    const l = &entry.longhands;
+    const names: [2]Longhands.Name = if (std.mem.eql(u8, property, "margin-inline"))
+        .{ .margin_left, .margin_right }
+    else if (std.mem.eql(u8, property, "inset-inline"))
+        .{ .inset_left, .inset_right }
+    else if (std.mem.eql(u8, property, "border-inline-style"))
+        .{ .border_left_style, .border_right_style }
+    else if (std.mem.eql(u8, property, "border-inline-color"))
+        .{ .border_left_color, .border_right_color }
+    else {
+        if (std.mem.eql(u8, property, "padding-inline")) {
+            if (entry.class.box.padding) |*padding| std.mem.swap(f32, &padding.left, &padding.right);
+            std.mem.swap(f32, &entry.lengths.padding.left, &entry.lengths.padding.right);
+        } else if (std.mem.eql(u8, property, "border-inline-width")) {
+            if (entry.class.box.border.widths) |*widths| std.mem.swap(f32, &widths.left, &widths.right);
+        }
+        return;
+    };
+    switch (names[0]) {
+        inline .margin_left, .inset_left, .border_left_style, .border_left_color => |left| {
+            const right: Longhands.Name = comptime switch (left) {
+                .margin_left => .margin_right,
+                .inset_left => .inset_right,
+                .border_left_style => .border_right_style,
+                .border_left_color => .border_right_color,
+                else => unreachable,
+            };
+            std.mem.swap(@FieldType(Longhands, @tagName(left)), &@field(l, @tagName(left)), &@field(l, @tagName(right)));
+            std.mem.swap(u32, &entry.sources[@backingInt(left)], &entry.sources[@backingInt(right)]);
+        },
+        else => unreachable,
+    }
+}
+
 fn applyPair(entry: *Entry, pair: logical.Pair, values: *Values) bool {
     const prefix = "border-";
     const start = sideOf(pair.start[prefix.len..std.mem.findScalarLast(u8, pair.start, '-').?]).?;
@@ -7874,3 +7941,28 @@ test "a grid track's calc() of a length and a percentage resolves against the co
 
 const Harness = @import("../testing.zig").Harness;
 const Ui = @import("../Ui.zig");
+
+test "a class compiled for an element that reads right to left sets the other inline side of each flow-relative property (css-logical-1 §box)" {
+    const app = comptime sheet(
+        \\.c { margin-inline-start: 7px; margin-top: 1px; padding-inline: 1px 2px; border-start-start-radius: 4px; border-inline-end-width: 3px }
+        \\.d { margin-inline-start: 7px; margin-left: 3px; inset-inline: 5px 6px; position: relative }
+    );
+    const ltr = app.class("c").box;
+    try std.testing.expectEqual(style.Margin{ .top = .{ .fixed = 1 }, .left = .{ .fixed = 7 } }, ltr.margin.?);
+    try std.testing.expectEqual(geometry.Edges{ .left = 1, .right = 2 }, ltr.padding.?);
+    try std.testing.expectEqual(geometry.Corners{ .top_left = 4 }, ltr.radius.?);
+    try std.testing.expectEqual(geometry.Edges{ .right = 3 }, ltr.border.widths.?);
+    const rtl = app.classIn("c", .right_to_left).box;
+    try std.testing.expectEqual(style.Margin{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 7 } }, rtl.margin.?);
+    try std.testing.expectEqual(geometry.Edges{ .left = 2, .right = 1 }, rtl.padding.?);
+    try std.testing.expectEqual(geometry.Corners{ .top_right = 4 }, rtl.radius.?);
+    try std.testing.expectEqual(geometry.Edges{ .left = 3 }, rtl.border.widths.?);
+    try std.testing.expect(app.classIn("c", .right_to_left).parts.contains(.margin_right));
+    // A physical side declared later still wins its side, and a pair of
+    // both inline sides takes its values the other way round.
+    const d = app.classIn("d", .right_to_left).box;
+    try std.testing.expectEqual(style.Margin{ .right = .{ .fixed = 7 }, .left = .{ .fixed = 3 } }, d.margin.?);
+    try std.testing.expectEqual(style.Length{ .fixed = 6 }, d.inset.?.?.left);
+    try std.testing.expectEqual(style.Length{ .fixed = 5 }, d.inset.?.?.right);
+    try std.testing.expectEqual(app.class("d"), app.classIn("d", .left_to_right));
+}
