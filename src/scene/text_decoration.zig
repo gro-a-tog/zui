@@ -132,6 +132,23 @@ pub fn restColor(tape: *const Tape, decor: u32, n: u32) Color {
     return Declared.get(tape, decor).?.color;
 }
 
+/// Says that paint moved the records it drew for text element `n` of
+/// `tape` from `from` on by `by`, as `text_shadow.cast` moves a text's lines
+/// past its shadows, so that the lines in `currentcolor` stay found. The
+/// text's lines are the last that `drawnOf` holds.
+pub fn moveDrawn(tape: *const Tape, n: u32, from: u32, by: u32) void {
+    const declared = tape.decorations orelse return;
+    var i = declared.drawn.items.len;
+    while (i > 0) {
+        i -= 1;
+        const drawn = &declared.drawn.items[i];
+        if (drawn.text != n) break;
+        if (drawn.first < from) continue;
+        drawn.first += by;
+        drawn.end += by;
+    }
+}
+
 /// The lines in `currentcolor` that the last paint of `tape` drew, in the
 /// order it drew them, or none.
 pub fn drawnOf(tape: *const Tape) []Drawn {
@@ -1196,4 +1213,68 @@ test "a positioned element draws its own lines, and the lines of an element arou
     try testing.expectEqual(Rect{ .x = 10, .y = 73, .w = 24, .h = 1 }, red.items[0]);
     try testing.expectEqual(1, blue.items.len);
     try testing.expectEqual(Rect{ .x = 10, .y = 23, .w = 16, .h = 1 }, blue.items[0]);
+}
+
+const Harness = @import("../testing/Harness.zig");
+
+/// Two links at 10, 10 and 10, 38 whose texts "abc" are 16 pixels, which
+/// the testing font draws 24 wide with their baselines at 22 and 50, so
+/// that their underlines lie at 23 and 51. The sheet gives them their
+/// colors, lines and motions.
+const Links = struct {
+    pub const Props = struct {
+        renders: *u32,
+    };
+
+    pub fn render(_: *Links, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10), .gap = 12 });
+        defer ui.close(page);
+        inline for (.{ "a", "b" }) |name| {
+            const link = ui.open(.{ .id = .named(name), .classes = &.{.named(name)} });
+            defer ui.close(link);
+            ui.styleText(.{ .size = 16 });
+            ui.write("abc", .{});
+        }
+    }
+};
+
+/// The color of the line that `driver` draws at `rect`.
+fn lineColor(driver: *const Harness.Driver, rect: Rect) !Color {
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    for (records) |record| {
+        if (record.kind == .quad and std.meta.eql(record.rect, rect)) return record.color;
+    }
+    return error.TestExpectedLine;
+}
+
+test "a restyle that gives an element the decoration a motion writes for another keeps its own" {
+    // The animation starts at the green that a declares, and b's hover
+    // gives b an underline in that green, which no look can draw, so that
+    // the restyle of b's hover interns b's decoration as a's. The take-in
+    // after the restyle gives a a copy of its own, which the animation
+    // writes.
+    const sheet =
+        \\@keyframes lines { from { text-decoration-color: #00ff00 } to { text-decoration-color: #0000ff } }
+        \\.a { text-decoration: underline #00ff00; animation: lines 1s linear }
+        \\.b { color: #ff0000 }
+        \\.b:hover { text-decoration: underline #00ff00 }
+    ;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Links, .{ .renders = &renders }, .{ .size = .{ .w = 100, .h = 80 }, .sheet = sheet });
+    const a_line: Rect = .{ .x = 10, .y = 23, .w = 24, .h = 1 };
+    const b_line: Rect = .{ .x = 10, .y = 51, .w = 24, .h = 1 };
+    try harness.advance(.zero);
+    try testing.expectEqual(Color.rgb(0x00ff00), try lineColor(driver, a_line));
+    try driver.hover(.{ .id = .named("b") });
+    try testing.expectEqual(Color.rgb(0x00ff00), try lineColor(driver, b_line));
+    try harness.advance(.fromMilliseconds(500));
+    // Half way from green to blue in gamma-encoded sRGB, as css-color-4
+    // §12 mixes the legacy colors.
+    try testing.expectEqual(Color.rgb(0x008080), try lineColor(driver, a_line));
+    try testing.expectEqual(Color.rgb(0x00ff00), try lineColor(driver, b_line));
+    try testing.expectEqual(1, renders);
 }

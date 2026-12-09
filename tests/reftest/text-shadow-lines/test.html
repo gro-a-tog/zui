@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+  span { white-space: nowrap; flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* Lines that cast their text's shadows: an underline's shadow above it,
+   an overline's below it, a blurred shadow far under an underline, and
+   two shadows, one in currentcolor. No shadow touches a line or a glyph
+   but its own. */
+.page { width: 400px; height: 300px; padding: 20px; gap: 40px; }
+.row { flex-direction: row; gap: 40px; }
+.under { font-size: 32px; text-decoration: underline 3px; text-shadow: 5px -7px #f59e0b; }
+.over { font-size: 32px; text-decoration: overline 3px #be123c; text-shadow: 4px 8px #0891b2; }
+.blurred { font-size: 32px; text-decoration: underline 4px #1d4ed8; text-shadow: 0 34px 3px #7c3aed; }
+.two { font-size: 32px; color: #dc2626; text-decoration: underline 2px; text-shadow: 70px 0 #0f172a, 140px 0; }
+</style>
+<div class="page"><div class="row"><div class="under"><span>MNH</span></div><div class="over"><span>MNH</span></div></div><div class="row"><div class="blurred"><span>HIM</span></div><div class="two"><span>HIT</span></div></div></div>

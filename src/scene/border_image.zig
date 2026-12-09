@@ -7,8 +7,8 @@
 //! Each tile is the whole image placed so that its slice lands on the
 //! tile, and cut to the tile, so a picture and a gradient both draw
 //! through `layers.Prepared`. A gradient's own size is the border image
-//! area's, and a tile stretches it as it would a picture, except that a
-//! conic gradient keeps its angles.
+//! area's, and a tile stretches it as it would a picture, a conic
+//! gradient's angles with it.
 //!
 //! The image ignores the border's corner radii, as css-backgrounds-3
 //! §border-image says.
@@ -248,4 +248,34 @@ test "widths whose opposite sides overlap shrink alike, and an outset grows the 
     try std.testing.expectEqual(Rect{ .x = 6, .y = 6, .w = 58, .h = 38 }, area);
     const sides = sidesOf(@splat(.{ .times = 3 }), .{ .top = 1, .right = 2, .bottom = 1, .left = 2 }, .{ .w = 100, .h = 100 }, null);
     try std.testing.expectEqual([4]f32{ 3, 6, 3, 6 }, sides);
+}
+
+test "a conic gradient in a slice turns with it, by how much more the slice stretches down than across" {
+    // A box of 120 by 80 with borders 10 wide, its image sliced at 20: a
+    // corner scales by a half each way, the top by 1.25 across and a half
+    // down, the left by a half across and 1.5 down, and the middle by 1.25
+    // across and 1.5 down.
+    const gpa = std.testing.allocator;
+    var target: scene.Scene = .{};
+    var records: std.ArrayList(Record) = .empty;
+    defer records.deinit(gpa);
+    const stops = [_]style.Stop{ .{ .color = .rgb(0xff0000) }, .{ .color = .rgb(0x0000ff) } };
+    const image: BorderImage = .{ .source = .{ .conic = .{ .stops = &stops } }, .slice = @splat(.pixels(20)), .fill = true };
+    const boxes: layers.Boxes = .of(.{ .x = 0, .y = 0, .w = 120, .h = 80 }, .{}, .all(10), .all(10));
+    _ = try append(gpa, &records, .{ .target = &target, .atlas = undefined }, boxes, image);
+
+    // The first of each region's ramps, row by row.
+    var stretches: [9]f32 = undefined;
+    var count: usize = 0;
+    var last: ?Rect = null;
+    for (records.items) |record| {
+        if (!record.isRamp()) continue;
+        if (last != null and std.meta.eql(last.?, record.rect)) continue;
+        last = record.rect;
+        stretches[count] = record.stretchOf();
+        count += 1;
+    }
+    try std.testing.expectEqual(9, count);
+    const expected = [9]f32{ 1, 0.4, 1, 3, 1.2, 3, 1, 0.4, 1 };
+    for (expected, stretches) |want, got| try std.testing.expectApproxEqRel(want, got, 1e-3);
 }

@@ -137,6 +137,8 @@ const uint kind_styled = 6;
 const uint kind_inset = 7;
 // A glyph with `scene.Record.corrected_flag` in its flags, likewise.
 const uint kind_corrected = 8;
+// An image with `scene.Record.nearest_flag` in its flags, likewise.
+const uint kind_nearest = 9;
 // The first kind of a pass of an effect group, as `Effects.zig` numbers
 // them.
 const uint kind_pass = 16u;
@@ -158,6 +160,7 @@ const float cut_steps = 16.0;
 const float ramp_length_steps = 16.0;
 const float ramp_range_steps = 4096.0;
 const float ramp_turn_steps = 32768.0;
+const float ramp_stretch_steps = 32767.0;
 
 // The relative luminance of WCAG 2, of a color with straight alpha.
 float luminance(vec3 c) {
@@ -208,6 +211,17 @@ vec4 erf7(vec4 value) {
     return y / sqrt(1.0 + y * y);
 }
 
+// The radii `r` of a box of `size`, each scaled by the least of each side
+// over the sum of the two radii at its ends where that sum is longer, as
+// `scene.fitRadii` scales them (css-backgrounds-3 §corner-overlap).
+float sideFactor(float side, float sum) {
+    return sum > side ? max(side, 0.0) / sum : 1.0;
+}
+vec4 fitRadii(vec4 r, vec2 size) {
+    float factor = min(min(sideFactor(size.x, r.x + r.y), sideFactor(size.y, r.y + r.z)), min(sideFactor(size.x, r.z + r.w), sideFactor(size.y, r.w + r.x)));
+    return factor >= 1.0 ? r : r * factor;
+}
+
 // Raph Levien's blurred rounded rectangle, as gpui's shader has it, of a
 // rectangle at `origin` of `size` and a blur of `blur`, in logical pixels,
 // with corners of `device_radii`, in device pixels: everything that depends
@@ -221,7 +235,9 @@ float blurredShape(vec2 origin, vec2 size, vec4 device_radii, float blur) {
     float s_inv = 1.0 / s;
     float min_edge = min(device_size.x, device_size.y);
     float largest = 0.5 * min_edge;
-    vec4 corners = min(device_radii, largest);
+    // The closed form holds for a corner no rounder than half the shorter
+    // side, and radii that overlap along a side shrink first.
+    vec4 corners = min(fitRadii(device_radii, device_size), largest);
     vec4 r0 = min(sqrt(corners * corners + 1.15 * 1.15 * s * s), largest);
     vec4 r1 = min(sqrt(corners * corners + 4.0 * s * s), largest);
     vec2 half_extent = device_size * (0.5 * s_inv);
@@ -263,6 +279,7 @@ void main() {
     if (kind == kind_gradient && flags != 0u) record_kind = kind_ramp;
     if (kind == kind_quad && page != 0u) record_kind = kind_styled;
     if (kind == kind_glyph && (flags & 1u) != 0u) record_kind = kind_corrected;
+    if (kind == kind_image && (flags & 1u) != 0u) record_kind = kind_nearest;
 
     texel = vec2(0.0);
     texel_bounds = vec4(0.0);
@@ -284,7 +301,7 @@ void main() {
         float to_device = frame.scale / fixed_steps;
 
         outer = vec4(center, half_size);
-        radii = min(vec4(a) * to_device, min(half_size.x, half_size.y));
+        radii = fitRadii(vec4(a) * to_device, 2.0 * half_size);
         widths = vec4(b) * to_device;
         inner = vec4(
             center + vec2(widths.w - widths.y, widths.x - widths.z) * 0.5,
@@ -315,7 +332,10 @@ void main() {
             // the range, the angle and the flags, in `inner`.
             uint shape = flags & 3u;
             vec2 ramp_origin = (origin + vec2(signed16(b.x), signed16(b.y)) / ramp_length_steps) * frame.scale;
-            vec2 ramp_size = shape == 2u ? vec2(float(b.z) / ramp_turn_steps, 0.0) : vec2(b.zw) / ramp_length_steps * frame.scale;
+            // A conic gradient's period and its stretch, negative where it
+            // scales the offset down in place of across, and 1 for 0.
+            float stretch = (b.w & 32767u) == 0u ? 1.0 : float(b.w & 32767u) / ramp_stretch_steps;
+            vec2 ramp_size = shape == 2u ? vec2(float(b.z) / ramp_turn_steps, (b.w & 32768u) != 0u ? -stretch : stretch) : vec2(b.zw) / ramp_length_steps * frame.scale;
             texel_bounds = vec4(ramp_origin, ramp_size);
             uvec4 range_bytes = uvec4(round(border_color * 255.0));
             float t0 = signed16(range_bytes.x | (range_bytes.y << 8)) / ramp_range_steps;
@@ -374,7 +394,7 @@ void main() {
         float to_device = frame.scale / fixed_steps;
         vec4 box_widths = vec4(b) * to_device;
         texel_bounds = vec4(center, half_size);
-        fill_end = min(vec4(a) * to_device, min(half_size.x, half_size.y));
+        fill_end = fitRadii(vec4(a) * to_device, 2.0 * half_size);
         band_end = box_widths;
         vec2 padding_half = half_size - vec2(box_widths.w + box_widths.y, box_widths.x + box_widths.z) * 0.5;
         band = vec4(coverageLimit(half_size), coverageLimit(padding_half), 0.0, 0.0);
@@ -386,7 +406,7 @@ void main() {
         vec2 shift = vec2(signed16(offset_bytes.x | (offset_bytes.y << 8)), signed16(offset_bytes.z | (offset_bytes.w << 8))) / inset_steps;
         float spread = signed16(spread_bytes.x | (spread_bytes.y << 8)) / inset_steps;
         vec4 w = vec4(b) / fixed_steps;
-        vec4 r = vec4(a) / fixed_steps;
+        vec4 r = fitRadii(vec4(a) / fixed_steps, size);
         vec2 hole_origin = origin + vec2(w.w, w.x) + shift + spread;
         vec2 hole_size = size - vec2(w.w + w.y, w.x + w.z) - 2.0 * spread;
         vec4 hole_radii = vec4(
@@ -402,7 +422,7 @@ void main() {
             // A hole with no area is a quad that covers nothing.
             vec2 hole_half = max(hole_size, 0.0) * (frame.scale * 0.5);
             outer = vec4((hole_origin + max(hole_size, 0.0) * 0.5) * frame.scale, hole_half);
-            radii = min(hole_radii * frame.scale, min(hole_half.x, hole_half.y));
+            radii = fitRadii(hole_radii * frame.scale, 2.0 * hole_half);
             limits = vec2(coverageLimit(hole_half), 0.0);
             layer = 0.0;
         }
@@ -426,7 +446,7 @@ void main() {
             vec2 cut_size = size + reach.xy + reach.zw;
             vec2 half_size = cut_size * (frame.scale * 0.5);
             outer = vec4((cut_origin + cut_size * 0.5) * frame.scale, half_size);
-            radii = min(vec4(b) * (frame.scale / fixed_steps), min(half_size.x, half_size.y));
+            radii = fitRadii(vec4(b) * (frame.scale / fixed_steps), 2.0 * half_size);
             limits = vec2(coverageLimit(half_size), 0.0);
         }
     }

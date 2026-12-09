@@ -311,6 +311,24 @@ pub const Record = extern struct {
         return .{ .rect = rect, .a = .{ source.x, source.y, source.w, source.h }, .color = tint, .kind = .image, .page = page };
     }
 
+    /// The bit of an image's `padding` that asks a renderer to take each
+    /// pixel from the texel nearest to it, as `image-rendering: pixelated`
+    /// and `crisp-edges` scale a picture by css-images-3
+    /// §the-image-rendering, where it would otherwise mix the four nearest.
+    pub const nearest_flag: u8 = 0x01;
+
+    /// The image record `record`, drawn by nearest texels when `is_nearest`.
+    pub fn sampled(record: Record, is_nearest: bool) Record {
+        var result = record;
+        if (record.kind == .image) result.padding = if (is_nearest) nearest_flag else 0;
+        return result;
+    }
+
+    /// Whether the record is an image drawn by nearest texels.
+    pub fn isNearest(record: Record) bool {
+        return record.kind == .image and record.padding & nearest_flag != 0;
+    }
+
     /// Steps of a logical pixel in how far an image's cut reaches past its
     /// rectangle.
     pub const cut_steps = 16;
@@ -539,6 +557,40 @@ pub const Record = extern struct {
         };
     }
 
+    /// The ramp `record` of a conic gradient drawn stretched to a box of
+    /// another shape, as css-backgrounds-3 §border-image-slice stretches a
+    /// slice of a border image, by `stretch` more down than across: a
+    /// point's angle is taken from its offset across times this, which is
+    /// its angle in the gradient's own box. `b` keeps it where a conic ramp
+    /// has no second size, as the smaller of it and its inverse in steps
+    /// of `stretch_steps`, with `stretched_down` set when that is its
+    /// inverse, which scales the offset down in place of across, and as 0
+    /// when it is 1. Apart from `ramp`, which makes far more ramps of
+    /// other shapes than conic ones.
+    pub fn stretched(record: Record, stretch: f32) Record {
+        var result = record;
+        result.b[3] = if (stretch == 1)
+            0
+        else if (stretch < 1)
+            @max(unsignedSteps(stretch * stretch_steps), 1)
+        else
+            stretched_down | @max(unsignedSteps(stretch_steps / stretch), 1);
+        return result;
+    }
+
+    /// The stretch of a conic ramp, as `stretched` keeps it.
+    pub fn stretchOf(record: Record) f32 {
+        const steps = record.b[3];
+        const kept = @as(f32, @floatFromInt(steps & ~stretched_down)) / stretch_steps;
+        if (kept == 0) return 1;
+        return if (steps & stretched_down != 0) 1 / kept else kept;
+    }
+
+    /// Steps of 1 in the smaller of a conic ramp's stretch and its inverse,
+    /// and the bit that marks the inverse.
+    pub const stretch_steps = 32767;
+    pub const stretched_down: u16 = 0x8000;
+
     /// The bit of `padding` that marks a gradient record as a ramp.
     pub const ramp_flag: u8 = 0x80;
 
@@ -679,6 +731,52 @@ comptime {
     std.debug.assert(@offsetOf(Record, "kind") == 40);
     std.debug.assert(@offsetOf(Record, "page") == 42);
     std.debug.assert(@offsetOf(Record, "end_color") == 44);
+}
+
+/// The radii `radii`, top-left, top-right, bottom-right and bottom-left, of
+/// a box `w` wide and `h` high, each scaled by the factor css-backgrounds-3
+/// §corner-overlap gives where the radii at the two ends of a side add up
+/// to more than the side: the least of each side over that sum, so that no
+/// two curves along a side overlap. A corner here has one radius, which
+/// counts along both of its sides. Both renderers scale a record's radii
+/// so, and paint follows the curves they draw. A pure function of its
+/// values, as `std.math.clamp` is.
+pub fn fitRadii(radii: [4]f32, w: f32, h: f32) [4]f32 {
+    const r: Radii = radii;
+    const sums = sidesOf(r);
+    const lengths = lengthsOf(w, h);
+    if (@reduce(.And, sums <= lengths)) return radii;
+    const ones: Radii = @splat(1);
+    const factor = @reduce(.Min, @select(f32, sums > lengths, lengths / sums, ones));
+    return r * @as(Radii, @splat(factor));
+}
+
+/// Whether `fitRadii` leaves the radii `radii` of a box `w` wide and `h`
+/// high as they are.
+pub fn isFitted(radii: [4]f32, w: f32, h: f32) bool {
+    return @reduce(.And, sidesOf(radii) <= lengthsOf(w, h));
+}
+
+/// `fitRadii` for the corners of a box of `size`.
+pub fn fitCorners(corners: geometry.Corners, size: Size) geometry.Corners {
+    const fitted = fitRadii(.{ corners.top_left, corners.top_right, corners.bottom_right, corners.bottom_left }, size.w, size.h);
+    return .{ .top_left = fitted[0], .top_right = fitted[1], .bottom_right = fitted[2], .bottom_left = fitted[3] };
+}
+
+/// Four radii in the order of `fitRadii`, or four lengths that go with
+/// them, one to a lane.
+const Radii = @Vector(4, f32);
+
+/// The lengths of the top, the right, the bottom and the left side of a box
+/// `w` wide and `h` high, none less than zero.
+fn lengthsOf(w: f32, h: f32) Radii {
+    return @max(Radii{ w, h, w, h }, @as(Radii, @splat(0)));
+}
+
+/// The sum of the radii at the two ends of each side of a box, the top, the
+/// right, the bottom and the left, whose corners are `r`.
+fn sidesOf(r: Radii) Radii {
+    return r + @shuffle(f32, r, undefined, @Vector(4, i32){ 1, 2, 3, 0 });
 }
 
 /// Where one segment is drawn in a frame.
@@ -2752,7 +2850,9 @@ noinline fn paintDecorated(
     }
     switch (nodes.items(.kind)[n]) {
         .box => if (decor.image) |picture| {
+            const first = segment.records.items.len;
             if (try image_element.paint(scene, gpa, &system.atlas, picture, tape, segment, n)) |image_rect| {
+                if (picture.rendering.isNearest()) sampleNearest(segment.records.items[first..]);
                 drawn = if (drawn) |inside| hull(inside, image_rect) else image_rect;
             }
         } else if (decor.path != Tape.Decor.none) {
@@ -2887,6 +2987,8 @@ fn appendEffect(
     }
     const has_layers = effect.backgrounds.len != 0;
     var quad: EffectQuad = .of(effect, has_inset, insets, scene.scale);
+    const layer_paint: LayerPaint = if (has_layers) .of(effect.backgrounds) else .plain;
+    quad.is_blended = layer_paint == .blended;
     const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas };
     const imaged: ?style.BorderImage = if (effect.images) |images| images.border else null;
     if (imaged) |border| quad.is_imaged = border_image.isReady(pictures, border);
@@ -2908,10 +3010,11 @@ fn appendEffect(
         appendSides(records, rect, look, effect, false);
     }
     if (has_layers) {
-        const painted = if (isClippedToText(effect.backgrounds))
-            try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, boxes, effect.backgrounds, look.background)
-        else
-            try layers.append(gpa, records, pictures, boxes, effect.backgrounds);
+        const painted = switch (layer_paint) {
+            .plain => try layers.append(gpa, records, pictures, boxes, effect.backgrounds),
+            .clipped_to_text => try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, boxes, effect.backgrounds, look.background),
+            .blended => try appendBlended(scene, gpa, segment, index, pictures, boxes, effect.backgrounds, look.background),
+        };
         if (painted) |layer_rect| {
             drawn = if (drawn) |inside| hull(inside, layer_rect) else layer_rect;
         }
@@ -2964,13 +3067,85 @@ fn appendEffect(
     return drawn;
 }
 
-/// Whether a layer of `backgrounds` clips to the text, as
-/// css-backgrounds-4 §background-clip's `text` does.
-fn isClippedToText(backgrounds: []const style.Background) bool {
-    for (backgrounds) |layer| {
-        if (layer.clip == .text) return true;
+/// How paint draws an element's background layers, which one walk of them
+/// finds.
+const LayerPaint = enum {
+    /// Each over the ones under it, as `layers.append` draws them.
+    plain,
+    /// A layer clips to the text, as css-backgrounds-4 §background-clip's
+    /// `text` does, and `appendClippedToText` draws them, each layer
+    /// normally.
+    clipped_to_text,
+    /// A layer blends with the layers and the color under it, as
+    /// compositing-1 §background-blend-mode says, and `appendBlended` draws
+    /// them.
+    blended,
+
+    fn of(backgrounds: []const style.Background) LayerPaint {
+        var blends = false;
+        for (backgrounds) |layer| {
+            if (layer.clip == .text) return .clipped_to_text;
+            blends = blends or layer.blend != .normal;
+        }
+        return if (blends) .blended else .plain;
     }
-    return false;
+};
+
+/// Appends the layers `backgrounds` of an element, painted in `boxes`, from
+/// the last to the first, as compositing-1 §background-blend-mode blends
+/// them: in an effect group whose texture starts clear, so that they blend
+/// with the element's background color `color` and with each other and
+/// not with what lies behind the element, with the color at the bottom,
+/// clipped as the bottom layer is, and each layer of an image whose blend
+/// mode is not `normal` in a group of its own that blends with what the color and the
+/// layers under it drew. `index` is the segment's index among the scene's
+/// segments, as `appendClippedToText` takes it. Returns a rectangle that
+/// holds what the records draw, or null. Out of line, as few elements
+/// blend their layers.
+noinline fn appendBlended(
+    scene: *Scene,
+    gpa: Allocator,
+    segment: *Segment,
+    index: u32,
+    pictures: layers.Pictures,
+    boxes: layers.Boxes,
+    backgrounds: []const style.Background,
+    color: Color,
+) Allocator.Error!?Rect {
+    const records = &segment.records;
+    if (scene.effects.items.len <= index) try scene.effects.appendNTimes(gpa, .{}, index + 1 - scene.effects.items.len);
+    const groups = &scene.effects.items[index].groups;
+    const box = boxes.border;
+    try groups.append(gpa, .{ .box = box, .radii = .{} });
+    const outer: u32 = @intCast(groups.items.len - 1);
+    // Not `ensureUnusedCapacity`, which `paintText` calls for every text:
+    // a second caller kept LLVM from inlining it there.
+    try records.ensureTotalCapacity(gpa, records.items.len + 2);
+    records.appendAssumeCapacity(.group(outer, box, .open));
+    var drawn: ?Rect = null;
+    const bottom = backgrounds[backgrounds.len - 1].clip;
+    if (color.a != 0) {
+        const painted = boxes.clipOf(bottom);
+        records.appendAssumeCapacity(.quad(.{ .rect = painted, .background = color, .corner_radii = boxes.radiiOf(bottom) }));
+        drawn = painted;
+    }
+    var i = backgrounds.len;
+    while (i > 0) {
+        i -= 1;
+        const layer = backgrounds[i];
+        // A layer of `none` draws nothing to blend.
+        if (layer.blend == .normal or layer.image == .none) {
+            if (try layers.appendLayer(gpa, records, pictures, boxes, layer)) |rect| drawn = if (drawn) |inside| hull(inside, rect) else rect;
+            continue;
+        }
+        try groups.append(gpa, .{ .box = box, .radii = .{}, .blend = layer.blend });
+        const group: u32 = @intCast(groups.items.len - 1);
+        try records.append(gpa, .group(group, box, .open));
+        if (try layers.appendLayer(gpa, records, pictures, boxes, layer)) |rect| drawn = if (drawn) |inside| hull(inside, rect) else rect;
+        try records.append(gpa, .group(group, box, .close));
+    }
+    try records.append(gpa, .group(outer, box, .close));
+    return drawn;
 }
 
 /// Appends the layers `backgrounds` of element `n` of `tape`, painted in
@@ -3107,6 +3282,9 @@ pub const EffectQuad = struct {
     has_inset: bool,
     /// Whether a border image draws in place of the border's styles.
     is_imaged: bool = false,
+    /// Whether a layer blends with those under it, so that the color
+    /// paints in the group of the layers, as `appendBlended` draws it.
+    is_blended: bool = false,
     /// The element's layout padding, which holds its border.
     insets: geometry.Edges,
     scale: f32,
@@ -3155,8 +3333,9 @@ pub const EffectQuad = struct {
         var drawn: Record.Quad = .{
             .rect = rect,
             // A color clipped to the text paints in the group of the
-            // layers that are, as `appendClippedToText` draws it.
-            .background = if (quad.clip == .text) .transparent else look.background,
+            // layers that are, as `appendClippedToText` draws it, and so
+            // does a color that layers blend with.
+            .background = if (quad.clip == .text or quad.is_blended) .transparent else look.background,
             .border_color = if (border_apart or quad.is_imaged) .transparent else look.border_color,
             .border_widths = if (quad.clip != null) .{} else look.border_widths,
             .corner_radii = look.radius,
@@ -3371,7 +3550,8 @@ fn allNone(styles: style.BorderStyles) bool {
 /// its element's list.
 fn appendShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast: style.Shadow, later: bool) Rect {
     const spread = cast.spread;
-    const radii = look.radius;
+    // The spread grows the radii the border box is drawn with.
+    const radii = fitCorners(look.radius, .{ .w = rect.w, .h = rect.h });
     const shape: Rect = .{
         .x = rect.x + cast.offset.x - spread,
         .y = rect.y + cast.offset.y - spread,
@@ -3540,6 +3720,13 @@ fn borderWidthsOf(widths: geometry.Edges, styles: style.BorderStyles) geometry.E
 /// stays square.
 fn grownRadius(radius: f32, spread: f32) f32 {
     return if (radius > 0) @max(radius + spread, 0) else 0;
+}
+
+/// Asks a renderer to draw each of the image records `records` by the
+/// texel nearest to each pixel, as `image-rendering: pixelated` and
+/// `crisp-edges` ask of a picture.
+fn sampleNearest(records: []Record) void {
+    for (records) |*record| record.* = record.sampled(true);
 }
 
 /// The smallest rectangle that holds both.
@@ -3796,9 +3983,9 @@ noinline fn paintLinedRun(
 /// Paints text element `n` of `tape` with the lines that the elements
 /// around it draw: their underlines and overlines, then its glyphs, as
 /// `paintInlineText` paints them with `paragraphs` and `paintText` without,
-/// with its shadows under them, then their lines through, as
-/// `text_decoration.paintAround` says. Returns a rectangle that holds them
-/// all. Out of line, as `paintText` is, so that a text with no decoration
+/// then their lines through, as `text_decoration.paintAround` says, with
+/// the shadows of the glyphs and the lines under all of them, as
+/// `text_shadow.cast` says. Returns a rectangle that holds them all. Out of line, as `paintText` is, so that a text with no decoration
 /// around it pays one test for it.
 noinline fn paintLinedText(
     scene: *Scene,
@@ -3811,13 +3998,17 @@ noinline fn paintLinedText(
     n: usize,
 ) @TypeOf(system.*).Error!Rect {
     const element: u32 = @intCast(n);
+    const lines: u32 = @intCast(segment.records.items.len);
     const under = try text_decoration.paintAround(scene, gpa, system, tape, segment, element, .under);
     var drawn = if (paragraphs) |cursor| try paintInlineText(scene, gpa, system, frame, tape, segment, cursor, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
-    if (tape.text_shadows != null) if (try text_shadow.cast(scene, gpa, tape, segment, element)) |shadows| {
-        drawn = hull(drawn, shadows);
+    const over = try text_decoration.paintAround(scene, gpa, system, tape, segment, element, .over);
+    // The shadows go under all of it, the lines among what they copy.
+    if (tape.text_shadows != null) if (try text_shadow.cast(scene, gpa, tape, segment, element, lines)) |shadows| {
+        drawn = hull(drawn, shadows.rect);
+        text_decoration.moveDrawn(tape, element, lines, shadows.room);
     };
-    if (under) |lines| drawn = hull(drawn, lines);
-    if (try text_decoration.paintAround(scene, gpa, system, tape, segment, element, .over)) |lines| drawn = hull(drawn, lines);
+    if (under) |rect| drawn = hull(drawn, rect);
+    if (over) |rect| drawn = hull(drawn, rect);
     return drawn;
 }
 
@@ -6520,4 +6711,101 @@ test "a warm frame with shadows, gradients and opacity allocates nothing" {
         try testing.expectEqual(before.allocations, failing.allocations);
         try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
     }
+}
+
+/// Three pictures of one handle, of the classes "sharp", "edges" and none,
+/// once the handle is set.
+const Pictures = struct {
+    pub const Props = struct { handle: *const ?@import("image.zig").Handle };
+
+    pub fn render(_: *Pictures, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .direction = .row, .gap = 4 });
+        defer ui.close(page);
+        const handle = props.handle.* orelse return;
+        const names = [_][]const Tape.Class{ &.{.named("sharp")}, &.{.named("edges")}, &.{} };
+        for (names) |classes| {
+            _ = ui.image(.{ .handle = handle }, .{ .width = .{ .fixed = 16 }, .height = .{ .fixed = 16 }, .classes = classes }, .{});
+        }
+    }
+};
+
+test "a sheet's image-rendering draws a picture's records by nearest texels" {
+    const gpa = testing.allocator;
+    const Harness = @import("testing.zig").Harness;
+    var harness: Harness = .init(gpa, testing.io, .{});
+    defer harness.deinit();
+    var handle: ?@import("image.zig").Handle = null;
+    // Only the look of the picture differs from what the body declared,
+    // so the restyle must see a change of the picture alone.
+    const sheet = ".sharp { image-rendering: pixelated } .edges { image-rendering: crisp-edges }";
+    const driver = try harness.openWindow(Pictures, .{ .handle = &handle }, .{ .size = .{ .w = 100, .h = 40 }, .sheet = sheet });
+    const pixels = try gpa.alloc(u8, 2 * 2 * 4);
+    @memset(pixels, 0xff);
+    handle = try driver.window.addImage(.{ .width = 2, .height = 2, .pixels = pixels });
+    driver.window.invalidate();
+    try driver.settle();
+
+    const records = try driver.records(gpa);
+    defer gpa.free(records);
+    var nearest: [3]bool = undefined;
+    var count: usize = 0;
+    for (records) |record| {
+        if (record.kind != .image) continue;
+        nearest[count] = record.isNearest();
+        count += 1;
+    }
+    try testing.expectEqual(3, count);
+    try testing.expectEqualSlices(bool, &.{ true, true, false }, &nearest);
+}
+
+/// One element 40 by 20 that the sheet names `swatch`.
+const Swatch = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Swatch, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(page);
+        const swatch = ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .classes = &.{.named("swatch")} });
+        ui.close(swatch);
+    }
+};
+
+test "a layer that blends paints in a group of its own inside a group that holds the color, and the element's quad leaves the color to it" {
+    const gpa = testing.allocator;
+    const Harness = @import("testing.zig").Harness;
+    var harness: Harness = .init(gpa, testing.io, .{});
+    defer harness.deinit();
+    const sheet = ".swatch { background: linear-gradient(to right, #ff0000, #0000ff), #ffff00; background-blend-mode: multiply }";
+    const driver = try harness.openWindow(Swatch, .{}, .{ .size = .{ .w = 100, .h = 40 }, .sheet = sheet });
+    const records = try driver.records(gpa);
+    defer gpa.free(records);
+    var first: ?usize = null;
+    for (records, 0..) |record, i| {
+        if (record.groupOf() != null) {
+            first = i;
+            break;
+        }
+        // The element's own quad, if it draws one, shows no color.
+        if (record.kind == .quad) try testing.expectEqual(0, record.color.a);
+    }
+    const at = first.?;
+    const groups = driver.window.core.scene.effects.items[0].groups.items;
+    const outer = records[at].groupOf().?;
+    try testing.expectEqual(.open, outer.part);
+    try testing.expectEqual(.normal, groups[outer.index].blend);
+    // The color, clipped as the bottom layer is, to the border box.
+    try testing.expectEqual(Record.Kind.quad, records[at + 1].kind);
+    try testing.expectEqual(Color.rgb(0xffff00), records[at + 1].color);
+    try testing.expectEqual(Rect{ .x = 10, .y = 10, .w = 40, .h = 20 }, records[at + 1].rect);
+    const inner = records[at + 2].groupOf().?;
+    try testing.expectEqual(.open, inner.part);
+    try testing.expectEqual(.multiply, groups[inner.index].blend);
+    var ramps: usize = 0;
+    var i = at + 3;
+    while (records[i].groupOf() == null) : (i += 1) ramps += 1;
+    try testing.expect(ramps != 0);
+    try testing.expectEqual(inner.index, records[i].groupOf().?.index);
+    try testing.expectEqual(.close, records[i].groupOf().?.part);
+    try testing.expectEqual(outer.index, records[i + 1].groupOf().?.index);
+    try testing.expectEqual(.close, records[i + 1].groupOf().?.part);
 }

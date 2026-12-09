@@ -1426,11 +1426,12 @@ pub fn paintsAs(s: *const Style, other: *const Style) bool {
     return s.layers == other.layers or eqlDeep(s.rare(.layers).*, other.rare(.layers).*);
 }
 
-/// Whether two decors, or none, paint the same.
+/// Whether two decors, or none, paint the same, a picture's look among
+/// what they paint.
 pub fn eqlDecor(a: ?Tape.Decor, b: ?Tape.Decor) bool {
     const x = a orelse return b == null;
     const y = b orelse return false;
-    return std.meta.eql(x.shadow, y.shadow) and std.meta.eql(x.gradient, y.gradient) and x.opacity == y.opacity and eqlDeep(x.effect, y.effect);
+    return std.meta.eql(x.shadow, y.shadow) and std.meta.eql(x.gradient, y.gradient) and x.opacity == y.opacity and eqlDeep(x.effect, y.effect) and std.meta.eql(x.image, y.image);
 }
 
 /// Sets the row and column gaps from a flex container's gap along its

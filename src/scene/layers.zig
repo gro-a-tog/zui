@@ -71,7 +71,9 @@ pub const Boxes = struct {
             .border = rect,
             .padding = inset(rect, widths),
             .content = inset(rect, insets),
-            .radii = radii,
+            // The corners of the inner boxes lose the widths from the
+            // radii a renderer draws the border box with.
+            .radii = scene.fitCorners(radii, .{ .w = rect.w, .h = rect.h }),
             .widths = widths,
             .padding_widths = padding_widths,
             .border_clip = rect,
@@ -397,30 +399,32 @@ pub const Piece = struct {
 
 /// The pieces that draw `shown`, a tile cut to `painted`, a box with
 /// `radii`, into `out`. A tile that reaches into no corner's curve, or
-/// only into the curves of corners it shares with the box and whose radius
-/// is at most half its shorter side, is one piece with those corners
-/// rounded and the rest square, as a quad draws its own. Any other is cut
+/// only into the curves of corners it shares with the box and whose radii
+/// a renderer would draw as large on the tile, as `scene.isFitted` says,
+/// is one piece with those corners rounded and the rest square, as a quad
+/// draws its own. Any other is cut
 /// at the box's middle between each two corners it reaches, and each piece
 /// is cut by the corner it reaches, as `Record.Ramp.Cut` says.
 pub fn piecesOf(shown: Rect, painted: Rect, radii: geometry.Corners, out: *[4]Piece) []Piece {
-    // A renderer rounds the box's own quad no more than half its shorter
-    // side, and the layers follow that curve.
-    const largest = @min(painted.w, painted.h) / 2;
-    const r: [4]f32 = .{ @min(radii.top_left, largest), @min(radii.top_right, largest), @min(radii.bottom_right, largest), @min(radii.bottom_left, largest) };
+    // A renderer scales the radii of the box's own quad where they overlap
+    // along a side, and the layers follow the curves it draws.
+    const r = scene.fitRadii(.{ radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left }, painted.w, painted.h);
     const reached = reachedCorners(shown, painted, r);
     const left = shown.x <= painted.x + 0.01;
     const top = shown.y <= painted.y + 0.01;
     const right = shown.x + shown.w >= painted.x + painted.w - 0.01;
     const bottom = shown.y + shown.h >= painted.y + painted.h - 0.01;
     const shares: [4]bool = .{ top and left, top and right, bottom and right, bottom and left };
-    const fits = @min(shown.w, shown.h) / 2;
     var is_whole = true;
     var own: [4]f32 = @splat(0);
     for (reached, shares, r, &own) |is_reached, is_shared, radius, *corner| {
         if (!is_reached) continue;
-        if (!is_shared or radius > fits) is_whole = false;
+        if (!is_shared) is_whole = false;
         corner.* = radius;
     }
+    // The tile's own quad holds the box's curves where a renderer draws
+    // them as large on the tile as on the box.
+    if (is_whole and !scene.isFitted(own, shown.w, shown.h)) is_whole = false;
     if (is_whole) {
         out[0] = .{ .rect = shown, .radii = .{ .top_left = own[0], .top_right = own[1], .bottom_right = own[2], .bottom_left = own[3] } };
         return out[0..1];
@@ -428,8 +432,10 @@ pub fn piecesOf(shown: Rect, painted: Rect, radii: geometry.Corners, out: *[4]Pi
 
     const split_x = (reached[0] or reached[3]) and (reached[1] or reached[2]);
     const split_y = (reached[0] or reached[1]) and (reached[2] or reached[3]);
-    const middle_x = painted.x + painted.w / 2;
-    const middle_y = painted.y + painted.h / 2;
+    // The middle lies between the curves of every two corners, unless one
+    // is rounder than half a side: then the cut moves to lie past it.
+    const middle_x = between(painted.x + painted.w / 2, painted.x + @max(r[0], r[3]), painted.x + painted.w - @max(r[1], r[2]));
+    const middle_y = between(painted.y + painted.h / 2, painted.y + @max(r[0], r[1]), painted.y + painted.h - @max(r[2], r[3]));
     const columns: [2][2]f32 = if (split_x) .{ .{ shown.x, middle_x }, .{ middle_x, shown.x + shown.w } } else .{ .{ shown.x, shown.x + shown.w }, undefined };
     const rows: [2][2]f32 = if (split_y) .{ .{ shown.y, middle_y }, .{ middle_y, shown.y + shown.h } } else .{ .{ shown.y, shown.y + shown.h }, undefined };
     var count: usize = 0;
@@ -460,6 +466,13 @@ pub fn piecesOf(shown: Rect, painted: Rect, radii: geometry.Corners, out: *[4]Pi
         }
     }
     return out[0..count];
+}
+
+/// `middle` moved to lie from `low` to `high`, or left where those leave no
+/// room.
+fn between(middle: f32, low: f32, high: f32) f32 {
+    if (low > high) return middle;
+    return std.math.clamp(middle, low, high);
 }
 
 /// Which corners of `painted`, whose radii are `r`, `rect` reaches into:
@@ -535,7 +548,8 @@ pub fn place(stops: []const style.Stop, basis: f32, out: []f32) []f32 {
 /// gradient of the stretched box whose direction the stretch turns, since
 /// css-images-3 §linear-gradients draws the line's ends through the
 /// corners of any box, and a radial one is the ellipse with its radii
-/// stretched. A conic one keeps its angles.
+/// stretched. A conic one takes each point's angle in its own box, from
+/// the point's offset with the stretch taken back out.
 fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.paint.Image, tile: Rect, own: geometry.Size, pieces: []const Piece, expansion: ?*const Expanded) Allocator.Error!void {
     const stops = stopsOf(image);
     if (stops.len == 0) return;
@@ -550,6 +564,7 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
     var origin: geometry.Point = undefined;
     var size: [2]f32 = undefined;
     var angle: f32 = 0;
+    var turn_stretch: f32 = 1;
     var repeating = false;
     const center: geometry.Point = .{ .x = tile.x + tile.w / 2, .y = tile.y + tile.h / 2 };
     const own_rect: Rect = .{ .x = 0, .y = 0, .w = own.w, .h = own.h };
@@ -600,16 +615,21 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
             const first, const period = periodOf(placed, repeating);
             size = .{ period, 0 };
             angle = g.from + first * 360;
+            turn_stretch = stretch[1] / stretch[0];
         },
         .none, .picture, .url => unreachable,
     }
     const first, const period = periodOf(placed, repeating);
     const ramp: RampOf = .{ .shape = shape, .repeating = repeating, .origin = origin, .size = size, .angle = angle, .first = first, .period = period };
+    const start = records.items.len;
     if (expansion) |found| {
         ramp.append(records, pieces, found.at[0..found.len], found.colors[0..found.len]);
     } else {
         ramp.append(records, pieces, placed, stops);
     }
+    if (turn_stretch != 1) for (records.items[start..]) |*record| {
+        record.* = record.stretched(turn_stretch);
+    };
 }
 
 /// The parts of every ramp of one tile of a gradient: its shape, where it
@@ -1043,6 +1063,27 @@ fn gradientRecords(records: *std.ArrayList(Record), image: style.paint.Image) !v
     var target: scene.Scene = .{};
     const box: Rect = .{ .x = 0, .y = 0, .w = 100, .h = 10 };
     _ = try appendLayer(testing.allocator, records, .{ .target = &target, .atlas = undefined }, .of(box, .{}, .{}, .{}), .{ .image = image });
+}
+
+test "a tile smaller than the curve over it is cut by the box's curve, not rounded as one quad" {
+    // A tile 12 square in the corner of a box 80 square whose radius is 30
+    // shares the corner, but a renderer would scale a radius of 30 on a
+    // quad 12 square down to 12, as css-backgrounds-3 §corner-overlap
+    // says, and draw a curve the box has not.
+    const box: Rect = .{ .x = 0, .y = 0, .w = 80, .h = 80 };
+    var out: [4]Piece = undefined;
+    const pieces = piecesOf(.{ .x = 0, .y = 0, .w = 12, .h = 12 }, box, .all(30), &out);
+    try testing.expectEqual(1, pieces.len);
+    const by = pieces[0].cut orelse return error.TestExpectedCut;
+    try testing.expectEqual(.top_left, by.corner);
+    try testing.expectEqual(30, by.radius);
+
+    // One 40 square in the same corner holds the curve and reaches no
+    // other, so it is one quad rounded by the box's corner.
+    const whole = piecesOf(.{ .x = 0, .y = 0, .w = 40, .h = 40 }, box, .all(30), &out);
+    try testing.expectEqual(1, whole.len);
+    try testing.expectEqual(null, whole[0].cut);
+    try testing.expectEqual(30, whole[0].radii.top_left);
 }
 
 test "a gradient in oklch mixes its colors in Oklch, round the hue the shorter way, and one in sRGB straight" {

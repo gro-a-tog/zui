@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  span { white-space: nowrap; flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* Corners whose radii overlap along a side, scaled together by the side
+   over their sum, and corners rounder than half a side, which keep their
+   curves past its middle. */
+.page { padding: 16px; gap: 24px; width: 400px }
+.row { flex-direction: row; gap: 24px }
+.box { width: 100px; height: 60px }
+.overlap { background-color: #0891b2; border-radius: 45px 0 0 30px }
+.single { background-color: #be123c; border-top-left-radius: 54px }
+.bordered { background-color: #fde68a; border: 8px solid #92400e; border-radius: 60px 14px 0 40px }
+.lens { width: 76px; background-color: #7c3aed; border-radius: 60px 0 }
+.inset { background-color: #ecfeff; border-radius: 50px 0 0 0; box-shadow: inset 8px 6px 0 #0e7490 }
+.layered { border-radius: 0 0 54px 0; background: linear-gradient(90deg, #16a34a, #2563eb) }
+.spread { background-color: #f59e0b; border-radius: 0 50px 0 0; box-shadow: 0 0 0 6px #1e3a8a }
+.padded { border: 10px solid #fecaca; border-radius: 0 0 0 56px; padding: 6px; background: linear-gradient(#db2777, #db2777) padding-box, #fecaca }
+.pill { background-color: #ea580c; border-radius: 999px }
+</style>
+<div class="page">
+  <div class="row">
+    <div class="box overlap"></div>
+    <div class="box single"></div>
+    <div class="box bordered"></div>
+  </div>
+  <div class="row">
+    <div class="box lens"></div>
+    <div class="box inset"></div>
+    <div class="box layered"></div>
+  </div>
+  <div class="row">
+    <div class="box spread"></div>
+    <div class="box padded"></div>
+    <div class="box pill"></div>
+  </div>
+</div>
