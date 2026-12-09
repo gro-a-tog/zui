@@ -931,7 +931,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
 /// Whether the sheet makes boxes for `::before` and `::after`, which the
 /// bodies then declare.
 pub fn makesBoxes(styles: *const Styles) bool {
-    return !styles.rules.index.generated.isEmpty();
+    return styles.rules.features.contains(.generated);
 }
 
 /// Marks view `row` and every view under it to run its body.
@@ -1705,29 +1705,27 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 }
 
 /// Whether view `row` needs the work that few views need in the loop over
-/// its elements: an element that put fields over its box with
-/// `style.Box.with`, a rule of the sheet that sets `cursor`, `text-align`
-/// or `direction`, a slot that hands the view, or handed it, another
-/// alignment or direction than the initial ones, a sheet that makes boxes
-/// for `::before` and `::after` or styles a first line or a first letter,
-/// or a view whose paragraphs hold what an earlier sheet gave their first
-/// lines and first letters.
+/// its elements: a feature of the sheet that `Rules.features` holds, a
+/// slot that hands the view, or handed it, another alignment or direction
+/// than the initial ones, a view whose paragraphs hold what an earlier
+/// sheet gave their first lines and first letters, an element that put
+/// fields over its box with `style.Box.with`, or a picture, whose size
+/// the sheet's sides set (`sizePicture`).
 fn isExtended(styles: *const Styles, core: *const Core, row: u32) bool {
-    const sets = styles.rules.sets;
-    if (sets.contains(.cursor) or sets.contains(.text_align) or sets.contains(.text_direction)) return true;
-    if (styles.rules.has_flow_relative) return true;
-    if (styles.makesBoxes() or firsts_cascade.isStyling(styles)) return true;
-    if (core.views.items(.tape)[row].paragraphScratch()) |paragraphs| {
+    if (styles.rules.features.count() != 0) return true;
+    const tape = &core.views.items(.tape)[row];
+    if (tape.paragraphScratch()) |paragraphs| {
         if (paragraphs.firsts.items.len != 0) return true;
     }
     const view = &styles.views.items[row];
     if (view.handed_align != .start or view.handed_direction != .left_to_right) return true;
     const aligned, const direction = styles.handedLine(core, row);
     if (aligned != .start or direction != .left_to_right) return true;
-    for (core.views.items(.tape)[row].inherited.items) |record| {
+    for (tape.inherited.items) |record| {
         if (!record.attached.eql(.empty)) return true;
     }
-    return text_shadows.isWriting(&styles.rules) or styles.rules.sets.contains(.scrollbar_color);
+    // A tape names a picture only by a slot of the window's store.
+    return core.scene.images.pictures.items.len != 0 and tape.hasImages();
 }
 
 fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool) Allocator.Error!void {
@@ -1770,21 +1768,22 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     view.handed_customs = styles.handedCustoms(core, row);
     const was_direction = view.handed_direction;
     if (extended) view.handed_align, view.handed_direction = styles.handedLine(core, row);
-    view.weighs_cursor = extended and styles.rules.sets.contains(.cursor);
+    // The plain copy knows at compile time that it does no feature's work.
+    const features: std.EnumSet(Rules.Feature) = if (extended) styles.rules.features else .empty;
+    view.weighs_cursor = features.contains(.cursor);
     // `text-align` and `direction` inherit: each element's goes down to
     // the elements inside it and through a slot to the view it mounts.
-    const tracks_align = extended and (styles.rules.sets.contains(.text_align) or view.handed_align != .start);
+    const tracks_align = features.contains(.text_align) or (extended and view.handed_align != .start);
     // A side that follows the direction reads each element's, which may
     // be one declared in Zig.
-    const tracks_direction = extended and (styles.rules.sets.contains(.text_direction) or view.handed_direction != .left_to_right or styles.rules.has_flow_relative);
+    const tracks_direction = features.contains(.direction) or (extended and view.handed_direction != .left_to_right);
     if (tracks_align) try view.aligns.resize(gpa, nodes.len) else view.aligns.clearRetainingCapacity();
     if (tracks_direction) try view.directions.resize(gpa, nodes.len) else view.directions.clearRetainingCapacity();
     view.sizes.clearRetainingCapacity();
     const tracks_line = tracks_align or tracks_direction;
     // Only a sheet that makes boxes for `::before` and `::after` has any
     // in the tape, and the room of their texts is that of the last run.
-    // Such a sheet restyles every view in the extended copy.
-    const generates = if (extended) styles.makesBoxes() else false;
+    const generates = features.contains(.generated);
     if (generates and has_run) view.rooms.list.clearRetainingCapacity();
     // A sheet that numbers anything makes boxes too, so only the extended
     // copy writes down the steps of the walk over counters.
@@ -1793,12 +1792,11 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // The first lines and the first letters of the paragraphs, which the
     // extended copy alone writes, and empties for a sheet that styles none.
     if (extended) try firsts_cascade.begin(styles, gpa, tape);
-    const styles_firsts = extended and firsts_cascade.isStyling(styles);
-    // The shadows the elements give the texts, which only the extended copy
-    // writes.
-    const writes_shadows = extended and text_shadows.isWriting(&styles.rules);
+    const styles_firsts = features.contains(.firsts);
+    // The shadows the elements give the texts.
+    const writes_shadows = features.contains(.text_shadows);
     if (writes_shadows) try text_shadows.begin(gpa, core, row);
-    const writes_scrollbars = extended and styles.rules.sets.contains(.scrollbar_color);
+    const writes_scrollbars = features.contains(.scrollbar_colors);
     const groups = core.restyles.groups.items;
     const sources = core.restyles.sources.items;
     const base = core.handed.items[row].group;
@@ -2076,7 +2074,7 @@ fn shareOrCascade(
     // decor or a record holds the node it belongs to.
     // Few sheets set a cursor, and few elements put fields over their
     // boxes.
-    const cursor: style.Cursor = if (extended and styles.rules.sets.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .default;
+    const cursor: style.Cursor = if (extended and styles.rules.features.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .default;
     const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .default));
     const sharing = &styles.sharing;
     const hash = if (is_shareable) Sharing.hashOf(extended, parent, entries, customs, now) else 0;
@@ -2094,7 +2092,8 @@ fn shareOrCascade(
     // The size the body gave a picture is a hint, which any declaration
     // of the sheet wins over, as css-cascade-5 §preshint ranks the
     // presentational hints of HTML below the author's declarations.
-    const picture: ?*const Tape.Image = if (declared.decor) |*decor| (if (decor.image) |*shown| shown else null) else null;
+    // Only the extended copy, which a view of a picture takes, asks.
+    const picture: ?*const Tape.Image = if (!extended) null else if (declared.decor) |*decor| (if (decor.image) |*shown| shown else null) else null;
     if (picture != null) {
         slot.declared.width = Style.agent.width;
         slot.declared.height = Style.agent.height;

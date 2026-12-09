@@ -179,6 +179,11 @@ has_rare_cascade: bool = false,
 /// element's own `cursor` only when one sets it, and hands `text-align`
 /// and `direction` down only when one sets either.
 sets: std.EnumSet(Style.Property) = .empty,
+/// The features of the sheet that need work in the loop over a view's
+/// elements, which `featuresOf` finds once when the sheet is read. A sheet
+/// with none restyles every view with the plain copy of that loop, which
+/// has none of their work compiled in (`Styles.restyleView`).
+features: std.EnumSet(Feature) = .empty,
 /// The declarations that apply nothing, in the sheet's order.
 skipped: []const Skipped,
 /// For each rule of the sheet, the place of its layer in the layer order:
@@ -734,7 +739,46 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.has_flow_relative = noteFlow(rules);
     rules.has_font_metrics = measuresFonts(rules);
     rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics;
+    rules.features = featuresOf(rules);
     try rules.findTests(gpa);
+}
+
+/// A feature of a sheet whose work only the extended copy of the restyle
+/// does, as `Styles.restyleView` says. A feature that few sheets use and
+/// that needs work for each element of a view adds a tag here and its
+/// test to `featuresOf`, and the restyle reads the tag from `features`.
+pub const Feature = enum {
+    /// A rule sets `cursor`, so that each element's own cursor joins the
+    /// cascade.
+    cursor,
+    /// A rule sets `text-align`, which each element hands down.
+    text_align,
+    /// A rule sets `direction`, which each element hands down, or a side
+    /// that follows it, which the element's direction mirrors.
+    direction,
+    /// A rule makes boxes for `::before`, `::after` or `::marker`.
+    generated,
+    /// A rule styles a first line or a first letter.
+    firsts,
+    /// A rule sets `text-shadow`, which the texts take from their elements.
+    text_shadows,
+    /// A rule sets `scrollbar-color`, which inherits.
+    scrollbar_colors,
+};
+
+/// The features `rules` uses, each by its own test.
+fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
+    var features: std.EnumSet(Feature) = .empty;
+    for (std.enums.values(Feature)) |feature| features.setPresent(feature, switch (feature) {
+        .cursor => rules.sets.contains(.cursor),
+        .text_align => rules.sets.contains(.text_align),
+        .direction => rules.sets.contains(.text_direction) or rules.has_flow_relative,
+        .generated => !rules.index.generated.isEmpty(),
+        .firsts => !rules.index.typographic.isEmpty(),
+        .text_shadows => rules.sets.contains(.text_shadow),
+        .scrollbar_colors => rules.sets.contains(.scrollbar_color),
+    });
+    return features;
 }
 
 /// Finds the `media()` and `supports()` tests of `if()` in the contextual
@@ -2234,8 +2278,8 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .font_size => .{ .length = text.size orelse return null },
         .font_weight => .{ .weight = text.weight orelse return null },
         .line_height => .{ .length = text.line_height orelse return null },
-        .width => .{ .extent = .{ .sizing = box.width orelse return null, .offset = classes.lengthsOf(box).width, .is_calc_size = classes.lengthsOf(box).is_width_calc_size } },
-        .height => .{ .extent = .{ .sizing = box.height orelse return null, .offset = classes.lengthsOf(box).height, .is_calc_size = classes.lengthsOf(box).is_height_calc_size } },
+        .width => .ofSize(.{ .sizing = box.width orelse return null, .offset = classes.lengthsOf(box).width }, classes.lengthsOf(box).is_width_calc_size),
+        .height => .ofSize(.{ .sizing = box.height orelse return null, .offset = classes.lengthsOf(box).height }, classes.lengthsOf(box).is_height_calc_size),
         .padding => .{ .padding = .{ .px = box.padding orelse return null, .share = classes.lengthsOf(box).padding } },
         .aspect_ratio => .{ .ratio = .{ .ratio = box.aspect_ratio orelse return null, .is_auto = classes.lengthsOf(box).is_ratio_auto } },
         .text_align => .{ .text_align = named.class.line.text_align orelse return null },

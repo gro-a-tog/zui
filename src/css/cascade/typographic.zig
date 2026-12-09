@@ -94,7 +94,7 @@ pub const Styled = struct {
 
 /// Whether the sheet styles a first line or a first letter.
 pub fn isStyling(styles: *const Styles) bool {
-    return !styles.rules.index.typographic.isEmpty();
+    return styles.rules.features.contains(.firsts);
 }
 
 /// Starts the restyle of view `tape`: keeps what its paragraphs held, and

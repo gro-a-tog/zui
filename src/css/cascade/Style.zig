@@ -468,13 +468,11 @@ pub fn setRare(s: *Style, arena: Allocator, comptime name: Rare, group: Group(na
 
 /// A width or a height as the cascade holds it: its sizing, and what a
 /// `percent` adds, as `style.Lengths.width` says, which one declaration
-/// sets together, as `calc(50% - 20px)` computes to both, and whether it
-/// was written as `calc-size()`, as `style.Lengths.is_width_calc_size`
-/// says.
+/// sets together, as `calc(50% - 20px)` computes to both. Whether it was
+/// written as `calc-size()` is the kind of its value, `Value.calc_size`.
 pub const Size = struct {
     sizing: style.Sizing = .auto,
     offset: f32 = 0,
-    is_calc_size: bool = false,
 };
 
 /// An aspect ratio as one declaration gives it: the ratio, which the field
@@ -1048,6 +1046,10 @@ pub const Value = union(enum) {
     text_align: inline_layout.TextAlign,
     vertical_align: inline_layout.VerticalAlign,
     extent: Size,
+    /// A width or a height written as `calc-size()`, as
+    /// `style.Lengths.is_width_calc_size` marks it. A kind of its own, so
+    /// that a size written otherwise carries no mark through the cascade.
+    calc_size: Size,
     table_layout: style.TableLayout,
     border_collapse: style.BorderCollapse,
     spacing: style.BorderSpacing,
@@ -1123,6 +1125,20 @@ pub const Value = union(enum) {
         return switch (value) {
             .initial, .inherit, .unset, .revert, .revert_layer, .revert_rule => true,
             else => false,
+        };
+    }
+
+    /// The value of a width or a height of `size`, written as
+    /// `calc-size()` when `is_calc_size` says so.
+    pub fn ofSize(held: Size, is_calc_size: bool) Value {
+        return if (is_calc_size) .{ .calc_size = held } else .{ .extent = held };
+    }
+
+    /// The size that this value of a width or a height holds.
+    pub fn asSize(value: Value) Size {
+        return switch (value) {
+            .extent, .calc_size => |held| held,
+            else => unreachable,
         };
     }
 
@@ -1958,11 +1974,10 @@ noinline fn setText(s: *Style, arena: Allocator, property: Property, value: Valu
 inline fn getLength(s: *const Style, comptime property: Property) Value {
     const lengths: *const style.Lengths = s.lengths orelse &.{};
     return switch (property) {
-        .width, .height => .{ .extent = .{
-            .sizing = @field(s, @tagName(property)),
-            .offset = @field(lengths, @tagName(property)),
-            .is_calc_size = @field(lengths, "is_" ++ @tagName(property) ++ "_calc_size"),
-        } },
+        .width, .height => .ofSize(
+            .{ .sizing = @field(s, @tagName(property)), .offset = @field(lengths, @tagName(property)) },
+            @field(lengths, "is_" ++ @tagName(property) ++ "_calc_size"),
+        ),
         .flex_basis => .{ .mixed_basis = .{ .length = s.flex_basis, .offset = lengths.basis } },
         .padding => .{ .padding = .{ .px = s.padding, .share = lengths.padding } },
         .aspect_ratio => .{ .ratio = .{ .ratio = s.aspect_ratio, .is_auto = lengths.is_ratio_auto } },
@@ -1987,9 +2002,16 @@ fn sideOf(comptime property: Property) []const u8 {
 /// rest.
 inline fn setLengthField(s: *Style, comptime property: Property, value: Value) bool {
     const adds = switch (property) {
-        .width, .height => adds: {
-            @field(s, @tagName(property)) = value.extent.sizing;
-            break :adds value.extent.offset != 0 or value.extent.is_calc_size;
+        .width, .height => switch (value) {
+            .extent => |size| adds: {
+                @field(s, @tagName(property)) = size.sizing;
+                break :adds size.offset != 0;
+            },
+            .calc_size => |size| adds: {
+                @field(s, @tagName(property)) = size.sizing;
+                break :adds true;
+            },
+            else => unreachable,
         },
         .flex_basis => adds: {
             s.flex_basis = value.mixed_basis.length;
@@ -2037,8 +2059,8 @@ noinline fn setOffset(s: *Style, arena: Allocator, property: Property, value: Va
     var lengths: style.Lengths = if (s.lengths) |found| found.* else .{};
     switch (property) {
         inline .width, .height => |tag| {
-            @field(lengths, @tagName(tag)) = value.extent.offset;
-            @field(lengths, "is_" ++ @tagName(tag) ++ "_calc_size") = value.extent.is_calc_size;
+            @field(lengths, @tagName(tag)) = value.asSize().offset;
+            @field(lengths, "is_" ++ @tagName(tag) ++ "_calc_size") = value == .calc_size;
         },
         .flex_basis => lengths.basis = value.mixed_basis.offset,
         .padding => lengths.padding = value.padding.share,
