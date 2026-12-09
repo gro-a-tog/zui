@@ -463,6 +463,7 @@ fn animatableOf(property: Style.Property) ?style.Animatable {
         .filter => .filter,
         .clip_path => .clip_path,
         .offset_distance => .offset_distance,
+        .offset_rotate => .offset_rotate,
         .visibility => .visibility,
         else => null,
     };
@@ -709,6 +710,7 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "filter", &.{.filter} },
         .{ "clip-path", &.{.clip_path} },
         .{ "offset-distance", &.{.offset_distance} },
+        .{ "offset-rotate", &.{.offset_rotate} },
         .{ "visibility", &.{.visibility} },
     };
     for (table) |entry| {
@@ -1249,6 +1251,7 @@ const Builder = struct {
                     } else frame.clip_path = .{ .inset = .{} };
                 },
                 .offset_distance => frame.offset_distance = longhands.offset_distance orelse frame.offset_distance,
+                .offset_rotate => frame.offset_rotate = longhands.offset_rotate orelse frame.offset_rotate,
                 .visibility => frame.visibility = longhands.visibility orelse frame.visibility,
             }
         }

@@ -378,12 +378,16 @@ pub const Table = struct {
     }
 };
 
-/// A filter list or a clip path that a motion shows: what the element's
-/// decor points at while it moves, since a decor holds a filter list as a
-/// slice and a clip path behind a pointer.
+/// A filter list, a clip path or a motion path that a motion shows: what
+/// the element's decor or transform record points at while it moves, since
+/// a decor holds a filter list as a slice and a clip path behind a pointer,
+/// and a transform record holds the motion path behind a pointer.
 pub const Stored = struct {
     filters: [filter_kinds.len]style.Filter = undefined,
     clip: style.ClipPath = .{ .inset = .{} },
+    /// The element's motion path as it declares it, with the turn that
+    /// `offset-rotate` moves.
+    offset: style.Offset = .{ .path = .{ .ray = .{ .angle = 0 } } },
 
     pub const Key = struct { element: Tape.Key, property: Property };
 };
@@ -602,16 +606,17 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         needs_text = list.properties.intersectWith(text_properties);
         if (list.moves(.filter)) stores.insert(.filter);
         if (list.moves(.clip_path)) stores.insert(.clip_path);
+        if (list.moves(.offset_rotate)) stores.insert(.offset_rotate);
     }
     var item_at = animated;
     while (item_at) |item| : (item_at = item.next) {
         const sets = item.keyframes.properties();
         if (sets.contains(.shadow) or sets.contains(.opacity)) needs_decor = true;
         needs_text = needs_text.unionWith(sets.intersectWith(text_properties));
-        stores.setUnion(sets.intersectWith(.initMany(&.{ .filter, .clip_path })));
+        stores.setUnion(sets.intersectWith(.initMany(&.{ .filter, .clip_path, .offset_rotate })));
     }
     if (stores.count() != 0) {
-        needs_decor = true;
+        needs_decor = stores.contains(.filter) or stores.contains(.clip_path);
         var each = stores.iterator();
         while (each.next()) |property| try ensureStored(table, gpa, key, property);
     }
@@ -2361,6 +2366,7 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
         .filter => filterShown(if (decor) |found| found.effect.filter else &.{}),
         .clip_path => clipShown(if (decor) |found| found.effect.clip_path else null),
         .offset_distance => distanceShown(individualOf(tape, node).distance),
+        .offset_rotate => rotationShown(if (individualOf(tape, node).offset) |offset| offset.rotate else .{}),
         .text_decoration_color => decorationColorShown(tape, node),
         .text_shadow => textShadowShown(tape, node),
         .visibility => visibilityShown(visibility.visibilityOf(tape, node)),
@@ -2399,6 +2405,23 @@ fn orderInherited(node: u32, record: Tape.Inherited) std.math.Order {
 
 fn distanceShown(distance: style.Distance) Shown {
     return numbers(2, .{ distance.px, distance.percent });
+}
+
+/// An `offset-rotate` as css-motion-1 §offset-rotate moves one: its angle,
+/// with `reverse` the angle of `auto` turned half way round. An angle that
+/// follows the path and a fixed one take classes of their own, as a size
+/// of pixels and one of a percentage do, so that a motion between them
+/// jumps.
+fn rotationShown(rotation: style.Offset.Rotation) Shown {
+    return switch (rotation.follows) {
+        .fixed => numbers(1, .{rotation.angle}),
+        .auto => .{ .vector = numbers(1, .{rotation.angle}).vector, .class = .fixed },
+        .reverse => .{ .vector = numbers(1, .{rotation.angle + 180}).vector, .class = .fixed },
+    };
+}
+
+fn rotationOf(shown: Shown) style.Offset.Rotation {
+    return .{ .follows = if (shown.class == .fixed) .auto else .fixed, .angle = shown.vector[0] };
 }
 
 fn isStored(property: Property) bool {
@@ -2755,6 +2778,17 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             const lengths = lengthsAt(tape, node);
             tape.positionScratch().?.records.items[found].inset = sidesOf(style.Inset, shown, if (lengths) |found_lengths| &found_lengths.inset else null);
         },
+        // The transform record points at the element's motion path, so a
+        // motion of its turn points it at a copy that the table keeps.
+        .offset_rotate => {
+            const found = tape.transformOf(node) orelse return false;
+            const individual = &tape.declaredTransforms()[found].individual;
+            const declared = individual.offset orelse return false;
+            const stored = table.stored.get(.{ .element = nodes.items(.key)[node], .property = property }) orelse return false;
+            if (declared != &stored.offset) stored.offset = declared.*;
+            stored.offset.rotate = rotationOf(shown);
+            individual.offset = &stored.offset;
+        },
         // A new filter list or clip path draws other layers, which the
         // records of the element cannot say, so the view paints again.
         .filter, .clip_path => {
@@ -2945,6 +2979,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
         .filter => filterShown(keyframe.filter.?),
         .clip_path => clipShown(&keyframe.clip_path.?),
         .offset_distance => distanceShown(keyframe.offset_distance.?),
+        .offset_rotate => rotationShown(keyframe.offset_rotate.?),
         .text_decoration_color => colorShown(keyframe.text_decoration_color.?),
         // A shadow in `currentcolor` takes the color of the element's text
         // as it shows when the keyframe is read, its motion included
@@ -4944,4 +4979,82 @@ test "an element on a motion path stands where its distance along the path puts 
         \\.swatch { width: 40px; height: 20px; offset-path: path("M 100 100 L 200 0"); offset-distance: 0px; }
     });
     try expectNear(Mat4.translation(.{ .x = 80, .y = 90, .z = 0 }).times(.rotationZ(-std.math.pi / 4.0)), try swatchPlane(turned));
+}
+
+/// The plane of the swatch of a window whose sheet is `sheet`, in its
+/// first frame.
+fn sheetedPlane(sheet: []const u8) !Mat4 {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+    return swatchPlane(driver);
+}
+
+test "a transition of offset-rotate turns the plane through the angles between, reverse moves as auto turned half way round, and a fixed angle and one that follows the path jump (css-motion-1 §offset-rotate)" {
+    const path = ".swatch { width: 40px; height: 20px; offset-path: path(\"M 0 100 L 200 0\"); offset-distance: 50%; ";
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = path ++
+        \\offset-rotate: 10deg; transition: offset-rotate 1s linear; }
+        \\.swatch:open { offset-rotate: 90deg; }
+    });
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    const before = renders;
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(before, renders);
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try expectNear(try sheetedPlane(path ++ "offset-rotate: 50deg; }"), try swatchPlane(driver));
+    try harness.advance(.fromMilliseconds(600));
+    try expectNear(try sheetedPlane(path ++ "offset-rotate: 90deg; }"), try swatchPlane(driver));
+
+    // `reverse` is `auto 180deg`, so half way to `auto 90deg` the swatch
+    // turns with the path and 135 degrees more.
+    var reversed = false;
+    var harness_reverse: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness_reverse.deinit();
+    const reversing = try harness_reverse.openWindow(Sheeted, .{ .on = &reversed, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = path ++
+        \\offset-rotate: reverse; transition: offset-rotate 1s linear; }
+        \\.swatch:open { offset-rotate: auto 90deg; }
+    });
+    reversed = true;
+    reversing.window.invalidate();
+    try harness_reverse.advance(.zero);
+    try harness_reverse.advance(.fromMilliseconds(500));
+    try expectNear(try sheetedPlane(path ++ "offset-rotate: auto 135deg; }"), try swatchPlane(reversing));
+
+    // A fixed angle and one that follows the path do not interpolate, so
+    // the change takes the end at once.
+    var jumped = false;
+    var harness_jump: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness_jump.deinit();
+    const jumping = try harness_jump.openWindow(Sheeted, .{ .on = &jumped, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = path ++
+        \\offset-rotate: 0deg; transition: offset-rotate 1s linear; }
+        \\.swatch:open { offset-rotate: auto; }
+    });
+    jumped = true;
+    jumping.window.invalidate();
+    try harness_jump.advance(.zero);
+    try harness_jump.advance(.fromMilliseconds(500));
+    try expectNear(try sheetedPlane(path ++ "offset-rotate: auto; }"), try swatchPlane(jumping));
+}
+
+test "keyframes of offset-rotate turn the plane through the angles between them" {
+    const path = ".swatch { width: 40px; height: 20px; offset-path: path(\"M 0 100 L 200 100\"); offset-distance: 50%; ";
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = path ++
+        \\animation: turn 1s linear; }
+        \\@keyframes turn { from { offset-rotate: 0deg; } to { offset-rotate: 80deg; } }
+    });
+    try harness.advance(.zero);
+    try harness.advance(.fromMilliseconds(250));
+    try expectNear(try sheetedPlane(path ++ "offset-rotate: 20deg; }"), try swatchPlane(driver));
 }

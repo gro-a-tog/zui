@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* Three boxes half way along motion paths (css-motion-1 §offset-rotate),
+   each turned by keyframes of offset-rotate that run paused. The blue box
+   is held half way from 0deg to 90deg, so it turns 45 degrees. The red
+   box is held half way from reverse, which is auto 180deg, to auto 90deg,
+   so it turns 135 degrees from its flat path. The green box moves from a
+   fixed 0deg to auto, which do not interpolate, and is held at 0.6 of
+   the way, past the half where it takes auto and turns with its path,
+   which climbs. */
+@keyframes turn { from { offset-rotate: 0deg; } to { offset-rotate: 90deg; } }
+@keyframes back { from { offset-rotate: reverse; } to { offset-rotate: auto 90deg; } }
+@keyframes follow { from { offset-rotate: 0deg; } to { offset-rotate: auto; } }
+.page { width: 400px; height: 300px; padding: 20px; gap: 20px; }
+.track { width: 360px; height: 70px; background-color: #e5e7eb; }
+.box { width: 60px; height: 20px; offset-distance: 50%; }
+.turn { background-color: #2563eb; offset-path: path("M 20 35 L 340 35"); animation: turn 2s linear -1s paused; }
+.back { background-color: #dc2626; offset-path: path("M 20 35 L 340 35"); animation: back 2s linear -1s paused; }
+.follow { background-color: #16a34a; offset-path: path("M 20 60 L 340 10"); animation: follow 2s linear -1.2s paused; }
+</style>
+<div class="page">
+  <div class="track"><div class="box turn"></div></div>
+  <div class="track"><div class="box back"></div></div>
+  <div class="track"><div class="box follow"></div></div>
+</div>
