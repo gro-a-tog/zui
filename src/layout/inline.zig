@@ -3472,6 +3472,24 @@ test "an inline-block and an inline-flex are atomic inlines that stand on the ba
     }
 }
 
+fn declareNestedAtomic(ui: *Ui, _: TestProps) void {
+    ui.write("ab", .{});
+    const inner = ui.openParagraph(.{ .display = .inline_block }, .{});
+    const atomic = ui.open(.{ .display = .inline_block, .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = blue });
+    ui.close(atomic);
+    ui.closeParagraph(inner);
+}
+
+test "an atomic inline inside a paragraph inside another takes its size on the outer paragraph's line, whose content holds it (css-display-3 §2.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareNestedAtomic), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    // The inner paragraph holds a paragraph, so it stays an inline box of
+    // the outer one, and the atomic inline stands after "ab" at its size.
+    const rects = rectsOf(&window);
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 20, .h = 20 }, rects[6]);
+}
+
 fn declareOverride(ui: *Ui, _: TestProps) void {
     const span = ui.open(.{});
     ui.embedInline(.bidi_override);

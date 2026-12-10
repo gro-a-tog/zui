@@ -962,12 +962,12 @@ pub fn System(comptime Stack: type) type {
         ) !?scene.Record {
             // The pen lands on a quarter of a pixel: the whole part places
             // the bitmap and the rest picks it.
-            const quarters: i32 = @round(x * 4);
+            const quarters = quartersOf(x);
             const glyph = try system.atlas.get(gpa, &system.stack, .{
                 .font = shaped.font,
                 .glyph = shaped.glyph,
                 .size = size,
-                .subpixel_x = @intCast(@mod(quarters, 4)),
+                .subpixel_x = subpixelOf(quarters),
             }, target);
             if (glyph.isEmpty()) return null;
             return recordOf(glyph, quarters, baseline + shaped.y, scale, system.coverageFlags());
@@ -1007,12 +1007,12 @@ pub fn System(comptime Stack: type) type {
             const flags = system.coverageFlags();
             for (glyphs, pens, firsts) |shaped, pen, *first| {
                 first.* = base + count;
-                const quarters: i32 = @round(pen.x * 4);
+                const quarters = quartersOf(pen.x);
                 const glyph = try system.atlas.get(gpa, &system.stack, .{
                     .font = shaped.font,
                     .glyph = shaped.glyph,
                     .size = size,
-                    .subpixel_x = @intCast(@mod(quarters, 4)),
+                    .subpixel_x = subpixelOf(quarters),
                 }, target);
                 if (system.atlas.generation != generation) return false;
                 if (glyph.isEmpty()) continue;
@@ -1056,6 +1056,30 @@ pub fn placeRecords(placed: []scene.Record, records: []const scene.Record, origi
     }
 }
 
+/// The farthest a pen stands from the corner it is measured from, in device
+/// pixels, either way: four times it is the largest power of two that an
+/// `i32` of quarters holds.
+const max_pen: f32 = 1 << 28;
+
+/// Pen `x`, in device pixels, in whole quarters of a device pixel: the
+/// whole part places the bitmap and the rest picks it. CSS assumes a range
+/// with no end, and a value that an implementation cannot hold "must be
+/// converted to the closest value supported by the implementation"
+/// (css-values-4 §5), so a pen past `max_pen` stands at it, out of sight of
+/// any window.
+inline fn quartersOf(x: f32) i32 {
+    return @round(std.math.clamp(x, -max_pen, max_pen) * 4);
+}
+
+/// Which of the four bitmaps of a glyph a pen of `quarters` picks: what is
+/// left of them past a whole device pixel, counted from the pixel's left
+/// whichever side of the corner the pen stands on. The mask is `@mod` by
+/// four, which LLVM made of eight instructions a glyph with `@divFloor`
+/// beside it, where the mask and the shift of `recordOf` are two.
+inline fn subpixelOf(quarters: i32) u2 {
+    return @truncate(@as(u32, @bitCast(quarters)));
+}
+
 /// The record of `glyph` with its pen `quarters` quarters of a device pixel
 /// from the left and its baseline at `baseline`, in logical pixels at
 /// `scale`: a glyph record for coverage, an image record for color, as
@@ -1064,7 +1088,9 @@ pub fn placeRecords(placed: []scene.Record, records: []const scene.Record, origi
 /// built in registers and stored once. The baseline goes to the nearest
 /// device pixel, a half up, as WebKit's `roundToDevicePixel` rounds it.
 inline fn recordOf(glyph: Atlas.Glyph, quarters: i32, baseline: f32, scale: f32, flags: u8) scene.Record {
-    const left: f32 = @floatFromInt(@divFloor(quarters, 4) + glyph.bearing_x);
+    // The shift of a signed integer rounds toward negative infinity, as
+    // `@divFloor` by four does.
+    const left: f32 = @floatFromInt((quarters >> 2) + glyph.bearing_x);
     const top = @floor(baseline + 0.5) + @as(f32, @floatFromInt(glyph.bearing_y));
     const source = glyph.rect;
     return .{

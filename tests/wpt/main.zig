@@ -1,14 +1,16 @@
 //! The program behind `zig build wpt`, in three modes:
 //!
-//!     wpt run <root> <out> <record> <flaky> [--quick] [--gains <file>] [--jobs <n>]
+//!     wpt run <root> <out> <record> <flaky> <crashes> [--quick] [--gains <file>] [--jobs <n>]
 //!     wpt worker <root> <test>...
 //!     wpt draw <root> <page> <out.png> [<root of the page>]
 //!
 //! `run` finds the reference tests under `css/` of the checkout at
 //! `<root>` by the manifest's rules (`manifest.zig`), runs them in worker
 //! processes, writes `results.tsv` and `summary.md` to `<out>`, and fails
-//! naming each test that `<record>` lists as passing and that did not pass.
-//! `--quick` runs only the recorded tests. `--gains` writes to `<file>` the
+//! naming each test that `<record>` lists as passing and that did not pass,
+//! and each test that crashed zui. `--quick` runs only the recorded tests
+//! and those `<crashes>` lists, the tests that once crashed zui, so that a
+//! crash at any of their places shows. `--gains` writes to `<file>` the
 //! record with each new pass added, leaving out the tests `<flaky>` lists.
 //!
 //! A worker runs the tests it is given in order and prints one line for
@@ -65,9 +67,9 @@ pub fn main(init: std.process.Init) !void {
         return draw(gpa, io, root, args[3], args[4]);
     }
     if (std.mem.eql(u8, args[1], "run")) {
-        if (args.len < 6) usage(args[0]);
-        var options: Options = .{ .root_path = args[2], .out_path = args[3], .record_path = args[4], .flaky_path = args[5] };
-        var i: usize = 6;
+        if (args.len < 7) usage(args[0]);
+        var options: Options = .{ .root_path = args[2], .out_path = args[3], .record_path = args[4], .flaky_path = args[5], .crashes_path = args[6] };
+        var i: usize = 7;
         while (i < args.len) : (i += 1) {
             if (std.mem.eql(u8, args[i], "--quick")) {
                 options.is_quick = true;
@@ -87,7 +89,7 @@ pub fn main(init: std.process.Init) !void {
 
 fn usage(name: []const u8) noreturn {
     std.process.fatal(
-        \\usage: {s} run <root> <out> <record> <flaky> [--quick] [--gains <file>] [--jobs <n>]
+        \\usage: {s} run <root> <out> <record> <flaky> <crashes> [--quick] [--gains <file>] [--jobs <n>]
         \\       {s} worker <root> <test>...
         \\       {s} draw <root> <page> <out.png> [<root of the page>]
     , .{ name, name, name });
@@ -172,6 +174,7 @@ const Options = struct {
     out_path: []const u8,
     record_path: []const u8,
     flaky_path: []const u8,
+    crashes_path: []const u8,
     gains_path: ?[]const u8 = null,
     is_quick: bool = false,
     jobs: u32 = 0,
@@ -186,6 +189,10 @@ const Result = struct {
 
     fn isPass(result: Result) bool {
         return std.mem.eql(u8, result.status, "pass");
+    }
+
+    fn isCrash(result: Result) bool {
+        return std.mem.eql(u8, result.status, "crash");
     }
 
     fn isFail(result: Result) bool {
@@ -238,11 +245,14 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
     const cwd = Io.Dir.cwd();
     const record = try readList(arena, io, cwd, options.record_path);
     const flaky = try readList(arena, io, cwd, options.flaky_path);
+    const crashes = try readList(arena, io, cwd, options.crashes_path);
 
     var tests: std.ArrayList([]const u8) = .empty;
     var other_count: usize = 0;
     if (options.is_quick) {
         try tests.appendSlice(arena, record);
+        // A test that crashed once and passes now is in both lists.
+        for (crashes) |path| if (!contains(record, path)) try tests.append(arena, path);
     } else {
         other_count = try discover(arena, gpa, io, root, &tests);
     }
@@ -283,24 +293,27 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
 
     // The guard.
     var regressions: std.ArrayList([]const u8) = .empty;
+    var crashed: std.ArrayList([]const u8) = .empty;
     var passes: usize = 0;
     for (tests.items, results) |path, result| {
         if (result.isPass()) passes += 1;
         if (!result.isPass() and contains(record, path) and !contains(flaky, path)) try regressions.append(arena, path);
+        if (result.isCrash()) try crashed.append(arena, path);
     }
     for (record) |path| if (!containsSorted(tests.items, path) and !contains(flaky, path)) try regressions.append(arena, path);
 
     var buffer: [4096]u8 = undefined;
     var stdout = Io.File.stdout().writer(io, &buffer);
     const out = &stdout.interface;
-    try out.print("{d} reference tests run{s} in {d}s ({d}s to find them, {d} other tests skipped), {d} passed, {d} recorded\n", .{
+    try out.print("{d} reference tests run{s} in {d}s ({d}s to find them, {d} other tests skipped), {d} passed, {d} recorded, {d} crashed\n", .{
         tests.items.len,
-        if (options.is_quick) " (the recorded passes alone)" else "",
+        if (options.is_quick) " (the recorded passes and the tests that once crashed)" else "",
         start.durationTo(finished).toSeconds(),
         start.durationTo(discovered).toSeconds(),
         other_count,
         passes,
         record.len,
+        crashed.items.len,
     });
     try out.print("results in {s}/results.tsv and {s}/summary.md\n", .{ options.out_path, options.out_path });
 
@@ -327,10 +340,14 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
             const result: Result = if (index) |i| results[i] else .{ .status = "not found" };
             try out.print("  {s}: {s} {s}\n", .{ path, result.status, result.detail });
         }
-        try out.flush();
-        std.process.exit(1);
+    }
+    // A crash names its place in what it says, as `crashReason` writes it.
+    if (crashed.items.len != 0) {
+        try out.print("{d} tests crash zui:\n", .{crashed.items.len});
+        for (crashed.items) |path| try out.print("  {s}: {s}\n", .{ path, results[indexSorted(tests.items, path).?].detail });
     }
     try out.flush();
+    if (regressions.items.len != 0 or crashed.items.len != 0) std.process.exit(1);
 }
 
 /// The first line of the record and of the list of flaky tests.
