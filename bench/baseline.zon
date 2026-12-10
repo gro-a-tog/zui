@@ -21,10 +21,10 @@
         .{ .name = "paragraph cold", .instructions_per_frame = 4302234 },
         .{ .name = "paragraph warm", .instructions_per_frame = 1173673 },
         .{ .name = "paragraph unchanged", .instructions_per_frame = 149813 },
-        .{ .name = "sheet apply", .instructions_per_frame = 87962012 },
+        .{ .name = "sheet apply", .instructions_per_frame = 87939328 },
         .{ .name = "sheet class", .instructions_per_frame = 1517731 },
         .{ .name = "sheet hover", .instructions_per_frame = 10031 },
-        .{ .name = "gradients radius", .instructions_per_frame = 2075715 },
+        .{ .name = "gradients radius", .instructions_per_frame = 444704 },
         .{ .name = "boxes resize", .instructions_per_frame = 1381783 },
     },
 }

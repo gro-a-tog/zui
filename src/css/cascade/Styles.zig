@@ -124,6 +124,7 @@ const CustomMotions = @import("CustomMotions.zig");
 const Counters = @import("Counters.zig");
 const Customs = @import("Customs.zig");
 const Generated = @import("Generated.zig");
+const LiveReaders = @import("LiveReaders.zig");
 const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
@@ -253,6 +254,9 @@ steps_customs: bool = false,
 /// or the sheet registers properties, which `all` moves.
 custom_motions: CustomMotions = .{},
 moves_customs: bool = false,
+/// The elements whose moving custom properties a frame follows by writing
+/// only what their live values reach.
+live_readers: LiveReaders = .{},
 /// Whether a restyle with no body put back what the window's transitions
 /// and animations show to what the elements declared, which the take-in
 /// after it takes in whole, and whether the caller does that take-in, as
@@ -747,6 +751,9 @@ pub const Stats = struct {
     /// Elements restyled alone after a layout gave a query container they
     /// query another size.
     requeried: u64 = 0,
+    /// Elements whose moving custom properties a frame followed with no
+    /// restyle, by writing only what their live values reach.
+    followed: u64 = 0,
 };
 
 /// Creates the styles of a window from `source`. On `error.ParseCss`,
@@ -793,6 +800,7 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.open.deinit(gpa);
     styles.customs.deinit(gpa);
     styles.custom_motions.deinit(gpa);
+    styles.live_readers.deinit(gpa);
     styles.resolver.deinit(gpa);
     styles.fonts.list.deinit(gpa);
     styles.own_customs.deinit(gpa);
@@ -941,6 +949,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
     try styles.customs.register(gpa, &styles.rules.sheet);
     styles.customs.tests = styles.rules.tests;
     styles.custom_motions.reset(gpa);
+    styles.live_readers.clear();
     styles.moves_customs = styles.movesCustoms();
     styles.matched.reset();
     styles.seen.reset();
@@ -1003,6 +1012,7 @@ pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "restyle" });
     defer zone.end();
     styles.pass +%= 1;
+    styles.customs.flushLive();
     styles.resolver.trim();
     styles.flipped |= styles.followEnvironment(core);
     try styles.matched.input.refresh(core.gpa, core);
@@ -1037,6 +1047,7 @@ fn forgetCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.customs.forget(core.gpa, &styles.rules.sheet);
     try styles.resolver.forget(core.gpa);
     styles.custom_motions.forgetMaps();
+    styles.live_readers.clear();
     for (styles.views.items) |*view| {
         view.customs.clearRetainingCapacity();
         view.handed_customs = .empty;
@@ -1073,8 +1084,13 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
         return styles.takeInMotions(core);
     }
     var i: usize = 0;
+    var followed: ?Tape.Key = null;
     while (i < motions.running.items.len) {
         const running = motions.running.items[i];
+        if (followed) |key| if (key == running.element) {
+            i += 1;
+            continue;
+        };
         const hint = if (motions.showed.get(running.element)) |showed| showed.node else null;
         const element = movingElement(core, running.element, running.view, hint) orelse {
             motions.dropElement(gpa, &styles.customs, running.element);
@@ -1082,6 +1098,10 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
             continue;
         };
         i += 1;
+        if (try styles.followLive(core, element, running.element)) {
+            followed = running.element;
+            continue;
+        }
         const last = styles.stated.items.len;
         if (last != 0 and std.meta.eql(styles.stated.items[last - 1], element)) continue;
         try styles.stated.append(gpa, element);
@@ -1104,8 +1124,40 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
         } else false;
         if (!has_element) try styles.stated.append(gpa, element);
     }
+    // The live values that `followLive` moved wrote no text, which a
+    // restyle may read.
+    if (styles.stated.items.len != 0 or styles.pending.items.len != 0) styles.customs.flushLive();
     try styles.settle(core);
     try styles.takeInMotions(core);
+}
+
+/// Follows the custom properties of `element`, of key `key`, that its
+/// transitions move, with no restyle, when `LiveReaders` holds a reader of
+/// it: moves its live values to the window's clock and writes only the
+/// values that read them, and marks its view for what that changed.
+/// Returns false, having forgotten the reader, when it holds none or the
+/// reader no longer holds, and the cascade restyles the element whole.
+fn followLive(styles: *Styles, core: *Core, element: tree.Element, key: Tape.Key) Allocator.Error!bool {
+    const readers = &styles.live_readers;
+    if (readers.readers.items.len == 0 or element.view >= styles.views.items.len) return false;
+    const at = readers.find(key) orelse return false;
+    const views = core.views.slice();
+    const view = &styles.views.items[element.view];
+    const renders = views.items(.renders)[element.view];
+    if (view.renders != renders or !readers.holds(at, views.items(.key)[element.view], element.node, renders, view.pass) or
+        !styles.custom_motions.stepLive(&styles.customs, key, core.scene.animations.now, styles.pass))
+    {
+        readers.remove(at);
+        return false;
+    }
+    const tape = &views.items(.tape)[element.view];
+    const change = try readers.write(core.gpa, at, tape, element.node, &styles.customs, &styles.resolver, &styles.rules.moving) orelse {
+        readers.remove(at);
+        return false;
+    };
+    styles.stats.followed += 1;
+    try inherit.mark(core, element.view, change);
+    return true;
 }
 
 /// Where the element `key` of the view `view` is now, or null when it is
@@ -1152,6 +1204,7 @@ pub fn noteEnvironment(styles: *Styles, core: *Core) void {
     styles.flipped |= styles.followEnvironment(core);
     if (styles.flipped != 0) {
         styles.pass +%= 1;
+        styles.customs.flushLive();
         styles.restyleReached(core) catch core.invalidate(Core.root);
     }
     // A container query unit with no container measures the window, which
@@ -1251,6 +1304,7 @@ pub fn noteScroll(styles: *Styles, core: *Core) void {
 fn requeryElements(styles: *Styles, core: *Core) Allocator.Error!bool {
     const views = core.views.slice();
     styles.pass +%= 1;
+    styles.customs.flushLive();
     var has_restyled = false;
     for (0..styles.views.items.len) |i| {
         const row: u32 = @intCast(i);
@@ -1692,6 +1746,7 @@ fn restyleQueued(styles: *Styles, core: *Core) Allocator.Error!void {
 /// Restyles every view from the root with the rules `matched` keeps, after
 /// the window forgot its groups. It runs no body.
 pub fn restyleAll(styles: *Styles, core: *Core) Allocator.Error!void {
+    styles.customs.flushLive();
     core.handed.items[Core.root].group = .defaults;
     try styles.restyleTree(core, Core.root);
     core.restyles.queue.clearRetainingCapacity();
@@ -2585,6 +2640,7 @@ pub fn followInput(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.seen.take(gpa, core, input, &styles.changes);
     if (styles.changes.items.len == 0) return;
     styles.pass +%= 1;
+    styles.customs.flushLive();
     const generates = styles.makesBoxes();
     for (styles.changes.items) |change| {
         var states = change.states.iterator();
@@ -2684,6 +2740,8 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     // blocks around it hand down, which the walk of the view finds.
     if (firsts_cascade.isStyling(styles) and try firsts_cascade.isReached(styles, core, tape, element)) return styles.restyleView(core, row);
     styles.stats.alone += 1;
+    const is_noting = styles.noteLive(core, element);
+    defer styles.live_readers.is_noting = false;
     styles.restoreMotions(core);
     _ = styles.rare.reset(.retain_capacity);
 
@@ -2809,7 +2867,48 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     if (try styles.retarget(gpa, core, tape, view, element, styled.looks, .of(&declared_style, &styled.computed))) change = change.max(.paint);
     try setFollower(gpa, view, node, styled.follows);
     if (styled.follows.count() != 0) styles.has_followers = true;
+    if (is_noting and generated == null) try styles.recordLive(core, element, applicable, &subject);
     try inherit.mark(core, row, change);
+}
+
+/// Prepares the restyle of `element` alone for `LiveReaders`: forgets the
+/// element's reader, which the restyle makes stale, and returns whether
+/// the element's custom properties move, whose restyle then notes its
+/// contextual values for `recordLive`.
+fn noteLive(styles: *Styles, core: *const Core, element: tree.Element) bool {
+    if (styles.custom_motions.running.items.len == 0) return false;
+    const key = core.views.items(.tape)[element.view].nodes.items(.key)[element.node];
+    styles.live_readers.drop(key);
+    if (styles.custom_motions.transitionsOf(key).len == 0) return false;
+    styles.live_readers.startNoting(key);
+    return true;
+}
+
+/// Keeps a reader of `element`, whose restyle alone `noteLive` prepared
+/// and found the entries `applicable` apply to it, when
+/// `LiveReaders.record` finds that what reads its live values lands where
+/// a frame can write it alone.
+fn recordLive(styles: *Styles, core: *const Core, element: tree.Element, applicable: []const u32, subject: *const Rules.Subject) Allocator.Error!void {
+    // The motions the restyle gave the element, which `Motions` keeps.
+    const moves = try styles.motions.resolve(core.gpa, &styles.rules, applicable, subject);
+    const views = core.views.slice();
+    const view = &styles.views.items[element.view];
+    const tape = &views.items(.tape)[element.view];
+    const source = styles.customs.sourceOf(styles.rules.sheet.source);
+    const has_own_var = !styles.steps_customs or for (styles.own_customs.items) |own| {
+        if (own.value) |tokens| if (css_values.hasVar(tokens, source)) break true;
+    } else false;
+    try styles.live_readers.record(core.gpa, .{
+        .key = tape.nodes.items(.key)[element.node],
+        .view = views.items(.key)[element.view],
+        .node = element.node,
+        .renders = views.items(.renders)[element.view],
+        .pass = view.pass,
+        .map = view.customs.items[element.node],
+        .has_own_var = has_own_var,
+        .transition = moves.transition,
+        .has_animation = moves.animation != null,
+    }, tape, .{ .customs = &styles.customs, .resolver = &styles.resolver, .rules = &styles.rules, .motions = &styles.custom_motions });
 }
 
 /// Gives element `node` of view `row` the transition and the animation
@@ -3191,10 +3290,18 @@ pub const Parent = struct {
         if (parent.failure != null) return null;
         const index = value & ~Rules.contextual_value;
         const context = parent.contextOf(styles, rules.contextual[index]);
+        const filled = styles.resolver.filled;
         const outcome = styles.resolver.resolve(parent.core.gpa, rules, &styles.customs, index, context, parent.around.font.weight) catch |err| {
             parent.failure = err;
             return null;
         };
+        if (styles.live_readers.is_noting) {
+            const built: ?Style.Value = if (styles.resolver.filled != filled) outcome.value else null;
+            styles.live_readers.note(parent.core.gpa, rules, index, built) catch |err| {
+                parent.failure = err;
+                return null;
+            };
+        }
         return switch (outcome) {
             .value => |computed| computed,
             .unset => .unset,

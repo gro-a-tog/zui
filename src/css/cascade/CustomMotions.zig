@@ -254,6 +254,42 @@ pub fn hasElement(motions: *const CustomMotions, element: Tape.Key) bool {
     return false;
 }
 
+/// The transitions under way of element `element`, which lie together in
+/// `running`.
+pub fn transitionsOf(motions: *const CustomMotions, element: Tape.Key) []const Running {
+    const span = motions.spanOf(element);
+    return motions.running.items[span.start..span.end];
+}
+
+/// Moves the live value of each transition of element `element` to where
+/// it is at `now`, with `Customs.moveLive`, which writes no text, for a
+/// frame in which only the window's clock moved for the element: `follow`
+/// would then change, start and end nothing, and show what this shows.
+/// Returns false when that does not hold of its transitions, and then the
+/// cascade follows the element whole, which shows each value again: one
+/// has ended, moves discretely, shows no live value yet, shows one of a
+/// property that inherits, whose map changes with it, or now shows a value
+/// of another form, or an animation moves the element's custom properties.
+pub fn stepLive(motions: *CustomMotions, customs: *Customs, element: Tape.Key, now: Io.Timestamp, stamp: u32) bool {
+    for (motions.animated.items) |animated| {
+        if (animated.element == element) return false;
+    }
+    const span = motions.spanOf(element);
+    for (motions.running.items[span.start..span.end]) |running| {
+        const typed = switch (running.way) {
+            .typed => |typed| typed,
+            .discrete => return false,
+        };
+        const slot = running.slot orelse return false;
+        if (typed.transition.isDone(now) or customs.live.items[@backingInt(slot)].count != 1) return false;
+        const shown: registered.Typed = .fromVector(typed.syntax, typed.transition.at(now));
+        if (!customs.isLiveFor(slot, shown)) return false;
+        customs.moveLive(slot, shown, stamp);
+    }
+    motions.cursor = span.end;
+    return true;
+}
+
 /// Ends every transition of element `element`, which is gone.
 pub fn dropElement(motions: *CustomMotions, gpa: Allocator, customs: *Customs, element: Tape.Key) void {
     var i = motions.running.items.len;

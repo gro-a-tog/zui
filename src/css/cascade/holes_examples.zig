@@ -200,8 +200,8 @@ test "a warm frame in which a registered custom property moves an image allocate
     try window.frame();
     // A few frames to warm up.
     for (1..5) |second| try frameAt(&window, @floatFromInt(second));
-    const resolver = &window.core.styles.?.resolver;
-    const filled = resolver.filled;
+    const styles = window.core.styles.?;
+    const followed = styles.stats.followed;
     for (5..13) |second| {
         const before = failing;
         try frameAt(&window, @floatFromInt(second));
@@ -209,9 +209,9 @@ test "a warm frame in which a registered custom property moves an image allocate
         try testing.expectEqual(before.deallocations, failing.deallocations);
         try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
     }
-    // Each dot's two values of `background-image`, its gradient and its
-    // images, were built from their holes at each frame.
-    try testing.expectEqual(filled + 2 * 3 * 8, resolver.filled);
+    // Each frame built each dot's images from their holes and wrote its
+    // layers, with no restyle (`LiveReaders`).
+    try testing.expectEqual(followed + 3 * 8, styles.stats.followed);
     try testing.expectEqual(4 + 12, radiusOf(&window, 2));
 }
 
@@ -232,18 +232,19 @@ test "a thousand frames of a moving registered custom property forget nothing an
     const painted = styles.rules.painted.items.len;
     const moving = styles.rules.moving.count();
     const kept = styles.resolver.kept.items.len;
-    const filled = styles.resolver.filled;
+    const followed = styles.stats.followed;
     for (2..1002) |second| {
         try frameAt(&window, @floatFromInt(second));
         try testing.expectEqual(0, window.core.stats.views_rendered);
         try testing.expectEqual(0, styles.resolver.forgotten.items.len);
         try testing.expectEqual(kept, styles.resolver.kept.items.len);
     }
-    // Each frame restyled the four dots alone and no view, and the maps,
-    // the lists of layers and their pairs stayed as many as before.
+    // Each frame followed the four dots with no restyle of them or of any
+    // view (`LiveReaders`), and the maps, the lists of layers and their
+    // pairs stayed as many as before.
     try testing.expectEqual(views, styles.stats.views);
-    try testing.expectEqual(alone + 4 * 1000, styles.stats.alone);
-    try testing.expectEqual(filled + 2 * 4 * 1000, styles.resolver.filled);
+    try testing.expectEqual(alone, styles.stats.alone);
+    try testing.expectEqual(followed + 4 * 1000, styles.stats.followed);
     try testing.expectEqual(maps, styles.customs.maps.items.len);
     try testing.expectEqual(painted, styles.rules.painted.items.len);
     try testing.expectEqual(moving, styles.rules.moving.count());
