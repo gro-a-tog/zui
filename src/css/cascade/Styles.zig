@@ -1000,6 +1000,7 @@ pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "restyle" });
     defer zone.end();
     styles.pass +%= 1;
+    styles.customs.flushLive();
     styles.resolver.trim();
     styles.flipped |= styles.followEnvironment(core);
     try styles.matched.input.refresh(core.gpa, core);
@@ -1111,6 +1112,9 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
         } else false;
         if (!has_element) try styles.stated.append(gpa, element);
     }
+    // The live values that `followLive` moved wrote no text, which a
+    // restyle may read.
+    if (styles.stated.items.len != 0 or styles.pending.items.len != 0) styles.customs.flushLive();
     try styles.settle(core);
     try styles.takeInMotions(core);
 }
@@ -1188,6 +1192,7 @@ pub fn noteEnvironment(styles: *Styles, core: *Core) void {
     styles.flipped |= styles.followEnvironment(core);
     if (styles.flipped != 0) {
         styles.pass +%= 1;
+        styles.customs.flushLive();
         styles.restyleReached(core) catch core.invalidate(Core.root);
     }
     // A container query unit with no container measures the window, which
@@ -1287,6 +1292,7 @@ pub fn noteScroll(styles: *Styles, core: *Core) void {
 fn requeryElements(styles: *Styles, core: *Core) Allocator.Error!bool {
     const views = core.views.slice();
     styles.pass +%= 1;
+    styles.customs.flushLive();
     var has_restyled = false;
     for (0..styles.views.items.len) |i| {
         const row: u32 = @intCast(i);
@@ -1722,6 +1728,7 @@ fn restyleQueued(styles: *Styles, core: *Core) Allocator.Error!void {
 /// Restyles every view from the root with the rules `matched` keeps, after
 /// the window forgot its groups. It runs no body.
 pub fn restyleAll(styles: *Styles, core: *Core) Allocator.Error!void {
+    styles.customs.flushLive();
     core.handed.items[Core.root].group = .defaults;
     try styles.restyleTree(core, Core.root);
     core.restyles.queue.clearRetainingCapacity();
@@ -1756,8 +1763,6 @@ fn restyleTree(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 /// slower code: either cost the benchmark's sheet scenes half a percent,
 /// which `.audit/probes/cascade-finish/README.md` measures.
 fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
-    // A frame may have moved live values and written none of their text.
-    styles.customs.flushLive();
     if (styles.views.items.len <= row) try styles.views.appendNTimes(core.gpa, .{}, row + 1 - styles.views.items.len);
     const is_plain_forced = if (builtin.is_test) styles.is_plain_forced else false;
     if (!is_plain_forced and styles.isExtended(core, row)) return @call(.never_inline, restyleViewIn, .{ styles, core, row, true });
@@ -2617,6 +2622,7 @@ pub fn followInput(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.seen.take(gpa, core, input, &styles.changes);
     if (styles.changes.items.len == 0) return;
     styles.pass +%= 1;
+    styles.customs.flushLive();
     const generates = styles.makesBoxes();
     for (styles.changes.items) |change| {
         var states = change.states.iterator();
@@ -2847,13 +2853,11 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     try inherit.mark(core, row, change);
 }
 
-/// Prepares the restyle of `element` alone for `LiveReaders`: writes the
-/// text of the live values a frame moved with none written, which the
-/// restyle may read, forgets the element's reader, which the restyle makes
-/// stale, and returns whether the element's custom properties move, whose
-/// restyle then notes its contextual values for `recordLive`.
+/// Prepares the restyle of `element` alone for `LiveReaders`: forgets the
+/// element's reader, which the restyle makes stale, and returns whether
+/// the element's custom properties move, whose restyle then notes its
+/// contextual values for `recordLive`.
 fn noteLive(styles: *Styles, core: *const Core, element: tree.Element) bool {
-    styles.customs.flushLive();
     if (styles.custom_motions.running.items.len == 0) return false;
     const key = core.views.items(.tape)[element.view].nodes.items(.key)[element.node];
     styles.live_readers.drop(key);
