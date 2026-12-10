@@ -159,8 +159,15 @@ pub const Line = struct {
     has_fallback: bool = false,
     /// The top of each row that `cutAround` cut, from the top of the first
     /// row's band, in device pixels: room for a top for each break once a
-    /// cut around asked for it, kept for the next.
-    tops: []f32 = &.{},
+    /// cut around asked for it, kept for the next. A pointer with no
+    /// length, as the room is as long as `breaks`, so that the line keeps
+    /// the 256 bytes that the cache finds a slot of with one shift.
+    tops: ?[*]f32 = null,
+    /// What makes only the rows that a fallback face draws in taller, for a
+    /// line of `line-height: normal` that the stack drew partly in faces
+    /// other than the font's. Null for every other line, whose rows are all
+    /// `line_height` apart.
+    tall: ?*Tall = null,
     /// The size of the rows for `limit` and `rule`.
     wrapped: geometry.Size,
     /// The size with no row cut by wrapping.
@@ -329,10 +336,22 @@ pub const Line = struct {
 
     /// How far below the top of the first row's band the top of row
     /// `index` stands: one line height a row, or where `cutAround` put it,
-    /// which moves a row down past the floats that leave it no room.
+    /// which moves a row down past the floats that leave it no room, or
+    /// below the rows above it in a line whose rows a fallback face makes
+    /// taller.
     pub fn rowTop(line: *const Line, index: usize) f32 {
-        if (line.is_around) return line.tops[index];
+        if (line.is_around) return line.tops.?[index];
+        if (line.tall) |tall| return tall.marks[index];
         return line.line_height * @as(f32, @floatFromInt(index));
+    }
+
+    /// How far below the top of the first row's band the baseline of row
+    /// `index` stands: `baseline` below the row's top, or where the faces
+    /// on the row put it in a line whose rows a fallback face makes taller.
+    pub fn rowBaseline(line: *const Line, index: usize) f32 {
+        if (line.is_around) return line.baseline + line.tops.?[index];
+        if (line.tall) |tall| return tall.marks[tall.marks.len / 2 + index];
+        return line.baseline + line.line_height * @as(f32, @floatFromInt(index));
     }
 
     /// The size of the text cut by `rule` for a box `width` wide, or of no
@@ -361,8 +380,88 @@ pub const Line = struct {
     fn sizeOf(line: *const Line, of: []const wrap.Row) geometry.Size {
         var width: f32 = 0;
         for (of) |row| width = @max(width, row.width);
+        if (line.tall) |tall| return .{ .w = width, .h = tall.mark(of) };
         return .{ .w = width, .h = line.line_height * @as(f32, @floatFromInt(of.len)) };
     }
+};
+
+/// The size of a `Line` on a 64-bit target. The cache finds a line's slot
+/// with one shift at 256 bytes, and with a multiply of two instructions at
+/// most other sizes, which every text pays for each slot it reads: at 264
+/// bytes the benchmark's grid of labels cost 0.9% more a frame.
+const line_size = 256;
+
+comptime {
+    if (@sizeOf(usize) == 8 and @sizeOf(Line) != line_size) @compileError(std.fmt.comptimePrint(
+        "LineCache.Line is {d} bytes, and line_size in src/text/LineCache.zig records {d}. Put what few lines need behind a pointer, as `tall` is. If the size must change, keep it a power of two, set line_size to {d} in the commit that changes it, and say why in its message.",
+        .{ @sizeOf(Line), line_size, @sizeOf(Line) },
+    ));
+}
+
+/// What a line of `line-height: normal` that the stack drew partly in
+/// faces other than the font's keeps, so that only the rows those faces
+/// draw in grow to hold them, as WebKitGTK builds each line box from the
+/// fonts on it (CSS 2.2 §10.8, css-inline-3 §4.2). The line's
+/// `line_height` and `baseline` hold every face, as a cut around floats
+/// takes them. Lengths are in device pixels.
+pub const Tall = struct {
+    /// The font's own ascent and descent, rounded, which a row that holds
+    /// no stretch of `fallbacks` keeps.
+    ascent: f32,
+    descent: f32,
+    /// The font's line gap, rounded, which every row keeps, half above
+    /// and half below.
+    gap: f32,
+    /// Each stretch of glyphs drawn in another face, in the order of the
+    /// glyphs.
+    fallbacks: []Fallback,
+    /// The top of each row of the last cut below the top of the first,
+    /// then the baseline of each below the same top: room for two for
+    /// each break.
+    marks: []f32,
+
+    /// Notes the top and the baseline of each of `rows` in `marks`, and
+    /// returns how tall they are. A row grows for each stretch that has a
+    /// glyph on it. Out of line, as few lines draw in a fallback face.
+    noinline fn mark(tall: *const Tall, rows: []const wrap.Row) f32 {
+        const half = tall.marks.len / 2;
+        var top: f32 = 0;
+        var next: usize = 0;
+        for (rows, 0..) |row, i| {
+            var ascent = tall.ascent;
+            var descent = tall.descent;
+            while (next < tall.fallbacks.len and tall.fallbacks[next].end <= row.first) next += 1;
+            for (tall.fallbacks[next..]) |fallback| {
+                if (fallback.first >= row.end) break;
+                ascent = @max(ascent, fallback.ascent);
+                descent = @max(descent, fallback.descent);
+            }
+            tall.marks[i] = top;
+            tall.marks[half + i] = top + tall.gap / 2 + ascent;
+            top += ascent + descent + tall.gap;
+        }
+        return top;
+    }
+};
+
+/// A stretch of a line's glyphs that the stack drew in a face other than
+/// the font's, with the ascent and the descent that a row holding it
+/// takes: the larger of the face's and the font's, each with half its own
+/// line gap, less half the font's gap, as `System` grows a line, rounded.
+pub const Fallback = struct {
+    first: u32,
+    end: u32,
+    ascent: f32,
+    descent: f32,
+};
+
+/// What `LineCache.growRows` takes for a line of `line-height: normal`
+/// that the stack drew partly in faces other than the font's.
+pub const Faces = struct {
+    /// The metrics of the font alone.
+    own: text.Metrics,
+    /// Each stretch drawn in another face, in the order of the glyphs.
+    fallbacks: []const Fallback,
 };
 
 /// The room one row of a text has beside the floats around it: how far
@@ -665,6 +764,22 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
     return .{ .index = index, .generation = line.generation };
 }
 
+/// Has only the rows of `line` that hold a stretch of `faces` grow, for a
+/// line whose metrics hold every face, as `System` inserts a line of
+/// `line-height: normal` that it drew partly in other faces: keeps the
+/// stretches beside the line and cuts it again by them. The bytes count
+/// against the budget from the next `insert`, as `reserveRecords` counts
+/// them. Asserts that the line keeps no stretches yet.
+pub fn growRows(cache: *LineCache, gpa: Allocator, line: *Line, faces: Faces) Allocator.Error!void {
+    assert(line.tall == null);
+    const tall = try createTall(gpa, faces, line.breaks.len);
+    line.tall = tall;
+    line.bytes += tallBytes(tall);
+    cache.bytes += tallBytes(tall);
+    line.recut(std.math.inf(f32), .{});
+    line.whole = line.wrapped;
+}
+
 /// Gives a line the room for at least `needed` records, and for no fewer
 /// than one for each glyph, so that most cuts fit the first room. The
 /// records are made again after this. The bytes count against the budget
@@ -698,16 +813,15 @@ pub fn reserveRecords(cache: *LineCache, gpa: Allocator, line: *Line, needed: us
 /// allocates nothing. Asserts that a rule with an ellipsis finds the
 /// line's ellipsis shaped.
 pub fn cutAround(cache: *LineCache, gpa: Allocator, line: *Line, width: f32, rule: wrap.Cut, around: anytype) Allocator.Error!void {
-    if (line.tops.len < line.breaks.len) {
-        const tops = try gpa.alloc(f32, line.breaks.len);
-        const bytes = @sizeOf(f32) * (tops.len - line.tops.len);
-        gpa.free(line.tops);
-        line.tops = tops;
-        line.bytes += bytes;
-        cache.bytes += bytes;
-    }
+    const tops = (line.tops orelse room: {
+        const room = try gpa.alloc(f32, line.breaks.len);
+        line.tops = room.ptr;
+        line.bytes += @sizeOf(f32) * room.len;
+        cache.bytes += @sizeOf(f32) * room.len;
+        break :room room.ptr;
+    })[0..line.breaks.len];
     const line_height = line.line_height;
-    const all = rowsAround(line.breaks, rule, line_height, around, line.rows, line.tops);
+    const all = rowsAround(line.breaks, rule, line_height, around, line.rows, tops);
     if (line.hyphen_width) |hyphen_width| wrap.markHyphens(line.text, line.glyphs, all, hyphen_width);
     const kept = all[0..@min(all.len, rule.max_rows)];
     if (rule.ellipsis) {
@@ -717,7 +831,7 @@ pub fn cutAround(cache: *LineCache, gpa: Allocator, line: *Line, width: f32, rul
             // kept one handed with the row after it, which says that rows
             // were dropped.
             const has_after = kept.len < all.len and i + 1 == kept.len;
-            const room = around.band(line.tops[i], line.tops[i] + line_height).width;
+            const room = around.band(tops[i], tops[i] + line_height).width;
             const rows = all[i .. i + @as(usize, if (has_after) 2 else 1)];
             const goes_on = rule.goes_on and i + 1 == kept.len;
             _ = wrap.truncate(line.text, line.glyphs, rows, room, .{ .max_rows = 1, .ellipsis = true, .goes_on = goes_on }, ellipsis_width);
@@ -725,7 +839,7 @@ pub fn cutAround(cache: *LineCache, gpa: Allocator, line: *Line, width: f32, rul
     }
     const is_right_to_left = line.isRightToLeft();
     var right: f32 = 0;
-    for (kept, line.tops[0..kept.len]) |*row, top| {
+    for (kept, tops[0..kept.len]) |*row, top| {
         const band: Band = around.band(top, top + line_height);
         const left = if (is_right_to_left) band.left + band.width - row.width else band.left;
         row.x -= left;
@@ -734,7 +848,7 @@ pub fn cutAround(cache: *LineCache, gpa: Allocator, line: *Line, width: f32, rul
     line.row_count = @intCast(kept.len);
     line.limit = if (rule.isWidthBound()) line.limitFor(width) else std.math.inf(f32);
     line.rule = rule;
-    line.wrapped = .{ .w = right, .h = if (kept.len == 0) 0 else line.tops[kept.len - 1] + line_height };
+    line.wrapped = .{ .w = right, .h = if (kept.len == 0) 0 else tops[kept.len - 1] + line_height };
     line.records_scale = 0;
     line.is_around = true;
 }
@@ -778,7 +892,36 @@ fn release(gpa: Allocator, line: *Line) void {
     gpa.free(line.breaks);
     gpa.free(line.rows);
     gpa.free(line.records);
-    gpa.free(line.tops);
+    if (line.tops) |tops| gpa.free(tops[0..line.breaks.len]);
+    if (line.tall) |tall| destroyTall(gpa, tall);
+}
+
+/// A `Tall` for `faces`, with room for the marks of `break_count` rows.
+fn createTall(gpa: Allocator, faces: Faces, break_count: usize) Allocator.Error!*Tall {
+    const tall = try gpa.create(Tall);
+    errdefer gpa.destroy(tall);
+    const fallbacks = try gpa.dupe(Fallback, faces.fallbacks);
+    errdefer gpa.free(fallbacks);
+    const marks = try gpa.alloc(f32, 2 * break_count);
+    tall.* = .{
+        .ascent = @round(faces.own.ascent),
+        .descent = @round(faces.own.descent),
+        .gap = @round(faces.own.line_gap),
+        .fallbacks = fallbacks,
+        .marks = marks,
+    };
+    return tall;
+}
+
+fn destroyTall(gpa: Allocator, tall: *Tall) void {
+    gpa.free(tall.fallbacks);
+    gpa.free(tall.marks);
+    gpa.destroy(tall);
+}
+
+/// What `tall` adds to a line's bytes.
+fn tallBytes(tall: *const Tall) usize {
+    return @sizeOf(Tall) + @sizeOf(Fallback) * tall.fallbacks.len + @sizeOf(f32) * tall.marks.len;
 }
 
 fn unlink(cache: *LineCache, slot: u32) void {

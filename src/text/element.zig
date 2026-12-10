@@ -76,9 +76,21 @@ pub fn baselines(system: anytype, tape: *Tape, index: u32, scale: f32, frame: u3
     if (run.max_lines == Tape.paragraph_lines) return paragraphBaselines(tape, index, scale);
     if (run.used != frame or !system.lines.isLive(run.line)) return null;
     const line = system.lines.at(run.line);
+    if (line.tall != null) return tallBaselines(line, run.*, width, scale);
     const height = if (isWhole(run.*, width)) content(system, run, scale).h else cutSize(system, run.*, width, scale).h;
     const first = line.baseline / scale;
     return .{ .first = first, .last = @max(height - (line.line_height - line.baseline) / scale, first), .row_height = line.line_height / scale };
+}
+
+/// `baselines` for a text whose rows a fallback face makes taller, where
+/// each row's baseline is where the faces on it put it. It says nothing
+/// of how far apart the rows are, since they are not all as far. Out of
+/// line, as few texts draw in a fallback face.
+noinline fn tallBaselines(line: *LineCache.Line, run: Tape.Text, width: f32, scale: f32) Baselines {
+    const cut = cutOf(run);
+    line.cut(cutWidth(cut, width, scale), cut);
+    if (line.row_count == 0) return .{ .first = line.baseline / scale, .last = line.baseline / scale };
+    return .{ .first = line.rowBaseline(0) / scale, .last = line.rowBaseline(line.row_count - 1) / scale };
 }
 
 /// `baselines` for the anchor of a paragraph, from the line boxes its last
@@ -199,7 +211,7 @@ pub fn measureAround(
     const line = system.lines.at(run.line);
     try system.lines.cutAround(gpa, line, width * scale, try cutIn(system, gpa, tape, index, scale, frame), Around{ .areas = around, .width = width * scale });
     defer line.forgetCut();
-    if (line.row_count != 0 and line.tops[0] > 0) return null;
+    if (line.row_count != 0 and line.tops.?[0] > 0) return null;
     const floats = tape.layout_scratch.?.floats.?;
     try floats.noteText(tape.layout_scratch.?.gpa, node, around);
     return .{ .w = line.wrapped.w / scale, .h = line.wrapped.h / scale };
@@ -433,6 +445,7 @@ noinline fn findStyled(
         if (!system.lines.touch(run.line) or system.lines.at(run.line).is_own != is_clamped or system.lines.at(run.line).is_nowrap != is_nowrap) {
             const bytes = try shownBytes(system, gpa, tape.textBytes(run.*), value);
             var device: spacing.Device = .of(value, scale);
+            device.breaks.is_nowrap = is_nowrap;
             if (is_clamped) device.own = system.nextOwn();
             run.line = try system.spacedLine(gpa, bytes, run.font, run.size * scale, line_height, run.bidi, device);
             if (run.overflow == .ellipsis or (value.wrapping.isClamped() and value.wrapping.clamp.has_ellipsis)) try system.shapeEllipsis(gpa, run.line);
@@ -445,7 +458,6 @@ noinline fn findStyled(
 /// The text that `bytes` shows with `value`: with its white space
 /// processed as its wrapping asks, which comes before its transform
 /// (css-text-3 §2), and then transformed. `bytes` themselves where neither
-            device.breaks.is_nowrap = is_nowrap;
 /// changes them, and else a copy in the system's room for it, good until
 /// the next call.
 fn shownBytes(system: anytype, gpa: Allocator, bytes: []const u8, value: style_text_spacing.TextSpacing) Allocator.Error![]const u8 {
@@ -650,6 +662,12 @@ fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, fram
     if (may_shape) try find(system, gpa, tape, run, scale, frame) else if (!system.lines.isLive(run.line)) return 0;
     const cut = cutOf(run.*);
     const line = system.lines.at(run.line);
+    // Rows that a fallback face makes taller are not all one line height,
+    // so the line counts them.
+    if (line.tall != null) {
+        line.cut(cutWidth(cut, width, scale), cut);
+        return line.row_count;
+    }
     const size = system.measure(run.line, cutWidth(cut, width, scale), cut);
     return @intFromFloat(@round(size.h / line.line_height));
 }
