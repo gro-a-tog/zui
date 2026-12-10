@@ -497,13 +497,17 @@ fn edge(y: f32) f32 {
 }
 
 /// The glyphs of one span, and where their pens stand, for the ink an
-/// underline skips: each pen is a point of `positions` past `origin`, or,
-/// where `positions` is empty, the glyph's `x` less `shift` past `origin`,
-/// on the span's baseline, in device pixels.
+/// underline skips: each pen is a point of `positions`, or, where
+/// `positions` is empty, the glyph's `x`, less `shift`, past `origin`, on
+/// the span's baseline, in device pixels.
 const Glyphs = struct {
     shaped: []const text.ShapedGlyph = &.{},
     positions: []const geometry.Point = &.{},
     origin: geometry.Point = .{},
+    /// How far left of where its record says each pen stands: the start
+    /// of a text's row, less how far the corner of the text or of its
+    /// paragraph stood from the device pixel of `origin`, so that a pen
+    /// picks the bitmap its glyph was drawn with.
     shift: f32 = 0,
     /// The size they rasterize at, as `text.GlyphKey.sizeFromPixels`
     /// gives it.
@@ -549,6 +553,9 @@ const Painter = struct {
             const box = nodes.items(.rect)[paragraph];
             const padding = nodes.items(.layout)[paragraph].padding;
             const origin: geometry.Point = .{ .x = (box.x + padding.left) * painter.scale, .y = (box.y + padding.top) * painter.scale };
+            // The lines stand where the glyphs do, which round from where
+            // the paragraph stood before layout put it on a device pixel.
+            const at = kept.corner.offset();
             const glyphs = kept.shaped.glyphs.items;
             const positions = kept.lines.positions.items;
             const bytes = kept.shaped.text.items;
@@ -568,13 +575,14 @@ const Painter = struct {
                     left = @min(left, positions[g].x);
                     right = @max(right, positions[g].x + glyphs[g].advance);
                 }
-                span.x = origin.x + left;
+                span.x = origin.x + at.x + left;
                 span.width = right - left;
-                span.baseline = origin.y + @round(positions[first].y);
+                span.baseline = origin.y + @floor(positions[first].y + at.y + 0.5);
                 try painter.paintSpan(system, span, .{
                     .shaped = glyphs[first..last],
                     .positions = positions[first..last],
                     .origin = origin,
+                    .shift = -at.x,
                     .size = unit.size,
                 });
             }
@@ -582,19 +590,20 @@ const Painter = struct {
         }
         if (run.line.index == text.LineRef.none.index) return;
         const rect = nodes.items(.rect)[n];
+        const at = tape.cornerOf(n).offset();
         const line = system.lines.at(run.line);
         for (line.rowSlice(), 0..) |row, index| {
             if (!(row.width > 0)) continue;
             const top = rect.y * painter.scale;
-            span.x = rect.x * painter.scale + line.rowOffset(row);
+            span.x = rect.x * painter.scale + at.x + line.rowOffset(row);
             span.width = row.width;
-            span.baseline = top + @round(line.rowBaseline(index));
+            span.baseline = top + @floor(line.rowBaseline(index) + at.y + 0.5);
             // A row that bidi reorders puts its glyphs where only paint
             // knows, and skips no ink.
             const glyphs: Glyphs = if (line.levels.len != 0) .{} else .{
                 .shaped = line.glyphs[row.first..row.end],
                 .origin = .{ .x = rect.x * painter.scale, .y = span.baseline },
-                .shift = row.x,
+                .shift = row.x - at.x,
                 .size = line.key.size,
             };
             try painter.paintSpan(system, span, glyphs);
@@ -735,7 +744,7 @@ fn Ink(comptime System: type) type {
                 const g = ink.index;
                 ink.index += 1;
                 const shaped = glyphs.shaped[g];
-                const pen = if (glyphs.positions.len != 0) glyphs.positions[g].x else shaped.x - glyphs.shift;
+                const pen = (if (glyphs.positions.len != 0) glyphs.positions[g].x else shaped.x) - glyphs.shift;
                 const quarters: i32 = @round(pen * 4);
                 const key: text.GlyphKey = .{ .font = shaped.font, .glyph = shaped.glyph, .size = glyphs.size, .subpixel_x = @intCast(@mod(quarters, 4)) };
                 const placed = try ink.system.atlas.get(ink.gpa, &ink.system.stack, key, ink.target);

@@ -4,9 +4,6 @@
 
 const zui = @import("zui");
 
-pub const known_difference = "every quote is the one WebKit draws, and about 40 pixels of the letters beside the quote boxes of the first, fifth and sixth lines differ, " ++
-    "where WebKit stands a text after a box whose width has a fraction of a pixel apart from zui, as generated-strings records (.audit/probes/generated-content/README.md)";
-
 fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     return comptime list: {
         var atoms: [names.len]zui.Tape.Class = undefined;

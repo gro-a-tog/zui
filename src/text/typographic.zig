@@ -546,7 +546,7 @@ pub fn placeLetter(gpa: Allocator, kept: *inline_layout.Kept, letter: inline_lay
     const frame = frameOf(letter);
     const x = area.left + frame.left * scale;
     const half = (typographic.letter_line_height - typographic.letter_ascent - typographic.letter_descent) / 2;
-    const baseline = @round(area.top + frame.top * scale + half + typographic.letter_ascent);
+    const baseline = area.top + frame.top * scale + half + typographic.letter_ascent;
     const glyphs = typographic.letter_glyphs.items;
     const pens = &typographic.letter_pens;
     pens.clearRetainingCapacity();
@@ -571,7 +571,7 @@ pub fn placeParts(kept: *inline_layout.Kept, scale: f32) void {
                 cover(&held, typographic.letter_rect);
             } else if (rects[end].w >= 0) cover(&held, rects[end]);
         }
-        if (end - u > 1 and held.w >= 0) kept.placed.items[units[u].element - 1] = element.snapped(held, scale);
+        if (end - u > 1 and held.w >= 0) kept.placed.items[units[u].element - 1] = element.snapped(held, scale, kept.corner.offset());
         u = end;
     }
 }
@@ -655,15 +655,19 @@ pub noinline fn appendLetterRecords(
 ) @TypeOf(system.*).Error!bool {
     const typographic = &kept.typographic;
     const glyphs = typographic.letter_glyphs.items;
-    const pens = typographic.letter_pens.items;
-    if (pens.len != glyphs.len) return true;
+    if (typographic.letter_pens.items.len != glyphs.len) return true;
+    // The letter rounds from the page as the paragraph's glyphs do.
+    const at = kept.corner.offset();
+    try typographic.letter_moved.resize(own_gpa, glyphs.len);
+    for (typographic.letter_moved.items, typographic.letter_pens.items) |*to, from| to.* = .{ .x = from.x + at.x, .y = from.y + at.y };
+    const pens = typographic.letter_moved.items;
     try typographic.letter_firsts.resize(own_gpa, glyphs.len);
     const start: u32 = @intCast(made.items.len);
     // Inlined here, so that `makeParagraphRecords` stays the one caller of
     // `System.appendGlyphRecords` that LLVM sees: a second call cost the
     // benchmark's warm paragraph 4% a frame, its loop over the glyphs out
     // of line.
-    const is_whole = try @call(.always_inline, @TypeOf(system.*).appendGlyphRecords, .{ system, gpa, typographic.letter_size, glyphs, pens, typographic.letter_firsts.items, target.scale, @as(geometry.Point, .{}), target, made });
+    const is_whole = try @call(.always_inline, @TypeOf(system.*).appendGlyphRecords, .{ system, gpa, typographic.letter_size, glyphs, pens, typographic.letter_firsts.items, target.scale, target, made });
     typographic.letter_records = .{ start, @intCast(made.items.len) };
     return is_whole;
 }
@@ -743,7 +747,7 @@ pub noinline fn paintRun(
             if (letter.hasBox()) for (kept.lines.fragments.items) |fragment| {
                 if (fragment.box != b) continue;
                 out.appendAssumeCapacity(.quad(.{
-                    .rect = inline_layout.Fragments.rectOf(fragment, origin, scale),
+                    .rect = inline_layout.Fragments.rectOf(fragment, origin, kept.corner.offset(), scale),
                     .background = letter.background,
                     .border_color = letter.border_color,
                     .border_widths = letter.border_widths,
@@ -914,10 +918,11 @@ test "a first letter that floats is a float of its own that the lines beside it 
     for (lines[0..3]) |line| try testing.expectEqual(20, line.offset);
     try testing.expectEqual(0, lines[3].offset);
     // The letter stands on its own baseline, half the leading of its line
-    // and its ascent below the top of the float.
+    // and its ascent below the top of the float, which its record rounds
+    // from where the paragraph stands on the page.
     const typographic = &kept.typographic;
     try testing.expectEqual(1, typographic.letter_pens.items.len);
-    try testing.expectEqual(geometry.Point{ .x = 0, .y = 23 }, typographic.letter_pens.items[0]);
+    try testing.expectEqual(geometry.Point{ .x = 0, .y = 22.5 }, typographic.letter_pens.items[0]);
     // The lines start after the letter.
     try testing.expectEqual('n', kept.shaped.text.items[kept.shaped.glyphs.items[lines[0].first + 1].cluster]);
 }

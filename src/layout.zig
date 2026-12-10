@@ -4266,11 +4266,10 @@ fn ParagraphLeaf(
 
         pub const corner = if (keepsCorners(Context)) cornerOf else {};
 
-        /// A paragraph keeps its corner in its anchor's, which its runs
-        /// round their glyphs from.
+        /// A paragraph keeps its corner at its own element, where
+        /// `placeParagraphs` reads it.
         fn cornerOf(leaf: @This(), node: Tape.Node) *LineCache.Corner {
-            const at = leaf.nodes[@backingInt(node)];
-            return leafCorner(leaf.context, @fromBackingInt(if (leaf.kinds[at] == .box) at + 1 else at));
+            return leafCorner(leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]));
         }
     };
 }
@@ -4467,7 +4466,11 @@ fn placeParagraphs(
         const rect = rects[n];
         const width = @max(rect.w - padding.left - padding.right, 0);
         const kept = &paragraphs.kept.items[found.paragraph];
-        if (!kept.is_shaped or kept.limit != width * scale) _ = try leafSize(context, @fromBackingInt(n + 1), width);
+        // What is inside rounds from where the paragraph stands on the
+        // page, so a paragraph that moved off the device pixel it was
+        // placed for places it again.
+        if (comptime keepsCorners(@TypeOf(context))) kept.corner = leafCorner(context, @fromBackingInt(n)).*;
+        if (!kept.is_shaped or kept.limit != width * scale or !kept.placed_corner.eql(kept.corner)) _ = try leafSize(context, @fromBackingInt(n + 1), width);
         const x = rect.x + padding.left;
         const y = rect.y + padding.top;
         const inside = rects[n + 1 .. ends[n]];

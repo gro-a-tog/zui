@@ -950,10 +950,9 @@ pub fn System(comptime Stack: type) type {
             scale: f32,
             target: *scene.Scene,
         ) !?scene.Record {
-            // The pen lands on the nearest quarter of a pixel, a half up as
-            // Skia rounds it: the whole part places the bitmap and the rest
-            // picks it.
-            const quarters: i32 = @floor(x * 4 + 0.5);
+            // The pen lands on a quarter of a pixel: the whole part places
+            // the bitmap and the rest picks it.
+            const quarters: i32 = @round(x * 4);
             const glyph = try system.atlas.get(gpa, &system.stack, .{
                 .font = shaped.font,
                 .glyph = shaped.glyph,
@@ -966,13 +965,11 @@ pub fn System(comptime Stack: type) type {
 
         /// Appends to `out` the record of each of `glyphs` that has a
         /// bitmap, all at a size of `size`, with the pen of each at the
-        /// point of `pens` beside it on its baseline, in device pixels from
-        /// a corner that stands `corner` from the device pixel the records
-        /// are relative to, and sets the element of `firsts` beside each
-        /// glyph to where its record goes in `out`, or would go. A
-        /// paragraph's runs take their records from here. Returns false,
-        /// with what it appended so far stale, when the atlas started over
-        /// on the way.
+        /// point of `pens` beside it on its baseline, in device pixels, and
+        /// sets the element of `firsts` beside each glyph to where its
+        /// record goes in `out`, or would go. A paragraph's runs take their
+        /// records from here. Returns false, with what it appended so far
+        /// stale, when the atlas started over on the way.
         ///
         /// Asserts that `out` has room for as many records as there are
         /// glyphs.
@@ -984,7 +981,6 @@ pub fn System(comptime Stack: type) type {
             pens: []const geometry.Point,
             firsts: []u32,
             scale: f32,
-            corner: geometry.Point,
             target: *scene.Scene,
             out: *std.ArrayList(scene.Record),
         ) Error!bool {
@@ -999,13 +995,9 @@ pub fn System(comptime Stack: type) type {
             var count: u32 = 0;
             defer out.items.len += count;
             const flags = system.coverageFlags();
-            // Each pen rounds to a quarter of a pixel and each baseline to a
-            // pixel from where it stands, a half up, as `glyphRecord` and
-            // `recordOf` round them.
-            const across = corner.x * 4 + 0.5;
             for (glyphs, pens, firsts) |shaped, pen, *first| {
                 first.* = base + count;
-                const quarters: i32 = @floor(pen.x * 4 + across);
+                const quarters: i32 = @round(pen.x * 4);
                 const glyph = try system.atlas.get(gpa, &system.stack, .{
                     .font = shaped.font,
                     .glyph = shaped.glyph,
@@ -1014,7 +1006,7 @@ pub fn System(comptime Stack: type) type {
                 }, target);
                 if (system.atlas.generation != generation) return false;
                 if (glyph.isEmpty()) continue;
-                room[count] = recordOf(glyph, quarters, pen.y + corner.y + shaped.y, scale, flags);
+                room[count] = recordOf(glyph, quarters, pen.y + shaped.y, scale, flags);
                 count += 1;
             }
             return true;
@@ -1055,13 +1047,12 @@ pub fn placeRecords(placed: []scene.Record, records: []const scene.Record, origi
 }
 
 /// The record of `glyph` with its pen `quarters` quarters of a device pixel
-/// from the left and its baseline at `baseline`, which rounds to the
-/// nearest device pixel, a half up as WebKit's `roundToDevicePixel`
-/// rounds it, in logical pixels at `scale`: a glyph record for coverage,
-/// an image record for color, as `scene.Record.glyph` and
-/// `scene.Record.image` make them, a glyph with `flags` in its `padding`.
-/// Made in one literal for both, so that it is built in registers and
-/// stored once.
+/// from the left and its baseline at `baseline`, in logical pixels at
+/// `scale`: a glyph record for coverage, an image record for color, as
+/// `scene.Record.glyph` and `scene.Record.image` make them, a glyph with
+/// `flags` in its `padding`. Made in one literal for both, so that it is
+/// built in registers and stored once. The baseline goes to the nearest
+/// device pixel, a half up, as WebKit's `roundToDevicePixel` rounds it.
 inline fn recordOf(glyph: Atlas.Glyph, quarters: i32, baseline: f32, scale: f32, flags: u8) scene.Record {
     const left: f32 = @floatFromInt(@divFloor(quarters, 4) + glyph.bearing_x);
     const top = @floor(baseline + 0.5) + @as(f32, @floatFromInt(glyph.bearing_y));
@@ -1600,6 +1591,57 @@ test "a pen between pixels picks the bitmap for its quarter" {
         try std.testing.expectEqual(text.GlyphKey.sizeFromPixels(16), key.size);
         try std.testing.expectEqual('a', key.glyph);
     }
+}
+
+test "a text whose corner stands at a fraction of a pixel rounds each row's baseline from the page" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    // Rows 10.5 apart have their baselines at 9.25 and 19.75, 12 below the
+    // top of each glyph. A corner a quarter of a pixel below its device
+    // pixel puts them at 9.5 and 20: the first goes a half up to 10, where
+    // the row alone goes to 9, and the second stays.
+    const tight = try system.line(gpa, .none, "a\nb", .{}, 16, 10.5, .{});
+    try system.emit(gpa, tight, .{ .color = red, .corner = .{ .y = 0.25 } }, &target, &out);
+    try expectRects(&.{ .{ .x = 0, .y = -2, .w = 8, .h = 12 }, .{ .x = 0, .y = 8, .w = 8, .h = 12 } }, out.items);
+
+    // Half a pixel above it, they stand at 8.75 and 19.25, and the second
+    // goes down to 19.
+    out.clearRetainingCapacity();
+    try system.emit(gpa, tight, .{ .color = red, .corner = .{ .y = -0.5 } }, &target, &out);
+    try expectRects(&.{ .{ .x = 0, .y = -3, .w = 8, .h = 12 }, .{ .x = 0, .y = 7, .w = 8, .h = 12 } }, out.items);
+
+    // The same corner again copies the records, and asks the atlas nothing.
+    const lookups = system.atlas.lookups;
+    out.clearRetainingCapacity();
+    try system.emit(gpa, tight, .{ .color = red, .corner = .{ .y = -0.5 }, .origin = .{ .x = 0, .y = 30 } }, &target, &out);
+    try expectRects(&.{ .{ .x = 0, .y = 27, .w = 8, .h = 12 }, .{ .x = 0, .y = 37, .w = 8, .h = 12 } }, out.items);
+    try std.testing.expectEqual(lookups, system.atlas.lookups);
+}
+
+test "a text whose corner stands at a fraction of a pixel picks each glyph's bitmap for its quarter on the page" {
+    const gpa = std.testing.allocator;
+    var system: System(Quarters) = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    // Pens 1.25 apart from a corner half a pixel left of its device pixel
+    // stand at -0.5, 0.75, 2, 3.25 and 4.5.
+    const ref = try system.line(gpa, .none, "aaaaa", .{}, 16, null, .{});
+    try system.emit(gpa, ref, .{ .color = red, .corner = .{ .x = -0.5 } }, &target, &out);
+    const xs = [_]f32{ -1, 0, 2, 3, 4 };
+    for (out.items, xs) |record, x| try std.testing.expectEqual(x, record.rect.x);
+    const quarters = [_]u8{ 2, 3, 0, 1 };
+    try std.testing.expectEqual(4, system.stack.key_count);
+    for (system.stack.keys, quarters) |key, quarter| try std.testing.expectEqual(quarter, key.subpixel_x);
 }
 
 test "a line is painted again after the atlas starts over" {
