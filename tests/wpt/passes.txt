@@ -3034,7 +3034,6 @@ css/CSS2/text/letter-spacing-076.xht
 css/CSS2/text/letter-spacing-077.xht
 css/CSS2/text/letter-spacing-078.xht
 css/CSS2/text/letter-spacing-079.xht
-css/CSS2/text/letter-spacing-080.xht
 css/CSS2/text/letter-spacing-088.xht
 css/CSS2/text/letter-spacing-089.xht
 css/CSS2/text/letter-spacing-090.xht
@@ -3556,7 +3555,6 @@ css/css-backgrounds/background-color-body-propagation-005.html
 css/css-backgrounds/background-color-clip.html
 css/css-backgrounds/background-color-root-propagation-003.html
 css/css-backgrounds/background-gradient-interpolation-001.html
-css/css-backgrounds/background-gradient-interpolation-002.html
 css/css-backgrounds/background-gradient-subpixel-fills-area.html
 css/css-backgrounds/background-image-centered-with-border-radius.html
 css/css-backgrounds/background-image-centered.html
@@ -3656,7 +3654,6 @@ css/css-backgrounds/box-shadow-table-row-display.html
 css/css-backgrounds/box-shadow/box-shadow-table-row-display.html
 css/css-backgrounds/box-shadow/inset-shadow-large-spread-clipped-to-padding-box.html
 css/css-backgrounds/box-shadow/inset-shadow-large-spread-cloned-inline.html
-css/css-backgrounds/box-shadow/inset-shadow-large-spread-fragmented-inline.html
 css/css-backgrounds/css3-background-clip-border-box.html
 css/css-backgrounds/css3-background-clip-content-box.html
 css/css-backgrounds/css3-background-clip-padding-box.html
@@ -4894,7 +4891,6 @@ css/css-fonts/cluster-matching-canonical-equivalence-002.html
 css/css-fonts/colr-foreground-color-alpha-001.html
 css/css-fonts/colr-foreground-color-alpha-002.html
 css/css-fonts/first-available-font-001.html
-css/css-fonts/first-available-font-002.html
 css/css-fonts/first-available-font-003.html
 css/css-fonts/first-available-font-004.html
 css/css-fonts/first-available-font-005.html
@@ -5645,17 +5641,12 @@ css/css-inline/text-box-trim/text-box-trim-first-line-pseudo-001.html
 css/css-inline/text-box-trim/text-box-trim-first-line-pseudo-004.html
 css/css-inline/text-box-trim/text-box-trim-first-line-pseudo-005.html
 css/css-inline/text-box-trim/text-box-trim-float-clear-br-001.html
-css/css-inline/text-box-trim/text-box-trim-float-start-001.html
 css/css-inline/text-box-trim/text-box-trim-fragmented-last-inline-box-001.html
 css/css-inline/text-box-trim/text-box-trim-fragmented-last-inline-box-002.html
 css/css-inline/text-box-trim/text-box-trim-half-leading-block-box-001.html
-css/css-inline/text-box-trim/text-box-trim-half-leading-block-box-003.html
 css/css-inline/text-box-trim/text-box-trim-half-leading-block-box-004.html
-css/css-inline/text-box-trim/text-box-trim-height-001.html
 css/css-inline/text-box-trim/text-box-trim-line-clamp-004.html
-css/css-inline/text-box-trim/text-box-trim-not-ignore-nested-text-box-edge.html
 css/css-inline/text-box-trim/text-box-trim-pseudo-before-after-002.html
-css/css-inline/text-box-trim/text-box-trim-text-emphasis-001.html
 css/css-lists/content-property/marker-text-matches-armenian.html
 css/css-lists/content-property/marker-text-matches-circle.html
 css/css-lists/content-property/marker-text-matches-decimal-leading-zero.html
@@ -5764,7 +5755,6 @@ css/css-masking/mask-image/mask-image-clip-exclude.html
 css/css-masking/mask-image/mask-image-data-url-image.html
 css/css-masking/mask-image/mask-image-ib-split-2.html
 css/css-masking/mask-image/mask-image-ib-split.html
-css/css-masking/mask-image/mask-image-inline-sliced-1.html
 css/css-masking/mask-image/mask-mode-a.html
 css/css-masking/mask-image/mask-opacity-1a.html
 css/css-masking/mask-image/mask-opacity-1c.html
@@ -6898,7 +6888,6 @@ css/css-text/text-encoding/shaping-no-join-002.html
 css/css-text/text-encoding/shaping-no-join-003.html
 css/css-text/text-encoding/shaping-tatweel-001.html
 css/css-text/text-encoding/shaping-tatweel-002.html
-css/css-text/text-fit/writing-mode.html
 css/css-text/text-indent/anonymous-flex-item-001.html
 css/css-text/text-indent/anonymous-grid-item-001.html
 css/css-text/text-indent/text-indent-abspos-hanging-001.html
@@ -7147,10 +7136,8 @@ css/css-text/white-space/text-wrap-balance-align-001.html
 css/css-text/white-space/text-wrap-balance-before-after-001.html
 css/css-text/white-space/text-wrap-balance-float-006.html
 css/css-text/white-space/text-wrap-balance-inline-block-001.html
-css/css-text/white-space/text-wrap-balance-line-clamp-008.html
 css/css-text/white-space/text-wrap-balance-line-clamp-009.html
 css/css-text/white-space/text-wrap-balance-line-clamp-010.html
-css/css-text/white-space/text-wrap-balance-line-clamp-011.html
 css/css-text/white-space/text-wrap-balance-line-clamp-012.html
 css/css-text/white-space/text-wrap-balance-overflow-002.html
 css/css-text/white-space/text-wrap-balance-text-indent-001.html
@@ -8139,7 +8126,6 @@ css/selectors/has-style-sharing-007.html
 css/selectors/has-style-sharing-pseudo-005.html
 css/selectors/has-style-sharing-pseudo-006.html
 css/selectors/has-style-sharing-pseudo-007.html
-css/selectors/has-style-sharing-pseudo-008.html
 css/selectors/has-visited.html
 css/selectors/historical-xmlid.xht
 css/selectors/is-default-ns-001.html

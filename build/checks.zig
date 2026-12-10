@@ -69,6 +69,10 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // A release build folds functions whose code is the same into one, so
     // a function's address names no type, and a header keeps a type tag.
     lint_step.dependOn(&script(b, "lint/checks/no-function-identity.sh").step);
+
+    // A test the owner let go of the record of web-platform-tests waits
+    // under its reason, and leaves the list once it passes again.
+    lint_step.dependOn(&script(b, "lint/checks/wpt-waiting.sh").step);
 }
 
 /// Runs a shell script from the repository root.
