@@ -1022,3 +1022,7 @@ test "a window whose text does not fit the atlas fails the frame, and draws whol
     try Giants.expectShades(&window, "abcdefx");
     try testing.expectEqual(window.text.atlas.generation, window.core.atlas_generation);
 }
+
+test {
+    _ = @import("limits_test.zig");
+}

@@ -242,6 +242,7 @@ pub fn System(comptime Stack: type) type {
         }
 
         /// Keeps the glyphs just shaped as the line of `bytes` under `key`,
+            system.lines.at(inserted).is_nowrap = device.breaks.is_nowrap;
         /// as `line` does, for a text that the stack drew partly in faces
         /// other than `face`: with metrics at `px` that hold every face, as
         /// `fallbackMetrics` grows them, and marked as `has_fallback`. Out
@@ -862,7 +863,7 @@ pub fn System(comptime Stack: type) type {
                 if (!b.mandatory) continue;
                 const row: wrap.Row = .{ .first = first, .end = b.glyph, .x = x, .width = b.x - x };
                 const placed = try system.placeRow(gpa, cached, row, 0);
-                for (system.placed.items[row.first..row.end], placed) |*glyph, at| glyph.x = at;
+                for (system.placed.items[row.first..row.end], placed) |*glyph, at| glyph.x = at + offset;
                 first = b.glyph;
                 x = b.x;
             }
@@ -890,10 +891,17 @@ pub fn System(comptime Stack: type) type {
         pub fn glyphRecord(
             system: *Self,
             gpa: Allocator,
+        ///
+        /// In text that reads right to left, each stretch ends where the
+        /// widest stretch ends, whatever width the line was last cut at: a
+        /// measure of the text's least width cuts it at every opportunity,
+        /// and `placeRow` would end the stretches where that cut's widest
+        /// row ends.
             size: u32,
             shaped: text.ShapedGlyph,
             x: f32,
             baseline: f32,
+            const offset = if (cached.isRightToLeft() and !cached.is_around) cached.whole.w - cached.wrapped.w else 0;
             scale: f32,
             target: *scene.Scene,
         ) !?scene.Record {

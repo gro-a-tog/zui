@@ -113,7 +113,10 @@
 //!
 //! - A box's defaults are zui's, not CSS's initial values: it does not
 //!   shrink, and it aligns to the start. A style sheet's `flex-shrink: 1`
-//!   and `align-items: normal` come in as fields.
+//!   and `align-items: normal` come in as fields. A child that declares no
+//!   flexbox field and fits its content across a row shrinks there down to
+//!   its min-content width, as in a plain row, so that a text in it wraps,
+//!   and one with no text has no less to give.
 //! - Alignment is always safe: children that overflow start at the start,
 //!   as CSS's `safe` keyword has it, where CSS's default would center them
 //!   past both edges.
@@ -2568,7 +2571,7 @@ fn Pass(
             const sizing = axis.sizing(layout);
             if (sizing == .grow and flexbox.flex.basis == .auto) return measured;
             if (layout.scroll != .none or flexbox.is_clipping) return 0;
-            if (flexbox.flex.shrink == 0 and base >= measured) return 0;
+            if (pass.shrinkOf(axis, c) == 0 and base >= measured) return 0;
             const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
             var least = switch (axis) {
                 .horizontal => try pass.minContent(c),
@@ -3353,12 +3356,22 @@ fn Pass(
         fn factor(pass: Self, comptime axis: Axis, c: usize, is_growing: bool) f32 {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
-            if (!is_growing) return @max(flexbox.flex.shrink, 0);
+            if (!is_growing) return pass.shrinkOf(axis, c);
             if (flexbox.flex.grow != 0) return @max(flexbox.flex.grow, 0);
             return switch (axis.sizing(&columns.layout[c])) {
                 .grow => |weight| @max(weight, 0),
                 .fit, .fixed, .percent, .min_content, .max_content, .fit_content => 0,
             };
+        }
+
+        /// How much child `c` gives up of the space a line along `axis`
+        /// lacks, by weight times its basis: its `flex-shrink`, and 1 for a
+        /// child that declares no flexbox field and fits its content across
+        /// a row, which shrinks as a plain row's does (`shrinkRow`).
+        fn shrinkOf(pass: Self, comptime axis: Axis, c: usize) f32 {
+            const columns = pass.columns;
+            if (axis == .horizontal and columns.flexbox[c] == Tape.RareLayout.none and columns.layout[c].width == .fit) return 1;
+            return @max(columns.rareLayoutOf(c).flex.shrink, 0);
         }
 
         /// Resolves the main sizes of the `count` children of one line from

@@ -149,6 +149,11 @@ pub const Line = struct {
     /// own rule. The system sets it after `insert`, as it does
     /// `has_fallback`.
     is_own: bool = false,
+    /// Whether its breaks hold only the mandatory ones, as a sheet's
+    /// `nowrap` leaves them, so that a text that a sheet stops wrapping or
+    /// no longer does finds the line that holds its breaks. The system sets
+    /// it after `insert`, as it does `is_own`.
+    is_nowrap: bool = false,
     /// Whether the stack drew part of the text in a face other than the
     /// one asked for, whose ascent and descent its metrics hold too.
     has_fallback: bool = false,

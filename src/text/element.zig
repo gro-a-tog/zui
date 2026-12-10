@@ -426,7 +426,11 @@ noinline fn findStyled(
         // own, which `clampedSize` files those rows on, and one that a
         // clamp no longer cuts goes back to a line others share.
         const is_clamped = !is_anchor and value.wrapping.isClamped();
-        if (!system.lines.touch(run.line) or system.lines.at(run.line).is_own != is_clamped) {
+        // A text whose own wrap ranks over a sheet's nowrap keeps the
+        // breaks that the nowrap takes out, as `Wrapping.isWrapping` ranks
+        // the two.
+        const is_nowrap = value.wrapping.mode == .nowrap and (is_anchor or !run.wrap.isWrapping());
+        if (!system.lines.touch(run.line) or system.lines.at(run.line).is_own != is_clamped or system.lines.at(run.line).is_nowrap != is_nowrap) {
             const bytes = try shownBytes(system, gpa, tape.textBytes(run.*), value);
             var device: spacing.Device = .of(value, scale);
             if (is_clamped) device.own = system.nextOwn();
@@ -441,6 +445,7 @@ noinline fn findStyled(
 /// The text that `bytes` shows with `value`: with its white space
 /// processed as its wrapping asks, which comes before its transform
 /// (css-text-3 §2), and then transformed. `bytes` themselves where neither
+            device.breaks.is_nowrap = is_nowrap;
 /// changes them, and else a copy in the system's room for it, good until
 /// the next call.
 fn shownBytes(system: anytype, gpa: Allocator, bytes: []const u8, value: style_text_spacing.TextSpacing) Allocator.Error![]const u8 {

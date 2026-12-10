@@ -1,0 +1,208 @@
+//! How wide a text declared in Zig is and where it wraps, as tests of what
+//! a user of zui sees: elements declared in a window on the testing
+//! backend, whose text stack makes every glyph half as wide as the font
+//! size and a row as high as it, 8 and 16 pixels here, so each test works
+//! its numbers out by hand. A text that sets no `wrap` wraps, its own
+//! `wrap` or a sheet's `white-space` overrides that, and a text that fits
+//! its content takes `min(max-content, max(min-content, room))` of
+//! css-sizing-3 §5.1 in a plain stack, a flexbox and a grid.
+
+const std = @import("std");
+const testing = std.testing;
+const geometry = @import("../geometry.zig");
+const css_grid = @import("../layout/grid.zig");
+const style = @import("../style.zig");
+const Tape = @import("../Tape.zig");
+const Ui = @import("../Ui.zig");
+const Core = @import("../Window.zig");
+const Window = @import("../testing.zig").Window;
+const Rect = geometry.Rect;
+
+/// "aaa bbb ccc", 88 wide: in 60 it takes the rows "aaa bbb" and "ccc".
+const words = "aaa bbb ccc";
+
+/// The class a sheet styles the root of `Column` by.
+const p_class = [_]Tape.Class{.fromName("p")};
+
+/// The rectangle layout gave element `node` of the root view.
+fn rectOf(window: *const Window, node: usize) Rect {
+    return window.core.views.items(.tape)[Core.root].nodes.items(.rect)[node];
+}
+
+/// A window of `Page` with `props` and `sheet`, after its first frame.
+fn open(comptime Page: type, props: Page.Props, sheet: ?[]const u8) !Window {
+    var window: Window = try .init(testing.allocator, testing.io, Page, props, .{ .sheet = sheet });
+    errdefer window.deinit();
+    try window.frame();
+    return window;
+}
+
+/// A text that looks as `look` says in a plain column `width` wide, the
+/// root, of class `p` for a sheet. The text is element 1.
+const Column = struct {
+    pub const Props = struct {
+        width: f32 = 60,
+        text: []const u8 = words,
+        look: style.Text = .{ .size = 16 },
+        align_cross: style.AlignCross = .start,
+    };
+
+    pub fn render(_: *Column, ui: *Ui, props: Props) !void {
+        const column = ui.open(.{
+            .width = .{ .fixed = props.width },
+            .align_cross = props.align_cross,
+            .classes = &p_class,
+        });
+        defer ui.close(column);
+        ui.write(props.text, props.look);
+    }
+};
+
+test "a text that sets no wrap wraps in a plain column narrower than it" {
+    var window = try open(Column, .{}, null);
+    defer window.deinit();
+    try testing.expectEqual(style.Wrap.auto, (style.Text{}).wrap);
+    // Its 88 pixels take the column's 60, in two rows.
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 60, .h = 32 }, rectOf(&window, 1));
+}
+
+test "a text that fits its content takes its widest row where the column holds it" {
+    var window = try open(Column, .{ .width = 200 }, null);
+    defer window.deinit();
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 88, .h = 16 }, rectOf(&window, 1));
+}
+
+test "a text that fits its content is no narrower than its longest word" {
+    // "aaaa" is 32 wide, more than the column's 20, and "bb" takes a row
+    // of its own.
+    var window = try open(Column, .{ .width = 20, .text = "aaaa bb" }, null);
+    defer window.deinit();
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 32, .h = 32 }, rectOf(&window, 1));
+}
+
+test "a text that a column stretches keeps at least its longest word and wraps in the column" {
+    var window = try open(Column, .{ .align_cross = .stretch }, null);
+    defer window.deinit();
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 60, .h = 32 }, rectOf(&window, 1));
+    var narrow = try open(Column, .{ .width = 20, .text = "aaaa bb", .align_cross = .stretch }, null);
+    defer narrow.deinit();
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 32, .h = 32 }, rectOf(&narrow, 1));
+}
+
+test "a text whose wrap is none keeps one row in a plain column" {
+    var window = try open(Column, .{ .look = .{ .size = 16, .wrap = .none } }, null);
+    defer window.deinit();
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 88, .h = 16 }, rectOf(&window, 1));
+}
+
+test "a sheet's nowrap on an ancestor keeps a text that sets no wrap on one row" {
+    inline for (.{ ".p { white-space: nowrap }", ".p { white-space: pre }", ".p { text-wrap-mode: nowrap }" }) |sheet| {
+        var window = try open(Column, .{}, sheet);
+        defer window.deinit();
+        try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 88, .h = 16 }, rectOf(&window, 1));
+    }
+}
+
+test "a text's own wrap ranks over a sheet's normal declaration" {
+    var wraps = try open(Column, .{ .look = .{ .size = 16, .wrap = .words } }, ".p { white-space: nowrap }");
+    defer wraps.deinit();
+    try testing.expectEqual(32, rectOf(&wraps, 1).h);
+    var stays = try open(Column, .{ .look = .{ .size = 16, .wrap = .none } }, ".p { white-space: normal }");
+    defer stays.deinit();
+    try testing.expectEqual(16, rectOf(&stays, 1).h);
+}
+
+test "a sheet's important declaration ranks over a text's own wrap" {
+    var stays = try open(Column, .{ .look = .{ .size = 16, .wrap = .words } }, ".p { white-space: nowrap !important }");
+    defer stays.deinit();
+    try testing.expectEqual(16, rectOf(&stays, 1).h);
+    var wraps = try open(Column, .{ .look = .{ .size = 16, .wrap = .none } }, ".p { text-wrap-mode: wrap !important }");
+    defer wraps.deinit();
+    try testing.expectEqual(32, rectOf(&wraps, 1).h);
+}
+
+/// A text after a box 40 wide, in a row 100 wide: a plain row, or one laid
+/// out as a flexbox, which a field of the row's flexbox asks for. The text
+/// is element 2.
+fn Row(comptime is_flexbox: bool) type {
+    return struct {
+        pub const Props = struct { look: style.Text = .{ .size = 16 } };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const row = ui.open(.{
+                .direction = .row,
+                .width = .{ .fixed = 100 },
+                .align_content = if (is_flexbox) .start else .stretch,
+            });
+            defer ui.close(row);
+            const box = ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 10 } });
+            ui.close(box);
+            ui.write(words, props.look);
+        }
+    };
+}
+
+test "a text that sets no wrap takes the room its siblings leave in a plain row" {
+    var window = try open(Row(false), .{}, null);
+    defer window.deinit();
+    try testing.expectEqual(Rect{ .x = 40, .y = 0, .w = 60, .h = 32 }, rectOf(&window, 2));
+    var stays = try open(Row(false), .{ .look = .{ .size = 16, .wrap = .none } }, null);
+    defer stays.deinit();
+    try testing.expectEqual(Rect{ .x = 40, .y = 0, .w = 88, .h = 16 }, rectOf(&stays, 2));
+}
+
+test "a text that sets no wrap takes the room its siblings leave in a flexbox row" {
+    var window = try open(Row(true), .{}, null);
+    defer window.deinit();
+    try testing.expectEqual(Rect{ .x = 40, .y = 0, .w = 60, .h = 32 }, rectOf(&window, 2));
+    var stays = try open(Row(true), .{ .look = .{ .size = 16, .wrap = .none } }, null);
+    defer stays.deinit();
+    try testing.expectEqual(Rect{ .x = 40, .y = 0, .w = 88, .h = 16 }, rectOf(&stays, 2));
+}
+
+/// A text in the one column of a grid, 60 wide. The text is element 1.
+const Grid = struct {
+    pub const Props = struct { look: style.Text = .{ .size = 16 } };
+
+    const template: css_grid.Template = .{ .columns = &.{.{ .track = .fixed(60) }} };
+
+    pub fn render(_: *Grid, ui: *Ui, props: Props) !void {
+        const grid = ui.open(.{ .grid = &template });
+        defer ui.close(grid);
+        ui.write(words, props.look);
+    }
+};
+
+test "a text that sets no wrap wraps in a grid cell narrower than it" {
+    var window = try open(Grid, .{}, null);
+    defer window.deinit();
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 60, .h = 32 }, rectOf(&window, 1));
+    var stays = try open(Grid, .{ .look = .{ .size = 16, .wrap = .none } }, null);
+    defer stays.deinit();
+    try testing.expectEqual(16, rectOf(&stays, 1).h);
+}
+
+/// A text in a box with padding, in a plain column 60 wide: the box fits
+/// its content, so it shrinks to the column and the text wraps in it. The
+/// box is element 1 and the text element 2.
+const Card = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Card, ui: *Ui, _: Props) !void {
+        const column = ui.open(.{ .width = .{ .fixed = 60 } });
+        defer ui.close(column);
+        const card = ui.open(.{ .padding = .all(5) });
+        defer ui.close(card);
+        ui.write(words, .{ .size = 16 });
+    }
+};
+
+test "a box that fits its content shrinks to its column, and a text in it wraps" {
+    var window = try open(Card, .{}, null);
+    defer window.deinit();
+    // The card takes the column's 60, and the text the 50 inside it, where
+    // no two words share a row: three rows.
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 60, .h = 58 }, rectOf(&window, 1));
+    try testing.expectEqual(Rect{ .x = 5, .y = 5, .w = 50, .h = 48 }, rectOf(&window, 2));
+}
+
