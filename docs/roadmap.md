@@ -93,6 +93,7 @@ Later on 2026-12-10 the owner decided three more:
 After the first run of those tests, the owner decided two more on the same day:
 - zui crashes on none of them. The fourteen places where 912 tests crashed it are fixed at their causes, and the quick run fails when a test that once crashed crashes again (lane wpt-crashes, `.audit/swarm/wpt-crashes.md`).
 - A sheet can set a font with the `font` shorthand, which 2,566 failing tests use (lane font-shorthand, `.audit/swarm/font-shorthand.md`).
+- The font shorthand lands only once the 22 recorded passes that reading it broke pass again, since each passed only because both of its pages ignored `font`. The rule that no landing loses a recorded pass stays strict.
 
 ## Decisions that wait for the owner
 
