@@ -4,6 +4,7 @@ mod gradients;
 mod grid;
 mod notes;
 mod paragraph;
+mod pictures;
 mod table;
 mod window;
 
@@ -22,6 +23,7 @@ const USAGE: &str = "usage: gpui-bench <small|large> <rebuild|one-cell|text|scro
                      \x20      gpui-bench table <frames> <warmup>\n\
                      \x20      gpui-bench paragraph <cold|warm|unchanged> <frames> <warmup>\n\
                      \x20      gpui-bench gradients <frames> <warmup>\n\
+                     \x20      gpui-bench pictures <frames> <warmup> [<pictures> <side> <frames of each>]\n\
                      \x20      gpui-bench window <grid-small|grid-large|table>\n\
                      \x20      gpui-bench click\n\
                      \x20      gpui-bench notes <startup|edits | search|select|edit <frames> <warmup>>\n\
@@ -566,6 +568,97 @@ fn run_gradients(frames: usize, warmup: usize, cx: &mut App) {
     exit(0)
 }
 
+/// Times the pictures scene of `scenes.md`: each frame sets the number of
+/// the frame that every picture shows, notifies the view, and draws, so
+/// that the view renders its pictures again, each with its next frame.
+fn run_pictures(shape: pictures::Shape, frames: usize, warmup: usize, cx: &mut App) {
+    let renders = Rc::new(std::cell::Cell::new(0));
+    let (window, view) = open(cx, |cx| cx.new(|_| pictures::PicturesView::new(shape, renders.clone())));
+    cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap_or_else(|error| fail(format!("update_window: {error:#}")));
+    renders.set(0);
+
+    let mut draw_ns = Vec::with_capacity(frames);
+    let mut clear_ns = Vec::with_capacity(frames);
+
+    for frame in 0..warmup + frames {
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |view, cx| view.advance(frame + 1, cx));
+
+            let start = Instant::now();
+            let arena = window.draw(cx);
+            let drawn = Instant::now();
+            arena.clear(cx);
+            let cleared = Instant::now();
+
+            let rendered = renders.replace(0);
+            if rendered != 1 {
+                fail(format!("frame {frame} rendered the view {rendered} times, not once"));
+            }
+            if frame < warmup {
+                return;
+            }
+            draw_ns.push((drawn - start).as_nanos() as u64);
+            clear_ns.push((cleared - drawn).as_nanos() as u64);
+        })
+        .unwrap_or_else(|error| fail(format!("update_window: {error:#}")));
+    }
+
+    let shown = view.read(cx).frame();
+    let expected = (warmup + frames) % shape.frames;
+    if shown != expected {
+        fail(format!("the pictures show frame {shown}, not {expected}"));
+    }
+
+    draw_ns.sort_unstable();
+    clear_ns.sort_unstable();
+    println!(
+        "{{\"lib\":\"gpui\",\"scene\":\"pictures\",\"size\":\"{}x{}x{}\",\"variant\":\"advance\",\"style\":\"-\",\"frames\":{},\"warmup\":{},\
+         \"median_ns\":{},\"p10_ns\":{},\"p90_ns\":{},\"min_ns\":{},\"max_ns\":{},\
+         \"elements\":{},\"frame\":{},\"frames_match\":true,\"frame_bytes\":{},\"peak_rss_kb\":{},\
+         \"arena_clear_median_ns\":{},\"scene_access\":\"{}\"}}",
+        shape.pictures,
+        shape.side,
+        shape.frames,
+        frames,
+        warmup,
+        percentile(&draw_ns, 50),
+        percentile(&draw_ns, 10),
+        percentile(&draw_ns, 90),
+        draw_ns[0],
+        draw_ns[draw_ns.len() - 1],
+        1 + shape.pictures,
+        shown,
+        shape.pictures * shape.frames * (shape.side as usize) * (shape.side as usize) * 4,
+        json(peak_rss_kb()),
+        percentile(&clear_ns, 50),
+        SCENE_ACCESS,
+    );
+    exit(0)
+}
+
+/// The most memory the process has held, in kibibytes, from the `VmHWM`
+/// line of `/proc/self/status`.
+fn peak_rss_kb() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Reads `<frames> <warmup> [<pictures> <side> <frames of each>]`, the
+/// pictures scene's arguments.
+fn parse_pictures(mut args: impl Iterator<Item = String>) -> Option<(pictures::Shape, usize, usize)> {
+    let frames = args.next()?.parse().ok().filter(|&frames| frames > 0)?;
+    let warmup = args.next()?.parse().ok()?;
+    let mut shape = pictures::Shape::default();
+    if let Some(count) = args.next() {
+        shape.pictures = count.parse().ok().filter(|&count| count > 0)?;
+        shape.side = args.next()?.parse().ok().filter(|&side| side > 0)?;
+        shape.frames = args.next()?.parse().ok().filter(|&each| each > 1)?;
+    }
+    args.next().is_none().then_some((shape, frames, warmup))
+}
+
 /// Reads `paragraph <cold|warm|unchanged> <frames> <warmup>`, the paragraph
 /// scene's arguments.
 fn parse_paragraph(mut args: impl Iterator<Item = String>) -> Option<(String, paragraph::Variant, usize, usize)> {
@@ -619,6 +712,13 @@ fn main() {
             fail(USAGE)
         };
         gpui_platform::headless().run(move |cx| run_gradients(frames, warmup, cx));
+        return;
+    }
+    if args.peek().map(String::as_str) == Some("pictures") {
+        let Some((shape, frames, warmup)) = parse_pictures(args.skip(1)) else {
+            fail(USAGE)
+        };
+        gpui_platform::headless().run(move |cx| run_pictures(shape, frames, warmup, cx));
         return;
     }
     if args.peek().map(String::as_str) == Some("paragraph") {
