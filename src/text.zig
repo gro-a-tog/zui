@@ -167,10 +167,16 @@ pub const Font = struct {
         const regular_step = 100;
 
         /// The weight of the number CSS gives, from 1 to 1000. A number
-        /// outside that range is clamped to it.
+        /// outside that range is clamped to it. A number between two steps
+        /// takes the one on the side that css-fonts-4 §5.2 searches first
+        /// from it, the lighter below 400 and the heavier from 400 up, so
+        /// that no number crosses 400 or 500, which divide the searches,
+        /// and each face whose weight is a step is found as the number
+        /// finds it.
         pub fn of(value: f32) Weight {
             const clamped = std.math.clamp(value, 1, 1000);
-            const step: u8 = @intFromFloat(@max(1, @round(clamped / 4)));
+            const quarter = clamped / 4;
+            const step: u8 = @intFromFloat(@max(1, if (clamped < 400) @floor(quarter) else @ceil(quarter)));
             return if (step == regular_step) .regular else @fromBackingInt(step);
         }
 
@@ -687,6 +693,13 @@ test "Font.Weight" {
     try std.testing.expectEqual(1000, Weight.of(5000).number());
     try std.testing.expectEqual(4, Weight.of(1).number());
     try std.testing.expectEqual(452, Weight.of(450).number());
+    // A number between two steps keeps to its side of 400 and of 500,
+    // where §5.2 of css-fonts-4 turns its search.
+    try std.testing.expectEqual(504, Weight.of(501).number());
+    try std.testing.expectEqual(396, Weight.of(399).number());
+    try std.testing.expectEqual(404, Weight.of(401).number());
+    try std.testing.expectEqual(Weight.medium, Weight.of(499));
+    try std.testing.expectEqual(Weight.medium, Weight.of(500));
     // The table of css-fonts-4 §2.2.1.
     for ([_][3]f32{ .{ 50, 400, 50 }, .{ 300, 400, 100 }, .{ 400, 700, 100 }, .{ 500, 700, 100 }, .{ 600, 900, 400 }, .{ 800, 900, 700 }, .{ 950, 950, 700 } }) |row| {
         try std.testing.expectEqual(Weight.of(row[1]), Weight.of(row[0]).bolder());
