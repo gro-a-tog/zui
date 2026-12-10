@@ -288,17 +288,18 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
         const slot = slots[child];
         if (slot < lowest_slot) continue;
         const at = reacher.reach(slot) orelse continue;
-        if (tape.clipOf(slot)) |clip| {
-            if (!contains(tape.clips.items[clip].rect, at)) continue;
-        }
         const padding = layouts[slot].padding;
         const inside: Point = .{
             .x = at.x - rects[slot].x - padding.left,
             .y = at.y - rects[slot].y - padding.top,
         };
         // A view that mounts none has every element it can be hit on inside
-        // the bounds of what it painted.
+        // the bounds of what it painted. The test comes before the search
+        // for the slot's clip, since it passes over most views of a list.
         if (children[child].items.len == 0 and !contains(segments[segment_of[child]].bounds, inside)) continue;
+        if (tape.clipOf(slot)) |clip| {
+            if (!contains(tape.clips.items[clip].rect, at)) continue;
+        }
         // A view in a hidden slot is hit where its elements show.
         const found = if (hiding and visibility.isHiddenUnder(tape, slot, inherited))
             findHidden(views, drawn, child, inside, wanted, scale)

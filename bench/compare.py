@@ -12,9 +12,9 @@ patch applies to the commit it was made on, so that a commit can be set
 against itself with a change on top that no commit holds.
 
 A scene is named as bench-check names it, such as "sheet hover", "grid
-small one-cell styled", "paragraph cold" or "gradients radius", and "table"
-for both kinds of the table's frames together. Quote a name of more than
-one word.
+small one-cell styled", "paragraph cold", "gradients radius" or "boxes
+resize", and "table" for both kinds of the table's frames together. Quote
+a name of more than one word.
 
 The count per frame is the difference between two runs of the same scene
 that differ only in their number of frames, divided by that number, so the
@@ -58,6 +58,7 @@ FRAMES = {
     "sheet class": (50, 10),
     "sheet hover": (1000, 30),
     "gradients": (100, 30),
+    "boxes": (50, 10),
 }
 
 # Parts of a function's name that differ from one build to the next: the
@@ -117,6 +118,8 @@ def arguments(scene, frames, warmup):
         return [kind, words[1], str(frames), str(warmup)]
     if kind == "gradients" and len(words) <= 2:
         return ["gradients", str(frames), str(warmup)]
+    if kind == "boxes" and len(words) <= 2:
+        return ["boxes", str(frames), str(warmup)]
     raise SystemExit(f"compare.py: no scene is named {scene!r}")
 
 
