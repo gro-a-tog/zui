@@ -114,9 +114,12 @@ noinline fn cutMeasure(
 }
 
 /// Whether a text in a box `width` wide, or of no width when it is null,
-/// keeps every row whole.
+/// keeps every row whole, which it does wherever the box holds its widest
+/// row, whether it wraps or not, and whatever its overflow. That costs
+/// the tests that reading its wrap and its overflow did, and a text whose
+/// box does not hold it asks the line, which finds whether it is cut.
 fn isWhole(run: Tape.Text, width: ?f32) bool {
-    return run.max_lines == null and (width == null or (run.wrap == .none and run.overflow == .visible));
+    return run.max_lines == null and (width == null or (run.has_content and width.? >= run.content.w));
 }
 
 /// The size of a text whose rows are cut, in logical pixels. A function of
@@ -146,7 +149,8 @@ pub fn paint(
     const scale = target.scale;
     const run = &tape.texts.items[index];
     try find(system, gpa, tape, run, scale, frame);
-    const cut = cutOf(run.*);
+    const is_whole = isWhole(run.*, rect.w);
+    const cut = paintCut(run.*, is_whole);
     const limit = cutWidth(cut, rect.w, scale);
     try system.emit(gpa, run.line, .{
         .origin = .{ .x = rect.x, .y = rect.y },
@@ -155,8 +159,16 @@ pub fn paint(
         .width = limit,
         .cut = cut,
     }, target, out);
-    if (isWhole(run.*, limit)) return content(system, run, scale);
+    if (is_whole) return content(system, run, scale);
     return cutSize(system, run.*, rect.w, scale);
+}
+
+/// The rule by which paint asks for the rows of `run`: that of a text that
+/// does not wrap where its rows are whole, as `isWhole` finds them, so
+/// that a text that wraps and fits its box asks the line what one that
+/// does not wrap asks, at no width, and its own otherwise.
+fn paintCut(run: Tape.Text, is_whole: bool) wrap.Cut {
+    return if (is_whole) .{ .wrap = false } else cutOf(run);
 }
 
 /// The size of text `index` of `tape` in logical pixels in a box `width`
@@ -210,10 +222,10 @@ pub fn cutAround(system: anytype, gpa: Allocator, tape: *Tape, index: u32, rect:
     const run = &tape.texts.items[index];
     try find(system, gpa, tape, run, scale, frame);
     const line = system.lines.at(run.line);
-    const asked = cutOf(run.*);
+    const asked = paintCut(run.*, isWhole(run.*, rect.w));
     const rule = try cutIn(system, gpa, tape, index, scale, frame);
     try system.lines.cutAround(gpa, line, rect.w * scale, rule, Around{ .areas = around, .width = rect.w * scale });
-    // Paint asks for the rows by the text's own rule.
+    // Paint asks for the rows by the rule `paintCut` gives it.
     if (!std.meta.eql(rule, asked)) line.fileUnder(rect.w * scale, asked);
 }
 
@@ -472,7 +484,7 @@ fn content(system: anytype, run: *Tape.Text, scale: f32) geometry.Size {
 /// and how they choose among them, as the wrapping of its spacing asks.
 fn cutOf(run: Tape.Text) wrap.Cut {
     return .{
-        .wrap = run.wrap != .none,
+        .wrap = run.wrap.isWrapping(),
         .max_rows = run.max_lines orelse wrap.Cut.unlimited,
         .ellipsis = run.overflow == .ellipsis,
     };

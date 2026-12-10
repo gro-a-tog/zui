@@ -484,7 +484,8 @@ pub const Text = struct {
 
     /// Puts what `wrapping`, the wrapping of the text's spacing, says of
     /// how its rows are cut over what the text declared: whether they
-    /// wrap, whether one ends in an ellipsis, and how many show where the
+    /// wrap, as `Wrapping.isWrapping` ranks a mode against the text's own
+    /// `wrap`, whether one ends in an ellipsis, and how many show where the
     /// text declared no number of its own, which ranks over a sheet's as a
     /// text's own font does. What it declared stays in `declared`, so
     /// that another wrapping, or none, starts from it again. Not for the
@@ -494,16 +495,12 @@ pub const Text = struct {
         if (wrapping.mode == .auto and wrapping.overflow == .unset and !wrapping.clamp.is_set) return;
         const declared: DeclaredCut = .{
             .is_wrapped = true,
-            .is_wrapping = run.wrap == .words,
+            .wrap = run.wrap,
             .is_ellipsis = run.overflow == .ellipsis,
             .is_clamped = run.max_lines == null and wrapping.clamp.lines != 0,
         };
         run.declared = declared;
-        switch (wrapping.mode) {
-            .auto => {},
-            .wrap => run.wrap = .words,
-            .nowrap => run.wrap = .none,
-        }
+        if (wrapping.mode != .auto) run.wrap = if (wrapping.isWrapping(declared.wrap)) .words else .none;
         switch (wrapping.overflow) {
             .unset => {},
             .clip => run.overflow = .visible,
@@ -520,7 +517,7 @@ pub const Text = struct {
     pub fn unwrap(run: *Text) void {
         const declared = run.declared;
         if (!declared.is_wrapped) return;
-        run.wrap = if (declared.is_wrapping) .words else .none;
+        run.wrap = declared.wrap;
         run.overflow = if (declared.is_ellipsis) .ellipsis else .visible;
         if (declared.is_clamped) run.max_lines = null;
         run.declared = .{};
@@ -531,14 +528,14 @@ pub const Text = struct {
         /// Whether `wrapAs` put a wrapping over the text's fields, so that
         /// the rest of these hold what it declared.
         is_wrapped: bool = false,
-        /// Its `wrap` was `words`.
-        is_wrapping: bool = false,
+        /// Its `wrap`.
+        wrap: style.Wrap = .auto,
         /// Its `overflow` was `ellipsis`.
         is_ellipsis: bool = false,
         /// It declared no `max_lines`, and `max_lines` holds the clamp of
         /// the wrapping.
         is_clamped: bool = false,
-        _: u4 = 0,
+        _: u3 = 0,
     };
 };
 
@@ -2838,7 +2835,7 @@ test "a field that changes a box's record is one whose predicate keeps the recor
 }
 
 test "a wrapping goes over what a text declared and comes off again" {
-    var run: Text = .{ .start = 0, .len = 0, .font = .{}, .size = 16, .line_height = 0, .color = .rgb(0), .wrap = .none, .overflow = .visible };
+    var run: Text = .{ .start = 0, .len = 0, .font = .{}, .size = 16, .line_height = 0, .color = .rgb(0), .wrap = .auto, .overflow = .visible };
     run.wrapAs(.{ .mode = .wrap, .clamp = .of(3, true) });
     try std.testing.expectEqual(style.Wrap.words, run.wrap);
     try std.testing.expectEqual(style.Text.Overflow.ellipsis, run.overflow);
@@ -2860,4 +2857,13 @@ test "a wrapping goes over what a text declared and comes off again" {
     try std.testing.expectEqual(style.Wrap.words, run.wrap);
     try std.testing.expectEqual(style.Text.Overflow.visible, run.overflow);
     try std.testing.expectEqual(2, run.max_lines);
+    // A wrap the text set itself ranks over a normal mode, and under an
+    // important one of the element that holds it.
+    run.wrap = .none;
+    run.wrapAs(.{ .mode = .wrap });
+    try std.testing.expectEqual(style.Wrap.none, run.wrap);
+    run.wrapAs(.{ .mode = .wrap, .is_mode_important = true });
+    try std.testing.expectEqual(style.Wrap.words, run.wrap);
+    run.unwrap();
+    try std.testing.expectEqual(style.Wrap.none, run.wrap);
 }

@@ -455,7 +455,7 @@ test "a text that does not wrap stays on one row and runs past a box that is too
     const gpa = testing.allocator;
     var window: Window = try .init(gpa, testing.io, Page, .{
         .column = 80,
-        .look = .{ .size = 16, .width = .fill },
+        .look = .{ .size = 16, .width = .fill, .wrap = .none },
         .text = "aaaa bbbb cccc",
     }, .{});
     defer window.deinit();
@@ -547,7 +547,7 @@ const Cuts = struct {
         if (props.runs) |runs| runs.* += 1;
         const column = ui.open(.{ .width = if (props.column) |width| .{ .fixed = width } else .fill });
         defer ui.close(column);
-        for (labels) |label| ui.write(label, .{ .size = 16, .color = ink, .width = .fill, .overflow = .ellipsis });
+        for (labels) |label| ui.write(label, .{ .size = 16, .color = ink, .wrap = .none, .width = .fill, .overflow = .ellipsis });
         if (props.paragraph) {
             ui.write(pangram, .{ .size = 16, .color = ink, .width = .fill, .wrap = .words, .overflow = .ellipsis, .max_lines = 2 });
         }
