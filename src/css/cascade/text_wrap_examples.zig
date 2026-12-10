@@ -360,7 +360,9 @@ fn nested(comptime words: []const u8) Element {
 
 test "text-overflow acts on the lines of its own block, and not on those of a block inside it" {
     const root = nested("aaa bbb ccc");
-    var window = try examples.open(&root, ".outer, .inner { display: block; font-size: 16px; width: 40px; white-space: nowrap; overflow: hidden }\n.outer { text-overflow: ellipsis }");
+    // The inner blocks set no property of the wrapping, so they take the
+    // outer block's `white-space` and not its `text-overflow`.
+    var window = try examples.open(&root, ".outer, .inner { display: block; font-size: 16px; width: 40px; overflow: hidden }\n.outer { white-space: nowrap; text-overflow: ellipsis }");
     defer window.deinit();
     const records = try window.renderer.records(testing.allocator);
     defer testing.allocator.free(records);
