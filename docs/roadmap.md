@@ -85,6 +85,15 @@ On 2026-12-09 the owner decided three more:
 
 On 2026-12-10 the owner decided that zui may need a hyphenation library of its own, since the forge has none, and that writing it comes after the rest of zui is done and before milestone 9, unless it turns out bigger than that. It is written in Zig and built to be very fast: as zui is measured against gpui, the library is measured against the fastest hyphenators in Rust, such as typst's `hypher` and Firefox's `mapped_hyph`, and against libhyphen, which WebKitGTK uses, and it beats each on the time to hyphenate a word and on memory. The Rust ones are rivals only, built under `bench/` or the lane's probe as the rule on Rust allows. Until then `hyphens: auto` breaks only where a soft hyphen allows, as css-text-3 §5.4 lets a user agent with no hyphenation resource for the language do (lane text-wrap, `89f82d2`).
 
+Later on 2026-12-10 the owner decided three more:
+- A text declared in Zig wraps by default, as a text in CSS and in gpui does, and a program turns wrapping off with the text's `wrap` field or a sheet's `white-space` (lane text-limits, `.audit/swarm/text-limits.md`).
+- The text whose box starts at a fraction of a pixel is fixed after all, with no regression and no raise of the baseline. This replaces the decision of 2026-12-09 above (lane text-pixels, `.audit/swarm/text-pixels.md`).
+- zui runs the CSS reference tests of web-platform-tests, to measure where it stands against each specification and to guard against a regression (lane wpt-css, `.audit/swarm/wpt-css.md`).
+
+After the first run of those tests, the owner decided two more on the same day:
+- zui crashes on none of them. The fourteen places where 912 tests crashed it are fixed at their causes, and the quick run fails when a test that once crashed crashes again (lane wpt-crashes, `.audit/swarm/wpt-crashes.md`).
+- A sheet can set a font with the `font` shorthand, which 2,566 failing tests use (lane font-shorthand, `.audit/swarm/font-shorthand.md`).
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |

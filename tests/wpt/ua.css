@@ -1,0 +1,172 @@
+/* The user agent styles of the HTML elements that the CSS reference tests
+   use, from section 15 of the HTML standard, "Rendering"
+   (https://html.spec.whatwg.org/multipage/rendering.html), in its order.
+
+   zui has no user agent origin: a sheet's rules are author rules, and below
+   them stand zui's own defaults, which are not CSS's initial values. So the
+   loader puts this sheet first, in a layer of its own, which every
+   unlayered rule of a page and every layer the page names after it beats,
+   and its first rule sets back to CSS's initial values the properties
+   where zui's defaults differ. A `revert` goes to zui's defaults, not to
+   this sheet, which `.audit/probes/wpt-css/README.md` lists among the
+   loader's departures. */
+
+@layer zui-user-agent {
+
+* {
+  display: inline;
+  flex-direction: row;
+  align-items: normal;
+  flex-shrink: 1;
+  box-sizing: content-box;
+}
+
+/* 15.3.1 Hidden elements */
+area, base, basefont, datalist, head, link, meta, noembed,
+noframes, param, rp, script, style, template, title {
+  display: none;
+}
+[hidden] { display: none; }
+embed[hidden] { display: inline; height: 0; width: 0; }
+
+/* 15.3.2 The page */
+html, body { display: block; }
+body { margin: 8px; }
+html {
+  color: black;
+  font-family: serif;
+  font-size: 16px;
+  line-height: normal;
+  white-space: normal;
+}
+
+/* 15.3.3 Flow content */
+address, blockquote, center, dialog, div, figure, figcaption, footer, form,
+header, hr, legend, listing, main, p, plaintext, pre, search, xmp {
+  display: block;
+}
+blockquote, figure, listing, p, plaintext, pre, xmp {
+  margin-top: 1em; margin-bottom: 1em;
+}
+blockquote, figure { margin-left: 40px; margin-right: 40px; }
+address { font-style: italic; }
+listing, plaintext, pre, xmp {
+  font-family: monospace; white-space: pre;
+}
+dialog:not([open]) { display: none; }
+dialog {
+  position: absolute;
+  left: 0; right: 0;
+  width: fit-content;
+  height: fit-content;
+  margin: auto;
+  border: solid;
+  padding: 1em;
+  background-color: white;
+  color: black;
+}
+
+/* 15.3.4 Phrasing content */
+cite, dfn, em, i, var { font-style: italic; }
+b, strong { font-weight: bolder; }
+code, kbd, samp, tt { font-family: monospace; }
+big { font-size: larger; }
+small { font-size: smaller; }
+sub { vertical-align: sub; }
+sup { vertical-align: super; }
+sub, sup { line-height: normal; font-size: smaller; }
+ruby { display: ruby; }
+rt { display: ruby-text; }
+:link { color: #0000EE; }
+:visited { color: #551A8B; }
+:link, :visited { text-decoration: underline; cursor: pointer; }
+mark { background: yellow; color: black; }
+abbr[title], acronym[title] { text-decoration: dotted underline; }
+ins, u { text-decoration: underline; }
+del, s, strike { text-decoration: line-through; }
+q::before { content: open-quote; }
+q::after { content: close-quote; }
+br { white-space: pre; }
+nobr { white-space: nowrap; }
+wbr::before { content: "\200B"; }
+
+/* 15.3.5 Bidirectional text */
+[dir] { unicode-bidi: isolate; }
+[dir=ltr i] { direction: ltr; }
+[dir=rtl i] { direction: rtl; }
+address, blockquote, center, div, figure, figcaption, footer, form, header,
+hr, legend, listing, main, p, plaintext, pre, summary, xmp, article, aside,
+h1, h2, h3, h4, h5, h6, hgroup, nav, section, table, caption, colgroup, col,
+thead, tbody, tfoot, tr, td, th, dir, dd, dl, dt, menu, ol, ul, li {
+  unicode-bidi: isolate;
+}
+bdi, output { unicode-bidi: isolate; }
+bdo, bdo[dir] { unicode-bidi: isolate-override; }
+bdo:not([dir]) { direction: ltr; }
+pre, textarea { unicode-bidi: plaintext; }
+
+/* 15.3.6 Sections and headings */
+article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section {
+  display: block;
+}
+h1 { margin-top: 0.67em; margin-bottom: 0.67em; font-size: 2.00em; font-weight: bold; }
+h2 { margin-top: 0.83em; margin-bottom: 0.83em; font-size: 1.50em; font-weight: bold; }
+h3 { margin-top: 1.00em; margin-bottom: 1.00em; font-size: 1.17em; font-weight: bold; }
+h4 { margin-top: 1.33em; margin-bottom: 1.33em; font-size: 1.00em; font-weight: bold; }
+h5 { margin-top: 1.67em; margin-bottom: 1.67em; font-size: 0.83em; font-weight: bold; }
+h6 { margin-top: 2.33em; margin-bottom: 2.33em; font-size: 0.67em; font-weight: bold; }
+
+/* 15.3.7 Lists */
+dir, dd, dl, dt, menu, ol, ul { display: block; }
+li { display: list-item; }
+dir, dl, menu, ol, ul { margin-top: 1em; margin-bottom: 1em; }
+dd { margin-left: 40px; }
+dir, menu, ol, ul { padding-left: 40px; }
+ol, ul, menu { counter-reset: list-item; }
+ol { list-style-type: decimal; }
+dir, menu, ul { list-style-type: disc; }
+
+/* 15.3.8 Tables */
+table { display: table; }
+caption { display: table-caption; }
+colgroup, colgroup[hidden] { display: table-column-group; }
+col, col[hidden] { display: table-column; }
+thead, thead[hidden] { display: table-header-group; }
+tbody, tbody[hidden] { display: table-row-group; }
+tfoot, tfoot[hidden] { display: table-footer-group; }
+tr, tr[hidden] { display: table-row; }
+td, th { display: table-cell; }
+table {
+  box-sizing: border-box;
+  border-spacing: 2px;
+  border-collapse: separate;
+  text-indent: initial;
+}
+td, th { padding: 1px; }
+th { font-weight: bold; }
+caption { text-align: center; }
+thead, tbody, tfoot, table > tr { vertical-align: middle; }
+tr, td, th { vertical-align: inherit; }
+thead, tbody, tfoot, tr { border-color: inherit; }
+table, td, th { border-color: gray; }
+
+/* 15.3.10 Form controls the tests do not use; 15.3.11 The hr element */
+hr {
+  color: gray;
+  border-style: inset;
+  border-width: 1px;
+  margin: 0.5em auto;
+  overflow: hidden;
+}
+
+/* 15.3.12 The fieldset and legend elements are not run. */
+
+/* 15.5.4 The details and summary elements */
+details, summary { display: block; }
+details > summary:first-of-type { display: list-item; list-style: disclosure-closed inside; }
+details[open] > summary:first-of-type { list-style-type: disclosure-open; }
+
+/* 15.3.3: center aligns its content */
+center { text-align: center; }
+
+}

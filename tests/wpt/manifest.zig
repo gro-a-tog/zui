@@ -1,0 +1,125 @@
+//! Which files under `css/` are reference tests, by the rules of
+//! web-platform-tests' manifest (tools/manifest/sourcefile.py, `SourceFile`
+//! and its `manifest_items`): a file whose page links a `match` or a
+//! `mismatch` reference is a reference test, unless its path or its name
+//! makes it something else first. A test of paged media, whose name has
+//! the flag `print` or whose path a `print` directory, is a reference test
+//! that zui does not run.
+//!
+//! The order of the checks is the manifest's: a path that holds no tests,
+//! then a manual, visual or crash test by its name, then a page whose
+//! `flags` say it needs a person, then a page of testharness.js, and then
+//! the references.
+
+const std = @import("std");
+const Document = @import("Document.zig");
+
+/// What the manifest makes of a file, before its content is read.
+pub const ByName = enum {
+    /// The file holds no test: it is support, a resource, or hidden.
+    none,
+    /// A test that is not a reference test, by its name.
+    other,
+    /// A file the manifest reads to tell what it is.
+    page,
+};
+
+/// The extensions of the pages the manifest reads for references.
+const page_extensions = std.StaticStringMap(void).initComptime(.{
+    .{".html"}, .{".htm"}, .{".xht"}, .{".xhtml"}, .{".xml"}, .{".svg"},
+});
+
+/// The directories whose files hold no tests, anywhere in a path.
+const support_directories = std.StaticStringMap(void).initComptime(.{
+    .{"resources"}, .{"support"}, .{"tools"},
+});
+
+/// What the manifest makes of the file at `path`, a path from the root of
+/// the checkout, by its path and name alone.
+pub fn byName(path: []const u8) ByName {
+    const name = std.Io.Dir.path.basenamePosix(path);
+    if (name.len == 0 or name[0] == '.') return .none;
+    if (std.mem.startsWith(u8, path, "css/CSS2/archive/") or std.mem.startsWith(u8, path, "css/common/")) return .none;
+    var parts = std.mem.splitScalar(u8, std.Io.Dir.path.dirnamePosix(path) orelse "", '/');
+    while (parts.next()) |part| {
+        if (support_directories.has(part)) return .none;
+        if (std.mem.eql(u8, part, "crashtests")) return .other;
+    }
+    const flag = typeFlag(name);
+    if (std.mem.eql(u8, flag, "support")) return .none;
+    if (std.mem.eql(u8, flag, "manual") or std.mem.eql(u8, flag, "visual") or std.mem.eql(u8, flag, "crash")) return .other;
+    if (!page_extensions.has(extensionOf(name))) return .other;
+    return .page;
+}
+
+/// The part of `name` after its last `-` and before its first `.`, as
+/// `SourceFile.type_flag` reads it, or "" when it has no `-` there.
+pub fn typeFlag(name: []const u8) []const u8 {
+    const stem = name[0 .. std.mem.findScalar(u8, name, '.') orelse name.len];
+    const dash = std.mem.findScalarLast(u8, stem, '-') orelse return "";
+    return stem[dash + 1 ..];
+}
+
+/// The last extension of `name`, with its dot.
+fn extensionOf(name: []const u8) []const u8 {
+    const dot = std.mem.findScalarLast(u8, name, '.') orelse return "";
+    return name[dot..];
+}
+
+/// Whether the test at `path` is about paged media.
+pub fn isPrint(path: []const u8) bool {
+    if (std.mem.eql(u8, typeFlag(std.Io.Dir.path.basenamePosix(path)), "print")) return true;
+    var parts = std.mem.splitScalar(u8, std.Io.Dir.path.dirnamePosix(path) orelse "", '/');
+    while (parts.next()) |part| if (std.mem.eql(u8, part, "print")) return true;
+    return false;
+}
+
+/// The flags of `<meta name="flags">` that make a CSS test manual
+/// (`SourceFile.content_is_css_manual`).
+const manual_flags = std.StaticStringMap(void).initComptime(.{
+    .{"animated"}, .{"font"}, .{"history"}, .{"interact"}, .{"paged"}, .{"speech"}, .{"userstyle"},
+});
+
+/// Whether `document`, a page that `byName` read, is a reference test.
+pub fn isReftest(path: []const u8, document: *const Document) bool {
+    var has_reference = false;
+    var is_manual = false;
+    const name = std.Io.Dir.path.basenamePosix(path);
+    const flag = typeFlag(name);
+    const is_reference = std.mem.eql(u8, flag, "ref") or std.mem.eql(u8, flag, "notref");
+    for (0..document.len()) |i| {
+        const node: Document.Index = @intCast(i);
+        if (document.kind(node) != .element) continue;
+        const element = document.name(node);
+        if (std.ascii.eqlIgnoreCase(element, "script")) {
+            const src = document.attribute(node, "src") orelse continue;
+            if (std.mem.endsWith(u8, src, "/resources/testharness.js")) return false;
+        } else if (std.ascii.eqlIgnoreCase(element, "link")) {
+            var rels = std.mem.tokenizeAny(u8, document.attribute(node, "rel") orelse "", " \t\n\r\x0c");
+            while (rels.next()) |rel| {
+                if (std.ascii.eqlIgnoreCase(rel, "match") or std.ascii.eqlIgnoreCase(rel, "mismatch")) has_reference = true;
+            }
+        } else if (std.ascii.eqlIgnoreCase(element, "meta")) {
+            const meta_name = document.attribute(node, "name") orelse continue;
+            if (!std.ascii.eqlIgnoreCase(meta_name, "flags")) continue;
+            var flags = std.mem.tokenizeAny(u8, document.attribute(node, "content") orelse "", " \t\n\r\x0c");
+            while (flags.next()) |each| if (manual_flags.has(each)) {
+                is_manual = true;
+            };
+        }
+    }
+    if (is_manual and !is_reference) return false;
+    return has_reference;
+}
+
+test byName {
+    try std.testing.expectEqual(ByName.page, byName("css/css-flexbox/align-content-001.htm"));
+    try std.testing.expectEqual(ByName.none, byName("css/css-flexbox/support/test.html"));
+    try std.testing.expectEqual(ByName.none, byName("css/CSS2/archive/a.xht"));
+    try std.testing.expectEqual(ByName.other, byName("css/css-flexbox/crashtests/a.html"));
+    try std.testing.expectEqual(ByName.other, byName("css/css-ui/caret-color-manual.html"));
+    try std.testing.expectEqual(ByName.other, byName("css/css-ui/a.js"));
+    try std.testing.expect(isPrint("css/css-page/margin-boxes/a-print.html"));
+    try std.testing.expect(isPrint("css/css-break/print/a.html"));
+    try std.testing.expectEqualStrings("ref", typeFlag("a-b-ref.tentative.html"));
+}

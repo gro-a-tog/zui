@@ -59,6 +59,7 @@ pub fn build(b: *std.Build) void {
     @import("build/unicode.zig").add(b, zui, test_step);
     @import("build/vulkan.zig").add(b, zui, test_step);
     @import("build/wayland.zig").add(b, zui, test_step);
+    @import("build/wpt.zig").add(b, zui, test_step);
     @import("build/xkb.zig").add(b, zui, test_step);
     // The native backend is made of the parts above, so it comes last.
     @import("build/native.zig").add(b, zui, test_step);
