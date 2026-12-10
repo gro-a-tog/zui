@@ -109,7 +109,7 @@ test "an animated picture moves on when its frame has shown for its time, and ru
     try testing.expectEqual(1, runs);
 
     // The window's loop sleeps until the frame has shown for its time.
-    try testing.expectEqual(at(100), window.nextDeadline().?);
+    try testing.expectEqual(@as(?Io.Timestamp, at(100)), window.nextDeadline());
     try testing.expect(!try frameAt(&window, at(99)));
     try testing.expectEqual(red, pixelAt(&window.renderer, 5, 5));
 
@@ -117,7 +117,7 @@ test "an animated picture moves on when its frame has shown for its time, and ru
         try testing.expect(try frameAt(&window, at(@intCast(turn * 100))));
         try testing.expectEqual(color, pixelAt(&window.renderer, 5, 5));
         try testing.expectEqual(white, pixelAt(&window.renderer, 25, 5));
-        try testing.expectEqual(at(@intCast((turn + 1) * 100)), window.nextDeadline().?);
+        try testing.expectEqual(@as(?Io.Timestamp, at(@intCast((turn + 1) * 100))), window.nextDeadline());
         // The frame ran no body, laid nothing out, and painted no segment.
         try testing.expectEqual(0, window.core.stats.views_rendered);
         try testing.expectEqual(0, window.core.stats.layouts);
@@ -221,7 +221,7 @@ test "an animated picture in an element that is not drawn stays on its frame" {
         window.invalidate();
         try testing.expect(try frameAt(&window, at(1000)));
         try testing.expectEqual(green, pixelAt(&window.renderer, 5, 5));
-        try testing.expectEqual(at(1100), window.nextDeadline().?);
+        try testing.expectEqual(@as(?Io.Timestamp, at(1100)), window.nextDeadline());
         try testing.expect(try frameAt(&window, at(1100)));
         try testing.expectEqual(blue, pixelAt(&window.renderer, 5, 5));
     }
@@ -251,7 +251,7 @@ test "an animated picture waits for the platform to take a frame, and asks nothi
     // one.
     try testing.expect(try frameAt(&window, at(5000)));
     try testing.expectEqual(green, pixelAt(&window.renderer, 5, 5));
-    try testing.expectEqual(at(5100), window.nextDeadline().?);
+    try testing.expectEqual(@as(?Io.Timestamp, at(5100)), window.nextDeadline());
 }
 
 test "a picture plays as often as its file says and then stays on its last frame" {
@@ -349,14 +349,14 @@ test "a sheet's animated background-image plays as a picture of a body does" {
     try testing.expectEqual(white, pixelAt(&window.renderer, 0, 1));
 
     // The first frame asks for no time, and shows for a tenth of a second.
-    try testing.expectEqual(at(100), window.nextDeadline().?);
+    try testing.expectEqual(@as(?Io.Timestamp, at(100)), window.nextDeadline());
     try testing.expect(try frameAt(&window, at(100)));
     // Stripes of black and white, which hold neither red nor green.
     for ([_][2]usize{ .{ 0, 0 }, .{ 1, 0 }, .{ 2, 0 }, .{ 0, 1 } }) |place| {
         const pixel = pixelAt(&window.renderer, place[0], place[1]);
         try testing.expect(pixel[0] == pixel[1] and pixel[1] == pixel[2]);
     }
-    try testing.expectEqual(at(200), window.nextDeadline().?);
+    try testing.expectEqual(@as(?Io.Timestamp, at(200)), window.nextDeadline());
     try testing.expect(try frameAt(&window, at(200)));
     try testing.expectEqual(red, pixelAt(&window.renderer, 0, 0));
     try testing.expectEqual(1, runs);

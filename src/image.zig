@@ -339,7 +339,7 @@ test "decode reads every frame of an animated GIF, and how long each shows" {
     try testing.expectEqual(3, image.width);
     try testing.expectEqual(2, image.height);
     try testing.expectEqualSlices(u8, &opaque_pattern, image.pixels);
-    const animation = image.animation.?;
+    const animation = image.animation orelse return error.NotAnimated;
     try testing.expectEqual(2, animation.frames.len);
     try testing.expectEqual(image.pixels.ptr, animation.frames[0].pixels.ptr);
     // The second frame is stripes of black and white.
@@ -366,7 +366,7 @@ test "decode gives a frame that asks for under 11 ms a tenth of a second" {
         std.mem.writeInt(u16, delay, hundredths, .little);
         var image = try decode(testing.allocator, &file);
         defer image.deinit(testing.allocator);
-        try testing.expectEqual(Io.Duration.fromMilliseconds(milliseconds), image.animation.?.frames[1].duration);
+        try testing.expectEqual(Io.Duration.fromMilliseconds(milliseconds), (image.animation orelse return error.NotAnimated).frames[1].duration);
     }
     try testing.expectEqual(Io.Duration.fromMilliseconds(100), durationOf(0.010));
     try testing.expectEqual(Io.Duration.fromMilliseconds(11), durationOf(0.011));
@@ -384,7 +384,7 @@ test "decode counts how often a GIF plays as WebKitGTK does" {
         std.mem.writeInt(u16, count, written, .little);
         var image = try decode(testing.allocator, &file);
         defer image.deinit(testing.allocator);
-        try testing.expectEqual(plays, image.animation.?.plays);
+        try testing.expectEqual(plays, (image.animation orelse return error.NotAnimated).plays);
     }
     // A file with no such extension plays once.
     var short: [fixtures.gif.len - 19]u8 = undefined;
@@ -392,7 +392,7 @@ test "decode counts how often a GIF plays as WebKitGTK does" {
     @memcpy(short[extension - 3 ..], file[extension + 16 ..]);
     var image = try decode(testing.allocator, &short);
     defer image.deinit(testing.allocator);
-    try testing.expectEqual(1, image.animation.?.plays);
+    try testing.expectEqual(1, (image.animation orelse return error.NotAnimated).plays);
     // Any other format gives the times it plays in all.
     try testing.expectEqual(null, playsOf(zigimg.Image.AnimationLoopInfinite, false));
     try testing.expectEqual(3, playsOf(3, false));
