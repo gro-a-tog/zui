@@ -90,6 +90,10 @@ Later on 2026-12-10 the owner decided three more:
 - The text whose box starts at a fraction of a pixel is fixed after all, with no regression and no raise of the baseline. This replaces the decision of 2026-12-09 above (lane text-pixels, `.audit/swarm/text-pixels.md`).
 - zui runs the CSS reference tests of web-platform-tests, to measure where it stands against each specification and to guard against a regression (lane wpt-css, `.audit/swarm/wpt-css.md`).
 
+After the first run of those tests, the owner decided two more on the same day:
+- zui crashes on none of them. The fourteen places where 912 tests crashed it are fixed at their causes, and the quick run fails when a test that once crashed crashes again (lane wpt-crashes, `.audit/swarm/wpt-crashes.md`).
+- A sheet can set a font with the `font` shorthand, which 2,566 failing tests use (lane font-shorthand, `.audit/swarm/font-shorthand.md`).
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |
