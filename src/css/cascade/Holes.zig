@@ -113,7 +113,9 @@ pub fn isFillable(comptime tag: std.meta.Tag(Style.Value)) bool {
     return tag == .images or !holdsPointer(@FieldType(Style.Value, @tagName(tag)));
 }
 
-fn holdsPointer(comptime T: type) bool {
+/// Whether a value of type `T` holds a pointer, through its optionals,
+/// arrays, structs and unions, as std/hash/auto_hash.zig walks a type.
+pub fn holdsPointer(comptime T: type) bool {
     return switch (@typeInfo(T)) {
         .pointer => true,
         .optional => |info| holdsPointer(info.child),

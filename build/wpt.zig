@@ -5,9 +5,10 @@
 //! pins, when they are not there yet, runs every reference test under
 //! `css/`, writes the results to `zig-out/wpt/`, and fails naming each test
 //! that `tests/wpt/passes.txt` records as passing and that no longer
-//! passes. `-Dwpt-quick` runs the recorded tests alone, and `-Dwpt-gains`
-//! adds each new pass to the record, as `bench-check -Dgains` writes a
-//! lower count to its baseline.
+//! passes, and each test that crashes zui. `-Dwpt-quick` runs the recorded
+//! tests alone and the tests that `tests/wpt/crashes.txt` lists, which once
+//! crashed zui, and `-Dwpt-gains` adds each new pass to the record, as
+//! `bench-check -Dgains` writes a lower count to its baseline.
 //!
 //! The loader's tests, which need neither the checkout nor the XML reader,
 //! run with the shared test step. The XML reader is a lazy dependency that
@@ -41,10 +42,10 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     // build.zig.zon leaves it out, and gets no wpt step.
     b.package.root.access(b.graph.io, "tests/wpt/main.zig", .{}) catch return;
 
-    const quick = b.option(bool, "wpt-quick", "Make zig build wpt run only the tests tests/wpt/passes.txt records") orelse false;
+    const quick = b.option(bool, "wpt-quick", "Make zig build wpt run only the tests tests/wpt/passes.txt records and those tests/wpt/crashes.txt lists") orelse false;
     const gains = b.option(bool, "wpt-gains", "Make zig build wpt add each test that newly passes to tests/wpt/passes.txt") orelse false;
     const jobs = b.option(u32, "wpt-jobs", "How many tests zig build wpt runs at once, by default one for each processor");
-    const step = b.step("wpt", "Run the CSS reference tests of web-platform-tests and fail on a test tests/wpt/passes.txt records that no longer passes");
+    const step = b.step("wpt", "Run the CSS reference tests of web-platform-tests and fail on a test tests/wpt/passes.txt records that no longer passes or a test that crashes zui");
     const draw_step = b.step("wpt-draw", "Draw one page of web-platform-tests as the wpt step does: zig build wpt-draw -- <page> <out.png> [<root of the page>]");
 
     // The build fetches the XML reader only when one of the two steps
@@ -106,6 +107,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     run.addDirectoryArg(b.graph.path(.install_prefix, "wpt"));
     run.addFileArg(b.path("tests/wpt/passes.txt"));
     run.addFileArg(b.path("tests/wpt/flaky.txt"));
+    run.addFileArg(b.path("tests/wpt/crashes.txt"));
     if (quick) run.addArg("--quick");
     if (jobs) |n| run.addArgs(&.{ "--jobs", b.fmt("{d}", .{n}) });
     run.stdio = .inherit;

@@ -21,11 +21,12 @@
 //! keyed by its declaration and what it read of the element, and a frame
 //! that meets no new value allocates nothing. The memo forgets everything
 //! when it holds more than `limit` values, at the start of a restyle, as
-//! `inherit.Groups` forgets its groups. A value that holds the grid's lists
-//! keeps the class it was read from while the sheet stays, since the tape
-//! points into it, until more than `kept_limit` are kept: values that change
-//! at every frame, as a transition of a custom property that an image reads
-//! makes them, would keep a class for each. Then the cascade calls `forget`,
+//! `inherit.Groups` forgets its groups. A value that holds a pointer, such
+//! as the grid's lists or a background's layers, keeps the class it was
+//! read from while the sheet stays, since the tape points into it, until
+//! more than `kept_limit` are kept: values that change at every frame, as
+//! a transition of a custom property that an image reads makes them, would
+//! keep a class for each. Then the cascade calls `forget`,
 //! restyles every view, and frees the classes with `freeForgotten`.
 //!
 //! A value whose `var()` all read registered properties of a typed syntax
@@ -521,12 +522,16 @@ pub fn valueOf(compiled: classes.Compiled, property: Style.Property) ?Style.Valu
     return Rules.valueOf(property, compiled.classes[0]);
 }
 
-/// Whether `value` points into the lists of the class it was read from:
-/// a grid's, or the images of layers, whose stops and URLs are there.
+/// Whether `value` points into the class it was read from: a value of a
+/// kind whose type holds a pointer, such as a grid's lists, the layers of a
+/// background or a mask and each list of their longhands, an image's stops,
+/// a clip path or a list of filters. Each such value keeps its class, since
+/// a value that pointed into a freed class read memory it no longer owned
+/// once `background-position` or `background-size` took a font-relative
+/// length, or `border-image-source` a `var()`.
 fn holdsLists(value: Style.Value) bool {
     return switch (value) {
-        .tracks, .areas, .track_sizes, .images, .text_shadows => true,
-        else => false,
+        inline else => |_, tag| comptime Holes.holdsPointer(@FieldType(Style.Value, @tagName(tag))),
     };
 }
 
@@ -549,4 +554,28 @@ test "a value in cap or ch is kept apart for fonts of one size and line height w
     // `em` reads neither, and is kept once for both.
     const em: Rules.Needs = .initOne(.font);
     try std.testing.expectEqual(digestOf("", &.{}, em, serif, .regular), digestOf("", &.{}, em, mono, .regular));
+}
+
+test "a value that a contextual unit or a var() computes keeps its lists, and paints as the same value written in pixels" {
+    const examples = @import("examples.zig");
+    const root: examples.Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("computed"), .classes = examples.classes(&.{ "box", "computed" }) } },
+        .{ .box = .{ .id = .named("written"), .classes = examples.classes(&.{ "box", "written" }) } },
+    } };
+    // Each value of `.computed` holds a list or a pointer: of the layers'
+    // longhands, of an image's stops, of a clip path and of filters.
+    var window = try examples.open(&root,
+        \\.box { width: 40px; height: 40px; font-size: 10px; color: green; border: 2px solid }
+        \\.computed { --c: orange; background: linear-gradient(red, blue) 2em 1em / 1em 2em no-repeat; clip-path: polygon(0 0, 2em 0, 2em 2em); filter: drop-shadow(1px 0 0 currentcolor); border-image: linear-gradient(var(--c), blue) 1 }
+        \\.written { background: linear-gradient(red, blue) 20px 10px / 10px 20px no-repeat; clip-path: polygon(0 0, 20px 0, 20px 20px); filter: drop-shadow(1px 0 0 green); border-image: linear-gradient(orange, blue) 1 }
+    );
+    defer window.deinit();
+    const tape = &window.core.views.items(.tape)[0];
+    const computed = tape.decors.items[tape.decorOf(examples.find(&window, .named("computed"))).?];
+    const written = tape.decors.items[tape.decorOf(examples.find(&window, .named("written"))).?];
+    try std.testing.expectEqual(1, written.effect.backgrounds.len);
+    try std.testing.expect(Style.eqlDeep(written.effect.backgrounds, computed.effect.backgrounds));
+    try std.testing.expect(Style.eqlDeep(written.effect.clip_path.?.*, computed.effect.clip_path.?.*));
+    try std.testing.expect(Style.eqlDeep(written.effect.filter, computed.effect.filter));
+    try std.testing.expect(Style.eqlDeep(written.effect.images.?.*, computed.effect.images.?.*));
 }
