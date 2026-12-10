@@ -2067,7 +2067,10 @@ inline fn overlay(comptime T: type, value: T, partial: Partial(T)) T {
     return result;
 }
 
-/// Where a text may start a new row besides its hard line breaks.
+/// Where a text may start a new row besides its hard line breaks. A text
+/// inside an element whose `TextSpacing` holds a `wrapping` wraps as that
+/// says over this, which is how a sheet's `white-space` and `text-wrap`
+/// reach it.
 pub const Wrap = enum(u8) {
     /// Nowhere. A text wider than its element runs past the far edge.
     none,
@@ -2075,6 +2078,10 @@ pub const Wrap = enum(u8) {
     /// is between words. A word wider than the element runs past the edge.
     words,
 };
+
+/// How a text wraps as a sheet says it, which a text takes through its
+/// `TextSpacing`: `text_wrap.Wrapping` and the values of its properties.
+pub const text_wrap = @import("text/wrapping.zig");
 
 /// One text element: what `Ui.write` and `Ui.print` take beside the text.
 pub const Text = struct {

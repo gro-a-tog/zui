@@ -82,6 +82,7 @@ const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
 const wrap = @import("../text/wrap.zig");
+const text_wrap = @import("../text/wrapping.zig");
 
 /// How a box sits on the line, as CSS's `vertical-align` says (CSS 2.2
 /// §10.8.1, css-inline-3 §4.2): a keyword, or a length or a percentage of
@@ -534,6 +535,11 @@ pub const Line = struct {
     /// Whether wrapping ended it, where a forced break or the paragraph's
     /// end did not.
     is_soft: bool,
+    /// Whether it ends in the hyphen of the soft hyphen it broke at, and
+    /// in an ellipsis, as a sheet's `hyphens`, `text-overflow` and
+    /// `line-clamp` ask, which `width` counts.
+    has_hyphen: bool = false,
+    has_ellipsis: bool = false,
     /// Its top, from the top of the paragraph's content box, and its
     /// height.
     top: f32,
@@ -611,6 +617,17 @@ pub const Lines = struct {
     /// it, which `text/element.zig` sets before it asks for the size. Most
     /// paragraphs indent no line.
     indent: style.text_spacing.Indent = .{},
+    /// How the paragraph wraps, as its anchor's `TextSpacing` holds it,
+    /// which `text/element.zig` sets as it sets `indent`, with the widths
+    /// of the paragraph's hyphen and ellipsis. Most paragraphs set none of
+    /// it, and their layout reads one comparison of it.
+    wrapping: text_wrap.Wrapping = .none,
+    hyphen_width: f32 = 0,
+    ellipsis_width: f32 = 0,
+    /// Whether `indent` or `wrapping` asks anything, which
+    /// `text/element.zig` sets with them, so that `layOut` tells a plain
+    /// paragraph from one that needs either by one load.
+    is_rare: bool = false,
 
     pub const empty: Lines = .{};
 
@@ -658,7 +675,7 @@ pub const Lines = struct {
         @memset(lines.box_rects.items, empty_rect);
         lines.fragments.clearRetainingCapacity();
         const side = text_align.physical(content.isRightToLeft());
-        if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0 or !lines.indent.isZero()) return @call(.never_inline, layOutAround, .{ lines, gpa, content, limit, side });
+        if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0 or lines.is_rare) return @call(.never_inline, layOutRare, .{ lines, gpa, content, limit, text_align, side });
         if (content.levels.len != 0) return @call(.never_inline, layOutReordered, .{ lines, gpa, content, limit, side });
         try cut(gpa, content.breaks, limit, &lines.lines);
 
@@ -679,6 +696,148 @@ pub const Lines = struct {
             widest = @max(widest, line.width);
         }
         lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
+    }
+
+    /// `layOut` for a paragraph whose lines go around floats, are
+    /// indented, or wrap as its anchor's wrapping says.
+    fn layOutRare(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign, side: TextAlign) Allocator.Error!void {
+        if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0 or !lines.indent.isZero()) return lines.layOutAround(gpa, content, limit, side);
+        return lines.layOutWrapped(gpa, content, limit, text_align);
+    }
+
+    /// `layOut` for a paragraph whose anchor sets how it wraps: lines cut
+    /// at the emergency breaks of `overflow-wrap` where a word does not fit
+    /// a line alone, chosen as `text-wrap-style` asks, ended in a hyphen at
+    /// a soft hyphen under `hyphens`, no more of them than `line-clamp`
+    /// keeps, each one too wide and the last one kept ending in an ellipsis
+    /// as `text-overflow` and `line-clamp` ask, and aligned as
+    /// `text-align-last` and `text-justify` say.
+    fn layOutWrapped(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
+        const wrapping = lines.wrapping;
+        const uses_emergency = wrapping.overflow_wrap == .anywhere or wrapping.word_break == .break_word or
+            (wrapping.overflow_wrap == .break_word and limit > wrap.tolerance);
+        try cutWrapped(gpa, content.breaks, limit, uses_emergency, &lines.lines);
+        switch (wrapping.style) {
+            .auto, .stable => {},
+            .balance => try lines.balance(gpa, content.breaks, limit, uses_emergency),
+            .pretty => prettyLines(content.breaks, limit, lines.lines.items),
+        }
+        if (wrapping.hyphens.showsHyphen()) lines.markHyphens(content);
+        var is_clamped = false;
+        if (wrapping.clamp.is_set and wrapping.clamp.lines != 0 and lines.lines.items.len > wrapping.clamp.lines) {
+            lines.lines.items.len = wrapping.clamp.lines;
+            is_clamped = true;
+        }
+        const has_ellipsis_last = is_clamped and (wrapping.clamp.has_ellipsis or wrapping.overflow == .ellipsis);
+        const last = lines.lines.items.len - 1;
+        for (lines.lines.items, 0..) |*line, index| {
+            const is_wide = wrapping.overflow == .ellipsis and line.width > limit + wrap.tolerance;
+            if (is_wide or (has_ellipsis_last and index == last)) lines.endInEllipsis(content, line, limit);
+        }
+
+        var top: f32 = 0;
+        var widest: f32 = 0;
+        var on: OnLine = .start;
+        for (lines.lines.items, 0..) |*line, index| {
+            line.top = top;
+            on.advance(content.units, line.*);
+            lines.stack(content, line, on);
+            const is_last = index == last;
+            // A clamped paragraph's last line shown is no last line of the
+            // paragraph, which goes on past it.
+            const is_end = is_last and !is_clamped;
+            const is_last_like = is_end or !line.is_soft;
+            const side = lineAlign(text_align, wrapping, is_last_like).physical(content.isRightToLeft());
+            if (is_last_like and side == .justify and wrapping.align_last == .justify) {
+                // `text-align-last: justify` justifies the lines that
+                // `justify` alone leaves at the start.
+                const was_soft = line.is_soft;
+                line.is_soft = true;
+                alignLine(content, line, limit, side, false);
+                line.is_soft = was_soft;
+            } else {
+                alignLine(content, line, limit, side, is_end);
+            }
+            if (side == .justify and wrapping.justify == .inter_character) line.stretch = 0;
+            if (content.levels.len != 0) try lines.placeReordered(gpa, content, line.*, is_last, on) else try lines.place(gpa, content, line.*, is_last, on);
+            if (side == .justify and wrapping.justify == .inter_character and ((line.is_soft and !is_end) or wrapping.align_last == .justify)) lines.spreadCharacters(content, line.*, limit);
+            top += line.height;
+            widest = @max(widest, line.width);
+        }
+        lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
+    }
+
+    /// Cuts the lines again at the narrowest width that keeps their
+    /// number, as `text-wrap-style: balance` asks, for a paragraph of no
+    /// more than `wrap.max_balanced_rows` lines.
+    fn balance(lines: *Lines, gpa: Allocator, breaks: []const wrap.Break, limit: f32, uses_emergency: bool) Allocator.Error!void {
+        const count = lines.lines.items.len;
+        if (count < 2 or count > wrap.max_balanced_rows or std.math.isInf(limit)) return;
+        var low: f32 = 0;
+        var high: f32 = limit;
+        for (0..16) |_| {
+            const middle = (low + high) / 2;
+            try cutWrapped(gpa, breaks, middle, uses_emergency, &lines.lines);
+            if (lines.lines.items.len <= count) high = middle else low = middle;
+        }
+        try cutWrapped(gpa, breaks, high, uses_emergency, &lines.lines);
+    }
+
+    /// Ends each line that a soft hyphen ends in a hyphen, which takes room
+    /// at its end (css-text-3 §5.4).
+    fn markHyphens(lines: *Lines, content: Content) void {
+        for (lines.lines.items) |*line| {
+            if (!line.is_soft or line.end >= content.glyphs.len) continue;
+            const cluster = content.glyphs[line.end].cluster;
+            if (!std.mem.endsWith(u8, content.text[0..cluster], soft_hyphen)) continue;
+            line.has_hyphen = true;
+            line.width += lines.hyphen_width;
+        }
+    }
+
+    /// Shortens `line` to the glyphs that leave room for the ellipsis
+    /// within `limit`, whole clusters with no white space at the end, and
+    /// ends it in the ellipsis.
+    fn endInEllipsis(lines: *const Lines, content: Content, line: *Line, limit: f32) void {
+        const room = limit - lines.ellipsis_width;
+        var end = line.first;
+        var width: f32 = 0;
+        var g = line.first;
+        while (g < line.end) {
+            const cluster = content.glyphs[g].cluster;
+            var next = g + 1;
+            var right = content.glyphs[g].x + content.glyphs[g].advance;
+            while (next < line.end and content.glyphs[next].cluster == cluster) : (next += 1) {
+                right = @max(right, content.glyphs[next].x + content.glyphs[next].advance);
+            }
+            if (right - line.x > room + wrap.tolerance) break;
+            if (!(cluster < content.text.len and isBlank(content.text[cluster]))) {
+                end = next;
+                width = right - line.x;
+            }
+            g = next;
+        }
+        line.end = @max(end, line.first);
+        line.width = width + lines.ellipsis_width;
+        line.has_hyphen = false;
+        line.has_ellipsis = true;
+    }
+
+    /// Spreads the room `line` leaves within `limit` between each two of
+    /// its clusters, as `text-justify: inter-character` asks, by moving
+    /// the glyphs that `place` put.
+    fn spreadCharacters(lines: *Lines, content: Content, line: Line, limit: f32) void {
+        const end = contentEnd(content, line);
+        if (end <= line.first + 1) return;
+        var gaps: u32 = 0;
+        for (line.first + 1..end) |g| gaps += @intFromBool(content.glyphs[g].cluster != content.glyphs[g - 1].cluster);
+        if (gaps == 0) return;
+        const each = (limit - line.width) / @as(f32, @floatFromInt(gaps));
+        var added: f32 = 0;
+        for (line.first + 1..line.end) |g| {
+            if (g < end and content.glyphs[g].cluster != content.glyphs[g - 1].cluster) added += each;
+            lines.positions.items[g].x += added;
+        }
     }
 
     /// `layOut` for a paragraph with levels, whose lines go into visual order
@@ -1399,6 +1558,100 @@ fn cut(gpa: Allocator, breaks: []const wrap.Break, limit: f32, out: *std.ArrayLi
     }
 }
 
+/// Cuts a long line into lines as `cut` does, ending a line at an
+/// emergency break, where `uses_emergency`, only when no other break since
+/// the line started keeps it within `limit`, as `wrap.cutRows` cuts rows.
+fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, limit: f32, uses_emergency: bool, out: *std.ArrayList(Line)) Allocator.Error!void {
+    out.clearRetainingCapacity();
+    try out.ensureTotalCapacity(gpa, breaks.len);
+    var first: u32 = 0;
+    var x: f32 = 0;
+    var candidate: ?usize = null;
+    var emergency: ?usize = null;
+    var i: usize = 0;
+    while (i < breaks.len) : (i += 1) {
+        const b = breaks[i];
+        if (b.is_emergency and !uses_emergency) continue;
+        if (b.content_end - x > limit + wrap.tolerance) {
+            if (candidate orelse emergency) |at| {
+                const found = breaks[at];
+                out.appendAssumeCapacity(started(first, found.glyph, x, @max(0, found.content_end - x), true));
+                first = found.glyph;
+                x = found.x;
+                candidate = null;
+                emergency = null;
+                i = at;
+                continue;
+            }
+        }
+        if (b.mandatory) {
+            out.appendAssumeCapacity(started(first, b.glyph, x, @max(0, b.content_end - x), false));
+            first = b.glyph;
+            x = b.x;
+            candidate = null;
+            emergency = null;
+        } else if (b.is_emergency) {
+            emergency = i;
+        } else {
+            candidate = i;
+        }
+    }
+}
+
+/// `cut_lines` with a last line that a soft break started and that holds
+/// one word given the last word of the line before it too, where the two
+/// fit `limit`, as `text-wrap-style: pretty` asks.
+fn prettyLines(breaks: []const wrap.Break, limit: f32, cut_lines: []Line) void {
+    if (cut_lines.len < 2) return;
+    const last = &cut_lines[cut_lines.len - 1];
+    const before = &cut_lines[cut_lines.len - 2];
+    if (!before.is_soft) return;
+    var start: ?usize = null;
+    var end: ?usize = null;
+    for (breaks, 0..) |b, i| {
+        if (b.glyph == last.first and !b.mandatory and start == null) start = i;
+        if (b.glyph == last.end and b.mandatory) end = i;
+        if (b.glyph > last.first and b.glyph < last.end and !b.mandatory and !b.is_emergency) return;
+    }
+    const at_start = start orelse return;
+    const at_end = end orelse return;
+    var at = at_start;
+    while (at > 0) {
+        at -= 1;
+        const b = breaks[at];
+        if (b.glyph <= before.first or b.mandatory) return;
+        if (b.is_emergency) continue;
+        if (breaks[at_end].content_end - b.x > limit + wrap.tolerance) return;
+        before.end = b.glyph;
+        before.width = @max(0, b.content_end - before.x);
+        last.first = b.glyph;
+        last.x = b.x;
+        last.width = @max(0, breaks[at_end].content_end - b.x);
+        return;
+    }
+}
+
+/// The alignment of a line as `text-align` and the paragraph's
+/// `text-align-last` and `text-justify` give it: the last line and a line
+/// that a forced break ends take `text-align-last` where it is not
+/// `auto`, and `justify` under `text-justify: none` aligns to the start.
+fn lineAlign(text_align: TextAlign, wrapping: text_wrap.Wrapping, is_last: bool) TextAlign {
+    const own: TextAlign = if (!is_last) text_align else switch (wrapping.align_last) {
+        .auto => text_align,
+        .start => .start,
+        .end => .end,
+        .left => .left,
+        .right => .right,
+        .center => .center,
+        .justify => .justify,
+    };
+    if (own == .justify and wrapping.justify == .none) return .start;
+    return own;
+}
+
+/// U+00AD, after which a line may break and show a hyphen.
+const soft_hyphen = "\u{ad}";
+
 /// Cuts a long line into lines one at a time, each no wider than the limit
 /// it is asked with where it can, as `cut` cuts them all at one limit. It is
 /// a value, so a copy cuts again from where the copy was made.
@@ -1509,6 +1762,10 @@ pub const Shaped = struct {
     offsets: std.ArrayList(f32) = .empty,
     /// Device pixels for each logical pixel, as `Content.scale`.
     scale: f32 = 1,
+    /// Whether a run's wrapping put a break in the breaks that only a word
+    /// too long for a line takes, which a line cut by `Lines.layOut` alone
+    /// would take as any other.
+    has_emergency: bool = false,
 
     pub const empty: Shaped = .{};
 
@@ -1752,6 +2009,16 @@ pub const Builder = struct {
     }
 };
 
+/// The marks a paragraph's lines may end in, in the font and at the size
+/// of its anchor: the ellipsis of `text-overflow` and `line-clamp`, and the
+/// hyphen shown at a soft hyphen, each null where the paragraph shows none.
+pub const Marks = struct {
+    /// The size their glyphs rasterize at, as `Unit.size`.
+    size: u32 = 0,
+    ellipsis: ?wrap.Ellipsis = null,
+    hyphen: ?wrap.Ellipsis = null,
+};
+
 /// What layout keeps for one paragraph across renders, by the paragraph's
 /// place among those its tape declares, so that a paragraph whose content
 /// and width did not change is neither shaped nor cut again.
@@ -1760,6 +2027,9 @@ pub const Kept = struct {
     /// notes it, which a render compares with what it declares to tell
     /// whether the content stands.
     inputs: std.ArrayList(u8) = .empty,
+    /// The marks a line of the paragraph may end in, which its anchor's
+    /// wrapping shows, as building its content shapes them.
+    marks: Marks = .{},
     /// How many times the content was built, which tells lines and records
     /// made from it that they are stale.
     contents: u32 = 0,

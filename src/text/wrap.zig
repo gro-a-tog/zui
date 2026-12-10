@@ -16,6 +16,7 @@ const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const line_break = @import("line_break.zig");
 const text = @import("../text.zig");
+const wrapping = @import("wrapping.zig");
 
 /// A place where a row may end.
 pub const Break = struct {
@@ -30,6 +31,9 @@ pub const Break = struct {
     /// Whether a row must end here. The last break of a line is the end of
     /// the text, which is mandatory.
     mandatory: bool,
+    /// Whether a row may end here only when the word around it does not
+    /// fit a row alone, as `line_break.Break.is_emergency` says.
+    is_emergency: bool = false,
 };
 
 /// A run of glyphs drawn on one baseline.
@@ -201,6 +205,140 @@ pub fn rows(breaks: []const Break, limit: f32, out: []Row) []Row {
     return out[0..count];
 }
 
+/// How the rows of a line choose among its breaks, as a sheet's wrapping
+/// asks, which the line keeps beside its breaks since it shaped them by the
+/// same wrapping.
+pub const Breaking = struct {
+    /// Which breaks that `is_emergency` marks a row may end at, as
+    /// `overflow-wrap` asks: none, all, or all but where the width is 0,
+    /// which is how layout asks for the min-content width.
+    emergency: line_break.Emergency = .none,
+    /// How rows choose among the breaks, as `text-wrap-style` asks.
+    style: wrapping.Style = .auto,
+};
+
+/// Cuts a line into rows as `rows` does, as `breaking` asks: at the breaks
+/// that `is_emergency` marks where a word does not fit a row alone and it
+/// takes them, and with the breaks chosen as its `style` asks. A line that
+/// asks neither cuts as `rows` does.
+///
+/// Asserts what `rows` asserts.
+pub fn cutRows(breaks: []const Break, limit: f32, breaking: Breaking, out: []Row) []Row {
+    if (breaking.emergency == .none and breaking.style == .auto) return rows(breaks, limit, out);
+    return styledRows(breaks, limit, breaking, out);
+}
+
+/// `cutRows` for a line that asks for emergency breaks or a style. Out of
+/// line, as few texts ask for either.
+noinline fn styledRows(breaks: []const Break, limit: f32, breaking: Breaking, out: []Row) []Row {
+    const uses_emergency = breaking.emergency == .anywhere or (breaking.emergency == .break_word and limit > tolerance);
+    const cut_rows = greedyRows(breaks, limit, uses_emergency, out);
+    return switch (breaking.style) {
+        .auto, .stable => cut_rows,
+        .balance => balancedRows(breaks, limit, uses_emergency, out, cut_rows.len),
+        .pretty => prettyRows(breaks, limit, out[0..cut_rows.len]),
+    };
+}
+
+/// Cuts a line into rows as `rows` does, ending a row at an emergency
+/// break, where `uses_emergency`, only when no other break since the row
+/// started keeps it within `limit`.
+fn greedyRows(breaks: []const Break, limit: f32, uses_emergency: bool, out: []Row) []Row {
+    assert(breaks[breaks.len - 1].mandatory);
+    assert(out.len >= breaks.len);
+    var count: usize = 0;
+    var first: u32 = 0;
+    var x: f32 = 0;
+    var candidate: ?usize = null;
+    var emergency: ?usize = null;
+    var i: usize = 0;
+    while (i < breaks.len) : (i += 1) {
+        const b = breaks[i];
+        if (b.is_emergency and !uses_emergency) continue;
+        if (b.content_end - x > limit + tolerance) {
+            if (candidate orelse emergency) |at| {
+                const cut = breaks[at];
+                out[count] = .{ .first = first, .end = cut.glyph, .x = x, .width = @max(0, cut.content_end - x) };
+                count += 1;
+                first = cut.glyph;
+                x = cut.x;
+                candidate = null;
+                emergency = null;
+                // The word that moved to the new row may need its own
+                // emergency breaks, so the walk goes on from the cut.
+                i = at;
+                continue;
+            }
+        }
+        if (b.mandatory) {
+            out[count] = .{ .first = first, .end = b.glyph, .x = x, .width = b.x - x };
+            count += 1;
+            first = b.glyph;
+            x = b.x;
+            candidate = null;
+            emergency = null;
+        } else if (b.is_emergency) {
+            emergency = i;
+        } else {
+            candidate = i;
+        }
+    }
+    return out[0..count];
+}
+
+/// The most rows `text-wrap-style: balance` evens out, as css-text-4 §6.2
+/// lets a user agent limit it. A longer text cuts greedily.
+pub const max_balanced_rows = 10;
+
+/// Rows of the narrowest width that cuts the line into no more than
+/// `count` rows, which `greedyRows` gave for `limit`, found by halving the
+/// range between no width and `limit`. One row, or more than
+/// `max_balanced_rows`, stay as they were.
+fn balancedRows(breaks: []const Break, limit: f32, uses_emergency: bool, out: []Row, count: usize) []Row {
+    if (count < 2 or count > max_balanced_rows or std.math.isInf(limit)) return out[0..count];
+    var low: f32 = 0;
+    var high: f32 = limit;
+    for (0..16) |_| {
+        const middle = (low + high) / 2;
+        if (greedyRows(breaks, middle, uses_emergency, out).len <= count) high = middle else low = middle;
+    }
+    return greedyRows(breaks, high, uses_emergency, out);
+}
+
+/// `cut_rows` with a last row that a soft break started and that holds a
+/// single word given the last word of the row before it too, where the two
+/// still fit `limit`, as `text-wrap-style: pretty` asks.
+fn prettyRows(breaks: []const Break, limit: f32, cut_rows: []Row) []Row {
+    if (cut_rows.len < 2) return cut_rows;
+    const last = &cut_rows[cut_rows.len - 1];
+    const before = &cut_rows[cut_rows.len - 2];
+    // The row before ended at a soft break where the last row starts.
+    const start = std.sort.binarySearch(Break, breaks, last.first, orderGlyph) orelse return cut_rows;
+    if (breaks[start].mandatory) return cut_rows;
+    for (breaks[start + 1 ..]) |b| {
+        if (b.glyph >= last.end) break;
+        if (!b.mandatory and !b.is_emergency) return cut_rows;
+    }
+    var at = start;
+    const end_break = std.sort.binarySearch(Break, breaks, last.end, orderGlyph) orelse return cut_rows;
+    while (at > 0) {
+        at -= 1;
+        const b = breaks[at];
+        if (b.glyph <= before.first or b.mandatory) return cut_rows;
+        if (b.is_emergency) continue;
+        const end = breaks[end_break];
+        if (end.content_end - b.x > limit + tolerance) return cut_rows;
+        before.* = .{ .first = before.first, .end = b.glyph, .x = before.x, .width = @max(0, b.content_end - before.x) };
+        last.* = .{ .first = b.glyph, .end = last.end, .x = b.x, .width = @max(0, end.content_end - b.x) };
+        return cut_rows;
+    }
+    return cut_rows;
+}
+
+fn orderGlyph(glyph: u32, b: Break) std.math.Order {
+    return std.math.order(glyph, b.glyph);
+}
+
 /// The stretch of a text between two hard line breaks.
 pub const Segment = struct {
     /// The byte offset in the text where the segment starts.
@@ -305,6 +443,22 @@ pub fn place(
     return x;
 }
 
+/// Marks each break in `breaks`, made from `opportunities` in the order of
+/// the text, whose place is one that `line_break.Break.is_emergency`
+/// marks. Apart from `place` and a paragraph's own placing, which every
+/// line runs, since only a line whose wrapping asks for `overflow-wrap`
+/// has such places. `glyphs` are those a break's `glyph` indexes, each
+/// with its cluster in the text of `opportunities`.
+pub fn markEmergency(opportunities: []const line_break.Break, glyphs: []const text.ShapedGlyph, breaks: []Break) void {
+    var next: usize = 0;
+    for (breaks) |*b| {
+        if (b.mandatory or b.glyph >= glyphs.len) continue;
+        const cluster = glyphs[b.glyph].cluster;
+        while (next < opportunities.len and opportunities[next].offset < cluster) next += 1;
+        if (next < opportunities.len and opportunities[next].offset == cluster) b.is_emergency = opportunities[next].is_emergency;
+    }
+}
+
 /// White space that hangs past the end of a row that wrapping cut.
 fn isBlank(byte: u8) bool {
     return byte == ' ' or byte == '\t';
@@ -347,6 +501,41 @@ test rows {
     try std.testing.expectEqualSlices(Row, &.{
         .{ .first = 0, .end = 11, .x = 0, .width = 88 },
     }, rows(&breaks, 11 * 8, &buffer));
+}
+
+test cutRows {
+    // "aaa bbbbbb" with glyphs 8 wide: a row may start at "bbbbbb", and
+    // between its letters where it fits no row alone.
+    var breaks = comptime testBreaks(8, &.{ .{ 4, 1 }, .{ 5, 0 }, .{ 6, 0 }, .{ 7, 0 }, .{ 8, 0 }, .{ 9, 0 } }, 10);
+    for (breaks[1..6]) |*b| b.is_emergency = true;
+    var buffer: [10]Row = undefined;
+    // The word fits a row of six alone, so it takes no break inside it.
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 4, .x = 0, .width = 24 },
+        .{ .first = 4, .end = 10, .x = 32, .width = 48 },
+    }, cutRows(&breaks, 48, .{ .emergency = .anywhere }, &buffer));
+    // In a row of four it breaks where it must.
+    try std.testing.expectEqual(3, cutRows(&breaks, 32, .{ .emergency = .anywhere }, &buffer).len);
+    // At no width, `anywhere` puts each letter on a row of its own, and
+    // `break-word` keeps the word whole, as their min-content widths ask.
+    try std.testing.expectEqual(7, cutRows(&breaks, 0, .{ .emergency = .anywhere }, &buffer).len);
+    try std.testing.expectEqual(2, cutRows(&breaks, 0, .{ .emergency = .break_word }, &buffer).len);
+}
+
+test "balance evens the rows out, and pretty gives a last word company" {
+    // "aaa bbb ccc ddd" with glyphs 8 wide, in twelve glyphs.
+    const breaks = comptime testBreaks(8, &.{ .{ 4, 1 }, .{ 8, 1 }, .{ 12, 1 } }, 15);
+    var buffer: [4]Row = undefined;
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 12, .x = 0, .width = 88 },
+        .{ .first = 12, .end = 15, .x = 96, .width = 24 },
+    }, cutRows(&breaks, 96, .{}, &buffer));
+    const even = [_]Row{
+        .{ .first = 0, .end = 8, .x = 0, .width = 56 },
+        .{ .first = 8, .end = 15, .x = 64, .width = 56 },
+    };
+    try std.testing.expectEqualSlices(Row, &even, cutRows(&breaks, 96, .{ .style = .balance }, &buffer));
+    try std.testing.expectEqualSlices(Row, &even, cutRows(&breaks, 96, .{ .style = .pretty }, &buffer));
 }
 
 test "a word wider than the limit overflows on a row of its own" {
