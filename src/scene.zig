@@ -2807,6 +2807,7 @@ fn paintTape(
                 clip.end_child = @intCast(segment.children.items.len);
                 clip.end_clip = @intCast(segment.clips.items.len);
             },
+            .hidden => if (hiding) keepHiddenClips(segment, run.end - run.start) else unreachable,
             .ungroup => if (decorated) {
                 const decor = &tape.decors.items[run.start];
                 if (decor.effect.text_decoration != 0) runs.lines -= 1;
@@ -2830,6 +2831,19 @@ fn paintTape(
     }
     const is_empty = segment.records.items.len == 0 and tape.targets.items.len == 0;
     segment.bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
+}
+
+/// Adds to `segment` an empty run for each of `count` clips that elements
+/// whose `display` is `none` hold, which paint none of their records
+/// (css-display-3 §box-generation), so that the runs of the clips after
+/// them keep their clips' indices, as the walk of planes keeps them.
+noinline fn keepHiddenClips(segment: *Segment, count: usize) void {
+    @branchHint(.cold);
+    for (0..count) |_| {
+        const records_len: u32 = @intCast(segment.records.items.len);
+        const children_len: u32 = @intCast(segment.children.items.len);
+        segment.clips.appendAssumeCapacity(.{ .first = records_len, .end = records_len, .first_child = children_len, .end_child = children_len, .end_clip = @intCast(segment.clips.items.len + 1), .origin = .{}, .rect = .{} });
+    }
 }
 
 /// Adds the view that slot `n` of `nodes` mounts, whose rectangle is
@@ -4529,6 +4543,12 @@ const Runs = struct {
         /// The descendants of the element of `group` end here, and `alpha`
         /// is back to what it was before them.
         ungroup,
+        /// The walk passed over elements whose `display` is `none` that
+        /// hold the clips from `start` up to `end`, before a clip that
+        /// opens later. Each keeps an empty run in the segment, so that the
+        /// later run's index is still its clip's, as `PlaneRuns` keeps them.
+        /// Clips that no clip follows keep no run, as before.
+        hidden,
     };
 
     /// Returns the next run. `record` is where the first record that the
@@ -4538,7 +4558,11 @@ const Runs = struct {
     /// them, since nothing but a decor changes one. With `hiding`, it
     /// passes over each element of `hidden` and its descendants.
     fn next(runs: *Runs, record: usize, comptime decorated: bool, comptime hiding: bool) ?Run {
-        if (hiding) runs.skipHidden();
+        if (hiding) {
+            const first_clip = runs.next_clip;
+            runs.skipHidden(decorated);
+            if (runs.next_clip != first_clip and runs.next_clip < runs.clips.len) return .{ .kind = .hidden, .start = first_clip, .end = runs.next_clip };
+        }
         const start = runs.start;
         // Where the innermost clip closes, or where the next one opens if
         // its element comes first, or where the innermost group ends if
@@ -4673,8 +4697,12 @@ const Runs = struct {
         return @call(.never_inline, next, .{ runs, record, false, false });
     }
 
-    fn skipHidden(runs: *Runs) void {
-        while (runs.hidden.len != 0 and runs.hidden[0] == runs.start) {
+    /// Passes over each element of `hidden` that starts where the walk
+    /// stands, with everything inside it, once no open clip or group ends
+    /// there: such an element follows them, so they close first, as
+    /// `PlaneRuns.next` closes them before it passes over one.
+    fn skipHidden(runs: *Runs, comptime decorated: bool) void {
+        while (runs.hidden.len != 0 and runs.hidden[0] == runs.start and !runs.closesAt(runs.start, decorated)) {
             const end = runs.ends[runs.hidden[0]];
             runs.hidden = runs.hidden[1..];
             while (runs.targets.len != 0 and runs.targets[0].node < end) runs.targets = runs.targets[1..];
@@ -4682,6 +4710,13 @@ const Runs = struct {
             while (runs.next_clip < runs.clips.len and runs.clips[runs.next_clip].node < end) runs.next_clip += 1;
             runs.start = end;
         }
+    }
+
+    /// Whether the innermost open clip or, with `decorated`, the innermost
+    /// group ends at element `at`.
+    fn closesAt(runs: *const Runs, at: usize, comptime decorated: bool) bool {
+        if (runs.innermost != Tape.Clip.none and runs.ends[runs.clips[runs.innermost].node] == at) return true;
+        return decorated and runs.group != Tape.Decor.none and runs.ends[runs.decors[runs.group].node] == at;
     }
 };
 
@@ -6570,6 +6605,88 @@ test "a tape with a plane paints nothing of an element whose display is none, an
             try testing.expect(!std.meta.eql(record.color, blue));
         }
     }
+}
+
+/// A box whose `display` is `none`, which keeps a clip that paint never
+/// opens, before a panel 40 by 40 that clips a box twice its size.
+const HiddenBeforeClip = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *HiddenBeforeClip, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .display = .block });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .display = .none, .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = red }));
+        const panel = ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .clip = true, .background = gray });
+        defer ui.close(panel);
+        ui.close(ui.open(.{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 80 }, .background = blue }));
+    }
+};
+
+test "a clip after an element whose display is none clips what it holds, and the hidden element's clip keeps an empty run" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, HiddenBeforeClip, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    const segment = &window.core.scene.segments.items[0];
+    try testing.expectEqual(2, segment.clips.items.len);
+    const hidden = segment.clips.items[0];
+    try testing.expectEqual(hidden.first, hidden.end);
+    // The panel's run holds the blue box, cut to the panel's 40 by 40.
+    const panel = segment.clips.items[1];
+    try testing.expectEqual(Rect{ .w = 40, .h = 40 }, panel.rect);
+    try testing.expectEqual(1, panel.end - panel.first);
+    try testing.expectEqual(blue, segment.records.items[panel.first].color);
+    for (segment.records.items) |record| try testing.expect(!std.meta.eql(record.color, red));
+}
+
+/// A faded panel and a panel that clips, each holding a box and followed by
+/// a box whose `display` is `none`, which starts where the panel's group or
+/// clip ends.
+const HiddenAfterGroup = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *HiddenAfterGroup, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .display = .block });
+        defer ui.close(page);
+        {
+            const faded = ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .opacity = 0.5 });
+            defer ui.close(faded);
+            ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = blue }));
+        }
+        ui.close(ui.open(.{ .display = .none, .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = red }));
+        {
+            const panel = ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .clip = true });
+            defer ui.close(panel);
+            ui.close(ui.open(.{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 80 }, .background = green }));
+        }
+        ui.close(ui.open(.{ .display = .none, .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = red }));
+    }
+};
+
+test "a group or a clip that ends where an element whose display is none starts closes before the walk passes over it" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, HiddenAfterGroup, .{}, .{ .size = .{ .w = 200, .h = 200 } });
+    defer window.deinit();
+    try window.frame();
+    const segment = &window.core.scene.segments.items[0];
+    var half_blue = blue;
+    half_blue.a = 128;
+    var faded: usize = 0;
+    var solid: usize = 0;
+    for (segment.records.items) |record| {
+        try testing.expect(!std.meta.eql(record.color, red));
+        if (std.meta.eql(record.color, half_blue)) faded += 1;
+        if (std.meta.eql(record.color, green)) solid += 1;
+    }
+    // The box inside the faded panel takes its opacity, and the box inside
+    // the clip, after the group has closed, takes none.
+    try testing.expectEqual(1, faded);
+    try testing.expectEqual(1, solid);
+    // The runs are the first hidden box's, which the panel's follows, and
+    // the panel's, which holds the green box alone. The second hidden box,
+    // which no clip follows, keeps none.
+    try testing.expectEqual(2, segment.clips.items.len);
+    const panel = segment.clips.items[1];
+    try testing.expectEqual(1, panel.end - panel.first);
+    try testing.expectEqual(green, segment.records.items[panel.first].color);
 }
 
 /// A panel 100 by 40 turned a quarter about its middle, with a box 20 by 20
