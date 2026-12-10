@@ -2202,6 +2202,7 @@ pub const Builder = struct {
         // and the pens live in locals that `reach` sees only when it runs.
         var stop = builder.nextStop();
         var unit_end = builder.unitEnd();
+        var next = @min(stop, unit_end);
         var keeps_spaces = units[builder.next_unit].keeps_spaces;
         var unit_first = first;
         var start = builder.pen;
@@ -2211,27 +2212,33 @@ pub const Builder = struct {
         var open_pen = builder.open_pen;
         for (glyphs, placed, owners, first..) |glyph, *to, *owner, index| {
             const cluster = offset + glyph.cluster;
-            if (cluster >= stop) {
-                const before = builder.next_edge;
-                builder.pen = pen;
-                builder.content_end = content_end;
-                builder.open_pen = open_pen;
-                try builder.reach(gpa, cluster, @intCast(index));
-                pen = builder.pen;
-                content_end = builder.content_end;
-                open_pen = builder.open_pen;
-                // An edge inside an item moves what follows it.
-                if (builder.next_edge != before) {
-                    start = pen - item_pen;
+            if (cluster >= next) {
+                // The white space of a run that keeps its spaces is
+                // content, which nothing reads before here.
+                if (keeps_spaces) content_end = pen;
+                if (cluster >= stop) {
+                    const before = builder.next_edge;
+                    builder.pen = pen;
+                    builder.content_end = content_end;
+                    builder.open_pen = open_pen;
+                    try builder.reach(gpa, cluster, @intCast(index));
+                    pen = builder.pen;
+                    content_end = builder.content_end;
+                    open_pen = builder.open_pen;
+                    // An edge inside an item moves what follows it.
+                    if (builder.next_edge != before) {
+                        start = pen - item_pen;
+                    }
+                    stop = builder.nextStop();
                 }
-                stop = builder.nextStop();
-            }
-            if (cluster >= unit_end) {
-                claim(&units[builder.next_unit], unit_first, @intCast(index));
-                unit_first = @intCast(index);
-                while (builder.next_unit + 1 < units.len and units[builder.next_unit].text_end <= cluster) builder.next_unit += 1;
-                unit_end = builder.unitEnd();
-                keeps_spaces = units[builder.next_unit].keeps_spaces;
+                if (cluster >= unit_end) {
+                    claim(&units[builder.next_unit], unit_first, @intCast(index));
+                    unit_first = @intCast(index);
+                    while (builder.next_unit + 1 < units.len and units[builder.next_unit].text_end <= cluster) builder.next_unit += 1;
+                    unit_end = builder.unitEnd();
+                    keeps_spaces = units[builder.next_unit].keeps_spaces;
+                }
+                next = @min(stop, unit_end);
             }
             to.* = glyph;
             to.cluster = cluster;
@@ -2241,9 +2248,10 @@ pub const Builder = struct {
             pen = start + item_pen;
             open_pen = null;
             const is_blank = cluster < bytes.len and isBlank(bytes[cluster]);
-            if (!is_blank or keeps_spaces) content_end = pen;
+            if (!is_blank) content_end = pen;
         }
         claim(&units[builder.next_unit], unit_first, first + @as(u32, @intCast(glyphs.len)));
+        if (keeps_spaces) content_end = pen;
         builder.pen = pen;
         builder.content_end = content_end;
         builder.open_pen = open_pen;
