@@ -47,6 +47,14 @@
             .url = "git+https://github.com/gro-a-tog/svg2tvg#66fcb64372b75b4d66503836a6d79d6874feb5e2",
             .hash = "svg2tvg-0.0.0-3iq7BSv9BQCDfiHUhFuUvOOunt43EXRZ1SLp9_Ix-6Kh",
         },
+        // The XML reader of the CSS reference tests' XHTML pages, which
+        // only `zig build wpt` takes. The head of the fork's branch
+        // zig-master, which builds with 0.18.0-dev.1727.
+        .xml = .{
+            .url = "git+https://github.com/gro-a-tog/xml#ae69935186a5a3128e61be92fb8575f8969123b3",
+            .hash = "xml-0.2.0-cafefOs6AgCRo90etN3KjOpHekhM4Sw7GUZU7FCtTtrV",
+            .lazy = true,
+        },
     },
     .paths = .{
         "build.zig",

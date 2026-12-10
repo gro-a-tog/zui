@@ -1,0 +1,435 @@
+//! One test page of web-platform-tests made ready for zui: its document,
+//! its references and the differences it allows against them, one sheet
+//! that holds its `<style>` elements, its `<link rel="stylesheet">` sheets
+//! and its `style` attributes, the font files those name, and, when zui
+//! cannot run it, why.
+//!
+//! The sheet's urls are rewritten to paths from the root of the checkout,
+//! which is the directory the window's images and fonts are read from, as
+//! a browser resolves each url against the sheet or page that holds it. An
+//! `@import` is put in its sheet's place, as `zui.css.imports` does,
+//! reading each imported file relative to the sheet that names it.
+//!
+//! A `style` attribute becomes a rule of its own at the end of the sheet:
+//! the element carries the attribute `zui-wpt-style` with its node's index,
+//! and the rule `[zui-wpt-style="N"]:not(#-zui...)` holds the attribute's
+//! declarations, with sixteen ids in the `:not()` so that its specificity
+//! beats every rule of the page, as an attribute's declarations beat them
+//! in their own band of the cascade (css-cascade-5 §style-attr). zui puts
+//! the fields of an element's `style.Box` in that band, but a box has no
+//! field for a value that depends on the element, such as `em` or `var()`,
+//! so the loader takes this closer path, and the report names the gap.
+//!
+//! Modelled on `std.json.Parsed`, which holds what a parse made in an
+//! arena and frees it with one `deinit`.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const zui = @import("zui");
+const Document = @import("Document.zig");
+const recover = @import("recover.zig");
+const Fuzzy = @import("fuzzy.zig").Fuzzy;
+const Page = @This();
+
+arena: *std.heap.ArenaAllocator,
+/// The page's path from the root of the checkout.
+path: []const u8,
+document: Document,
+references: []const Reference,
+/// What each `<meta name="fuzzy">` allows, its reference resolved to a path
+/// from the root.
+fuzzy: []const Fuzzy,
+/// Why zui cannot run the page, or null when it can.
+blocker: ?Blocker,
+/// The page's own sheets, then the rules of its `style` attributes, with
+/// what zui cannot read cut out.
+sheet: [:0]const u8,
+/// The font files the sheet names in a `url()`, as paths from the root,
+/// which are also the names the sheet gives them.
+fonts: []const []const u8,
+/// What recovery cut out of the sheet, as `recover` reports it.
+drops: []const recover.Drop,
+
+pub const Relation = enum { match, mismatch };
+
+pub const Reference = struct {
+    relation: Relation,
+    /// The reference's path from the root of the checkout.
+    path: []const u8,
+};
+
+/// Why zui does not run a test. The report counts each reason apart, and
+/// none of them counts as a pass or a failure.
+pub const Reason = enum {
+    /// The page runs a script, or waits for one with `reftest-wait`.
+    script,
+    /// The test is about paged media, which a window does not show.
+    paged,
+    /// The page holds an element that zui has no counterpart for, such as
+    /// an image, a form control, a frame, SVG or a canvas.
+    element,
+    /// The page needs a resource zui cannot load: a file outside the
+    /// checkout, one that is missing, or one from a server.
+    resource,
+    /// The page is XML that the reader refuses.
+    malformed,
+};
+
+pub const Blocker = struct {
+    reason: Reason,
+    /// What in the page stops it, such as the element's name or the url.
+    detail: []const u8,
+};
+
+/// The attribute that ties an element to the rule of its `style` attribute.
+pub const style_attribute = "zui-wpt-style";
+
+/// The ids whose `:not()` gives an attribute's rule a specificity no rule of
+/// a page reaches.
+const sixteen_ids = "#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui#-zui";
+
+/// The HTML elements that zui has no counterpart for, with the name the
+/// report gives each.
+const blocking_elements = std.StaticStringMap([]const u8).initComptime(.{
+    .{ "img", "img" },               .{ "image", "img" },             .{ "picture", "img" },
+    .{ "input", "form control" },    .{ "button", "form control" },   .{ "select", "form control" },
+    .{ "textarea", "form control" }, .{ "fieldset", "fieldset" },     .{ "legend", "fieldset" },
+    .{ "meter", "form control" },    .{ "progress", "form control" }, .{ "iframe", "iframe" },
+    .{ "frame", "iframe" },          .{ "frameset", "iframe" },       .{ "object", "object" },
+    .{ "embed", "object" },          .{ "applet", "object" },         .{ "canvas", "canvas" },
+    .{ "video", "video" },           .{ "audio", "video" },           .{ "marquee", "marquee" },
+});
+
+pub const InitError = Allocator.Error || Io.Cancelable;
+
+/// Makes `document`, read from the file at `path` of `root`, ready for zui,
+/// and takes it: `deinit` frees it with `gpa`. Reads the page's linked
+/// sheets from `root`.
+pub fn init(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, document: Document) InitError!Page {
+    const arena = try gpa.create(std.heap.ArenaAllocator);
+    errdefer gpa.destroy(arena);
+    arena.* = .init(gpa);
+    errdefer arena.deinit();
+    var loader: Loader = .{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .io = io,
+        .root = root,
+        .path = try arena.allocator().dupe(u8, path),
+        .document = &document,
+    };
+    try loader.load();
+    return .{
+        .arena = arena,
+        .path = loader.path,
+        .document = document,
+        .references = loader.references.items,
+        .fuzzy = loader.fuzzy.items,
+        .blocker = loader.blocker,
+        .sheet = loader.sheet,
+        .fonts = loader.fonts.items,
+        .drops = loader.drops.items,
+    };
+}
+
+pub fn deinit(page: *Page) void {
+    const gpa = page.arena.child_allocator;
+    page.document.deinit(gpa);
+    page.arena.deinit();
+    gpa.destroy(page.arena);
+}
+
+/// What `init` keeps while it reads the page.
+const Loader = struct {
+    gpa: Allocator,
+    arena: Allocator,
+    io: Io,
+    root: Io.Dir,
+    path: []const u8,
+    document: *const Document,
+    references: std.ArrayList(Reference) = .empty,
+    fuzzy: std.ArrayList(Fuzzy) = .empty,
+    blocker: ?Blocker = null,
+    /// The sheets and attribute rules, before recovery.
+    css: std.ArrayList(u8) = .empty,
+    sheet: [:0]const u8 = "",
+    fonts: std.ArrayList([]const u8) = .empty,
+    drops: std.ArrayList(recover.Drop) = .empty,
+
+    fn block(loader: *Loader, reason: Reason, detail: []const u8) void {
+        if (loader.blocker == null) loader.blocker = .{ .reason = reason, .detail = detail };
+    }
+
+    fn load(loader: *Loader) InitError!void {
+        const document = loader.document;
+        if (std.mem.find(u8, loader.path, ".sub.") != null) loader.block(.resource, "server substitution");
+        if (document.attribute(0, "class")) |classes| {
+            var it = std.mem.tokenizeAny(u8, classes, " \t\n\r\x0c");
+            while (it.next()) |class| if (std.mem.eql(u8, class, "reftest-wait")) loader.block(.script, "reftest-wait");
+        }
+        var style_rules: std.ArrayList(u8) = .empty;
+        for (0..document.len()) |i| {
+            const node: Document.Index = @intCast(i);
+            if (document.kind(node) != .element) continue;
+            switch (document.namespace(node)) {
+                .svg => loader.block(.element, "svg"),
+                .mathml => loader.block(.element, "math"),
+                .other => {},
+                .html => try loader.loadElement(node),
+            }
+            if (document.attribute(node, "style")) |declarations| {
+                const start = style_rules.items.len;
+                try style_rules.print(loader.arena, "[" ++ style_attribute ++ "=\"{d}\"]:not(" ++ sixteen_ids ++ ") {{ ", .{node});
+                try loader.appendRewritten(&style_rules, std.Io.Dir.path.dirnamePosix(loader.path) orelse "", declarations);
+                try style_rules.appendSlice(loader.arena, " }\n");
+                try loader.recoverFrom(&style_rules, start);
+            }
+        }
+        try loader.css.appendSlice(loader.arena, style_rules.items);
+        // What a `media` attribute put around a sheet is recovered with
+        // the sheets together.
+        loader.sheet = recover.recover(loader.arena, loader.css.items, &loader.drops) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.TooManyErrors => "",
+        };
+    }
+
+    /// Recovers what `out` holds from `start` on, one sheet, by itself, as
+    /// a browser parses each sheet of a page apart: a block that the end
+    /// of one sheet leaves open closes there, and does not take in the
+    /// sheets after it.
+    fn recoverFrom(loader: *Loader, out: *std.ArrayList(u8), start: usize) Allocator.Error!void {
+        const recovered = recover.recover(loader.arena, out.items[start..], &loader.drops) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.TooManyErrors => "",
+        };
+        out.shrinkRetainingCapacity(start);
+        try out.appendSlice(loader.arena, recovered);
+    }
+
+    fn loadElement(loader: *Loader, node: Document.Index) InitError!void {
+        const document = loader.document;
+        const name = document.name(node);
+        const dir = std.Io.Dir.path.dirnamePosix(loader.path) orelse "";
+        if (blocking_elements.get(name)) |what| return loader.block(.element, what);
+        if (std.mem.eql(u8, name, "script")) return loader.block(.script, "script");
+        if (std.mem.eql(u8, name, "meta")) {
+            const meta_name = document.attribute(node, "name") orelse return;
+            if (!std.ascii.eqlIgnoreCase(meta_name, "fuzzy")) return;
+            var fuzzy = Fuzzy.parse(document.attribute(node, "content") orelse "") catch return;
+            if (fuzzy.reference) |reference| fuzzy.reference = try loader.resolvePath(dir, reference);
+            try loader.fuzzy.append(loader.arena, fuzzy);
+            return;
+        }
+        if (std.mem.eql(u8, name, "link")) {
+            const href = document.attribute(node, "href") orelse return;
+            var rels = std.mem.tokenizeAny(u8, document.attribute(node, "rel") orelse "", " \t\n\r\x0c");
+            var is_sheet = false;
+            var is_alternate = false;
+            while (rels.next()) |rel| {
+                if (std.ascii.eqlIgnoreCase(rel, "match")) {
+                    try loader.references.append(loader.arena, .{ .relation = .match, .path = try loader.resolvePath(dir, href) });
+                } else if (std.ascii.eqlIgnoreCase(rel, "mismatch")) {
+                    try loader.references.append(loader.arena, .{ .relation = .mismatch, .path = try loader.resolvePath(dir, href) });
+                } else if (std.ascii.eqlIgnoreCase(rel, "stylesheet")) {
+                    is_sheet = true;
+                } else if (std.ascii.eqlIgnoreCase(rel, "alternate")) {
+                    is_alternate = true;
+                }
+            }
+            if (!is_sheet or is_alternate) return;
+            if (document.attribute(node, "type")) |kind| if (!isCssType(kind)) return;
+            const media = document.attribute(node, "media");
+            try loader.openMedia(media);
+            const start = loader.css.items.len;
+            switch (try loader.resolve(dir, href)) {
+                .path => |path| try loader.appendFile(path, 0),
+                .kept => {},
+                .missing, .remote => |what| loader.block(.resource, what),
+            }
+            try loader.recoverFrom(&loader.css, start);
+            try loader.closeMedia(media);
+            return;
+        }
+        if (std.mem.eql(u8, name, "style")) {
+            if (document.attribute(node, "type")) |kind| if (!isCssType(kind)) return;
+            var text: std.ArrayList(u8) = .empty;
+            var children = document.children(node);
+            while (children.next()) |child| if (document.kind(child) == .text) try text.appendSlice(loader.arena, document.text(child));
+            const media = document.attribute(node, "media");
+            try loader.openMedia(media);
+            const start = loader.css.items.len;
+            try loader.appendSheet(dir, text.items, 0);
+            try loader.recoverFrom(&loader.css, start);
+            try loader.closeMedia(media);
+        }
+    }
+
+    fn openMedia(loader: *Loader, media: ?[]const u8) Allocator.Error!void {
+        const query = media orelse return;
+        if (std.mem.trim(u8, query, " \t\n\r").len == 0) return;
+        try loader.css.print(loader.arena, "@media {s} {{\n", .{query});
+    }
+
+    fn closeMedia(loader: *Loader, media: ?[]const u8) Allocator.Error!void {
+        const query = media orelse return;
+        if (std.mem.trim(u8, query, " \t\n\r").len == 0) return;
+        try loader.css.appendSlice(loader.arena, "\n}\n");
+    }
+
+    /// Appends the sheet at `path` of the root, with its imports in it.
+    fn appendFile(loader: *Loader, path: []const u8, depth: u32) InitError!void {
+        const bytes = loader.root.readFileAlloc(loader.io, path, loader.arena, .limited(zui.css.imports.max_bytes)) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Canceled => return error.Canceled,
+            else => return loader.block(.resource, path),
+        };
+        try loader.appendSheet(std.Io.Dir.path.dirnamePosix(path) orelse "", bytes, depth);
+    }
+
+    /// Appends `text`, a sheet whose urls are relative to `dir`, with each
+    /// of its imports in its place, as `zui.css.imports.load` puts them.
+    fn appendSheet(loader: *Loader, dir: []const u8, text: []const u8, depth: u32) InitError!void {
+        const source = try loader.arena.dupeSentinel(u8, text, 0);
+        var head: zui.css.imports.Head = .init(source);
+        while (head.next()) |item| switch (item) {
+            .text, .body => |loc| try loader.appendRewritten(&loader.css, dir, loc.slice(source)),
+            // A namespace's url is a name, which nothing resolves or
+            // fetches (css-namespaces-3 §syntax).
+            .namespace => |loc| try loader.css.appendSlice(loader.arena, loc.slice(source)),
+            .charset => {},
+            .import => |import| {
+                if (depth == zui.css.imports.max_depth) continue;
+                for (import.openingParts()) |part| try loader.css.appendSlice(loader.arena, part);
+                switch (try loader.resolve(dir, import.url)) {
+                    .path => |path| try loader.appendFile(path, depth + 1),
+                    .kept => {},
+                    .missing, .remote => |what| loader.block(.resource, what),
+                }
+                try loader.css.appendSlice(loader.arena, import.closing());
+            },
+        };
+    }
+
+    /// Appends `text`, a part of a sheet whose urls are relative to `dir`,
+    /// with each url written as a path from the root.
+    fn appendRewritten(loader: *Loader, out: *std.ArrayList(u8), dir: []const u8, text: []const u8) InitError!void {
+        const arena = loader.arena;
+        const source = try arena.dupeSentinel(u8, text, 0);
+        var tokens: zui.css.tokenizer.Tokenizer = .init(source);
+        var copied: usize = 0;
+        var pending_function = false;
+        while (true) {
+            const token = tokens.next();
+            if (token.tag == .eof) break;
+            const url: ?struct { loc: zui.css.tokenizer.Token.Loc, value: []const u8 } = switch (token.tag) {
+                .url => url: {
+                    const inner = std.mem.trim(u8, between(token.loc.slice(source), "url(".len, ')'), " \t\n\r\x0c");
+                    break :url .{ .loc = token.loc, .value = inner };
+                },
+                .string => if (pending_function) string: {
+                    const quoted = token.loc.slice(source);
+                    break :string .{ .loc = token.loc, .value = between(quoted, 1, quoted[0]) };
+                } else null,
+                else => null,
+            };
+            switch (token.tag) {
+                .function => {
+                    const name = token.loc.slice(source);
+                    pending_function = std.ascii.eqlIgnoreCase(name, "url(") or std.ascii.eqlIgnoreCase(name, "src(");
+                },
+                .whitespace => {},
+                else => pending_function = false,
+            }
+            const found = url orelse continue;
+            try out.appendSlice(arena, source[copied..found.loc.start]);
+            copied = found.loc.end;
+            const resolved = try loader.resolve(dir, found.value);
+            switch (resolved) {
+                .path => |path| {
+                    if (isFont(path)) try loader.fonts.append(arena, path);
+                    if (token.tag == .url) try out.print(arena, "url(\"{s}\")", .{path}) else try out.print(arena, "\"{s}\"", .{path});
+                },
+                .kept => try out.appendSlice(arena, found.loc.slice(source)),
+                // A font that does not load leaves the text in a fallback
+                // font, as a browser does (css-fonts-4 §src-desc), so the
+                // test runs with that fallback.
+                .missing => |what| if (isFont(what)) {
+                    try out.appendSlice(arena, found.loc.slice(source));
+                } else {
+                    loader.block(.resource, what);
+                    try out.appendSlice(arena, found.loc.slice(source));
+                },
+                .remote => |what| {
+                    loader.block(.resource, what);
+                    try out.appendSlice(arena, found.loc.slice(source));
+                },
+            }
+        }
+        try out.appendSlice(arena, source[copied..]);
+    }
+
+    const Resolved = union(enum) {
+        /// A file of the checkout, as a path from its root.
+        path: []const u8,
+        /// A url that stays as written: a `data:` url, a fragment, or none.
+        kept,
+        /// A file that is not in the checkout.
+        missing: []const u8,
+        /// A url with a scheme a file has not, as a server's.
+        remote: []const u8,
+    };
+
+    fn resolve(loader: *Loader, dir: []const u8, href: []const u8) InitError!Resolved {
+        const url = std.mem.trim(u8, href, " \t\n\r\x0c");
+        if (url.len == 0 or url[0] == '#') return .kept;
+        if (std.ascii.startsWithIgnoreCase(url, "data:")) return .kept;
+        if (hasScheme(url)) return .{ .remote = url };
+        const path = try loader.resolvePath(dir, url);
+        if (std.mem.startsWith(u8, path, "..")) return .{ .missing = url };
+        loader.root.access(loader.io, path, .{}) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            else => return .{ .missing = path },
+        };
+        return .{ .path = path };
+    }
+
+    /// The path from the root of the url `href`, relative to `dir`, with
+    /// its query and fragment cut off and its `%XX` escapes decoded.
+    fn resolvePath(loader: *Loader, dir: []const u8, href: []const u8) Allocator.Error![]const u8 {
+        var url = std.mem.trim(u8, href, " \t\n\r\x0c");
+        if (std.mem.findAny(u8, url, "?#")) |cut| url = url[0..cut];
+        const decoded = try loader.arena.dupe(u8, url);
+        const resolved = try std.Io.Dir.path.resolveAllocPosix(loader.arena, &.{ "/", dir, std.Uri.percentDecodeInPlace(decoded) });
+        return std.mem.trimStart(u8, resolved, "/");
+    }
+};
+
+fn isCssType(kind: []const u8) bool {
+    const trimmed = std.mem.trim(u8, kind, " \t\n\r");
+    return trimmed.len == 0 or std.ascii.eqlIgnoreCase(trimmed, "text/css");
+}
+
+fn hasScheme(url: []const u8) bool {
+    const colon = std.mem.findScalar(u8, url, ':') orelse return false;
+    if (colon == 0 or !std.ascii.isAlphabetic(url[0])) return false;
+    for (url[1..colon]) |c| if (!std.ascii.isAlphanumeric(c) and c != '+' and c != '-' and c != '.') return false;
+    return true;
+}
+
+/// What `text`, a token, holds after the `open_len` bytes it opens with and
+/// before the `close` it ends with, which a token that the sheet's end cuts
+/// off lacks (CSS Syntax Level 3 §4.3.5 and §4.3.6).
+fn between(text: []const u8, open_len: usize, close: u8) []const u8 {
+    const inside = text[@min(open_len, text.len)..];
+    return if (inside.len != 0 and inside[inside.len - 1] == close) inside[0 .. inside.len - 1] else inside;
+}
+
+fn isFont(path: []const u8) bool {
+    const extension = std.Io.Dir.path.extension(path);
+    inline for (.{ ".ttf", ".otf", ".woff", ".woff2", ".ttc" }) |font| {
+        if (std.ascii.eqlIgnoreCase(extension, font)) return true;
+    }
+    return false;
+}

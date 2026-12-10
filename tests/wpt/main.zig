@@ -1,0 +1,708 @@
+//! The program behind `zig build wpt`, in three modes:
+//!
+//!     wpt run <root> <out> <record> <flaky> [--quick] [--gains <file>] [--jobs <n>]
+//!     wpt worker <root> <test>...
+//!     wpt draw <root> <page> <out.png> [<root of the page>]
+//!
+//! `run` finds the reference tests under `css/` of the checkout at
+//! `<root>` by the manifest's rules (`manifest.zig`), runs them in worker
+//! processes, writes `results.tsv` and `summary.md` to `<out>`, and fails
+//! naming each test that `<record>` lists as passing and that did not pass.
+//! `--quick` runs only the recorded tests. `--gains` writes to `<file>` the
+//! record with each new pass added, leaving out the tests `<flaky>` lists.
+//!
+//! A worker runs the tests it is given in order and prints one line for
+//! each as it finishes, so that when a test crashes zui or hangs, the
+//! driver knows which, counts it as a failure with that cause, and starts
+//! a worker for the rest. `draw` writes zui's picture of one page.
+//!
+//! The driver's workers follow `std.process.run` in std/process.zig, which
+//! spawns a child and reads its output with a `MultiReader`, and its
+//! report follows `tests/reftest/main.zig`'s.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const zui = @import("zui");
+const NativeText = @import("text");
+const Document = @import("Document.zig");
+const html = @import("html.zig");
+const xhtml = @import("xhtml.zig");
+const manifest = @import("manifest.zig");
+const run_test = @import("run.zig");
+
+/// The software renderer and the native text stack, as the reference
+/// harness of `tests/reftest/` draws with.
+const Backend = struct {
+    pub const Renderer = zui.software.Renderer;
+    pub const Text = NativeText;
+};
+
+const Renderer = run_test.Renderer(Backend);
+
+/// How many tests one worker is given at a time.
+const batch_size = 16;
+
+/// How long a worker may print nothing before the test it runs counts as
+/// hung.
+const test_timeout_seconds = 30;
+
+pub fn main(init: std.process.Init) !void {
+    const gpa = init.gpa;
+    const io = init.io;
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len < 3) usage(args[0]);
+    const cwd = Io.Dir.cwd();
+    // `draw` takes a root of its own after its page and picture, for a
+    // page outside the checkout, such as a probe's.
+    const root_path = if (std.mem.eql(u8, args[1], "draw") and args.len == 6) args[5] else args[2];
+    var root = cwd.openDir(io, root_path, .{}) catch |err|
+        std.process.fatal("cannot open the checkout of web-platform-tests at {s}: {t}; tests/wpt/fetch.sh makes it", .{ root_path, err });
+    defer root.close(io);
+    if (std.mem.eql(u8, args[1], "worker")) return worker(gpa, io, root, args[3..]);
+    if (std.mem.eql(u8, args[1], "draw")) {
+        if (args.len != 5 and args.len != 6) usage(args[0]);
+        return draw(gpa, io, root, args[3], args[4]);
+    }
+    if (std.mem.eql(u8, args[1], "run")) {
+        if (args.len < 6) usage(args[0]);
+        var options: Options = .{ .root_path = args[2], .out_path = args[3], .record_path = args[4], .flaky_path = args[5] };
+        var i: usize = 6;
+        while (i < args.len) : (i += 1) {
+            if (std.mem.eql(u8, args[i], "--quick")) {
+                options.is_quick = true;
+            } else if (std.mem.eql(u8, args[i], "--gains") and i + 1 < args.len) {
+                i += 1;
+                options.gains_path = args[i];
+            } else if (std.mem.eql(u8, args[i], "--jobs") and i + 1 < args.len) {
+                i += 1;
+                options.jobs = std.fmt.parseInt(u32, args[i], 10) catch usage(args[0]);
+            } else usage(args[0]);
+        }
+        options.self_path = try std.process.executablePathAlloc(io, init.arena.allocator());
+        return driver(gpa, io, root, options);
+    }
+    usage(args[0]);
+}
+
+fn usage(name: []const u8) noreturn {
+    std.process.fatal(
+        \\usage: {s} run <root> <out> <record> <flaky> [--quick] [--gains <file>] [--jobs <n>]
+        \\       {s} worker <root> <test>...
+        \\       {s} draw <root> <page> <out.png> [<root of the page>]
+    , .{ name, name, name });
+}
+
+/// Reads a page into a document by its extension.
+fn load(gpa: Allocator, path: []const u8, bytes: []const u8, why: *[]const u8) run_test.LoadError!Document {
+    const extension = std.Io.Dir.path.extension(path);
+    if (std.ascii.eqlIgnoreCase(extension, ".html") or std.ascii.eqlIgnoreCase(extension, ".htm")) return html.parse(gpa, bytes);
+    var failure: xhtml.Failure = undefined;
+    return xhtml.parse(gpa, bytes, &failure) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.MalformedXml => {
+            why.* = @tagName(failure.code);
+            return error.Malformed;
+        },
+    };
+}
+
+/// The text options of every window: the machine's fonts, which a page
+/// names as a browser's, with Ahem added to each window by `run.zig`.
+const text_options: zui.text.System(NativeText).Options = .{};
+
+fn worker(gpa: Allocator, io: Io, root: Io.Dir, tests: []const []const u8) !void {
+    var renderer: Renderer = try .init(gpa, io, root, load, text_options);
+    defer renderer.deinit();
+    var buffer: [4096]u8 = undefined;
+    var stdout = Io.File.stdout().writer(io, &buffer);
+    const out = &stdout.interface;
+    for (tests) |path| {
+        if (manifest.isPrint(path)) {
+            try out.print("{s}\tpaged\tprint\t\n", .{path});
+            try out.flush();
+            continue;
+        }
+        var report: run_test.Report = .{ .gpa = gpa };
+        defer report.deinit();
+        const outcome = try renderer.runTest(path, &report);
+        defer outcome.deinit(gpa);
+        try out.print("{s}\t", .{path});
+        switch (outcome) {
+            .pass => try out.writeAll("pass\t"),
+            .fail => |failure| try out.print("fail\t{s} {t} {s}: {f}", .{ failure.left, failure.relation, failure.right, failure.difference }),
+            .not_run => |blocker| try out.print("{t}\t{s}", .{ blocker.reason, sanitized(blocker.detail) }),
+        }
+        try out.writeAll("\t");
+        for (report.causes.items, 0..) |cause, i| {
+            if (i != 0) try out.writeAll("|");
+            try out.writeAll(sanitized(cause));
+        }
+        try out.writeAll("\n");
+        try out.flush();
+    }
+}
+
+/// `text` when it is printable UTF-8 with no `|`, which a worker's line
+/// splits its causes on, and a placeholder otherwise, as the lexeme of a
+/// sheet in UTF-16 is.
+fn sanitized(text: []const u8) []const u8 {
+    if (!std.unicode.utf8ValidateSlice(text)) return "(unprintable)";
+    for (text) |c| if (c < 0x20 or c == 0x7f or c == '|') return "(unprintable)";
+    return text;
+}
+
+fn draw(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, out_path: []const u8) !void {
+    var renderer: Renderer = try .init(gpa, io, root, load, text_options);
+    defer renderer.deinit();
+    const drawn = try renderer.draw(path, null);
+    switch (drawn) {
+        .not_run => |blocker| std.process.fatal("{s} is not run: {t} {s}", .{ path, blocker.reason, blocker.detail }),
+        .picture => |picture| {
+            const dir_path = std.Io.Dir.path.dirname(out_path) orelse ".";
+            var dir = try Io.Dir.cwd().createDirPathOpen(io, dir_path, .{});
+            defer dir.close(io);
+            try zui.image.writePngFile(gpa, io, dir, std.Io.Dir.path.basename(out_path), picture.width, picture.height, picture.pixels);
+        },
+    }
+}
+
+const Options = struct {
+    root_path: []const u8,
+    out_path: []const u8,
+    record_path: []const u8,
+    flaky_path: []const u8,
+    gains_path: ?[]const u8 = null,
+    is_quick: bool = false,
+    jobs: u32 = 0,
+    self_path: []const u8 = "",
+};
+
+/// What became of one test, as its worker printed it.
+const Result = struct {
+    status: []const u8 = "",
+    detail: []const u8 = "",
+    causes: []const u8 = "",
+
+    fn isPass(result: Result) bool {
+        return std.mem.eql(u8, result.status, "pass");
+    }
+
+    fn isFail(result: Result) bool {
+        return std.mem.eql(u8, result.status, "fail") or std.mem.eql(u8, result.status, "crash") or std.mem.eql(u8, result.status, "timeout");
+    }
+};
+
+/// What the driver's tasks share.
+const Shared = struct {
+    gpa: Allocator,
+    io: Io,
+    options: *const Options,
+    tests: []const []const u8,
+    results: []Result,
+    /// The next test no task took yet.
+    next: usize = 0,
+    done: usize = 0,
+    mutex: Io.Mutex = .init,
+    /// Holds what results point at.
+    arena: std.heap.ArenaAllocator,
+
+    fn take(shared: *Shared) ?[2]usize {
+        shared.mutex.lockUncancelable(shared.io);
+        defer shared.mutex.unlock(shared.io);
+        if (shared.next == shared.tests.len) return null;
+        const start = shared.next;
+        shared.next = @min(start + batch_size, shared.tests.len);
+        return .{ start, shared.next };
+    }
+
+    fn record(shared: *Shared, index: usize, status: []const u8, detail: []const u8, causes: []const u8) Allocator.Error!void {
+        shared.mutex.lockUncancelable(shared.io);
+        defer shared.mutex.unlock(shared.io);
+        const arena = shared.arena.allocator();
+        shared.results[index] = .{
+            .status = try arena.dupe(u8, status),
+            .detail = try arena.dupe(u8, detail),
+            .causes = try arena.dupe(u8, causes),
+        };
+        shared.done += 1;
+    }
+};
+
+fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const start = Io.Clock.awake.now(io);
+
+    const cwd = Io.Dir.cwd();
+    const record = try readList(arena, io, cwd, options.record_path);
+    const flaky = try readList(arena, io, cwd, options.flaky_path);
+
+    var tests: std.ArrayList([]const u8) = .empty;
+    var other_count: usize = 0;
+    if (options.is_quick) {
+        try tests.appendSlice(arena, record);
+    } else {
+        other_count = try discover(arena, gpa, io, root, &tests);
+    }
+    std.mem.sort([]const u8, tests.items, {}, lessThan);
+    const discovered = Io.Clock.awake.now(io);
+
+    const results = try arena.alloc(Result, tests.items.len);
+    @memset(results, .{});
+    var shared: Shared = .{
+        .gpa = gpa,
+        .io = io,
+        .options = &options,
+        .tests = tests.items,
+        .results = results,
+        .arena = .init(gpa),
+    };
+    defer shared.arena.deinit();
+    const jobs = if (options.jobs != 0) options.jobs else @as(u32, @intCast(std.Thread.getCpuCount() catch 1));
+    var group: Io.Group = .init;
+    for (0..jobs) |_| try group.concurrent(io, workerTask, .{&shared});
+    try group.await(io);
+    const finished = Io.Clock.awake.now(io);
+
+    // The report.
+    var out_dir = try cwd.createDirPathOpen(io, options.out_path, .{});
+    defer out_dir.close(io);
+    var tsv: Io.Writer.Allocating = .init(gpa);
+    defer tsv.deinit();
+    for (tests.items, results) |path, result| {
+        try tsv.writer.print("{s}\t{s}\t{s}\t{s}\n", .{ path, result.status, result.detail, result.causes });
+    }
+    try out_dir.writeFile(io, .{ .sub_path = "results.tsv", .data = tsv.written() });
+
+    var summary: Io.Writer.Allocating = .init(gpa);
+    defer summary.deinit();
+    try writeSummary(&summary.writer, arena, tests.items, results);
+    try out_dir.writeFile(io, .{ .sub_path = "summary.md", .data = summary.written() });
+
+    // The guard.
+    var regressions: std.ArrayList([]const u8) = .empty;
+    var passes: usize = 0;
+    for (tests.items, results) |path, result| {
+        if (result.isPass()) passes += 1;
+        if (!result.isPass() and contains(record, path) and !contains(flaky, path)) try regressions.append(arena, path);
+    }
+    for (record) |path| if (!containsSorted(tests.items, path) and !contains(flaky, path)) try regressions.append(arena, path);
+
+    var buffer: [4096]u8 = undefined;
+    var stdout = Io.File.stdout().writer(io, &buffer);
+    const out = &stdout.interface;
+    try out.print("{d} reference tests run{s} in {d}s ({d}s to find them, {d} other tests skipped), {d} passed, {d} recorded\n", .{
+        tests.items.len,
+        if (options.is_quick) " (the recorded passes alone)" else "",
+        start.durationTo(finished).toSeconds(),
+        start.durationTo(discovered).toSeconds(),
+        other_count,
+        passes,
+        record.len,
+    });
+    try out.print("results in {s}/results.tsv and {s}/summary.md\n", .{ options.out_path, options.out_path });
+
+    if (options.gains_path) |gains_path| {
+        var next: std.ArrayList([]const u8) = .empty;
+        for (record) |path| if (!contains(flaky, path)) try next.append(arena, path);
+        for (tests.items, results) |path, result| {
+            if (result.isPass() and !contains(record, path) and !contains(flaky, path)) try next.append(arena, path);
+        }
+        std.mem.sort([]const u8, next.items, {}, lessThan);
+        var written: Io.Writer.Allocating = .init(gpa);
+        defer written.deinit();
+        try written.writer.writeAll(record_header);
+        for (next.items) |path| try written.writer.print("{s}\n", .{path});
+        try cwd.writeFile(io, .{ .sub_path = gains_path, .data = written.written() });
+        try out.print("recorded {d} passes, {d} of them new\n", .{ next.items.len, next.items.len - (record.len -| countIn(record, flaky)) });
+        try out.flush();
+        return;
+    }
+    if (regressions.items.len != 0) {
+        try out.print("{d} recorded passes no longer pass:\n", .{regressions.items.len});
+        for (regressions.items) |path| {
+            const index = indexSorted(tests.items, path);
+            const result: Result = if (index) |i| results[i] else .{ .status = "not found" };
+            try out.print("  {s}: {s} {s}\n", .{ path, result.status, result.detail });
+        }
+        try out.flush();
+        std.process.exit(1);
+    }
+    try out.flush();
+}
+
+/// The first line of the record and of the list of flaky tests.
+const record_header = "# The CSS reference tests of web-platform-tests that zui passes, which `zig build wpt` checks. `zig build wpt -Dwpt-gains` adds new passes.\n";
+
+/// Reads a list of paths, one a line, skipping `#` comments and blank
+/// lines. A missing file is an empty list.
+fn readList(arena: Allocator, io: Io, dir: Io.Dir, path: []const u8) ![]const []const u8 {
+    const bytes = dir.readFileAlloc(io, path, arena, .limited(64 << 20)) catch |err| switch (err) {
+        error.FileNotFound => return &.{},
+        else => return err,
+    };
+    var list: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, bytes, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw[0 .. std.mem.findScalar(u8, raw, '#') orelse raw.len], " \t\r");
+        if (line.len != 0) try list.append(arena, line);
+    }
+    std.mem.sort([]const u8, list.items, {}, lessThan);
+    return list.items;
+}
+
+fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
+}
+
+fn contains(sorted: []const []const u8, path: []const u8) bool {
+    return containsSorted(sorted, path);
+}
+
+fn containsSorted(sorted: []const []const u8, path: []const u8) bool {
+    return indexSorted(sorted, path) != null;
+}
+
+fn indexSorted(sorted: []const []const u8, path: []const u8) ?usize {
+    return std.sort.binarySearch([]const u8, sorted, path, struct {
+        fn order(key: []const u8, item: []const u8) std.math.Order {
+            return std.mem.order(u8, key, item);
+        }
+    }.order);
+}
+
+fn countIn(list: []const []const u8, other: []const []const u8) usize {
+    var count: usize = 0;
+    for (list) |path| {
+        if (contains(other, path)) count += 1;
+    }
+    return count;
+}
+
+/// Appends to `tests` the path of each reference test under `css/` of
+/// `root`, and returns how many other tests it passed over.
+fn discover(arena: Allocator, gpa: Allocator, io: Io, root: Io.Dir, tests: *std.ArrayList([]const u8)) !usize {
+    var css = try root.openDir(io, "css", .{ .iterate = true });
+    defer css.close(io);
+    var walker = try css.walk(gpa);
+    defer walker.deinit(io);
+    var other: usize = 0;
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        const path = try arena.print("css/{s}", .{entry.path});
+        switch (manifest.byName(path)) {
+            .none => continue,
+            .other => {
+                other += 1;
+                continue;
+            },
+            .page => {},
+        }
+        const bytes = try entry.dir.readFileAlloc(io, entry.basename, gpa, .limited(16 << 20));
+        defer gpa.free(bytes);
+        var why: []const u8 = "";
+        var document = load(gpa, path, bytes, &why) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Unsupported => continue,
+            // An XML page the reader refuses is a reference test when its
+            // bytes link a reference, which the run then reports as such.
+            error.Malformed => {
+                if (std.mem.find(u8, bytes, "match\"") != null or std.mem.find(u8, bytes, "match'") != null) try tests.append(arena, path);
+                continue;
+            },
+        };
+        defer document.deinit(gpa);
+        if (manifest.isReftest(path, &document)) try tests.append(arena, path) else other += 1;
+    }
+    return other;
+}
+
+/// One task of the driver: takes batches of tests and runs each in a
+/// worker process until none are left.
+fn workerTask(shared: *Shared) Io.Cancelable!void {
+    while (shared.take()) |range| {
+        var first = range[0];
+        while (first < range[1]) {
+            first = runBatch(shared, first, range[1]) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                else => fail: {
+                    // The worker could not start or its output not be
+                    // read: the test it was on counts as a crash.
+                    shared.record(first, "crash", @errorName(err), "") catch return;
+                    break :fail first + 1;
+                },
+            };
+        }
+    }
+}
+
+/// Runs the tests from `first` up to `stop` in one worker, records each it
+/// reports, and returns the index of the first it did not. A worker that
+/// ends early or hangs makes the test it was on a crash or a timeout.
+fn runBatch(shared: *Shared, first: usize, stop: usize) !usize {
+    const gpa = shared.gpa;
+    const io = shared.io;
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(gpa);
+    try argv.appendSlice(gpa, &.{ shared.options.self_path, "worker", shared.options.root_path });
+    try argv.appendSlice(gpa, shared.tests[first..stop]);
+
+    var child = try std.process.spawn(io, .{
+        .argv = argv.items,
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .pipe,
+    });
+    defer child.kill(io);
+
+    var multi_reader_buffer: Io.File.MultiReader.Buffer(2) = undefined;
+    var multi_reader: Io.File.MultiReader = undefined;
+    multi_reader.init(gpa, io, multi_reader_buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
+    defer multi_reader.deinit();
+    const stdout = multi_reader.reader(0);
+    const stderr = multi_reader.reader(1);
+
+    var next = first;
+    const timeout: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(test_timeout_seconds), .clock = .awake } };
+    var is_timeout = false;
+    while (true) {
+        multi_reader.fill(256, timeout) catch |err| switch (err) {
+            error.EndOfStream => break,
+            error.Timeout => {
+                is_timeout = true;
+                break;
+            },
+            else => |e| return e,
+        };
+        while (std.mem.findScalar(u8, stdout.buffered(), '\n')) |end| {
+            const line = stdout.buffered()[0..end];
+            try takeLine(shared, &next, stop, line);
+            stdout.toss(end + 1);
+            // What a worker wrote to stderr before a test finished belongs
+            // to that test, so stderr holds the next test's alone.
+            stderr.tossBuffered();
+        }
+        // A trace that runs on keeps its first part, where the panic is.
+        const kept = stderr.buffered();
+        if (kept.len > 64 << 10) stderr.toss(kept.len - (64 << 10));
+    }
+    if (next == stop) return stop;
+    const reason = if (is_timeout) "" else try crashReason(shared.arena.allocator(), stderr.buffered());
+    try shared.record(next, if (is_timeout) "timeout" else "crash", reason, "");
+    return next + 1;
+}
+
+/// The names a fault takes in what std's handler prints, as
+/// `handleSegfaultPosix` of std/debug.zig names a signal.
+const fault_names = [_][]const u8{
+    "Segmentation fault", "General protection exception", "Illegal instruction", "Bus error", "Arithmetic exception",
+};
+
+/// The panic or fault in `text`, what a crashed worker wrote to stderr,
+/// with the first place in zui's source its trace names, as one line.
+fn crashReason(arena: Allocator, text: []const u8) ![]const u8 {
+    const message = message: {
+        if (std.mem.find(u8, text, "panic: ")) |at| break :message text[at + "panic: ".len ..];
+        for (fault_names) |name| if (std.mem.find(u8, text, name)) |at| break :message text[at..];
+        return lastLine(text);
+    };
+    const first_line = message[0 .. std.mem.findScalar(u8, message, '\n') orelse message.len];
+    // A fault's address differs from run to run.
+    const message_line = first_line[0 .. std.mem.find(u8, first_line, " at address ") orelse first_line.len];
+    // The first frame under src/ of the repository, as `src/file.zig:line`,
+    // or else under tests/wpt/, the loader's own.
+    var place: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, message, '\n');
+    while (lines.next()) |line| {
+        const at = std.mem.find(u8, line, "/src/") orelse std.mem.find(u8, line, "/tests/wpt/") orelse continue;
+        const rest = line[at + 1 ..];
+        const first_colon = std.mem.findScalar(u8, rest, ':') orelse continue;
+        const second_colon = std.mem.findScalarPos(u8, rest, first_colon + 1, ':') orelse continue;
+        place = rest[0..second_colon];
+        break;
+    }
+    // Numbers in a message, such as an index, differ from test to test, so
+    // the cause keeps its words alone.
+    var words: std.ArrayList(u8) = .empty;
+    for (message_line[0..@min(message_line.len, 100)]) |c| {
+        if (c == '\t' or c == '|') continue;
+        try words.append(arena, if (std.ascii.isDigit(c)) 'N' else c);
+    }
+    return arena.print("{s} at {s}", .{ words.items, place });
+}
+
+fn takeLine(shared: *Shared, next: *usize, stop: usize, line: []const u8) !void {
+    var fields = std.mem.splitScalar(u8, line, '\t');
+    const path = fields.next() orelse return;
+    const status = fields.next() orelse "";
+    const detail = fields.next() orelse "";
+    const causes = fields.next() orelse "";
+    if (next.* >= stop or !std.mem.eql(u8, shared.tests[next.*], path)) return;
+    try shared.record(next.*, status, detail, causes);
+    next.* += 1;
+}
+
+/// The last line of `text` that is not empty, cut to a length a table
+/// shows.
+fn lastLine(text: []const u8) []const u8 {
+    var lines = std.mem.splitBackwardsScalar(u8, std.mem.trimEnd(u8, text, "\n\r "), '\n');
+    const line = std.mem.trim(u8, lines.next() orelse "", "\r\t ");
+    const clean = line[0..@min(line.len, 120)];
+    return if (std.mem.findAny(u8, clean, "\t|") != null) "(unprintable)" else clean;
+}
+
+/// The outcome classes the summary counts, in its order.
+const columns = [_][]const u8{ "pass", "fail", "crash", "timeout", "script", "element", "paged", "resource", "malformed" };
+
+fn columnOf(status: []const u8) usize {
+    for (columns, 0..) |column, i| if (std.mem.eql(u8, column, status)) return i;
+    return columns.len - 1;
+}
+
+/// The specification a test belongs to: its directory under `css/`.
+fn specOf(path: []const u8) []const u8 {
+    const rest = path["css/".len..];
+    return rest[0 .. std.mem.findScalar(u8, rest, '/') orelse rest.len];
+}
+
+/// Writes the table of outcomes by specification, the totals, the reasons
+/// tests do not run, and the most common causes in each specification that
+/// fails.
+fn writeSummary(w: *Io.Writer, arena: Allocator, tests: []const []const u8, results: []const Result) !void {
+    const Counts = [columns.len]usize;
+    var by_spec: std.array_hash_map.String(Counts) = .empty;
+    var totals: Counts = @splat(0);
+    for (tests, results) |path, result| {
+        const entry = try by_spec.getOrPut(arena, specOf(path));
+        if (!entry.found_existing) entry.value_ptr.* = @splat(0);
+        const column = columnOf(result.status);
+        entry.value_ptr[column] += 1;
+        totals[column] += 1;
+    }
+    const keys = try arena.dupe([]const u8, by_spec.keys());
+    std.mem.sort([]const u8, keys, {}, lessThan);
+
+    try w.writeAll("| specification | tests | run | pass | fail | crash | timeout | script | element | paged | resource | malformed |\n");
+    try w.writeAll("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    for (keys) |spec| {
+        const counts = by_spec.get(spec).?;
+        try writeRow(w, spec, counts);
+    }
+    try writeRow(w, "**total**", totals);
+
+    // The details of the tests that do not run, by reason.
+    try w.writeAll("\n## Why tests do not run\n\n");
+    for (columns[4..]) |reason| {
+        var details: std.array_hash_map.String(usize) = .empty;
+        for (results) |result| {
+            if (!std.mem.eql(u8, result.status, reason)) continue;
+            const key = if (std.mem.eql(u8, reason, "resource")) topOf(result.detail) else result.detail;
+            const entry = try details.getOrPut(arena, key);
+            if (!entry.found_existing) entry.value_ptr.* = 0;
+            entry.value_ptr.* += 1;
+        }
+        if (details.count() == 0) continue;
+        try w.print("- **{s}**: ", .{reason});
+        try writeTop(w, arena, &details, 12);
+        try w.writeAll("\n");
+    }
+
+    // The causes of failures in the specifications with the most failures.
+    try w.writeAll("\n## Causes of failure by specification\n\n");
+    try w.writeAll("A cause is what the loader's recovery cut out of a failing test's sheet because zui's parser refused it (`unknown_property`, `unknown_pseudo_class` and so on), or a declaration zui's cascade passed over (`skipped property`, `skipped value`), less the properties of counters, lists and `content`, which zui reads outside the cascade. A crash or a timeout counts as a cause of its own. A failure with none is one zui read in full and drew otherwise.\n\n");
+    const Ranked = struct { spec: []const u8, fails: usize };
+    var ranked: std.ArrayList(Ranked) = .empty;
+    for (keys) |spec| {
+        const counts = by_spec.get(spec).?;
+        const fails = counts[1] + counts[2] + counts[3];
+        if (fails != 0) try ranked.append(arena, .{ .spec = spec, .fails = fails });
+    }
+    std.mem.sort(Ranked, ranked.items, {}, struct {
+        fn more(_: void, a: Ranked, b: Ranked) bool {
+            return a.fails > b.fails or (a.fails == b.fails and std.mem.lessThan(u8, a.spec, b.spec));
+        }
+    }.more);
+    for (ranked.items) |entry| {
+        var causes: std.array_hash_map.String(usize) = .empty;
+        var examples: std.array_hash_map.String([]const u8) = .empty;
+        var none: usize = 0;
+        var none_example: []const u8 = "";
+        for (tests, results) |path, result| {
+            if (!result.isFail() or !std.mem.eql(u8, specOf(path), entry.spec)) continue;
+            if (!std.mem.eql(u8, result.status, "fail")) {
+                const cause = try arena.print("{s} {s}", .{ result.status, result.detail });
+                const counted = try causes.getOrPut(arena, cause);
+                if (!counted.found_existing) counted.value_ptr.* = 0;
+                counted.value_ptr.* += 1;
+                const example = try examples.getOrPut(arena, cause);
+                if (!example.found_existing) example.value_ptr.* = path;
+                continue;
+            }
+            if (result.causes.len == 0) {
+                none += 1;
+                if (none_example.len == 0) none_example = path;
+                continue;
+            }
+            var it = std.mem.splitScalar(u8, result.causes, '|');
+            while (it.next()) |cause| {
+                const counted = try causes.getOrPut(arena, cause);
+                if (!counted.found_existing) counted.value_ptr.* = 0;
+                counted.value_ptr.* += 1;
+                const example = try examples.getOrPut(arena, cause);
+                if (!example.found_existing) example.value_ptr.* = path;
+            }
+        }
+        try w.print("### {s}: {d} failed\n\n", .{ entry.spec, entry.fails });
+        if (none != 0) try w.print("- no cause read: {d}, such as `{s}`\n", .{ none, none_example });
+        const sorted = try sortedCounts(arena, &causes);
+        for (sorted[0..@min(sorted.len, 8)]) |item| {
+            try w.print("- {s}: {d}, such as `{s}`\n", .{ item.key, item.count, examples.get(item.key).? });
+        }
+        try w.writeAll("\n");
+    }
+}
+
+fn writeRow(w: *Io.Writer, name: []const u8, counts: [columns.len]usize) !void {
+    var total: usize = 0;
+    for (counts) |count| total += count;
+    const run = counts[0] + counts[1] + counts[2] + counts[3];
+    try w.print("| {s} | {d} | {d} |", .{ name, total, run });
+    for (counts) |count| try w.print(" {d} |", .{count});
+    try w.writeAll("\n");
+}
+
+/// The first two parts of a resource's path, which group what a test could
+/// not load.
+fn topOf(detail: []const u8) []const u8 {
+    const first = std.mem.findScalar(u8, detail, '/') orelse return detail;
+    const second = std.mem.findScalarPos(u8, detail, first + 1, '/') orelse return detail;
+    return detail[0..second];
+}
+
+const Count = struct { key: []const u8, count: usize };
+
+fn sortedCounts(arena: Allocator, map: *const std.array_hash_map.String(usize)) ![]Count {
+    const list = try arena.alloc(Count, map.count());
+    for (list, map.keys(), map.values()) |*item, key, count| item.* = .{ .key = key, .count = count };
+    std.mem.sort(Count, list, {}, struct {
+        fn more(_: void, a: Count, b: Count) bool {
+            return a.count > b.count or (a.count == b.count and std.mem.lessThan(u8, a.key, b.key));
+        }
+    }.more);
+    return list;
+}
+
+fn writeTop(w: *Io.Writer, arena: Allocator, map: *const std.array_hash_map.String(usize), limit: usize) !void {
+    const sorted = try sortedCounts(arena, map);
+    for (sorted[0..@min(sorted.len, limit)], 0..) |item, i| {
+        if (i != 0) try w.writeAll(", ");
+        try w.print("{s} {d}", .{ if (item.key.len == 0) "(none)" else item.key, item.count });
+    }
+    if (sorted.len > limit) try w.print(", and {d} more", .{sorted.len - limit});
+}
+
+test {
+    _ = manifest;
+}
