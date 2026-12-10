@@ -1107,7 +1107,9 @@ fn buildParagraph(
 
     const opportunities = &paragraphs.opportunities;
     opportunities.clearRetainingCapacity();
-    try line_break.opportunities(own_gpa, shaped.text.items, opportunities);
+    if (kept.floats.items.len == 0) {
+        try line_break.opportunities(own_gpa, shaped.text.items, opportunities);
+    } else try floatOpportunities(own_gpa, shaped, opportunities);
     if (tape.spacings != null) try tailorBreaks(tape, paragraphs, p);
     var builder: inline_layout.Builder = .{
         .shaped = shaped,
@@ -1253,6 +1255,43 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, shape
         try transform.append(gpa, &shaped.text, tape.textBytes(run), value.text_transform);
     }
     shaped.units.items[shaped.units.items.len - 1].text_end = @intCast(shaped.text.items.len);
+}
+
+/// Appends the places where a line of a paragraph whose runs hold a float
+/// may break, as `line_break.opportunities` finds them in its text with the
+/// placeholder of each float left out, since out-of-flow elements
+/// introduce no soft wrap opportunity (css-text-3 §5.1): a float at the
+/// start of a paragraph leaves no place to break before the first word.
+/// A place where a float stood comes after it, so that the float stays on
+/// the line before, where a line that ends there places it. `shaped`
+/// holds the text and the units. Out of line, as few paragraphs hold a
+/// float.
+noinline fn floatOpportunities(gpa: Allocator, shaped: *const inline_layout.Shaped, out: *std.ArrayList(line_break.Break)) Allocator.Error!void {
+    const text_bytes = shaped.text.items;
+    var flowing: std.ArrayList(u8) = .empty;
+    defer flowing.deinit(gpa);
+    // The offset in `flowing` where each float stood, and the bytes of the
+    // floats there and before it.
+    var holes: std.ArrayList([2]u32) = .empty;
+    defer holes.deinit(gpa);
+    var from: u32 = 0;
+    var removed: u32 = 0;
+    for (shaped.units.items) |unit| {
+        if (unit.float == .none) continue;
+        try flowing.appendSlice(gpa, text_bytes[from..unit.text_start]);
+        removed += unit.text_end - unit.text_start;
+        try holes.append(gpa, .{ @intCast(flowing.items.len), removed });
+        from = unit.text_end;
+    }
+    try flowing.appendSlice(gpa, text_bytes[from..]);
+    const first = out.items.len;
+    try line_break.opportunities(gpa, flowing.items, out);
+    var hole: usize = 0;
+    var shift: u32 = 0;
+    for (out.items[first..]) |*opportunity| {
+        while (hole < holes.items.len and holes.items[hole][0] <= opportunity.offset) : (hole += 1) shift = holes.items[hole][1];
+        opportunity.offset += shift;
+    }
 }
 
 /// Applies to the places a line of paragraph `p` may break what each of

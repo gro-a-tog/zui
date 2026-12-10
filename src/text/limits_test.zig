@@ -283,3 +283,62 @@ test "only the rows of a text that a fallback face draws in grow (CSS 2.2 §10.8
     // "aaa" and "aaa".
     try testing.expectEqualSlices(f32, &.{ 16, 16, 16, 16, 36, 36, 36, 36, 36, 36 }, bottoms.items);
 }
+
+/// A paragraph 160 wide that a float 100 wide and 8 tall starts, then
+/// "aaaaaaaaaaaa bb", whose first word is 96 wide: too wide for the 60
+/// beside the float. The paragraph is element 1, the float element 2.
+const FloatFirst = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *FloatFirst, ui: *Ui, _: Props) !void {
+        const outer = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 160 } });
+        defer ui.close(outer);
+        const p = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(p);
+        ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 100 }, .height = .{ .fixed = 8 } }));
+        ui.write("aaaaaaaaaaaa bb", .{ .size = 16 });
+    }
+};
+
+test "a float at the start of a paragraph brings no break before its first word (css-text-3 §5.1)" {
+    var window = try open(FloatFirst, .{}, null);
+    defer window.deinit();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    // The first word moves down past the float, to 8, as CSS 2.2 §9.5
+    // moves a line with no room for its content, and no empty row of 16
+    // stands beside the float before it.
+    for (records) |record| {
+        if (record.kind != .glyph) continue;
+        try testing.expectEqual(8, record.rect.y);
+        break;
+    } else return error.TestExpectedGlyph;
+}
+
+/// A paragraph 100 wide of "x " and an inline-block that holds
+/// "aaa bbb ccc ddd", 120 wide. The inline-block is element 4 and its text
+/// element 5.
+const InlineBlock = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *InlineBlock, ui: *Ui, _: Props) !void {
+        const outer = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 100 } });
+        defer ui.close(outer);
+        const p = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(p);
+        ui.write("x ", .{ .size = 16 });
+        const block = ui.open(.{ .display = .inline_block });
+        defer ui.close(block);
+        ui.write("aaa bbb ccc ddd", .{ .size = 16 });
+    }
+};
+
+test "an inline-block takes the paragraph's width and a text in it wraps" {
+    var window = try open(InlineBlock, .{}, null);
+    defer window.deinit();
+    // The inline-block takes min(max-content, max(min-content, 100)), 100,
+    // where its text takes the rows "aaa bbb ccc" and "ddd", and it starts
+    // the second line, as it does not fit after "x ".
+    try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 100, .h = 32 }, rectOf(&window, 4));
+    try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 100, .h = 32 }, rectOf(&window, 5));
+}

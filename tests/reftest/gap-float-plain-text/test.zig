@@ -12,5 +12,5 @@ pub fn declare(ui: *zui.Ui) void {
     ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 80 }, .height = .{ .fixed = 50 }, .margin = .{ .right = .{ .fixed = 10 } }, .background = .rgb(0x3b82f6) }));
     ui.write("A text written straight into the box wraps beside the float.", .{ .wrap = .words });
     ui.close(ui.open(.{ .float = .right, .width = .{ .fixed = 220 }, .height = .{ .fixed = 30 }, .background = .rgb(0xf59e0b) }));
-    ui.write("This one goes below the float.", .{});
+    ui.write("This one goes below the float.", .{ .wrap = .none });
 }
