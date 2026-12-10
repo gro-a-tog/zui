@@ -89,6 +89,19 @@ test "the background color is clipped to the border's area with its bottom layer
     try expectPixel(&window, 30, 20, white);
 }
 
+test "the sides beside a side with no style end square" {
+    var window = try open(
+        \\.ringed { box-sizing: border-box; width: 60px; height: 40px; border: 10px solid #0000ff; border-right-style: none; color: transparent; }
+    );
+    defer window.deinit();
+    // Under the diagonal a miter with a right side 10 wide would cut, at
+    // the end of the top side and at the end of the bottom one.
+    try expectPixel(&window, 58, 8, blue);
+    try expectPixel(&window, 58, 31, blue);
+    // The right side itself draws nothing.
+    try expectPixel(&window, 58, 20, white);
+}
+
 test "a double border's area is its two lines, and a side with no style has none" {
     var window = try open(
         \\.ringed { box-sizing: border-box; width: 60px; height: 40px; border: 9px double transparent; border-right-style: none; color: transparent;

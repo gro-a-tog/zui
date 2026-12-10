@@ -3421,7 +3421,9 @@ pub const EffectQuad = struct {
             // layers blend with.
             .background = if ((quad.clip != null and quad.clip.?.isShape()) or quad.is_blended) .transparent else look.background,
             .border_color = if (border_apart or quad.is_imaged) .transparent else look.border_color,
-            .border_widths = if (quad.clip != null) .{} else look.border_widths,
+            // A side of no style is none wide, so the sides beside it end
+            // square and not at a miter.
+            .border_widths = if (quad.clip != null) .{} else borderWidthsOf(look.border_widths, quad.border_styles),
             .corner_radii = look.radius,
         };
         if (quad.clip) |clip| {
@@ -3530,7 +3532,7 @@ fn appendSides(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, effect
         var record: Record = .styledQuad(.{
             .rect = rect,
             .border_color = color,
-            .border_widths = look.border_widths,
+            .border_widths = borderWidthsOf(look.border_widths, effect.border_styles),
             .corner_radii = look.radius,
         }, .{ .top = picked[0], .right = picked[1], .bottom = picked[2], .left = picked[3] });
         record.padding = cornerFlags(owners, index, effect.border_styles, look.radius);
