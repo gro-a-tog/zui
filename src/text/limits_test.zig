@@ -315,6 +315,40 @@ test "a float at the start of a paragraph brings no break before its first word 
     } else return error.TestExpectedGlyph;
 }
 
+/// A paragraph 100 wide, of class `p` for a sheet, that holds a space, a
+/// float at the left 100 wide and 50 tall, a space, a float at the right
+/// 100 wide and 10 tall, a space and an inline-block 100 wide and 40 tall,
+/// as floats-placement-004 of web-platform-tests holds them. The float at
+/// the right is element 6 and the inline-block element 8.
+const SpacedFloats = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *SpacedFloats, ui: *Ui, _: Props) !void {
+        const outer = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 100 } });
+        defer ui.close(outer);
+        const p = ui.openParagraph(.{ .classes = &p_class }, .{});
+        defer ui.closeParagraph(p);
+        ui.write(" ", .{ .size = 16 });
+        ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 } }));
+        ui.write(" ", .{ .size = 16 });
+        ui.close(ui.open(.{ .float = .right, .width = .{ .fixed = 100 }, .height = .{ .fixed = 10 } }));
+        ui.write(" ", .{ .size = 16 });
+        ui.close(ui.open(.{ .display = .inline_block, .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 } }));
+    }
+};
+
+test "a collapsible space after a float at the start of a line goes, as the one before it does (css-text-3 §4.1.1)" {
+    var window = try open(SpacedFloats, .{}, ".p { line-height: 0; white-space: normal }");
+    defer window.deinit();
+    // Every space stands at the start of the first line, with only floats
+    // between them, so the line holds nothing and is no taller than 0. The
+    // float at the right finds no room beside the one at the left and goes
+    // under it, at 50, and the inline-block finds none beside either until
+    // 60.
+    try testing.expectEqual(Rect{ .x = 0, .y = 50, .w = 100, .h = 10 }, rectOf(&window, 6));
+    try testing.expectEqual(Rect{ .x = 0, .y = 60, .w = 100, .h = 40 }, rectOf(&window, 8));
+}
+
 /// A paragraph 100 wide of "x " and an inline-block that holds
 /// "aaa bbb ccc ddd", 120 wide. The inline-block is element 4 and its text
 /// element 5.

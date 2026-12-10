@@ -1240,8 +1240,10 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, shape
     if (value.wrapping.changesText()) {
         // A collapsible space after the paragraph's start or after another
         // goes, the one before it in another run among them (css-text-3
-        // §4.1.1).
-        const before = shaped.text.items;
+        // §4.1.1). A float is out of flow and stands between neither, so
+        // the bytes before are those before the floats just ahead of the
+        // run, as Blink collapses spaces around a float.
+        const before = shaped.text.items[0..flowingEnd(shaped)];
         var state: white_space.State = .{ .is_after_space = before.len == 0 or before[before.len - 1] == ' ' or before[before.len - 1] == '\n' };
         if (value.text_transform.isNone()) {
             try white_space.append(gpa, &shaped.text, tape.textBytes(run), value.wrapping.collapse, &state);
@@ -1255,6 +1257,19 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, shape
         try transform.append(gpa, &shaped.text, tape.textBytes(run), value.text_transform);
     }
     shaped.units.items[shaped.units.items.len - 1].text_end = @intCast(shaped.text.items.len);
+}
+
+/// Where the text of `shaped` ends before the floats that stand just ahead
+/// of its last unit, the run being appended, and before the runs among
+/// them whose spaces all went: the text's end where neither stands there.
+/// Reads back over the units as `std.mem.trimEnd` in std/mem.zig reads
+/// back over the values it drops.
+fn flowingEnd(shaped: *const inline_layout.Shaped) usize {
+    const units = shaped.units.items;
+    var end = shaped.text.items.len;
+    var u = units.len - 1;
+    while (u > 0 and (units[u - 1].float != .none or units[u - 1].text_start == units[u - 1].text_end)) : (u -= 1) end = units[u - 1].text_start;
+    return end;
 }
 
 /// Appends the places where a line of a paragraph whose runs hold a float
