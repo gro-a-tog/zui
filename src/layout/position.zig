@@ -611,6 +611,13 @@ fn findHidden(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
 /// are in flow from where `root` stands: all of them but those out of flow
 /// and their subtrees, `root` itself aside. `root` is the part's first
 /// element, and its own parent.
+///
+/// An element out of flow inside a paragraph stays, with its subtree. The
+/// text system builds a paragraph from the tape and keeps what it knows of
+/// each element inside by its offset there, which layout reads by its
+/// offset in the part, so the part numbers a paragraph's elements as the
+/// tape does. Inside the paragraph, the passes see none of them, and the
+/// element's own part places it afterwards.
 fn gather(scratch: *Scratch, tape: *const Tape, root: u32) Allocator.Error!void {
     const gpa = scratch.gpa;
     const nodes = tape.nodes.slice();
@@ -627,13 +634,19 @@ fn gather(scratch: *Scratch, tape: *const Tape, root: u32) Allocator.Error!void 
     var next_out = std.sort.upperBound(u32, outs, root, orderU32);
     var i = root;
     var kept: u32 = 0;
+    // The end of the paragraph the walk is inside.
+    var paragraph_end: u32 = 0;
     while (i < ends[root]) {
         if (next_out < outs.len and outs[next_out] == i) {
-            const stop = ends[i];
-            while (i < stop) : (i += 1) before[i] = kept;
-            while (next_out < outs.len and outs[next_out] < stop) next_out += 1;
-            continue;
+            next_out += 1;
+            if (i >= paragraph_end) {
+                const stop = ends[i];
+                while (i < stop) : (i += 1) before[i] = kept;
+                while (next_out < outs.len and outs[next_out] < stop) next_out += 1;
+                continue;
+            }
         }
+        if (i >= paragraph_end and isParagraphBox(tape, i)) paragraph_end = ends[i];
         before[i] = kept;
         try scratch.part_nodes.append(gpa, i);
         kept += 1;
@@ -2382,6 +2395,39 @@ test "an absolute element is out of flow: its parent lays out as though it were 
         .{ blue, .{ .y = 20, .w = 50, .h = 20 } },
         .{ green, .{ .w = 100, .h = 100 } },
     });
+}
+
+/// A paragraph that holds an absolute element and then an atomic inline,
+/// or the atomic inline alone.
+const OutInParagraph = struct {
+    pub const Props = struct { has_out: bool = true };
+
+    pub fn render(_: *OutInParagraph, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .position = .relative });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 120 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        ui.write("ab", .{});
+        if (props.has_out) declare(ui, sized(10, 10, red, .{ .position = .absolute, .inset = &.{ .top = fixed(0), .right = fixed(0) } }));
+        declare(ui, sized(20, 20, blue, .{ .display = .inline_block }));
+    }
+};
+
+test "an absolute element inside a paragraph leaves the elements after it where the paragraph's lines put them (css-position-3 3.2)" {
+    var alone: TestWindow = try .init(testing.allocator, testing.io, OutInParagraph, .{ .has_out = false }, small);
+    defer alone.deinit();
+    try alone.frame();
+    var window: TestWindow = try .init(testing.allocator, testing.io, OutInParagraph, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    // The atomic inline stands after "ab" at its size, as it stands with
+    // no absolute element, which its insets put at the root's top right.
+    const rects = window.core.views.items(.tape)[TestCore.root].nodes.items(.rect);
+    const atomic = alone.core.views.items(.tape)[TestCore.root].nodes.items(.rect)[4];
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 20, .h = 20 }, atomic);
+    try testing.expectEqual(atomic, rects[5]);
+    try testing.expectEqual(Rect{ .x = 190, .y = 0, .w = 10, .h = 10 }, rects[4]);
 }
 
 const Contained = struct {
