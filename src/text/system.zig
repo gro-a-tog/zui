@@ -551,6 +551,16 @@ pub fn System(comptime Stack: type) type {
             return system.stack.xHeight(face, px * system.text_scale);
         }
 
+        /// The advance of "0" in `font` at `px` device pixels: what a stack
+        /// that declares `zeroAdvance` reports, or half the size, as
+        /// css-values-4 takes `1ch` to be when a font gives no "0".
+        pub fn zeroAdvance(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!f32 {
+            const half = px * system.text_scale / 2;
+            if (comptime !@hasDecl(Stack, "zeroAdvance")) return half;
+            const face = try system.matchFont(gpa, font);
+            return system.stack.zeroAdvance(face, px * system.text_scale) orelse half;
+        }
+
         /// The height of the capitals of `font` at `px` device pixels: what
         /// a stack that declares `capHeight` reports, or the ascent, as
         /// css-values-4 takes `1cap` to be when a font gives none.

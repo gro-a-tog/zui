@@ -135,9 +135,9 @@ has_scheme_customs: bool = false,
 /// Whether a declaration sets `caret-color` or `accent-color`, which a
 /// control reads when it shows itself (`isControlColor`).
 has_control_colors: bool = false,
-/// Whether a value measures the element's own font with `cap` or `lh`, so
-/// that the cascade computes the element's font family and weight before
-/// its other values.
+/// Whether a value measures the element's own font with `cap`, `ch` or
+/// `lh`, or the root's with `rch`, so that the cascade computes the
+/// element's font family and weight before its other values.
 has_font_metrics: bool = false,
 /// Whether the cascade may give a width or a height a value written as
 /// `calc-size()`, `Style.Value.calc_size`: a declaration holds one, or
@@ -522,6 +522,10 @@ pub const Need = enum {
     font,
     /// The metrics of the root's font.
     root,
+    /// What a font's size and line height do not tell of it: the height of
+    /// its capitals and the advance of its "0", for `cap`, `ch`, `rcap` and
+    /// `rch`, which also need `font` or `root`.
+    glyph_metrics,
     /// The size of the window.
     viewport,
     /// The element's color, or for `color`, its parent's.
@@ -549,6 +553,10 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                     .em, .ex, .cap, .ch, .ic, .lh => .font,
                     else => .viewport,
                 });
+                switch (unit) {
+                    .cap, .ch, .rcap, .rch => needs.insert(.glyph_metrics),
+                    else => {},
+                }
             },
             .percentage => if (property == .font_size or property == .line_height) needs.insert(.font),
             .ident => if (tokenizer.eqlKeyword(raw, "currentcolor")) {
@@ -998,7 +1006,8 @@ pub fn evaluateTests(rules: *Rules, environment: query.Environment) void {
 }
 
 /// Whether a contextual value, or a custom property a `var()` may take,
-/// holds `cap` or `lh`, which measure the element's own font.
+/// holds `cap`, `ch` or `lh`, which measure the element's own font, or
+/// `rch`, which measures the root's.
 fn measuresFonts(rules: *const Rules) bool {
     const sheet = &rules.sheet;
     for (rules.contextual) |contextual| {
@@ -1031,7 +1040,10 @@ fn hasFontUnit(tokens: []const Token, source: []const u8) bool {
     for (tokens) |token| {
         if (token.tag != .dimension) continue;
         const unit = css_values.Unit.parse(tokenizer.unit(token.loc.slice(source))) orelse continue;
-        if (unit == .cap or unit == .lh) return true;
+        switch (unit) {
+            .cap, .ch, .rch, .lh => return true,
+            else => {},
+        }
     }
     return false;
 }

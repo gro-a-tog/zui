@@ -1304,6 +1304,15 @@ pub fn xHeight(stack: *Text, font: FontId, px: f32) f32 {
     return px * units[0] / units[1];
 }
 
+/// The advance of "0" in `font` at `px` device pixels, which css-values-4
+/// takes as `1ch`, or null for a face that has no "0".
+pub fn zeroAdvance(stack: *Text, font: FontId, px: f32) ?f32 {
+    const face = stack.faces.items[@backingInt(font)].font;
+    const zero = face.glyph('0') orelse return null;
+    face.setSize(text.GlyphKey.sizeFromPixels(px));
+    return pixels(face.advance(zero));
+}
+
 /// The height of the capitals of `font` at `px` device pixels: the
 /// `sCapHeight` of the face's OS/2 table, as Skia reads it for css-values-4's
 /// `cap` unit, or null for a face whose table has none.
@@ -1477,6 +1486,17 @@ test "the lines and the cap height of Inter are its post and OS/2 tables'" {
     try std.testing.expectEqual(140, units.strikeout_thickness);
     try std.testing.expectEqual([2]f32{ 1490, 2048 }, sfnt.capHeight(inter.upright, 0).?);
     try std.testing.expectEqual(null, sfnt.decoration("not a font", 0));
+}
+
+test "the advance of 0 is that of the face's glyph for it" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    // Roboto's "0" is 1151 units wide, of 2048 per em.
+    const face = try stack.matchFont(.{ .family = .named("Roboto") });
+    try testing.expectEqual(1151, stack.zeroAdvance(face, 2048).?);
+    // At 16 pixels it comes in sixty-fourths of one.
+    try testing.expectApproxEqAbs(1151.0 / 2048.0 * 16.0, stack.zeroAdvance(face, 16).?, 1.0 / 64.0);
 }
 
 test "the x-height of Inter is its OS/2 table's" {
