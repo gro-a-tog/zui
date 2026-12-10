@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const line_break = @import("line_break.zig");
+const Wrap = @import("../style.zig").Wrap;
 
 /// css-text-4's `white-space-collapse`.
 pub const Collapse = enum(u3) {
@@ -56,8 +57,8 @@ pub const Collapse = enum(u3) {
 
 /// css-text-4's `text-wrap-mode`.
 pub const Mode = enum(u2) {
-    /// As the text declares: `style.Text.wrap` for a text, and wrapping for
-    /// the runs of a paragraph.
+    /// As the text declares: `style.Text.wrap` for a text, which wraps by
+    /// default, and wrapping for the runs of a paragraph.
     auto,
     wrap,
     nowrap,
@@ -200,7 +201,14 @@ pub const Wrapping = bitpack struct(u64) {
     /// the texts inside it find it and count their rows against it
     /// together, as css-overflow-4 counts the lines of a block across the
     /// blocks inside it. Meaningless while `clamp` holds no number.
-    clamp_owner: u17 = 0,
+    clamp_owner: u16 = 0,
+    /// Whether `mode` comes from an important declaration of the element
+    /// that holds the text, which ranks it over a text's own
+    /// `style.Text.wrap`, as the cascade ranks an important declaration
+    /// over an element's own fields. A normal one, or one an element
+    /// further out made that the text inherits, ranks under them. The
+    /// cascade sets it, and does not hand it down.
+    is_mode_important: bool = false,
 
     /// How zui lays a text out where no sheet speaks.
     pub const none: Wrapping = .{};
@@ -259,8 +267,17 @@ pub const Wrapping = bitpack struct(u64) {
     }
 
     /// `clamp_owner` for the element at `node`.
-    pub fn ownerOf(node: u32) u17 {
+    pub fn ownerOf(node: u32) u16 {
         return @truncate(node);
+    }
+
+    /// Whether a text of `wrap` wraps under this: as `mode` says where it
+    /// sets one and outranks the text's own, and as the text says
+    /// otherwise.
+    pub fn isWrapping(wrapping: Wrapping, wrap: Wrap) bool {
+        const is_own = wrap != .auto and !wrapping.is_mode_important;
+        if (wrapping.mode == .auto or is_own) return wrap.isWrapping();
+        return wrapping.mode == .wrap;
     }
 
     /// Whether a row may end in an ellipsis: one that does not fit, or the
@@ -282,4 +299,21 @@ test Wrapping {
     const clamped: Wrapping = .{ .collapse = .collapse, .clamp = .of(3, true) };
     try std.testing.expect(clamped.cutsRows());
     try std.testing.expect(clamped.hasEllipsis());
+}
+
+test "a text's own wrap ranks over a normal mode and under an important one" {
+    const nowrap: Wrapping = .{ .mode = .nowrap };
+    const wrap: Wrapping = .{ .mode = .wrap };
+    // A text that leaves its wrap at the default takes any mode.
+    try std.testing.expect(Wrapping.none.isWrapping(.auto));
+    try std.testing.expect(!nowrap.isWrapping(.auto));
+    try std.testing.expect(wrap.isWrapping(.auto));
+    // Its own wrap outranks a normal declaration.
+    try std.testing.expect(nowrap.isWrapping(.words));
+    try std.testing.expect(!wrap.isWrapping(.none));
+    // An important one outranks its own.
+    const important_nowrap: Wrapping = .{ .mode = .nowrap, .is_mode_important = true };
+    const important_wrap: Wrapping = .{ .mode = .wrap, .is_mode_important = true };
+    try std.testing.expect(!important_nowrap.isWrapping(.words));
+    try std.testing.expect(important_wrap.isWrapping(.none));
 }

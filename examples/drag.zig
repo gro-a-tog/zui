@@ -148,7 +148,7 @@ const Board = struct {
         while (each.next()) |path| {
             const line = ui.open(.{ .width = .fill, .min_width = .{ .fixed = 0 }, .clip = true });
             defer ui.close(line);
-            ui.write(path, .{ .size = 14, .color = theme.text, .overflow = .ellipsis });
+            ui.write(path, .{ .size = 14, .color = theme.text, .overflow = .ellipsis, .wrap = .none });
         }
     }
 

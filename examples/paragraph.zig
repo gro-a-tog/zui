@@ -95,7 +95,7 @@ const Paragraphs = struct {
             for (labels, 0..) |label, index| {
                 const box = ui.open(label_class.with(.{ .id = .index(index) }));
                 defer ui.close(box);
-                ui.write(label, .{ .size = 16, .width = .fill, .overflow = .ellipsis });
+                ui.write(label, .{ .size = 16, .width = .fill, .overflow = .ellipsis, .wrap = .none });
             }
         }
         {

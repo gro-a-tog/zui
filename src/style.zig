@@ -2068,15 +2068,36 @@ inline fn overlay(comptime T: type, value: T, partial: Partial(T)) T {
 }
 
 /// Where a text may start a new row besides its hard line breaks. A text
-/// inside an element whose `TextSpacing` holds a `wrapping` wraps as that
-/// says over this, which is how a sheet's `white-space` and `text-wrap`
-/// reach it.
-pub const Wrap = enum(u8) {
+/// wraps by default, as CSS's `white-space: normal` and gpui's default
+/// style wrap a text. The `text-wrap-mode` of the `wrapping` of a
+/// `TextSpacing` around the text, which a sheet's `white-space`,
+/// `text-wrap` and `text-wrap-mode` set and the elements inside inherit,
+/// decides for a text that leaves this at `auto`. A text that sets `none`
+/// or `words` itself ranks over a sheet's normal declarations, as the
+/// cascade ranks every field an element sets, and under an important one
+/// on the element that holds the text, as `text_wrap.Wrapping`'s
+/// `is_mode_important` says.
+///
+/// An enum with a default of its own, as `text_wrap.Mode` has `auto`, and
+/// not an optional as `std.json.ParseOptions` in std/json/static.zig leaves
+/// its defaults null: a text whose look is known only at run time copies
+/// it with no unwrap, which cost the benchmark's paragraph scenes 0.3% as
+/// an optional.
+pub const Wrap = enum(u2) {
+    /// As `words`, unless a sheet's `text-wrap-mode` that the text inherits
+    /// says otherwise. The default, which counts as unset: the program
+    /// never wrote it.
+    auto,
     /// Nowhere. A text wider than its element runs past the far edge.
     none,
     /// Where Unicode's line breaking algorithm allows, which in most scripts
     /// is between words. A word wider than the element runs past the edge.
     words,
+
+    /// Whether the text may start a row where its line breaking allows.
+    pub fn isWrapping(wrap: Wrap) bool {
+        return wrap != .none;
+    }
 };
 
 /// How a text wraps as a sheet says it, which a text takes through its
@@ -2103,16 +2124,21 @@ pub const Text = struct {
     /// ascent and descent goes half above the text and half below.
     line_height: ?f32 = null,
     color: ?Color = null,
-    wrap: Wrap = .none,
+    /// Where the text may start a new row: by default where Unicode's line
+    /// breaking allows, and with `none` only at its hard line breaks.
+    wrap: Wrap = .auto,
     /// What a row wider than the element does.
     overflow: Overflow = .visible,
     /// The most rows the text shows, or null for as many as it has. The
     /// rows past it are dropped, and with `overflow` set to `ellipsis` the
     /// last row shown ends in an ellipsis.
     max_lines: ?u32 = null,
-    /// The element is as high as its rows. A text that wraps does so at the
-    /// width this gives it, so it needs one that its content does not set:
-    /// `fill`, `fixed`, `percent`, or a `fit` with a `max`.
+    /// The element is as high as its rows, which wrap at the width this
+    /// gives it. A text whose width fits its content, as `auto` does, takes
+    /// what css-sizing-3 gives a fit-content box: its widest row, but no
+    /// more than the room its parent leaves it and no less than its longest
+    /// word, so that it wraps wherever it is laid out. A text that does not
+    /// wrap keeps its widest row.
     width: Sizing = .auto,
 
     /// The fields this text sets of those it would otherwise inherit.
@@ -2206,7 +2232,8 @@ test Sizing {
 
 test Text {
     const label: Text = .{ .size = 18 };
-    try std.testing.expectEqual(Wrap.none, label.wrap);
+    try std.testing.expectEqual(Wrap.auto, label.wrap);
+    try std.testing.expect(label.wrap.isWrapping());
     try std.testing.expectEqual(null, label.font);
     try std.testing.expectEqual(null, label.color);
     try std.testing.expectEqual(Sizing{ .fit = .{} }, label.width);

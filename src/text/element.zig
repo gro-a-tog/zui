@@ -76,9 +76,21 @@ pub fn baselines(system: anytype, tape: *Tape, index: u32, scale: f32, frame: u3
     if (run.max_lines == Tape.paragraph_lines) return paragraphBaselines(tape, index, scale);
     if (run.used != frame or !system.lines.isLive(run.line)) return null;
     const line = system.lines.at(run.line);
+    if (line.tall != null) return tallBaselines(line, run.*, width, scale);
     const height = if (isWhole(run.*, width)) content(system, run, scale).h else cutSize(system, run.*, width, scale).h;
     const first = line.baseline / scale;
     return .{ .first = first, .last = @max(height - (line.line_height - line.baseline) / scale, first), .row_height = line.line_height / scale };
+}
+
+/// `baselines` for a text whose rows a fallback face makes taller, where
+/// each row's baseline is where the faces on it put it. It says nothing
+/// of how far apart the rows are, since they are not all as far. Out of
+/// line, as few texts draw in a fallback face.
+noinline fn tallBaselines(line: *LineCache.Line, run: Tape.Text, width: f32, scale: f32) Baselines {
+    const cut = cutOf(run);
+    line.cut(cutWidth(cut, width, scale), cut);
+    if (line.row_count == 0) return .{ .first = line.baseline / scale, .last = line.baseline / scale };
+    return .{ .first = line.rowBaseline(0) / scale, .last = line.rowBaseline(line.row_count - 1) / scale };
 }
 
 /// `baselines` for the anchor of a paragraph, from the line boxes its last
@@ -114,9 +126,12 @@ noinline fn cutMeasure(
 }
 
 /// Whether a text in a box `width` wide, or of no width when it is null,
-/// keeps every row whole.
+/// keeps every row whole, which it does wherever the box holds its widest
+/// row, whether it wraps or not, and whatever its overflow. That costs
+/// the tests that reading its wrap and its overflow did, and a text whose
+/// box does not hold it asks the line, which finds whether it is cut.
 fn isWhole(run: Tape.Text, width: ?f32) bool {
-    return run.max_lines == null and (width == null or (run.wrap == .none and run.overflow == .visible));
+    return run.max_lines == null and (width == null or (run.has_content and width.? >= run.content.w));
 }
 
 /// The size of a text whose rows are cut, in logical pixels. A function of
@@ -146,7 +161,8 @@ pub fn paint(
     const scale = target.scale;
     const run = &tape.texts.items[index];
     try find(system, gpa, tape, run, scale, frame);
-    const cut = cutOf(run.*);
+    const is_whole = isWhole(run.*, rect.w);
+    const cut = paintCut(run.*, is_whole);
     const limit = cutWidth(cut, rect.w, scale);
     try system.emit(gpa, run.line, .{
         .origin = .{ .x = rect.x, .y = rect.y },
@@ -155,8 +171,16 @@ pub fn paint(
         .width = limit,
         .cut = cut,
     }, target, out);
-    if (isWhole(run.*, limit)) return content(system, run, scale);
+    if (is_whole) return content(system, run, scale);
     return cutSize(system, run.*, rect.w, scale);
+}
+
+/// The rule by which paint asks for the rows of `run`: that of a text that
+/// does not wrap where its rows are whole, as `isWhole` finds them, so
+/// that a text that wraps and fits its box asks the line what one that
+/// does not wrap asks, at no width, and its own otherwise.
+fn paintCut(run: Tape.Text, is_whole: bool) wrap.Cut {
+    return if (is_whole) .{ .wrap = false } else cutOf(run);
 }
 
 /// The size of text `index` of `tape` in logical pixels in a box `width`
@@ -187,7 +211,7 @@ pub fn measureAround(
     const line = system.lines.at(run.line);
     try system.lines.cutAround(gpa, line, width * scale, try cutIn(system, gpa, tape, index, scale, frame), Around{ .areas = around, .width = width * scale });
     defer line.forgetCut();
-    if (line.row_count != 0 and line.tops[0] > 0) return null;
+    if (line.row_count != 0 and line.tops.?[0] > 0) return null;
     const floats = tape.layout_scratch.?.floats.?;
     try floats.noteText(tape.layout_scratch.?.gpa, node, around);
     return .{ .w = line.wrapped.w / scale, .h = line.wrapped.h / scale };
@@ -210,10 +234,10 @@ pub fn cutAround(system: anytype, gpa: Allocator, tape: *Tape, index: u32, rect:
     const run = &tape.texts.items[index];
     try find(system, gpa, tape, run, scale, frame);
     const line = system.lines.at(run.line);
-    const asked = cutOf(run.*);
+    const asked = paintCut(run.*, isWhole(run.*, rect.w));
     const rule = try cutIn(system, gpa, tape, index, scale, frame);
     try system.lines.cutAround(gpa, line, rect.w * scale, rule, Around{ .areas = around, .width = rect.w * scale });
-    // Paint asks for the rows by the text's own rule.
+    // Paint asks for the rows by the rule `paintCut` gives it.
     if (!std.meta.eql(rule, asked)) line.fileUnder(rect.w * scale, asked);
 }
 
@@ -414,9 +438,14 @@ noinline fn findStyled(
         // own, which `clampedSize` files those rows on, and one that a
         // clamp no longer cuts goes back to a line others share.
         const is_clamped = !is_anchor and value.wrapping.isClamped();
-        if (!system.lines.touch(run.line) or system.lines.at(run.line).is_own != is_clamped) {
+        // A text whose own wrap ranks over a sheet's nowrap keeps the
+        // breaks that the nowrap takes out, as `Wrapping.isWrapping` ranks
+        // the two.
+        const is_nowrap = value.wrapping.mode == .nowrap and (is_anchor or !run.wrap.isWrapping());
+        if (!system.lines.touch(run.line) or system.lines.at(run.line).is_own != is_clamped or system.lines.at(run.line).is_nowrap != is_nowrap) {
             const bytes = try shownBytes(system, gpa, tape.textBytes(run.*), value);
             var device: spacing.Device = .of(value, scale);
+            device.breaks.is_nowrap = is_nowrap;
             if (is_clamped) device.own = system.nextOwn();
             run.line = try system.spacedLine(gpa, bytes, run.font, run.size * scale, line_height, run.bidi, device);
             if (run.overflow == .ellipsis or (value.wrapping.isClamped() and value.wrapping.clamp.has_ellipsis)) try system.shapeEllipsis(gpa, run.line);
@@ -472,7 +501,7 @@ fn content(system: anytype, run: *Tape.Text, scale: f32) geometry.Size {
 /// and how they choose among them, as the wrapping of its spacing asks.
 fn cutOf(run: Tape.Text) wrap.Cut {
     return .{
-        .wrap = run.wrap != .none,
+        .wrap = run.wrap.isWrapping(),
         .max_rows = run.max_lines orelse wrap.Cut.unlimited,
         .ellipsis = run.overflow == .ellipsis,
     };
@@ -633,6 +662,12 @@ fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, fram
     if (may_shape) try find(system, gpa, tape, run, scale, frame) else if (!system.lines.isLive(run.line)) return 0;
     const cut = cutOf(run.*);
     const line = system.lines.at(run.line);
+    // Rows that a fallback face makes taller are not all one line height,
+    // so the line counts them.
+    if (line.tall != null) {
+        line.cut(cutWidth(cut, width, scale), cut);
+        return line.row_count;
+    }
     const size = system.measure(run.line, cutWidth(cut, width, scale), cut);
     return @intFromFloat(@round(size.h / line.line_height));
 }
@@ -1072,7 +1107,9 @@ fn buildParagraph(
 
     const opportunities = &paragraphs.opportunities;
     opportunities.clearRetainingCapacity();
-    try line_break.opportunities(own_gpa, shaped.text.items, opportunities);
+    if (kept.floats.items.len == 0) {
+        try line_break.opportunities(own_gpa, shaped.text.items, opportunities);
+    } else try floatOpportunities(own_gpa, shaped, opportunities);
     if (tape.spacings != null) try tailorBreaks(tape, paragraphs, p);
     var builder: inline_layout.Builder = .{
         .shaped = shaped,
@@ -1203,8 +1240,10 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, shape
     if (value.wrapping.changesText()) {
         // A collapsible space after the paragraph's start or after another
         // goes, the one before it in another run among them (css-text-3
-        // §4.1.1).
-        const before = shaped.text.items;
+        // §4.1.1). A float is out of flow and stands between neither, so
+        // the bytes before are those before the floats just ahead of the
+        // run, as Blink collapses spaces around a float.
+        const before = shaped.text.items[0..flowingEnd(shaped)];
         var state: white_space.State = .{ .is_after_space = before.len == 0 or before[before.len - 1] == ' ' or before[before.len - 1] == '\n' };
         if (value.text_transform.isNone()) {
             try white_space.append(gpa, &shaped.text, tape.textBytes(run), value.wrapping.collapse, &state);
@@ -1218,6 +1257,56 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, shape
         try transform.append(gpa, &shaped.text, tape.textBytes(run), value.text_transform);
     }
     shaped.units.items[shaped.units.items.len - 1].text_end = @intCast(shaped.text.items.len);
+}
+
+/// Where the text of `shaped` ends before the floats that stand just ahead
+/// of its last unit, the run being appended, and before the runs among
+/// them whose spaces all went: the text's end where neither stands there.
+/// Reads back over the units as `std.mem.trimEnd` in std/mem.zig reads
+/// back over the values it drops.
+fn flowingEnd(shaped: *const inline_layout.Shaped) usize {
+    const units = shaped.units.items;
+    var end = shaped.text.items.len;
+    var u = units.len - 1;
+    while (u > 0 and (units[u - 1].float != .none or units[u - 1].text_start == units[u - 1].text_end)) : (u -= 1) end = units[u - 1].text_start;
+    return end;
+}
+
+/// Appends the places where a line of a paragraph whose runs hold a float
+/// may break, as `line_break.opportunities` finds them in its text with the
+/// placeholder of each float left out, since out-of-flow elements
+/// introduce no soft wrap opportunity (css-text-3 §5.1): a float at the
+/// start of a paragraph leaves no place to break before the first word.
+/// A place where a float stood comes after it, so that the float stays on
+/// the line before, where a line that ends there places it. `shaped`
+/// holds the text and the units. Out of line, as few paragraphs hold a
+/// float.
+noinline fn floatOpportunities(gpa: Allocator, shaped: *const inline_layout.Shaped, out: *std.ArrayList(line_break.Break)) Allocator.Error!void {
+    const text_bytes = shaped.text.items;
+    var flowing: std.ArrayList(u8) = .empty;
+    defer flowing.deinit(gpa);
+    // The offset in `flowing` where each float stood, and the bytes of the
+    // floats there and before it.
+    var holes: std.ArrayList([2]u32) = .empty;
+    defer holes.deinit(gpa);
+    var from: u32 = 0;
+    var removed: u32 = 0;
+    for (shaped.units.items) |unit| {
+        if (unit.float == .none) continue;
+        try flowing.appendSlice(gpa, text_bytes[from..unit.text_start]);
+        removed += unit.text_end - unit.text_start;
+        try holes.append(gpa, .{ @intCast(flowing.items.len), removed });
+        from = unit.text_end;
+    }
+    try flowing.appendSlice(gpa, text_bytes[from..]);
+    const first = out.items.len;
+    try line_break.opportunities(gpa, flowing.items, out);
+    var hole: usize = 0;
+    var shift: u32 = 0;
+    for (out.items[first..]) |*opportunity| {
+        while (hole < holes.items.len and holes.items[hole][0] <= opportunity.offset) : (hole += 1) shift = holes.items[hole][1];
+        opportunity.offset += shift;
+    }
 }
 
 /// Applies to the places a line of paragraph `p` may break what each of

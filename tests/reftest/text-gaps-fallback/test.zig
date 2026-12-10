@@ -4,7 +4,8 @@
 //! WebKitGTK grows it: a text's row of ideographs, and the row of a
 //! paragraph that holds them, are taller than the rows of Inter alone,
 //! and the paragraph's other rows are not. A text of more than one row
-//! grows every row, which the page leaves out.
+//! grows only the rows a fallback face draws in, which the page
+//! text-limits-fallback shows.
 
 const zui = @import("zui");
 

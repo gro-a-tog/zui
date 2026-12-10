@@ -791,6 +791,11 @@ pub const Feature = enum {
     scrollbar_colors,
     /// A rule sets `text-overflow`, which no element hands down.
     text_overflow,
+    /// A rule sets `text-wrap-mode` with `!important`, which ranks over the
+    /// own `wrap` of the texts inside the element it applies to, as
+    /// `style.text_wrap.Wrapping.isWrapping` ranks them, and which no
+    /// element hands down.
+    important_wrap_mode,
 };
 
 /// The features `rules` uses, each by its own test.
@@ -805,6 +810,9 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .text_shadows => rules.sets.contains(.text_shadow),
         .scrollbar_colors => rules.sets.contains(.scrollbar_color),
         .text_overflow => rules.sets.contains(.text_overflow),
+        .important_wrap_mode => rules.sets.contains(.text_wrap_mode) and for (rules.applications) |application| {
+            if (application.property == .text_wrap_mode and application.is_important) break true;
+        } else false,
     });
     return features;
 }

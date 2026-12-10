@@ -399,10 +399,10 @@ const Row = struct {
         });
         defer ui.close(box);
         const title = ui.open(.{ .classes = classes(&.{"row-title"}) });
-        ui.write(props.title, .{ .width = .fill, .overflow = .ellipsis });
+        ui.write(props.title, .{ .width = .fill, .overflow = .ellipsis, .wrap = .none });
         ui.close(title);
         const snippet = ui.open(.{ .classes = classes(&.{"row-snippet"}) });
-        ui.write(props.snippet, .{ .width = .fill, .overflow = .ellipsis });
+        ui.write(props.snippet, .{ .width = .fill, .overflow = .ellipsis, .wrap = .none });
         ui.close(snippet);
         if (ui.wasClicked(box)) props.notes.selected = props.id;
     }
