@@ -3,3 +3,4 @@ zig-pkg/
 zig-out/
 target/
 .verify/
+/tests/wpt/upstream/
