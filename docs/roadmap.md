@@ -97,6 +97,8 @@ After the first run of those tests, the owner decided two more on the same day:
 
 Also on 2026-12-10 the owner decided that zui plays animated images, for parity with gpui, whose `img()` plays an image's frames with their delays. zigimg already decodes every frame of a GIF, WebP and JPEG XL, and zui keeps only the first (lane animated-images, `.audit/swarm/animated-images.md`).
 
+Later on 2026-12-10 the owner decided that zui plays video, such as a video someone sends in a Matrix room, from MKV, MP4 and WebM files, through FFmpeg with Zig bindings, and said zui will probably be released under the GPL, version 3 or later. gpui has no player: its `surface()` draws CoreVideo frames on macOS alone, its wgpu renderer drops them on Linux, and Zed uploads each frame of a call as a new image. The owner's forge holds no media library yet. allyourcodebase's FFmpeg package for Zig (FFmpeg 8.1.3, Zig `0.18.0-dev.748` or newer) builds FFmpeg with `build.zig` and its own `config.h`, assembles its x86 code with NASM built from source, and ships hand-written bindings in `av.zig`. It reads MKV, MP4 and WebM and decodes H.264, HEVC and VP9 in software, but it turns off VA-API, Vulkan, VDPAU and NVDEC and leaves out dav1d, so it has no hardware decode, its frames come back in CPU memory, and AV1 does not play. The plan is a fork on the forge that turns on Vulkan decode, which needs only headers since FFmpeg loads the Vulkan loader at run time, adds dav1d, and may turn on VA-API, and a zui element that draws the decoded frames as Vulkan images or dmabufs with no copy. The fork waits for the owner, and its build is proven on Zig master before anything depends on it.
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |
