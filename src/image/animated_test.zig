@@ -363,6 +363,39 @@ test "a sheet's animated background-image plays as a picture of a body does" {
     try testing.expectEqual(0, window.core.stats.segments_painted);
 }
 
+/// Shows a box whose sheet names the striped GIF in `declarations`, which
+/// holds `{s}` where the file's URL goes, and expects the picture to play:
+/// due a tenth of a second after the first frame, and on its second frame
+/// after a frame of the window then, with one run of the body.
+fn expectSheetPlays(comptime declarations: []const u8) !void {
+    const gpa = testing.allocator;
+    const encoder = std.base64.standard.Encoder;
+    var encoded: [encoder.calcSize(striped_gif.len)]u8 = undefined;
+    const sheet = try gpa.print(".backed {{ width: 6px; height: 4px; " ++ declarations ++ " }}", .{encoder.encode(&encoded, striped_gif)});
+    defer gpa.free(sheet);
+    var runs: u32 = 0;
+    var window: DrawnWindow = try .init(gpa, testing.io, Backed, .{ .runs = &runs }, .{ .size = .{ .w = 100, .h = 60 }, .background = .rgb(0x808080), .sheet = sheet });
+    defer window.deinit();
+    try testing.expect(try frameAt(&window, at(0)));
+    const store = &window.core.scene.images;
+    try testing.expectEqual(1, store.playing.items.len);
+    try testing.expectEqual(@as(?Io.Timestamp, at(100)), window.nextDeadline());
+    try testing.expect(try frameAt(&window, at(100)));
+    try testing.expectEqual(1, store.playing.items.len);
+    const playback = store.at(store.playing.items[0]).playback orelse return error.NotAnimated;
+    try testing.expectEqual(1, playback.frame);
+    try testing.expectEqual(@as(?Io.Timestamp, at(200)), window.nextDeadline());
+    try testing.expectEqual(1, runs);
+}
+
+test "a sheet's animated mask-image plays" {
+    try expectSheetPlays("background: #ff0000; mask-image: url(data:image/gif;base64,{s})");
+}
+
+test "a sheet's animated border-image plays" {
+    try expectSheetPlays("border: 1px solid; border-image: url(data:image/gif;base64,{s}) 1");
+}
+
 test "a picture drawn at a quarter of its size moves on at the level it draws" {
     const gpa = testing.allocator;
     var runs: u32 = 0;
