@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style><style id="sheet">
+.page { display: flex; flex-direction: row; flex-wrap: wrap; align-items: flex-start; padding: 8px; gap: 8px; width: 400px }
+.box { display: flow-root; width: 184px; background: #f1f5f9 }
+.float { float: left; width: 56px; height: 34px; margin-right: 4px; background: #93c5fd }
+.anywhere { overflow-wrap: anywhere }
+.indent { text-indent: 48px }
+.hyphens { hyphens: manual; text-align: justify; text-align-last: right }
+.ellipsis { white-space: pre; overflow: hidden; text-overflow: ellipsis }
+.balance { text-wrap: balance }
+.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: clip; align-items: stretch }
+</style>
+<div class="page">
+<div class="box"><span class="float"></span><p class="anywhere">Beside it Pneumonoultramicroscopic breaks.</p></div>
+<div class="box"><p class="indent hyphens">An indented para&shy;graph justi&shy;fies its lines with hy&shy;phens and ends right.</p></div>
+<div class="box"><span class="float"></span><p class="ellipsis">A row beside the float far too long
+and the row under it, too long too</p></div>
+<div class="box clamp"><p class="indent anywhere">Indented Incomprehensibilities, clamped to two lines of the five it has, ending in an ellipsis.</p></div>
+<div class="box"><p class="indent balance">An indented paragraph balanced over its lines.</p></div>
+<div class="box"><span class="float"></span><p class="balance">A paragraph beside a float balanced over its lines too.</p></div>
+</div>

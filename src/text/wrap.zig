@@ -68,6 +68,10 @@ pub const Cut = struct {
     /// ellipsis after them. When rows were dropped, the last row kept ends
     /// in one too.
     ellipsis: bool = false,
+    /// Whether what holds the line goes on past its rows, as a clamp goes
+    /// on to the texts after it, so that the last row kept ends in an
+    /// ellipsis as when rows were dropped.
+    goes_on: bool = false,
 
     pub const unlimited = std.math.maxInt(u32);
 
@@ -126,7 +130,7 @@ pub fn truncate(
 ) []Row {
     const kept = cut_rows[0..@min(cut_rows.len, cut.max_rows)];
     if (!cut.ellipsis) return kept;
-    const has_dropped = kept.len < cut_rows.len;
+    const has_dropped = kept.len < cut_rows.len or cut.goes_on;
     for (kept, 0..) |*row, index| {
         const goes_on = has_dropped and index + 1 == kept.len;
         if (!goes_on and row.width <= limit + tolerance) continue;
@@ -766,6 +770,8 @@ test "the last row kept ends in an ellipsis when rows were dropped" {
         .{ .first = 0, .end = 2, .x = 0, .width = 24, .ellipsis = true },
     }, try testTruncate(gpa, "ab\ncd\nef", std.math.inf(f32), .{ .max_rows = 1, .ellipsis = true }, &buffer));
 
+    // Rows that a clamp goes on past end in one too.
+    try std.testing.expect((try testTruncate(gpa, "ab\ncd", 100, .{ .ellipsis = true, .goes_on = true }, &buffer))[1].ellipsis);
     // Rows that all fit under the most get no ellipsis.
     const all = try testTruncate(gpa, "ab\ncd\nef", 100, .{ .max_rows = 3, .ellipsis = true }, &buffer);
     try std.testing.expectEqual(3, all.len);

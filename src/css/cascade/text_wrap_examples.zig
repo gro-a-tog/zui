@@ -93,7 +93,7 @@ test "word-wrap is overflow-wrap, and -webkit-line-clamp and max-lines are line-
     const root = page("a");
     var window = try examples.open(&root,
         \\.p { word-wrap: break-word; word-break: keep-all; line-break: anywhere; hyphens: none;
-        \\  text-align-last: center; text-justify: distribute; text-overflow: ellipsis; -webkit-line-clamp: 2 }
+        \\  text-align-last: center; text-justify: distribute; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: 2 }
     );
     defer window.deinit();
     try testing.expectEqual(Wrapping{
@@ -256,6 +256,53 @@ fn justified(comptime sheet: []const u8) ![12]f32 {
     return xs;
 }
 
+/// A view of one paragraph of class `p` whose first child floats to the
+/// left, 16 wide and 40 high.
+const Beside = struct {
+    pub const Props = Prose.Props;
+
+    pub fn render(_: *Beside, ui: *Ui, props: Props) !void {
+        const p = ui.openParagraph(.{ .classes = classes(&.{"p"}) }, .{});
+        defer ui.closeParagraph(p);
+        ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 16 }, .height = .{ .fixed = 40 } }));
+        ui.write(props.words, .{});
+    }
+};
+
+/// Where the glyphs of `words`, 8 wide, stand in a paragraph 80 wide
+/// under `overflow-wrap: anywhere`, in `View` styled by `sheet`.
+fn glyphPoints(comptime View: type, words: []const u8, comptime sheet: []const u8) ![12]geometry.Point {
+    var window: TestWindow = try .init(testing.allocator, testing.io, View, .{ .words = words }, .{ .sheet = block ++ ".p { width: 80px; overflow-wrap: anywhere }\n" ++ sheet });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var points: [12]geometry.Point = undefined;
+    var count: usize = 0;
+    for (records) |record| {
+        if (record.kind != .glyph) continue;
+        points[count] = .{ .x = record.rect.x, .y = record.rect.y };
+        count += 1;
+    }
+    try testing.expectEqual(points.len, count);
+    return points;
+}
+
+test "a paragraph under overflow-wrap: anywhere wraps in the room that a float beside it and its text-indent leave" {
+    // Beside the float a row has 64 of the 80. "aa" takes the first, eight
+    // letters of the long word the second, and the rest the third, which is
+    // still beside the float, 40 high.
+    const beside = try glyphPoints(Beside, "aa aaaaaaaaaa", "");
+    try testing.expectEqual(geometry.Point{ .x = 16, .y = 0 }, beside[0]);
+    try testing.expectEqual(geometry.Point{ .x = 16, .y = 16 }, beside[2]);
+    try testing.expectEqual(geometry.Point{ .x = 16, .y = 32 }, beside[10]);
+    // Under an indent of 16, the first row has 64, which eight letters
+    // fill, and the second all 80.
+    const indented = try glyphPoints(Prose, "aaaaaaaaaaaa", ".p { text-indent: 16px }");
+    try testing.expectEqual(geometry.Point{ .x = 16, .y = 0 }, indented[0]);
+    try testing.expectEqual(geometry.Point{ .x = 0, .y = 16 }, indented[8]);
+}
+
 test "text-align-last aligns the last row, and justify spreads it too" {
     // The first row shares its 24 at its one space, and the last stays at
     // the start.
@@ -299,4 +346,94 @@ test "a text that breaks at a soft hyphen ends its row in a hyphen under hyphens
     try testing.expectEqual(40, try firstRowEnd("aaa\u{ad}bbb", ".p { width: 40px; white-space: normal; hyphens: manual }"));
     try testing.expectEqual(40, try firstRowEnd("aaa\u{ad}bbb", ".p { width: 40px; white-space: normal; hyphens: auto }"));
     try testing.expectEqual(32, try firstRowEnd("aaa\u{ad}bbb", ".p { width: 40px; white-space: normal }"));
+}
+
+/// Two blocks of class `inner` inside a block of class `outer`, each
+/// holding `words`, and a third holding "ff".
+fn nested(comptime words: []const u8) Element {
+    return .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("first"), .classes = classes(&.{"inner"}) }, .text = words },
+        .{ .box = .{ .id = .named("second"), .classes = classes(&.{"inner"}) }, .text = words },
+        .{ .box = .{ .id = .named("third"), .classes = classes(&.{"inner"}) }, .text = "ff" },
+    } };
+}
+
+test "text-overflow acts on the lines of its own block, and not on those of a block inside it" {
+    const root = nested("aaa bbb ccc");
+    var window = try examples.open(&root, ".outer, .inner { display: block; font-size: 16px; width: 40px; white-space: nowrap; overflow: hidden }\n.outer { text-overflow: ellipsis }");
+    defer window.deinit();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var end: f32 = 0;
+    for (records) |record| {
+        if (record.kind == .glyph) end = @max(end, record.rect.x + record.rect.w);
+    }
+    // The inner blocks' rows run on past 40, where a clip cuts them.
+    try testing.expect(end > 40);
+}
+
+test "text-overflow has no effect on a block whose overflow is visible" {
+    try testing.expect(try glyphsEnd("aaa bbb ccc", ".p { width: 40px; white-space: nowrap; text-overflow: ellipsis }") > 40);
+    try testing.expect(try glyphsEnd("aaa bbb ccc", ".p { width: 40px; white-space: nowrap; overflow: clip; text-overflow: ellipsis }") <= 40);
+}
+
+test "line-clamp counts the rows of the blocks inside its block together" {
+    // "aa bb" is two rows of 16, so the first block shows both, the second
+    // the one left, and the third none.
+    const root = nested("aa bb");
+    var window = try examples.open(&root, ".outer, .inner { display: block; font-size: 16px; width: 16px; white-space: normal }\n.outer { line-clamp: 3 }");
+    defer window.deinit();
+    try testing.expectEqual(32, textRect(&window, .named("first")).h);
+    try testing.expectEqual(16, textRect(&window, .named("second")).h);
+    try testing.expectEqual(0, textRect(&window, .named("third")).h);
+    try testing.expectEqual(48, window.core.views.items(.tape)[Core.root].nodes.items(.rect)[examples.find(&window, .named("outer"))].h);
+}
+
+/// A view of one element of class `p` holding "aa bb cc dd ee", which
+/// declares that it shows at most `max_lines` rows, inside an element of
+/// class `outer`.
+const Limited = struct {
+    pub const Props = struct { max_lines: u32 };
+
+    pub fn render(_: *Limited, ui: *Ui, props: Props) !void {
+        const outer = ui.open(.{ .classes = classes(&.{"outer"}) });
+        defer ui.close(outer);
+        const p = ui.open(.{ .id = .named("p"), .classes = classes(&.{"p"}) });
+        defer ui.close(p);
+        ui.write("aa bb cc dd ee", .{ .wrap = .words, .max_lines = props.max_lines });
+    }
+};
+
+/// How many rows of 16 the text of `Limited` shows, with `max_lines`
+/// and styled by `sheet`.
+fn limitedRows(max_lines: u32, comptime sheet: []const u8) !f32 {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Limited, .{ .max_lines = max_lines }, .{ .sheet = ".outer, .p { display: block; font-size: 16px; width: 16px }\n" ++ sheet });
+    defer window.deinit();
+    try window.frame();
+    return textRect(&window, .named("p")).h / 16;
+}
+
+test "a text's own max_lines ranks over a normal line-clamp of its block, and under an important one" {
+    try testing.expectEqual(4, try limitedRows(4, ".p { line-clamp: 2 }"));
+    try testing.expectEqual(2, try limitedRows(4, ".p { line-clamp: 2 !important }"));
+    try testing.expectEqual(1, try limitedRows(1, ".p { line-clamp: 3 }"));
+}
+
+test "a clamp of a block around a text and the text's own max_lines both hold, and the fewer rows show" {
+    try testing.expectEqual(2, try limitedRows(2, ".outer { line-clamp: 3 }"));
+    try testing.expectEqual(3, try limitedRows(4, ".outer { line-clamp: 3 }"));
+}
+
+test "a flex item of a column that aligns its items to the start fits the column, and a text in it wraps" {
+    // "aa bb cc" is 64 wide, so in a column 40 wide it wraps to two rows of
+    // 16, where an item as wide as its widest row would keep one. The item
+    // shrinks, as CSS's flex items do from the start, which lays the column
+    // out as a flexbox.
+    const root: Element = .{ .box = .{ .classes = classes(&.{"column"}) }, .children = &.{
+        .{ .box = .{ .id = .named("item"), .classes = classes(&.{"item"}) }, .text = "aa bb cc" },
+    } };
+    var window = try examples.open(&root, ".column { display: flex; flex-direction: column; align-items: flex-start; width: 40px; font-size: 16px }\n.item { white-space: normal; flex-shrink: 1 }");
+    defer window.deinit();
+    try testing.expectEqual(40, window.core.views.items(.tape)[Core.root].nodes.items(.rect)[examples.find(&window, .named("item"))].w);
+    try testing.expectEqual(32, textRect(&window, .named("item")).h);
 }

@@ -771,6 +771,8 @@ pub const Feature = enum {
     text_shadows,
     /// A rule sets `scrollbar-color`, which inherits.
     scrollbar_colors,
+    /// A rule sets `text-overflow`, which no element hands down.
+    text_overflow,
 };
 
 /// The features `rules` uses, each by its own test.
@@ -784,6 +786,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .firsts => !rules.index.typographic.isEmpty(),
         .text_shadows => rules.sets.contains(.text_shadow),
         .scrollbar_colors => rules.sets.contains(.scrollbar_color),
+        .text_overflow => rules.sets.contains(.text_overflow),
     });
     return features;
 }
@@ -2105,13 +2108,27 @@ const Builder = struct {
     }
 
     fn add(b: *Builder, property: Style.Property, is_important: bool, order: u22, value: Style.Value) Allocator.Error!void {
-        try b.values.append(b.gpa, value);
+        try b.values.append(b.gpa, if (is_important) importantOf(value) else value);
         try b.applications.append(b.gpa, .{
             .property = property,
             .is_important = is_important,
             .order = order,
             .value = @intCast(b.values.items.len - 1),
         });
+    }
+
+    /// `value` as an important declaration holds it: a clamp marked so,
+    /// since it ranks over a text's own number of lines, and any other
+    /// value as it is.
+    fn importantOf(value: Style.Value) Style.Value {
+        return switch (value) {
+            .line_clamp => |clamp| clamp: {
+                var marked = clamp orelse break :clamp value;
+                marked.is_important = true;
+                break :clamp .{ .line_clamp = marked };
+            },
+            else => value,
+        };
     }
 
     fn addContextual(b: *Builder, property: Style.Property, is_important: bool, order: u22, declaration: u32, needs: Needs, is_shorthand: bool) Allocator.Error!void {

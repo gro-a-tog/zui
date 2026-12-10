@@ -144,6 +144,14 @@ pub const Line = struct {
     /// row's `x` is its pen less how far into the rows it starts, and its
     /// top is in `tops`.
     is_around: bool = false,
+    /// Whether the line is one text's alone, under a key that no other
+    /// finds, so that `cutAs` may file rows a clamp cut under the text's
+    /// own rule. The system sets it after `insert`, as it does
+    /// `has_fallback`.
+    is_own: bool = false,
+    /// Whether the stack drew part of the text in a face other than the
+    /// one asked for, whose ascent and descent its metrics hold too.
+    has_fallback: bool = false,
     /// The top of each row that `cutAround` cut, from the top of the first
     /// row's band, in device pixels: room for a top for each break once a
     /// cut around asked for it, kept for the next.
@@ -289,6 +297,23 @@ pub const Line = struct {
         line.wrapped = line.sizeOf(cut_rows);
         line.records_scale = 0;
         line.is_around = false;
+    }
+
+    /// Cuts the rows for a box `width` device pixels wide by `rule`, which
+    /// a clamp of a block around the text laid over `asked`, the rule the
+    /// text asks for, and files them under `asked`, so that a `cut` by
+    /// `asked` at that width finds them as they are. For a line no other
+    /// text shares, whose cut is the text's alone.
+    pub fn cutAs(line: *Line, width: f32, rule: wrap.Cut, asked: wrap.Cut) void {
+        line.recut(if (rule.isWidthBound()) line.limitFor(width) else std.math.inf(f32), rule);
+        line.fileUnder(width, asked);
+    }
+
+    /// Files the rows as they stand under `asked` for a box `width` device
+    /// pixels wide, as `cutAs` does.
+    pub fn fileUnder(line: *Line, width: f32, asked: wrap.Cut) void {
+        line.limit = if (asked.isWidthBound()) line.limitFor(width) else std.math.inf(f32);
+        line.rule = asked;
     }
 
     /// Has the next `cut` cut the rows again whatever it asks, after a
@@ -686,10 +711,11 @@ pub fn cutAround(cache: *LineCache, gpa: Allocator, line: *Line, width: f32, rul
             // A row at a time, each shortened to its own band, and the last
             // kept one handed with the row after it, which says that rows
             // were dropped.
-            const goes_on = kept.len < all.len and i + 1 == kept.len;
+            const has_after = kept.len < all.len and i + 1 == kept.len;
             const room = around.band(line.tops[i], line.tops[i] + line_height).width;
-            const rows = all[i .. i + @as(usize, if (goes_on) 2 else 1)];
-            _ = wrap.truncate(line.text, line.glyphs, rows, room, .{ .max_rows = 1, .ellipsis = true }, ellipsis_width);
+            const rows = all[i .. i + @as(usize, if (has_after) 2 else 1)];
+            const goes_on = rule.goes_on and i + 1 == kept.len;
+            _ = wrap.truncate(line.text, line.glyphs, rows, room, .{ .max_rows = 1, .ellipsis = true, .goes_on = goes_on }, ellipsis_width);
         }
     }
     const is_right_to_left = line.isRightToLeft();

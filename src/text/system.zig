@@ -58,6 +58,8 @@ pub fn System(comptime Stack: type) type {
         /// The hyphen of each font at each size that a line whose rows
         /// show one at a soft hyphen asked for.
         hyphens: std.hash_map.Auto(EllipsisKey, wrap.Ellipsis) = .empty,
+        /// The last number `nextOwn` gave.
+        owns: u32 = 0,
         /// The text a transform shows, for the text being shaped.
         transformed: std.ArrayList(u8) = .empty,
         /// How much larger the user asked text to be, which multiplies
@@ -180,14 +182,20 @@ pub fn System(comptime Stack: type) type {
             const face = try system.matchFont(gpa, font);
             // Two sizes that share a key must shape alike.
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
+            const fallbacks_before = system.fallbacks();
             try system.shape(gpa, bytes, face, shaped_px, properties);
-            return system.lines.insert(gpa, key, bytes, .{
+            const has_fallback = row_distance == LineCache.font_line_height and system.fallbacks() != fallbacks_before;
+            const inserted = try system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
-                .metrics = system.stack.metrics(face, shaped_px),
+                .metrics = if (has_fallback) system.fallbackMetrics(face, shaped_px) else system.stack.metrics(face, shaped_px),
                 .levels = system.glyph_levels.items,
                 .base_level = system.base_level,
             });
+            // Set after, so that `insert` stores only constants into the
+            // flags, as it did before there were any.
+            if (has_fallback) system.lines.at(inserted).has_fallback = true;
+            return inserted;
         }
 
         /// Finds or shapes a text as `line` does, with its glyphs moved apart
@@ -217,15 +225,62 @@ pub fn System(comptime Stack: type) type {
             const space: spacing.Space = if (spacing.needsSpace(bytes, device)) try system.spaceOf(gpa, face, shaped_px) else .{};
             system.opportunities.clearRetainingCapacity();
             try line_break.opportunitiesUnder(gpa, bytes, device.breaks, &system.opportunities);
+            const fallbacks_before = system.fallbacks();
             try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .resolve = properties }, .{ .device = device, .space = space });
-            return system.lines.insert(gpa, key, bytes, .{
+            const has_fallback = key.line_height == LineCache.font_line_height and system.fallbacks() != fallbacks_before;
+            const inserted = try system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
-                .metrics = system.stack.metrics(face, shaped_px),
+                .metrics = if (has_fallback) system.fallbackMetrics(face, shaped_px) else system.stack.metrics(face, shaped_px),
                 .levels = system.glyph_levels.items,
                 .base_level = system.base_level,
                 .breaking = .{ .emergency = device.breaks.emergency, .style = device.style, .hyphen = device.hyphen },
             });
+            const made = system.lines.at(inserted);
+            made.has_fallback = has_fallback;
+            made.is_own = device.own != 0;
+            return inserted;
+        }
+
+        /// Whether the stack counts the runs it draws in a face other than
+        /// the one asked for, which a line whose height is the font's grows
+        /// to (CSS 2.2 §10.8). A stack that counts none compiles none of it.
+        pub const counts_fallbacks = @hasDecl(Stack, "fallbacks");
+
+        /// The stack's count of the runs it drew in a face other than the
+        /// one asked for, or 0 for a stack that counts none.
+        fn fallbacks(system: *Self) u32 {
+            if (comptime !counts_fallbacks) return 0;
+            return system.stack.fallbacks();
+        }
+
+        /// The metrics of `face` at `px` for the line whose glyphs are in
+        /// `glyphs`, part of which the stack drew in other faces, grown so
+        /// that the line holds each face's ascent and descent with half its
+        /// line gap above and below, as WebKitGTK builds a line box of
+        /// `line-height: normal` from every font that draws in it (CSS 2.2
+        /// §10.8, css-inline-3 §4.2). The gap stays that of `face`.
+        fn fallbackMetrics(system: *Self, face: text.FontId, px: f32) text.Metrics {
+            const own = system.stack.metrics(face, px);
+            const half = own.line_gap / 2;
+            var top = own.ascent + half;
+            var bottom = own.descent + half;
+            var last = face;
+            for (system.glyphs.items) |glyph| {
+                if (glyph.font == last or glyph.font == face) continue;
+                last = glyph.font;
+                const other = system.stack.metrics(glyph.font, px);
+                top = @max(top, other.ascent + other.line_gap / 2);
+                bottom = @max(bottom, other.descent + other.line_gap / 2);
+            }
+            return .{ .ascent = top - half, .descent = bottom - half, .line_gap = own.line_gap };
+        }
+
+        /// A number for `spacing.Device.own` that no line had before.
+        pub fn nextOwn(system: *Self) u32 {
+            system.owns +%= 1;
+            if (system.owns == 0) system.owns = 1;
+            return system.owns;
         }
 
         /// A space in `face` at `px` device pixels, which a tab and a word
@@ -325,18 +380,22 @@ pub fn System(comptime Stack: type) type {
                 if (!opportunity.mandatory) continue;
                 try system.opportunities.append(gpa, .{ .offset = opportunity.offset - start, .mandatory = true });
             }
+            const fallbacks_before = system.fallbacks();
             if (levels.len == 0) {
                 try system.shapeSegments(gpa, bytes, face, shaped_px, .left_to_right, spaced);
             } else {
                 try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .given = levels }, spaced);
             }
-            return system.lines.insert(gpa, key, bytes, .{
+            const has_fallback = system.fallbacks() != fallbacks_before;
+            const inserted = try system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
-                .metrics = system.stack.metrics(face, shaped_px),
+                .metrics = if (has_fallback) system.fallbackMetrics(face, shaped_px) else system.stack.metrics(face, shaped_px),
                 .levels = system.glyph_levels.items,
                 .base_level = system.base_level,
             });
+            if (has_fallback) system.lines.at(inserted).has_fallback = true;
+            return inserted;
         }
 
         fn orderBreak(offset: u32, opportunity: line_break.Break) std.math.Order {
@@ -491,6 +550,12 @@ pub fn System(comptime Stack: type) type {
             if (comptime !@hasDecl(Stack, "decorationMetrics")) return .{};
             const face = try system.matchFont(gpa, font);
             return system.stack.decorationMetrics(face, px * system.text_scale);
+        }
+
+        /// The face the stack chose for `font`, which draws every glyph
+        /// of it that the stack draws in no other.
+        pub fn faceOf(system: *Self, gpa: Allocator, font: text.Font) Error!text.FontId {
+            return system.matchFont(gpa, font);
         }
 
         fn matchFont(system: *Self, gpa: Allocator, font: text.Font) !text.FontId {

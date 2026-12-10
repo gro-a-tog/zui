@@ -105,6 +105,11 @@ noinline fn cutMeasure(
 ) @TypeOf(system.*).Error!geometry.Size {
     const run = tape.texts.items[index];
     if (run.max_lines == Tape.paragraph_lines) return measureParagraph(system, gpa, tape, index, scale, width);
+    // A text with no width counts no clamp, which cuts its rows only at a
+    // width.
+    if (width != null and run.spacing != .none) {
+        if (try clampedSize(system, gpa, tape, index, scale, width.?)) |size| return size;
+    }
     return cutSize(system, run, width, scale);
 }
 
@@ -180,7 +185,7 @@ pub fn measureAround(
     if (run.max_lines == Tape.paragraph_lines) return null;
     try find(system, gpa, tape, run, scale, frame);
     const line = system.lines.at(run.line);
-    try system.lines.cutAround(gpa, line, width * scale, cutOf(run.*), Around{ .areas = around, .width = width * scale });
+    try system.lines.cutAround(gpa, line, width * scale, try cutIn(system, gpa, tape, index, scale, frame), Around{ .areas = around, .width = width * scale });
     defer line.forgetCut();
     if (line.row_count != 0 and line.tops[0] > 0) return null;
     const floats = tape.layout_scratch.?.floats.?;
@@ -205,7 +210,11 @@ pub fn cutAround(system: anytype, gpa: Allocator, tape: *Tape, index: u32, rect:
     const run = &tape.texts.items[index];
     try find(system, gpa, tape, run, scale, frame);
     const line = system.lines.at(run.line);
-    try system.lines.cutAround(gpa, line, rect.w * scale, cutOf(run.*), Around{ .areas = around, .width = rect.w * scale });
+    const asked = cutOf(run.*);
+    const rule = try cutIn(system, gpa, tape, index, scale, frame);
+    try system.lines.cutAround(gpa, line, rect.w * scale, rule, Around{ .areas = around, .width = rect.w * scale });
+    // Paint asks for the rows by the text's own rule.
+    if (!std.meta.eql(rule, asked)) line.fileUnder(rect.w * scale, asked);
 }
 
 /// Undoes `cutAround` once text `index` of `tape` is painted.
@@ -398,11 +407,19 @@ noinline fn findStyled(
     } else {
         const value = tape.spacings.?.get(run.spacing);
         // The anchor of a paragraph wraps as its paragraph does.
-        if (run.max_lines != Tape.paragraph_lines) run.wrapAs(value.wrapping);
-        if (!system.lines.touch(run.line)) {
+        const is_anchor = run.max_lines == Tape.paragraph_lines;
+        if (!is_anchor) run.wrapAs(value.wrapping);
+        // A clamp cuts a text's rows by what the texts before it inside
+        // the clamped block take, so a clamped text keeps a line of its
+        // own, which `clampedSize` files those rows on, and one that a
+        // clamp no longer cuts goes back to a line others share.
+        const is_clamped = !is_anchor and value.wrapping.isClamped();
+        if (!system.lines.touch(run.line) or system.lines.at(run.line).is_own != is_clamped) {
             const bytes = try shownBytes(system, gpa, tape.textBytes(run.*), value);
-            run.line = try system.spacedLine(gpa, bytes, run.font, run.size * scale, line_height, run.bidi, .of(value, scale));
-            if (run.overflow == .ellipsis) try system.shapeEllipsis(gpa, run.line);
+            var device: spacing.Device = .of(value, scale);
+            if (is_clamped) device.own = system.nextOwn();
+            run.line = try system.spacedLine(gpa, bytes, run.font, run.size * scale, line_height, run.bidi, device);
+            if (run.overflow == .ellipsis or (value.wrapping.isClamped() and value.wrapping.clamp.has_ellipsis)) try system.shapeEllipsis(gpa, run.line);
             if (value.wrapping.hyphens.showsHyphen() and std.mem.find(u8, bytes, wrap.soft_hyphen) != null) try system.shapeHyphen(gpa, run.line);
         }
     }
@@ -461,6 +478,165 @@ fn cutOf(run: Tape.Text) wrap.Cut {
     };
 }
 
+/// How the rows of text `index` of `tape` are cut: as `cutOf` gives it,
+/// and as the clamp of the block around it leaves it, which `clampOf`
+/// works out from the texts before it. For the rare paths, beside a
+/// float, where a text's rows are cut by an explicit rule.
+fn cutIn(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32, frame: u32) @TypeOf(system.*).Error!wrap.Cut {
+    const cut = cutOf(tape.texts.items[index]);
+    if (tape.texts.items[index].spacing == .none) return cut;
+    return clampedCut(cut, try clampOf(system, gpa, tape, index, scale, frame, true));
+}
+
+/// The size of text `index` of `tape` in a box `width` logical pixels
+/// wide, with its rows cut as the clamp of a block around it leaves them,
+/// or null where no clamp cuts them. The rows stand on the text's line
+/// under the rule the text asks for, which paint and later measures ask
+/// for again: `findStyled` gives a clamped text a line of its own, so no
+/// other text finds them. Out of line, as few texts are clamped, and it
+/// reads the frame from the text, which `find` marked, so that a plain
+/// text's measure keeps no frame in a register for it.
+noinline fn clampedSize(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32, width: f32) @TypeOf(system.*).Error!?geometry.Size {
+    const run = tape.texts.items[index];
+    const clamped = try clampOf(system, gpa, tape, index, scale, run.used, true) orelse return null;
+    const asked = cutOf(run);
+    const line = system.lines.at(run.line);
+    line.cutAs(width * scale, clampedCut(asked, clamped), asked);
+    return .{ .w = line.wrapped.w / scale, .h = line.wrapped.h / scale };
+}
+
+/// `cut` with what `clamped` leaves of it, or `cut` where it is null.
+fn clampedCut(cut: wrap.Cut, clamped: ?Clamped) wrap.Cut {
+    const found = clamped orelse return cut;
+    var result = cut;
+    result.max_rows = found.max_rows;
+    result.ellipsis = cut.ellipsis or found.has_ellipsis;
+    result.goes_on = found.goes_on;
+    return result;
+}
+
+/// What the clamp of the block around a text leaves it: the most rows it
+/// shows, whether its last one ends in an ellipsis, and whether the block
+/// goes on past them, to texts after it that the clamp cuts.
+pub const Clamped = struct {
+    max_rows: u32 = wrap.Cut.unlimited,
+    has_ellipsis: bool = false,
+    goes_on: bool = false,
+};
+
+/// What the clamp of the block around text `index` of `tape` leaves it, or
+/// null where no block clamps it, or where its own `max_lines` ranks over
+/// a normal clamp of its own block, as an element's own fields rank over
+/// the normal declarations of a sheet. css-overflow-4 §4.1 counts the
+/// lines of a block across the blocks inside it, so the text shows as many
+/// rows as the clamp's number less the rows of the texts before it inside
+/// that block, at the widths layout gave them, and no more than its own
+/// `max_lines` where the clamp is of a block around its own. With
+/// `may_shape` false it finds, shapes and lays out nothing, and counts a
+/// text that its last layout did not cut as no rows.
+fn clampOf(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32, frame: u32, comptime may_shape: bool) @TypeOf(system.*).Error!?Clamped {
+    const run = tape.texts.items[index];
+    const wrapping = tape.spacings.?.get(run.spacing).wrapping;
+    if (!wrapping.isClamped()) return null;
+    const kinds = tape.nodes.items(.kind);
+    const payloads = tape.nodes.items(.payload);
+    const parents = tape.nodes.items(.parent);
+    const ends = tape.nodes.items(.end);
+    var owner: u32 = wrapping.clamp_owner;
+    // `clamp_owner` holds the low bits of the element's index.
+    while (owner < kinds.len) : (owner += 1 << @bitSizeOf(@TypeOf(wrapping.clamp_owner))) {
+        if (kinds[owner] == .text or kinds[owner] == .icon) continue;
+        var before: u32 = 0;
+        var target: ?u32 = null;
+        var has_after = false;
+        var n = owner + 1;
+        while (n < ends[owner]) {
+            const at = n;
+            n += 1;
+            if (kinds[at] != .text) continue;
+            const other = tape.texts.items[payloads[at]];
+            // The runs of a paragraph are lines of its anchor.
+            if (other.max_lines == Tape.paragraph_lines) n = ends[parents[at]];
+            if (!isClampedBy(tape, other, wrapping.clamp_owner)) continue;
+            if (target != null) {
+                has_after = true;
+                break;
+            }
+            if (payloads[at] == index) {
+                target = at;
+                continue;
+            }
+            before += try rowsOf(system, gpa, tape, at, scale, frame, may_shape);
+        }
+        const t = target orelse continue;
+        const clamp = wrapping.clamp;
+        const is_own = parents[t] == owner;
+        const own_rows: ?u32 = if (run.max_lines == Tape.paragraph_lines or run.declared.is_clamped) null else run.max_lines;
+        if (is_own and own_rows != null and !clamp.is_important) return null;
+        const budget = clamp.lines -| before;
+        const most = if (is_own) budget else @min(own_rows orelse wrap.Cut.unlimited, budget);
+        return .{
+            .max_rows = most,
+            .has_ellipsis = clamp.has_ellipsis,
+            .goes_on = has_after and most <= try rowsOf(system, gpa, tape, t, scale, frame, may_shape),
+        };
+    }
+    return null;
+}
+
+/// Whether every text of `tape` that a block's clamp counts has the height
+/// that its clamp leaves it at the widths the last layout gave the texts
+/// before it. Layout sizes some texts before it places the ones before
+/// them, so a layout that leaves one otherwise lays out again, and then
+/// finds each width where the last left it. Asserts that the tape was laid
+/// out in frame `frame`.
+pub fn isClampSettled(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, frame: u32) @TypeOf(system.*).Error!bool {
+    const spacings = tape.spacings orelse return true;
+    const nodes = tape.nodes.slice();
+    for (nodes.items(.kind), nodes.items(.payload), nodes.items(.rect)) |kind, payload, rect| {
+        if (kind != .text) continue;
+        const run = tape.texts.items[payload];
+        if (run.spacing == .none or !spacings.get(run.spacing).wrapping.isClamped()) continue;
+        const size = try measure(system, gpa, tape, payload, scale, frame, rect.w);
+        if (@abs(size.h - rect.h) > 1 / scale) return false;
+    }
+    return true;
+}
+
+/// Whether text `run` counts its rows against the clamp of the element
+/// whose `clamp_owner` is `owner`.
+fn isClampedBy(tape: *const Tape, run: Tape.Text, owner: u17) bool {
+    if (run.spacing == .none) return false;
+    const wrapping = tape.spacings.?.get(run.spacing).wrapping;
+    return wrapping.isClamped() and wrapping.clamp_owner == owner;
+}
+
+/// How many rows the text at element `n` of `tape` shows at the width
+/// layout gave it, by its own fields and with no clamp of a block around
+/// it: the lines of the paragraph it anchors, or the rows of a text. A
+/// text that layout gave no width shows none.
+fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, frame: u32, comptime may_shape: bool) @TypeOf(system.*).Error!u32 {
+    const width = tape.nodes.items(.rect)[n].w;
+    if (width <= 0) return 0;
+    const index = tape.nodes.items(.payload)[n];
+    const run = &tape.texts.items[index];
+    if (run.max_lines == Tape.paragraph_lines) {
+        const paragraphs = tape.paragraphScratch() orelse return 0;
+        const p = paragraphs.paragraphOfAnchor(index) orelse return 0;
+        const kept = &paragraphs.kept.items[p];
+        if (may_shape and kept.limit != width * scale) {
+            try shapeParagraph(system, gpa, tape, paragraphs, p, scale);
+            try layOutParagraph(tape, paragraphs, p, width * scale, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on });
+        }
+        return kept.lines.natural_count;
+    }
+    if (may_shape) try find(system, gpa, tape, run, scale, frame) else if (!system.lines.isLive(run.line)) return 0;
+    const cut = cutOf(run.*);
+    const line = system.lines.at(run.line);
+    const size = system.measure(run.line, cutWidth(cut, width, scale), cut);
+    return @intFromFloat(@round(size.h / line.line_height));
+}
+
 /// The width in device pixels that the rows of a text in a box `width`
 /// logical pixels wide are cut for, or null when the box's width changes
 /// nothing.
@@ -487,6 +663,12 @@ fn measureParagraph(
     const paragraphs = tape.paragraphScratch() orelse return .{};
     const p = paragraphs.paragraphOfAnchor(index) orelse return .{};
     const limit = if (width) |logical| logical * scale else std.math.inf(f32);
+    // A clamp of a block around the paragraph counts the lines of the
+    // texts before it, which a paragraph with no width has not.
+    const clamped: Clamped = if (width != null and tape.texts.items[index].spacing != .none)
+        try paragraphClamp(system, gpa, tape, index, scale)
+    else
+        .{};
     // A first line whose look moves glyphs takes the content laid out
     // more than once, as `typographic.isLineEndMoved` says. One call of
     // each pass, inlined here as LLVM inlined them before the loop: in it,
@@ -495,11 +677,19 @@ fn measureParagraph(
     // instructions a frame.
     while (true) {
         try @call(.always_inline, shapeParagraph, .{ system, gpa, tape, paragraphs, p, scale });
-        try @call(.always_inline, layOutParagraph, .{ tape, paragraphs, p, limit, scale });
+        try @call(.always_inline, layOutParagraph, .{ tape, paragraphs, p, limit, scale, clamped });
         if (paragraphs.firsts.items.len == 0 or !typographic.isLineEndMoved(paragraphs, p, limit)) break;
     }
     const size = paragraphs.kept.items[p].lines.size;
     return .{ .w = size.w / scale, .h = size.h / scale };
+}
+
+/// What the clamp of a block around the paragraph that text `index` of
+/// `tape` anchors leaves it, as `clampOf` works it out. Out of line, as
+/// few paragraphs are clamped, and it reads the frame from the anchor,
+/// which `find` marked.
+noinline fn paragraphClamp(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32) @TypeOf(system.*).Error!Clamped {
+    return try clampOf(system, gpa, tape, index, scale, tape.texts.items[index].used, true) orelse .{};
 }
 
 /// Builds the content of paragraph `p` of `tape` again, unless what it was
@@ -515,7 +705,9 @@ fn shapeParagraph(
     const kept = &paragraphs.kept.items[p];
     if (kept.is_shaped) {
         var same: Compare = .{ .noted = kept.inputs.items };
-        visitInputs(tape, paragraphs, p, scale, &same);
+        // In line, as LLVM took it before `measureParagraph` asked for a
+        // clamp, after which it left it out of line.
+        @call(.always_inline, visitInputs, .{ tape, paragraphs, p, scale, &same });
         if (same.isSame()) return;
     }
     kept.is_shaped = false;
@@ -526,7 +718,7 @@ fn shapeParagraph(
     try @call(.never_inline, buildParagraph, .{ system, gpa, tape, paragraphs, p, scale });
     kept.inputs.clearRetainingCapacity();
     var note: Note = .{ .gpa = paragraphs.gpa, .inputs = &kept.inputs };
-    visitInputs(tape, paragraphs, p, scale, &note);
+    @call(.always_inline, visitInputs, .{ tape, paragraphs, p, scale, &note });
     try note.check();
     kept.contents +%= 1;
     kept.is_shaped = true;
@@ -928,7 +1120,14 @@ fn buildParagraph(
                 var buffer: [4]text.ShapedGlyph = undefined;
                 const ascent = @round(unit.ascent / scale) * scale;
                 try builder.addItem(own_gpa, unit.text_start, inline_layout.markerGlyphs(&buffer, glyphs, shape, run.size * scale, ascent));
-            } else try builder.addItem(own_gpa, unit.text_start, glyphs);
+            } else {
+                const base = shaped.glyphs.items.len;
+                try builder.addItem(own_gpa, unit.text_start, glyphs);
+                const System = @TypeOf(system.*);
+                if (comptime @hasDecl(System, "counts_fallbacks") and System.counts_fallbacks) {
+                    if (system.lines.at(ref).has_fallback and run.line_height == 0) try addFallbacks(system, gpa, own_gpa, shaped, base, run.font, system.lines.at(ref));
+                }
+            }
         }
         u = end;
     }
@@ -942,6 +1141,32 @@ fn buildParagraph(
         for (shaped.levels.items, shaped.glyphs.items) |*level, glyph| level.* = byte_levels[glyph.cluster];
     }
     if (tape.spacings != null) try shapeMarks(system, gpa, tape, paragraphs, p, scale);
+}
+
+/// Keeps in `shaped` each stretch of the glyphs from `base` on, which
+/// `item` gave for a run of `font` in `line-height: normal`, that the stack
+/// drew in a face other than the font's, so that `stack` grows each line
+/// that holds one to the bounds of every face in `item`, which its metrics
+/// hold, and leaves the other lines as the font sets them (CSS 2.2 §10.8).
+/// `own_gpa` holds `shaped`. Out of line, as few items draw in another face.
+noinline fn addFallbacks(system: anytype, gpa: Allocator, own_gpa: Allocator, shaped: *inline_layout.Shaped, base: usize, font: text.Font, item: *const LineCache.Line) !void {
+    const face = try system.faceOf(gpa, font);
+    const bounds: [2]f32 = .{ -item.baseline, item.line_height - item.baseline };
+    const glyphs = shaped.glyphs.items;
+    const owners = shaped.owners.items;
+    const units = shaped.units.items;
+    var at = base;
+    while (at < glyphs.len) {
+        if (glyphs[at].font == face) {
+            at += 1;
+            continue;
+        }
+        const box = units[owners[at]].box;
+        var end = at + 1;
+        while (end < glyphs.len and glyphs[end].font != face and units[owners[end]].box == box) end += 1;
+        try shaped.fallbacks.append(own_gpa, .{ .first = @intCast(at), .end = @intCast(end), .box = box, .bounds = bounds });
+        at = end;
+    }
 }
 
 /// Shapes `bytes`, the text of unit `unit` of the paragraph `declared` and
@@ -1196,12 +1421,15 @@ fn scaled(edges: geometry.Edges, scale: f32) geometry.Edges {
 /// unless it is cut so already, and keeps where each element inside it
 /// goes, in logical pixels on device pixels, from the corner of its content
 /// box.
-fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, limit: f32, scale: f32) Allocator.Error!void {
+fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, limit: f32, scale: f32, clamped: Clamped) Allocator.Error!void {
     const own_gpa = paragraphs.gpa;
     const declared = paragraphs.declared.items[p];
     const kept = &paragraphs.kept.items[p];
     const anchor_spacing = tape.texts.items[declared.anchor].spacing;
-    if (kept.laid_contents == kept.contents and kept.limit == limit and kept.text_align == declared.text_align and kept.spacing == anchor_spacing) return;
+    if (kept.laid_contents == kept.contents and kept.limit == limit and kept.text_align == declared.text_align and kept.spacing == anchor_spacing and
+        (anchor_spacing == .none or (kept.lines.max_lines == clamped.max_rows and kept.lines.goes_on == clamped.goes_on))) return;
+    kept.lines.max_lines = clamped.max_rows;
+    kept.lines.goes_on = clamped.goes_on;
     if (anchor_spacing != .none) {
         setStyled(kept, tape.spacings.?.get(anchor_spacing), scale);
     } else if (kept.shaped.has_emergency) {
@@ -1211,12 +1439,15 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
         kept.lines.is_rare = true;
     } else {
         kept.lines.indent = .{};
-        kept.lines.is_rare = false;
+        // Content that a fallback face drew in takes the rare path, whose
+        // lines grow to that face.
+        kept.lines.is_rare = kept.shaped.fallbacks.items.len != 0;
     }
     kept.spacing = anchor_spacing;
     const content_view = kept.shaped.content();
     if (kept.floats.items.len != 0 or kept.lines.float_sizes.items.len != 0) try setFloatSizes(own_gpa, kept, scale);
-    try kept.lines.layOut(own_gpa, content_view, limit, declared.text_align);
+    // In line, as LLVM took it before the clamp joined the check above.
+    try @call(.always_inline, inline_layout.Lines.layOut, .{ &kept.lines, own_gpa, content_view, limit, declared.text_align });
     kept.laid_contents = kept.contents;
     kept.limit = limit;
     kept.text_align = declared.text_align;
@@ -1251,7 +1482,7 @@ fn setStyled(kept: *inline_layout.Kept, value: style_text_spacing.TextSpacing, s
     kept.lines.wrapping = wrapping;
     kept.lines.hyphen_width = if (kept.marks.hyphen) |hyphen| hyphen.width else 0;
     kept.lines.ellipsis_width = if (kept.marks.ellipsis) |ellipsis| ellipsis.width else 0;
-    kept.lines.is_rare = !kept.lines.indent.isZero() or !wrapping.isNone();
+    kept.lines.is_rare = !kept.lines.indent.isZero() or !wrapping.isNone() or kept.shaped.fallbacks.items.len != 0;
 }
 
 /// `indent` in device pixels at `scale`, with its share as it is.
@@ -1405,7 +1636,7 @@ noinline fn appendMark(
     const glyphs = mark.slice();
     var pens: [wrap.Ellipsis.max_len]geometry.Point = undefined;
     var firsts: [wrap.Ellipsis.max_len]u32 = undefined;
-    const x = line.offset + line.width - mark.width;
+    const x = line.offset + line.stretchedWidth(kept.shaped.content()) - mark.width;
     const y = line.top + line.baseline;
     for (glyphs, pens[0..glyphs.len]) |glyph, *pen| pen.* = .{ .x = x + glyph.x, .y = y };
     return system.appendGlyphRecords(gpa, kept.marks.size, glyphs, pens[0..glyphs.len], firsts[0..glyphs.len], scale, target, made);
