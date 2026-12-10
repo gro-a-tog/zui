@@ -1066,9 +1066,11 @@ const max_pen: f32 = 1 << 28;
 /// with no end, and a value that an implementation cannot hold "must be
 /// converted to the closest value supported by the implementation"
 /// (css-values-4 §5), so a pen past `max_pen` stands at it, out of sight of
-/// any window.
+/// any window. A pen halfway between two quarters goes up, as Skia rounds
+/// it (`SkGlyphPositionRoundingSpec`), whichever side of the corner it
+/// stands on.
 inline fn quartersOf(x: f32) i32 {
-    return @round(std.math.clamp(x, -max_pen, max_pen) * 4);
+    return @floor(std.math.clamp(x, -max_pen, max_pen) * 4 + 0.5);
 }
 
 /// Which of the four bitmaps of a glyph a pen of `quarters` picks: what is
