@@ -19,6 +19,10 @@
 //! pointer, as section "How zui stores them" of
 //! `docs/research/css-engine.md` designs.
 //!
+//! How the texts wrap hangs off it as a group of its own, `text_wrap`,
+//! which `over` puts into the spacing too, so that an element that sets a
+//! spacing and no wrapping costs a null pointer more.
+//!
 //! Modelled on `std.Target.Query` and how `resolveTargetQuery` in
 //! std/zig/system.zig puts what a query sets over the native target: a
 //! struct of optional fields, each put over a whole value where it is set.
@@ -30,6 +34,7 @@ const Core = @import("../../Window.zig");
 const tree = @import("../tree.zig");
 const text = @import("../../text.zig");
 const fonts = @import("../fonts.zig");
+const Wrapping = @import("Wrapping.zig");
 const text_spacing = style.text_spacing;
 const Spacing = @This();
 
@@ -51,21 +56,26 @@ font_kerning: ?text.Features.Kerning = null,
 font_synthesis: ?text.Synthesis = null,
 font_variant_alternates: ?fonts.Alternates = null,
 font_variant_emoji: ?text.Features.Emoji = null,
+/// How the texts wrap, or null while the element sets none of it.
+text_wrap: ?*const Wrapping = null,
 
 /// Each property at its initial value: `normal` spacing, no indent, tabs
 /// of eight spaces, no transform, the family a text has by default, an
-/// upright face, and every property of the variant at its own.
+/// upright face, every property of the variant at its own, and each of
+/// the wrapping at its own.
 pub const initial: Spacing = initial: {
     var spacing = of(.none);
     spacing.font_family = .sans;
     spacing.font_style = .normal;
+    spacing.text_wrap = &Wrapping.initial;
     break :initial spacing;
 };
 
 /// The group that sets each property of a spacing to what `whole` holds,
 /// as an element that declares a spacing with `Ui.styleText` sets all of
 /// it, its variant too, and leaves the family and the slant to inherit,
-/// which the element's font holds.
+/// which the element's font holds. Its wrapping is a group of its own,
+/// which `Wrapping.of` makes from `whole.wrapping`.
 pub fn of(whole: style.TextSpacing) Spacing {
     const variant = whole.variant;
     const features = variant.features;
@@ -123,6 +133,7 @@ pub fn over(spacing: Spacing, inherited: style.TextSpacing) style.TextSpacing {
         .tab_size = spacing.tab_size orelse inherited.tab_size,
         .text_transform = spacing.text_transform orelse inherited.text_transform,
         .variant = spacing.variantOver(inherited.variant),
+        .wrapping = if (spacing.text_wrap) |group| group.over(inherited.wrapping) else inherited.wrapping,
     };
 }
 
@@ -185,7 +196,7 @@ test over {
         .tab_size = .{ .amount = 4 },
         .text_transform = .{ .case = .uppercase },
     }, own.over(inherited));
-    try std.testing.expectEqual(style.TextSpacing.none, initial.over(inherited));
+    try std.testing.expectEqual(style.TextSpacing{ .wrapping = .initial }, initial.over(inherited));
     try std.testing.expectEqual(inherited, (Spacing{}).over(inherited));
 }
 

@@ -2955,6 +2955,7 @@ fn attach(declared: *Style, arena: Allocator, attached: style.Inherited) Allocat
 /// element runs it.
 noinline fn attachSpacing(declared: *Style, arena: Allocator, spacing: *const style.TextSpacing) Allocator.Error!void {
     try declared.setRare(arena, .text_spacing, .of(spacing.*));
+    try declared.setRare(arena, .text_wrap, .of(spacing.wrapping));
 }
 
 /// What the element `element` hands down over its parent's group `outer`:
@@ -4108,11 +4109,36 @@ fn resolve(
     color: Color,
 ) ?Style.Value {
     const index = @backingInt(property);
-    var rank = winners.ranks[index];
-    var at = winners.values[index];
+    const rank = winners.ranks[index];
+    const at = winners.values[index];
     // The element's own fields rank between the normal and the important
     // declarations of the sheet.
     if (rank.isBelow(Rules.Rank.attached) and !isLeft(declared, property)) return null;
+    // Most winners are a value of their own, which is the answer. A
+    // keyword or a value computed for the element goes out of line, as
+    // `writeByte` of std/Io/Writer.zig leaves a full buffer to `drain`, so
+    // that the registers of this path do not change with each property.
+    if (at & (Rules.scaled_value | Rules.contextual_value) == 0) {
+        const value = rules.values[at];
+        if (!value.isKeyword()) return value;
+    }
+    return resolveFrom(rules, entries, property, rank, at, declared, parent, color);
+}
+
+/// The rest of `resolve`, from the winner of rank `start_rank` whose value
+/// `start_at` names.
+noinline fn resolveFrom(
+    rules: *const Rules,
+    entries: []const u32,
+    property: Style.Property,
+    start_rank: Rules.Rank,
+    start_at: u32,
+    declared: *const Style,
+    parent: *Parent,
+    color: Color,
+) ?Style.Value {
+    var rank = start_rank;
+    var at = start_at;
     while (true) {
         const value = valueAt(rules, at, parent) orelse {
             const below = winnerBelow(rules, entries, property, rank, null, parent) orelse return null;

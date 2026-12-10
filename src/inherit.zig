@@ -253,6 +253,8 @@ pub fn restyleText(core: *Core, run: *Tape.Text, group: Group, source: u32) Allo
         run.size = size;
         run.line_height = line_height;
         run.spacing = value.spacing;
+        // A text takes the wrapping of its spacing when it is next found.
+        run.unwrap();
         // The shaped line and the size were for the old values.
         run.line = .none;
         run.used = 0;

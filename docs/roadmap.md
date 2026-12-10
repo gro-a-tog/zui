@@ -83,6 +83,8 @@ On 2026-12-09 the owner decided three more:
 - A text whose box starts at a fraction of a pixel draws its baselines a pixel off WebKit's, and stays so for now. Rounding a baseline once needs `arrange` in `src/layout.zig` to hand paint each text's corner before it is put on a pixel, which adds a store per element on every scene. Keep it in mind while real apps are built: a text a pixel off WebKit's in an app is likely this, and `.audit/probes/text-rows/README.md` has the fault, the page `fraction` that shows it and a patch for half of the fix.
 - Lane inline-markers' raise of sheet apply by 0.35% and sheet class by 0.26%, for a picture check in the cascade, was accepted once. It is no standing approval of a raise outside a lane's brief.
 
+On 2026-12-10 the owner decided that zui may need a hyphenation library of its own, since the forge has none, and that writing it comes after the rest of zui is done and before milestone 9, unless it turns out bigger than that. It is written in Zig and built to be very fast: as zui is measured against gpui, the library is measured against the fastest hyphenators in Rust, such as typst's `hypher` and Firefox's `mapped_hyph`, and against libhyphen, which WebKitGTK uses, and it beats each on the time to hyphenate a word and on memory. The Rust ones are rivals only, built under `bench/` or the lane's probe as the rule on Rust allows. Until then `hyphens: auto` breaks only where a soft hyphen allows, as css-text-3 §5.4 lets a user agent with no hyphenation resource for the language do (lane text-wrap, `89f82d2`).
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |

@@ -64,8 +64,24 @@ pub fn build(b: *std.Build) void {
     @import("build/native.zig").add(b, zui, test_step);
 
     @import("build/checks.zig").add(b, lint_step);
-    // Last, so that it finds every step above.
+    // Last, so that they find every step above.
+    stripPrograms(b, b.option(bool, "strip", "Omit debug information from every program a step installs"));
     addPrograms(b);
+}
+
+/// Gives every program that a top-level step installs the choice of
+/// `-Dstrip`, found as `addPrograms` finds them, so that a new program needs
+/// no list. A program's root module decides for the whole of it
+/// (`std.Build.Step.Compile`), and with no choice each keeps what its
+/// optimize mode gives it: debug information in every mode but `small`.
+fn stripPrograms(b: *std.Build, strip: ?bool) void {
+    const choice = strip orelse return;
+    for (b.package.top_level_steps.values()) |top_level| {
+        for (top_level.step.dependencies.items) |dependency| {
+            const install = dependency.cast(std.Build.Step.InstallArtifact) orelse continue;
+            if (install.artifact.kind == .exe) install.artifact.root_module.strip = choice;
+        }
+    }
 }
 
 /// The step `programs`, which builds every executable that a top-level step

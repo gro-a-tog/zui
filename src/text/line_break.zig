@@ -9,6 +9,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const table = @import("line_break/table.zig");
+const grapheme = @import("../edit/grapheme.zig");
+const utf8 = @import("../edit/utf8.zig");
 
 /// The version of Unicode whose rules and data this follows.
 pub const unicode_version = table.unicode_version;
@@ -19,6 +21,9 @@ pub const Break = struct {
     offset: u32,
     /// Whether a new line must start here, as it must after a line feed.
     mandatory: bool,
+    /// Whether a line may start here only when the word it is in does not
+    /// fit a line alone, as `overflow-wrap` breaks one (css-text-3 §5.5).
+    is_emergency: bool = false,
 };
 
 /// Appends, in rising order, each byte offset in `text` where a new line may
@@ -53,6 +58,109 @@ pub fn opportunities(gpa: Allocator, text: []const u8, out: *std.ArrayList(Break
         try out.append(gpa, .{ .offset = @intCast(text.len), .mandatory = true });
     }
 }
+
+/// What `word-break` asks of the places between two letters (css-text-3
+/// §5.2).
+pub const WordBreak = enum(u2) { normal, break_all, keep_all };
+
+/// Which places inside a word that does not fit a line alone may start a
+/// new line, as `overflow-wrap` asks (css-text-3 §5.5): none, each place
+/// between two grapheme clusters, or each such place that min-content does
+/// not count.
+pub const Emergency = enum(u2) { none, anywhere, break_word };
+
+/// What a sheet asks of line breaking past Unicode's rules: css-text-3's
+/// `word-break` (§5.2), `line-break: anywhere` (§5.3), `hyphens: none`
+/// (§5.4), `overflow-wrap` (§5.5), and of css-text-4 the breaks after the
+/// spaces of `white-space-collapse: break-spaces` (§4.1) and none at all
+/// under `text-wrap-mode: nowrap` (§6.1). Every field at its default asks
+/// nothing, and `opportunitiesUnder` gives what `opportunities` gives.
+pub const Rules = bitpack struct(u8) {
+    word_break: WordBreak = .normal,
+    /// Whether a line may start at every place between two grapheme
+    /// clusters, as `line-break: anywhere` lets it.
+    is_any: bool = false,
+    /// Whether a line may not start after a soft hyphen.
+    is_soft_hyphen_off: bool = false,
+    emergency: Emergency = .none,
+    /// Whether a line may start after each space, and between two spaces.
+    is_space_breaking: bool = false,
+    /// Whether a line may start only where it must.
+    is_nowrap: bool = false,
+};
+
+/// Appends each place where a new line may start, as `opportunities` does,
+/// with `rules` applied to them.
+pub fn opportunitiesUnder(gpa: Allocator, text: []const u8, rules: Rules, out: *std.ArrayList(Break)) Allocator.Error!void {
+    const first = out.items.len;
+    try opportunities(gpa, text, out);
+    if (rules != Rules{}) try tailor(gpa, text, 0, @intCast(text.len), rules, out, first);
+}
+
+/// Applies `rules` to the places in `out`, from index `first` on, that
+/// end a stretch of `text` from byte `start` up to byte `end`: those after
+/// `start` and no later than `end`, which `opportunities` gave for the
+/// whole of `text` in rising order. A place between two grapheme clusters
+/// that the rules allow is added, one they forbid is dropped, and a
+/// mandatory one stays. A paragraph whose runs ask different rules
+/// applies each run's to its own bytes.
+///
+/// Modelled on `std.ArrayList.replaceRange` in std/array_list.zig, which it
+/// calls with the places it made in place of those it read.
+pub fn tailor(gpa: Allocator, text: []const u8, start: u32, end: u32, rules: Rules, out: *std.ArrayList(Break), first: usize) Allocator.Error!void {
+    var from = first;
+    while (from < out.items.len and out.items[from].offset <= start) from += 1;
+    var to = from;
+    while (to < out.items.len and out.items[to].offset <= end) to += 1;
+    var made: std.ArrayList(Break) = .empty;
+    defer made.deinit(gpa);
+    var next = from;
+    var at: u32 = start;
+    while (at < end) {
+        const boundary: u32 = @intCast(grapheme.nextBoundary(text, at));
+        // A place `opportunities` gave inside a cluster stays as it was.
+        while (next < to and out.items[next].offset < boundary) : (next += 1) try made.append(gpa, out.items[next]);
+        const given: ?Break = if (next < to and out.items[next].offset == boundary) given: {
+            next += 1;
+            break :given out.items[next - 1];
+        } else null;
+        at = boundary;
+        if (given) |found| if (found.mandatory) {
+            try made.append(gpa, found);
+            continue;
+        };
+        if (boundary >= text.len) continue;
+        if (decided(text, boundary, given != null, rules)) |opportunity| try made.append(gpa, opportunity);
+    }
+    while (next < to) : (next += 1) try made.append(gpa, out.items[next]);
+    try out.replaceRange(gpa, from, to - from, made.items);
+}
+
+/// The place to break at byte `offset` of `text`, between two grapheme
+/// clusters, that `rules` leave, where Unicode's rules allow one when
+/// `is_allowed`, or null for none.
+fn decided(text: []const u8, offset: u32, is_allowed: bool, rules: Rules) ?Break {
+    if (rules.is_nowrap) return null;
+    const before = lookup(utf8.decodeLast(text[0..offset]).value).class;
+    const after_point = utf8.decodeFirst(text[offset..]).value;
+    const after = lookup(after_point).class;
+    var is_soft = is_allowed;
+    const is_letters = word_letters.contains(before) and word_letters.contains(after);
+    if (rules.word_break == .keep_all and is_letters) is_soft = false;
+    if (rules.word_break == .break_all and is_letters) is_soft = true;
+    if (rules.is_soft_hyphen_off and std.mem.endsWith(u8, text[0..offset], "\u{ad}")) is_soft = false;
+    if (rules.is_any) is_soft = true;
+    if (rules.is_space_breaking and before == .sp) is_soft = true;
+    if (is_soft) return .{ .offset = offset, .mandatory = false };
+    if (rules.emergency == .none or before == .sp or after == .sp or hard_breaks.contains(after)) return null;
+    return .{ .offset = offset, .mandatory = false, .is_emergency = true };
+}
+
+/// The classes of the units that css-text-3 §5.2 counts as the letters of a
+/// word, which `word-break` reads: typographic letter units and the units
+/// of NU, AL, AI and ID, the last three of which the table folds into AL
+/// and the ideographs.
+const word_letters: Set = .initMany(&.{ .al, .al_dotted_circle, .hl, .nu, .id, .eb, .em, .jl, .jv, .jt, .h2, .h3, .ak, .as });
 
 const Class = table.Class;
 const Properties = table.Properties;
@@ -478,6 +586,48 @@ test opportunities {
     try expectBreaks("aaa-bbb", &.{.{ .offset = 4, .mandatory = false }});
     // A line feed forces one.
     try expectBreaks("aaa\nbbb", &.{.{ .offset = 4, .mandatory = true }});
+}
+
+/// Expects the places `opportunitiesUnder` gives `text` under `rules`.
+fn expectTailored(text: []const u8, rules: Rules, expected: []const Break) !void {
+    const gpa = std.testing.allocator;
+    var breaks: std.ArrayList(Break) = .empty;
+    defer breaks.deinit(gpa);
+    try opportunitiesUnder(gpa, text, rules, &breaks);
+    try std.testing.expectEqualSlices(Break, expected, breaks.items);
+}
+
+test opportunitiesUnder {
+    // `word-break: break-all` breaks between two letters too.
+    try expectTailored("ab cd", .{ .word_break = .break_all }, &.{
+        .{ .offset = 1, .mandatory = false },
+        .{ .offset = 3, .mandatory = false },
+        .{ .offset = 4, .mandatory = false },
+    });
+    // `keep-all` keeps ideographs together, and breaks after the space.
+    try expectTailored("日本 語", .{ .word_break = .keep_all }, &.{.{ .offset = 7, .mandatory = false }});
+    // `nowrap` keeps only the breaks a row must end at.
+    try expectTailored("a b\nc", .{ .is_nowrap = true }, &.{.{ .offset = 4, .mandatory = true }});
+    // `hyphens: none` takes the break after a soft hyphen away.
+    try expectTailored("aa\u{ad}bb", .{}, &.{.{ .offset = 4, .mandatory = false }});
+    try expectTailored("aa\u{ad}bb", .{ .is_soft_hyphen_off = true }, &.{});
+    // `overflow-wrap: anywhere` marks a place between each two letters as
+    // one for a word that fits no row alone.
+    try expectTailored("ab cd", .{ .emergency = .anywhere }, &.{
+        .{ .offset = 1, .mandatory = false, .is_emergency = true },
+        .{ .offset = 3, .mandatory = false },
+        .{ .offset = 4, .mandatory = false, .is_emergency = true },
+    });
+    // `break-spaces` breaks after each space, and `line-break: anywhere`
+    // around every character.
+    try expectTailored("a  b", .{ .is_space_breaking = true }, &.{
+        .{ .offset = 2, .mandatory = false },
+        .{ .offset = 3, .mandatory = false },
+    });
+    try expectTailored("a,b", .{ .is_any = true }, &.{
+        .{ .offset = 1, .mandatory = false },
+        .{ .offset = 2, .mandatory = false },
+    });
 }
 
 test "opportunities appends to what the list holds" {

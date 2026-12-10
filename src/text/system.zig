@@ -212,7 +212,7 @@ pub fn System(comptime Stack: type) type {
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
             const space: spacing.Space = if (spacing.needsSpace(bytes, device)) try system.spaceOf(gpa, face, shaped_px) else .{};
             system.opportunities.clearRetainingCapacity();
-            try line_break.opportunities(gpa, bytes, &system.opportunities);
+            try line_break.opportunitiesUnder(gpa, bytes, device.breaks, &system.opportunities);
             try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .resolve = properties }, .{ .device = device, .space = space });
             return system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
@@ -220,6 +220,7 @@ pub fn System(comptime Stack: type) type {
                 .metrics = system.stack.metrics(face, shaped_px),
                 .levels = system.glyph_levels.items,
                 .base_level = system.base_level,
+                .breaking = .{ .emergency = device.breaks.emergency, .style = device.style },
             });
         }
 
@@ -636,7 +637,9 @@ pub fn System(comptime Stack: type) type {
                     if (spaced) |found| spacing.apply(content, system.glyphs.items[first..], found.device, found.space);
                 }
                 is_first = false;
+                const breaks_before = system.breaks.items.len;
                 pen = try wrap.place(gpa, bytes, segment, system.glyphs.items[first..], @intCast(first), pen, &system.breaks);
+                if (spaced) |found| if (found.device.breaks.emergency != .none) wrap.markEmergency(segment.opportunities, system.glyphs.items, system.breaks.items[breaks_before..]);
             }
         }
 
