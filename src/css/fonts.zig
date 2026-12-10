@@ -1305,6 +1305,26 @@ test find {
     try testing.expectEqual(text.FaceRule.Style.italic, rule.style);
 }
 
+test "find tells the families of font as it does those of font-family" {
+    var sheet: Sheet = try .parse(testing.allocator,
+        \\.a { font: italic bold 12px/1.5 "Face Test", Inter, sans-serif }
+        \\.b { font-family: 'face test', INTER, sans-serif }
+        \\.c { font: 12px Roboto, serif }
+        \\.d { font: menu }
+        \\.e { font: bold Roboto, serif }
+    , null);
+    defer sheet.deinit(testing.allocator);
+    var found: Found = .init(testing.allocator);
+    defer found.deinit();
+    try find(&sheet, &found);
+    // `.b` names the list of `.a` again, a system font names no family of
+    // the sheet's, and `.e` has no size, so its families name nothing.
+    try testing.expectEqual(2, found.lists.items.len);
+    try testing.expectEqualStrings("Face Test", found.lists.items[0].entries[0].name);
+    try testing.expectEqual(3, found.lists.items[0].entries.len);
+    try testing.expectEqualStrings("Roboto", found.lists.items[1].entries[0].name);
+}
+
 test readShorthand {
     var tokens: [32]Token = undefined;
     // The size, the line height and the families alone.
