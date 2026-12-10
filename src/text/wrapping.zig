@@ -1,0 +1,265 @@
+//! How a text wraps, as a sheet says it: where its spaces collapse and its
+//! lines break, where a word may break, how its last line aligns, and how
+//! text that does not fit ends. The properties are css-text-4's
+//! `white-space-collapse` (§4.1) and `text-wrap-mode` and `text-wrap-style`
+//! (§6.1, §6.2), css-text-3's `overflow-wrap` (§5.5), `word-break` (§5.2),
+//! `line-break` (§5.3), `hyphens` (§5.4), `text-align-last` (§7.2) and
+//! `text-justify` (§7.4), and css-overflow's `text-overflow` and
+//! `line-clamp`.
+//!
+//! A text holds them as one `Wrapping`, which rides in its
+//! `style.TextSpacing`, so that a text whose elements set none of them
+//! holds none and lays out as it does with no sheet. Every field at its
+//! default is how zui lays a text out where no sheet speaks, which is not
+//! always CSS's initial value: a text keeps its spaces and its line feeds,
+//! wraps as `style.Text.wrap` says, and breaks after a soft hyphen with no
+//! hyphen shown. `initial` holds CSS's initial values.
+//!
+//! Modelled on `std.json.ParseOptions` in std/json/static.zig: a struct of
+//! enums, each with its default, packed here into eight bytes so that the
+//! window's table of spacings keys it as one integer.
+
+const std = @import("std");
+const line_break = @import("line_break.zig");
+
+/// css-text-4's `white-space-collapse`.
+pub const Collapse = enum(u3) {
+    /// Spaces, tabs and segment breaks stay as the text has them, and a
+    /// segment break ends the line.
+    preserve,
+    /// A run of spaces and tabs is one space, a segment break is a space,
+    /// and the spaces around a segment break go, as css-text-3 §4.1.1 has
+    /// them.
+    collapse,
+    /// Spaces and tabs collapse, and a segment break stays and ends the
+    /// line.
+    preserve_breaks,
+    /// Spaces and tabs stay, and a segment break is a space.
+    preserve_spaces,
+    /// As `preserve`, and a space takes room at the end of a line rather
+    /// than hang, with a place to break after each one.
+    break_spaces,
+
+    /// Whether a run of spaces and tabs is one space.
+    pub fn isCollapsing(collapse: Collapse) bool {
+        return collapse == .collapse or collapse == .preserve_breaks;
+    }
+
+    /// Whether a segment break ends the line.
+    pub fn keepsBreaks(collapse: Collapse) bool {
+        return switch (collapse) {
+            .preserve, .preserve_breaks, .break_spaces => true,
+            .collapse, .preserve_spaces => false,
+        };
+    }
+};
+
+/// css-text-4's `text-wrap-mode`.
+pub const Mode = enum(u2) {
+    /// As the text declares: `style.Text.wrap` for a text, and wrapping for
+    /// the runs of a paragraph.
+    auto,
+    wrap,
+    nowrap,
+};
+
+/// css-text-4's `text-wrap-style`, which chooses among the places a
+/// paragraph may break.
+pub const Style = enum(u2) {
+    /// Each line takes as much as fits.
+    auto,
+    /// The lines of a paragraph of a few lines are as even as the places
+    /// to break allow: the narrowest width that keeps their number.
+    balance,
+    /// As `auto`. css-text-4 asks only that a line not move as the text
+    /// after it is edited, which greedy breaking gives.
+    stable,
+    /// As `auto`, but a last line that would hold one word takes the last
+    /// word of the line before it too.
+    pretty,
+};
+
+/// css-text-3's `overflow-wrap`.
+pub const OverflowWrap = enum(u2) {
+    normal,
+    /// A word that does not fit a line alone breaks where it must, and
+    /// min-content takes no break from it.
+    break_word,
+    /// As `break_word`, and min-content takes the breaks it makes.
+    anywhere,
+};
+
+/// css-text-3's `word-break`. `auto-phrase` reads as `normal`.
+pub const WordBreak = enum(u2) {
+    normal,
+    /// A line may break between any two letters.
+    break_all,
+    /// A line may not break between two letters, in CJK either.
+    keep_all,
+    /// `normal` with `overflow-wrap: anywhere`.
+    break_word,
+};
+
+/// css-text-3's `line-break`.
+pub const LineBreak = enum(u3) {
+    auto,
+    loose,
+    normal,
+    strict,
+    /// A line may break around every typographic character unit.
+    anywhere,
+};
+
+/// css-text-3's `hyphens`.
+pub const Hyphens = enum(u2) {
+    /// How zui breaks with no sheet: after a soft hyphen, with no hyphen
+    /// shown.
+    unset,
+    /// No break after a soft hyphen.
+    none,
+    /// A break after a soft hyphen, which shows a hyphen there.
+    manual,
+    /// As `manual`: zui holds no hyphenation resource for any language,
+    /// which §5.4 lets a user agent answer by hyphenating no further.
+    auto,
+
+    /// Whether a line ending at a soft hyphen shows a hyphen.
+    pub fn showsHyphen(hyphens: Hyphens) bool {
+        return hyphens == .manual or hyphens == .auto;
+    }
+};
+
+/// css-text-3's `text-align-last`. `match-parent` reads as `auto`.
+pub const AlignLast = enum(u3) { auto, start, end, left, right, center, justify };
+
+/// css-text-3's `text-justify`. `distribute` reads as `inter-character`,
+/// as §7.4 maps it.
+pub const Justify = enum(u2) {
+    /// Room goes to the word separators.
+    auto,
+    /// A paragraph that justifies aligns to the start.
+    none,
+    inter_word,
+    /// Room goes between each two typographic character units.
+    inter_character,
+};
+
+/// css-overflow-3's `text-overflow`.
+pub const Overflow = enum(u2) {
+    /// As the text declares: `style.Text.overflow`.
+    unset,
+    clip,
+    ellipsis,
+};
+
+/// css-overflow-4's `line-clamp`: the most lines a block shows, and
+/// whether the last one shown ends in an ellipsis.
+pub const Clamp = bitpack struct(u24) {
+    /// The most lines, when `is_set` and above 0. Zero with `is_set` is
+    /// `none`.
+    lines: u16 = 0,
+    /// Whether a sheet set it. Unset, a text keeps its own `max_lines`.
+    is_set: bool = false,
+    /// Whether the last line shown ends in an ellipsis, which
+    /// `line-clamp` with a number asks for and `max-lines` does not.
+    has_ellipsis: bool = false,
+    _: u6 = 0,
+
+    pub const unset: Clamp = .{};
+    pub const none: Clamp = .{ .is_set = true };
+
+    /// A clamp of `count` lines, to at most `max_lines`.
+    pub fn of(count: u32, has_ellipsis: bool) Clamp {
+        return .{ .lines = @intCast(@min(count, max_lines)), .is_set = true, .has_ellipsis = has_ellipsis };
+    }
+
+    /// The most lines a clamp holds.
+    pub const max_lines = std.math.maxInt(u16);
+};
+
+/// Every property with its value, as the texts inside an element take
+/// them.
+pub const Wrapping = bitpack struct(u64) {
+    collapse: Collapse = .preserve,
+    mode: Mode = .auto,
+    style: Style = .auto,
+    overflow_wrap: OverflowWrap = .normal,
+    word_break: WordBreak = .normal,
+    line_break: LineBreak = .auto,
+    hyphens: Hyphens = .unset,
+    align_last: AlignLast = .auto,
+    justify: Justify = .auto,
+    overflow: Overflow = .unset,
+    clamp: Clamp = .{},
+    _: u17 = 0,
+
+    /// How zui lays a text out where no sheet speaks.
+    pub const none: Wrapping = .{};
+
+    /// Each property at its initial value, as its specification gives it.
+    pub const initial: Wrapping = .{
+        .collapse = .collapse,
+        .mode = .wrap,
+        .hyphens = .manual,
+        .overflow = .clip,
+        .clamp = .none,
+    };
+
+    /// Whether it holds no property that a sheet set.
+    pub fn isNone(wrapping: Wrapping) bool {
+        return wrapping == none;
+    }
+
+    /// What it asks of line breaking, past Unicode's rules.
+    pub fn rules(wrapping: Wrapping) line_break.Rules {
+        const emergency: line_break.Emergency = if (wrapping.word_break == .break_word or wrapping.overflow_wrap == .anywhere)
+            .anywhere
+        else if (wrapping.overflow_wrap == .break_word) .break_word else .none;
+        return .{
+            .word_break = switch (wrapping.word_break) {
+                .normal, .break_word => .normal,
+                .break_all => .break_all,
+                .keep_all => .keep_all,
+            },
+            .is_any = wrapping.line_break == .anywhere,
+            .is_soft_hyphen_off = wrapping.hyphens == .none,
+            .emergency = emergency,
+            .is_space_breaking = wrapping.collapse == .break_spaces,
+            .is_nowrap = wrapping.mode == .nowrap,
+        };
+    }
+
+    /// Whether it changes the text that is shaped: its spaces collapse, or
+    /// its segment breaks are spaces.
+    pub fn changesText(wrapping: Wrapping) bool {
+        return wrapping.collapse != .preserve and wrapping.collapse != .break_spaces;
+    }
+
+    /// Whether it changes how the rows of a text are cut past the breaks
+    /// its line holds: whether they wrap, which breaks they choose, how a
+    /// row that does not fit ends, or how many rows show.
+    pub fn cutsRows(wrapping: Wrapping) bool {
+        return wrapping.mode != .auto or wrapping.style != .auto or wrapping.overflow != .unset or
+            wrapping.clamp.is_set or wrapping.rules().emergency != .none;
+    }
+
+    /// Whether a row may end in an ellipsis: one that does not fit, or the
+    /// last one a clamp shows.
+    pub fn hasEllipsis(wrapping: Wrapping) bool {
+        return wrapping.overflow == .ellipsis or wrapping.clamp.has_ellipsis;
+    }
+};
+
+test Wrapping {
+    try std.testing.expect(Wrapping.none.isNone());
+    try std.testing.expect(!Wrapping.initial.isNone());
+    try std.testing.expectEqual(line_break.Rules{}, Wrapping.none.rules());
+    const anywhere: Wrapping = .{ .overflow_wrap = .anywhere, .word_break = .keep_all };
+    try std.testing.expectEqual(line_break.Rules{ .word_break = .keep_all, .emergency = .anywhere }, anywhere.rules());
+    try std.testing.expect(!Wrapping.none.cutsRows());
+    try std.testing.expect(!(Wrapping{ .collapse = .collapse, .hyphens = .manual }).cutsRows());
+    try std.testing.expect(anywhere.cutsRows());
+    const clamped: Wrapping = .{ .collapse = .collapse, .clamp = .of(3, true) };
+    try std.testing.expect(clamped.cutsRows());
+    try std.testing.expect(clamped.hasEllipsis());
+}

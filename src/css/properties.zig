@@ -35,7 +35,12 @@ pub const Name = enum(u16) {
 /// null when CSS defines no such property.
 pub fn lookup(raw: []const u8) ?Name {
     if (raw.len >= 2 and raw[0] == '-' and raw[1] == '-') return .custom;
-    if (raw.len >= 2 and raw[0] == '-') return .vendor;
+    if (raw.len >= 2 and raw[0] == '-') {
+        // css-overflow-4 §4.2 keeps `-webkit-line-clamp` for the pages
+        // that clamp with it, which zui reads as `line-clamp`.
+        if (tokenizer.eqlKeyword(raw, "-webkit-line-clamp")) return @fromBackingInt(@as(u16, comptime indexOf("line-clamp")));
+        return .vendor;
+    }
     var buffer: [64]u8 = undefined;
     var len: usize = 0;
     var it: tokenizer.CodePoints = .{ .raw = raw };
@@ -65,6 +70,8 @@ const aliases = [_]struct { []const u8, []const u8 }{
     .{ "grid-column-gap", "column-gap" },
     .{ "grid-gap", "gap" },
     .{ "grid-row-gap", "row-gap" },
+    // css-text-3 §5.5 keeps `word-wrap` as an alias of `overflow-wrap`.
+    .{ "word-wrap", "overflow-wrap" },
 };
 
 fn orderName(key: []const u8, name: []const u8) std.math.Order {
@@ -264,6 +271,9 @@ pub const mapped = [_]Mapping{
     .{ .property = "grid-template-columns", .target = .box, .fields = &.{ "grid", "subgrid" } },
     .{ .property = "grid-template-rows", .target = .box, .fields = &.{ "grid", "subgrid" } },
     .{ .property = "height", .target = .box, .fields = &.{"height"} },
+    // How text wraps is no field of the box: the cascade keeps it with the
+    // spacing, which the texts take whole.
+    .{ .property = "hyphens", .target = .box, .fields = &.{} },
     .{ .property = "image-rendering", .target = .box, .fields = &.{} },
     .{ .property = "inline-size", .target = .box, .fields = &.{"width"} },
     .{ .property = "inset", .target = .box, .fields = &.{"inset"} },
@@ -281,6 +291,8 @@ pub const mapped = [_]Mapping{
     // cascade composes them into `style.TextSpacing`, as `Ui.styleText`
     // declares one.
     .{ .property = "letter-spacing", .target = .box, .fields = &.{} },
+    .{ .property = "line-break", .target = .box, .fields = &.{} },
+    .{ .property = "line-clamp", .target = .box, .fields = &.{} },
     .{ .property = "line-height", .target = .inherited, .fields = &.{"line_height"} },
     .{ .property = "margin", .target = .box, .fields = &.{"margin"} },
     .{ .property = "margin-block", .target = .box, .fields = &.{"margin"} },
@@ -312,6 +324,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "max-block-size", .target = .box, .fields = &.{"max_height"} },
     .{ .property = "max-height", .target = .box, .fields = &.{"max_height"} },
     .{ .property = "max-inline-size", .target = .box, .fields = &.{"max_width"} },
+    .{ .property = "max-lines", .target = .box, .fields = &.{} },
     .{ .property = "max-width", .target = .box, .fields = &.{"max_width"} },
     .{ .property = "min-block-size", .target = .box, .fields = &.{"min_height"} },
     .{ .property = "min-height", .target = .box, .fields = &.{"min_height"} },
@@ -335,6 +348,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "outline-style", .target = .box, .fields = &.{"outline"} },
     .{ .property = "outline-width", .target = .box, .fields = &.{"outline"} },
     .{ .property = "overflow", .target = .box, .fields = &.{ "clip", "scroll" } },
+    .{ .property = "overflow-wrap", .target = .box, .fields = &.{} },
     .{ .property = "overflow-x", .target = .box, .fields = &.{ "clip", "scroll" } },
     .{ .property = "overflow-y", .target = .box, .fields = &.{ "clip", "scroll" } },
     .{ .property = "padding", .target = .box, .fields = &.{"padding"} },
@@ -369,6 +383,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "tab-size", .target = .box, .fields = &.{} },
     .{ .property = "table-layout", .target = .box, .fields = &.{"table_layout"} },
     .{ .property = "text-align", .target = .line, .fields = &.{"text_align"} },
+    .{ .property = "text-align-last", .target = .box, .fields = &.{} },
     // A decoration is no field of the box: the cascade composes it, as
     // `Ui.decorateText` declares one.
     .{ .property = "text-decoration", .target = .box, .fields = &.{} },
@@ -378,11 +393,16 @@ pub const mapped = [_]Mapping{
     .{ .property = "text-decoration-style", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-thickness", .target = .box, .fields = &.{} },
     .{ .property = "text-indent", .target = .box, .fields = &.{} },
+    .{ .property = "text-justify", .target = .box, .fields = &.{} },
+    .{ .property = "text-overflow", .target = .box, .fields = &.{} },
     .{ .property = "text-transform", .target = .box, .fields = &.{} },
     .{ .property = "text-underline-offset", .target = .box, .fields = &.{} },
     .{ .property = "text-underline-position", .target = .box, .fields = &.{} },
     // Nor is a text's shadow: the cascade takes it to the texts.
     .{ .property = "text-shadow", .target = .box, .fields = &.{} },
+    .{ .property = "text-wrap", .target = .box, .fields = &.{} },
+    .{ .property = "text-wrap-mode", .target = .box, .fields = &.{} },
+    .{ .property = "text-wrap-style", .target = .box, .fields = &.{} },
     .{ .property = "top", .target = .box, .fields = &.{"inset"} },
     .{ .property = "transform", .target = .box, .fields = &.{"transform"} },
     .{ .property = "transform-box", .target = .box, .fields = &.{} },
@@ -394,7 +414,10 @@ pub const mapped = [_]Mapping{
     // Visibility is no field of the box: the cascade writes it into the
     // tape's inherited records, as `Ui.styleVisibility` declares it.
     .{ .property = "visibility", .target = .box, .fields = &.{} },
+    .{ .property = "white-space", .target = .box, .fields = &.{} },
+    .{ .property = "white-space-collapse", .target = .box, .fields = &.{} },
     .{ .property = "width", .target = .box, .fields = &.{"width"} },
+    .{ .property = "word-break", .target = .box, .fields = &.{} },
     .{ .property = "word-spacing", .target = .box, .fields = &.{} },
     .{ .property = "z-index", .target = .box, .fields = &.{"z_index"} },
 };

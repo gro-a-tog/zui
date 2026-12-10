@@ -17,6 +17,8 @@
 const std = @import("std");
 const style = @import("../style.zig");
 const text = @import("../text.zig");
+const line_break = @import("line_break.zig");
+const wrapping = @import("wrapping.zig");
 const grapheme = @import("../edit/grapheme.zig");
 const utf8 = @import("../edit/utf8.zig");
 
@@ -35,6 +37,11 @@ pub const Device = struct {
     /// The variant of the text's font, which chooses its face and the
     /// features it is shaped with.
     variant: text.Variant = .{},
+    /// What a sheet's wrapping asks of line breaking, which a spaced line
+    /// breaks by.
+    breaks: line_break.Rules = .{},
+    /// How its rows choose among the breaks, as `text-wrap-style` asks.
+    style: wrapping.Style = .auto,
 
     /// What `spacing` gives a text at `scale` device pixels to the logical
     /// pixel.
@@ -47,6 +54,8 @@ pub const Device = struct {
             .tab = if (tab.is_length) tab.amount * scale else tab.amount,
             .tab_spaces = !tab.is_length,
             .variant = spacing.variant,
+            .breaks = spacing.wrapping.rules(),
+            .style = spacing.wrapping.style,
         };
     }
 
@@ -59,7 +68,7 @@ pub const Device = struct {
     /// A hash of it, which the line cache keys a spaced line by beside its
     /// bytes.
     pub fn hash(device: Device) u64 {
-        const bits = [_]u32{ @bitCast(device.letter), @bitCast(device.word), @bitCast(device.word_share), @bitCast(device.tab), @intFromBool(device.tab_spaces) };
+        const bits = [_]u32{ @bitCast(device.letter), @bitCast(device.word), @bitCast(device.word_share), @bitCast(device.tab), @intFromBool(device.tab_spaces) | (@as(u32, @as(u8, @bitCast(device.breaks))) << 8) | (@as(u32, @backingInt(device.style)) << 16) };
         var hasher: std.hash.Wyhash = .init(2);
         hasher.update(std.mem.sliceAsBytes(&bits));
         if (!device.variant.isNone()) hasher.update(std.mem.asBytes(&device.variant));

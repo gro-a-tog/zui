@@ -18,6 +18,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Distance = @import("paint.zig").Distance;
 const text = @import("../text.zig");
+const Wrapping = @import("../text/wrapping.zig").Wrapping;
 
 /// The spacing and the case of a text. Every field at its default is CSS's
 /// initial value, and a text with `none` is laid out and shaped as it is
@@ -42,6 +43,8 @@ pub const TextSpacing = struct {
     /// What the text's font asks of a face and of its shaping past its
     /// family, weight and slant.
     variant: text.Variant = .{},
+    /// How the text wraps, as a sheet's `white-space` and its kin say.
+    wrapping: Wrapping = .none,
 
     pub const none: TextSpacing = .{};
 
@@ -172,6 +175,7 @@ pub const Table = struct {
 /// A value as the table keys it: integers with no padding, so that equal
 /// values hash alike and a length compares by its bits.
 const Key = extern struct {
+    wrapping: u64,
     letter_spacing: u32,
     word_px: u32,
     word_percent: u32,
@@ -190,6 +194,7 @@ const Key = extern struct {
         const indent = spacing.text_indent;
         const transform = spacing.text_transform;
         return .{
+            .wrapping = @bitCast(spacing.wrapping),
             .letter_spacing = bits(spacing.letter_spacing),
             .word_px = bits(spacing.word_spacing.px),
             .word_percent = bits(spacing.word_spacing.percent),
@@ -220,6 +225,7 @@ const Key = extern struct {
                 .language = @fromBackingInt(key.language),
             },
             .variant = key.variant,
+            .wrapping = @bitCast(key.wrapping),
         };
     }
 

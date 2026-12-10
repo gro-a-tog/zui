@@ -97,6 +97,7 @@ const pictures = @import("../image.zig");
 const scrollbar = @import("../scrollbar.zig");
 const TextShadow = @import("../scene/text_shadow.zig").Shadow;
 const fonts = @import("fonts.zig");
+const text_wrap = style.text_wrap;
 const Color = geometry.Color;
 const Token = tokenizer.Token;
 
@@ -668,6 +669,25 @@ pub const Longhands = struct {
     font_synthesis: ?text.Synthesis = null,
     font_variant_alternates: ?fonts.Alternates = null,
     font_variant_emoji: ?text.Features.Emoji = null,
+    /// How text wraps, which no field of the box holds either:
+    /// css-text-4's `white-space-collapse` (§4.1), `text-wrap-mode` (§6.1)
+    /// and `text-wrap-style` (§6.2), css-text-3's `overflow-wrap` (§5.5),
+    /// `word-break` (§5.2), `line-break` (§5.3), `hyphens` (§5.4),
+    /// `text-align-last` (§7.2) and `text-justify` (§7.4), css-overflow-3's
+    /// `text-overflow` and css-overflow-4's `line-clamp`, which `max-lines`
+    /// and `-webkit-line-clamp` set too. The cascade keeps them in the
+    /// spacing's group, `css.cascade.Style.Wrapping`.
+    white_space_collapse: ?text_wrap.Collapse = null,
+    text_wrap_mode: ?text_wrap.Mode = null,
+    text_wrap_style: ?text_wrap.Style = null,
+    overflow_wrap: ?text_wrap.OverflowWrap = null,
+    word_break: ?text_wrap.WordBreak = null,
+    line_break: ?text_wrap.LineBreak = null,
+    hyphens: ?text_wrap.Hyphens = null,
+    text_align_last: ?text_wrap.AlignLast = null,
+    text_justify: ?text_wrap.Justify = null,
+    text_overflow: ?text_wrap.Overflow = null,
+    line_clamp: ?text_wrap.Clamp = null,
     /// The individual transforms of css-transforms-2 §individual-transforms,
     /// each null within for `none`, and css-transforms-1's `transform-box`.
     /// No field of the box holds them, so the cascade composes them into
@@ -707,7 +727,9 @@ pub const Longhands = struct {
         .letter_spacing,    .word_spacing,            .text_indent,             .tab_size,              .text_transform,
         .font_family,       .font_style,              .font_stretch,            .font_feature_settings, .font_variant_ligatures,
         .font_variant_caps, .font_variant_numeric,    .font_variant_east_asian, .font_variant_position, .font_kerning,
-        .font_synthesis,    .font_variant_alternates, .font_variant_emoji,
+        .font_synthesis,    .font_variant_alternates, .font_variant_emoji,      .white_space_collapse,  .text_wrap_mode,
+        .text_wrap_style,   .overflow_wrap,           .word_break,              .line_break,            .hyphens,
+        .text_align_last,   .text_justify,            .text_overflow,           .line_clamp,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2394,9 +2416,99 @@ const Builder = struct {
             setLonghand(entry, .font_family, values.fontFamily() orelse return false, at);
         } else if (applyFont(entry, property, values)) |done| {
             return done;
+        } else if (applyWrap(entry, property, values)) |done| {
+            return done;
         } else return null;
         return values.isEnd();
     }
+
+    /// Reads a property of how text wraps into the longhands, as
+    /// css-text-3, css-text-4 and css-overflow write them: `white-space`
+    /// and `text-wrap` as shorthands of their longhands, `word-wrap` as the
+    /// alias of `overflow-wrap` that `properties.lookup` makes it, and
+    /// `-webkit-line-clamp` and `max-lines` into `line-clamp`. Returns null
+    /// when `property` is none of them, and false when zui cannot read the
+    /// value.
+    fn applyWrap(entry: *Entry, property: []const u8, values: *Values) ?bool {
+        const eql = std.mem.eql;
+        const at = values.declaration;
+        if (eql(u8, property, "white-space")) {
+            const collapse: text_wrap.Collapse, const mode: text_wrap.Mode = values.whiteSpace() orelse return false;
+            setLonghand(entry, .white_space_collapse, collapse, at);
+            setLonghand(entry, .text_wrap_mode, mode, at);
+        } else if (eql(u8, property, "white-space-collapse")) {
+            setLonghand(entry, .white_space_collapse, values.keyword(text_wrap.Collapse, &collapse_names) orelse return false, at);
+        } else if (eql(u8, property, "text-wrap-mode")) {
+            setLonghand(entry, .text_wrap_mode, values.keyword(text_wrap.Mode, &mode_names) orelse return false, at);
+        } else if (eql(u8, property, "text-wrap-style")) {
+            setLonghand(entry, .text_wrap_style, values.keyword(text_wrap.Style, &wrap_style_names) orelse return false, at);
+        } else if (eql(u8, property, "text-wrap")) {
+            // `<text-wrap-mode> || <text-wrap-style>`, each at its initial
+            // value where it is left out (css-text-4 §6.3).
+            var mode: ?text_wrap.Mode = null;
+            var wrap_style: ?text_wrap.Style = null;
+            while (!values.isEnd()) {
+                if (mode == null) if (values.maybeKeyword(text_wrap.Mode, &mode_names)) |found| {
+                    mode = found;
+                    continue;
+                };
+                if (wrap_style == null) if (values.maybeKeyword(text_wrap.Style, &wrap_style_names)) |found| {
+                    wrap_style = found;
+                    continue;
+                };
+                return false;
+            }
+            if (mode == null and wrap_style == null) return false;
+            setLonghand(entry, .text_wrap_mode, mode orelse .wrap, at);
+            setLonghand(entry, .text_wrap_style, wrap_style orelse .auto, at);
+        } else if (eql(u8, property, "overflow-wrap")) {
+            setLonghand(entry, .overflow_wrap, values.keyword(text_wrap.OverflowWrap, &.{
+                .{ "normal", .normal }, .{ "break-word", .break_word }, .{ "anywhere", .anywhere },
+            }) orelse return false, at);
+        } else if (eql(u8, property, "word-break")) {
+            setLonghand(entry, .word_break, values.keyword(text_wrap.WordBreak, &.{
+                .{ "normal", .normal },         .{ "break-all", .break_all }, .{ "keep-all", .keep_all },
+                .{ "break-word", .break_word }, .{ "auto-phrase", .normal },
+            }) orelse return false, at);
+        } else if (eql(u8, property, "line-break")) {
+            setLonghand(entry, .line_break, values.keyword(text_wrap.LineBreak, &.{
+                .{ "auto", .auto },     .{ "loose", .loose },       .{ "normal", .normal },
+                .{ "strict", .strict }, .{ "anywhere", .anywhere },
+            }) orelse return false, at);
+        } else if (eql(u8, property, "hyphens")) {
+            setLonghand(entry, .hyphens, values.keyword(text_wrap.Hyphens, &.{
+                .{ "none", .none }, .{ "manual", .manual }, .{ "auto", .auto },
+            }) orelse return false, at);
+        } else if (eql(u8, property, "text-align-last")) {
+            setLonghand(entry, .text_align_last, values.keyword(text_wrap.AlignLast, &.{
+                .{ "auto", .auto },   .{ "start", .start },   .{ "end", .end },         .{ "left", .left },
+                .{ "right", .right }, .{ "center", .center }, .{ "justify", .justify }, .{ "match-parent", .auto },
+            }) orelse return false, at);
+        } else if (eql(u8, property, "text-justify")) {
+            setLonghand(entry, .text_justify, values.keyword(text_wrap.Justify, &.{
+                .{ "auto", .auto },                       .{ "none", .none },                  .{ "inter-word", .inter_word },
+                .{ "inter-character", .inter_character }, .{ "distribute", .inter_character },
+            }) orelse return false, at);
+        } else if (eql(u8, property, "text-overflow")) {
+            setLonghand(entry, .text_overflow, values.keyword(text_wrap.Overflow, &.{
+                .{ "clip", .clip }, .{ "ellipsis", .ellipsis },
+            }) orelse return false, at);
+        } else if (eql(u8, property, "line-clamp") or eql(u8, property, "-webkit-line-clamp")) {
+            setLonghand(entry, .line_clamp, values.lineClamp(true) orelse return false, at);
+        } else if (eql(u8, property, "max-lines")) {
+            setLonghand(entry, .line_clamp, values.lineClamp(false) orelse return false, at);
+        } else return null;
+        return values.isEnd();
+    }
+
+    const collapse_names = [_]struct { []const u8, text_wrap.Collapse }{
+        .{ "collapse", .collapse },               .{ "preserve", .preserve },         .{ "preserve-breaks", .preserve_breaks },
+        .{ "preserve-spaces", .preserve_spaces }, .{ "break-spaces", .break_spaces },
+    };
+    const mode_names = [_]struct { []const u8, text_wrap.Mode }{ .{ "wrap", .wrap }, .{ "nowrap", .nowrap } };
+    const wrap_style_names = [_]struct { []const u8, text_wrap.Style }{
+        .{ "auto", .auto }, .{ "balance", .balance }, .{ "stable", .stable }, .{ "pretty", .pretty },
+    };
 
     /// Reads a property of a font past its family, size and weight, as
     /// `fonts.zig` reads it, into the longhands. Returns null when
@@ -3347,6 +3459,20 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "font-synthesis", &[_]Longhands.Name{.font_synthesis} },
     .{ "font-variant-alternates", &[_]Longhands.Name{.font_variant_alternates} },
     .{ "font-variant-emoji", &[_]Longhands.Name{.font_variant_emoji} },
+    .{ "white-space", &[_]Longhands.Name{ .white_space_collapse, .text_wrap_mode } },
+    .{ "white-space-collapse", &[_]Longhands.Name{.white_space_collapse} },
+    .{ "text-wrap", &[_]Longhands.Name{ .text_wrap_mode, .text_wrap_style } },
+    .{ "text-wrap-mode", &[_]Longhands.Name{.text_wrap_mode} },
+    .{ "text-wrap-style", &[_]Longhands.Name{.text_wrap_style} },
+    .{ "overflow-wrap", &[_]Longhands.Name{.overflow_wrap} },
+    .{ "word-break", &[_]Longhands.Name{.word_break} },
+    .{ "line-break", &[_]Longhands.Name{.line_break} },
+    .{ "hyphens", &[_]Longhands.Name{.hyphens} },
+    .{ "text-align-last", &[_]Longhands.Name{.text_align_last} },
+    .{ "text-justify", &[_]Longhands.Name{.text_justify} },
+    .{ "text-overflow", &[_]Longhands.Name{.text_overflow} },
+    .{ "line-clamp", &[_]Longhands.Name{.line_clamp} },
+    .{ "max-lines", &[_]Longhands.Name{.line_clamp} },
 });
 
 /// Reads `border-block-width`, `border-inline-style` and the rest of
@@ -4480,6 +4606,45 @@ const Values = struct {
 
     /// A `tab-size`: a number of spaces or a length, neither negative
     /// (css-text-3 §4.2).
+    /// A value of `white-space`: one of its five keywords as css-text-4
+    /// §4.2 maps them, or `<white-space-collapse> || <text-wrap-mode>`,
+    /// each at its initial value where it is left out. zui trims nothing,
+    /// so a value that names `white-space-trim` does not read.
+    fn whiteSpace(v: *Values) ?struct { text_wrap.Collapse, text_wrap.Mode } {
+        const Pair = struct { text_wrap.Collapse, text_wrap.Mode };
+        if (v.maybeKeyword(Pair, &.{
+            .{ "normal", .{ .collapse, .wrap } },
+            .{ "pre", .{ .preserve, .nowrap } },
+            .{ "pre-wrap", .{ .preserve, .wrap } },
+            .{ "pre-line", .{ .preserve_breaks, .wrap } },
+        })) |pair| return pair;
+        var collapse: ?text_wrap.Collapse = null;
+        var mode: ?text_wrap.Mode = null;
+        while (!v.isEnd()) {
+            if (collapse == null) if (v.maybeKeyword(text_wrap.Collapse, &Builder.collapse_names)) |found| {
+                collapse = found;
+                continue;
+            };
+            if (mode == null) if (v.maybeKeyword(text_wrap.Mode, &Builder.mode_names)) |found| {
+                mode = found;
+                continue;
+            };
+            return null;
+        }
+        if (collapse == null and mode == null) return null;
+        return .{ collapse orelse .collapse, mode orelse .wrap };
+    }
+
+    /// A value of `line-clamp`, `-webkit-line-clamp` or `max-lines`:
+    /// `none`, or a number of lines of at least one, which ends in an
+    /// ellipsis where `has_ellipsis`.
+    fn lineClamp(v: *Values, has_ellipsis: bool) ?text_wrap.Clamp {
+        if (v.isKeyword("none")) return .none;
+        const count = v.integer() orelse return null;
+        if (count < 1) return null;
+        return .of(@intCast(count), has_ellipsis);
+    }
+
     fn tabSize(v: *Values) ?style.text_spacing.TabSize {
         _ = v.next() orelse return null;
         const accepts: css_values.Accepts = .{ .numbers = true, .dimension = .length, .min = 0 };

@@ -129,6 +129,9 @@ pub const Line = struct {
     base_level: bidi.Level,
     /// Where the line may be cut. The last one is the end of the text.
     breaks: []wrap.Break,
+    /// How its rows choose among `breaks`, which the wrapping that shaped
+    /// it gives.
+    breaking: wrap.Breaking = .{},
     /// Room for the most rows the line can have. The first `row_count` are
     /// the rows for `limit` and `rule`.
     rows: []wrap.Row,
@@ -272,7 +275,7 @@ pub const Line = struct {
     /// needs.
     noinline fn recut(line: *Line, limit: f32, rule: wrap.Cut) void {
         const wrap_limit = if (rule.wrap) limit else std.math.inf(f32);
-        const all_rows = wrap.rows(line.breaks, wrap_limit, line.rows);
+        const all_rows = wrap.cutRows(line.breaks, wrap_limit, line.breaking, line.rows);
         const ellipsis_width = if (rule.ellipsis) line.ellipsis_width.? else 0;
         const cut_rows = wrap.truncate(line.text, line.glyphs, all_rows, limit, rule, ellipsis_width);
         line.row_count = @intCast(cut_rows.len);
@@ -413,6 +416,8 @@ pub const Shaped = struct {
     /// The level of each glyph, or nothing when all are 0.
     levels: []const bidi.Level = &.{},
     base_level: bidi.Level = 0,
+    /// How its rows choose among `breaks`.
+    breaking: wrap.Breaking = .{},
 };
 
 /// Rule L1 of UAX #9 for the glyphs of one row: copies `glyph_levels` to
@@ -594,6 +599,7 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
         .levels = levels,
         .base_level = shaped.base_level,
         .breaks = breaks,
+        .breaking = shaped.breaking,
         .rows = rows,
         .row_count = 0,
         .limit = std.math.nan(f32),

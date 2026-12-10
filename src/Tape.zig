@@ -477,6 +477,69 @@ pub const Text = struct {
     /// text rewrites.
     first_record: u32 = 0,
     end_record: u32 = 0,
+    /// What the text declared of `wrap`, `overflow` and `max_lines`, kept
+    /// while the wrapping of its spacing puts its own over them. It sits
+    /// in what was padding, so a text is no larger for it.
+    declared: DeclaredCut = .{},
+
+    /// Puts what `wrapping`, the wrapping of the text's spacing, says of
+    /// how its rows are cut over what the text declared: whether they
+    /// wrap, whether one ends in an ellipsis, and how many show where the
+    /// text declared no number of its own, which ranks over a sheet's as a
+    /// text's own font does. What it declared stays in `declared`, so
+    /// that another wrapping, or none, starts from it again. Not for the
+    /// anchor of a paragraph, whose lines the paragraph cuts.
+    pub fn wrapAs(run: *Text, wrapping: style.text_wrap.Wrapping) void {
+        run.unwrap();
+        if (wrapping.mode == .auto and wrapping.overflow == .unset and !wrapping.clamp.is_set) return;
+        const declared: DeclaredCut = .{
+            .is_wrapped = true,
+            .is_wrapping = run.wrap == .words,
+            .is_ellipsis = run.overflow == .ellipsis,
+            .is_clamped = run.max_lines == null and wrapping.clamp.lines != 0,
+        };
+        run.declared = declared;
+        switch (wrapping.mode) {
+            .auto => {},
+            .wrap => run.wrap = .words,
+            .nowrap => run.wrap = .none,
+        }
+        switch (wrapping.overflow) {
+            .unset => {},
+            .clip => run.overflow = .visible,
+            .ellipsis => run.overflow = .ellipsis,
+        }
+        if (declared.is_clamped) {
+            run.max_lines = wrapping.clamp.lines;
+            if (wrapping.clamp.has_ellipsis) run.overflow = .ellipsis;
+        }
+    }
+
+    /// Gives the text back what it declared, where `wrapAs` put a
+    /// wrapping over it.
+    pub fn unwrap(run: *Text) void {
+        const declared = run.declared;
+        if (!declared.is_wrapped) return;
+        run.wrap = if (declared.is_wrapping) .words else .none;
+        run.overflow = if (declared.is_ellipsis) .ellipsis else .visible;
+        if (declared.is_clamped) run.max_lines = null;
+        run.declared = .{};
+    }
+
+    /// What a text declared of how its rows are cut, as `wrapAs` keeps it.
+    pub const DeclaredCut = bitpack struct(u8) {
+        /// Whether `wrapAs` put a wrapping over the text's fields, so that
+        /// the rest of these hold what it declared.
+        is_wrapped: bool = false,
+        /// Its `wrap` was `words`.
+        is_wrapping: bool = false,
+        /// Its `overflow` was `ellipsis`.
+        is_ellipsis: bool = false,
+        /// It declared no `max_lines`, and `max_lines` holds the clamp of
+        /// the wrapping.
+        is_clamped: bool = false,
+        _: u4 = 0,
+    };
 };
 
 /// A `::marker` text that a counter style of a bullet shows, which paint
@@ -2772,4 +2835,29 @@ test "a field that changes a box's record is one whose predicate keeps the recor
         }
     }
     try std.testing.expectEqual(0, misses);
+}
+
+test "a wrapping goes over what a text declared and comes off again" {
+    var run: Text = .{ .start = 0, .len = 0, .font = .{}, .size = 16, .line_height = 0, .color = .rgb(0), .wrap = .none, .overflow = .visible };
+    run.wrapAs(.{ .mode = .wrap, .clamp = .of(3, true) });
+    try std.testing.expectEqual(style.Wrap.words, run.wrap);
+    try std.testing.expectEqual(style.Text.Overflow.ellipsis, run.overflow);
+    try std.testing.expectEqual(3, run.max_lines);
+    // Another wrapping starts from what the text declared.
+    run.wrapAs(.{ .mode = .nowrap });
+    try std.testing.expectEqual(style.Wrap.none, run.wrap);
+    try std.testing.expectEqual(style.Text.Overflow.visible, run.overflow);
+    try std.testing.expectEqual(null, run.max_lines);
+    run.unwrap();
+    try std.testing.expectEqual(Text.DeclaredCut{}, run.declared);
+    // A number of rows the text declared ranks over a clamp.
+    run.max_lines = 2;
+    run.wrap = .words;
+    run.wrapAs(.{ .overflow = .ellipsis, .clamp = .of(5, false) });
+    try std.testing.expectEqual(2, run.max_lines);
+    try std.testing.expectEqual(style.Text.Overflow.ellipsis, run.overflow);
+    run.unwrap();
+    try std.testing.expectEqual(style.Wrap.words, run.wrap);
+    try std.testing.expectEqual(style.Text.Overflow.visible, run.overflow);
+    try std.testing.expectEqual(2, run.max_lines);
 }
