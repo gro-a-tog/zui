@@ -616,8 +616,9 @@ fn findHidden(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
 /// text system builds a paragraph from the tape and keeps what it knows of
 /// each element inside by its offset there, which layout reads by its
 /// offset in the part, so the part numbers a paragraph's elements as the
-/// tape does. Inside the paragraph, the passes see none of them, and the
-/// element's own part places it afterwards.
+/// tape does. In the part it makes no box, so a float or an atomic inline
+/// around it lays out as though it were not there, and its own part places
+/// it afterwards.
 fn gather(scratch: *Scratch, tape: *const Tape, root: u32) Allocator.Error!void {
     const gpa = scratch.gpa;
     const nodes = tape.nodes.slice();
@@ -661,14 +662,29 @@ fn gather(scratch: *Scratch, tape: *const Tape, root: u32) Allocator.Error!void 
         element.parent = if (n == root) 0 else before[element.parent];
         part.nodes.appendAssumeCapacity(element);
     }
+    // An element out of flow that stays takes no room in flow (CSS 2.2
+    // section 9.6), so its record in the part says it makes no box, which
+    // the passes then leave out, as they leave out one whose `display` is
+    // `none`. One that the paragraph's lines hold as a float or an atomic
+    // inline keeps its record, since the text system builds them from the
+    // tape and layout sizes each such element on its own, where it takes
+    // room from nothing. The records and the elements out of flow are both
+    // in order, and merge.
     const first_flexbox = std.sort.lowerBound(Tape.RareLayout, tape.rare_layouts.items, root, orderRareLayout);
+    var next_kept = std.sort.upperBound(u32, outs, root, orderU32);
     for (tape.rare_layouts.items[first_flexbox..]) |flexbox| {
         if (flexbox.node >= ends[root]) break;
+        while (next_kept < outs.len and outs[next_kept] < flexbox.node) : (next_kept += 1) try keepOut(scratch, outs[next_kept]);
         if (!isKept(scratch, flexbox.node)) continue;
         var copy = flexbox;
         copy.node = before[flexbox.node];
+        if (next_kept < outs.len and outs[next_kept] == flexbox.node) {
+            if (!isInLines(tape, flexbox.node)) copy.display = .none;
+            next_kept += 1;
+        }
         try part.rare_layouts.append(gpa, copy);
     }
+    while (next_kept < outs.len and outs[next_kept] < ends[root]) : (next_kept += 1) try keepOut(scratch, outs[next_kept]);
     const first_grid = std.sort.lowerBound(Tape.Grid, tape.grids.items, root, orderGrid);
     for (tape.grids.items[first_grid..]) |record| {
         if (record.node >= ends[root]) break;
@@ -676,6 +692,28 @@ fn gather(scratch: *Scratch, tape: *const Tape, root: u32) Allocator.Error!void 
         var copy = record;
         copy.node = before[record.node];
         try part.grids.append(gpa, copy);
+    }
+}
+
+/// Gives element `n` of the tape, out of flow and with no record of its
+/// own, a record in the part that `gather` is making that says it makes no
+/// box, when the part keeps it.
+fn keepOut(scratch: *Scratch, n: u32) Allocator.Error!void {
+    if (!isKept(scratch, n)) return;
+    try scratch.part.rare_layouts.append(scratch.gpa, .{ .node = scratch.before.items[n], .display = .none });
+}
+
+/// Whether a paragraph's lines hold element `n` of `tape` as a float or an
+/// atomic inline, as `sizeFloats` of layout.zig finds one: it is one, and no
+/// float or atomic inline stands between it and the nearest paragraph
+/// around it.
+fn isInLines(tape: *const Tape, n: u32) bool {
+    if (inline_layout.floatOf(tape, n) == .none and !inline_layout.isAtomic(tape, n)) return false;
+    const parents = tape.nodes.items(.parent);
+    var at = parents[n];
+    while (true) : (at = parents[at]) {
+        if (isParagraphBox(tape, at)) return true;
+        if (at == 0 or inline_layout.floatOf(tape, at) != .none or inline_layout.isAtomic(tape, at)) return false;
     }
 }
 
@@ -2428,6 +2466,64 @@ test "an absolute element inside a paragraph leaves the elements after it where 
     try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 20, .h = 20 }, atomic);
     try testing.expectEqual(atomic, rects[5]);
     try testing.expectEqual(Rect{ .x = 190, .y = 0, .w = 10, .h = 10 }, rects[4]);
+}
+
+/// A paragraph that holds a paragraph that is an inline-block, which holds
+/// an absolute inline-block and a run.
+const AtomicOutInParagraph = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *AtomicOutInParagraph, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 120 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        ui.write("ab", .{});
+        const inner = ui.openParagraph(.{ .display = .inline_block }, .{});
+        defer ui.closeParagraph(inner);
+        declare(ui, sized(10, 10, red, .{ .display = .inline_block, .position = .absolute, .inset = &.{ .top = fixed(30), .left = fixed(0) } }));
+        ui.write("cd", .{});
+    }
+};
+
+test "an absolute inline-block inside a paragraph is sized as the paragraph's lines hold it, and placed by its insets (css-position-3 3.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, AtomicOutInParagraph, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    const rects = window.core.views.items(.tape)[TestCore.root].nodes.items(.rect);
+    try testing.expectEqual(Rect{ .x = 0, .y = 30, .w = 10, .h = 10 }, rects[6]);
+}
+
+/// A paragraph whose atomic inline holds an absolute element and then a
+/// block.
+const OutInAtomic = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *OutInAtomic, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 120 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        ui.write("ab", .{});
+        const atomic = ui.open(.{ .display = .inline_block, .position = .relative });
+        defer ui.close(atomic);
+        declare(ui, sized(10, 10, red, .{ .position = .absolute, .inset = &.{ .top = fixed(30), .left = fixed(0) } }));
+        declare(ui, sized(20, 20, blue, .{ .display = .block }));
+    }
+};
+
+test "an absolute element inside an atomic inline in a paragraph takes no room in it (CSS 2.2 9.6)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, OutInAtomic, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    // The atomic inline fits the block alone, which stands at its top, and
+    // the absolute element stands 30 below the atomic inline's top.
+    const rects = window.core.views.items(.tape)[TestCore.root].nodes.items(.rect);
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 20, .h = 20 }, rects[4]);
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 20, .h = 20 }, rects[6]);
+    try testing.expectEqual(Rect{ .x = 16, .y = 30, .w = 10, .h = 10 }, rects[5]);
 }
 
 const Contained = struct {
