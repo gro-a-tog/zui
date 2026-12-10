@@ -26,5 +26,6 @@
         .{ .name = "sheet hover", .instructions_per_frame = 10031 },
         .{ .name = "gradients radius", .instructions_per_frame = 444703 },
         .{ .name = "boxes resize", .instructions_per_frame = 1373794 },
+        .{ .name = "pictures advance", .instructions_per_frame = 82932 },
     },
 }
