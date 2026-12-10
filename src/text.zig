@@ -505,8 +505,73 @@ pub const FaceRule = struct {
     pub const Source = union(enum) {
         /// A face installed on the machine, by its full or PostScript name.
         local: []const u8,
-        /// A file the app handed over, by its name.
-        url: []const u8,
+        /// A file the app handed over.
+        url: Url,
+    };
+
+    /// A file of a `url()` source, by its name, with the metadata of its
+    /// `integrity()` modifier (css-values-5 §4.1.1), which a file must
+    /// match to load.
+    pub const Url = struct {
+        name: []const u8,
+        /// Empty when the source has no `integrity()`, and so matches
+        /// every file.
+        integrity: []const u8 = "",
+
+        /// The hash functions of Subresource Integrity, weakest first.
+        const Hash = enum { sha256, sha384, sha512 };
+
+        /// Whether `bytes` pass the check of Subresource Integrity §3.3.4:
+        /// metadata that names no hash function it knows passes them, and
+        /// otherwise a value of the strongest function it names must be
+        /// the base64 of their digest.
+        pub fn matches(url: Url, bytes: []const u8) bool {
+            var strongest: ?Hash = null;
+            var items = std.mem.tokenizeAny(u8, url.integrity, metadata_spaces);
+            while (items.next()) |item| {
+                const hash, _ = itemOf(item) orelse continue;
+                if (strongest == null or @backingInt(hash) > @backingInt(strongest.?)) strongest = hash;
+            }
+            const hash = strongest orelse return true;
+            var digest_buffer: [std.crypto.hash.sha2.Sha512.digest_length]u8 = undefined;
+            const digest: []const u8 = switch (hash) {
+                inline else => |tag| digest: {
+                    const Function = switch (tag) {
+                        .sha256 => std.crypto.hash.sha2.Sha256,
+                        .sha384 => std.crypto.hash.sha2.Sha384,
+                        .sha512 => std.crypto.hash.sha2.Sha512,
+                    };
+                    const out = digest_buffer[0..Function.digest_length];
+                    Function.hash(bytes, out, .{});
+                    break :digest out;
+                },
+            };
+            var encoded_buffer: [std.base64.standard.Encoder.calcSize(digest_buffer.len)]u8 = undefined;
+            const encoded = std.base64.standard.Encoder.encode(&encoded_buffer, digest);
+            items.reset();
+            while (items.next()) |item| {
+                const item_hash, const value = itemOf(item) orelse continue;
+                if (item_hash == hash and std.mem.eql(u8, value, encoded)) return true;
+            }
+            return false;
+        }
+
+        /// The ASCII whitespace of the Infra standard, on which §3.3.2
+        /// splits the metadata.
+        const metadata_spaces = " \t\n\x0c\r";
+
+        /// The hash function and the value of one item of the metadata
+        /// (§3.3.2): the item before any `?` of options, split on `-`.
+        /// Null when it names no function that §2 knows, in any case.
+        fn itemOf(item: []const u8) ?struct { Hash, []const u8 } {
+            const expression = item[0 .. std.mem.findScalar(u8, item, '?') orelse item.len];
+            var parts = std.mem.splitScalar(u8, expression, '-');
+            const name = parts.first();
+            for (std.enums.values(Hash)) |hash| {
+                if (std.ascii.eqlIgnoreCase(name, @tagName(hash))) return .{ hash, parts.next() orelse "" };
+            }
+            return null;
+        }
     };
 };
 
@@ -680,6 +745,31 @@ test Family {
     builder.endName();
     builder.addGeneric(.serif);
     try std.testing.expectEqual(Family.list(&.{ .{ .name = "Liberation Serif" }, .{ .generic = .serif } }), builder.final());
+}
+
+test "FaceRule.Url.matches" {
+    const Url = FaceRule.Url;
+    const sha256 = "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=";
+    const sha384 = "sha384-ywB1P0WjXou1oD1pmsZQBycsMqsO3tFjGotgWkP/W+2AhgcroefMI1i67KE0yCWn";
+    const sha512 = "sha512-3a81oZNherrMQXNJriBBMRLm+k6JqX6iCp7u5ktV05ohkpkqJ0/BqDa6PCOj/uu9RU1EI2Q86A4qmslPpUyknw==";
+    // No metadata, or none that names a known function, passes anything.
+    try std.testing.expect((Url{ .name = "a" }).matches("abc"));
+    try std.testing.expect((Url{ .name = "a", .integrity = "md5-kAFQmDzST7DWlj99KOF/cg== sha1-qZk+NkcGgWq6PiVxeFDCbJzQ2J0=" }).matches("abc"));
+    // Each function's digest of "abc", in base64.
+    try std.testing.expect((Url{ .name = "a", .integrity = sha256 }).matches("abc"));
+    try std.testing.expect((Url{ .name = "a", .integrity = sha384 }).matches("abc"));
+    try std.testing.expect((Url{ .name = "a", .integrity = sha512 }).matches("abc"));
+    try std.testing.expect(!(Url{ .name = "a", .integrity = sha384 }).matches("abd"));
+    try std.testing.expect(!(Url{ .name = "a", .integrity = "sha384-AAAA" }).matches("abc"));
+    // The function is named in any case, and options after `?` are passed
+    // over, between any ASCII whitespace.
+    try std.testing.expect((Url{ .name = "a", .integrity = "\t SHA384-ywB1P0WjXou1oD1pmsZQBycsMqsO3tFjGotgWkP/W+2AhgcroefMI1i67KE0yCWn?x \n" }).matches("abc"));
+    // Only the strongest function named counts: a matching sha256 beside
+    // a wrong sha384 fails, and either of two sha384 values passes.
+    try std.testing.expect(!(Url{ .name = "a", .integrity = sha256 ++ " sha384-AAAA" }).matches("abc"));
+    try std.testing.expect((Url{ .name = "a", .integrity = "sha384-AAAA " ++ sha384 ++ " " ++ sha256 }).matches("abc"));
+    // The value must be the base64 exactly, its padding too.
+    try std.testing.expect(!(Url{ .name = "a", .integrity = sha256[0 .. sha256.len - 1] }).matches("abc"));
 }
 
 test "Font.Weight" {

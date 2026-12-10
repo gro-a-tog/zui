@@ -1053,8 +1053,9 @@ fn faceOf(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule) Allocator.Err
 
 /// Reads the list of `src` (css-fonts-4 §4.3): each `local()` with the
 /// full or PostScript name of an installed face, and each `url()`, whose
-/// file the app hands over by that name, with what follows it, `format()`
-/// and `tech()`, passed over. Null when no source reads.
+/// file the app hands over by that name, with the metadata of its
+/// `integrity()` and what follows it, `format()` and `tech()`, passed
+/// over. Null when no source reads.
 fn readSources(arena: Allocator, r: *Reader) Allocator.Error!?[]const text.FaceRule.Source {
     var sources: std.ArrayList(text.FaceRule.Source) = .empty;
     while (r.next()) |token| {
@@ -1063,14 +1064,18 @@ fn readSources(arena: Allocator, r: *Reader) Allocator.Error!?[]const text.FaceR
             .url => {
                 const open = std.mem.findScalar(u8, raw, '(') orelse continue;
                 const inner = std.mem.trim(u8, raw[open + 1 .. raw.len - 1], " \t\n\r\x0c");
-                if (std.mem.findScalar(u8, inner, '\\') == null) try sources.append(arena, .{ .url = try arena.dupe(u8, inner) });
+                if (std.mem.findScalar(u8, inner, '\\') == null) try sources.append(arena, .{ .url = .{ .name = try arena.dupe(u8, inner) } });
             },
             .function => {
                 const is_url = tokenizer.eqlKeyword(raw, "url(");
                 const is_local = tokenizer.eqlKeyword(raw, "local(");
                 const first = r.next() orelse break;
+                // The name of a `url()` that quotes one, kept until its
+                // modifiers are read.
+                var url_name: ?[]const u8 = null;
+                var integrity: ?[]const u8 = "";
                 if (is_url and first.tag == .string) {
-                    if (unquoted(r.textOf(first))) |name| try sources.append(arena, .{ .url = try arena.dupe(u8, name) });
+                    url_name = unquoted(r.textOf(first));
                 } else if (is_local) {
                     // A name quoted, or of identifiers.
                     if (first.tag == .string) {
@@ -1086,16 +1091,31 @@ fn readSources(arena: Allocator, r: *Reader) Allocator.Error!?[]const text.FaceR
                     }
                 }
                 // Past the closing parenthesis of this function, and of
-                // any that follows before the next comma.
+                // any that follows before the next comma. Of the modifiers
+                // of a `url()` (css-values-5 §4.1.1), `integrity()` holds
+                // the metadata its file must match.
                 var depth: usize = 1;
                 while (depth != 0) {
                     const inside = r.next() orelse break;
                     switch (inside.tag) {
-                        .function, .l_paren => depth += 1,
+                        .function => {
+                            if (url_name != null and depth == 1 and tokenizer.eqlKeyword(r.textOf(inside), "integrity(")) {
+                                const value = r.peek();
+                                integrity = if (value != null and value.?.tag == .string) unquoted(r.textOf(value.?)) else null;
+                            }
+                            depth += 1;
+                        },
+                        .l_paren => depth += 1,
                         .r_paren => depth -= 1,
                         else => {},
                     }
                 }
+                // A metadata this reader cannot read could name any
+                // digest, so the source it guards never loads.
+                if (url_name) |name| if (integrity) |metadata| try sources.append(arena, .{ .url = .{
+                    .name = try arena.dupe(u8, name),
+                    .integrity = try arena.dupe(u8, metadata),
+                } });
             },
             .comma => {},
             else => {
@@ -1302,9 +1322,26 @@ test find {
     try testing.expectEqualStrings("Face Test", rule.family);
     try testing.expectEqual(2, rule.sources.len);
     try testing.expectEqualStrings("Missing Face", rule.sources[0].local);
-    try testing.expectEqualStrings("Roboto-Subset.ttf", rule.sources[1].url);
+    try testing.expectEqualStrings("Roboto-Subset.ttf", rule.sources[1].url.name);
+    try testing.expectEqualStrings("", rule.sources[1].url.integrity);
     try testing.expectEqual([2]text.Font.Weight{ .light, .bold }, rule.weight);
     try testing.expectEqual(text.FaceRule.Style.italic, rule.style);
+}
+
+test "find keeps the metadata of a url's integrity(), and drops a source whose metadata it cannot read" {
+    var sheet: Sheet = try .parse(testing.allocator,
+        \\@font-face { font-family: A; src: url("a.ttf" integrity("sha384-AAAA") crossorigin(anonymous)) format("truetype"), url("b.ttf" integrity("\41")), url("c.ttf" integrity(none)), url(d.ttf) }
+    , null);
+    defer sheet.deinit(testing.allocator);
+    var found: Found = .init(testing.allocator);
+    defer found.deinit();
+    try find(&sheet, &found);
+    const sources = found.rules.items[0].sources;
+    try testing.expectEqual(2, sources.len);
+    try testing.expectEqualStrings("a.ttf", sources[0].url.name);
+    try testing.expectEqualStrings("sha384-AAAA", sources[0].url.integrity);
+    try testing.expectEqualStrings("d.ttf", sources[1].url.name);
+    try testing.expectEqualStrings("", sources[1].url.integrity);
 }
 
 test "find tells the families of font as it does those of font-family" {

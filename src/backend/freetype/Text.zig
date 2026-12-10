@@ -388,14 +388,23 @@ const Rule = struct {
     serves: select.Face,
 
     fn deinit(rule: *Rule, gpa: Allocator) void {
-        for (rule.sources) |source| switch (source) {
-            inline else => |name| gpa.free(name),
-        };
+        for (rule.sources) |source| freeSource(gpa, source);
         gpa.free(rule.sources);
         gpa.free(rule.family);
         rule.* = undefined;
     }
 };
+
+/// Frees the stack's own copies of the names of a rule's source.
+fn freeSource(gpa: Allocator, source: text.FaceRule.Source) void {
+    switch (source) {
+        .local => |name| gpa.free(name),
+        .url => |url| {
+            gpa.free(url.integrity);
+            gpa.free(url.name);
+        },
+    }
+}
 
 pub const InitError = Allocator.Error || fontconfig.Config.InitError || freetype.Library.InitError || AddFileError;
 
@@ -631,10 +640,11 @@ pub fn addFaceRule(stack: *Text, rule: text.FaceRule) Allocator.Error!bool {
         if (std.meta.eql(held.serves, serves) and std.ascii.eqlIgnoreCase(held.family, rule.family) and held.sources.len == rule.sources.len) {
             const same = for (held.sources, rule.sources) |a, b| {
                 if (std.meta.activeTag(a) != std.meta.activeTag(b)) break false;
-                const a_name, const b_name = switch (a) {
-                    inline else => |name, tag| .{ name, @field(b, @tagName(tag)) },
+                const is_same = switch (a) {
+                    .local => |name| std.mem.eql(u8, name, b.local),
+                    .url => |url| std.mem.eql(u8, url.name, b.url.name) and std.mem.eql(u8, url.integrity, b.url.integrity),
                 };
-                if (!std.mem.eql(u8, a_name, b_name)) break false;
+                if (!is_same) break false;
             } else true;
             if (same) return false;
         }
@@ -645,15 +655,17 @@ pub fn addFaceRule(stack: *Text, rule: text.FaceRule) Allocator.Error!bool {
     const sources = try gpa.alloc(text.FaceRule.Source, rule.sources.len);
     var made: usize = 0;
     errdefer {
-        for (sources[0..made]) |source| switch (source) {
-            inline else => |name| gpa.free(name),
-        };
+        for (sources[0..made]) |source| freeSource(gpa, source);
         gpa.free(sources);
     }
     for (rule.sources, sources) |source, *copy| {
         copy.* = switch (source) {
             .local => |name| .{ .local = try gpa.dupe(u8, name) },
-            .url => |name| .{ .url = try gpa.dupe(u8, name) },
+            .url => |url| url: {
+                const name = try gpa.dupe(u8, url.name);
+                errdefer gpa.free(name);
+                break :url .{ .url = .{ .name = name, .integrity = try gpa.dupe(u8, url.integrity) } };
+            },
         };
         made += 1;
     }
@@ -1176,14 +1188,21 @@ fn matchRule(stack: *Text, name: []const u8, font: text.Font, choice: Choice) Ma
 /// null when it does not load.
 fn loadSource(stack: *Text, source: text.FaceRule.Source, font: text.Font, choice: Choice, serves: select.Face) MatchError!?FontId {
     switch (source) {
-        .url => |name| {
+        .url => |url| {
+            const name = url.name;
             if (std.mem.eql(u8, name, inter.upright_name) or std.mem.eql(u8, name, inter.italic_name)) {
                 const italic = std.mem.eql(u8, name, inter.italic_name);
+                const bytes = if (italic) inter.italic else inter.upright;
+                if (!url.matches(bytes)) return null;
                 const axis: harfbuzz.Font.Axis = .{ .min = inter.weights[0], .default = 400, .max = inter.weights[1] };
-                return stack.openFace(.{ .bundled = italic }, if (italic) inter.italic else inter.upright, 0, settingsFor(font, choice, serves, axis, null));
+                return stack.openFace(.{ .bundled = italic }, bytes, 0, settingsFor(font, choice, serves, axis, null));
             }
             for (stack.files.items, 0..) |file, index| {
                 if (!std.mem.eql(u8, file.name, name)) continue;
+                // A file whose digest is not the one `integrity()` names
+                // fails as a network error does (Subresource Integrity
+                // §3.7), and the next source serves.
+                if (!url.matches(file.bytes)) return null;
                 const face_index = file.faces[0].index;
                 return try stack.openFile(@intCast(index), face_index, font, choice, serves);
             }
@@ -3654,10 +3673,10 @@ test "a @font-face rule serves by its descriptors, from a file or the bundled In
     const gpa = testing.allocator;
     var stack = try robotoStack(gpa);
     defer stack.deinit();
-    try testing.expect(try stack.addFaceRule(.{ .family = "Face Test", .sources = &.{ .{ .local = "No Such Face" }, .{ .url = "Roboto-Subset.ttf" } } }));
-    try testing.expect(try stack.addFaceRule(.{ .family = "Face Test", .sources = &.{.{ .url = "InterVariable.ttf" }}, .weight = .{ .bold, .bold } }));
+    try testing.expect(try stack.addFaceRule(.{ .family = "Face Test", .sources = &.{ .{ .local = "No Such Face" }, .{ .url = .{ .name = "Roboto-Subset.ttf" } } } }));
+    try testing.expect(try stack.addFaceRule(.{ .family = "Face Test", .sources = &.{.{ .url = .{ .name = "InterVariable.ttf" } }}, .weight = .{ .bold, .bold } }));
     // The same rule again changes nothing.
-    try testing.expect(!try stack.addFaceRule(.{ .family = "Face Test", .sources = &.{.{ .url = "InterVariable.ttf" }}, .weight = .{ .bold, .bold } }));
+    try testing.expect(!try stack.addFaceRule(.{ .family = "Face Test", .sources = &.{.{ .url = .{ .name = "InterVariable.ttf" } }}, .weight = .{ .bold, .bold } }));
     try testing.expectEqual(2, stack.rules.items.len);
     const family: text.Family = .named("Face Test");
     _ = try stack.addFamily(family, &.{.{ .name = "Face Test" }});
@@ -3673,15 +3692,39 @@ test "a @font-face rule serves by its descriptors, from a file or the bundled In
     try testing.expectEqual(try stack.matchFont(.{ .family = family }), try stack.matchFont(.{ .family = family, .weight = .light }));
 }
 
+test "a file whose digest is not the one its integrity() names does not serve, and the next source does" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    // The sha256 of Roboto-Subset.ttf, and a value of the same length that
+    // is not.
+    const digest = "sha256-hQIhB6BWo55aIJbBhNIHYmxAlQgLFKyETH7okhgZ8M0=";
+    const wrong = "sha256-AQIhB6BWo55aIJbBhNIHYmxAlQgLFKyETH7okhgZ8M0=";
+    _ = try stack.addFaceRule(.{ .family = "Kept", .sources = &.{ .{ .url = .{ .name = "Roboto-Subset.ttf", .integrity = digest } }, .{ .url = .{ .name = "InterVariable.ttf" } } } });
+    _ = try stack.addFaceRule(.{ .family = "Refused", .sources = &.{ .{ .url = .{ .name = "Roboto-Subset.ttf", .integrity = wrong } }, .{ .url = .{ .name = "InterVariable.ttf" } } } });
+    _ = try stack.addFaceRule(.{ .family = "Bundled", .sources = &.{ .{ .url = .{ .name = "InterVariable.ttf", .integrity = wrong } }, .{ .url = .{ .name = "Roboto-Subset.ttf" } } } });
+    // Two rules alike but for the metadata are two rules.
+    try testing.expect(try stack.addFaceRule(.{ .family = "Kept", .sources = &.{ .{ .url = .{ .name = "Roboto-Subset.ttf", .integrity = wrong } }, .{ .url = .{ .name = "InterVariable.ttf" } } } }));
+    try testing.expect(!try stack.addFaceRule(.{ .family = "Kept", .sources = &.{ .{ .url = .{ .name = "Roboto-Subset.ttf", .integrity = wrong } }, .{ .url = .{ .name = "InterVariable.ttf" } } } }));
+    inline for (.{ "Kept", "Refused", "Bundled" }) |name| _ = try stack.addFamily(.named(name), &.{.{ .name = name }});
+
+    const roboto_font = try stack.matchFont(.{ .family = .named("Roboto") });
+    try testing.expectEqual(roboto_font, try stack.matchFont(.{ .family = .named("Kept") }));
+    const refused = try stack.matchFont(.{ .family = .named("Refused") });
+    try testing.expectEqual(Face.Source{ .bundled = false }, stack.faces.items[@backingInt(refused)].source);
+    // The bundled Inter is checked as a file is.
+    try testing.expectEqual(roboto_font, try stack.matchFont(.{ .family = .named("Bundled") }));
+}
+
 test "an oblique request takes a family's oblique face before its italic one" {
     const gpa = testing.allocator;
     var stack = try robotoStack(gpa);
     defer stack.deinit();
     // The italic rule comes first, so a request that told the two styles
     // apart only by a slant would take it.
-    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = "InterVariable-Italic.ttf" }}, .style = .italic });
-    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = "Roboto-Subset.ttf" }}, .style = .{ .oblique = .{ 10, 16 } } });
-    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = "InterVariable.ttf" }} });
+    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = .{ .name = "InterVariable-Italic.ttf" } }}, .style = .italic });
+    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = .{ .name = "Roboto-Subset.ttf" } }}, .style = .{ .oblique = .{ 10, 16 } } });
+    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = .{ .name = "InterVariable.ttf" } }} });
     const family: text.Family = .named("Slant");
     _ = try stack.addFamily(family, &.{.{ .name = "Slant" }});
 
