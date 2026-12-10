@@ -5,7 +5,9 @@
 //! in an ellipsis, and the third none. In the second box a block of one
 //! row leaves a paragraph after it two. zui reads the legacy property as
 //! `line-clamp`, and its elements are columns, as a vertical
-//! `-webkit-box` lays its blocks out.
+//! `-webkit-box` lays its blocks out. Each last row shown leaves room for
+//! its ellipsis: where one does not, css-overflow-4 §4.2 takes whole words
+//! off its end and WebKitGTK's legacy clamp takes letters.
 
 const zui = @import("zui");
 
@@ -39,5 +41,5 @@ pub fn declare(ui: *zui.Ui) void {
     block(ui, "A block of one row.");
     const p = ui.openParagraph(.{ .classes = classes(&.{"paragraph"}) }, .{});
     defer ui.closeParagraph(p);
-    ui.write("A paragraph after it of three rows, of which two show and the second ends in an ellipsis.", .{});
+    ui.write("A paragraph after it of three rows, of which two show, unmistakably ending in an ellipsis.", .{});
 }
