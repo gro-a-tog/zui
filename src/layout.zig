@@ -3839,18 +3839,30 @@ fn sizeFloats(
         const record = tape.rare_layouts.items[f];
         const n = record.node;
         if ((record.float == .none and !record.display.isAtomicInline()) or n == 0) continue;
-        // The paragraph it is a float or an atomic inline of: the nearest
-        // around it, with no float and no atomic inline between them.
+        // The paragraph whose lines hold it: the outermost around it with
+        // no float and no atomic inline between them. A paragraph inside
+        // another stays an inline box of it, as `inline_layout.isAtomic`
+        // says, so the outer one's content holds what the inner one holds,
+        // as `buildParagraph` of text/element.zig walks it. Above a
+        // paragraph, no element is a float or an atomic inline, since each
+        // holds that paragraph.
+        var paragraph: ?u32 = null;
         var at = parents[n];
-        const paragraph: ?u32 = while (true) : (at = parents[at]) {
+        var paragraph_node = at;
+        while (true) : (at = parents[at]) {
             if (kinds[at] == .box and at + 1 < ends[at] and kinds[at + 1] == .text) {
                 if (paragraphs.paragraphOfAnchor(payloads[at + 1])) |p| {
-                    if (paragraphs.declared.items[p].key == keys[at]) break p;
+                    if (paragraphs.declared.items[p].key == keys[at]) {
+                        paragraph = p;
+                        paragraph_node = at;
+                    }
                 }
             }
-            if (at == 0 or inline_layout.floatOf(tape, at) != .none or inline_layout.isAtomic(tape, at)) break null;
-        };
+            if (at == 0) break;
+            if (paragraph == null and (inline_layout.floatOf(tape, at) != .none or inline_layout.isAtomic(tape, at))) break;
+        }
         const p = paragraph orelse continue;
+        at = paragraph_node;
         const is_float = inline_layout.floatOf(tape, n) != .none;
         if (!is_float and !inline_layout.isAtomic(tape, n)) continue;
         const kept = &paragraphs.kept.items[p];
