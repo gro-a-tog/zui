@@ -2283,9 +2283,12 @@ fn Pass(
                 }
                 // The children were placed from the edges as computed, so two
                 // edges that met there meet on the same device pixel. Snapping
-                // a size would let them drift apart.
-                const low = @round(axis.position(rect).* * scale) * pixel;
-                const high = @round((axis.position(rect).* + axis.extent(rect).*) * scale) * pixel;
+                // a size would let them drift apart. An edge rounds to the
+                // nearest device pixel, a half up whatever its sign, as WebKit's
+                // `roundToDevicePixel` rounds it, so that it lands where it
+                // would from any corner a whole number of pixels away.
+                const low = @floor(axis.position(rect).* * scale + 0.5) * pixel;
+                const high = @floor((axis.position(rect).* + axis.extent(rect).*) * scale + 0.5) * pixel;
                 axis.position(rect).* = low;
                 axis.extent(rect).* = high - low;
             }
