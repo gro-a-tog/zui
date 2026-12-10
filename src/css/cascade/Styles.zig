@@ -4511,6 +4511,42 @@ test "a sheet with errors styles the window with what CSS keeps of it, and says 
     try testing.expectEqual(0, diagnostics.errors.len);
 }
 
+test "a media query that holds a stray token matches nothing, and the others of its list still decide" {
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Board, .{ .cards = 1, .runs = &runs }, .{});
+    defer window.deinit();
+    var diagnostics: Diagnostics = .{};
+    // Media Queries Level 4, section 3.2: a query that is not one is
+    // `not all`, and the list holds when another of its queries does.
+    try window.setSheet("@media ), all { .card { padding: 5px } }\n@media ] { .card { opacity: 0.5 } }", &diagnostics);
+    try window.frame();
+    try testing.expectEqual(geometry.Edges.all(5), firstStyle(&window, 1).padding);
+    try testing.expectEqual(1, firstStyle(&window, 1).opacity);
+    try testing.expectEqual(0, diagnostics.drops());
+}
+
+test "a window takes every prefix of a sheet, draws a frame with it, and leaks nothing" {
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Board, .{ .cards = 2, .runs = &runs }, .{});
+    defer window.deinit();
+    try window.frame();
+    for (@import("../parser_test.zig").corpus) |whole| {
+        for (0..whole.len + 1) |len| {
+            var diagnostics: Diagnostics = .{};
+            // Each prefix styles a window that has no sheet. A sheet put
+            // in the place of another is another path, with a fault of its
+            // own that `.audit/probes/sheet-recovery/README.md` records.
+            try window.setSheet(null, null);
+            try window.setSheet(whole[0..len], &diagnostics);
+            try window.frame();
+            // The text the errors are in is the sheet with what its end
+            // cut off closed after it.
+            try testing.expect(diagnostics.source.len >= len);
+            for (diagnostics.errors) |err| try testing.expect(err.extent.end <= diagnostics.source.len);
+        }
+    }
+}
+
 test "a warm frame allocates nothing while a sheet styles the window" {
     var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
     var runs: u32 = 0;

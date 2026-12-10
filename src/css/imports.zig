@@ -284,6 +284,9 @@ fn trailingBackslashes(text: []const u8) usize {
 pub fn writeClosing(source: [:0]const u8, sink: anytype) !void {
     var walk: Walk = .{ .tokens = .init(source) };
     var prelude: enum { none, at_rule, qualified } = .none;
+    // Whether the token the end cut off is closed, with the brackets
+    // around it.
+    var is_tail_written = false;
     while (true) {
         const token = walk.next();
         const opens: ?u8 = switch (token.tag) {
@@ -305,16 +308,24 @@ pub fn writeClosing(source: [:0]const u8, sink: anytype) !void {
             else => null,
         };
         if (opens) |close| {
-            if (try walk.skipBlock(close, sink)) return;
+            const is_cut = try walk.skipBlock(close, sink);
             // A `{}` block ends the rule it belongs to.
             if (close == '}') {
+                if (is_cut) return;
                 prelude = .none;
                 continue;
+            }
+            // Brackets the end cut off are closed, and the prelude they
+            // stand in is still to end.
+            if (is_cut) {
+                if (prelude == .none) prelude = .qualified;
+                is_tail_written = true;
+                break;
             }
         }
         if (prelude == .none) prelude = .qualified;
     }
-    try walk.writeTail(sink);
+    if (!is_tail_written) try walk.writeTail(sink);
     switch (prelude) {
         .none => {},
         .at_rule => try sink.write(";"),
@@ -388,7 +399,10 @@ const Walk = struct {
                 try sink.write(text[0..1]);
             },
             .url, .bad_url => {
-                if (std.mem.endsWith(u8, text, ")") and !is_escaping) return;
+                // A bad url may have ended at its `)`. A `)` after a `\`
+                // is an escaped one, which ends nothing.
+                const ends = std.mem.endsWith(u8, text, ")") and trailingBackslashes(text[0 .. text.len - 1]) % 2 == 0;
+                if (token.tag == .bad_url and ends) return;
                 if (is_escaping) try sink.write("FFFD ");
                 try sink.write(")");
             },
@@ -412,8 +426,9 @@ pub fn appendClosing(gpa: Allocator, out: *std.ArrayList(u8), source: [:0]const 
 }
 
 /// What `writeClosing` writes for `source`, in the compiler.
-fn closingOf(comptime source: [:0]const u8) []const u8 {
+pub fn closingOf(comptime source: [:0]const u8) []const u8 {
     comptime {
+        @setEvalBranchQuota(10_000 + 400 * source.len);
         const Sink = struct {
             text: []const u8 = "",
 
@@ -732,4 +747,90 @@ test "embed puts the imported sheets in place in the compiler" {
     const text = comptime embed(Files, "app.css");
     try testing.expectEqualStrings("@layer parts {\n.card { margin: 2px }\n\n}\n\n.card { padding: 1px }\n", text);
     try testing.expectEqual(0, text[text.len]);
+}
+
+test writeClosing {
+    const cases = [_][2][:0]const u8{
+        // Between two rules nothing is open.
+        .{ "", "" },
+        .{ ".a { color: red }\n", "" },
+        .{ "@import 'a.css';", "" },
+        // Blocks and functions close innermost first.
+        .{ ".a { color: red", "}" },
+        .{ "@media print { .a { width: calc(1px + (2px", "))}}" },
+        .{ ".a[b", "]{}" },
+        .{ "@media (width > 1px", ");" },
+        // A prelude ends as its rule ends it.
+        .{ ".a", "{}" },
+        .{ "@import 'a.css'", ";" },
+        .{ "@media print", ";" },
+        .{ ".a {} }", "{}" },
+        // A token the end cuts off closes first.
+        .{ ".a {} /* b", "*/" },
+        .{ ".a { content: \"x", "\"}" },
+        .{ ".a { content: 'x\\", "\n'}" },
+        .{ ".a { background: url(x", ")}" },
+        .{ ".a { background: url(x\\", "FFFD )}" },
+        .{ ".a { background: url( x\\)", ")}" },
+        .{ ".a { background: url(x y)", "}" },
+        .{ ".a { background: url(x y\\)", ")}" },
+        .{ ".a\\", "FFFD {}" },
+        .{ "@import \"a.css", "\";" },
+    };
+    inline for (cases) |case| {
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(testing.allocator);
+        try appendClosing(testing.allocator, &out, case[0]);
+        try testing.expectEqualStrings(case[1], out.items);
+        try testing.expectEqualStrings(case[1], comptime closingOf(case[0]));
+    }
+}
+
+test "an imported sheet that its end cuts off ends where its text ends, at run time and in the compiler" {
+    const app = "@import \"cut.css\";\n@import \"string.css\" layer(x);\n.a { padding: 1px }\n";
+    const cut = ".b { color: red; .c { margin: calc(1px + 2px";
+    const string = ".d { content: \"x";
+    const expected = ".b { color: red; .c { margin: calc(1px + 2px)}}\n\n@layer x {\n.d { content: \"x\"}\n}\n\n.a { padding: 1px }\n";
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeFiles(tmp.dir, &.{ .{ "app.css", app }, .{ "cut.css", cut }, .{ "string.css", string } });
+    var diagnostics: Diagnostics = .{};
+    defer diagnostics.deinit(testing.allocator);
+    const text = try load(testing.allocator, testing.io, tmp.dir, "app.css", &diagnostics);
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings(expected, text);
+    try testing.expectEqual(0, diagnostics.failures.items.len);
+
+    const Files = struct {
+        pub fn embed(comptime path: []const u8) [:0]const u8 {
+            if (comptime std.mem.eql(u8, path, "app.css")) return app;
+            if (comptime std.mem.eql(u8, path, "cut.css")) return cut;
+            if (comptime std.mem.eql(u8, path, "string.css")) return string;
+            @compileError("no file " ++ path);
+        }
+    };
+    try testing.expectEqualStrings(expected, comptime embed(Files, "app.css"));
+}
+
+test "the head reads past a statement CSS drops, and an import the end of the sheet cuts off" {
+    // An at-rule no one defines and an import with no url are dropped by
+    // the parser and end no head, so the import after them loads.
+    const source = "@frob x;\n@import;\n@import \"one.css\";\n@import url(two.css";
+    var head: Head = .init(source);
+    var urls: [2][]const u8 = undefined;
+    var count: usize = 0;
+    var body: ?Token.Loc = null;
+    while (head.next()) |item| switch (item) {
+        .import => |import| {
+            urls[count] = import.url;
+            count += 1;
+        },
+        .body => |loc| body = loc,
+        .text, .charset, .namespace => {},
+    };
+    try testing.expectEqual(2, count);
+    try testing.expectEqualStrings("one.css", urls[0]);
+    try testing.expectEqualStrings("two.css", urls[1]);
+    if (body) |loc| try testing.expectEqualStrings("", loc.slice(source));
 }

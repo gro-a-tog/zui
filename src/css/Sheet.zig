@@ -17,6 +17,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Diagnostics = @import("Diagnostics.zig");
+const imports = @import("imports.zig");
 const parser = @import("parser.zig");
 const properties = @import("properties.zig");
 const selector = @import("selector.zig");
@@ -202,6 +203,35 @@ pub fn deinit(sheet: *Sheet, gpa: Allocator) void {
     gpa.free(sheet.selectors);
     gpa.free(sheet.errors);
     sheet.* = undefined;
+}
+
+/// Whether the end of the sheet cut off a comment, a string, a url, an
+/// escape, a block or a function, which a parse with recovery closed
+/// there and listed. The tokens of such a sheet end where the text ends,
+/// with no closing quote or bracket.
+pub fn isCutOff(sheet: *const Sheet) bool {
+    for (sheet.errors) |err| switch (err.tag) {
+        .unterminated_comment, .unterminated_string, .unterminated_url, .eof_in_escape, .eof_in_block => return true,
+        else => {},
+    };
+    return false;
+}
+
+/// Parses `source` in the compiler as `parseComptimeRecovering` does, and
+/// when its end cut something off, reads it with the text that closes it
+/// after it, which `imports.writeClosing` gives, so that every string,
+/// url, function and block the sheet keeps is whole for the code that
+/// reads its tokens. `errors` stays that of the text as written, and
+/// `source` holds the closing text after it.
+pub fn parseComptimeClosed(comptime source: [:0]const u8) Sheet {
+    comptime {
+        const written = parseComptimeRecovering(source);
+        if (!written.isCutOff()) return written;
+        const closed_text: [:0]const u8 = source ++ imports.closingOf(source);
+        var closed = parseComptimeRecovering(closed_text);
+        closed.errors = written.errors;
+        return closed;
+    }
 }
 
 /// The errors of a sheet read with recovery, with the text they are in,

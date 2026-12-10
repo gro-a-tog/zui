@@ -694,7 +694,10 @@ const Parser = struct {
     /// `@supports`, `@container`, `@scope` and `@page` are kept as tokens
     /// for the queries to come.
     fn checkPrelude(p: *Parser, at: AtRule, prelude: Span, has_block: bool, name: Token) Error!void {
-        var t: Tokenizer = .initRange(p.tokenizer.buffer, prelude.bytes());
+        // An empty prelude stands where the name ends, which is where an
+        // error says something is missing.
+        const bytes: Token.Loc = if (prelude.is_empty) .{ .start = name.loc.end, .end = name.loc.end } else prelude.bytes();
+        var t: Tokenizer = .initRange(p.tokenizer.buffer, bytes);
         const first = nextSolid(&t);
         switch (at) {
             .charset => {

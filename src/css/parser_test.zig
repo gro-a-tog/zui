@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const Diagnostics = @import("Diagnostics.zig");
+const imports = @import("imports.zig");
 const parser = @import("parser.zig");
 const Sheet = @import("Sheet.zig");
 const tokenizer = @import("tokenizer.zig");
@@ -384,29 +385,32 @@ test "the examples of CSS Nesting §3.3 and §3.4" {
     try expectFailure(.not_allowed_here, 1, 6, ".a { @keyframes x { } }");
 }
 
+/// A sheet with every at-rule CSS defines.
+const every_at_rule =
+    \\@charset "utf-8";
+    \\@layer reset, base.colors;
+    \\@import url(a.css);
+    \\@media screen and (min-width: 600px) { @media (hover) { .c { color: red } } }
+    \\@supports (display: grid) and (not (display: inline-grid)) { .d { display: grid } }
+    \\@container sidebar (min-width: 400px) { .e { width: 50% } }
+    \\@scope (.card) to (.content) { img { border: 1px solid } }
+    \\@starting-style { .f { opacity: 0 } }
+    \\@font-face { font-family: "Inter"; src: url(inter.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131; }
+    \\@font-feature-values Font One { font-display: swap; @styleset { nice-style: 12; } @swash { fancy: 1 } }
+    \\@font-palette-values --identifier { font-family: Bixa; override-colors: 0 red; }
+    \\@counter-style thumbs { system: cyclic; symbols: "👍"; suffix: " "; }
+    \\@keyframes spin { from { transform: rotate(0) } 50%, 75% { opacity: .5 } to { transform: rotate(1turn) } }
+    \\@keyframes "quoted name" { 0% { top: 0 } }
+    \\@-webkit-keyframes spin { from { opacity: 0 } }
+    \\@page :first { margin: 1in; @top-left { content: "x" } @bottom-right-corner { content: counter(page) } }
+    \\@view-transition { navigation: auto; }
+    \\@position-try --custom-bottom { top: anchor(bottom); }
+    \\@-moz-document url-prefix() { .g { color: red } }
+    \\@-ms-viewport { width: device-width; }
+;
+
 test "a sheet parsed whole: every at-rule CSS defines (§5.4.3)" {
-    try expectValid(
-        \\@charset "utf-8";
-        \\@layer reset, base.colors;
-        \\@import url(a.css);
-        \\@media screen and (min-width: 600px) { @media (hover) { .c { color: red } } }
-        \\@supports (display: grid) and (not (display: inline-grid)) { .d { display: grid } }
-        \\@container sidebar (min-width: 400px) { .e { width: 50% } }
-        \\@scope (.card) to (.content) { img { border: 1px solid } }
-        \\@starting-style { .f { opacity: 0 } }
-        \\@font-face { font-family: "Inter"; src: url(inter.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131; }
-        \\@font-feature-values Font One { font-display: swap; @styleset { nice-style: 12; } @swash { fancy: 1 } }
-        \\@font-palette-values --identifier { font-family: Bixa; override-colors: 0 red; }
-        \\@counter-style thumbs { system: cyclic; symbols: "👍"; suffix: " "; }
-        \\@keyframes spin { from { transform: rotate(0) } 50%, 75% { opacity: .5 } to { transform: rotate(1turn) } }
-        \\@keyframes "quoted name" { 0% { top: 0 } }
-        \\@-webkit-keyframes spin { from { opacity: 0 } }
-        \\@page :first { margin: 1in; @top-left { content: "x" } @bottom-right-corner { content: counter(page) } }
-        \\@view-transition { navigation: auto; }
-        \\@position-try --custom-bottom { top: anchor(bottom); }
-        \\@-moz-document url-prefix() { .g { color: red } }
-        \\@-ms-viewport { width: device-width; }
-    );
+    try expectValid(every_at_rule);
     // A byte order mark starts the sheet, and the tokens start after it.
     try expectOutline("style 1", "\xEF\xBB\xBF.a { color: red }");
 }
@@ -861,4 +865,149 @@ test "recovery: a sheet with every kind of error keeps each rule beside one" {
         \\.c { *zoom: 1; margin: 0;
         \\  padding: 0
     );
+}
+
+/// A sheet of the values the cascade reads, for the classes `board` and
+/// `card`: functions, lists, shorthands, nesting and each group rule.
+const cascade_sheet =
+    \\:root { --gap: 4px; --tone: oklch(60% 0.1 240 / 80%); color-scheme: light dark }
+    \\.board { display: flex; gap: var(--gap, 2px); padding: calc(1px + 2 * var(--gap)); counter-reset: item 1 }
+    \\.board > .card:nth-child(2n + 1):not(.x, [data-a="b" i]) { margin: 0 auto; width: min(50%, 20em); transform: translate(10px, -5%) rotate(0.25turn) }
+    \\.card {
+    \\  color: light-dark(#102030, rgb(200 210 220 / 0.5));
+    \\  background: linear-gradient(to right in oklab, red 10%, var(--tone)) no-repeat, url("a b.png") center / cover;
+    \\  border: 1px solid currentcolor; border-radius: 4px 8px / 2px;
+    \\  box-shadow: 0 1px 2px #0008, inset 0 0 0 1px blue;
+    \\  font: italic 600 12px/1.5 "Inter", sans-serif;
+    \\  transition: opacity 0.2s cubic-bezier(0.2, 0, 0, 1) 50ms, transform 1s steps(4, jump-end);
+    \\  animation: pulse 2s infinite alternate;
+    \\  grid-template-columns: [a] repeat(2, minmax(0, 1fr)) [b];
+    \\  &:hover { opacity: 0.5 !important }
+    \\  &::before { content: "\201C" counter(item) "\A" attr(title); quotes: "«" "»" }
+    \\  @media (width >= 600px) { padding: 1e1px }
+    \\}
+    \\@keyframes pulse { from { opacity: 0 } 50% { opacity: .5 } to { opacity: 1 } }
+    \\@media screen and (min-width: 40em), not print { .card { text-decoration: underline wavy red 2px; text-shadow: 1px 1px 2px black } }
+    \\@supports (display: grid) and (not (selector(:frob))) { .card { display: grid } }
+    \\@container (min-width: 300px) { .card { font-size: clamp(10px, 2cqw, 20px) } }
+    \\@layer base { .card { line-height: 1.2 } }
+    \\@scope (.board) to (.card) { :scope > * { z-index: 1 } }
+    \\@font-face { font-family: "X"; src: url(x.woff2) format("woff2"); unicode-range: U+0-7F, U+4?? }
+    \\@property --gap { syntax: "<length>"; inherits: false; initial-value: 0px }
+;
+
+/// A sheet of the tokens section 4 reads in their odd forms, and of each
+/// error the parser recovers from.
+const odd_sheet =
+    \\/* a comment */ <!-- .a\62 c, #id\ 1, a[title="x\"y\
+    \\z" s], *|b, |c { content: 'it''s' "a\00e9 b"; width: +1.5e+3px; height: -.5E-2em; margin: 100% }
+    \\--> é日本 { background: url( a\)b.png ) URL("q") url(); --x: {[(])} \; ; --empty:; }
+    \\.card { colour: red; color: green; padding: 1 2 3 4 5; *zoom: 1; margin: ]; width: f(a; b) [c; }]; top: 1px !x }
+    \\.card:frob { padding: 9px } } .card { opacity: 0.5 }
+    \\@frob a b { .x { color: red } } @import "late.css"; @media ) , print { .card { gap: 0 } }
+    \\.card { content: "line
+    \\break; background: url(a b); height: 2px\
+    \\ ; --y: a /* c */ b; .x }
+    \\@keyframes k { middle { gap: 1px } to { gap: 0 } }
+    \\.board { &:frob { margin: 0 } gap: 1px; @frob x; padding: 2px; color red
+;
+
+/// Sheets that hold between them every construct the parser reads and
+/// every error it recovers from, for the tests that read each prefix of a
+/// sheet: with recovery no text is an error, so a sheet cut at any byte
+/// must parse.
+pub const corpus = [_][:0]const u8{ every_at_rule, cascade_sheet, odd_sheet };
+
+/// Fails unless every index and every place `sheet` holds lies inside it.
+fn expectSound(sheet: *const Sheet) !void {
+    const len = sheet.source.len;
+    var place: u32 = 0;
+    for (sheet.tokens) |token| {
+        try testing.expect(place <= token.loc.start and token.loc.start <= token.loc.end and token.loc.end <= len);
+        place = token.loc.start;
+    }
+    for (sheet.rules, 0..) |rule, index| {
+        try testing.expect(rule.end > index and rule.end <= sheet.rules.len);
+        try testing.expect(rule.prelude.start <= rule.prelude.end and rule.prelude.end <= sheet.tokens.len);
+        try testing.expect(rule.declarations.start <= rule.declarations.end and rule.declarations.end <= sheet.declarations.len);
+        try testing.expect(rule.selectors.start <= rule.selectors.end and rule.selectors.end <= sheet.selectors.len);
+        if (rule.block) |block| try testing.expect(block.start <= block.end and block.end <= sheet.tokens.len);
+    }
+    for (sheet.declarations) |declaration| {
+        try testing.expect(declaration.name < sheet.tokens.len);
+        try testing.expect(declaration.value.start <= declaration.value.end and declaration.value.end <= sheet.tokens.len);
+    }
+    place = 0;
+    for (sheet.errors) |err| {
+        try testing.expect(place <= err.loc.start and err.loc.start <= err.loc.end and err.loc.end <= len);
+        try testing.expect(err.extent.start <= err.loc.start and err.loc.start <= err.extent.end and err.extent.end <= len);
+        place = err.loc.start;
+    }
+}
+
+test "recovery: every prefix of a sheet parses, with nothing out of bounds and no leak" {
+    const gpa = testing.allocator;
+    for (corpus) |whole| {
+        for (0..whole.len + 1) |len| {
+            const source = try gpa.dupeSentinel(u8, whole[0..len], 0);
+            defer gpa.free(source);
+            var sheet = try Sheet.parseRecovering(gpa, source);
+            defer sheet.deinit(gpa);
+            expectSound(&sheet) catch |err| {
+                std.debug.print("after {d} bytes: {s}\n", .{ len, source });
+                return err;
+            };
+            // The head of the sheet reads to its body.
+            var head: imports.Head = .init(source);
+            var end: u32 = 0;
+            while (head.next()) |item| switch (item) {
+                .text, .charset, .namespace, .body => |loc| end = loc.end,
+                .import => {},
+            };
+            try testing.expect(end <= len);
+        }
+    }
+}
+
+test "recovery: what closes a sheet cut at any byte leaves the rule after it whole" {
+    const gpa = testing.allocator;
+    const after = "\n.after { gap: 0 }";
+    for (corpus) |whole| {
+        for (0..whole.len + 1) |len| {
+            const prefix = try gpa.dupeSentinel(u8, whole[0..len], 0);
+            defer gpa.free(prefix);
+            var joined: std.ArrayList(u8) = .empty;
+            defer joined.deinit(gpa);
+            try joined.appendSlice(gpa, prefix);
+            try imports.appendClosing(gpa, &joined, prefix);
+            try joined.appendSlice(gpa, after);
+            const source = try gpa.dupeSentinel(u8, joined.items, 0);
+            defer gpa.free(source);
+            var sheet = try Sheet.parseRecovering(gpa, source);
+            defer sheet.deinit(gpa);
+            // The closed sheet keeps the declarations the cut one keeps,
+            // and nothing in it is cut off.
+            var cut = try Sheet.parseRecovering(gpa, prefix);
+            defer cut.deinit(gpa);
+            errdefer std.debug.print("after {d} bytes: {s}\n", .{ len, source });
+            try testing.expect(!sheet.isCutOff());
+            try testing.expectEqual(cut.declarations.len + 1, sheet.declarations.len);
+            for (cut.declarations, sheet.declarations[0..cut.declarations.len]) |a, b| {
+                try testing.expectEqual(a.property, b.property);
+                try testing.expectEqual(a.name, b.name);
+                try testing.expectEqual(a.important, b.important);
+                try testing.expectEqual(a.value.start, b.value.start);
+            }
+            var last: ?u32 = null;
+            var top = sheet.topLevel();
+            while (top.next()) |index| last = index;
+            const rule = sheet.rules[last orelse return error.TestExpectedEqual];
+            const is_whole = rule.kind == .style and rule.declarations.len() == 1 and
+                std.mem.eql(u8, sheet.rangeText(rule.prelude), ".after");
+            if (!is_whole) {
+                std.debug.print("after {d} bytes: {s}\n", .{ len, source });
+                return error.TestExpectedEqual;
+            }
+        }
+    }
 }

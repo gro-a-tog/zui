@@ -78,6 +78,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const classes = @import("../classes.zig");
 const Diagnostics = @import("../Diagnostics.zig");
+const imports = @import("../imports.zig");
 const grid = @import("../../layout/grid.zig");
 const check = @import("../match/check.zig");
 const Core = @import("../../Window.zig");
@@ -689,10 +690,11 @@ pub const Skipped = struct {
 /// rest applies, and `diagnostics` is given `errors` and the copy of the
 /// source they are in, which stay while `rules` does.
 pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Allocator.Error!void {
-    const copy = try gpa.dupeSentinel(u8, source, 0);
+    var copy = try gpa.dupeSentinel(u8, source, 0);
     errdefer gpa.free(copy);
     var sheet = try Sheet.parseRecovering(gpa, copy);
     errdefer sheet.deinit(gpa);
+    if (sheet.isCutOff()) try close(gpa, &copy, &sheet);
     rules.* = .{
         .source = copy,
         .sheet = sheet,
@@ -781,6 +783,28 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
+}
+
+/// Reads `sheet`, whose end cut something off, again with the text that
+/// closes it after `source`, which `imports.writeClosing` gives, as the
+/// end of a sheet closes each of them in CSS Syntax Level 3. The parts of
+/// zui that read the sheet's tokens then find each string, url, function
+/// and block whole. The errors stay those of the text as it was written,
+/// whose places the text after it does not move.
+fn close(gpa: Allocator, source: *[:0]u8, sheet: *Sheet) Allocator.Error!void {
+    @branchHint(.cold);
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    try text.appendSlice(gpa, source.*);
+    try imports.appendClosing(gpa, &text, source.*);
+    const closed_text = try gpa.dupeSentinel(u8, text.items, 0);
+    errdefer gpa.free(closed_text);
+    var closed = try Sheet.parseRecovering(gpa, closed_text);
+    std.mem.swap([]const Diagnostics.Error, &closed.errors, &sheet.errors);
+    sheet.deinit(gpa);
+    gpa.free(source.*);
+    source.* = closed_text;
+    sheet.* = closed;
 }
 
 /// The errors of `sheet` in its order, as `Rules.errors` holds them: those
