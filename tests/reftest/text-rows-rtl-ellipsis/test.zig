@@ -21,10 +21,10 @@ pub fn declare(ui: *zui.Ui) void {
         const outer = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 300 }, .padding = .all(10), .margin = .{ .top = .{ .fixed = 10 } }, .background = .rgb(0xfef3c7) });
         defer ui.close(outer);
         ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 90 }, .height = .{ .fixed = 20 }, .background = .rgb(0x10b981) }));
-        ui.write("A row that never wraps runs past the box and ends in an ellipsis", .{ .overflow = .ellipsis });
+        ui.write("A row that never wraps runs past the box and ends in an ellipsis", .{ .overflow = .ellipsis, .wrap = .none });
     }
     const outer = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 300 }, .padding = .all(10), .margin = .{ .top = .{ .fixed = 10 } }, .background = .rgb(0xfce7f3) });
     defer ui.close(outer);
     ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 90 }, .height = .{ .fixed = 20 }, .background = .rgb(0xec4899) }));
-    ui.write("A short row\nA second row beside the float ends in an ellipsis within its room\nA third row below the float ends in an ellipsis at the right of the box", .{ .overflow = .ellipsis });
+    ui.write("A short row\nA second row beside the float ends in an ellipsis within its room\nA third row below the float ends in an ellipsis at the right of the box", .{ .overflow = .ellipsis, .wrap = .none });
 }

@@ -47,16 +47,28 @@ pub fn opportunities(gpa: Allocator, text: []const u8, out: *std.ArrayList(Break
     while (units.next()) |unit| {
         switch (state.decide(unit, &units)) {
             .prohibited => {},
-            .allowed => try out.append(gpa, .{ .offset = unit.offset, .mandatory = false }),
-            .mandatory => try out.append(gpa, .{ .offset = unit.offset, .mandatory = true }),
+            .allowed => try appendPlace(gpa, out, .{ .offset = unit.offset, .mandatory = false }),
+            .mandatory => try appendPlace(gpa, out, .{ .offset = unit.offset, .mandatory = true }),
         }
         state.advance(unit);
     }
     // LB3 breaks at the end of every text. A caller knows where the text
     // ends, so only the line that a hard break opens there is news.
     if (hard_breaks.contains(state.before.properties.class)) {
-        try out.append(gpa, .{ .offset = @intCast(text.len), .mandatory = true });
+        try appendPlace(gpa, out, .{ .offset = @intCast(text.len), .mandatory = true });
     }
+}
+
+/// Appends `place` to `out` as `std.ArrayList.append` in std/array_list.zig
+/// does, with the test for room in line: a text has a place for about every
+/// word, and a list that keeps its capacity from frame to frame nearly
+/// always has room, so most places cost a compare and a store, not a call.
+inline fn appendPlace(gpa: Allocator, out: *std.ArrayList(Break), place: Break) Allocator.Error!void {
+    if (out.items.len == out.capacity) {
+        @branchHint(.unlikely);
+        try out.ensureUnusedCapacity(gpa, 1);
+    }
+    out.appendAssumeCapacity(place);
 }
 
 /// What `word-break` asks of the places between two letters (css-text-3

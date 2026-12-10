@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  span { white-space: nowrap; flex-shrink: 0; }
+  .row { flex-direction: row; }
+  .page { padding: 8px; gap: 6px }
+  .column { width: 120px; gap: 4px; background: #e2e8f0 }
+  .wide { width: 200px; background: #e2e8f0 }
+  .block { width: 50px; height: 20px; background: #3b82f6 }
+  .grid { display: grid; grid-template-columns: 120px; background: #e2e8f0 }
+  .narrow { width: 120px; background: #e2e8f0 }
+}
+</style>
+<style id="sheet">
+.keep { white-space: nowrap }
+</style>
+<div class="page">
+<div class="column">Words that wrap at the edge<span>One row past the edge</span></div>
+<div class="row wide"><div class="block"></div>Words that wrap at the edge</div>
+<div class="row wide" style="align-content: flex-start"><div class="block"></div>Words that wrap at the edge</div>
+<div class="grid">Words that wrap at the edge</div>
+<div class="row wide"><div class="block"></div><span>Words on one row past the edge</span></div>
+<div class="narrow keep">Words a sheet keeps on one row</div>
+</div>

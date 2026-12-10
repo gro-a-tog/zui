@@ -111,22 +111,22 @@ fn writeStyle(ui: *Ui, session: *Session, core: *const Core, element: tree.Eleme
             w.writeAll(": ") catch {};
             origins.writeValue(&w, value) catch {};
         }
-        ui.write(w.buffered(), .{ .width = .fill, .overflow = .ellipsis });
+        ui.write(w.buffered(), .{ .width = .fill, .overflow = .ellipsis, .wrap = .none });
         w = .fixed(&buffer);
         w.writeAll(if (one.origin == .inherited) "    " else "    from ") catch {};
         origins.writeOrigin(&w, core, one.origin) catch {};
-        ui.write(w.buffered(), .{ .color = look.winner, .width = .fill, .overflow = .ellipsis });
+        ui.write(w.buffered(), .{ .color = look.winner, .width = .fill, .overflow = .ellipsis, .wrap = .none });
         if (one.overrides_element) if (declared) |own| {
             w = .fixed(&buffer);
             w.writeAll("    over the element's own ") catch {};
             origins.writeValue(&w, own.get(one.property)) catch {};
-            ui.write(w.buffered(), .{ .color = look.overridden, .width = .fill, .overflow = .ellipsis });
+            ui.write(w.buffered(), .{ .color = look.overridden, .width = .fill, .overflow = .ellipsis, .wrap = .none });
         };
         for (one.overridden) |applied| {
             w = .fixed(&buffer);
             w.writeAll("    overrode ") catch {};
             origins.writeApplied(&w, core, applied) catch {};
-            ui.write(w.buffered(), .{ .color = look.overridden, .width = .fill, .overflow = .ellipsis });
+            ui.write(w.buffered(), .{ .color = look.overridden, .width = .fill, .overflow = .ellipsis, .wrap = .none });
         }
     }
 }
