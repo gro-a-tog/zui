@@ -814,8 +814,17 @@ fn match(stack: *Text, font: text.Font, choice: Choice) MatchError!FontId {
     // A list none of whose families is here takes its generic family, as
     // css-fonts-4 §5 takes the default font then.
     const first = primary orelse (try stack.matchEntry(.{ .generic = font.family.generic() }, font, choice)).?;
-    if (stack.later.items.len == 0) return first;
-    return stack.listFace(first, stack.later.items, generic_face);
+    // After the families of the list comes the system's fallback, css-fonts-4
+    // §5's last step, which the installed fonts of the list's generic family
+    // give a list of `@font-face` faces and files, which have none of their
+    // own.
+    var system: ?FontId = null;
+    if (generic_face == null and stack.faces.items[@backingInt(first)].preference == null) {
+        const generic = (try stack.matchEntry(.{ .generic = font.family.generic() }, font, choice)).?;
+        if (stack.faces.items[@backingInt(generic)].preference != null) system = generic;
+    }
+    if (stack.later.items.len == 0 and system == null) return first;
+    return stack.listFace(first, stack.later.items, system orelse generic_face);
 }
 
 /// The entries of the list `family`: those the stack was told, the one
@@ -1253,18 +1262,19 @@ fn openFile(stack: *Text, file: u32, index: u32, font: text.Font, choice: Choice
 /// The face of a family list whose first family that is here has the
 /// face `first` and whose later ones have the faces `later`: a face that
 /// shares the handles of `first` and falls back on `later`, then on the
-/// installed fonts in the order of the list's generic family, or of
-/// `first`. Two lists of the same faces share it.
+/// installed fonts in the order of `generic_face`, or of `first`. Two
+/// lists of the same faces and the same order share it.
 fn listFace(stack: *Text, first: FontId, later: []const FontId, generic_face: ?FontId) MatchError!FontId {
+    const preference = stack.faces.items[@backingInt(generic_face orelse first)].preference;
     for (stack.faces.items, 0..) |face, id| {
-        if (face.owner == first and face.percent == 100 and std.mem.eql(FontId, face.fallbacks, later)) return @fromBackingInt(@intCast(id));
+        if (face.owner == first and face.percent == 100 and face.preference == preference and std.mem.eql(FontId, face.fallbacks, later)) return @fromBackingInt(@intCast(id));
     }
     const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return first;
     try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
     var face = stack.faces.items[@backingInt(first)];
     face.owner = first;
     face.fallbacks = try stack.gpa.dupe(FontId, later);
-    if (generic_face) |generic| face.preference = stack.faces.items[@backingInt(generic)].preference;
+    face.preference = preference;
     stack.faces.appendAssumeCapacity(face);
     return @fromBackingInt(id);
 }
@@ -3685,6 +3695,24 @@ test "an oblique request takes a family's oblique face before its italic one" {
     try testing.expectEqual(Face.Source{ .bundled = true }, stack.faces.items[@backingInt(italic)].source);
     const upright = try stack.matchFont(.{ .family = family });
     try testing.expectEqual(Face.Source{ .bundled = false }, stack.faces.items[@backingInt(upright)].source);
+}
+
+test "a family of files falls back on the installed fonts for a character no file has" {
+    try skipUnlessInstalled("@");
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .files = &.{roboto} });
+    defer stack.deinit();
+    _ = try stack.addFamily(.named("Roboto"), &.{.{ .name = "Roboto" }});
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    // The cut of Roboto has no `@`, which the system's fallback of
+    // css-fonts-4 §5 finds among the installed fonts.
+    try stack.shape(gpa, "a@", try stack.matchFont(.{ .family = .named("Roboto") }), 16, .left_to_right, &glyphs);
+    try testing.expectEqual(2, glyphs.items.len);
+    try testing.expect(glyphs.items[1].glyph != 0);
+    try testing.expect(glyphs.items[1].font != glyphs.items[0].font);
+    // The face draws its own glyphs as it did.
+    try testing.expectEqual(stack.ownerOf(glyphs.items[0].font), stack.ownerOf(try stack.matchFont(.{ .family = .named("Roboto") })));
 }
 
 test "the families a font may name are Inter's, the files' and the installed ones" {
