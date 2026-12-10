@@ -410,17 +410,22 @@ comptime {
 /// to a quarter of a pixel from where it stands
 /// (`SkGlyphPositionRoundingSpec::HalfAxisSampleFreq`). An `f16` holds each
 /// part, which keeps a 64th of a pixel, WebKit's `LayoutUnit`, exactly, so
-/// that a `Line` keeps one in the four bytes it had left and a
-/// `Tape.Text` grows by as little.
-pub const Corner = extern struct {
+/// that a `Line` keeps one in the four bytes it had left.
+pub const Corner = bitpack struct(u32) {
     x: f16 = 0,
     y: f16 = 0,
 
+    /// The corner whose parts are `parts`, across and then down, which
+    /// layout rounds together and stores as one integer.
+    pub fn fromParts(parts: @Vector(2, f16)) Corner {
+        return @bitCast(parts);
+    }
+
     /// Whether `a` and `b` hold the same bits, so that records made for
     /// one serve the other. One compare of four bytes, which every emit of
-    /// a line makes, read as `system.placeRecords` reads a color.
+    /// a line makes.
     pub fn eql(a: Corner, b: Corner) bool {
-        return std.mem.bytesToValue(u32, std.mem.asBytes(&a)) == std.mem.bytesToValue(u32, std.mem.asBytes(&b));
+        return @as(u32, @bitCast(a)) == @as(u32, @bitCast(b));
     }
 
     /// The corner in device pixels, with a part that is no number, as an

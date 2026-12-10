@@ -187,11 +187,16 @@ pub const Space = struct {
 /// null for, has its baseline at its bottom edge.
 ///
 /// A `context` with a `corner` method, `fn corner(context, node:
-/// Tape.Node) *LineCache.Corner`, hears for each text where its corner
-/// stood before its edges went onto device pixels, so that paint rounds
-/// its glyphs from there as WebKit does. Layout asks it only for a leaf
-/// of kind `text`, and only in a tape that has texts, so that a tape with
-/// none runs none of it.
+/// Tape.Node) *LineCache.Corner`, hears for each text how far its
+/// corner stood from the device pixel its edges went on, so that paint
+/// rounds its glyphs from there as WebKit does. One that also has a
+/// `corners` method, `fn corners(context) Error![]LineCache.Corner`, keeps
+/// them in a column with a place for each node of the tape it lays out,
+/// which layout asks for once and writes for every leaf of a tape that
+/// has texts, so that a text pays for a store and a tape with no text for
+/// nothing. A context that wraps another has `corner` alone, and layout
+/// asks it for each leaf of kind `text`, once it has asked the context it
+/// wraps for its column, so that every corner has its place.
 pub fn run(
     comptime Error: type,
     tape: *Tape,
@@ -235,6 +240,31 @@ pub fn leafCorner(context: anytype, node: Tape.Node) *LineCache.Corner {
     comptime assert(keepsCorners(@TypeOf(context)));
     return context.corner(node);
 }
+
+/// Asks `context` for its column of corners, where it keeps one and `tape`
+/// has texts, before a layout whose passes run on copies of the tape and
+/// ask a context that wraps this one for a corner at a time.
+fn prepareCorners(comptime Error: type, tape: *const Tape, context: anytype) Error!void {
+    if (comptime Corners.of(@TypeOf(context)) != .column) return;
+    if (tape.texts.items.len != 0) _ = try context.corners();
+}
+
+/// How the passes of a tape keep the corners of its texts.
+const Corners = enum {
+    /// They keep none: the context takes none, or the tape has no text.
+    none,
+    /// They write each leaf's into the context's column.
+    column,
+    /// They ask the context where each text's goes.
+    asked,
+
+    /// How passes with a context of type `Context` keep them for a tape
+    /// that has texts.
+    fn of(comptime Context: type) Corners {
+        if (!keepsCorners(Context)) return .none;
+        return if (std.meta.hasMethod(Context, "corners")) .column else .asked;
+    }
+};
 
 /// Where the first and last baselines of `tape` lie below the top of the
 /// space it was last laid out in, as the slot that mounts its view takes
@@ -396,10 +426,12 @@ inline fn runWith(
     // A tape with no text keeps no corner, and runs passes that never look
     // for one. A part that `position.run` lays out has no texts of its own
     // and keeps the corners of those of its tape.
-    if (comptime keepsCorners(@TypeOf(context))) {
-        if (!positioned or tape.texts.items.len != 0) return runAs(false, false, true, Error, tape, space, context, leafSize);
+    switch (comptime Corners.of(@TypeOf(context))) {
+        .none => {},
+        .column => if (tape.texts.items.len != 0) return runAs(false, false, .column, Error, tape, space, context, leafSize),
+        .asked => return runAs(false, false, .asked, Error, tape, space, context, leafSize),
     }
-    return runAs(false, false, false, Error, tape, space, context, leafSize);
+    return runAs(false, false, .none, Error, tape, space, context, leafSize);
 }
 
 /// `run` for a tape that positions an element, once it forgets the texts its
@@ -412,6 +444,7 @@ fn runPositioned(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
     forgetAroundTexts(tape);
+    try prepareCorners(Error, tape, context);
     return css_position.run(Error, tape, space, context, leafSize);
 }
 
@@ -438,18 +471,25 @@ noinline fn runScratch(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
     if (is_whole) forgetAroundTexts(tape);
-    if (hasBoxless(tape.rare_layouts.items)) return runBoxes(Error, tape, space, context, leafSize);
+    if (hasBoxless(tape.rare_layouts.items)) {
+        try prepareCorners(Error, tape, context);
+        return runBoxes(Error, tape, space, context, leafSize);
+    }
     tape.layout_scratch.?.block.hidden.clearRetainingCapacity();
-    return runAs(true, gridded, keepsCorners(@TypeOf(context)), Error, tape, space, context, leafSize);
+    switch (comptime Corners.of(@TypeOf(context))) {
+        .none => {},
+        .column => if (tape.texts.items.len != 0) return runAs(true, gridded, .column, Error, tape, space, context, leafSize),
+        .asked => return runAs(true, gridded, .asked, Error, tape, space, context, leafSize),
+    }
+    return runAs(true, gridded, .none, Error, tape, space, context, leafSize);
 }
 
 /// The passes of a tape, with flexbox where `flexible`, with grids where
-/// `gridded`, and noting the corner of each text in `context` where
-/// `places`.
+/// `gridded`, and keeping the corner of each text as `corners` says.
 fn runAs(
     comptime flexible: bool,
     comptime gridded: bool,
-    comptime places: bool,
+    comptime corners: Corners,
     comptime Error: type,
     tape: *Tape,
     space: Space,
@@ -485,7 +525,7 @@ fn runAs(
         @memset(index.items, Tape.Grid.none);
         for (tape.grids.items, 0..) |record, i| index.items[record.node] = @intCast(i);
     }
-    const P = Pass(flexible, gridded, places, Error, @TypeOf(context), leafSize);
+    const P = Pass(flexible, gridded, corners, Error, @TypeOf(context), leafSize);
     // The passes of rows and columns take no list of rare layouts or grids.
     // Handed the two lists, they cost the rebuild of the small grid 2,048
     // instructions more, from the registers LLVM then gave their loops.
@@ -506,6 +546,7 @@ fn runAs(
         .scratch = scratch,
         .tables = if (flexible) null else {},
         .has_padding_share = if (flexible) has_share else {},
+        .corner_column = if (corners == .column) try context.corners() else {},
     };
     if (flexible and has_table) pass.tables = try prepareTables(scratch, tape, pass.columns, space.scale);
     if (gridded) try prepareGrids(scratch, tape.grids.items, pass.columns);
@@ -841,12 +882,12 @@ const Axis = enum {
         };
     }
 
-    /// The part of `corner` along this axis.
-    fn cornerPart(comptime axis: Axis, corner: *LineCache.Corner) *f16 {
-        return switch (axis) {
-            .horizontal => &corner.x,
-            .vertical => &corner.y,
-        };
+    /// Sets the part of `corner` along this axis to `off`.
+    fn setCornerPart(comptime axis: Axis, corner: *LineCache.Corner, off: f32) void {
+        switch (axis) {
+            .horizontal => corner.x = @floatCast(off),
+            .vertical => corner.y = @floatCast(off),
+        }
     }
 
     fn position(comptime axis: Axis, rect: *geometry.Rect) *f32 {
@@ -1046,7 +1087,7 @@ fn spreadLines(alignment: style.AlignContent, free: f32, count: u32) Spread {
 fn Pass(
     comptime flexible: bool,
     comptime gridded: bool,
-    comptime places: bool,
+    comptime corners: Corners,
     comptime Error: type,
     comptime Context: type,
     comptime leafSize: fn (Context, node: Tape.Node, width: ?f32) Error!geometry.Size,
@@ -1065,6 +1106,9 @@ fn Pass(
         /// Whether an element's padding has a share of its containing
         /// block's width, which the pass across resolves.
         has_padding_share: if (flexible) bool else void,
+        /// Where each leaf's corner goes, by its node, in passes that
+        /// write them into the context's column.
+        corner_column: if (corners == .column) []LineCache.Corner else void = if (corners == .column) undefined else {},
 
         const Self = @This();
 
@@ -2287,6 +2331,7 @@ fn Pass(
             // Multiplying by the length of a device pixel measured 7% faster
             // on the benchmark's grid than dividing each edge by the scale.
             const pixel = 1 / scale;
+            const corner_column = pass.corner_column;
             for (columns.rect[begin..end], columns.layout[begin..end], columns.end[begin..end], begin..) |*rect, *layout, last, n| {
                 if (last > n + 1) {
                     const leading = axis.leading(layout.padding);
@@ -2320,14 +2365,39 @@ fn Pass(
                         @branchHint(.unlikely);
                         try pass.fitAcrossStack(n, start, inner);
                     }
-                } else if (places) {
+                } else if (corners == .column and !flexible) {
                     // A text's glyphs round from where its corner stood,
                     // which is how far it was from the pixel its edge
-                    // goes on.
+                    // goes on. A column takes every leaf's, since a test
+                    // of its kind costs more than the store. The pass
+                    // across leaves a leaf where it stood, which rows and
+                    // columns read of no leaf, and the pass down puts
+                    // both parts of the corner on their pixels and keeps
+                    // what that took in one store: about five
+                    // instructions a leaf less than a store in each pass.
+                    if (axis == .horizontal) {
+                        const low = @floor(rect.x * scale + 0.5) * pixel;
+                        const high = @floor((rect.x + rect.w) * scale + 0.5) * pixel;
+                        rect.w = high - low;
+                        continue;
+                    }
+                    const Pair = @Vector(2, f32);
+                    const at = Pair{ rect.x, rect.y } * @as(Pair, @splat(scale));
+                    const snapped = @floor(at + @as(Pair, @splat(0.5)));
+                    corner_column[n] = .fromParts(@floatCast(at - snapped));
+                    const low: [2]f32 = snapped * @as(Pair, @splat(pixel));
+                    const high = @floor((rect.y + rect.h) * scale + 0.5) * pixel;
+                    rect.x = low[0];
+                    rect.y = low[1];
+                    rect.h = high - low[1];
+                    continue;
+                } else if (corners != .none) {
                     const at = axis.position(rect).* * scale;
                     const snapped = @floor(at + 0.5);
-                    if (columns.kind[n] == .text) {
-                        axis.cornerPart(leafCorner(pass.context, @fromBackingInt(@intCast(n)))).* = @floatCast(at - snapped);
+                    if (corners == .column) {
+                        axis.setCornerPart(&corner_column[n], at - snapped);
+                    } else if (columns.kind[n] == .text) {
+                        axis.setCornerPart(leafCorner(pass.context, @fromBackingInt(@intCast(n))), at - snapped);
                     }
                     const low = snapped * pixel;
                     const high = @floor((axis.position(rect).* + axis.extent(rect).*) * scale + 0.5) * pixel;
@@ -3798,6 +3868,7 @@ fn runParagraphs(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
     if (positioned) forgetAroundTexts(tape);
+    try prepareCorners(Error, tape, context);
     if (positioned and tape.declaredPositions().len != 0) return css_position.run(Error, tape, space, context, leafSize);
     const paragraphs = tape.paragraphScratch().?;
     try gatherParagraphs(paragraphs, tape);
@@ -4214,7 +4285,7 @@ fn runCopy(
 ) Error!geometry.Size {
     if (copy.grids.items.len != 0) return runScratch(false, true, Error, copy, space, leaf, leafSize);
     if (copy.rare_layouts.items.len != 0) return runScratch(false, false, Error, copy, space, leaf, leafSize);
-    return runAs(false, false, keepsCorners(@TypeOf(leaf)), Error, copy, space, leaf, leafSize);
+    return runAs(false, false, comptime Corners.of(@TypeOf(leaf)), Error, copy, space, leaf, leafSize);
 }
 
 /// The least width the root of `tape` and its padding can take without its
@@ -4295,7 +4366,7 @@ fn leastOf(
         @memset(index.items, Tape.Grid.none);
         for (tape.grids.items, 0..) |record, i| index.items[record.node] = @intCast(i);
     }
-    const P = Pass(flexible, gridded, false, Error, @TypeOf(context), leafSize);
+    const P = Pass(flexible, gridded, .none, Error, @TypeOf(context), leafSize);
     var pass: P = .{
         .columns = .{
             .kind = nodes.items(.kind),
@@ -4495,9 +4566,9 @@ fn runBoxes(
     boxes.layout_scratch = scratch;
     defer boxes.layout_scratch = null;
     const size = if (boxes.grids.items.len != 0)
-        try runAs(true, true, keepsCorners(Leaf), Error, boxes, space, leaf, Leaf.size)
+        try runAs(true, true, comptime Corners.of(Leaf), Error, boxes, space, leaf, Leaf.size)
     else
-        try runAs(true, false, keepsCorners(Leaf), Error, boxes, space, leaf, Leaf.size);
+        try runAs(true, false, comptime Corners.of(Leaf), Error, boxes, space, leaf, Leaf.size);
     const rects = tape.nodes.items(.rect);
     for (kept.nodes.items, boxes.nodes.items(.rect)) |node, rect| rects[node] = rect;
     if (scratch.has_padding_share) copyPadding(tape, boxes, kept.nodes.items);

@@ -145,15 +145,18 @@ noinline fn cutSize(system: anytype, run: Tape.Text, width: ?f32, scale: f32) ge
 
 /// Appends the glyph records of text `index` of `tape` to `out`, with the
 /// top-left corner of the first row at the corner of `rect`, wrapped as
-/// `measure` cut it for the width of `rect`. New glyph bitmaps go to
-/// `target` as uploads. Returns the size of the rows in logical pixels,
-/// which is larger than `rect` where the text runs past it.
+/// `measure` cut it for the width of `rect`. The corner of `rect` is on a
+/// device pixel, and `corner` is how far the text's corner stood from it
+/// before layout put it there, which each glyph rounds from. New glyph bitmaps go to `target` as uploads. Returns the size of
+/// the rows in logical pixels, which is larger than `rect` where the text
+/// runs past it.
 pub fn paint(
     system: anytype,
     gpa: Allocator,
     tape: *Tape,
     index: u32,
     rect: geometry.Rect,
+    corner: LineCache.Corner,
     frame: u32,
     target: *scene.Scene,
     out: *std.ArrayList(scene.Record),
@@ -166,7 +169,7 @@ pub fn paint(
     const limit = cutWidth(cut, rect.w, scale);
     try system.emit(gpa, run.line, .{
         .origin = .{ .x = rect.x, .y = rect.y },
-        .corner = run.corner,
+        .corner = corner,
         .color = run.color,
         .scale = scale,
         .width = limit,

@@ -98,8 +98,8 @@ const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
-const text = @import("../text.zig");
 const inline_layout = @import("inline.zig");
+const LineCache = @import("../text/LineCache.zig");
 const layout = @import("../layout.zig");
 const anchor = @import("../overlay/anchor.zig");
 const Point = geometry.Point;
@@ -697,7 +697,7 @@ fn Whole(
 
         pub const corner = if (layout.keepsCorners(Context)) cornerOf else {};
 
-        fn cornerOf(whole: @This(), node: Tape.Node) *text.LineCache.Corner {
+        fn cornerOf(whole: @This(), node: Tape.Node) *LineCache.Corner {
             return layout.leafCorner(whole.context, node);
         }
     };
@@ -728,7 +728,7 @@ fn Part(
 
         pub const corner = if (layout.keepsCorners(Context)) cornerOf else {};
 
-        fn cornerOf(part: @This(), node: Tape.Node) *text.LineCache.Corner {
+        fn cornerOf(part: @This(), node: Tape.Node) *LineCache.Corner {
             return layout.leafCorner(part.context, @fromBackingInt(part.nodes[@backingInt(node)]));
         }
     };

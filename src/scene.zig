@@ -3981,7 +3981,7 @@ noinline fn paintText(
     const rect = nodes.items(.rect)[n];
     const index = nodes.items(.payload)[n];
     const first = segment.records.items.len;
-    const size = try text_element.paint(system, gpa, tape, index, rect, frame, scene, &segment.records);
+    const size = try text_element.paint(system, gpa, tape, index, rect, tape.cornerOf(n), frame, scene, &segment.records);
     const run = &tape.texts.items[index];
     run.first_record = @intCast(first);
     run.end_record = @intCast(segment.records.items.len);
