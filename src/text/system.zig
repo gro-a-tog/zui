@@ -1048,10 +1048,11 @@ pub fn placeRecords(placed: []scene.Record, records: []const scene.Record, origi
 const max_pen: f32 = 1 << 28;
 
 /// Pen `x`, in device pixels, in whole quarters of a device pixel: the
-/// whole part places the bitmap and the rest picks it. CSS sets no largest
-/// length, and a value past the range an implementation supports becomes
-/// the closest one it does (css-values-4 §5.1), so a pen past `max_pen`
-/// stands at it, out of sight of any window.
+/// whole part places the bitmap and the rest picks it. CSS assumes a range
+/// with no end, and a value that an implementation cannot hold "must be
+/// converted to the closest value supported by the implementation"
+/// (css-values-4 §5), so a pen past `max_pen` stands at it, out of sight of
+/// any window.
 inline fn quartersOf(x: f32) i32 {
     return @round(std.math.clamp(x, -max_pen, max_pen) * 4);
 }

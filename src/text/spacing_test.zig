@@ -160,7 +160,7 @@ test "a hanging indent moves every line but the first, and each-line the first a
     try testing.expectEqualSlices([2]f32, &.{ .{ 8, 0 }, .{ 16, 0 }, .{ 8, 16 }, .{ 16, 16 } }, lines);
 }
 
-test "an indent longer than any window puts its line's glyphs out of sight, at the closest pen zui holds (css-values-4 §5.1)" {
+test "an indent longer than any window puts its line's glyphs out of sight, at the closest pen zui holds (css-values-4 §5)" {
     // A sheet's `text-indent: -1000000000000em` at 16 pixels, and as far
     // the other way.
     inline for (.{ -1.6e13, 1.6e13 }) |length| {
