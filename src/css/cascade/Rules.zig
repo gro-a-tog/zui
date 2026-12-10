@@ -557,7 +557,7 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                 needs.insert(.font);
             } else if (property == .font_weight and (tokenizer.eqlKeyword(raw, "bolder") or tokenizer.eqlKeyword(raw, "lighter"))) {
                 needs.insert(.font);
-            } else if (css_color.systemColor(raw) != null) {
+            } else if (systemColorOf(property, raw) != null) {
                 needs.insert(.scheme);
             },
             .function => switch (functionOf(raw) orelse continue) {
@@ -571,6 +571,17 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
         }
     }
     return needs;
+}
+
+/// The system color that the keyword `raw` names in a value of
+/// `property`, or null. A font's properties take no color, so that a
+/// family such as `Menu` stays a family and `font: menu` a system font.
+pub fn systemColorOf(property: Style.Property, raw: []const u8) ?css_color.SystemColor {
+    const is_font = switch (property) {
+        .line_height => true,
+        inline else => |tag| comptime std.mem.startsWith(u8, @tagName(tag), "font_"),
+    };
+    return if (is_font) null else css_color.systemColor(raw);
 }
 
 /// What a function that `needsOf` knows needs of the element.
@@ -2000,7 +2011,12 @@ const Builder = struct {
                     var applied = false;
                     const longhands = Style.propertiesOf(name);
                     for (longhands) |property| {
-                        if (read) |named| if (valueOf(property, named)) |value| if (reasons[class] == null or isLonghand(property)) {
+                        // A part of a shorthand whose own value needs
+                        // nothing of the element takes what the class read
+                        // while another part waits, as the weight of
+                        // `font: bold larger serif` does.
+                        const is_own_part = reasons[class] == .context and longhands.len > 1 and needsOf(tokens, b.sheet.source, property).count() == 0;
+                        if (read) |named| if (valueOf(property, named)) |value| if (reasons[class] == null or isLonghand(property) or is_own_part) {
                             try b.add(property, declaration.important, order, value);
                             applied = true;
                             continue;

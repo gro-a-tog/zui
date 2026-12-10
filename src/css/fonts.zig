@@ -2,8 +2,8 @@
 //! of `font-family` (§2.1), the values of `font-weight` (§2.2),
 //! `font-style` (§2.3), `font-width` (§2.4), `font-synthesis` (§2.8),
 //! `font-kerning` (§6.5), the `font-variant-*` properties (§6) and
-//! `font-feature-settings` (§7.1), and the faces of its `@font-face` rules
-//! (§4).
+//! `font-feature-settings` (§7.1), the parts of the `font` shorthand
+//! (§2.7), and the faces of its `@font-face` rules (§4).
 //!
 //! `Reader` reads the tokens of one value, past the whitespace between
 //! them, as std/zig/Parse.zig reads its tokens with `eatToken` and
@@ -71,6 +71,49 @@ pub const Reader = struct {
     fn isAtComma(r: *Reader) bool {
         const token = r.peek() orelse return false;
         return token.tag == .comma;
+    }
+
+    /// Reads past the delimiter `c` and returns true when it comes next.
+    fn isDelim(r: *Reader, c: u8) bool {
+        const token = r.peek() orelse return false;
+        if (token.tag != .delim or r.textOf(token)[0] != c) return false;
+        r.index += 1;
+        return true;
+    }
+
+    /// Reads past one component value (css-syntax-3 §5.4.9) that can be a
+    /// size or a line height: an identifier, a number, a percentage, a
+    /// dimension, or a function with all it holds. Returns its tokens, or
+    /// null with nothing read for any other token. Counts the depth of the
+    /// blocks inside a function as `findNextStmt` of std/zig/Parse.zig
+    /// counts braces.
+    fn component(r: *Reader) ?Sheet.Range {
+        const first = r.peek() orelse return null;
+        const start = r.index;
+        switch (first.tag) {
+            .ident, .number, .percentage, .dimension => {
+                r.index += 1;
+                return .{ .start = start, .end = r.index };
+            },
+            .function => {},
+            else => return null,
+        }
+        var level: u32 = 0;
+        r.index += 1;
+        while (r.index < r.end) {
+            const tag = r.tokens[r.index].tag;
+            r.index += 1;
+            switch (tag) {
+                .function, .l_paren, .l_bracket, .l_brace => level += 1,
+                .r_paren, .r_bracket, .r_brace => {
+                    if (level == 0) return .{ .start = start, .end = r.index };
+                    level -= 1;
+                },
+                else => {},
+            }
+        }
+        // The end of the value closes what it left open.
+        return .{ .start = start, .end = r.index };
     }
 
     /// A plain number that comes next, read past.
@@ -193,7 +236,8 @@ fn readEntries(arena: ?Allocator, r: *Reader, list: *FamilyList) Allocator.Error
                     is_one = false;
                 }
                 const word = r.textOf(first);
-                const generic = if (is_one) for (generics) |entry| {
+                // Typed, so that a list read in the compiler stays optional.
+                const generic: ?text.Family = if (is_one) for (generics) |entry| {
                     if (tokenizer.eqlKeyword(word, entry[0])) break entry[1];
                 } else null else null;
                 if (generic) |found| {
@@ -286,17 +330,117 @@ pub fn readFaceStyle(r: *Reader) ?text.FaceRule.Style {
     return .{ .oblique = .{ low, high } };
 }
 
+/// The keywords of `font-width` (css-fonts-4 §2.4) past `normal`, which
+/// with `normal` are all that `font` takes of it, `<font-width-css3>`
+/// (§2.7).
+const width_keywords = [_]struct { []const u8, text.Stretch }{
+    .{ "ultra-condensed", .ultra_condensed }, .{ "extra-condensed", .extra_condensed }, .{ "condensed", .condensed },
+    .{ "semi-condensed", .semi_condensed },   .{ "semi-expanded", .semi_expanded },     .{ "expanded", .expanded },
+    .{ "extra-expanded", .extra_expanded },   .{ "ultra-expanded", .ultra_expanded },
+};
+
 /// A `font-width`, or `font-stretch` as css-fonts-4 §2.4 keeps its old
 /// name: one of nine keywords or a percentage that is not negative.
 pub fn readStretch(r: *Reader) ?text.Stretch {
-    if (r.keyword(text.Stretch, &.{
-        .{ "normal", .normal },       .{ "ultra-condensed", .ultra_condensed }, .{ "extra-condensed", .extra_condensed },
-        .{ "condensed", .condensed }, .{ "semi-condensed", .semi_condensed },   .{ "semi-expanded", .semi_expanded },
-        .{ "expanded", .expanded },   .{ "extra-expanded", .extra_expanded },   .{ "ultra-expanded", .ultra_expanded },
-    })) |stretch| return stretch;
+    if (r.isKeyword("normal")) return .normal;
+    if (r.keyword(text.Stretch, &width_keywords)) |stretch| return stretch;
     const percent = r.percentage() orelse return null;
     if (percent < 0) return null;
     return .of(@floatCast(percent));
+}
+
+/// A system font keyword, `<system-font-family-name>` of css-fonts-4
+/// §2.1.3, which names the font of a part of the platform's interface.
+/// Only `font` takes one, and only alone (§2.7).
+pub const System = enum { caption, icon, menu, message_box, small_caption, status_bar };
+
+const system_names = [_]struct { []const u8, System }{
+    .{ "caption", .caption },         .{ "icon", .icon },                   .{ "menu", .menu },
+    .{ "message-box", .message_box }, .{ "small-caption", .small_caption }, .{ "status-bar", .status_bar },
+};
+
+/// What css-fonts-4's `font` shorthand (§2.7) says, as `readShorthand`
+/// reads it: a system font, which sets the font whole, or the parts
+/// written before the families.
+pub const Shorthand = union(enum) {
+    system: System,
+    parts: Parts,
+
+    /// The parts before the families. A part left out is at its initial
+    /// value, as one written `normal` is. The size and the line height are
+    /// the tokens of one component value each, which the readers of
+    /// `font-size` and `line-height` read, since a length can need what
+    /// only a class or the cascade knows.
+    pub const Parts = struct {
+        style: Slant = .normal,
+        /// `<font-variant-css2>`: `normal` or `small-caps`.
+        caps: Features.Caps = .normal,
+        weight: WeightValue = .{ .weight = .regular },
+        /// `<font-width-css3>`, a keyword.
+        stretch: text.Stretch = .normal,
+        size: Sheet.Range,
+        line_height: ?Sheet.Range = null,
+    };
+};
+
+/// Reads `font` (css-fonts-4 §2.7) as far as its families:
+///
+///     [ [ <'font-style'> || <font-variant-css2> || <'font-weight'> ||
+///     <font-width-css3> ]? <'font-size'> [ / <'line-height'> ]?
+///     <'font-family'># ] | <system-font-family-name>
+///
+/// A system keyword reads alone, and the reader stands at the end. Any
+/// other value leaves the reader at its first family, which
+/// `readFamilies` reads. Null when the value breaks the grammar before its
+/// families: a part given twice, more than four parts with each `normal`
+/// one of them, no size, or no family after the size. The parts are read
+/// in order and each takes its default when left out, as
+/// `std.fmt.Placeholder.parse` reads a placeholder.
+pub fn readShorthand(r: *Reader) ?Shorthand {
+    var alone = r.*;
+    if (alone.keyword(System, &system_names)) |system| if (alone.isEnd()) {
+        r.* = alone;
+        return .{ .system = system };
+    };
+    var parts: Shorthand.Parts = .{ .size = undefined };
+    var said: struct { style: bool = false, caps: bool = false, weight: bool = false, stretch: bool = false } = .{};
+    var count: u3 = 0;
+    while (count < 4) : (count += 1) {
+        // `normal` is the initial value of each part, so it sets nothing
+        // and only counts.
+        if (r.isKeyword("normal")) continue;
+        // A part tries a copy, since a reader can move past what it then
+        // refuses, as a weight past a number out of its range.
+        var attempt = r.*;
+        if (!said.style) if (readStyle(&attempt)) |slant| {
+            r.* = attempt;
+            parts.style = slant;
+            said.style = true;
+            continue;
+        };
+        if (!said.caps and r.isKeyword("small-caps")) {
+            parts.caps = .small_caps;
+            said.caps = true;
+            continue;
+        }
+        attempt = r.*;
+        if (!said.weight) if (readWeight(&attempt)) |weight| {
+            r.* = attempt;
+            parts.weight = weight;
+            said.weight = true;
+            continue;
+        };
+        if (!said.stretch) if (r.keyword(text.Stretch, &width_keywords)) |stretch| {
+            parts.stretch = stretch;
+            said.stretch = true;
+            continue;
+        };
+        break;
+    }
+    parts.size = r.component() orelse return null;
+    if (r.isDelim('/')) parts.line_height = r.component() orelse return null;
+    if (r.isEnd()) return null;
+    return .{ .parts = parts };
 }
 
 /// The features of `font-feature-settings` (css-fonts-4 §7.1), each a
@@ -729,8 +873,8 @@ pub const Found = struct {
     }
 };
 
-/// Finds in `sheet` each list that a `font-family` declaration names, once
-/// for each family, each face of an `@font-face` rule whose family and
+/// Finds in `sheet` each list that a `font-family` or `font` declaration
+/// names, once for each family, each face of an `@font-face` rule whose family and
 /// sources read, in order, each list of features that
 /// `font-feature-settings`, `font-variant-alternates` or `font-variant`
 /// names, once for each list, and each name of an `@font-feature-values`
@@ -752,11 +896,17 @@ pub fn find(sheet: *const Sheet, found: *Found) Allocator.Error!void {
             else => {},
         };
         for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |declaration| {
-            const value: Reader = .{ .tokens = sheet.tokens, .source = sheet.source, .index = declaration.value.start, .end = declaration.value.end };
+            var value: Reader = .{ .tokens = sheet.tokens, .source = sheet.source, .index = declaration.value.start, .end = declaration.value.end };
             const property = sheet.propertyName(declaration);
             if (!tokenizer.eqlKeyword(property, "font-family")) {
-                try findFeatures(arena, property, value, &found.feature_lists);
-                continue;
+                if (!tokenizer.eqlKeyword(property, "font")) {
+                    try findFeatures(arena, property, value, &found.feature_lists);
+                    continue;
+                }
+                // The families of `font` follow its other parts, and a
+                // system font names none of a sheet's.
+                const shorthand = readShorthand(&value) orelse continue;
+                if (shorthand == .system) continue;
             }
             var r = value;
             var list: FamilyList = .{};
@@ -1155,6 +1305,65 @@ test find {
     try testing.expectEqual(text.FaceRule.Style.italic, rule.style);
 }
 
+test readShorthand {
+    var tokens: [32]Token = undefined;
+    // The size, the line height and the families alone.
+    var r = readerOf("20px/1 Ahem", &tokens);
+    const plain = readShorthand(&r).?.parts;
+    try testing.expectEqual(Shorthand.Parts{ .size = .{ .start = 0, .end = 1 }, .line_height = .{ .start = 2, .end = 3 } }, plain);
+    try testing.expectEqualStrings("Ahem", r.textOf(r.peek().?));
+    // Each part before the size in any order, `oblique` with its angle,
+    // and a size of one function.
+    r = readerOf("condensed bold small-caps oblique 10deg calc(1em + 2px) serif", &tokens);
+    const every = readShorthand(&r).?.parts;
+    try testing.expectEqual(Slant{ .italic = true, .oblique = 10 }, every.style);
+    try testing.expectEqual(Features.Caps.small_caps, every.caps);
+    try testing.expectEqual(WeightValue{ .weight = .bold }, every.weight);
+    try testing.expectEqual(text.Stretch.condensed, every.stretch);
+    try testing.expectEqual(null, every.line_height);
+    try testing.expectEqualStrings("serif", r.textOf(r.peek().?));
+    // `normal` four times, a weight of a number, and `bolder`.
+    r = readerOf("normal normal normal normal 12px x", &tokens);
+    try testing.expectEqual(Shorthand.Parts{ .size = .{ .start = 8, .end = 9 } }, readShorthand(&r).?.parts);
+    r = readerOf("900 0 x", &tokens);
+    try testing.expectEqual(WeightValue{ .weight = .black }, readShorthand(&r).?.parts.weight);
+    r = readerOf("0 x", &tokens);
+    try testing.expectEqual(Sheet.Range{ .start = 0, .end = 1 }, readShorthand(&r).?.parts.size);
+    r = readerOf("bolder larger x", &tokens);
+    try testing.expectEqual(WeightValue.bolder, readShorthand(&r).?.parts.weight);
+    // A system keyword alone, and as a family after a size.
+    r = readerOf("Message-Box", &tokens);
+    try testing.expectEqual(Shorthand{ .system = .message_box }, readShorthand(&r).?);
+    try testing.expect(r.isEnd());
+    r = readerOf("large menu", &tokens);
+    try testing.expectEqualStrings("menu", r.textOf(r.tokens[readShorthand(&r).?.parts.size.end + 1]));
+    // What breaks the grammar before the families, from WPT's
+    // css/css-fonts/parsing/font-invalid.html. Its `menu icon` and
+    // `italic oblique xx-small serif` give a size of no size, which the
+    // reader of `font-size` refuses.
+    for ([_][:0]const u8{
+        "small-caps small-caps medium/normal sans-serif",
+        "bold bolder xx-large/1.2 cursive",
+        "normal normal normal normal normal 20%/1.2 serif",
+        "normal 100 semi-condensed oblique small-caps 10px/normal Menu",
+        "italic small-caps lighter condensed smaller",
+        "12px",
+        "12px/1.5",
+        "12px/ serif",
+        "150% 12px",
+    }) |source| {
+        r = readerOf(source, &tokens);
+        const read = readShorthand(&r) orelse continue;
+        if (read == .parts) {
+            // The families' reader refuses what follows the size.
+            var list: FamilyList = .{};
+            if (!readFamilies(&r, &list)) continue;
+        }
+        std.debug.print("{s} reads\n", .{source});
+        return error.TestExpectedEqual;
+    }
+}
+
 test readFaceStyle {
     var tokens: [16]Token = undefined;
     var r = readerOf("oblique 16deg 10deg", &tokens);
@@ -1167,4 +1376,8 @@ test readFaceStyle {
     try testing.expectEqual(null, readFaceStyle(&r));
     r = readerOf("italic 10deg", &tokens);
     try testing.expectEqual(null, readFaceStyle(&r));
+}
+
+test {
+    _ = @import("cascade/font_shorthand_examples.zig");
 }

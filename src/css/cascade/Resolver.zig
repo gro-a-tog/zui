@@ -419,7 +419,7 @@ fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Proper
             .ident => if (tokenizer.eqlKeyword(raw, "currentcolor")) {
                 try writeColor(writer, context.color);
                 continue;
-            } else if (css_color.systemColor(raw)) |system| {
+            } else if (Rules.systemColorOf(property, raw)) |system| {
                 try writeColor(writer, system_colors.palette(context.scheme, context.accent).get(system));
                 continue;
             } else if (property == .font_weight) {
@@ -495,10 +495,16 @@ fn lightDarkArguments(tokens: []const Token, open: usize) ?struct { light: Sheet
 
 /// What the class of `compiled` sets `property` to: what it read of its
 /// one declaration, or the longhand it read when it could not compose the
-/// rest, as `Rules` takes a class's values.
+/// rest, as `Rules` takes a class's values. A declaration that only waits
+/// for context was read, and gives what it read: the size of `font`,
+/// whose families no field of the box holds, or its weight while its
+/// `larger` waits.
 pub fn valueOf(compiled: classes.Compiled, property: Style.Property) ?Style.Value {
     if (compiled.classes.len != 1) return null;
-    if (compiled.unmapped.len != 0 and !Rules.isLonghand(property)) return null;
+    const is_read = for (compiled.unmapped) |unmapped| {
+        if (unmapped.reason != .context) break false;
+    } else true;
+    if (!is_read and !Rules.isLonghand(property)) return null;
     return Rules.valueOf(property, compiled.classes[0]);
 }
 
