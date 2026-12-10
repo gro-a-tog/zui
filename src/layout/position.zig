@@ -631,29 +631,18 @@ fn gather(scratch: *Scratch, tape: *const Tape, root: u32) Allocator.Error!void 
     try scratch.before.resize(gpa, nodes.len + 1);
     const before = scratch.before.items;
 
-    const outs = scratch.outs.items;
-    var next_out = std.sort.upperBound(u32, outs, root, orderU32);
-    var i = root;
-    var kept: u32 = 0;
-    // The end of the paragraph the walk is inside.
-    var paragraph_end: u32 = 0;
-    while (i < ends[root]) {
-        if (next_out < outs.len and outs[next_out] == i) {
-            next_out += 1;
-            if (i >= paragraph_end) {
-                const stop = ends[i];
-                while (i < stop) : (i += 1) before[i] = kept;
-                while (next_out < outs.len and outs[next_out] < stop) next_out += 1;
-                continue;
-            }
-        }
-        if (i >= paragraph_end and isParagraphBox(tape, i)) paragraph_end = ends[i];
-        before[i] = kept;
-        try scratch.part_nodes.append(gpa, i);
-        kept += 1;
-        i += 1;
+    // A tape with no paragraph keeps no element out of flow, so its walk
+    // and its records are made by the copies that look for none, at what
+    // an element cost before a part kept one.
+    if (tape.declaredParagraphs().len == 0) {
+        _ = try gatherNodes(scratch, tape, ends, root, false);
+        try gatherRecords(scratch, tape, ends, root, false);
+    } else if (try gatherNodesInParagraphs(scratch, tape, ends, root)) {
+        try gatherKeptRecords(scratch, tape, ends, root);
+    } else {
+        try gatherRecords(scratch, tape, ends, root, false);
     }
-    before[ends[root]] = kept;
+    const kept: u32 = @intCast(scratch.part_nodes.items.len);
 
     try part.nodes.ensureTotalCapacity(gpa, kept);
     for (scratch.part_nodes.items) |n| {
@@ -662,29 +651,6 @@ fn gather(scratch: *Scratch, tape: *const Tape, root: u32) Allocator.Error!void 
         element.parent = if (n == root) 0 else before[element.parent];
         part.nodes.appendAssumeCapacity(element);
     }
-    // An element out of flow that stays takes no room in flow (CSS 2.2
-    // section 9.6), so its record in the part says it makes no box, which
-    // the passes then leave out, as they leave out one whose `display` is
-    // `none`. One that the paragraph's lines hold as a float or an atomic
-    // inline keeps its record, since the text system builds them from the
-    // tape and layout sizes each such element on its own, where it takes
-    // room from nothing. The records and the elements out of flow are both
-    // in order, and merge.
-    const first_flexbox = std.sort.lowerBound(Tape.RareLayout, tape.rare_layouts.items, root, orderRareLayout);
-    var next_kept = std.sort.upperBound(u32, outs, root, orderU32);
-    for (tape.rare_layouts.items[first_flexbox..]) |flexbox| {
-        if (flexbox.node >= ends[root]) break;
-        while (next_kept < outs.len and outs[next_kept] < flexbox.node) : (next_kept += 1) try keepOut(scratch, outs[next_kept]);
-        if (!isKept(scratch, flexbox.node)) continue;
-        var copy = flexbox;
-        copy.node = before[flexbox.node];
-        if (next_kept < outs.len and outs[next_kept] == flexbox.node) {
-            if (!isInLines(tape, flexbox.node)) copy.display = .none;
-            next_kept += 1;
-        }
-        try part.rare_layouts.append(gpa, copy);
-    }
-    while (next_kept < outs.len and outs[next_kept] < ends[root]) : (next_kept += 1) try keepOut(scratch, outs[next_kept]);
     const first_grid = std.sort.lowerBound(Tape.Grid, tape.grids.items, root, orderGrid);
     for (tape.grids.items[first_grid..]) |record| {
         if (record.node >= ends[root]) break;
@@ -693,6 +659,108 @@ fn gather(scratch: *Scratch, tape: *const Tape, root: u32) Allocator.Error!void 
         copy.node = before[record.node];
         try part.grids.append(gpa, copy);
     }
+}
+
+/// The walk of `gather`: notes in `scratch.part_nodes` each element of the
+/// subtree of `root` that the part holds, and in `scratch.before` how many
+/// of them stand before each element of the tape, whose ends are `ends`.
+/// With `in_paragraphs`,
+/// an element out of flow that a paragraph of the part holds stays, and the
+/// walk returns whether one did. Without, every one is left out, with no
+/// look at what is around it.
+inline fn gatherNodes(scratch: *Scratch, tape: *const Tape, ends: []const u32, root: u32, comptime in_paragraphs: bool) Allocator.Error!bool {
+    const gpa = scratch.gpa;
+    const before = scratch.before.items;
+    const outs = scratch.outs.items;
+    var next_out = std.sort.upperBound(u32, outs, root, orderU32);
+    var i = root;
+    var kept: u32 = 0;
+    // The end of the paragraph around the element out of flow that the walk
+    // kept last.
+    var paragraph_end: u32 = 0;
+    var has_kept_out = false;
+    while (i < ends[root]) {
+        if (next_out < outs.len and outs[next_out] == i) keep: {
+            if (in_paragraphs) {
+                if (i >= paragraph_end) paragraph_end = paragraphEndAround(tape, root, i);
+                if (i < paragraph_end) {
+                    next_out += 1;
+                    has_kept_out = true;
+                    break :keep;
+                }
+            }
+            const stop = ends[i];
+            while (i < stop) : (i += 1) before[i] = kept;
+            while (next_out < outs.len and outs[next_out] < stop) next_out += 1;
+            continue;
+        }
+        before[i] = kept;
+        try scratch.part_nodes.append(gpa, i);
+        kept += 1;
+        i += 1;
+    }
+    before[ends[root]] = kept;
+    return has_kept_out;
+}
+
+/// Copies into the part that `gather` is making the record of each element
+/// it holds, renumbered. With `has_kept_out`, an element out of flow that
+/// stays takes no room in flow (CSS 2.2 section 9.6), so its record in the
+/// part says it makes no box, which the passes then leave out, as they
+/// leave out one whose `display` is `none`. One that the paragraph's lines
+/// hold as a float or an atomic inline keeps its record, since the text
+/// system builds them from the tape and layout sizes each such element on
+/// its own, where it takes room from nothing. The records and the elements
+/// out of flow are both in order, and merge.
+inline fn gatherRecords(scratch: *Scratch, tape: *const Tape, ends: []const u32, root: u32, comptime has_kept_out: bool) Allocator.Error!void {
+    const before = scratch.before.items;
+    const outs = scratch.outs.items;
+    const first_flexbox = std.sort.lowerBound(Tape.RareLayout, tape.rare_layouts.items, root, orderRareLayout);
+    var next_kept = if (has_kept_out) std.sort.upperBound(u32, outs, root, orderU32) else {};
+    for (tape.rare_layouts.items[first_flexbox..]) |flexbox| {
+        if (flexbox.node >= ends[root]) break;
+        if (has_kept_out) {
+            while (next_kept < outs.len and outs[next_kept] < flexbox.node) : (next_kept += 1) try keepOut(scratch, outs[next_kept]);
+        }
+        if (!isKept(scratch, flexbox.node)) continue;
+        var copy = flexbox;
+        copy.node = before[flexbox.node];
+        if (has_kept_out and next_kept < outs.len and outs[next_kept] == flexbox.node) {
+            if (!isInLines(tape, flexbox.node)) copy.display = .none;
+            next_kept += 1;
+        }
+        try scratch.part.rare_layouts.append(scratch.gpa, copy);
+    }
+    if (has_kept_out) {
+        while (next_kept < outs.len and outs[next_kept] < ends[root]) : (next_kept += 1) try keepOut(scratch, outs[next_kept]);
+    }
+}
+
+/// `gatherNodes` for a tape that declares a paragraph. Out of line, as
+/// `gatherKeptRecords` is: in line, the walk of a tape with no paragraph
+/// kept the tape's ends on the stack and loaded them twice for each
+/// element out of flow, which the benchmark's boxes paid for.
+noinline fn gatherNodesInParagraphs(scratch: *Scratch, tape: *const Tape, ends: []const u32, root: u32) Allocator.Error!bool {
+    return gatherNodes(scratch, tape, ends, root, true);
+}
+
+/// `gatherRecords` for a part that keeps an element out of flow.
+noinline fn gatherKeptRecords(scratch: *Scratch, tape: *const Tape, ends: []const u32, root: u32) Allocator.Error!void {
+    return gatherRecords(scratch, tape, ends, root, true);
+}
+
+/// The end of the nearest paragraph around element `n` of `tape` that the
+/// part of `root` holds, `root` itself among them, or 0 when it holds none.
+/// `n` is inside `root`.
+fn paragraphEndAround(tape: *const Tape, root: u32, n: u32) u32 {
+    const nodes = tape.nodes.slice();
+    const parents = nodes.items(.parent);
+    var at = n;
+    while (at != root) {
+        at = parents[at];
+        if (isParagraphBox(tape, at)) return nodes.items(.end)[at];
+    }
+    return 0;
 }
 
 /// Gives element `n` of the tape, out of flow and with no record of its
