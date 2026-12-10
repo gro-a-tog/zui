@@ -155,6 +155,19 @@ pub const Face = struct {
         return std.math.cast(u32, face.handle.available_sizes[strike].y_ppem) orelse 0;
     }
 
+    /// `FT_PARAM_TAG_STEM_DARKENING` of `freetype/ftparams.h`, a macro the
+    /// translator leaves out: `FT_MAKE_TAG('d', 'a', 'r', 'k')`.
+    const stem_darkening_tag: c.FT_ULong = std.mem.readInt(u32, "dark", .big);
+
+    /// Turns the face's stem darkening off, or leaves it to what
+    /// `Library.setStemDarkening` set for each module, which FreeType reads
+    /// at each glyph it loads.
+    pub fn setStemDarkening(face: Face, is_on: bool) error{PropertyRejected}!void {
+        var is_darkened: c.FT_Bool = 0;
+        var property: c.FT_Parameter = .{ .tag = stem_darkening_tag, .data = if (is_on) null else &is_darkened };
+        if (c.FT_Face_Properties(face.handle, 1, &property) != c.FT_Err_Ok) return error.PropertyRejected;
+    }
+
     pub const SizeError = error{ OutOfMemory, InvalidSize };
 
     /// Sets the size outlines render at, in sixty-fourths of a pixel.

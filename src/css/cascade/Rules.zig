@@ -135,9 +135,9 @@ has_scheme_customs: bool = false,
 /// Whether a declaration sets `caret-color` or `accent-color`, which a
 /// control reads when it shows itself (`isControlColor`).
 has_control_colors: bool = false,
-/// Whether a value measures the element's own font with `cap` or `lh`, so
-/// that the cascade computes the element's font family and weight before
-/// its other values.
+/// Whether a value measures the element's own font with `cap`, `ch` or
+/// `lh`, or the root's with `rch`, so that the cascade computes the
+/// element's font family and weight before its other values.
 has_font_metrics: bool = false,
 /// Whether the cascade may give a width or a height a value written as
 /// `calc-size()`, `Style.Value.calc_size`: a declaration holds one, or
@@ -522,6 +522,10 @@ pub const Need = enum {
     font,
     /// The metrics of the root's font.
     root,
+    /// What a font's size and line height do not tell of it: the height of
+    /// its capitals and the advance of its "0", for `cap`, `ch`, `rcap` and
+    /// `rch`, which also need `font` or `root`.
+    glyph_metrics,
     /// The size of the window.
     viewport,
     /// The element's color, or for `color`, its parent's.
@@ -549,6 +553,10 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                     .em, .ex, .cap, .ch, .ic, .lh => .font,
                     else => .viewport,
                 });
+                switch (unit) {
+                    .cap, .ch, .rcap, .rch => needs.insert(.glyph_metrics),
+                    else => {},
+                }
             },
             .percentage => if (property == .font_size or property == .line_height) needs.insert(.font),
             .ident => if (tokenizer.eqlKeyword(raw, "currentcolor")) {
@@ -557,7 +565,7 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                 needs.insert(.font);
             } else if (property == .font_weight and (tokenizer.eqlKeyword(raw, "bolder") or tokenizer.eqlKeyword(raw, "lighter"))) {
                 needs.insert(.font);
-            } else if (css_color.systemColor(raw) != null) {
+            } else if (systemColorOf(property, raw) != null) {
                 needs.insert(.scheme);
             },
             .function => switch (functionOf(raw) orelse continue) {
@@ -571,6 +579,17 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
         }
     }
     return needs;
+}
+
+/// The system color that the keyword `raw` names in a value of
+/// `property`, or null. A font's properties take no color, so that a
+/// family such as `Menu` stays a family and `font: menu` a system font.
+pub fn systemColorOf(property: Style.Property, raw: []const u8) ?css_color.SystemColor {
+    const is_font = switch (property) {
+        .line_height => true,
+        inline else => |tag| comptime std.mem.startsWith(u8, @tagName(tag), "font_"),
+    };
+    return if (is_font) null else css_color.systemColor(raw);
 }
 
 /// What a function that `needsOf` knows needs of the element.
@@ -995,7 +1014,8 @@ pub fn evaluateTests(rules: *Rules, environment: query.Environment) void {
 }
 
 /// Whether a contextual value, or a custom property a `var()` may take,
-/// holds `cap` or `lh`, which measure the element's own font.
+/// holds `cap`, `ch` or `lh`, which measure the element's own font, or
+/// `rch`, which measures the root's.
 fn measuresFonts(rules: *const Rules) bool {
     const sheet = &rules.sheet;
     for (rules.contextual) |contextual| {
@@ -1028,7 +1048,10 @@ fn hasFontUnit(tokens: []const Token, source: []const u8) bool {
     for (tokens) |token| {
         if (token.tag != .dimension) continue;
         const unit = css_values.Unit.parse(tokenizer.unit(token.loc.slice(source))) orelse continue;
-        if (unit == .cap or unit == .lh) return true;
+        switch (unit) {
+            .cap, .ch, .rch, .lh => return true,
+            else => {},
+        }
     }
     return false;
 }
@@ -1966,6 +1989,15 @@ const Builder = struct {
         return true;
     }
 
+    /// Whether `property`, a part of a shorthand of `parts` longhands whose
+    /// class waits for what only the element knows, for `reason`, needs
+    /// nothing of the element in its own value `tokens`, so that it takes
+    /// what the class read, as the weight of `font: bold larger serif`
+    /// does while the size waits.
+    fn isOwnPart(b: *const Builder, reason: ?Skipped.Reason, parts: usize, tokens: []const Token, property: Style.Property) bool {
+        return reason == .context and parts > 1 and needsOf(tokens, b.sheet.source, property).count() == 0;
+    }
+
     /// `writeClass` with the tokens `value` for the declaration's value.
     fn writeClassOf(b: *Builder, d: Sheet.Declaration, value: Sheet.Range, probe: ?query.Units.Basis, text: *std.Io.Writer, classes_len: *u32) Allocator.Error!u32 {
         const class = classes_len.*;
@@ -2008,7 +2040,7 @@ const Builder = struct {
                     var applied = false;
                     const longhands = Style.propertiesOf(name);
                     for (longhands) |property| {
-                        if (read) |named| if (valueOf(property, named)) |value| if (reasons[class] == null or isLonghand(property)) {
+                        if (read) |named| if (valueOf(property, named)) |value| if (reasons[class] == null or isLonghand(property) or b.isOwnPart(reasons[class], longhands.len, tokens, property)) {
                             try b.add(property, declaration.important, order, value);
                             applied = true;
                             continue;

@@ -184,6 +184,66 @@ test "line-clamp shows that many rows" {
     try testing.expectEqual(80, (try rowsOf("aa bb cc dd ee", ".p { width: 16px; white-space: normal; line-clamp: none }")).h);
 }
 
+/// How many glyphs the paragraph of `words`, 80 wide in a block styled
+/// by `sheet`, draws, and where the last one starts across.
+fn lastGlyph(words: []const u8, comptime sheet: []const u8) !struct { usize, f32 } {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Prose, .{ .words = words }, .{ .sheet = block ++ ".p { width: 80px }\n" ++ sheet });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var count: usize = 0;
+    var x: f32 = 0;
+    for (records) |record| {
+        if (record.kind != .glyph) continue;
+        count += 1;
+        x = record.rect.x;
+    }
+    return .{ count, x };
+}
+
+test "line-clamp's ellipsis ends the last row shown at its last soft wrap opportunity that leaves room, and overflow-wrap adds none (css-overflow-4 4.2)" {
+    // "aa bbbb cc dd" cuts to "aa bbbb cc", 80 wide, and "dd". The first
+    // row leaves no room for the ellipsis, 8 wide, so "cc" goes, though
+    // overflow-wrap lets a row end between its letters: six letters and
+    // the ellipsis after "aa bbbb", at 56.
+    const shortened = try lastGlyph("aa bbbb cc dd", ".p { line-clamp: 1; overflow-wrap: anywhere }");
+    try testing.expectEqual(6 + 1, shortened[0]);
+    try testing.expectEqual(56, shortened[1]);
+    // A row with no soft wrap opportunity loses letters until the
+    // ellipsis fits: nine and the ellipsis at 72.
+    const letters = try lastGlyph("aaaaaaaaaaaa", ".p { line-clamp: 1; overflow-wrap: anywhere }");
+    try testing.expectEqual(9 + 1, letters[0]);
+    try testing.expectEqual(72, letters[1]);
+    // A row that leaves room keeps all its letters: "aa bb" and the
+    // ellipsis at 40.
+    const kept = try lastGlyph("aa bb cccccccc", ".p { line-clamp: 1 }");
+    try testing.expectEqual(4 + 1, kept[0]);
+    try testing.expectEqual(40, kept[1]);
+    // The start of a row is no such opportunity, though a soft wrap ended
+    // the row before it: of "aaaa bbbb", "cccccccccc" and "dd" in 73 the
+    // clamp keeps two, and the second loses letters until the ellipsis
+    // fits, eight and the ellipsis at 64.
+    const second = try lastGlyph("aaaa bbbb cccccccccc dd", ".p { width: 73px; line-clamp: 2 }");
+    try testing.expectEqual(8 + 8 + 1, second[0]);
+    try testing.expectEqual(64, second[1]);
+}
+
+test "text-wrap-style: balance balances what line-clamp and its ellipsis leave of a paragraph (css-overflow-4 5.3)" {
+    // In 73, "1 2 3 4 5", "6 7 8 9", "aa" and "bbbbbbbb" are cut, and the
+    // clamp keeps the first three and ends "aa" in the ellipsis. Balanced,
+    // what is left takes "1 2 3 4", "5 6 7 8" and "9 aa" with the ellipsis
+    // after it, at 32.
+    const words = "1 2 3 4 5 6 7 8 9 aa bbbbbbbb";
+    const balanced = try lastGlyph(words, ".p { width: 73px; text-wrap-style: balance; line-clamp: 3 }");
+    try testing.expectEqual(9 + 2 + 1, balanced[0]);
+    try testing.expectEqual(32, balanced[1]);
+    // With no balance the ellipsis stands after "aa" alone, at 16.
+    const greedy = try lastGlyph(words, ".p { width: 73px; line-clamp: 3 }");
+    try testing.expectEqual(9 + 2 + 1, greedy[0]);
+    try testing.expectEqual(16, greedy[1]);
+}
+
 /// Where the glyphs of `page(words)` styled by `block` and `sheet` end
 /// across, as the renderer's records place them.
 fn glyphsEnd(comptime words: []const u8, comptime sheet: []const u8) !f32 {
@@ -347,6 +407,91 @@ test "a text that breaks at a soft hyphen ends its row in a hyphen under hyphens
     try testing.expectEqual(40, try firstRowEnd("aaa\u{ad}bbb", ".p { width: 40px; white-space: normal; hyphens: manual }"));
     try testing.expectEqual(40, try firstRowEnd("aaa\u{ad}bbb", ".p { width: 40px; white-space: normal; hyphens: auto }"));
     try testing.expectEqual(32, try firstRowEnd("aaa\u{ad}bbb", ".p { width: 40px; white-space: normal }"));
+}
+
+/// Where the first `count` glyphs of `words` stand in a paragraph of
+/// `View` styled by `block` and `sheet`.
+fn pointsOf(comptime count: usize, comptime View: type, words: []const u8, comptime sheet: []const u8) ![count]geometry.Point {
+    var window: TestWindow = try .init(testing.allocator, testing.io, View, .{ .words = words }, .{ .sheet = block ++ sheet });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var points: [count]geometry.Point = undefined;
+    var found: usize = 0;
+    for (records) |record| {
+        if (record.kind != .glyph or found == count) continue;
+        points[found] = .{ .x = record.rect.x, .y = record.rect.y };
+        found += 1;
+    }
+    try testing.expectEqual(count, found);
+    return points;
+}
+
+test "a line ends at a soft hyphen only where its hyphen fits too (css-text-3 5.4)" {
+    // The testing font draws the soft hyphen 8 wide. In 48, "a bbb" and
+    // the soft hyphen fill the first row and leave the hyphen no room, so
+    // the row ends after "a", and "bbb" starts the second.
+    const wrapped = try pointsOf(2, Prose, "a bbb\u{ad}cc", ".p { width: 48px; hyphens: manual }");
+    try testing.expectEqual(geometry.Point{ .x = 0, .y = 16 }, wrapped[1]);
+    // In 56 the hyphen fits, and "bbb" stays on the first row.
+    const fitted = try pointsOf(2, Prose, "a bbb\u{ad}cc", ".p { width: 56px; hyphens: manual }");
+    try testing.expectEqual(geometry.Point{ .x = 16, .y = 0 }, fitted[1]);
+    // With no hyphen to show, the row ends at the soft hyphen in 48.
+    const bare = try pointsOf(2, Prose, "a bbb\u{ad}cc", ".p { width: 48px; white-space: normal }");
+    try testing.expectEqual(geometry.Point{ .x = 16, .y = 0 }, bare[1]);
+}
+
+test "a line whose hyphen does not fit beside a float moves below the float (CSS 2.2 9.5)" {
+    // Beside the float, 16 wide and 40 high, a row has 32 of the 48. "aa",
+    // the soft hyphen and the hyphen fill the first. "bbb" and the soft
+    // hyphen fill the second and leave the hyphen no room, and the row has
+    // nowhere else to end, so it moves below the float, where "bbb" and
+    // "cc" fit the 48 together. The first "b" is the fifth glyph, after
+    // the first row's hyphen.
+    const beside = try pointsOf(5, Beside, "aa\u{ad}bbb\u{ad}cc", ".p { width: 48px; hyphens: manual }");
+    try testing.expectEqual(geometry.Point{ .x = 16, .y = 0 }, beside[0]);
+    try testing.expectEqual(geometry.Point{ .x = 40, .y = 0 }, beside[3]);
+    try testing.expectEqual(geometry.Point{ .x = 0, .y = 40 }, beside[4]);
+}
+
+/// A view of one paragraph of class `p` that holds `words` in an inline
+/// box, and "dd" after the box.
+const Boxed = struct {
+    pub const Props = Prose.Props;
+
+    pub fn render(_: *Boxed, ui: *Ui, props: Props) !void {
+        const p = ui.openParagraph(.{ .classes = classes(&.{"p"}) }, .{});
+        defer ui.closeParagraph(p);
+        const span = ui.open(.{});
+        ui.write(props.words, .{});
+        ui.close(span);
+        ui.write("dd", .{});
+    }
+};
+
+test "the spaces at the end of a line hang though an inline box ends after them (css-text-4 4.3.2)" {
+    // "aa bb cc" is 64 of the 72, and the three spaces after it hang, so
+    // the row holds it, and justified, each of its two spaces takes 4 more:
+    // the first "c" stands at 56, and "dd" starts the second row.
+    const sheet = ".p { width: 72px; white-space: pre-wrap; text-align: justify }";
+    const boxed = try pointsOf(8, Boxed, "aa bb cc   ", sheet);
+    try testing.expectEqual(geometry.Point{ .x = 56, .y = 0 }, boxed[4]);
+    try testing.expectEqual(geometry.Point{ .x = 0, .y = 16 }, boxed[6]);
+    // As with no box around them.
+    const plain = try pointsOf(8, Prose, "aa bb cc   dd", sheet);
+    try testing.expectEqual(boxed, plain);
+}
+
+test "the spaces at the end of a line take room where their text keeps them and does not wrap (css-text-4 4.3.2)" {
+    // "bb" and its two spaces are the only row of 40. Under `pre` the
+    // spaces are content, so the row is 32 wide and starts at 8 when it is
+    // aligned to the right. Under `pre-wrap` they hang, and it starts at 24.
+    const sheet = ".p { width: 40px; text-align: right }\n";
+    const kept = try pointsOf(1, Prose, "bb  ", sheet ++ ".p { white-space: pre }");
+    try testing.expectEqual(geometry.Point{ .x = 8, .y = 0 }, kept[0]);
+    const hung = try pointsOf(1, Prose, "bb  ", sheet ++ ".p { white-space: pre-wrap }");
+    try testing.expectEqual(geometry.Point{ .x = 24, .y = 0 }, hung[0]);
 }
 
 /// Two blocks of class `inner` inside a block of class `outer`, each

@@ -232,6 +232,10 @@ pub const mapped = [_]Mapping{
     .{ .property = "flex-shrink", .target = .box, .fields = &.{"flex"} },
     .{ .property = "flex-wrap", .target = .box, .fields = &.{"wrap"} },
     .{ .property = "float", .target = .box, .fields = &.{"float"} },
+    // The shorthand of a font (css-fonts-4 §2.7) sets its size, weight
+    // and line height, which the texts inherit, and the longhands of
+    // `font-family` and the rest below, which the cascade keeps apart.
+    .{ .property = "font", .target = .inherited, .fields = &.{ "size", "weight", "line_height" } },
     // The family of a font is no field of the box: the cascade keeps it
     // beside the spacing of text, and hands it down in the font.
     .{ .property = "font-family", .target = .box, .fields = &.{} },

@@ -1310,9 +1310,10 @@ noinline fn floatOpportunities(gpa: Allocator, shaped: *const inline_layout.Shap
 }
 
 /// Applies to the places a line of paragraph `p` may break what each of
-/// its runs' wrapping asks of line breaking, each over its own bytes, and
-/// notes in the paragraph's content whether any is a break that only a
-/// word too long for a line takes. Out of line, and asked for only in a
+/// its runs' wrapping asks of line breaking, each over its own bytes,
+/// notes in each unit whether its run's spaces take room at the end of a
+/// line, and notes in the paragraph's content whether any break is one
+/// that only a word too long for a line takes. Out of line, and asked for only in a
 /// tape whose window has a table of spacings.
 noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32) Allocator.Error!void {
     const own_gpa = paragraphs.gpa;
@@ -1321,13 +1322,15 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
     const payloads = tape.nodes.items(.payload);
     const kinds = tape.nodes.items(.kind);
     shaped.has_emergency = false;
-    for (shaped.units.items) |unit| {
+    for (shaped.units.items) |*unit| {
         if (unit.is_atomic) continue;
         const n = declared.node + unit.element;
         if (kinds[n] != .text) continue;
         const run = tape.texts.items[payloads[n]];
         if (run.spacing == .none) continue;
-        const rules = tape.spacings.?.get(run.spacing).wrapping.rules();
+        const wrapping = tape.spacings.?.get(run.spacing).wrapping;
+        unit.keeps_spaces = wrapping.keepsSpaces();
+        const rules = wrapping.rules();
         if (rules == line_break.Rules{}) continue;
         try line_break.tailor(own_gpa, shaped.text.items, unit.text_start, unit.text_end, rules, &paragraphs.opportunities, 0);
         if (rules.emergency != .none) shaped.has_emergency = true;

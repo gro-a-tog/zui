@@ -2097,6 +2097,9 @@ const Builder = struct {
             setLonghand(entry, .scrollbar_color, values.scrollbarColor() orelse return false, values.declaration);
         } else if (eql(u8, property, "scrollbar-gutter")) {
             setLonghand(entry, .scrollbar_gutter, values.scrollbarGutter() orelse return false, values.declaration);
+        } else if (eql(u8, property, "font")) {
+            // Last, so that no other property compares its name with it.
+            return applyFontShorthand(entry, values);
         } else unreachable;
         return true;
     }
@@ -2554,6 +2557,127 @@ const Builder = struct {
             setLonghand(entry, .font_variant_emoji, fonts.readEmoji(&r) orelse return false, at);
         } else return null;
         return r.isEnd();
+    }
+
+    /// Reads css-fonts-4's `font` shorthand (§2.7) into the text and the
+    /// longhands: the parts that `fonts.readShorthand` finds, its size and
+    /// line height as `font-size` and `line-height` read theirs, and its
+    /// families as `font-family` does. "All subproperties of the font
+    /// property in the Set Explicitly and Reset Implicitly groups are
+    /// first reset to their initial values", which §2.7 lists:
+    ///
+    /// - Set Explicitly: `font-family`, `font-size`, `font-width`,
+    ///   `font-stretch`, `font-style`, `font-variant-caps` (CSS 2's values
+    ///   alone), `font-weight` and `line-height`.
+    /// - Reset Implicitly: `font-feature-settings`, `font-kerning`,
+    ///   `font-language-override`, `font-optical-sizing`,
+    ///   `font-size-adjust`, `font-variant-alternates`, `font-variant-caps`,
+    ///   `font-variant-east-asian`, `font-variant-emoji`,
+    ///   `font-variant-ligatures`, `font-variant-numeric`,
+    ///   `font-variant-position` and `font-variation-settings`.
+    ///
+    /// zui reads no `font-language-override`, `font-optical-sizing`,
+    /// `font-size-adjust` or `font-variation-settings`, so it resets every
+    /// other. `font-palette` and `font-synthesis` cascade independently,
+    /// and it leaves them.
+    ///
+    /// A system font sets the font whole (§2.1.3): the font of zui's own
+    /// text, `style.Inherited.Resolved`, whose generic sans family zui's
+    /// stack serves for `system-ui`, as WebKitGTK gives every system
+    /// keyword the family, size and weight of GTK's `gtk-font-name`.
+    ///
+    /// Sets nothing and returns false when the value breaks the grammar.
+    /// When the size or the line height waits for what only the cascade
+    /// knows, it sets the rest, which the cascade takes as their parts of
+    /// the value, and returns false with the value waiting for context.
+    fn applyFontShorthand(entry: *Entry, values: *Values) bool {
+        const inherited = &entry.class.text;
+        const at = values.declaration;
+        const end = values.end;
+        defer values.end = end;
+        var r = values.fontReader();
+        const parts = switch (fonts.readShorthand(&r) orelse return false) {
+            .system => {
+                const interface: style.Inherited.Resolved = .{};
+                values.index = r.index;
+                inherited.size = interface.size;
+                inherited.weight = interface.font.weight;
+                inherited.line_height = 0;
+                resetFont(entry, .{ .family = interface.font.family }, at);
+                return true;
+            },
+            .parts => |parts| parts,
+        };
+        const families_at = r.index;
+        // A percentage and `em` of the size are of the parent's font.
+        values.index = parts.size.start;
+        values.end = parts.size.end;
+        values.percentages = true;
+        values.font = null;
+        const size = values.fontSize();
+        if (size != null and !values.isEnd()) return false;
+        const is_size_waiting = size == null and values.context;
+        if (size == null and !is_size_waiting) return false;
+        // The line height's percentage and `em` are of the size.
+        var line_height: ?f32 = 0;
+        if (parts.line_height) |range| {
+            values.index = range.start;
+            values.end = range.end;
+            values.percentages = false;
+            values.font = if (size) |known| .{ .size = known } else null;
+            values.context = false;
+            // The side table keeps one math function that waits for each
+            // declaration, which a size that waits may have taken, so a
+            // function after it waits unread.
+            if (is_size_waiting and values.all()[range.start].tag == .function) {
+                line_height = null;
+            } else {
+                line_height = if (values.isKeyword("normal")) 0 else values.lineHeight();
+                if (line_height != null and !values.isEnd()) return false;
+                if (line_height == null and !values.context) return false;
+            }
+        }
+        values.index = families_at;
+        values.end = end;
+        const family = values.fontFamily() orelse return false;
+        if (!values.isEnd()) return false;
+        const weight: ?text.Font.Weight = switch (parts.weight) {
+            .weight => |weight| weight,
+            .bolder, .lighter => null,
+        };
+        if (size) |known| inherited.size = known;
+        if (weight) |known| inherited.weight = known;
+        if (line_height) |known| inherited.line_height = known;
+        resetFont(entry, .{ .family = family, .style = parts.style, .stretch = parts.stretch, .caps = parts.caps }, at);
+        values.context = is_size_waiting or line_height == null or weight == null;
+        return !values.context;
+    }
+
+    /// The longhands of a font that `font` sets, and the rest of what it
+    /// resets, which it sets to their initial values.
+    const FontLonghands = struct {
+        family: text.Family,
+        style: fonts.Slant = .normal,
+        stretch: text.Stretch = .normal,
+        caps: text.Features.Caps = .normal,
+    };
+
+    /// Sets the longhands of a font that `font` names to `set`, and the
+    /// other longhands it resets that zui reads to their initial values,
+    /// from the declaration at `at`.
+    fn resetFont(entry: *Entry, set: FontLonghands, at: u32) void {
+        setLonghand(entry, .font_family, set.family, at);
+        setLonghand(entry, .font_style, set.style, at);
+        setLonghand(entry, .font_stretch, set.stretch, at);
+        setLonghand(entry, .font_variant_caps, set.caps, at);
+        setLonghand(entry, .font_feature_settings, .none, at);
+        setLonghand(entry, .font_kerning, .auto, at);
+        setLonghand(entry, .font_variant_alternates, .normal, at);
+        setLonghand(entry, .font_variant_east_asian, .normal, at);
+        setLonghand(entry, .font_variant_emoji, .normal, at);
+        setLonghand(entry, .font_variant_ligatures, .normal, at);
+        setLonghand(entry, .font_variant_numeric, .normal, at);
+        setLonghand(entry, .font_variant_position, .normal, at);
     }
 
     /// Reads a property of layout, 3D or overflow, and sets the fields or
@@ -3145,16 +3269,23 @@ const Builder = struct {
     /// Applies the declarations of the classes, then composes the longhands
     /// of each.
     fn finish(b: *Builder) void {
-        // A class's font size first, then its line height, then its color,
-        // then the rest, each in the sheet's order, as the cascade computes
-        // values, so that `em`, `lh` and `currentcolor` see its own.
+        // A class's font size first, with `font`, then its line height,
+        // then its color, then the rest, each in the sheet's order, as the
+        // cascade computes values, so that `em`, `lh` and `currentcolor`
+        // see its own.
+        const has_font = for (b.pending[0..b.pending_len]) |p| {
+            if (b.isFont(p)) break true;
+        } else false;
         for ([_]?[]const u8{ "font-size", "line-height", "color", null }) |phase| {
             for (b.pending[0..b.pending_len]) |p| {
                 const name = b.sheet.declarations[p.declaration].property.text() orelse "";
-                const in_phase = if (phase) |early| std.mem.eql(u8, name, early) else for ([_][]const u8{ "font-size", "line-height", "color" }) |early| {
-                    if (std.mem.eql(u8, name, early)) break false;
+                const phased = if (has_font and std.mem.eql(u8, name, "font")) "font-size" else name;
+                const in_phase = if (phase) |early| std.mem.eql(u8, phased, early) else for ([_][]const u8{ "font-size", "line-height", "color" }) |early| {
+                    if (std.mem.eql(u8, phased, early)) break false;
                 } else true;
-                if (in_phase) b.declaration(p.class, p.state, p.declaration);
+                if (!in_phase) continue;
+                if (has_font and b.isBeforeFont(p, name)) continue;
+                b.declaration(p.class, p.state, p.declaration);
             }
         }
         for (b.entries[0..b.len]) |*entry| b.compose(entry);
@@ -3164,6 +3295,35 @@ const Builder = struct {
     fn unmappedBefore(_: void, a: Unmapped, c: Unmapped) bool {
         return a.declaration < c.declaration;
     }
+
+    /// Whether the declaration of `p` is of `font`.
+    fn isFont(b: *const Builder, p: Pending) bool {
+        return b.sheet.declarations[p.declaration].property == comptime properties.lookup("font").?;
+    }
+
+    /// Whether the declaration of `p`, of the property `name`, sets what a
+    /// later `font` of the same class and state sets again, which wins
+    /// over it as a later declaration does. `font` applies with the font
+    /// size, before the phases of the properties it sets past the size.
+    fn isBeforeFont(b: *const Builder, p: Pending, name: []const u8) bool {
+        const is_reset = for (reset_by_font) |reset| {
+            if (std.mem.eql(u8, name, reset)) break true;
+        } else false;
+        if (!is_reset) return false;
+        for (b.pending[0..b.pending_len]) |q| {
+            if (q.declaration > p.declaration and q.class == p.class and q.state == p.state and b.isFont(q)) return true;
+        }
+        return false;
+    }
+
+    /// The properties that `font` sets past its size, by their names, as
+    /// `applyFontShorthand` sets them.
+    const reset_by_font = [_][]const u8{
+        "line-height",             "font-family",          "font-style",              "font-weight",
+        "font-stretch",            "font-width",           "font-variant",            "font-variant-caps",
+        "font-variant-ligatures",  "font-variant-numeric", "font-variant-east-asian", "font-variant-position",
+        "font-variant-alternates", "font-variant-emoji",   "font-feature-settings",   "font-kerning",
+    };
 };
 
 /// The properties of layout, 3D and overflow, which `Builder.applyLayout`
@@ -3444,6 +3604,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-indent", &[_]Longhands.Name{.text_indent} },
     .{ "tab-size", &[_]Longhands.Name{.tab_size} },
     .{ "text-transform", &[_]Longhands.Name{.text_transform} },
+    .{ "font", &[_]Longhands.Name{ .font_family, .font_style, .font_stretch, .font_variant_caps, .font_feature_settings, .font_kerning, .font_variant_alternates, .font_variant_east_asian, .font_variant_emoji, .font_variant_ligatures, .font_variant_numeric, .font_variant_position } },
     .{ "font-family", &[_]Longhands.Name{.font_family} },
     .{ "font-style", &[_]Longhands.Name{.font_style} },
     .{ "font-stretch", &[_]Longhands.Name{.font_stretch} },
@@ -4034,6 +4195,29 @@ const Values = struct {
         const token = v.next() orelse return null;
         return v.lengthOf(token);
     }
+
+    /// The size of a `font` shorthand, `<'font-size'>` of css-fonts-4
+    /// §2.5, in pixels: an `<absolute-size>` keyword, or a length that is
+    /// not negative. A `<relative-size>` keyword waits for the parent's
+    /// size, which only the cascade knows, and so does a percentage where
+    /// `percentages` is set. The `font-size` longhand takes lengths alone,
+    /// as it did before the shorthand.
+    fn fontSize(v: *Values) ?f32 {
+        const token = v.peek() orelse return null;
+        if (token.tag != .ident) return v.length();
+        if (v.maybeKeyword(f32, &absolute_sizes)) |size| return size;
+        if (v.isKeyword("larger") or v.isKeyword("smaller")) v.context = true;
+        return null;
+    }
+
+    /// The size of each `<absolute-size>` keyword under a `medium` of
+    /// 16px, zui's initial `font-size`. css-fonts-4 §2.5 suggests the
+    /// ratios 3/5, 3/4, 8/9, 1, 6/5, 3/2, 2 and 3, and WebKitGTK computes
+    /// these whole pixels, as `.audit/probes/font-shorthand/` records.
+    const absolute_sizes = [_]struct { []const u8, f32 }{
+        .{ "xx-small", 9 }, .{ "x-small", 10 }, .{ "small", 13 },    .{ "medium", 16 },
+        .{ "large", 18 },   .{ "x-large", 24 }, .{ "xx-large", 32 }, .{ "xxx-large", 48 },
+    };
 
     /// A `vertical-align` (CSS 2.2 §10.8.1): one of its keywords, a length
     /// of either sign in pixels, or a percentage of the element's line

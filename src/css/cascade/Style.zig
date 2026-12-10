@@ -906,6 +906,9 @@ fn physicalPropertiesOf(name: []const u8) []const Property {
         .{ "transform-style", &.{.transform_style} },
         .{ "width", &.{.width} },
         .{ "z-index", &.{.z_index} },
+        // What css-fonts-4 §2.7 has `font` set and reset, that zui reads,
+        // last, so that no other property compares its name with it.
+        .{ "font", &.{ .font_style, .font_variant_caps, .font_weight, .font_stretch, .font_size, .line_height, .font_family, .font_feature_settings, .font_kerning, .font_variant_alternates, .font_variant_east_asian, .font_variant_emoji, .font_variant_ligatures, .font_variant_numeric, .font_variant_position } },
     };
     for (table) |entry| {
         if (std.mem.eql(u8, entry[0], name)) return entry[1];
