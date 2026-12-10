@@ -90,7 +90,8 @@ pub const Measurement = struct {
 
 /// Measures `frames` frames with `meter` after `warmup` more. A sample is
 /// what the platform does at a frame: the clock moved by a frame of a
-/// picture, the window's frame timers, and the frame. It fails the program
+/// picture, the step of the pictures that the window's frame timers run,
+/// and the frame. It fails the program
 /// when a measured frame did other work than the first or ran a body, or
 /// a picture ends on another frame than the clock's.
 pub fn measure(gpa: std.mem.Allocator, io: Io, shape: Shape, frames: usize, warmup: usize, meter: Samples.Meter) !Measurement {
@@ -101,6 +102,7 @@ pub fn measure(gpa: std.mem.Allocator, io: Io, shape: Shape, frames: usize, warm
     defer window.deinit();
     for (handles, 0..) |*handle, picture| handle.* = try window.addImage(try makePicture(gpa, shape, picture));
     try window.frame();
+    const store = &window.core.scene.images;
 
     var samples: Samples = .{};
     defer samples.deinit(gpa);
@@ -110,7 +112,11 @@ pub fn measure(gpa: std.mem.Allocator, io: Io, shape: Shape, frames: usize, warm
         const now: Io.Timestamp = .fromNanoseconds(@intCast(frame * @as(usize, @intCast(frame_duration.toNanoseconds()))));
         const mark = try meter.start();
         try window.runTimers(now);
-        try window.runFrameTimers();
+        // What `runFrameTimers` does for pictures. Its other steps have
+        // nothing to do here, and a second caller of it in this program
+        // keeps the compiler from inlining it into the gradients scene,
+        // whose count then rises by 2.28%.
+        try store.step(gpa, &window.text.atlas, &window.core.scene, window.core.now);
         try window.frame();
         const sample = try meter.stop(mark);
 
@@ -123,7 +129,6 @@ pub fn measure(gpa: std.mem.Allocator, io: Io, shape: Shape, frames: usize, warm
         } else measured = stats;
     }
 
-    const store = &window.core.scene.images;
     const expected: u32 = @intCast((warmup + frames) % shape.frames);
     var frames_match = true;
     var frame_bytes: usize = 0;

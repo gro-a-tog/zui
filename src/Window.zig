@@ -1783,8 +1783,9 @@ fn nameImages(core: *Self) void {
 /// Moves each animated picture whose frame has shown for its time on to
 /// its next frame, as `image.Store.step` does, which runs no body and
 /// paints nothing: the frame's texels go to `atlas`, and the frame the
-/// window then draws shows them.
-fn stepPictures(core: *Self, atlas: *const text.Atlas) Allocator.Error!void {
+/// window then draws shows them. It stays out of line, so that the frame
+/// timers of a window with no such picture are the code they were.
+noinline fn stepPictures(core: *Self, atlas: *const text.Atlas) Allocator.Error!void {
     try core.scene.images.step(core.gpa, atlas, &core.scene, core.now);
 }
 
@@ -2381,7 +2382,10 @@ pub fn Window(comptime Backend: type) type {
             try timer.runFrame(&window.core);
             try animation.step(&window.core);
             if (window.core.styles) |styles| try styles.stepCustomMotions(&window.core);
-            if (window.core.scene.images.playing.items.len != 0) try window.core.stepPictures(&window.text.atlas);
+            if (window.core.scene.images.playing.items.len != 0) {
+                @branchHint(.unlikely);
+                try window.core.stepPictures(&window.text.atlas);
+            }
         }
 
         /// When the first timer that has a time comes due, the waiting

@@ -253,9 +253,16 @@ its frame `f mod 8`.
 
 zui's side is `bench/zui/pictures.zig`. The window holds the pictures, the
 body names each once, and the first frame draws them. A sample is what the
-platform does at a frame: the clock moved, the window's frame timers, which
-give each picture's place in the atlas the texels of its next frame, and
-the frame. No body runs, nothing is laid out and nothing is painted, and
+platform does at a frame: the clock moved, the step of the pictures, which
+gives each picture's place in the atlas the texels of its next frame, and
+the frame. The sample calls that step itself, `image.Store.step`, and not
+`runFrameTimers`, which calls it in an app: the other steps of
+`runFrameTimers` have nothing to do in this window, and a second caller of
+it in the benchmark's program keeps the compiler from inlining it into the
+gradients scene, whose count then rises by 2.28%
+(`bench/compare.py 71cf614 7fbeb50 "gradients radius"` names
+`LiveReaders.write`, `CustomMotions.stepLive`, `runFrameTimers` and
+`Styles.movingElement`, each no longer inlined into `gradients.measure`). No body runs, nothing is laid out and nothing is painted, and
 the run fails if a sample did any of them. The frame's draw goes to the
 testing renderer, which keeps no texture.
 
