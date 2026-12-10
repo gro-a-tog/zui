@@ -502,9 +502,11 @@ const Sharing = struct {
         declared: Style = .{},
         styled: state_looks.Styled = .{ .computed = .{} },
         applicable: std.ArrayList(u32) = .empty,
-        /// Whether its style wrote no record to an element that declared
-        /// none and held none, which a sibling's then need not either.
-        writes_no_record: bool = false,
+        /// The records its style wrote to an element that declared none and
+        /// held none, which a sibling's style then writes too, with its own
+        /// node in the rare layout record, or null when they name the
+        /// element in another record, or no such element was restyled.
+        bare_records: ?Style.Records = null,
         /// What its style asks of its target past the looks, or null for
         /// what it declared.
         pointer: ?Pointer = null,
@@ -549,21 +551,31 @@ const Sharing = struct {
     fn hashOf(comptime extended: bool, parent: u32, entries: []const u32, customs: Customs.Map, now: Input.States) u64 {
         // Which copy of the restyle calls it, as `restyleView` says.
         _ = extended;
-        var states: u8 = 0;
+        var states: u64 = 0;
         var each = now.iterator();
-        while (each.next()) |state| states |= @as(u8, 1) << @intCast(@backingInt(state));
-        var hasher: std.hash.Wyhash = .init(parent);
-        hasher.update(std.mem.sliceAsBytes(entries));
-        hasher.update(std.mem.asBytes(&customs));
-        hasher.update(std.mem.asBytes(&states));
-        return hasher.final();
+        while (each.next()) |state| states |= @as(u64, 1) << @intCast(@backingInt(state));
+        // One call of the one-shot hash over the entries, with the rest of
+        // the key in its seed: three updates of the streaming hasher copied
+        // each part into its buffer, about 250 instructions an element of
+        // the benchmark's sheet scenes.
+        const seed = std.hash.int((@as(u64, parent) << 32) | @backingInt(customs)) ^ states;
+        return std.hash.Wyhash.hash(seed, std.mem.sliceAsBytes(entries));
     }
 
     /// The slot of the key hashed `hash`, which holds a sibling's style
     /// when it was written since the last clear and `Shared.isFor` the
-    /// element, and is written over otherwise.
+    /// element, and is written over otherwise. A key has two places, picked
+    /// by each half of its hash, and takes the second when the first holds
+    /// another key's style written since the last clear: in one place
+    /// each, the fifteen or so styles of a row of the benchmark's sheet
+    /// threw each other out of the 64 slots often enough that a change of
+    /// the hash alone moved sheet apply by 3%.
     fn slotOf(sharing: *Sharing, hash: u64) *Shared {
-        return &sharing.slots[hash % capacity];
+        const first = &sharing.slots[hash % capacity];
+        if (first.hash == hash or first.generation != sharing.generation) return first;
+        const second = &sharing.slots[(hash >> 32) % capacity];
+        if (second.hash == hash or second.generation != sharing.generation) return second;
+        return first;
     }
 
     /// Whether `slot` holds a style written since the last clear for the
@@ -575,7 +587,7 @@ const Sharing = struct {
     /// The slot of an element that shares with no sibling.
     fn alone(sharing: *Sharing) *Shared {
         const slot = &sharing.lone;
-        slot.writes_no_record = false;
+        slot.bare_records = null;
         slot.current_color = .transparent;
         return slot;
     }
@@ -1624,6 +1636,12 @@ fn setsRecords(styles: *const Styles, element: tree.Element) bool {
     return false;
 }
 
+/// Whether `records` name their element only in the rare layout record,
+/// so that the same records with another node there are another element's.
+fn isNodeFree(records: Style.Records) bool {
+    return records.grid == null and records.transform == null and records.clip == null and records.position == null and records.inline_align == null;
+}
+
 /// `records` of element `node` with the size containment `contain` in its
 /// rare layout record, which it gains for a containment.
 fn withContain(records: Style.Records, node: u32, contain: Tape.RareLayout.Contain) Style.Records {
@@ -2096,7 +2114,7 @@ fn shareOrCascade(
     }
     const gpa = core.gpa;
     slot.generation = Sharing.Shared.never;
-    slot.writes_no_record = false;
+    slot.bare_records = null;
     slot.declared = try declared.style(styles.rare.allocator());
     if (extended) slot.declared.cursor = cursor;
     try attach(&slot.declared, styles.rare.allocator(), attached);
@@ -3680,9 +3698,15 @@ fn put(
     // what the style says, which is the same for each element that shares
     // it.
     const is_bare = declared.isBare() and current.isEmpty();
-    const next_records = withContain(if (is_bare and shared.writes_no_record) .{} else next: {
+    // Building and comparing the records cost each cell of the benchmark's
+    // sheet about 450 instructions, the same for every cell of one style.
+    const next_records = withContain(if (is_bare and shared.bare_records != null) reused: {
+        var reused = shared.bare_records.?;
+        if (reused.flexbox) |*record| record.node = node;
+        break :reused reused;
+    } else next: {
         const next = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current);
-        if (is_bare) shared.writes_no_record = next.isEmpty();
+        if (is_bare) shared.bare_records = if (isNodeFree(next)) next else null;
         break :next next;
     }, node, contain);
     const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor) or !next_records.eql(current);

@@ -256,10 +256,13 @@ pub const Scratch = struct {
         return after != 0 and n < ends[hidden[after - 1]];
     }
 
-    /// The record of element `n`, or null when it declared none.
-    fn recordOf(scratch: *const Scratch, n: u32) ?Tape.Position {
+    /// The record of element `n`, or null when it declared none. A pointer,
+    /// as `std.hash_map`'s `getPtr` gives, since a copy of the record cost
+    /// each absolute box of `.audit/probes/layout-position/cost.zig` about
+    /// fifty instructions on every call.
+    fn recordOf(scratch: *const Scratch, n: u32) ?*const Tape.Position {
         const at = scratch.index.items[n];
-        return if (at == none) null else scratch.records.items[at];
+        return if (at == none) null else &scratch.records.items[at];
     }
 
     /// How element `n` is placed, by the last layout.
@@ -453,8 +456,9 @@ fn initialBlock(space: layout.Space, root: Rect) Rect {
 /// The containing block of element `n`, which is out of flow: the padding
 /// box of the element that `containerAround` finds, and the initial
 /// containing block when it finds none (css-position-3 section 2.1).
-fn containingBlock(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position, space: layout.Space) Rect {
-    const nodes = tape.nodes.slice();
+/// `nodes` is the slice of the tape's columns that the caller made, since
+/// a slice costs about fifteen instructions to make.
+fn containingBlock(scratch: *const Scratch, tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, position: style.Position, space: layout.Space) Rect {
     if (position == .absolute or position == .fixed) {
         if (containerAround(scratch, tape, n, position)) |at| {
             return inside(nodes.items(.rect)[at], nodes.items(.paint)[at].border_widths);
@@ -556,12 +560,13 @@ pub fn run(
     try scratch.index.resize(gpa, nodes.len);
     @memset(scratch.index.items, none);
     scratch.outs.clearRetainingCapacity();
-    for (scratch.records.items, 0..) |record, i| {
+    try scratch.outs.ensureUnusedCapacity(gpa, scratch.records.items.len);
+    for (scratch.records.items, 0..) |*record, i| {
         scratch.index.items[record.node] = @intCast(i);
         if (!record.position.isOutOfFlow() or record.node == 0 or scratch.isHidden(ends, record.node)) continue;
         // An element that makes no box has nothing to place.
         if (rareLayoutOf(tape, record.node).display == .contents) continue;
-        try scratch.outs.append(gpa, record.node);
+        scratch.outs.appendAssumeCapacity(record.node);
     }
 
     var size: geometry.Size = undefined;
@@ -840,10 +845,10 @@ fn placeOut(
         .anchored => |anchored| return placeAnchored(Error, scratch, tape, n, anchored, space, context, leafSize),
         else => {},
     }
-    if (isPlainLeaf(tape, n)) return placeLeaf(scratch, tape, n, space);
-    try gather(scratch, tape, n);
-    const cb = containingBlock(scratch, tape, n, record.position, space);
     const nodes = tape.nodes.slice();
+    if (isPlainLeaf(tape, nodes, n)) return placeLeaf(scratch, tape, nodes, n, space);
+    try gather(scratch, tape, n);
+    const cb = containingBlock(scratch, tape, nodes, n, record.position, space);
     const rects = nodes.items(.rect);
     const flexbox = rareLayoutOf(tape, n);
 
@@ -895,7 +900,7 @@ fn placeOut(
         .w = placed.w + (margin_left orelse 0) + (margin_right orelse 0),
         .h = placed.h + (margin_top orelse 0) + (margin_bottom orelse 0),
     }, left == null and right == null, top == null and bottom == null);
-    if (Tape.generatedOf(nodes, n) == .marker) static.y = markerTop(scratch, tape, context, n, parent, margin_top orelse 0) orelse static.y;
+    if (top == null and bottom == null and Tape.generatedOf(nodes, n) == .marker) static.y = markerTop(scratch, tape, context, n, parent, margin_top orelse 0) orelse static.y;
     const is_wide = declared_width == .fixed or declared_width == .percent or declared_width.isIntrinsic();
     const is_high = declared_height == .fixed or declared_height == .percent or declared_height.isIntrinsic();
     const x = cb.x + placeAlong(cb.w, left, right, is_wide, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true);
@@ -977,8 +982,7 @@ pub fn anchorOf(tape: *const Tape, n: u32, anchored: style.Anchor) u32 {
 
 /// Whether element `n` is a box with no children and no flexbox or grid
 /// record, whose size its own fields give with no layout.
-fn isPlainLeaf(tape: *const Tape, n: u32) bool {
-    const nodes = tape.nodes.slice();
+fn isPlainLeaf(tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32) bool {
     if (nodes.items(.kind)[n] != .box or nodes.items(.end)[n] != n + 1) return false;
     if (std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) != null) return false;
     return std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) == null;
@@ -1000,10 +1004,9 @@ fn leafExtent(sizing: style.Sizing, space: f32, padding: f32) f32 {
 /// `placeOut` for element `n`, which `isPlainLeaf` says needs no layout:
 /// its size and its place by the same sections, with no part to gather and
 /// lay out. Its edges land on device pixels as layout lands them.
-fn placeLeaf(scratch: *const Scratch, tape: *Tape, n: u32, space: layout.Space) void {
+fn placeLeaf(scratch: *const Scratch, tape: *Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, space: layout.Space) void {
     const record = scratch.recordOf(n).?;
-    const cb = containingBlock(scratch, tape, n, record.position, space);
-    const nodes = tape.nodes.slice();
+    const cb = containingBlock(scratch, tape, nodes, n, record.position, space);
     const rects = nodes.items(.rect);
     const own = nodes.items(.layout)[n];
     const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).inset;
@@ -1020,7 +1023,14 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, n: u32, space: layout.Space) 
     // below (CSS 2.2 section 10.3.7).
     if (own.width == .fit) w = @max(w, @min(own.padding.left + own.padding.right, own.width.fit.max));
     const h = leafExtent(down.sizing, down.space, own.padding.top + own.padding.bottom);
-    const static = staticPosition(scratch, tape, n, parent, content, .{ .w = w, .h = h }, left == null and right == null, top == null and bottom == null);
+    const across_static = left == null and right == null;
+    const down_static = top == null and bottom == null;
+    // A box its insets place along both axes reads no static position, and
+    // the call alone cost each such box about forty instructions.
+    const static: Point = if (across_static or down_static)
+        staticPosition(scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
+    else
+        .{ .x = content.x, .y = content.y };
     const is_wide = own.width == .fixed or own.width == .percent or own.width.isIntrinsic();
     const is_high = own.height == .fixed or own.height == .percent or own.height.isIntrinsic();
     const x = cb.x + placeAlong(cb.w, left, right, is_wide, w, 0, 0, static.x - cb.x, true);
@@ -1076,13 +1086,15 @@ fn markerTop(scratch: *const Scratch, tape: *const Tape, context: anytype, n: u3
 /// since the walk over the siblings in block flow costs time in proportion
 /// to them.
 fn staticPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32, content: Rect, outer: geometry.Size, across: bool, down: bool) Point {
+    // Its insets place it along both axes, so no caller reads this, and the
+    // test for a marker below hashes three keys.
+    if (!across and !down) return .{ .x = content.x, .y = content.y };
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
     // The outside marker of a list item that is no paragraph stands before
     // the item's content box, beside its first line (css-lists-3 §3.4).
     if (Tape.generatedOf(nodes, n) == .marker) return .{ .x = content.x - outer.w, .y = content.y };
-    if (!across and !down) return .{ .x = content.x, .y = content.y };
     if (isBlockContainer(tape, parent)) {
         var y = content.y;
         if (!down) return .{ .x = content.x, .y = y };
@@ -1176,7 +1188,7 @@ fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     const parents = nodes.items(.parent);
     const rects = nodes.items(.rect);
     scratch.stickies.clearRetainingCapacity();
-    for (scratch.records.items) |record| {
+    for (scratch.records.items) |*record| {
         if (record.position != .sticky or record.node == 0 or scratch.isHidden(ends, record.node)) continue;
         const n = record.node;
         const parent = boxParent(tape, n);
@@ -1304,6 +1316,9 @@ pub const Stacked = struct {
     /// Whether the view hands it to the view around it, which paints it in
     /// its own stacking context, and the view's own passes over it.
     is_lifted: bool = false,
+    /// For a stacking context, where the stacked elements whose context it
+    /// is start in `Scratch.order`, or `none` when it has none.
+    members: u32 = none,
 };
 
 /// Whether the root of `tape` makes a stacking context of its own: one
@@ -1456,6 +1471,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     const decors = tape.decors.items;
     const proxies = scratch.proxies.items;
     const transforms = tape.declaredTransforms();
+    try scratch.stacked.ensureUnusedCapacity(gpa, records.len + decors.len + proxies.len + transforms.len);
     var r: usize = 0;
     var d: usize = 0;
     var p: usize = 0;
@@ -1469,7 +1485,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
             const proxy = proxies[p];
             p += 1;
             if (scratch.isHidden(ends, proxy.node)) continue;
-            try scratch.stacked.append(gpa, .{
+            scratch.stacked.appendAssumeCapacity(.{
                 .node = proxy.node,
                 .z = proxy.z,
                 .is_context = false,
@@ -1478,7 +1494,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
             });
             continue;
         }
-        const record: ?Tape.Position = if (record_node == n) records[r] else null;
+        const record: ?*const Tape.Position = if (record_node == n) &records[r] else null;
         const is_faded = decor_node == n and (decors[d].opacity < 1 or decors[d].isGroup());
         // css-transforms-1 section 2 and css-transforms-2 section 3.1: an
         // element with a plane, and one that contains what is positioned
@@ -1500,7 +1516,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         const is_context = is_leveled or position == .fixed or position == .sticky or position == .anchored or is_faded or is_transformed;
         if (position == .static and !is_context) continue;
         scratch.member.items[n] = @intCast(scratch.stacked.items.len);
-        try scratch.stacked.append(gpa, .{
+        scratch.stacked.appendAssumeCapacity(.{
             .node = n,
             .z = if (is_leveled) z_index.? else 0,
             .is_context = is_context,
@@ -1512,6 +1528,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     // Each stacked element's stacking context, from a stack of the contexts
     // open at it.
     scratch.pending.clearRetainingCapacity();
+    try scratch.pending.ensureUnusedCapacity(gpa, scratch.stacked.items.len);
     for (scratch.stacked.items) |*stacked| {
         while (scratch.pending.items.len != 0 and ends[scratch.pending.items[scratch.pending.items.len - 1]] <= stacked.node) _ = scratch.pending.pop();
         stacked.context = if (scratch.pending.items.len == 0) 0 else scratch.pending.items[scratch.pending.items.len - 1];
@@ -1520,7 +1537,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         // or it holds one, which only its place in the view can draw.
         if (stacked.position == .anchored and (transforms.len == 0 or !touchesPlane(tape, stacked.node))) stacked.context = none;
         if (transforms.len != 0 and stacked.proxy != none and stacked.position == .fixed) stacked.context = contextOutsidePlanes(scratch, tape, stacked.node, stacked.context);
-        if (stacked.is_context) try scratch.pending.append(gpa, stacked.node);
+        if (stacked.is_context) scratch.pending.appendAssumeCapacity(stacked.node);
         // A nested view hands its `fixed` elements to the root, wherever
         // they stand, and the elements of its root's context to the view
         // around it when its root makes no stacking context.
@@ -1539,8 +1556,22 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     } else {
         std.mem.sort(u32, scratch.order.items, @as([]const Stacked, scratch.stacked.items), lessStacked);
     }
+    // Where each stacking context's members start in the order, which
+    // `Planner.context` reads where two binary searches of the order for
+    // each context cost a frame of 1,000 absolute boxes about 176
+    // instructions a box.
+    var root_members: u32 = none;
+    for (scratch.order.items, 0..) |index, i| {
+        const around = scratch.stacked.items[index].context;
+        if (i != 0 and around == scratch.stacked.items[scratch.order.items[i - 1]].context) continue;
+        if (around == 0) {
+            root_members = @intCast(i);
+        } else if (around != none) {
+            scratch.stacked.items[scratch.member.items[around]].members = @intCast(i);
+        }
+    }
 
-    var planner: Planner = .{ .scratch = scratch, .tape = tape, .has_floats = has_floats, .has_order = has_order };
+    var planner: Planner = .{ .scratch = scratch, .tape = tape, .has_floats = has_floats, .has_order = has_order, .root_members = root_members };
     try planner.context(0, 1);
     // What the view hands to the view around it, each in a segment of its
     // own, in declaration order, which the view around it orders. A
@@ -1668,15 +1699,6 @@ fn numberSubtree(scratch: *Scratch, tape: *const Tape, n: u32, next: *u32) Alloc
 
 /// A stacking context to find among the stacked elements that
 /// `Scratch.order` sorts, as `std.sort.lowerBound` takes a key.
-const ContextKey = struct {
-    context: u32,
-    stacked: []const Stacked,
-};
-
-fn orderContext(key: ContextKey, index: u32) std.math.Order {
-    return std.math.order(key.context, key.stacked[index].context);
-}
-
 /// The walk that writes the steps of `plan`.
 const Planner = struct {
     scratch: *Scratch,
@@ -1687,6 +1709,9 @@ const Planner = struct {
     has_order: bool,
     /// The next element's place in paint order.
     next_rank: u32 = 0,
+    /// Where the stacked elements of the root's stacking context start in
+    /// `Scratch.order`, or `none` when there are none.
+    root_members: u32,
 
     fn step(planner: *Planner, kind: Step.Kind, index: u32) Allocator.Error!void {
         try planner.scratch.steps.append(planner.scratch.gpa, .{ .kind = kind, .index = index });
@@ -1712,21 +1737,20 @@ const Planner = struct {
         const clips = scratch.clip_of.items[n] != none;
         if (clips) try planner.step(.open, n);
         const stacked = scratch.stacked.items;
-        const key: ContextKey = .{ .context = n, .stacked = stacked };
-        const first = std.sort.lowerBound(u32, scratch.order.items, key, orderContext);
-        const last = std.sort.upperBound(u32, scratch.order.items, key, orderContext);
-        var at = first;
+        const order = scratch.order.items;
+        const first = if (n == 0) planner.root_members else stacked[scratch.member.items[n]].members;
+        var at: usize = if (first == none) order.len else first;
         // Step 2: the stacking contexts with a negative level. What the
         // view hands to the view around it paints there instead.
-        while (at < last and stacked[scratch.order.items[at]].z < 0) : (at += 1) {
-            if (!stacked[scratch.order.items[at]].is_lifted) try planner.member(scratch.order.items[at], n, alpha);
+        while (at < order.len and stacked[order[at]].context == n and stacked[order[at]].z < 0) : (at += 1) {
+            if (!stacked[order[at]].is_lifted) try planner.member(order[at], n, alpha);
         }
         // Steps 3 to 7: the elements in flow.
         try planner.flow(n, alpha);
         // Steps 8 and 9: the positioned elements and stacking contexts at
         // level 0, then those above.
-        while (at < last) : (at += 1) {
-            if (!stacked[scratch.order.items[at]].is_lifted) try planner.member(scratch.order.items[at], n, alpha);
+        while (at < order.len and stacked[order[at]].context == n) : (at += 1) {
+            if (!stacked[order[at]].is_lifted) try planner.member(order[at], n, alpha);
         }
         if (clips) try planner.step(.close, 0);
         if (plane != none) try planner.step(.plane_close, plane);
@@ -1742,11 +1766,15 @@ const Planner = struct {
         const stacked = scratch.stacked.items[index];
         if (stacked.proxy != none) return planner.proxy(stacked, around, alpha);
         const mark = scratch.pending.items.len;
-        var walk: Applying = .init(scratch, planner.tape, stacked.node);
-        while (walk.next()) |outer| {
-            if (outer.node == around) break;
-            const clip = scratch.clip_of.items[outer.node];
-            if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
+        // A tape with no clip has none to copy, and the walk finds the
+        // containing block of each element out of flow.
+        if (planner.tape.clips.items.len != 0) {
+            var walk: Applying = .init(scratch, planner.tape, stacked.node);
+            while (walk.next()) |outer| {
+                if (outer.node == around) break;
+                const clip = scratch.clip_of.items[outer.node];
+                if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
+            }
         }
         var opened: u32 = 0;
         var i = scratch.pending.items.len;
