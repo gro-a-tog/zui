@@ -324,8 +324,9 @@ pub const Repeat = enum(u2) {
 };
 
 /// One of an element's boxes, as `background-clip` and `-origin` name
-/// them, and the two clips that are no box. Only a clip takes `text` and
-/// `no_clip`: a layer is placed in a box.
+/// them, and the clips that are no box. Only a clip takes `text`,
+/// `no_clip`, `border_area` and `border_area_text`: a layer is placed in a
+/// box.
 pub const BoxEdge = enum(u3) {
     border_box,
     padding_box,
@@ -337,6 +338,29 @@ pub const BoxEdge = enum(u3) {
     /// Nowhere, as `mask-clip: no-clip` of css-masking-1 leaves a mask
     /// layer to paint past the border box.
     no_clip,
+    /// Where the border paints, by its widths and its styles and whatever
+    /// its colors, as `background-clip: border-area` of css-backgrounds-4
+    /// §background-clip clips a background layer.
+    border_area,
+    /// Where the border paints and the glyphs of the text, as
+    /// `background-clip: border-area text` clips a layer to both.
+    border_area_text,
+
+    /// Whether a layer clipped so paints through the glyphs of the text.
+    pub fn isText(edge: BoxEdge) bool {
+        return edge == .text or edge == .border_area_text;
+    }
+
+    /// Whether a layer clipped so paints where the border does.
+    pub fn isBorderArea(edge: BoxEdge) bool {
+        return edge == .border_area or edge == .border_area_text;
+    }
+
+    /// Whether a layer clipped so is cut by a shape that is no box, which
+    /// paint draws as the mask of a group.
+    pub fn isShape(edge: BoxEdge) bool {
+        return edge.isText() or edge.isBorderArea();
+    }
 };
 
 /// Where a background layer is fixed, as `background-attachment` of

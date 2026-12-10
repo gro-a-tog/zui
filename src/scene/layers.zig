@@ -93,10 +93,13 @@ pub const Boxes = struct {
 
     /// The box that a layer whose `background-clip` is `which` is clipped
     /// to. A layer clipped to the text paints in the border box, and the
-    /// glyphs cut it, as `scene.zig` draws them into its mask.
+    /// glyphs cut it, as `scene.zig` draws them into its mask. One clipped
+    /// to the border's area paints in the whole border box, which no
+    /// border hides the edge of, and the border's shape cuts it.
     pub fn clipOf(boxes: Boxes, which: style.paint.BoxEdge) Rect {
         return switch (which) {
             .border_box, .text => boxes.border_clip,
+            .border_area, .border_area_text => boxes.border,
             .no_clip => boxes.unclipped,
             .padding_box, .content_box => boxes.edge(which),
         };
@@ -107,7 +110,7 @@ pub const Boxes = struct {
     /// border box.
     pub fn edge(boxes: Boxes, which: style.paint.BoxEdge) Rect {
         return switch (which) {
-            .border_box, .text, .no_clip => boxes.border,
+            .border_box, .text, .no_clip, .border_area, .border_area_text => boxes.border,
             .padding_box => boxes.padding,
             .content_box => boxes.content,
         };
@@ -125,7 +128,7 @@ pub const Boxes = struct {
             lost.bottom += boxes.padding_widths.bottom;
             lost.left += boxes.padding_widths.left;
         }
-        if (which == .border_box or which == .text) lost = .{};
+        if (which == .border_box or which.isShape()) lost = .{};
         if (which == .no_clip) return .{};
         const r = boxes.radii;
         return .{
