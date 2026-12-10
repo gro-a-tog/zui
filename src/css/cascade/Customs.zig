@@ -115,6 +115,9 @@ with_initials: std.ArrayList(values.Custom) = .empty,
 limit: usize = 4096,
 /// The live values, by their `Slot`, open or left for the next.
 live: std.ArrayList(Live) = .empty,
+/// Whether `moveLive` moved a live value whose text `flushLive` has not
+/// written since.
+has_unwritten: bool = false,
 /// The regions of the live values, open or left, in the order they start
 /// in `text`, which `addRegion` writes each past the last, so that
 /// `placeAt` finds the region a token lies in with a binary search.
@@ -146,6 +149,9 @@ pub const Live = struct {
     /// The pass that wrote it last.
     stamp: u32,
     is_open: bool = true,
+    /// Whether its region's text still holds a value from before the
+    /// last `moveLive`.
+    is_unwritten: bool = false,
 
     /// The region that holds the value now.
     pub fn region(live: *const Live) Region {
@@ -266,6 +272,7 @@ pub fn deinit(customs: *Customs, gpa: Allocator) void {
 pub fn reset(customs: *Customs, gpa: Allocator) void {
     customs.forgetMaps(gpa);
     customs.live.clearRetainingCapacity();
+    customs.has_unwritten = false;
     gpa.free(customs.registrations);
     customs.registrations = &.{};
 }
@@ -528,6 +535,16 @@ pub fn isLiveFor(customs: *const Customs, slot: Slot, typed: registered.Typed) b
 /// the first write of a pass `stamp`, a value of two regions moves to the
 /// other one.
 pub fn setLive(customs: *Customs, slot: Slot, typed: registered.Typed, stamp: u32) void {
+    customs.moveLive(slot, typed, stamp);
+    customs.writeText(&customs.live.items[@backingInt(slot)]);
+}
+
+/// Gives the live value of `slot`, which `isLiveFor` holds `typed`, that
+/// value, as `setLive` does, and leaves its text as it was until
+/// `flushLive`, so that a frame whose values read it only by `typedOf`
+/// prints no number. Whatever reads the value as text calls `flushLive`
+/// first.
+pub fn moveLive(customs: *Customs, slot: Slot, typed: registered.Typed, stamp: u32) void {
     const live = &customs.live.items[@backingInt(slot)];
     std.debug.assert(customs.isLiveFor(slot, typed));
     if (live.stamp != stamp) {
@@ -536,8 +553,26 @@ pub fn setLive(customs: *Customs, slot: Slot, typed: registered.Typed, stamp: u3
     }
     live.typed = typed;
     live.regions[live.current].typed = typed;
+    live.is_unwritten = true;
+    customs.has_unwritten = true;
+}
+
+/// Writes the text of each live value that `moveLive` moved since it was
+/// last written, as `std.Io.Writer.flush` writes out what its buffer
+/// holds.
+pub fn flushLive(customs: *Customs) void {
+    if (!customs.has_unwritten) return;
+    customs.has_unwritten = false;
+    for (customs.live.items) |*live| {
+        if (live.is_unwritten) customs.writeText(live);
+    }
+}
+
+/// Writes the value `live` holds into the text of its current region.
+fn writeText(customs: *Customs, live: *Live) void {
+    live.is_unwritten = false;
     const at = live.region().at;
-    _ = writeLive(typed, customs.text.items[at..][0..liveWidth(typed)]);
+    _ = writeLive(live.typed, customs.text.items[at..][0..liveWidth(live.typed)]);
 }
 
 /// The run of `tokens` that holds the live value of `slot` now.
@@ -1295,6 +1330,7 @@ test {
     _ = registered;
     _ = @import("custom_examples.zig");
     _ = @import("holes_examples.zig");
+    _ = @import("live_examples.zig");
 }
 
 /// A page whose elements take a custom property that the program declares

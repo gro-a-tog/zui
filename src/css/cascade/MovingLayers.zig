@@ -112,6 +112,22 @@ pub fn intern(moving: *MovingLayers, gpa: Allocator, rules: *Rules, current: []c
     return moving.keep(gpa, rules, layers);
 }
 
+/// Writes `layers` into the list of the pair whose other list is
+/// `current`, which its element then paints, and returns it, or returns
+/// null when no pair's list is `current`. It compares nothing and searches
+/// no list `Rules.painted` keeps, for an element whose layers `LiveReaders`
+/// knows moved.
+pub fn rewrite(moving: *MovingLayers, gpa: Allocator, current: []const Background, layers: []const Background) Allocator.Error!?[]const Background {
+    if (current.len == 0) return null;
+    const owner = moving.ownerOf(@intFromPtr(current.ptr)) orelse return null;
+    return try moving.write(gpa, owner.pair, layers);
+}
+
+/// Whether `layers` is a list of a pair, which one element alone paints.
+pub fn isOwned(moving: *MovingLayers, layers: []const Background) bool {
+    return layers.len != 0 and moving.ownerOf(@intFromPtr(layers.ptr)) != null;
+}
+
 /// The owner of the room at `at`, or null when no list's room is there.
 fn ownerOf(moving: *MovingLayers, at: usize) ?Owner {
     const items = moving.owners.items;
