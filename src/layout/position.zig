@@ -98,6 +98,7 @@ const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
+const text = @import("../text.zig");
 const inline_layout = @import("inline.zig");
 const layout = @import("../layout.zig");
 const anchor = @import("../overlay/anchor.zig");
@@ -693,6 +694,12 @@ fn Whole(
         pub fn sizeAround(whole: @This(), node: Tape.Node, width: f32, around: []const layout.FloatArea) Error!?geometry.Size {
             return layout.leafSizeAround(Error, whole.context, node, width, around);
         }
+
+        pub const corner = if (layout.keepsCorners(Context)) cornerOf else {};
+
+        fn cornerOf(whole: @This(), node: Tape.Node) *text.LineCache.Corner {
+            return layout.leafCorner(whole.context, node);
+        }
     };
 }
 
@@ -717,6 +724,12 @@ fn Part(
 
         pub fn sizeAround(part: @This(), node: Tape.Node, width: f32, around: []const layout.FloatArea) Error!?geometry.Size {
             return layout.leafSizeAround(Error, part.context, @fromBackingInt(part.nodes[@backingInt(node)]), width, around);
+        }
+
+        pub const corner = if (layout.keepsCorners(Context)) cornerOf else {};
+
+        fn cornerOf(part: @This(), node: Tape.Node) *text.LineCache.Corner {
+            return layout.leafCorner(part.context, @fromBackingInt(part.nodes[@backingInt(node)]));
         }
     };
 }

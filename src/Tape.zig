@@ -481,6 +481,10 @@ pub const Text = struct {
     /// while the wrapping of its spacing puts its own over them. It sits
     /// in what was padding, so a text is no larger for it.
     declared: DeclaredCut = .{},
+    /// Written by layout: how far the text's corner stood from the device
+    /// pixel that layout put its `rect` on, which paint places its rows
+    /// from. A paragraph's anchor holds the paragraph's.
+    corner: text.LineCache.Corner = .{},
 
     /// Puts what `wrapping`, the wrapping of the text's spacing, says of
     /// how its rows are cut over what the text declared: whether they
@@ -1718,7 +1722,7 @@ fn isList(comptime Field: type) bool {
 fn writtenBy(comptime T: type) []const []const u8 {
     return switch (T) {
         Element => &.{"rect"},
-        Text => &.{ "has_content", "line", "used", "content", "first_record", "end_record", "bidi" },
+        Text => &.{ "has_content", "line", "used", "content", "first_record", "end_record", "bidi", "corner" },
         Icon => &.{"record"},
         Target => &.{ "record", "alpha" },
         Decor => &.{ "alpha", "parent" },

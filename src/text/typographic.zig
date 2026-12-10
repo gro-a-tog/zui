@@ -663,7 +663,7 @@ pub noinline fn appendLetterRecords(
     // `System.appendGlyphRecords` that LLVM sees: a second call cost the
     // benchmark's warm paragraph 4% a frame, its loop over the glyphs out
     // of line.
-    const is_whole = try @call(.always_inline, @TypeOf(system.*).appendGlyphRecords, .{ system, gpa, typographic.letter_size, glyphs, pens, typographic.letter_firsts.items, target.scale, target, made });
+    const is_whole = try @call(.always_inline, @TypeOf(system.*).appendGlyphRecords, .{ system, gpa, typographic.letter_size, glyphs, pens, typographic.letter_firsts.items, target.scale, @as(geometry.Point, .{}), target, made });
     typographic.letter_records = .{ start, @intCast(made.items.len) };
     return is_whole;
 }

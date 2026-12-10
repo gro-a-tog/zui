@@ -166,6 +166,7 @@ pub fn paint(
     const limit = cutWidth(cut, rect.w, scale);
     try system.emit(gpa, run.line, .{
         .origin = .{ .x = rect.x, .y = rect.y },
+        .corner = run.corner,
         .color = run.color,
         .scale = scale,
         .width = limit,
@@ -1728,7 +1729,7 @@ noinline fn appendMark(
     const x = line.offset + line.stretchedWidth(kept.shaped.content()) - mark.width;
     const y = line.top + line.baseline;
     for (glyphs, pens[0..glyphs.len]) |glyph, *pen| pen.* = .{ .x = x + glyph.x, .y = y };
-    return system.appendGlyphRecords(gpa, kept.marks.size, glyphs, pens[0..glyphs.len], firsts[0..glyphs.len], scale, target, made);
+    return system.appendGlyphRecords(gpa, kept.marks.size, glyphs, pens[0..glyphs.len], firsts[0..glyphs.len], scale, .{}, target, made);
 }
 
 /// Makes the glyph records of a paragraph's lines, from the corner of its
@@ -1804,7 +1805,7 @@ fn makeParagraphRecords(
                 // In line: `appendMark` appends a mark's records through it
                 // too, and with that second caller LLVM kept it out of
                 // line here, which cost the benchmark's warm paragraph 5%.
-                const is_whole = try @call(.always_inline, @TypeOf(system.*).appendGlyphRecords, .{ system, gpa, unit.size, content_view.glyphs[first..end], positions[first..end], firsts[first..end], scale, target, made });
+                const is_whole = try @call(.always_inline, @TypeOf(system.*).appendGlyphRecords, .{ system, gpa, unit.size, content_view.glyphs[first..end], positions[first..end], firsts[first..end], scale, @as(geometry.Point, .{}), target, made });
                 if (!is_whole or system.atlas.generation != generation) {
                     can_keep = false;
                     continue :attempt;
