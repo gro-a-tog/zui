@@ -702,7 +702,8 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.custom_runs = builder.custom_runs;
     rules.applications = try builder.applications.toOwnedSlice(gpa);
     errdefer gpa.free(rules.applications);
-    rules.values = try builder.values.toOwnedSlice(gpa);
+    const values = try builder.values.toOwnedSlice(gpa);
+    rules.values = values;
     errdefer gpa.free(rules.values);
     const scaled = try builder.scaled.toOwnedSlice(gpa);
     errdefer gpa.free(scaled);
@@ -742,12 +743,29 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.skipped = try builder.skipped.toOwnedSlice(gpa);
     rules.has_pictures = hasPictures(rules.values, rules.contextual);
     for (rules.applications) |application| rules.sets.insert(application.property);
+    if (rules.sets.contains(.line_clamp)) markImportantClamps(rules.applications, values);
     rules.has_flow_relative = noteFlow(rules);
     rules.has_font_metrics = measuresFonts(rules);
     rules.has_calc_size = mayWriteCalcSize(rules);
     rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
+}
+
+/// Marks the clamp of each important declaration of `line-clamp` in
+/// `values` as important, since it ranks over a text's own number of lines
+/// where a normal one ranks under. Only a sheet that sets `line-clamp`
+/// asks, so the others spend nothing on it.
+fn markImportantClamps(applications: []const Application, values: []Style.Value) void {
+    for (applications) |application| {
+        if (application.property != .line_clamp or !application.is_important) continue;
+        switch (values[application.value]) {
+            .line_clamp => |*clamp| if (clamp.*) |*marked| {
+                marked.is_important = true;
+            },
+            else => {},
+        }
+    }
 }
 
 /// A feature of a sheet whose work only the extended copy of the restyle
@@ -2108,27 +2126,13 @@ const Builder = struct {
     }
 
     fn add(b: *Builder, property: Style.Property, is_important: bool, order: u22, value: Style.Value) Allocator.Error!void {
-        try b.values.append(b.gpa, if (is_important) importantOf(value) else value);
+        try b.values.append(b.gpa, value);
         try b.applications.append(b.gpa, .{
             .property = property,
             .is_important = is_important,
             .order = order,
             .value = @intCast(b.values.items.len - 1),
         });
-    }
-
-    /// `value` as an important declaration holds it: a clamp marked so,
-    /// since it ranks over a text's own number of lines, and any other
-    /// value as it is.
-    fn importantOf(value: Style.Value) Style.Value {
-        return switch (value) {
-            .line_clamp => |clamp| clamp: {
-                var marked = clamp orelse break :clamp value;
-                marked.is_important = true;
-                break :clamp .{ .line_clamp = marked };
-            },
-            else => value,
-        };
     }
 
     fn addContextual(b: *Builder, property: Style.Property, is_important: bool, order: u22, declaration: u32, needs: Needs, is_shorthand: bool) Allocator.Error!void {

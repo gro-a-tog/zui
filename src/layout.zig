@@ -3475,7 +3475,7 @@ fn Pass(
                 // Across a column, an item wider than the room takes no
                 // more of it than its min-content needs (css-flexbox-1
                 // §9.4, css-sizing-3 §5.1), so that a text inside wraps.
-                const measured = if (axis == .horizontal and max_content > stretched + wrap.tolerance) try pass.fitColumn(c, stretched, max_content) else max_content;
+                const measured = if (axis == .horizontal and max_content > stretched) try pass.fitColumn(c, stretched, max_content) else max_content;
                 // A child that declares its least size across may stretch
                 // below its content, as in CSS.
                 const is_floored = axis.minimum(flexbox) == .auto;
@@ -3533,10 +3533,12 @@ fn Pass(
         /// The width of child `c` of a column, which fits its content and
         /// `max_content` is wider than the `room` the column leaves it, as
         /// css-sizing-3 §5.1 fits it: the room, but no less than its
-        /// min-content width. Out of line, as few items overflow a column.
+        /// min-content width. A child within the tolerance of the room
+        /// keeps its content's width. Out of line, as few items overflow a
+        /// column.
         noinline fn fitColumn(pass: Self, c: usize, room: f32, max_content: f32) Error!f32 {
             const columns = pass.columns;
-            if (columns.layout[c].width != .fit) return max_content;
+            if (columns.layout[c].width != .fit or max_content <= room + wrap.tolerance) return max_content;
             return @min(max_content, @max(try pass.minContent(c), room));
         }
 

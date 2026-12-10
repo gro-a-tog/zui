@@ -184,18 +184,14 @@ pub fn System(comptime Stack: type) type {
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
             const fallbacks_before = system.fallbacks();
             try system.shape(gpa, bytes, face, shaped_px, properties);
-            const has_fallback = row_distance == LineCache.font_line_height and system.fallbacks() != fallbacks_before;
-            const inserted = try system.lines.insert(gpa, key, bytes, .{
+            if (row_distance == LineCache.font_line_height and system.fallbacks() != fallbacks_before) return system.insertFallback(gpa, key, bytes, face, shaped_px, .{});
+            return system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
-                .metrics = if (has_fallback) system.fallbackMetrics(face, shaped_px) else system.stack.metrics(face, shaped_px),
+                .metrics = system.stack.metrics(face, shaped_px),
                 .levels = system.glyph_levels.items,
                 .base_level = system.base_level,
             });
-            // Set after, so that `insert` stores only constants into the
-            // flags, as it did before there were any.
-            if (has_fallback) system.lines.at(inserted).has_fallback = true;
-            return inserted;
         }
 
         /// Finds or shapes a text as `line` does, with its glyphs moved apart
@@ -227,18 +223,39 @@ pub fn System(comptime Stack: type) type {
             try line_break.opportunitiesUnder(gpa, bytes, device.breaks, &system.opportunities);
             const fallbacks_before = system.fallbacks();
             try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .resolve = properties }, .{ .device = device, .space = space });
-            const has_fallback = key.line_height == LineCache.font_line_height and system.fallbacks() != fallbacks_before;
+            const breaking: wrap.Breaking = .{ .emergency = device.breaks.emergency, .style = device.style, .hyphen = device.hyphen };
+            const inserted = if (key.line_height == LineCache.font_line_height and system.fallbacks() != fallbacks_before)
+                try system.insertFallback(gpa, key, bytes, face, shaped_px, breaking)
+            else
+                try system.lines.insert(gpa, key, bytes, .{
+                    .glyphs = system.glyphs.items,
+                    .breaks = system.breaks.items,
+                    .metrics = system.stack.metrics(face, shaped_px),
+                    .levels = system.glyph_levels.items,
+                    .base_level = system.base_level,
+                    .breaking = breaking,
+                });
+            // Set after, so that `insert` stores only constants into the
+            // flags, as it did before there were any.
+            system.lines.at(inserted).is_own = device.own != 0;
+            return inserted;
+        }
+
+        /// Keeps the glyphs just shaped as the line of `bytes` under `key`,
+        /// as `line` does, for a text that the stack drew partly in faces
+        /// other than `face`: with metrics at `px` that hold every face, as
+        /// `fallbackMetrics` grows them, and marked as `has_fallback`. Out
+        /// of line, as few lines need it.
+        noinline fn insertFallback(system: *Self, gpa: Allocator, key: LineCache.Key, bytes: []const u8, face: text.FontId, px: f32, breaking: wrap.Breaking) Error!text.LineRef {
             const inserted = try system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
-                .metrics = if (has_fallback) system.fallbackMetrics(face, shaped_px) else system.stack.metrics(face, shaped_px),
+                .metrics = system.fallbackMetrics(face, px),
                 .levels = system.glyph_levels.items,
                 .base_level = system.base_level,
-                .breaking = .{ .emergency = device.breaks.emergency, .style = device.style, .hyphen = device.hyphen },
+                .breaking = breaking,
             });
-            const made = system.lines.at(inserted);
-            made.has_fallback = has_fallback;
-            made.is_own = device.own != 0;
+            system.lines.at(inserted).has_fallback = true;
             return inserted;
         }
 
@@ -386,16 +403,14 @@ pub fn System(comptime Stack: type) type {
             } else {
                 try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .given = levels }, spaced);
             }
-            const has_fallback = system.fallbacks() != fallbacks_before;
-            const inserted = try system.lines.insert(gpa, key, bytes, .{
+            if (system.fallbacks() != fallbacks_before) return system.insertFallback(gpa, key, bytes, face, shaped_px, .{});
+            return system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
-                .metrics = if (has_fallback) system.fallbackMetrics(face, shaped_px) else system.stack.metrics(face, shaped_px),
+                .metrics = system.stack.metrics(face, shaped_px),
                 .levels = system.glyph_levels.items,
                 .base_level = system.base_level,
             });
-            if (has_fallback) system.lines.at(inserted).has_fallback = true;
-            return inserted;
         }
 
         fn orderBreak(offset: u32, opportunity: line_break.Break) std.math.Order {
@@ -410,7 +425,13 @@ pub fn System(comptime Stack: type) type {
         /// it.
         pub fn shapeEllipsis(system: *Self, gpa: Allocator, ref: text.LineRef) Error!void {
             const cached = system.lines.at(ref);
-            if (cached.ellipsis_width != null) return;
+            if (cached.ellipsis_width != null) {
+                // Once a line has its ellipsis, every text that finds it
+                // returns here, which LLVM otherwise laid out a jump longer
+                // in `element.find`.
+                @branchHint(.likely);
+                return;
+            }
             cached.ellipsis_width = (try system.shapeMark(gpa, &system.ellipses, cached.key, &.{ "\u{2026}", "..." })).width;
         }
 
