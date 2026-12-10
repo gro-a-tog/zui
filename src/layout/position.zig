@@ -1046,11 +1046,14 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, nodes: std.MultiArrayList(Tap
 /// the first text in flow inside the item, the first line box of a
 /// paragraph or the first row of a text, as WebKit puts an outside marker
 /// on the first line box of its item (css-lists-3 §3.4). The marker's part
-/// is laid out, and `margin_top` is its top margin. Null when the item
-/// holds no text in flow, or `context` gives no baseline for it.
+/// is laid out, and `margin_top` is its top margin. A paragraph whose line
+/// box holds nothing gives no baseline, since CSS 2.2 §9.4.2 treats such a
+/// line box as not there for all but placing what it holds. Null when the
+/// item holds no text in flow, or `context` gives no baseline for it.
 fn markerTop(scratch: *const Scratch, tape: *const Tape, context: anytype, n: u32, item: u32, margin_top: f32) ?f32 {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
+    const payloads = nodes.items(.payload);
     const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
     const layouts = nodes.items(.layout);
@@ -1066,6 +1069,10 @@ fn markerTop(scratch: *const Scratch, tape: *const Tape, context: anytype, n: u3
             continue;
         }
         if (kinds[c] == .text) {
+            if (isEmptyParagraph(tape, payloads[c])) {
+                c += 1;
+                continue;
+            }
             const padding = layouts[c].padding;
             const line = layout.leafBaselines(context, @fromBackingInt(c), rects[c].w - padding.left - padding.right) orelse return null;
             return rects[c].y + padding.top + line.first - below_top - margin_top;
@@ -2039,6 +2046,23 @@ const Planner = struct {
     }
 };
 
+/// Whether text `index` of `tape` is the anchor of a paragraph whose one
+/// line box holds nothing that CSS 2.2 §9.4.2 counts: no glyph, which an
+/// atomic inline is too, no inline box with a margin, a border or padding,
+/// and no forced break, which would make a second line.
+fn isEmptyParagraph(tape: *const Tape, index: u32) bool {
+    if (tape.texts.items[index].max_lines != Tape.paragraph_lines) return false;
+    const paragraphs = tape.paragraphScratch() orelse return false;
+    const p = paragraphs.paragraphOfAnchor(index) orelse return false;
+    const kept = &paragraphs.kept.items[p];
+    if (!kept.is_shaped or kept.shaped.glyphs.items.len != 0 or kept.lines.lines.items.len > 1) return false;
+    const boxes = kept.shaped.boxes.items;
+    for (boxes[@min(1, boxes.len)..]) |box| {
+        if (box.margin_left != 0 or box.margin_right != 0 or !std.meta.eql(box.padding, .{})) return false;
+    }
+    return true;
+}
+
 /// Whether element `n` of `tape` is a paragraph: a box whose first child is
 /// the anchor of a paragraph, as `inline_layout.floatOf` tells one.
 fn isParagraphBox(tape: *const Tape, n: u32) bool {
@@ -2295,6 +2319,47 @@ fn expectDrawn(window: anytype, expected: []const struct { Color, Rect }) !void 
         try testing.expectEqual(wanted[0], record.color);
         try testing.expectEqual(wanted[1], record.rect);
     }
+}
+
+const Paragraphs = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Paragraphs, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
+        {
+            const p = ui.openParagraph(.{ .width = .fill }, .{});
+            defer ui.closeParagraph(p);
+            ui.close(ui.open(.{}));
+        }
+        {
+            const p = ui.openParagraph(.{ .width = .fill }, .{});
+            defer ui.closeParagraph(p);
+            ui.close(ui.open(.{ .padding = .{ .left = 4 } }));
+        }
+        {
+            const p = ui.openParagraph(.{ .width = .fill }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("words", .{});
+        }
+    }
+};
+
+test "a paragraph whose line holds only an empty inline box is empty, and one with padding or words is not (CSS 2.2 9.4.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraphs, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    const tape = &window.core.views.items(.tape)[0];
+    const nodes = tape.nodes.slice();
+    var found: [3]bool = undefined;
+    var count: usize = 0;
+    for (0..nodes.len) |n| {
+        if (!isParagraphBox(tape, @intCast(n))) continue;
+        found[count] = isEmptyParagraph(tape, nodes.items(.payload)[n + 1]);
+        count += 1;
+    }
+    try testing.expectEqual(3, count);
+    try testing.expectEqual([3]bool{ true, false, false }, found);
 }
 
 const Relative = struct {
