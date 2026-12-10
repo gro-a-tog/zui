@@ -13,18 +13,22 @@
 //! than one that sets no spacing, and one that sets a spacing alone a null
 //! pointer more.
 //!
-//! CSS inherits all but `text-overflow` and `line-clamp`. zui hands those
-//! two down too, within the spacing, so that the texts of an element inside
-//! a clamped one count against its clamp, as WebKit counts the lines of a
-//! clamped block across the blocks inside it; each text counts its own.
-//! `Style.Property.isInherited` still says CSS's answer, which is what
-//! `unset` reads.
+//! CSS inherits all but `text-overflow` and `line-clamp`. An element hands
+//! its texts a `text-overflow` only where it sets one itself and clips its
+//! inline overflow, as `scope` says, and `Styles` hands the elements inside
+//! it none. zui hands `line-clamp` down within the spacing, marked with the
+//! element that set it, so that the texts of the elements inside a clamped
+//! one count their rows against its clamp together, as css-overflow-4
+//! counts the lines of a block across the blocks inside it and WebKit
+//! clamps them. `Style.Property.isInherited` still says CSS's answer, which
+//! is what `unset` reads.
 //!
 //! Modelled on `Spacing.zig` beside it, and so on `std.Target.Query` and
 //! `resolveTargetQuery` in std/zig/system.zig: a struct of optional fields,
 //! each put over a whole value where it is set.
 
 const std = @import("std");
+const classes = @import("../classes.zig");
 const text_wrap = @import("../../text/wrapping.zig");
 const Wrapping = @This();
 
@@ -74,9 +78,24 @@ pub fn over(group: Wrapping, inherited: text_wrap.Wrapping) text_wrap.Wrapping {
         .hyphens = group.hyphens orelse inherited.hyphens,
         .align_last = group.text_align_last orelse inherited.align_last,
         .justify = group.text_justify orelse inherited.justify,
-        .overflow = group.text_overflow orelse inherited.overflow,
+        .overflow = group.text_overflow orelse .unset,
         .clamp = group.line_clamp orelse inherited.clamp,
+        .clamp_owner = if (group.line_clamp != null) 0 else inherited.clamp_owner,
     };
+}
+
+/// `made`, what an element of the group `group`, or of none when it is
+/// null, hands its texts, as the element at `node` whose inline overflow
+/// is `overflow_x` hands it: with no `text-overflow` it does not set
+/// itself or that its overflow leaves visible, where css-overflow-3 §3.2
+/// gives it no effect, and with a clamp it sets marked as its own, which
+/// `line-clamp` with no number does not need.
+pub fn scope(group: ?*const Wrapping, made: text_wrap.Wrapping, node: u32, overflow_x: classes.Overflow) text_wrap.Wrapping {
+    var result = made;
+    const own = group orelse &Wrapping{};
+    if (own.text_overflow == null or overflow_x == .visible) result.overflow = .unset;
+    if (own.line_clamp != null) result.clamp_owner = if (result.isClamped()) text_wrap.Wrapping.ownerOf(node) else 0;
+    return result;
 }
 
 test over {
@@ -89,8 +108,22 @@ test over {
         .clamp = .of(3, true),
     }, own.over(inherited));
     try std.testing.expectEqual(text_wrap.Wrapping.initial, initial.over(inherited));
+    // `text-overflow` is not inherited, and `line-clamp` keeps its owner.
+    const clamped: text_wrap.Wrapping = .{ .overflow = .ellipsis, .clamp = .of(2, true), .clamp_owner = 7 };
+    try std.testing.expectEqual(text_wrap.Wrapping{ .clamp = .of(2, true), .clamp_owner = 7 }, (Wrapping{}).over(clamped));
     try std.testing.expectEqual(inherited, (Wrapping{}).over(inherited));
     try std.testing.expectEqual(text_wrap.Wrapping.none, Wrapping.of(.none).over(inherited));
+}
+
+test scope {
+    const own: Wrapping = .{ .text_overflow = .ellipsis, .line_clamp = .of(3, false) };
+    const made = own.over(.none);
+    try std.testing.expectEqual(text_wrap.Wrapping{ .overflow = .ellipsis, .clamp = .of(3, false), .clamp_owner = 9 }, scope(&own, made, 9, .hidden));
+    // An overflow left visible gives `text-overflow` no effect.
+    try std.testing.expectEqual(text_wrap.Overflow.unset, scope(&own, made, 9, .visible).overflow);
+    // An element that sets neither hands a clamp on, with its owner.
+    const handed: text_wrap.Wrapping = .{ .clamp = .of(3, false), .clamp_owner = 2 };
+    try std.testing.expectEqual(handed, scope(null, handed, 9, .hidden));
 }
 
 test {

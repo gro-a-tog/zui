@@ -60,6 +60,10 @@ library: freetype.Library,
 buffer: harfbuzz.Buffer,
 /// Shapes a run with another face while `buffer` still holds the line.
 fallback_buffer: harfbuzz.Buffer,
+/// How many runs `shape` has drawn in a face other than the one asked for,
+/// which `fallbacks` gives, so that a caller tells a line that fell back
+/// by one comparison.
+fallback_runs: u32 = 0,
 /// The entries of each family list the stack was told, by the hash that
 /// `text.Family.list` gives it.
 families: std.hash_map.Auto(text.Family, []const Entry),
@@ -1271,6 +1275,14 @@ fn ownerOf(stack: *const Text, font: FontId) FontId {
     return stack.faces.items[@backingInt(font)].owner orelse font;
 }
 
+/// How many runs `shape` has drawn in a face other than the one asked
+/// for, which wraps around. A line shaped between two counts that are the
+/// same drew every glyph in the face asked for, or in one the stack scaled
+/// from it.
+pub fn fallbacks(stack: *const Text) u32 {
+    return stack.fallback_runs;
+}
+
 /// Returns the line metrics of `font` at `px` device pixels.
 pub fn metrics(stack: *Text, font: FontId, px: f32) text.Metrics {
     const face = stack.faces.items[@backingInt(font)].font;
@@ -1817,6 +1829,7 @@ fn shapeRange(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, s
         face.font.setSize(size * shape_units);
         try stack.fallback_buffer.shapeWith(face.font, line, from, to, run.direction, stack.features.items);
         try pen.append(gpa, out, try stack.scaledFace(id, percent), stack.fallback_buffer.glyphs(), stack.fallback_buffer.positions());
+        stack.fallback_runs +%= 1;
         first = glyph_end;
     }
 }

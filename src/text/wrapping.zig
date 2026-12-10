@@ -163,7 +163,12 @@ pub const Clamp = bitpack struct(u24) {
     /// Whether the last line shown ends in an ellipsis, which
     /// `line-clamp` with a number asks for and `max-lines` does not.
     has_ellipsis: bool = false,
-    _: u6 = 0,
+    /// Whether an important declaration set it, which ranks it over a
+    /// text's own `max_lines`, as the cascade ranks an important
+    /// declaration over an element's own fields. A normal one ranks under
+    /// them.
+    is_important: bool = false,
+    _: u5 = 0,
 
     pub const unset: Clamp = .{};
     pub const none: Clamp = .{ .is_set = true };
@@ -191,7 +196,11 @@ pub const Wrapping = bitpack struct(u64) {
     justify: Justify = .auto,
     overflow: Overflow = .unset,
     clamp: Clamp = .{},
-    _: u17 = 0,
+    /// The low bits of the index of the element that set `clamp`, so that
+    /// the texts inside it find it and count their rows against it
+    /// together, as css-overflow-4 counts the lines of a block across the
+    /// blocks inside it. Meaningless while `clamp` holds no number.
+    clamp_owner: u17 = 0,
 
     /// How zui lays a text out where no sheet speaks.
     pub const none: Wrapping = .{};
@@ -241,6 +250,17 @@ pub const Wrapping = bitpack struct(u64) {
     pub fn cutsRows(wrapping: Wrapping) bool {
         return wrapping.mode != .auto or wrapping.style != .auto or wrapping.overflow != .unset or
             wrapping.clamp.is_set or wrapping.rules().emergency != .none;
+    }
+
+    /// Whether `clamp` holds a number of lines, which the texts inside the
+    /// element that set it count against.
+    pub fn isClamped(wrapping: Wrapping) bool {
+        return wrapping.clamp.is_set and wrapping.clamp.lines != 0;
+    }
+
+    /// `clamp_owner` for the element at `node`.
+    pub fn ownerOf(node: u32) u17 {
+        return @truncate(node);
     }
 
     /// Whether a row may end in an ellipsis: one that does not fit, or the

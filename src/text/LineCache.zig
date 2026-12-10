@@ -144,6 +144,14 @@ pub const Line = struct {
     /// row's `x` is its pen less how far into the rows it starts, and its
     /// top is in `tops`.
     is_around: bool = false,
+    /// Whether the line is one text's alone, under a key that no other
+    /// finds, so that `cutAs` may file rows a clamp cut under the text's
+    /// own rule. The system sets it after `insert`, as it does
+    /// `has_fallback`.
+    is_own: bool = false,
+    /// Whether the stack drew part of the text in a face other than the
+    /// one asked for, whose ascent and descent its metrics hold too.
+    has_fallback: bool = false,
     /// The top of each row that `cutAround` cut, from the top of the first
     /// row's band, in device pixels: room for a top for each break once a
     /// cut around asked for it, kept for the next.
@@ -158,6 +166,10 @@ pub const Line = struct {
     /// `System` shaped it. A cut that asks for an ellipsis needs it. The
     /// glyphs stay with `System`, which alone draws them.
     ellipsis_width: ?f32,
+    /// The width of the hyphen of the line's font at its size, once
+    /// `System` shaped it for a line whose `breaking` shows one, which its
+    /// rows then end in where a soft hyphen ends them.
+    hyphen_width: ?f32 = null,
 
     /// The distance from one baseline to the next.
     line_height: f32,
@@ -277,6 +289,7 @@ pub const Line = struct {
         const wrap_limit = if (rule.wrap) limit else std.math.inf(f32);
         const all_rows = wrap.cutRows(line.breaks, wrap_limit, line.breaking, line.rows);
         const ellipsis_width = if (rule.ellipsis) line.ellipsis_width.? else 0;
+        if (line.hyphen_width) |hyphen_width| wrap.markHyphens(line.text, line.glyphs, all_rows, hyphen_width);
         const cut_rows = wrap.truncate(line.text, line.glyphs, all_rows, limit, rule, ellipsis_width);
         line.row_count = @intCast(cut_rows.len);
         line.limit = limit;
@@ -284,6 +297,23 @@ pub const Line = struct {
         line.wrapped = line.sizeOf(cut_rows);
         line.records_scale = 0;
         line.is_around = false;
+    }
+
+    /// Cuts the rows for a box `width` device pixels wide by `rule`, which
+    /// a clamp of a block around the text laid over `asked`, the rule the
+    /// text asks for, and files them under `asked`, so that a `cut` by
+    /// `asked` at that width finds them as they are. For a line no other
+    /// text shares, whose cut is the text's alone.
+    pub fn cutAs(line: *Line, width: f32, rule: wrap.Cut, asked: wrap.Cut) void {
+        line.recut(if (rule.isWidthBound()) line.limitFor(width) else std.math.inf(f32), rule);
+        line.fileUnder(width, asked);
+    }
+
+    /// Files the rows as they stand under `asked` for a box `width` device
+    /// pixels wide, as `cutAs` does.
+    pub fn fileUnder(line: *Line, width: f32, asked: wrap.Cut) void {
+        line.limit = if (asked.isWidthBound()) line.limitFor(width) else std.math.inf(f32);
+        line.rule = asked;
     }
 
     /// Has the next `cut` cut the rows again whatever it asks, after a
@@ -311,13 +341,14 @@ pub const Line = struct {
         return line.wrapped;
     }
 
-    /// How many records the rows need: one for each glyph they hold and
-    /// `ellipsis_len` for each ellipsis.
-    pub fn recordsNeeded(line: *const Line, ellipsis_len: usize) usize {
+    /// How many records the rows need: one for each glyph they hold,
+    /// `ellipsis_len` for each ellipsis and `hyphen_len` for each hyphen.
+    pub fn recordsNeeded(line: *const Line, ellipsis_len: usize, hyphen_len: usize) usize {
         var needed: usize = 0;
         for (line.rowSlice()) |row| {
             needed += row.end - row.first;
             if (row.ellipsis) needed += ellipsis_len;
+            if (row.hyphen) needed += hyphen_len;
         }
         return needed;
     }
@@ -672,6 +703,7 @@ pub fn cutAround(cache: *LineCache, gpa: Allocator, line: *Line, width: f32, rul
     }
     const line_height = line.line_height;
     const all = rowsAround(line.breaks, rule, line_height, around, line.rows, line.tops);
+    if (line.hyphen_width) |hyphen_width| wrap.markHyphens(line.text, line.glyphs, all, hyphen_width);
     const kept = all[0..@min(all.len, rule.max_rows)];
     if (rule.ellipsis) {
         const ellipsis_width = line.ellipsis_width.?;
@@ -679,10 +711,11 @@ pub fn cutAround(cache: *LineCache, gpa: Allocator, line: *Line, width: f32, rul
             // A row at a time, each shortened to its own band, and the last
             // kept one handed with the row after it, which says that rows
             // were dropped.
-            const goes_on = kept.len < all.len and i + 1 == kept.len;
+            const has_after = kept.len < all.len and i + 1 == kept.len;
             const room = around.band(line.tops[i], line.tops[i] + line_height).width;
-            const rows = all[i .. i + @as(usize, if (goes_on) 2 else 1)];
-            _ = wrap.truncate(line.text, line.glyphs, rows, room, .{ .max_rows = 1, .ellipsis = true }, ellipsis_width);
+            const rows = all[i .. i + @as(usize, if (has_after) 2 else 1)];
+            const goes_on = rule.goes_on and i + 1 == kept.len;
+            _ = wrap.truncate(line.text, line.glyphs, rows, room, .{ .max_rows = 1, .ellipsis = true, .goes_on = goes_on }, ellipsis_width);
         }
     }
     const is_right_to_left = line.isRightToLeft();

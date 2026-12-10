@@ -29,7 +29,13 @@
 //! - A `percent` child adds nothing to a parent that fits its content, since
 //!   the fraction is of a size that is not known yet.
 //! - Across the direction, `grow` and `stretch` never make a child smaller
-//!   than its content, and `stretch` stops at the child's `max`.
+//!   than its content, and `stretch` stops at the child's `max`. In a
+//!   column laid out as a flexbox, which a flexbox field of it or of a
+//!   child asks for, a child that fits its content and is wider than the
+//!   column takes the column's width, but no less than its min-content
+//!   width, as css-flexbox-1 §9.4 and css-sizing-3 §5.1 size it, so a text
+//!   in it wraps. A plain stack keeps the child's content, as a text keeps
+//!   one row there, and spends no instruction on the case.
 //! - A border and the padding inside it go around a slot's view, as they go
 //!   around a box's children.
 //! - A text is a leaf as a slot is. It wraps to the width it is given, so
@@ -3464,8 +3470,12 @@ fn Pass(
                 const before = if (mirror) trailing else leading;
                 const after = if (mirror) leading else trailing;
                 const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
-                const measured = pass.crossSize(axis, c, bounds.inner);
                 const stretched = line_size - before - after;
+                const max_content = pass.crossSize(axis, c, bounds.inner);
+                // Across a column, an item wider than the room takes no
+                // more of it than its min-content needs (css-flexbox-1
+                // §9.4, css-sizing-3 §5.1), so that a text inside wraps.
+                const measured = if (axis == .horizontal and max_content > stretched) try pass.fitColumn(c, stretched, max_content) else max_content;
                 // A child that declares its least size across may stretch
                 // below its content, as in CSS.
                 const is_floored = axis.minimum(flexbox) == .auto;
@@ -3518,6 +3528,18 @@ fn Pass(
                     if (c < entries.len) entries[c].has_definite_height = true;
                 }
             }
+        }
+
+        /// The width of child `c` of a column, which fits its content and
+        /// `max_content` is wider than the `room` the column leaves it, as
+        /// css-sizing-3 §5.1 fits it: the room, but no less than its
+        /// min-content width. A child within the tolerance of the room
+        /// keeps its content's width. Out of line, as few items overflow a
+        /// column.
+        noinline fn fitColumn(pass: Self, c: usize, room: f32, max_content: f32) Error!f32 {
+            const columns = pass.columns;
+            if (columns.layout[c].width != .fit or max_content <= room + wrap.tolerance) return max_content;
+            return @min(max_content, @max(try pass.minContent(c), room));
         }
 
         /// The width of child `c` of a column, whose width is `fit-content`

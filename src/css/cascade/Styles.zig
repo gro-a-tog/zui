@@ -1881,6 +1881,9 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     const writes_shadows = features.contains(.text_shadows);
     if (writes_shadows) try text_shadows.begin(gpa, core, row);
     const writes_scrollbars = features.contains(.scrollbar_colors);
+    // `text-overflow` acts on the lines of the element that sets it, and
+    // CSS hands it to no element inside.
+    const scopes_overflow = features.contains(.text_overflow);
     const groups = core.restyles.groups.items;
     const sources = core.restyles.sources.items;
     const base = core.handed.items[row].group;
@@ -2024,6 +2027,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         if (tracks_line) noteLine(view, tape, node, parent, own_align orelse declaredAlign(tape, node) orelse outer_align);
         const needed = styles.neededFlags(core, tape, element);
         if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
+        if (scopes_overflow and own.spacing == null) own.spacing = try styles.withoutOverflow(core, outer);
         groups[node] = outer;
         sources[node] = outer_source;
         if (!std.meta.eql(own, style.Inherited{})) {
@@ -3095,15 +3099,33 @@ noinline fn ownWithText(arena: Allocator, core: *const Core, element: tree.Eleme
         .size = computed.font_size,
         .line_height = computed.line_height,
         .color = computed.color,
-        .spacing = if (group.isSpacing()) try spacingOf(arena, core, element, outer, group) else null,
+        .spacing = if (group.isSpacing()) try spacingOf(arena, core, element, outer, group, computed.overflow_x) else null,
     };
 }
 
-/// The spacing that the element `element` of the text group `group` hands
-/// down over its parent's group `outer`, written into `arena`.
-fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, group: *const Style.Spacing) Allocator.Error!*const style.TextSpacing {
+/// The spacing of the group `outer` without its `text-overflow`, which an
+/// element that computes no spacing of its own hands down in place of it,
+/// since CSS does not inherit `text-overflow`, or null where `outer` holds
+/// none. Written into the arena of the rare groups. Out of line, as only
+/// the extended copy of the restyle asks, for a sheet that sets
+/// `text-overflow`.
+noinline fn withoutOverflow(styles: *Styles, core: *const Core, outer: inherit.Group) Allocator.Error!?*const style.TextSpacing {
+    const spacing = core.groups.spacingOf(core.groups.get(outer).spacing);
+    if (spacing.wrapping.overflow == .unset) return null;
+    const made = try styles.rare.allocator().create(style.TextSpacing);
+    made.* = spacing;
+    made.wrapping.overflow = .unset;
+    return made;
+}
+
+/// The spacing that the element `element` of the text group `group`, whose
+/// inline overflow is `overflow_x`, hands down over its parent's group
+/// `outer`, written into `arena`, with the `text-overflow` and the
+/// `line-clamp` that `Style.Wrapping.scope` gives its texts.
+fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, group: *const Style.Spacing, overflow_x: classes.Overflow) Allocator.Error!*const style.TextSpacing {
     const made = try arena.create(style.TextSpacing);
     made.* = group.over(core.groups.spacingOf(core.groups.get(outer).spacing));
+    made.wrapping = Style.Wrapping.scope(group.text_wrap, made.wrapping, element.node, overflow_x);
     if (group.text_transform != null and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
     return made;
 }

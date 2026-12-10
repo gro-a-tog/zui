@@ -796,9 +796,24 @@ noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     }
     for (0..3) |_| {
-        if (!try styles.requery(core)) return;
+        if (!try styles.requery(core)) break;
         _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     }
+    if (styles.rules.sets.contains(.line_clamp)) try core.settleClamps(system);
+}
+
+/// Lays out again each view in which a block's `line-clamp` left a text
+/// another height than layout gave it, which happens where layout sized
+/// the text before it placed the texts before it, whose rows the clamp
+/// counts first. The second layout finds them where the first left them.
+fn settleClamps(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    var is_settled = true;
+    for (core.views.items(.tape), 0..) |*tape, row| {
+        if (try text_element.isClampSettled(system, core.gpa, tape, core.scene.scale, core.frame)) continue;
+        inherit.markLayout(core, @intCast(row));
+        is_settled = false;
+    }
+    if (!is_settled) _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
 
 /// Whether a view has work to do or the scene is behind the views, which is

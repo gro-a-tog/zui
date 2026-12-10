@@ -702,7 +702,8 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.custom_runs = builder.custom_runs;
     rules.applications = try builder.applications.toOwnedSlice(gpa);
     errdefer gpa.free(rules.applications);
-    rules.values = try builder.values.toOwnedSlice(gpa);
+    const values = try builder.values.toOwnedSlice(gpa);
+    rules.values = values;
     errdefer gpa.free(rules.values);
     const scaled = try builder.scaled.toOwnedSlice(gpa);
     errdefer gpa.free(scaled);
@@ -742,12 +743,29 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.skipped = try builder.skipped.toOwnedSlice(gpa);
     rules.has_pictures = hasPictures(rules.values, rules.contextual);
     for (rules.applications) |application| rules.sets.insert(application.property);
+    if (rules.sets.contains(.line_clamp)) markImportantClamps(rules.applications, values);
     rules.has_flow_relative = noteFlow(rules);
     rules.has_font_metrics = measuresFonts(rules);
     rules.has_calc_size = mayWriteCalcSize(rules);
     rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
+}
+
+/// Marks the clamp of each important declaration of `line-clamp` in
+/// `values` as important, since it ranks over a text's own number of lines
+/// where a normal one ranks under. Only a sheet that sets `line-clamp`
+/// asks, so the others spend nothing on it.
+fn markImportantClamps(applications: []const Application, values: []Style.Value) void {
+    for (applications) |application| {
+        if (application.property != .line_clamp or !application.is_important) continue;
+        switch (values[application.value]) {
+            .line_clamp => |*clamp| if (clamp.*) |*marked| {
+                marked.is_important = true;
+            },
+            else => {},
+        }
+    }
 }
 
 /// A feature of a sheet whose work only the extended copy of the restyle
@@ -771,6 +789,8 @@ pub const Feature = enum {
     text_shadows,
     /// A rule sets `scrollbar-color`, which inherits.
     scrollbar_colors,
+    /// A rule sets `text-overflow`, which no element hands down.
+    text_overflow,
 };
 
 /// The features `rules` uses, each by its own test.
@@ -784,6 +804,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .firsts => !rules.index.typographic.isEmpty(),
         .text_shadows => rules.sets.contains(.text_shadow),
         .scrollbar_colors => rules.sets.contains(.scrollbar_color),
+        .text_overflow => rules.sets.contains(.text_overflow),
     });
     return features;
 }

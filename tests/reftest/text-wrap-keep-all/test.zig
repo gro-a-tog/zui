@@ -4,8 +4,8 @@
 const zui = @import("zui");
 
 /// The ideographs need a face Inter lacks, which both sides take from the
-/// machine's fonts. The rows set their height, since WebKit grows a row of
-/// `line-height: normal` to that face's height and zui keeps Inter's.
+/// machine's fonts, and a row of `line-height: normal` grows to that
+/// face's height (CSS 2.2 §10.8).
 pub const system_fonts = true;
 
 fn classes(comptime names: []const []const u8) []const zui.Tape.Class {

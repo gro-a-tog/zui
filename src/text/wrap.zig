@@ -51,6 +51,9 @@ pub const Row = struct {
     width: f32,
     /// Whether the row ends in an ellipsis after its glyphs.
     ellipsis: bool = false,
+    /// Whether the row ends at a soft hyphen and shows a hyphen after its
+    /// glyphs, which `width` counts, as `markHyphens` sets it.
+    hyphen: bool = false,
 };
 
 /// What becomes of a line in a width it does not fit, besides being cut at
@@ -65,6 +68,10 @@ pub const Cut = struct {
     /// ellipsis after them. When rows were dropped, the last row kept ends
     /// in one too.
     ellipsis: bool = false,
+    /// Whether what holds the line goes on past its rows, as a clamp goes
+    /// on to the texts after it, so that the last row kept ends in an
+    /// ellipsis as when rows were dropped.
+    goes_on: bool = false,
 
     pub const unlimited = std.math.maxInt(u32);
 
@@ -123,7 +130,7 @@ pub fn truncate(
 ) []Row {
     const kept = cut_rows[0..@min(cut_rows.len, cut.max_rows)];
     if (!cut.ellipsis) return kept;
-    const has_dropped = kept.len < cut_rows.len;
+    const has_dropped = kept.len < cut_rows.len or cut.goes_on;
     for (kept, 0..) |*row, index| {
         const goes_on = has_dropped and index + 1 == kept.len;
         if (!goes_on and row.width <= limit + tolerance) continue;
@@ -133,6 +140,22 @@ pub fn truncate(
     }
     return kept;
 }
+
+/// Ends each row of `cut_rows` but the last that a soft hyphen ends in a
+/// hyphen `hyphen_width` wide, which takes room at its end, as css-text-3
+/// §5.4 shows one where a line breaks at a soft hyphen. `bytes` and
+/// `glyphs` are the line's.
+pub fn markHyphens(bytes: []const u8, glyphs: []const text.ShapedGlyph, cut_rows: []Row, hyphen_width: f32) void {
+    for (cut_rows) |*row| {
+        if (row.end >= glyphs.len) continue;
+        if (!std.mem.endsWith(u8, bytes[0..glyphs[row.end].cluster], soft_hyphen)) continue;
+        row.hyphen = true;
+        row.width += hyphen_width;
+    }
+}
+
+/// U+00AD, where a word may break with a hyphen shown.
+pub const soft_hyphen = "\u{ad}";
 
 /// The start of `row` that ends within `room` of the row's start, with no
 /// white space at its end.
@@ -215,6 +238,9 @@ pub const Breaking = struct {
     emergency: line_break.Emergency = .none,
     /// How rows choose among the breaks, as `text-wrap-style` asks.
     style: wrapping.Style = .auto,
+    /// Whether a row that ends at a soft hyphen shows a hyphen, as
+    /// `hyphens: manual` and `auto` ask.
+    hyphen: bool = false,
 };
 
 /// Cuts a line into rows as `rows` does, as `breaking` asks: at the breaks
@@ -744,6 +770,8 @@ test "the last row kept ends in an ellipsis when rows were dropped" {
         .{ .first = 0, .end = 2, .x = 0, .width = 24, .ellipsis = true },
     }, try testTruncate(gpa, "ab\ncd\nef", std.math.inf(f32), .{ .max_rows = 1, .ellipsis = true }, &buffer));
 
+    // Rows that a clamp goes on past end in one too.
+    try std.testing.expect((try testTruncate(gpa, "ab\ncd", 100, .{ .ellipsis = true, .goes_on = true }, &buffer))[1].ellipsis);
     // Rows that all fit under the most get no ellipsis.
     const all = try testTruncate(gpa, "ab\ncd\nef", 100, .{ .max_rows = 3, .ellipsis = true }, &buffer);
     try std.testing.expectEqual(3, all.len);

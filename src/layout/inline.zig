@@ -480,6 +480,22 @@ pub const Box = struct {
     }
 };
 
+/// A stretch of a run's glyphs that the stack drew in a face other than
+/// the run's, in a run of `line-height: normal`. A line that holds it grows
+/// to its face's ascent and descent with half its line gap above and below,
+/// as to the layout bounds of an inline box of its own, since CSS 2.2
+/// §10.8 builds a line box from every font in it, as WebKitGTK does.
+pub const Fallback = struct {
+    /// Its glyphs: the first, and one past the last.
+    first: u32,
+    end: u32,
+    /// The inline box of its run, as an index into `boxes`.
+    box: u32,
+    /// The top and the bottom of its layout bounds, from its baseline,
+    /// with y growing downward, as `Box.bounds` gives a box's.
+    bounds: [2]f32,
+};
+
 /// A paragraph on one long line, as shaping left it.
 pub const Content = struct {
     /// The paragraph's text: its runs end to end, with U+FFFC for each
@@ -506,6 +522,9 @@ pub const Content = struct {
     /// Device pixels for each logical pixel, which a `vertical-align` of a
     /// length is given in.
     scale: f32 = 1,
+    /// The stretches of glyphs that the stack drew in a face other than
+    /// their run's, which most paragraphs have none of.
+    fallbacks: []const Fallback = &.{},
 
     fn isRightToLeft(content: Content) bool {
         return content.base_level & 1 == 1;
@@ -550,6 +569,16 @@ pub const Line = struct {
     offset: f32,
     /// What `justify` adds after each word separator.
     stretch: f32,
+
+    /// Its width with what `justify` added after each word separator on
+    /// it, which is where its content ends and a hyphen or an ellipsis
+    /// stands after it.
+    pub fn stretchedWidth(line: Line, content: Content) f32 {
+        if (line.stretch == 0) return line.width;
+        var separators: u32 = 0;
+        for (line.first..contentEnd(content, line)) |g| separators += @intFromBool(content.isSeparator(g));
+        return line.width + line.stretch * @as(f32, @floatFromInt(separators));
+    }
 
     /// Whether `a` and `b` put the same glyphs at the same places: the
     /// same glyphs, moved by as much, on a baseline at the same height.
@@ -624,10 +653,21 @@ pub const Lines = struct {
     wrapping: text_wrap.Wrapping = .none,
     hyphen_width: f32 = 0,
     ellipsis_width: f32 = 0,
-    /// Whether `indent` or `wrapping` asks anything, which
-    /// `text/element.zig` sets with them, so that `layOut` tells a plain
-    /// paragraph from one that needs either by one load.
+    /// Whether `indent` or `wrapping` asks anything, or a fallback face
+    /// drew in the content, which `text/element.zig` sets with them, so
+    /// that `layOut` tells a plain paragraph from one that needs any of
+    /// them by one load.
     is_rare: bool = false,
+    /// The most lines the clamp of a block around the paragraph leaves it
+    /// once the texts before it took theirs, and whether that block goes on
+    /// past them, so that the last line kept ends in the clamp's ellipsis,
+    /// which `text/element.zig` sets for a paragraph that `wrapping`
+    /// clamps.
+    max_lines: u32 = std.math.maxInt(u32),
+    goes_on: bool = false,
+    /// How many lines the paragraph had before a clamp cut them, which the
+    /// texts after it inside a clamped block count against the clamp.
+    natural_count: u32 = 0,
 
     pub const empty: Lines = .{};
 
@@ -675,7 +715,7 @@ pub const Lines = struct {
         @memset(lines.box_rects.items, empty_rect);
         lines.fragments.clearRetainingCapacity();
         const side = text_align.physical(content.isRightToLeft());
-        if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0 or lines.is_rare) return @call(.never_inline, layOutRare, .{ lines, gpa, content, limit, text_align, side });
+        if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0 or lines.is_rare) return @call(.never_inline, layOutRare, .{ lines, gpa, content, limit, text_align });
         if (content.levels.len != 0) return @call(.never_inline, layOutReordered, .{ lines, gpa, content, limit, side });
         try cut(gpa, content.breaks, limit, &lines.lines);
 
@@ -689,7 +729,7 @@ pub const Lines = struct {
         for (lines.lines.items, 0..) |*line, index| {
             line.top = top;
             on.advance(content.units, line.*);
-            @call(.always_inline, stack, .{ lines, content, line, on });
+            @call(.always_inline, stack, .{ lines, content, line, on, false });
             @call(.always_inline, alignLine, .{ content, line, limit, side, index == last });
             try @call(.always_inline, place, .{ lines, gpa, content, line.*, index == last, on });
             top += line.height;
@@ -700,99 +740,141 @@ pub const Lines = struct {
 
     /// `layOut` for a paragraph whose lines go around floats, are
     /// indented, or wrap as its anchor's wrapping says.
-    fn layOutRare(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign, side: TextAlign) Allocator.Error!void {
-        if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0 or !lines.indent.isZero()) return lines.layOutAround(gpa, content, limit, side);
+    fn layOutRare(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
+        if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0) return lines.layOutAround(gpa, content, limit, text_align);
         return lines.layOutWrapped(gpa, content, limit, text_align);
     }
 
-    /// `layOut` for a paragraph whose anchor sets how it wraps: lines cut
-    /// at the emergency breaks of `overflow-wrap` where a word does not fit
-    /// a line alone, chosen as `text-wrap-style` asks, ended in a hyphen at
-    /// a soft hyphen under `hyphens`, no more of them than `line-clamp`
-    /// keeps, each one too wide and the last one kept ending in an ellipsis
-    /// as `text-overflow` and `line-clamp` ask, and aligned as
-    /// `text-align-last` and `text-justify` say.
+    /// `layOut` for a paragraph with no float beside it whose anchor sets
+    /// how it wraps or indents it: lines cut to the room that `text-indent`
+    /// leaves each, at the emergency breaks of `overflow-wrap` where a word
+    /// does not fit a line alone, chosen as `text-wrap-style` asks, ended
+    /// in a hyphen at a soft hyphen under `hyphens`, no more of them than
+    /// `line-clamp` keeps, each one too wide and the last one kept ending
+    /// in an ellipsis as `text-overflow` and `line-clamp` ask, and aligned
+    /// as `text-align-last` and `text-justify` say.
     fn layOutWrapped(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
         const wrapping = lines.wrapping;
-        const uses_emergency = wrapping.overflow_wrap == .anywhere or wrapping.word_break == .break_word or
-            (wrapping.overflow_wrap == .break_word and limit > wrap.tolerance);
-        try cutWrapped(gpa, content.breaks, limit, uses_emergency, &lines.lines);
+        const uses_emergency = usesEmergency(wrapping, limit);
+        const rooms: Rooms = .{ .limit = limit, .indent = lines.indent, .width = limit };
+        try cutWrapped(gpa, content.breaks, rooms, uses_emergency, &lines.lines);
         switch (wrapping.style) {
             .auto, .stable => {},
-            .balance => try lines.balance(gpa, content.breaks, limit, uses_emergency),
-            .pretty => prettyLines(content.breaks, limit, lines.lines.items),
+            .balance => try lines.balance(gpa, content.breaks, rooms, uses_emergency),
+            .pretty => prettyLines(content.breaks, rooms.of(false, false), lines.lines.items),
         }
-        if (wrapping.hyphens.showsHyphen()) lines.markHyphens(content);
-        var is_clamped = false;
-        if (wrapping.clamp.is_set and wrapping.clamp.lines != 0 and lines.lines.items.len > wrapping.clamp.lines) {
-            lines.lines.items.len = wrapping.clamp.lines;
-            is_clamped = true;
+        const is_clamped = lines.clamp();
+        if (lines.lines.items.len == 0) {
+            lines.size = .{};
+            return;
         }
-        const has_ellipsis_last = is_clamped and (wrapping.clamp.has_ellipsis or wrapping.overflow == .ellipsis);
+        const is_right_to_left = content.isRightToLeft();
         const last = lines.lines.items.len - 1;
-        for (lines.lines.items, 0..) |*line, index| {
-            const is_wide = wrapping.overflow == .ellipsis and line.width > limit + wrap.tolerance;
-            if (is_wide or (has_ellipsis_last and index == last)) lines.endInEllipsis(content, line, limit);
-        }
-
         var top: f32 = 0;
         var widest: f32 = 0;
         var on: OnLine = .start;
+        var is_after_break = false;
         for (lines.lines.items, 0..) |*line, index| {
+            const by = lines.indent.of(limit, index == 0, is_after_break);
+            const room = limit - by;
+            is_after_break = !line.is_soft;
+            const is_last = index == last;
+            lines.endLine(content, line, room, is_last and (is_clamped or lines.goes_on));
             line.top = top;
             on.advance(content.units, line.*);
-            lines.stack(content, line, on);
-            const is_last = index == last;
+            lines.stack(content, line, on, true);
             // A clamped paragraph's last line shown is no last line of the
             // paragraph, which goes on past it.
-            const is_end = is_last and !is_clamped;
-            const is_last_like = is_end or !line.is_soft;
-            const side = lineAlign(text_align, wrapping, is_last_like).physical(content.isRightToLeft());
-            if (is_last_like and side == .justify and wrapping.align_last == .justify) {
-                // `text-align-last: justify` justifies the lines that
-                // `justify` alone leaves at the start.
-                const was_soft = line.is_soft;
-                line.is_soft = true;
-                alignLine(content, line, limit, side, false);
-                line.is_soft = was_soft;
-            } else {
-                alignLine(content, line, limit, side, is_end);
-            }
-            if (side == .justify and wrapping.justify == .inter_character) line.stretch = 0;
-            if (content.levels.len != 0) try lines.placeReordered(gpa, content, line.*, is_last, on) else try lines.place(gpa, content, line.*, is_last, on);
-            if (side == .justify and wrapping.justify == .inter_character and ((line.is_soft and !is_end) or wrapping.align_last == .justify)) lines.spreadCharacters(content, line.*, limit);
+            try lines.alignAndPlace(gpa, content, line, if (is_right_to_left) 0 else by, room, text_align, is_last, is_last and !is_clamped, on);
             top += line.height;
-            widest = @max(widest, line.width);
+            widest = @max(widest, by + line.width);
         }
         lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
     }
 
-    /// Cuts the lines again at the narrowest width that keeps their
-    /// number, as `text-wrap-style: balance` asks, for a paragraph of no
-    /// more than `wrap.max_balanced_rows` lines.
-    fn balance(lines: *Lines, gpa: Allocator, breaks: []const wrap.Break, limit: f32, uses_emergency: bool) Allocator.Error!void {
-        const count = lines.lines.items.len;
-        if (count < 2 or count > wrap.max_balanced_rows or std.math.isInf(limit)) return;
-        var low: f32 = 0;
-        var high: f32 = limit;
-        for (0..16) |_| {
-            const middle = (low + high) / 2;
-            try cutWrapped(gpa, breaks, middle, uses_emergency, &lines.lines);
-            if (lines.lines.items.len <= count) high = middle else low = middle;
-        }
-        try cutWrapped(gpa, breaks, high, uses_emergency, &lines.lines);
+    /// Ends `line` in a hyphen where a soft hyphen ends it under `hyphens`,
+    /// and shortens it to end in an ellipsis within `room` where it is too
+    /// wide under `text-overflow: ellipsis`, or is the last line shown of
+    /// a clamp, which `ends_clamp` says, whose ellipsis `line-clamp` or
+    /// `text-overflow` asks for.
+    fn endLine(lines: *const Lines, content: Content, line: *Line, room: f32, ends_clamp: bool) void {
+        const wrapping = lines.wrapping;
+        if (wrapping.hyphens.showsHyphen()) lines.markHyphen(content, line);
+        const is_wide = wrapping.overflow == .ellipsis and line.width > room + wrap.tolerance;
+        const has_ellipsis = wrapping.clamp.has_ellipsis or wrapping.overflow == .ellipsis;
+        if (is_wide or (ends_clamp and has_ellipsis)) lines.endInEllipsis(content, line, room);
     }
 
-    /// Ends each line that a soft hyphen ends in a hyphen, which takes room
-    /// at its end (css-text-3 §5.4).
-    fn markHyphens(lines: *Lines, content: Content) void {
-        for (lines.lines.items) |*line| {
-            if (!line.is_soft or line.end >= content.glyphs.len) continue;
-            const cluster = content.glyphs[line.end].cluster;
-            if (!std.mem.endsWith(u8, content.text[0..cluster], soft_hyphen)) continue;
-            line.has_hyphen = true;
-            line.width += lines.hyphen_width;
+    /// Aligns `line` within `room` as `text-align` and the paragraph's
+    /// `text-align-last` and `text-justify` say, moves it `left` from the
+    /// start of the content box, and places it. `is_end` says whether it
+    /// ends the paragraph, which the last line a clamp keeps does not.
+    fn alignAndPlace(lines: *Lines, gpa: Allocator, content: Content, line: *Line, left: f32, room: f32, text_align: TextAlign, is_last: bool, is_end: bool, on: OnLine) Allocator.Error!void {
+        const wrapping = lines.wrapping;
+        const is_last_like = is_end or !line.is_soft;
+        const side = lineAlign(text_align, wrapping, is_last_like).physical(content.isRightToLeft());
+        if (is_last_like and side == .justify and wrapping.align_last == .justify) {
+            // `text-align-last: justify` justifies the lines that
+            // `justify` alone leaves at the start.
+            const was_soft = line.is_soft;
+            line.is_soft = true;
+            alignLine(content, line, room, side, false);
+            line.is_soft = was_soft;
+        } else {
+            alignLine(content, line, room, side, is_end);
         }
+        line.offset += left;
+        const spreads = side == .justify and wrapping.justify == .inter_character;
+        if (spreads) line.stretch = 0;
+        if (content.levels.len != 0) try lines.placeReordered(gpa, content, line.*, is_last, on) else try lines.place(gpa, content, line.*, is_last, on);
+        if (spreads and ((line.is_soft and !is_end) or wrapping.align_last == .justify)) lines.spreadCharacters(content, line.*, room);
+    }
+
+    /// The most lines that `line-clamp` and `max_lines` leave the
+    /// paragraph.
+    fn mostLines(lines: *const Lines) u32 {
+        const own: u32 = if (lines.wrapping.isClamped()) lines.wrapping.clamp.lines else std.math.maxInt(u32);
+        return @min(own, lines.max_lines);
+    }
+
+    /// Keeps no more lines than `mostLines`, noting how many it had first,
+    /// and returns whether it dropped any.
+    fn clamp(lines: *Lines) bool {
+        const count = lines.lines.items.len;
+        lines.natural_count = @intCast(count);
+        const most = lines.mostLines();
+        if (count <= most) return false;
+        lines.lines.items.len = most;
+        return true;
+    }
+
+    /// Cuts the lines again at the narrowest width that keeps their
+    /// number, as `text-wrap-style: balance` asks, for a paragraph of no
+    /// more than `wrap.max_balanced_rows` lines. An indent stays as wide,
+    /// as a share of the paragraph's own width.
+    fn balance(lines: *Lines, gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_emergency: bool) Allocator.Error!void {
+        const count = lines.lines.items.len;
+        if (count < 2 or count > wrap.max_balanced_rows or std.math.isInf(rooms.limit)) return;
+        var low: f32 = 0;
+        var high: f32 = rooms.limit;
+        var narrower = rooms;
+        for (0..16) |_| {
+            narrower.limit = (low + high) / 2;
+            try cutWrapped(gpa, breaks, narrower, uses_emergency, &lines.lines);
+            if (lines.lines.items.len <= count) high = narrower.limit else low = narrower.limit;
+        }
+        narrower.limit = high;
+        try cutWrapped(gpa, breaks, narrower, uses_emergency, &lines.lines);
+    }
+
+    /// Ends `line` in a hyphen where a soft hyphen ends it, which takes
+    /// room at its end (css-text-3 §5.4).
+    fn markHyphen(lines: *const Lines, content: Content, line: *Line) void {
+        if (!line.is_soft or line.end >= content.glyphs.len) return;
+        const cluster = content.glyphs[line.end].cluster;
+        if (!std.mem.endsWith(u8, content.text[0..cluster], soft_hyphen)) return;
+        line.has_hyphen = true;
+        line.width += lines.hyphen_width;
     }
 
     /// Shortens `line` to the glyphs that leave room for the ellipsis
@@ -853,7 +935,7 @@ pub const Lines = struct {
         for (lines.lines.items, 0..) |*line, index| {
             line.top = top;
             on.advance(content.units, line.*);
-            lines.stack(content, line, on);
+            lines.stack(content, line, on, false);
             alignLine(content, line, limit, side, index == last);
             try lines.placeReordered(gpa, content, line.*, index == last, on);
             top += line.height;
@@ -863,41 +945,45 @@ pub const Lines = struct {
     }
 
     /// `layOut` for a paragraph beside floats: each line in turn is cut to
-    /// the room that the floats of `around` leave beside its top, as tall as
-    /// the strut, and placed and aligned within that room. A line that does
-    /// not fit its room moves down to where the next float beside it ends,
-    /// as CSS 2.2 §9.5 moves a line box with no room for its content, and a
-    /// line taller than the strut is cut again in the room beside its whole
-    /// height.
+    /// the room that the floats of `around` and the line's indent leave
+    /// beside its top, as tall as the strut, and placed and aligned within
+    /// that room. A line that does not fit its room moves down to where the
+    /// next float beside it ends, as CSS 2.2 §9.5 moves a line box with no
+    /// room for its content, and a line taller than the strut is cut again
+    /// in the room beside its whole height. Each line wraps, ends and
+    /// aligns in its own room as `layOutWrapped` has a line do, but for
+    /// `text-wrap-style`, which WebKitGTK leaves alone beside a float.
     fn layOutAround(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
         if (lines.float_sizes.items.len != 0) return layOutFloating(lines, gpa, content, limit, text_align);
         lines.lines.clearRetainingCapacity();
         try lines.lines.ensureTotalCapacity(gpa, content.breaks.len);
         const around = lines.around.items;
         const strut = content.boxes[0].line_height;
+        const wraps: Wraps = .of(lines, content, limit);
         var cutter: Cutter = .{ .breaks = content.breaks };
         var top: f32 = 0;
         var widest: f32 = 0;
         var on: OnLine = .start;
         var height = strut;
-        while (true) {
+        while (lines.lines.items.len < wraps.most) {
             const before = cutter;
             const on_before = on;
             const indent = lines.nextIndent(limit, content.isRightToLeft());
             var band = indent.of(float.room(around, top, top + height, 0, limit));
-            var made = cutter.next(band.width()) orelse break;
-            while (made.width > band.width() + wrap.tolerance and band.has_beside) {
+            var made = wraps.next(&cutter, band.width()) orelse break;
+            while (made.width > band.width() + wrap.tolerance and band.has_beside and wraps.moves) {
                 top = float.below(around, top, top + height) orelse break;
                 cutter = before;
                 band = indent.of(float.room(around, top, top + height, 0, limit));
-                made = cutter.next(band.width()).?;
+                made = wraps.next(&cutter, band.width()).?;
             }
             const is_last = cutter.isDone();
+            if (wraps.is_wrapped) lines.endLine(content, &made, band.width(), lines.endsClamp(is_last, wraps.most));
             lines.lines.appendAssumeCapacity(made);
             const line = &lines.lines.items[lines.lines.items.len - 1];
             line.top = top;
             on.advance(content.units, line.*);
-            lines.stack(content, line, on);
+            lines.stack(content, line, on, true);
             if (isNarrowerBelow(around, band, top, height, line.height, limit)) {
                 lines.lines.items.len -= 1;
                 cutter = before;
@@ -906,13 +992,21 @@ pub const Lines = struct {
                 continue;
             }
             height = strut;
-            alignLine(content, line, band.width(), text_align, is_last);
-            line.offset += band.left;
-            if (content.levels.len != 0) try lines.placeReordered(gpa, content, line.*, is_last, on) else try lines.place(gpa, content, line.*, is_last, on);
+            try lines.alignAndPlace(gpa, content, line, band.left, band.width(), text_align, is_last, is_last, on);
             top += line.height;
             widest = @max(widest, line.offset + line.width);
         }
+        lines.natural_count = @intCast(lines.lines.items.len + @intFromBool(!cutter.isDone()));
         lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
+    }
+
+    /// Whether the line that comes next, which `is_last` says ends the
+    /// paragraph, is the last line shown of a clamp that keeps `most`
+    /// lines: the last it keeps of a paragraph that goes on, or the last
+    /// line of a paragraph inside a clamped block that goes on past it.
+    fn endsClamp(lines: *const Lines, is_last: bool, most: u32) bool {
+        if (is_last) return lines.goes_on;
+        return lines.lines.items.len + 1 == most;
     }
 
     /// `layOutAround` for a paragraph that declares floats among its runs,
@@ -925,6 +1019,8 @@ pub const Lines = struct {
     /// as beside the floats of `around`. The paragraph's height holds its
     /// floats, as a flow root's holds them, unless the walk of its block
     /// formatting context asked for it, which places them among its own.
+    /// The floats past the lines a clamp keeps go below them, outside the
+    /// height.
     fn layOutFloating(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
         lines.lines.clearRetainingCapacity();
         try lines.lines.ensureTotalCapacity(gpa, content.breaks.len);
@@ -934,23 +1030,24 @@ pub const Lines = struct {
         try lines.areas.ensureTotalCapacity(gpa, lines.around.items.len + lines.float_sizes.items.len);
         lines.areas.appendSliceAssumeCapacity(lines.around.items);
         const strut = content.boxes[0].line_height;
+        const wraps: Wraps = .of(lines, content, limit);
         var cutter: Cutter = .{ .breaks = content.breaks };
         var floats: FloatCursor = .{ .units = content.units };
         var top: f32 = 0;
         var widest: f32 = 0;
         var on: OnLine = .start;
         var height = strut;
-        while (true) {
+        while (lines.lines.items.len < wraps.most) {
             const before = cutter;
             const on_before = on;
             const indent = lines.nextIndent(limit, content.isRightToLeft());
             var band = indent.of(float.room(lines.areas.items, top, top + height, 0, limit));
-            var made = cutter.next(band.width()) orelse break;
-            while (made.width > band.width() + wrap.tolerance and band.has_beside) {
+            var made = wraps.next(&cutter, band.width()) orelse break;
+            while (made.width > band.width() + wrap.tolerance and band.has_beside and wraps.moves) {
                 top = float.below(lines.areas.items, top, top + height) orelse break;
                 cutter = before;
                 band = indent.of(float.room(lines.areas.items, top, top + height, 0, limit));
-                made = cutter.next(band.width()).?;
+                made = wraps.next(&cutter, band.width()).?;
             }
             // The floats on the line that fit beside the content before
             // them go to its top, and the line is cut again beside them.
@@ -969,11 +1066,13 @@ pub const Lines = struct {
                 continue;
             }
             const is_last = cutter.isDone();
+            const end = made.end;
+            if (wraps.is_wrapped) lines.endLine(content, &made, band.width(), lines.endsClamp(is_last, wraps.most));
             lines.lines.appendAssumeCapacity(made);
             const line = &lines.lines.items[lines.lines.items.len - 1];
             line.top = top;
             @call(.always_inline, OnLine.advance, .{ &on, content.units, line.* });
-            @call(.always_inline, stack, .{ lines, content, line, on });
+            @call(.always_inline, stack, .{ lines, content, line, on, true });
             if (isNarrowerBelow(lines.areas.items, band, top, height, line.height, limit)) {
                 lines.lines.items.len -= 1;
                 cutter = before;
@@ -982,23 +1081,22 @@ pub const Lines = struct {
                 continue;
             }
             height = strut;
-            @call(.always_inline, alignLine, .{ content, line, band.width(), text_align, is_last });
-            line.offset += band.left;
-            if (content.levels.len != 0) {
-                try lines.placeReordered(gpa, content, line.*, is_last, on);
-            } else {
-                try @call(.always_inline, place, .{ lines, gpa, content, line.*, is_last, on });
-            }
+            try lines.alignAndPlace(gpa, content, line, band.left, band.width(), text_align, is_last, is_last, on);
             top += line.height;
             widest = @max(widest, line.offset + line.width);
             // The floats left on the line go to the top of the next one.
             while (floats.peek()) |unit| {
-                if (unit.first >= made.end) break;
+                if (unit.first >= end) break;
                 lines.placeFloat(unit.float, lines.float_sizes.items[floats.placed], top, limit);
                 floats.advance();
             }
         }
+        lines.natural_count = @intCast(lines.lines.items.len + @intFromBool(!cutter.isDone()));
         const total = if (lines.is_asked) top else @max(top, float.lowest(lines.own.items));
+        while (floats.peek()) |unit| {
+            lines.placeFloat(unit.float, lines.float_sizes.items[floats.placed], top, limit);
+            floats.advance();
+        }
         lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = total };
     }
 
@@ -1023,8 +1121,11 @@ pub const Lines = struct {
     }
 
     /// Sets the height and the baseline of `line` from the boxes on it, as
-    /// CSS 2.2 §10.8.1 stacks them. `on` holds every unit on the line.
-    fn stack(lines: *Lines, content: Content, line: *Line, on: OnLine) void {
+    /// CSS 2.2 §10.8.1 stacks them. `on` holds every unit on the line. A
+    /// line `grows_to_fallbacks` grows to the stretches of `content` that a
+    /// fallback face drew, which only the paths a paragraph with them
+    /// takes look at.
+    fn stack(lines: *Lines, content: Content, line: *Line, on: OnLine, comptime grows_to_fallbacks: bool) void {
         const boxes = content.boxes;
         const units = content.units[on.first..on.end];
         const shifts = lines.shifts.items;
@@ -1087,6 +1188,10 @@ pub const Lines = struct {
             }
             grow(&extents[roots[at]], shifts[at] - unit.ascent, shifts[at] - unit.ascent + unit.height);
         }
+        if (grows_to_fallbacks) for (content.fallbacks) |fallback| {
+            if (!touches(fallback.first, fallback.end, line.*)) continue;
+            grow(&extents[roots[fallback.box]], shifts[fallback.box] + fallback.bounds[0], shifts[fallback.box] + fallback.bounds[1]);
+        };
 
         // The subtrees aligned with the top or the bottom grow the line box
         // when they are taller, as WebKit's `adjustMaxAscentAndDescent` grows
@@ -1558,26 +1663,89 @@ fn cut(gpa: Allocator, breaks: []const wrap.Break, limit: f32, out: *std.ArrayLi
     }
 }
 
-/// Cuts a long line into lines as `cut` does, ending a line at an
-/// emergency break, where `uses_emergency`, only when no other break since
-/// the line started keeps it within `limit`, as `wrap.cutRows` cuts rows.
-fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, limit: f32, uses_emergency: bool, out: *std.ArrayList(Line)) Allocator.Error!void {
+/// The room each line of a paragraph has: `limit`, less the indent that
+/// `text-indent` gives the line in a paragraph `width` wide.
+const Rooms = struct {
+    limit: f32,
+    indent: style.text_spacing.Indent = .{},
+    width: f32 = 0,
+
+    /// The room of the line that `is_first` says is first, or follows a
+    /// forced break, which `is_after_break` says.
+    fn of(rooms: Rooms, is_first: bool, is_after_break: bool) f32 {
+        return rooms.limit - rooms.indent.of(rooms.width, is_first, is_after_break);
+    }
+};
+
+/// How a paragraph beside floats cuts its lines one at a time: at the
+/// emergency breaks its wrapping allows, no more of them than its clamp
+/// keeps, and moving a line too wide for the room beside a float down
+/// below it, but for a line that ends in an ellipsis in a paragraph with
+/// nowhere to break but its forced breaks, which WebKitGTK keeps beside
+/// the float as it keeps a line of a block with `white-space: nowrap`.
+const Wraps = struct {
+    is_wrapped: bool,
+    uses_emergency: bool,
+    moves: bool,
+    most: u32,
+
+    fn of(lines: *const Lines, content: Content, limit: f32) Wraps {
+        const wrapping = lines.wrapping;
+        return .{
+            .is_wrapped = !wrapping.isNone(),
+            .uses_emergency = usesEmergency(wrapping, limit),
+            .moves = wrapping.overflow != .ellipsis or hasSoftBreak(content.breaks),
+            .most = lines.mostLines(),
+        };
+    }
+
+    /// The next line that `cutter` cuts to `room`.
+    fn next(wraps: Wraps, cutter: *Cutter, room: f32) ?Line {
+        if (!wraps.is_wrapped) return cutter.next(room);
+        return cutter.nextWrapped(room, wraps.uses_emergency);
+    }
+};
+
+/// Whether `breaks` let a line end anywhere but at a forced break.
+fn hasSoftBreak(breaks: []const wrap.Break) bool {
+    for (breaks) |b| {
+        if (!b.mandatory) return true;
+    }
+    return false;
+}
+
+/// Whether a paragraph `limit` wide that wraps as `wrapping` says may end
+/// a line at an emergency break: under `overflow-wrap: anywhere` and
+/// `word-break: break-word`, and under `overflow-wrap: break-word` but
+/// where the minimum content width is asked, which it leaves alone.
+fn usesEmergency(wrapping: text_wrap.Wrapping, limit: f32) bool {
+    return wrapping.overflow_wrap == .anywhere or wrapping.word_break == .break_word or
+        (wrapping.overflow_wrap == .break_word and limit > wrap.tolerance);
+}
+
+/// Cuts a long line into lines as `cut` does, each to its room in
+/// `rooms`, ending a line at an emergency break, where `uses_emergency`,
+/// only when no other break since the line started keeps it within its
+/// room, as `wrap.cutRows` cuts rows.
+fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_emergency: bool, out: *std.ArrayList(Line)) Allocator.Error!void {
     out.clearRetainingCapacity();
     try out.ensureTotalCapacity(gpa, breaks.len);
     var first: u32 = 0;
     var x: f32 = 0;
+    var room = rooms.of(true, false);
     var candidate: ?usize = null;
     var emergency: ?usize = null;
     var i: usize = 0;
     while (i < breaks.len) : (i += 1) {
         const b = breaks[i];
         if (b.is_emergency and !uses_emergency) continue;
-        if (b.content_end - x > limit + wrap.tolerance) {
+        if (b.content_end - x > room + wrap.tolerance) {
             if (candidate orelse emergency) |at| {
                 const found = breaks[at];
                 out.appendAssumeCapacity(started(first, found.glyph, x, @max(0, found.content_end - x), true));
                 first = found.glyph;
                 x = found.x;
+                room = rooms.of(false, false);
                 candidate = null;
                 emergency = null;
                 i = at;
@@ -1588,6 +1756,7 @@ fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, limit: f32, uses_emerg
             out.appendAssumeCapacity(started(first, b.glyph, x, @max(0, b.content_end - x), false));
             first = b.glyph;
             x = b.x;
+            room = rooms.of(false, true);
             candidate = null;
             emergency = null;
         } else if (b.is_emergency) {
@@ -1652,12 +1821,6 @@ fn lineAlign(text_align: TextAlign, wrapping: text_wrap.Wrapping, is_last: bool)
 /// U+00AD, after which a line may break and show a hyphen.
 const soft_hyphen = "\u{ad}";
 
-/// Cuts a long line into lines one at a time, each no wider than the limit
-/// it is asked with where it can, as `cut` cuts them all at one limit. It is
-/// a value, so a copy cuts again from where the copy was made.
-///
-/// Modelled on `std.mem.TokenIterator`: `next` returns the next line or
-/// null, and the state is a few fields.
 /// How far a line starts in from its paragraph's start edge.
 const LineIndent = struct {
     by: f32,
@@ -1671,6 +1834,12 @@ const LineIndent = struct {
     }
 };
 
+/// Cuts a long line into lines one at a time, each no wider than the limit
+/// it is asked with where it can, as `cut` cuts them all at one limit. It is
+/// a value, so a copy cuts again from where the copy was made.
+///
+/// Modelled on `std.mem.TokenIterator`: `next` returns the next line or
+/// null, and the state is a few fields.
 const Cutter = struct {
     breaks: []const wrap.Break,
     /// The next break to look at.
@@ -1680,6 +1849,10 @@ const Cutter = struct {
     x: f32 = 0,
     /// The last break before the limit since the line started.
     candidate: ?wrap.Break = null,
+    /// For `nextWrapped`, where `candidate` is, and the last emergency
+    /// break since the line started.
+    candidate_index: usize = 0,
+    emergency: ?usize = null,
 
     /// The next line, no wider than `limit` where a break allows it, with
     /// only `first`, `end`, `x`, `width` and `is_soft` set, or null after
@@ -1705,6 +1878,48 @@ const Cutter = struct {
                 return line;
             }
             cutter.candidate = b;
+        }
+        return null;
+    }
+
+    /// `next` for a paragraph whose wrapping may end a line at an
+    /// emergency break, which it does, where `uses_emergency`, only when no
+    /// other break since the line started keeps the line within `limit`, as
+    /// `cutWrapped` cuts lines.
+    fn nextWrapped(cutter: *Cutter, limit: f32, uses_emergency: bool) ?Line {
+        while (cutter.index < cutter.breaks.len) {
+            const b = cutter.breaks[cutter.index];
+            if (b.is_emergency and !uses_emergency) {
+                cutter.index += 1;
+                continue;
+            }
+            if (b.content_end - cutter.x > limit + wrap.tolerance) {
+                const found: ?usize = if (cutter.candidate != null) cutter.candidate_index else cutter.emergency;
+                if (found) |at| {
+                    const end = cutter.breaks[at];
+                    const line = started(cutter.first, end.glyph, cutter.x, @max(0, end.content_end - cutter.x), true);
+                    cutter.first = end.glyph;
+                    cutter.x = end.x;
+                    cutter.candidate = null;
+                    cutter.emergency = null;
+                    cutter.index = at + 1;
+                    return line;
+                }
+            }
+            cutter.index += 1;
+            if (b.mandatory) {
+                const line = started(cutter.first, b.glyph, cutter.x, @max(0, b.content_end - cutter.x), false);
+                cutter.first = b.glyph;
+                cutter.x = b.x;
+                cutter.candidate = null;
+                cutter.emergency = null;
+                return line;
+            } else if (b.is_emergency) {
+                cutter.emergency = cutter.index - 1;
+            } else {
+                cutter.candidate = b;
+                cutter.candidate_index = cutter.index - 1;
+            }
         }
         return null;
     }
@@ -1760,6 +1975,8 @@ pub const Shaped = struct {
     base_level: bidi.Level = 0,
     /// As `Content.offsets`, which the builder keeps when it is asked to.
     offsets: std.ArrayList(f32) = .empty,
+    /// As `Content.fallbacks`.
+    fallbacks: std.ArrayList(Fallback) = .empty,
     /// Device pixels for each logical pixel, as `Content.scale`.
     scale: f32 = 1,
     /// Whether a run's wrapping put a break in the breaks that only a word
@@ -1778,6 +1995,7 @@ pub const Shaped = struct {
         shaped.breaks.deinit(gpa);
         shaped.levels.deinit(gpa);
         shaped.offsets.deinit(gpa);
+        shaped.fallbacks.deinit(gpa);
         shaped.* = undefined;
     }
 
@@ -1791,6 +2009,7 @@ pub const Shaped = struct {
         shaped.breaks.clearRetainingCapacity();
         shaped.levels.clearRetainingCapacity();
         shaped.offsets.clearRetainingCapacity();
+        shaped.fallbacks.clearRetainingCapacity();
         shaped.base_level = 0;
     }
 
@@ -1806,6 +2025,7 @@ pub const Shaped = struct {
             .base_level = shaped.base_level,
             .offsets = shaped.offsets.items,
             .scale = shaped.scale,
+            .fallbacks = shaped.fallbacks.items,
         };
     }
 };
@@ -2851,6 +3071,95 @@ test "a run in a larger font makes its line as tall as its layout bounds, and th
     defer testing.allocator.free(glyphs);
     // Every glyph's bottom is the baseline, 24 down.
     for (glyphs) |glyph| try testing.expectEqual(24, glyph.y + glyph.h);
+}
+
+/// A text stack that draws "W" in a face of its own, half as tall again
+/// as the font's, as a stack draws a character its font lacks in another
+/// face, and counts each glyph it draws so, as the FreeType stack counts
+/// its runs. Every other call passes to the testing stack.
+const FallbackText = struct {
+    inner: TestText,
+    runs: u32 = 0,
+
+    const TestText = @import("../testing.zig").Backend.Text;
+    const face: text.FontId = @fromBackingInt(std.math.maxInt(u16));
+
+    pub const Options = TestText.Options;
+
+    pub fn init(gpa: Allocator, io: std.Io, options: Options) !FallbackText {
+        return .{ .inner = try .init(gpa, io, options) };
+    }
+
+    pub fn deinit(stack: *FallbackText) void {
+        stack.inner.deinit();
+    }
+
+    pub fn matchFont(stack: *FallbackText, font: text.Font) !text.FontId {
+        return stack.inner.matchFont(font);
+    }
+
+    pub fn metrics(stack: *FallbackText, font: text.FontId, px: f32) text.Metrics {
+        if (font == face) return .{ .ascent = px, .descent = px / 2, .line_gap = 0 };
+        return stack.inner.metrics(font, px);
+    }
+
+    pub fn shape(stack: *FallbackText, gpa: Allocator, bytes: []const u8, font: text.FontId, px: f32, direction: text.Direction, out: *std.ArrayList(text.ShapedGlyph)) !void {
+        const first = out.items.len;
+        try stack.inner.shape(gpa, bytes, font, px, direction, out);
+        for (out.items[first..]) |*glyph| {
+            if (glyph.glyph != 'W') continue;
+            glyph.font = face;
+            stack.runs +%= 1;
+        }
+    }
+
+    pub fn rasterize(stack: *FallbackText, gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) !text.GlyphImage {
+        return stack.inner.rasterize(gpa, key, out);
+    }
+
+    pub fn fallbacks(stack: *const FallbackText) u32 {
+        return stack.runs;
+    }
+};
+
+/// The testing backend with `FallbackText` for its text stack.
+const FallbackBackend = struct {
+    pub const Platform = @import("../testing.zig").Backend.Platform;
+    pub const Renderer = @import("../testing.zig").Backend.Renderer;
+    pub const Text = FallbackText;
+};
+
+/// A view whose root holds one text of one row, which `FallbackText`
+/// draws partly in its fallback face.
+const FallbackLeaf = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *FallbackLeaf, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
+        ui.styleText(.{ .size = 16 });
+        ui.write("aaa W", .{});
+    }
+};
+
+fn declareFallback(ui: *Ui, _: TestProps) void {
+    ui.write("aaa W aaa aaa", .{});
+}
+
+test "a row that a fallback face draws part of is as tall as that face's layout bounds, and the other rows keep the font's (CSS 2.2 §10.8)" {
+    var window: Core.Window(FallbackBackend) = try .init(testing.allocator, testing.io, Paragraph(declareFallback), .{ .width = 64 }, .{});
+    defer window.deinit();
+    try window.frame();
+    // The rows are "aaa W" and "aaa aaa". The face of "W" reaches 16 above
+    // the baseline and 8 below, so the first row is 24 tall, and the
+    // second keeps the font's 16.
+    try testing.expectEqual(40, window.core.tapeOf(Core.root).nodes.items(.rect)[1].h);
+
+    // A text that is no paragraph grows its row as well.
+    var leaf: Core.Window(FallbackBackend) = try .init(testing.allocator, testing.io, FallbackLeaf, .{}, .{});
+    defer leaf.deinit();
+    try leaf.frame();
+    try testing.expectEqual(24, leaf.core.tapeOf(Core.root).nodes.items(.rect)[1].h);
 }
 
 fn declareShort(ui: *Ui, _: TestProps) void {
