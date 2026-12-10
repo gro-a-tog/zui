@@ -178,11 +178,31 @@ test "a soft hyphen is a break under hyphens: manual and auto, and none under no
     try testing.expectEqual(16, (try rowsOf("aaa\u{ad}bbb", ".p { width: 40px; white-space: normal; hyphens: none }")).h);
 }
 
-test "line-clamp shows that many rows, and text-overflow: ellipsis keeps a row within its element" {
+test "line-clamp shows that many rows" {
     // Five rows of 16 wide, of which three show.
     try testing.expectEqual(48, (try rowsOf("aa bb cc dd ee", ".p { width: 16px; white-space: normal; line-clamp: 3 }")).h);
     try testing.expectEqual(80, (try rowsOf("aa bb cc dd ee", ".p { width: 16px; white-space: normal; line-clamp: none }")).h);
-    try testing.expect((try rowsOf("aaa bbb ccc", ".p { width: 40px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }")).w <= 40);
+}
+
+/// Where the glyphs of `page(words)` styled by `block` and `sheet` end
+/// across, as the renderer's records place them.
+fn glyphsEnd(comptime words: []const u8, comptime sheet: []const u8) !f32 {
+    const root = page(words);
+    var window = try examples.open(&root, block ++ sheet);
+    defer window.deinit();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var end: f32 = 0;
+    for (records) |record| {
+        if (record.kind == .glyph) end = @max(end, record.rect.x + record.rect.w);
+    }
+    return end;
+}
+
+test "text-overflow: ellipsis ends a row that runs past its element in an ellipsis, and clip lets it run" {
+    // "aaa bbb ccc" is 88 wide in an element 40 wide.
+    try testing.expect(try glyphsEnd("aaa bbb ccc", ".p { width: 40px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }") <= 40);
+    try testing.expect(try glyphsEnd("aaa bbb ccc", ".p { width: 40px; white-space: nowrap; overflow: hidden; text-overflow: clip }") > 40);
 }
 
 test "a text whose sheet stops wrapping it goes back to what it declared" {
