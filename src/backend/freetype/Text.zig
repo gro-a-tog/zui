@@ -922,11 +922,32 @@ fn matchInstalled(stack: *Text, config: fontconfig.Config, name: [:0]const u8, f
             return null;
         },
     };
-    for (0..set.len()) |index| {
-        if (family) |accepted| {
-            if (!set.pattern(index).isOfFamily(accepted)) continue;
+    // Of the faces of the family, css-fonts-4 §5.2 chooses in its own
+    // order, which Fontconfig's nearest weight is not: a weight above 500
+    // looks at heavier faces first, so 501 takes a bold face before a
+    // regular one. Of faces that tie, Fontconfig's order decides. A
+    // generic family takes the family of the font Fontconfig puts first.
+    if (family orelse if (set.len() != 0) set.pattern(0).family(0) else null) |accepted| {
+        stack.candidates.clearRetainingCapacity();
+        stack.places.clearRetainingCapacity();
+        for (0..set.len()) |index| {
+            const pattern = set.pattern(index);
+            if (!pattern.isOfFamily(accepted)) continue;
+            try stack.candidates.append(stack.gpa, servesOfPattern(pattern));
+            try stack.places.append(stack.gpa, .{ @intCast(index), 0 });
         }
-        if (try stack.candidate(preference, index)) |id| return id;
+        while (select.best(stack.candidates.items, requestOf(font, choice))) |chosen| {
+            const index = stack.places.items[chosen][0];
+            _ = stack.candidates.orderedRemove(chosen);
+            _ = stack.places.orderedRemove(chosen);
+            if (try stack.candidate(preference, index)) |id| return id;
+        }
+    }
+    // A generic family whose family loads no face takes any that loads.
+    if (strictness == .substitute) {
+        for (0..set.len()) |index| {
+            if (try stack.candidate(preference, index)) |id| return id;
+        }
     }
     if (strictness == .exact) {
         stack.dropLast(preference);
@@ -1148,18 +1169,10 @@ fn load(stack: *Text, pattern: fontconfig.Pattern, preference: u32, font: text.F
     // that stands for every weight of a variable font at once opens at
     // its default and is set on its axes.
     const instance = index >> 16;
-    var serves: select.Face = .{ .style = switch (pattern.slant()) {
-        .roman => .normal,
-        .oblique => .{ .oblique = .{ default_oblique, default_oblique } },
-        else => .italic,
-    } };
-    const weight = pattern.weight().css();
-    serves.weight = .{ weight, weight };
+    const serves = servesOfPattern(pattern);
     var settings: Settings = .{};
     if (pattern.isVariable()) {
         index &= 0xffff;
-        serves.weight = .{ 1, 1000 };
-        serves.stretch = .{ 50, 200 };
         var blob = harfbuzz.Blob.openFile(path) catch return error.Unusable;
         defer blob.close();
         var probe = harfbuzz.Font.init(blob, index, null) catch |err| switch (err) {
@@ -1172,6 +1185,27 @@ fn load(stack: *Text, pattern: fontconfig.Pattern, preference: u32, font: text.F
         settings = settingsFor(font, choice, serves, null, null);
     }
     return stack.open(.{ .file = .{ .path = path, .index = index } }, &.{}, index, if (instance == 0) null else instance - 1, preference, settings);
+}
+
+/// What an installed font serves by Fontconfig's record of it: a pattern
+/// that stands for every instance of a variable font serves every weight
+/// and width, on which `load` sets it.
+fn servesOfPattern(pattern: fontconfig.Pattern) select.Face {
+    var serves: select.Face = .{ .style = switch (pattern.slant()) {
+        .roman => .normal,
+        .oblique => .{ .oblique = .{ default_oblique, default_oblique } },
+        else => .italic,
+    } };
+    if (pattern.isVariable()) {
+        serves.weight = .{ 1, 1000 };
+        serves.stretch = .{ 50, 200 };
+    } else {
+        const weight = pattern.weight().css();
+        serves.weight = .{ weight, weight };
+        const width = pattern.width() orelse 100;
+        serves.stretch = .{ width, width };
+    }
+    return serves;
 }
 
 /// What `select` matches a face against for `font` and `choice`.
@@ -3737,6 +3771,28 @@ test "a file whose digest is not the one its integrity() names does not serve, a
     try testing.expectEqual(Face.Source{ .bundled = false }, stack.faces.items[@backingInt(refused)].source);
     // The bundled Inter is checked as a file is.
     try testing.expectEqual(roboto_font, try stack.matchFont(.{ .family = .named("Bundled") }));
+}
+
+test "an installed family serves 501 with its bold face and 500 with its regular one, as css-fonts-4 5.2 orders the weights" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const regular = try stack.matchFont(.{ .family = .serif });
+    const bold = try stack.matchFont(.{ .family = .serif, .weight = .bold });
+    // The serif family must be installed, with a bold face of its own:
+    // not a variable font, whose instances serve each weight, and not a
+    // regular face made bold.
+    const regular_face = stack.faces.items[@backingInt(regular)];
+    const bold_face = stack.faces.items[@backingInt(bold)];
+    if (regular_face.source != .file or bold_face.source != .file or regular_face.weight != 0 or bold_face.made.bold or std.meta.eql(regular_face.source, bold_face.source)) {
+        std.debug.print("skipped: the installed serif family has no bold face of its own\n", .{});
+        return error.SkipZigTest;
+    }
+    // Fontconfig's nearest weight to 501 is the regular face.
+    try testing.expectEqual(bold, try stack.matchFont(.{ .family = .serif, .weight = .of(501) }));
+    try testing.expectEqual(bold, try stack.matchFont(.{ .family = .serif, .weight = .of(600) }));
+    try testing.expectEqual(regular, try stack.matchFont(.{ .family = .serif, .weight = .of(500) }));
+    try testing.expectEqual(regular, try stack.matchFont(.{ .family = .serif, .weight = .of(399) }));
 }
 
 test "an oblique request takes a family's oblique face before its italic one" {

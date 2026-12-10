@@ -258,6 +258,15 @@ pub const Pattern = struct {
         return .regular;
     }
 
+    /// How wide the font is, in percent of the normal width as CSS gives
+    /// it, which Fontconfig's numbers are, or null for a variable font,
+    /// whose width is a range, and for a font with no record of it.
+    pub fn width(pattern: Pattern) ?f32 {
+        var value: c_int = 0;
+        if (c.FcPatternGetInteger(pattern.handle, c.FC_WIDTH, 0, &value) != c.FcResultMatch) return null;
+        return @floatFromInt(value);
+    }
+
     pub fn slant(pattern: Pattern) Slant {
         var value: c_int = 0;
         if (c.FcPatternGetInteger(pattern.handle, c.FC_SLANT, 0, &value) != c.FcResultMatch) return .roman;

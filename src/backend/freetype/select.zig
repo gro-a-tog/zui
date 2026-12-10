@@ -1,8 +1,9 @@
 //! Chooses among the faces of one family, as css-fonts-4 §5.2 matches a
 //! request's width, then its style, then its weight: the faces a sheet's
-//! `@font-face` rules offer, and those of the fonts an app hands over.
-//! Fontconfig chooses among installed faces itself. An italic face and an
-//! oblique one are two styles, as the section tells them apart.
+//! `@font-face` rules offer, those of the fonts an app hands over, and the
+//! installed faces of a family, in the order Fontconfig sorted them. An
+//! italic face and an oblique one are two styles, as the section tells
+//! them apart.
 //!
 //! Each property narrows the faces to those nearest the request, in the
 //! order the section gives for it, before the next property looks. A face
