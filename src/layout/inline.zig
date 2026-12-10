@@ -3855,6 +3855,42 @@ test "a text and a paragraph whose corners stand at a fraction of a pixel round 
     } else return error.TestExpectedEqual;
 }
 
+/// A text a quarter of a pixel down, and below it a text half a pixel
+/// across, in a tape with no paragraph, no grid and no flexbox, which lays
+/// out by the plain passes.
+const FractionalPlain = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *FractionalPlain, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{});
+        defer ui.close(root);
+        ui.styleText(.{ .size = 16, .line_height = 18.5 });
+        ui.close(ui.open(.{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 3.25 } }));
+        ui.write("aaa", .{});
+        const row = ui.open(.{ .direction = .row });
+        defer ui.close(row);
+        ui.close(ui.open(.{ .width = .{ .fixed = 12.5 }, .height = .{ .fixed = 6 } }));
+        ui.write("bbb", .{});
+    }
+};
+
+test "a text whose corner stands at a fraction of a pixel in a tape of rows and columns rounds its baseline and its pens from the page" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, FractionalPlain, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    try testing.expect(window.core.tapeOf(0).declaredParagraphs().len == 0);
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    // The first text's top is at 3.25 and its baseline at 16.5, which goes
+    // a half up to 17, where a top at 3 and a baseline at 13 would make 16.
+    try testing.expectEqual(Rect{ .x = 0, .y = 5, .w = 8, .h = 12 }, glyphs[0]);
+    // The second's corner is at 12.5 and 21.75, so its baseline is at 35,
+    // where a top at 22 and a baseline at 13 would make 35 too, and its
+    // first pen at 12.5 draws from pixel 12, where a corner rounded to 13
+    // would draw from there.
+    try testing.expectEqual(Rect{ .x = 12, .y = 23, .w = 8, .h = 12 }, glyphs[3]);
+}
+
 test "a fragment's edges round from where they stand on the page, a half up" {
     const fragment: Fragment = .{ .box = 0, .rect = .{ .x = 3, .y = -6.5, .w = 10.5, .h = 21 } };
     // Above a paragraph on a whole pixel, the top at -6.5 goes up to -6,
