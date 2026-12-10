@@ -6,20 +6,37 @@
 //! The algorithms are the specification's, "Consume a stylesheet's
 //! contents", "Consume an at-rule", "Consume a qualified rule", "Consume a
 //! block's contents" and "Consume a declaration", as the current editor's
-//! draft has them with nesting. Where the specification recovers from a
-//! parse error and drops what it cannot read, this parser stops and
-//! reports it, since a sheet zui compiles must be valid CSS. It refuses
-//! too what the grammar of a rule refuses: a rule where its parent allows
-//! none, a block on `@import`, an `@import` after a style rule, a property
-//! CSS does not define. It refuses as well a sheet whose end cuts a rule,
-//! a block or a function off, which the draft closes without an error,
-//! since such a sheet is almost always cut short by mistake.
+//! draft has them with nesting.
+//!
+//! It parses in one of two ways. `parse` is strict: where the
+//! specification recovers from a parse error and drops what it cannot
+//! read, it stops and reports the error, since the author of a sheet that
+//! zui compiles can fix it. It refuses too what the grammar of a rule
+//! refuses: a rule where its parent allows none, a block on `@import`, an
+//! `@import` after a style rule, a property CSS does not define. It
+//! refuses as well a sheet whose end cuts a rule, a block or a function
+//! off, which the draft closes without an error, since such a sheet is
+//! almost always cut short by mistake.
+//!
+//! `parseRecovering` does what the specification does, for a sheet whose
+//! author is not the program's: a theme, a sheet from the web, a file
+//! half saved. It never fails. Each error drops the declaration, the rule
+//! or the at-rule the specification drops for it and is listed in
+//! `Storage.errors`, and the rest of the sheet is read as if what was
+//! dropped had never stood there. The end of the sheet closes what it cuts
+//! off. It runs the strict productions, so a sheet with no error is read
+//! by the same code either way: an error unwinds to the declaration or
+//! rule it is in, which is then read again from its first token by the
+//! specification's algorithm with nothing kept, `dropAtRule`,
+//! `dropQualifiedRule` and `dropDeclaration`. So recovery costs only where
+//! an error is.
 //!
 //! The shape follows `std/zig/Parse.zig`: a struct over a token stream,
-//! one method for each production, and a `fail` that records the first
-//! error. A declaration and a nested rule start alike, so a block's item is
-//! tried as a declaration first, from a mark the parser can go back to, as
-//! the specification says.
+//! one method for each production, a `fail` that records the error, and
+//! the errors of a tree that parsed with them kept beside it, as
+//! `Parse.errors` is. A declaration and a nested rule start alike, so a
+//! block's item is tried as a declaration first, from a mark the parser
+//! can go back to, as the specification says.
 
 const std = @import("std");
 const Diagnostics = @import("Diagnostics.zig");
@@ -41,12 +58,33 @@ pub const Storage = struct {
     rules: selector.Buffer(Sheet.Rule) = .{ .items = &.{} },
     declarations: selector.Buffer(Sheet.Declaration) = .{ .items = &.{} },
     selectors: selector.Buffer(selector.Part) = .{ .items = &.{} },
+    /// What `parseRecovering` dropped and why, in the sheet's order.
+    errors: selector.Buffer(Diagnostics.Error) = .{ .items = &.{} },
 };
 
+/// Parses `source` strictly: the first error fails the parse, and
+/// `diagnostics` says what and where it is.
 pub fn parse(source: [:0]const u8, storage: *Storage, diagnostics: ?*Diagnostics) Error!void {
     if (diagnostics) |d| d.* = .{ .source = source };
     var p: Parser = .{ .tokenizer = .init(source), .storage = storage, .diagnostics = diagnostics };
     try p.stylesheet();
+}
+
+/// Parses `source` with the error recovery of CSS Syntax Level 3: each
+/// error drops what the specification drops for it and is listed in
+/// `storage.errors`, and the parse reads on to the end of the sheet.
+pub fn parseRecovering(source: [:0]const u8, storage: *Storage) void {
+    // Where `fail` leaves an error for the production that drops for it.
+    var failure: Diagnostics = .{ .source = source };
+    var p: Parser = .{ .tokenizer = .init(source), .storage = storage, .diagnostics = &failure, .is_recovering = true };
+    p.stylesheet() catch unreachable;
+    // A drop is listed when what it drops ends, after the errors of the
+    // tokens inside it, so the list is nearly in the sheet's order, which
+    // an insertion sort finishes in about one pass.
+    const errors = &storage.errors;
+    if (errors.len > 1 and errors.len <= errors.items.len) {
+        std.sort.insertion(Diagnostics.Error, errors.items[0..errors.len], {}, Diagnostics.Error.isBefore);
+    }
 }
 
 /// What a block may hold, which follows from the rule it belongs to.
@@ -138,7 +176,7 @@ fn isAllowed(at: AtRule, context: Context) bool {
 
 /// The at-rule `raw` names, with a vendor's prefix on `@keyframes` and
 /// `@document` read through, or null when CSS defines none.
-fn lookupAtRule(raw: []const u8) ?AtRule {
+pub fn lookupAtRule(raw: []const u8) ?AtRule {
     // A slice, since in the compiler `raw[1..]` is an array of fixed length.
     var name: []const u8 = raw[1..];
     var vendor = false;
@@ -204,6 +242,23 @@ const Parser = struct {
     phase: Phase = .imports,
     /// The first `!` the current declaration's value holds.
     bang: ?Token = null,
+    /// Whether an error drops what the specification drops for it, where a
+    /// strict parse fails. `diagnostics` is then the parser's own, and
+    /// holds the error on its way to the production that drops for it.
+    is_recovering: bool = false,
+    /// Whether a `)`, a `]`, a bad string and a bad url are kept as the
+    /// tokens they are: in the prelude of an at-rule read with recovery,
+    /// whose own grammar decides what an odd token costs, as Media Queries
+    /// reads a query that holds one as `not all` and keeps the others of
+    /// its list (CSS Syntax Level 3, the note on preserved tokens in
+    /// section 5).
+    keeps_stray: bool = false,
+    /// One past the place of the last parse error of section 4 that
+    /// `takeProblem` listed, since a block's item read again as a rule
+    /// meets the same error again.
+    noted: u32 = 0,
+    /// Whether the end of the sheet inside a block is listed.
+    is_end_noted: bool = false,
 
     const Phase = enum { imports, namespaces, body };
 
@@ -214,6 +269,17 @@ const Parser = struct {
         declarations: u32,
     };
 
+    /// Where a rule starts, which `dropAtRule` and `dropQualifiedRule` go
+    /// back to.
+    const Start = struct {
+        byte: u32,
+        tokens: u32,
+        rules: u32,
+        declarations: u32,
+        selectors: u32,
+        phase: Phase,
+    };
+
     fn fail(p: *Parser, tag: Diagnostics.Tag, loc: Token.Loc) Error {
         if (p.diagnostics) |d| d.set(tag, loc);
         return error.ParseCss;
@@ -222,14 +288,53 @@ const Parser = struct {
     fn peek(p: *Parser) Error!Token {
         if (p.peeked == null) {
             p.peeked = p.tokenizer.next();
-            if (p.tokenizer.problem) |problem| {
-                const tag: Diagnostics.Tag = switch (problem.tag) {
-                    inline else => |t| @field(Diagnostics.Tag, @tagName(t)),
-                };
-                return p.fail(tag, .{ .start = problem.offset, .end = problem.offset + 1 });
-            }
+            if (p.tokenizer.problem) |problem| try p.takeProblem(problem);
         }
         return p.peeked.?;
+    }
+
+    /// A parse error of section 4 at the token just read. A strict parse
+    /// fails. With recovery the token stands as the specification makes
+    /// it. A bad string or a bad url fails what holds it once it is
+    /// consumed, so nothing is listed here for one. Every other error
+    /// drops nothing and is listed: the end of the sheet closed a comment,
+    /// a string, a url or an escape (sections 4.3.2, 4.3.5, 4.3.6 and
+    /// 4.3.7), or a `\` before a newline is a delimiter (section 4.3.1),
+    /// which the grammar of what holds it then decides.
+    fn takeProblem(p: *Parser, problem: tokenizer.Problem) Error!void {
+        @branchHint(.cold);
+        const tag: Diagnostics.Tag = switch (problem.tag) {
+            inline else => |t| @field(Diagnostics.Tag, @tagName(t)),
+        };
+        const end: u32 = @intCast(@min(@as(usize, problem.offset) + 1, p.tokenizer.buffer.len));
+        const loc: Token.Loc = .{ .start = @min(problem.offset, end), .end = end };
+        if (!p.is_recovering) return p.fail(tag, loc);
+        p.tokenizer.problem = null;
+        const token = p.peeked.?;
+        if (token.tag == .bad_string or token.tag == .bad_url) return;
+        if (problem.tag == .invalid_escape and token.tag == .delim) {
+            // The delimiter takes the newline after it into its bytes, so
+            // that a prelude or a value that ends with it, when its bytes
+            // are tokenized again, ends with the same delimiter and not
+            // with an escape that the end of the bytes closes. No grammar
+            // misses the newline, which is whitespace after a token that
+            // none of them takes.
+            p.peeked.?.loc.end += 1;
+            p.tokenizer.index += 1;
+        }
+        if (problem.offset < p.noted) return;
+        p.noted = problem.offset + 1;
+        _ = p.storage.errors.append(.{ .tag = tag, .dropped = .nothing, .loc = loc, .extent = loc });
+    }
+
+    /// Lists, once, that the sheet ends inside a block or a function,
+    /// which closes there and keeps what it holds (sections 5.5.4, 5.5.9
+    /// and 5.5.10).
+    fn noteEnd(p: *Parser, loc: Token.Loc) void {
+        @branchHint(.cold);
+        if (p.is_end_noted) return;
+        p.is_end_noted = true;
+        _ = p.storage.errors.append(.{ .tag = .eof_in_block, .dropped = .nothing, .loc = loc, .extent = loc });
     }
 
     /// Consumes the next token into the sheet's tokens, and returns its index.
@@ -259,6 +364,44 @@ const Parser = struct {
         return token.loc.slice(p.tokenizer.buffer);
     }
 
+    /// Where the rule that starts at `token`, the next one, starts.
+    fn startAt(p: *const Parser, token: Token) Start {
+        return .{
+            .byte = token.loc.start,
+            .tokens = p.storage.tokens.len,
+            .rules = p.storage.rules.len,
+            .declarations = p.storage.declarations.len,
+            .selectors = p.storage.selectors.len,
+            .phase = p.phase,
+        };
+    }
+
+    /// Goes back to `start`, with nothing kept of what was read since.
+    fn rewind(p: *Parser, start: Start) void {
+        p.tokenizer.index = start.byte;
+        p.tokenizer.has_unicode_ranges = false;
+        p.peeked = null;
+        p.keeps_stray = false;
+        p.storage.tokens.len = start.tokens;
+        p.storage.rules.len = start.rules;
+        p.storage.declarations.len = start.declarations;
+        p.storage.selectors.len = start.selectors;
+        p.phase = start.phase;
+    }
+
+    /// Where the next token starts, which is where what was read ends.
+    fn position(p: *Parser) u32 {
+        return (p.peek() catch unreachable).loc.start;
+    }
+
+    /// Lists the error that `fail` left, which dropped `dropped` from
+    /// `byte` to the next token.
+    fn listDrop(p: *Parser, dropped: Diagnostics.Error.Dropped, byte: u32) void {
+        const failure = p.diagnostics.?;
+        const end = @max(p.position(), byte);
+        _ = p.storage.errors.append(.{ .tag = failure.tag, .dropped = dropped, .loc = failure.loc, .extent = .{ .start = byte, .end = end } });
+    }
+
     /// Consume a stylesheet's contents, section 5.5.1.
     fn stylesheet(p: *Parser) Error!void {
         while (true) {
@@ -266,18 +409,25 @@ const Parser = struct {
             switch (token.tag) {
                 .whitespace, .cdo, .cdc => _ = try p.consume(),
                 .eof => return,
-                .at_keyword => try p.atRule(.top),
+                .at_keyword => {
+                    const start = p.startAt(token);
+                    p.atRule(.top) catch try p.dropAtRule(start, false);
+                },
                 else => {
+                    const start = p.startAt(token);
                     p.phase = .body;
-                    try p.qualifiedRule(.top);
+                    p.qualifiedRule(.top) catch {
+                        _ = try p.dropQualifiedRule(start, false, false);
+                    };
                 },
             }
         }
     }
 
     /// Consume a component value, section 5.5.8, with the block or function
-    /// it opens consumed whole. A `)` or `]` that closes nothing is an
-    /// error, since no grammar of CSS allows one.
+    /// it opens consumed whole. A `)` or `]` that closes nothing, a bad
+    /// string and a bad url are errors, since no selector and no value
+    /// holds one (section 7.2).
     fn componentValue(p: *Parser, span: *Span) Error!void {
         const token, const index = try p.consume();
         span.add(index, token);
@@ -286,13 +436,16 @@ const Parser = struct {
             .l_brace => .r_brace,
             .l_bracket => .r_bracket,
             .l_paren, .function => .r_paren,
-            .r_paren, .r_bracket => return p.fail(.unmatched_bracket, token.loc),
+            .r_paren, .r_bracket => return if (p.keeps_stray) {} else p.fail(.unmatched_bracket, token.loc),
+            .bad_string => return if (p.keeps_stray) {} else p.fail(.newline_in_string, token.loc),
+            .bad_url => return if (p.keeps_stray) {} else p.fail(.bad_url, token.loc),
             else => return,
         };
         try p.blockUntil(close, span);
     }
 
-    /// The rest of a simple block or a function, up to `close`.
+    /// The rest of a simple block or a function, up to `close`, sections
+    /// 5.5.9 and 5.5.10. With recovery the end of the sheet closes it.
     fn blockUntil(p: *Parser, close: Token.Tag, span: *Span) Error!void {
         while (true) {
             const token = try p.peek();
@@ -302,9 +455,130 @@ const Parser = struct {
                 return;
             }
             switch (token.tag) {
-                .eof => return p.fail(.eof_in_block, token.loc),
-                .r_brace => return p.fail(.unmatched_bracket, token.loc),
+                .eof => {
+                    if (!p.is_recovering) return p.fail(.eof_in_block, token.loc);
+                    return p.noteEnd(token.loc);
+                },
+                .r_brace => {
+                    if (!p.keeps_stray) return p.fail(.unmatched_bracket, token.loc);
+                    _, const index = try p.consume();
+                    span.add(index, token);
+                },
                 else => try p.componentValue(span),
+            }
+        }
+    }
+
+    /// Reads past a component value with nothing kept but its tokens:
+    /// section 5.5.8 with every token allowed, as the specification
+    /// consumes what it then drops. Only its own closing token or the end
+    /// of the sheet ends a block or a function.
+    fn skipComponentValue(p: *Parser) void {
+        const token, _ = p.consume() catch unreachable;
+        const close: Token.Tag = switch (token.tag) {
+            .l_brace => .r_brace,
+            .l_bracket => .r_bracket,
+            .l_paren, .function => .r_paren,
+            else => return,
+        };
+        while (true) {
+            const next = p.peek() catch unreachable;
+            if (next.tag == .eof) return;
+            if (next.tag == close) {
+                _ = p.consume() catch unreachable;
+                return;
+            }
+            p.skipComponentValue();
+        }
+    }
+
+    /// Drops the at-rule that started at `start` and failed, when the
+    /// parse recovers: reads it again by section 5.5.2 with nothing kept,
+    /// to the `;` or the end of the sheet that ends it, the `}` around a
+    /// nested one, or through its block. A strict parse fails.
+    fn dropAtRule(p: *Parser, start: Start, nested: bool) Error!void {
+        @branchHint(.cold);
+        if (!p.is_recovering) return error.ParseCss;
+        p.rewind(start);
+        _ = p.consume() catch unreachable;
+        while (true) {
+            const token = p.peek() catch unreachable;
+            switch (token.tag) {
+                .eof => break,
+                .semicolon => {
+                    _ = p.consume() catch unreachable;
+                    break;
+                },
+                .r_brace => if (nested) break else p.skipComponentValue(),
+                .l_brace => {
+                    p.skipComponentValue();
+                    break;
+                },
+                else => p.skipComponentValue(),
+            }
+        }
+        p.listDrop(.at_rule, start.byte);
+    }
+
+    /// Drops the qualified rule that started at `start` and failed, when
+    /// the parse recovers: reads it again by section 5.5.3 with nothing
+    /// kept. A nested one ends before the `;` or the `}` that stops its
+    /// prelude, and one whose prelude starts as a custom property's
+    /// declaration does is read to the end of that declaration. Returns
+    /// whether it had a block, which makes it the specification's "invalid
+    /// rule error", after which a block's declarations start a new run.
+    /// What ends with no block where declarations may stand is listed as a
+    /// declaration, since section 5.5.5 reads a declaration CSS refuses
+    /// again as such a rule. A strict parse fails.
+    fn dropQualifiedRule(p: *Parser, start: Start, nested: bool, in_declarations: bool) Error!bool {
+        @branchHint(.cold);
+        if (!p.is_recovering) return error.ParseCss;
+        p.rewind(start);
+        var solids: [2]?Token = .{ null, null };
+        const has_block = while (true) {
+            const token = p.peek() catch unreachable;
+            switch (token.tag) {
+                .eof => break false,
+                .semicolon => if (nested) break false,
+                .r_brace => if (nested) break false,
+                .l_brace => {
+                    const is_custom = if (solids[0]) |first| if (solids[1]) |second|
+                        first.tag == .ident and std.mem.startsWith(u8, p.text(first), "--") and second.tag == .colon
+                    else
+                        false else false;
+                    if (is_custom and nested) {
+                        p.skipDeclaration();
+                        break false;
+                    }
+                    p.skipComponentValue();
+                    break !is_custom;
+                },
+                else => {},
+            }
+            if (token.tag != .whitespace) {
+                if (solids[0] == null) {
+                    solids[0] = token;
+                } else if (solids[1] == null) solids[1] = token;
+            }
+            p.skipComponentValue();
+        };
+        p.listDrop(if (in_declarations and !has_block) .declaration else .rule, start.byte);
+        return has_block;
+    }
+
+    /// Consume the remnants of a bad declaration nested in a block,
+    /// section 5.5.6: to the `;`, which it takes, or to the `}` or the end
+    /// of the sheet that ends the block.
+    fn skipDeclaration(p: *Parser) void {
+        while (true) {
+            const token = p.peek() catch unreachable;
+            switch (token.tag) {
+                .eof, .r_brace => return,
+                .semicolon => {
+                    _ = p.consume() catch unreachable;
+                    return;
+                },
+                else => p.skipComponentValue(),
             }
         }
     }
@@ -327,6 +601,9 @@ const Parser = struct {
         const rule_index = p.storage.rules.append(.{ .kind = .at, .end = 0, .prelude = .empty, .at = at, .name = name_index });
         var prelude: Span = .{};
         const nested = context != .top;
+        // Media Queries Level 4, section 3.2, reads a query it cannot read
+        // as `not all` and keeps the others of its list.
+        p.keeps_stray = p.is_recovering and at == .media;
         const has_block = while (true) {
             const token = try p.peek();
             switch (token.tag) {
@@ -334,12 +611,15 @@ const Parser = struct {
                     _ = try p.consume();
                     break false;
                 },
-                .eof => return p.fail(.eof_in_prelude, token.loc),
+                // With recovery the end of the sheet ends the rule as a
+                // `;` does.
+                .eof => if (p.is_recovering) break false else return p.fail(.eof_in_prelude, token.loc),
                 .r_brace => if (nested) break false else return p.fail(.unexpected_r_brace, token.loc),
                 .l_brace => break true,
                 else => try p.componentValue(&prelude),
             }
         };
+        p.keeps_stray = false;
         const rule_info = info(at, context);
         if (has_block and rule_info.form == .statement) return p.fail(.unexpected_block, name_token.loc);
         if (!has_block and rule_info.form == .block) return p.fail(.missing_block, name_token.loc);
@@ -359,7 +639,7 @@ const Parser = struct {
                 while (true) {
                     const token = try p.peek();
                     if (token.tag == .r_brace or token.tag == .eof) break;
-                    try p.componentValue(&ignored);
+                    if (p.is_recovering) p.skipComponentValue() else try p.componentValue(&ignored);
                 }
             }
             block = .{ .start = block_start, .end = p.storage.tokens.len };
@@ -399,9 +679,14 @@ const Parser = struct {
         if (name.loc.start == 0 and !isUtf8Label(label)) return p.fail(.invalid_prelude, label_token.loc);
     }
 
+    /// The `}` of a block. With recovery the end of the sheet closes the
+    /// block, section 5.5.4.
     fn closeBlock(p: *Parser) Error!void {
         const token = try p.peek();
-        if (token.tag != .r_brace) return p.fail(.eof_in_block, token.loc);
+        if (token.tag != .r_brace) {
+            if (!p.is_recovering) return p.fail(.eof_in_block, token.loc);
+            return p.noteEnd(token.loc);
+        }
         _ = try p.consume();
     }
 
@@ -563,25 +848,71 @@ const Parser = struct {
                 },
                 .eof, .r_brace => break,
                 .at_keyword => {
+                    const own_before = own;
+                    const is_empty = p.storage.declarations.len == run_start;
                     p.closeRun(&own, run_start);
-                    try p.atRule(context);
+                    const start = p.startAt(token);
+                    p.atRule(context) catch {
+                        try p.dropAtRule(start, true);
+                        // A run with no declaration does not end at a
+                        // rule that leaves nothing behind.
+                        if (is_empty) own = own_before;
+                    };
                     run_start = p.storage.declarations.len;
                     continue;
                 },
                 else => {},
             }
-            if (context.allowsDeclarations()) {
+            const in_declarations = context.allowsDeclarations();
+            if (in_declarations) {
                 const m = p.mark();
-                if (try p.declaration(owner)) continue;
-                p.restore(m);
+                if (p.declaration(owner)) |is_declaration| {
+                    if (is_declaration) continue;
+                    p.restore(m);
+                } else |_| {
+                    // Section 5.5.5 reads what is no valid declaration
+                    // again as a qualified rule that stops at a `;`, so
+                    // a declaration CSS refuses costs its own tokens and
+                    // nothing else of its block.
+                    p.restore(m);
+                    const had_block = try p.dropQualifiedRule(p.startAt(token), true, true);
+                    if (had_block and context == .style) p.endRun(&own, &run_start);
+                    continue;
+                }
             }
-            if (!context.allowsQualifiedRules()) return p.fail(.invalid_block_item, token.loc);
+            const start = p.startAt(token);
+            if (!context.allowsQualifiedRules()) {
+                // A rule where the block's grammar allows none, which
+                // section 7.1 makes invalid. With recovery it is read as
+                // a rule and dropped.
+                if (!p.is_recovering) return p.fail(.invalid_block_item, token.loc);
+                p.diagnostics.?.set(.invalid_block_item, token.loc);
+                _ = try p.dropQualifiedRule(start, true, true);
+                continue;
+            }
+            const own_before = own;
             p.closeRun(&own, run_start);
-            try p.qualifiedRule(context);
-            run_start = p.storage.declarations.len;
+            if (p.qualifiedRule(context)) |_| {
+                run_start = p.storage.declarations.len;
+            } else |_| {
+                // Going back to `start` undoes the run that was closed for
+                // the rule. Only a rule that had a block ends the run.
+                own = own_before;
+                const had_block = try p.dropQualifiedRule(start, true, in_declarations);
+                if (had_block and context == .style) p.endRun(&own, &run_start);
+            }
         }
         p.closeRun(&own, run_start);
         return own.?;
+    }
+
+    /// Ends a run of declarations at a rule that was dropped with its
+    /// block, the "invalid rule error" of section 5.5.5, which ends a run
+    /// only when the run holds a declaration.
+    fn endRun(p: *Parser, own: *?Range, run_start: *u32) void {
+        if (p.storage.declarations.len == run_start.*) return;
+        p.closeRun(own, run_start.*);
+        run_start.* = p.storage.declarations.len;
     }
 
     /// Ends a run of declarations at a rule inside the block, or at its end.

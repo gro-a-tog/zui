@@ -33,6 +33,9 @@ const look = struct {
     const failed: Color = .rgb(0xf28b82);
 };
 
+/// How many errors of the sheet the panel lists before it counts the rest.
+const max_errors = 12;
+
 /// The view, which keeps nothing of its own: what it shows is the
 /// session's.
 pub const Panel = struct {
@@ -47,11 +50,15 @@ pub const Panel = struct {
         ui.write("zui inspector", .{ .size = 15, .color = look.heading });
         ui.write("F12 picks  ·  shift+F12 outlines every box", .{ .size = 11, .color = look.muted });
         if (session.sheet) |*file| {
-            if (file.failure) |*failure| {
-                ui.print("{s}:{f}; the last good sheet stays", .{ file.name(), failure }, .{ .color = look.failed, .width = .fill, .wrap = .words });
-            } else if (file.reloads > 1) {
-                ui.print("{s}: read {d} times", .{ file.name(), file.reloads }, .{ .size = 11, .color = look.muted });
+            if (file.reloads > 1) ui.print("{s}: read {d} times", .{ file.name(), file.reloads }, .{ .size = 11, .color = look.muted });
+            // Each error of the sheet, with what the window dropped for it
+            // and went on without.
+            const found = file.diagnose();
+            const shown = @min(file.errors.len, max_errors);
+            for (file.errors[0..shown]) |err| {
+                ui.print("{s}:{f}", .{ file.name(), found.fmt(err) }, .{ .color = look.failed, .width = .fill, .wrap = .words });
             }
+            if (file.errors.len > shown) ui.print("and {d} more", .{file.errors.len - shown}, .{ .color = look.failed });
         }
         const core = session.target;
         const which = session.selected orelse session.hovered orelse {

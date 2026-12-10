@@ -1260,6 +1260,18 @@ pub fn sheet(comptime source: [:0]const u8) Compiled {
     return comptime compileIn(Sheet.parseComptime(source), .{});
 }
 
+/// Parses `source` and compiles its classes, in the compiler, as `sheet`
+/// does, but with the error recovery of CSS Syntax Level 3, for a sheet
+/// the program's author did not write, such as a theme taken from
+/// elsewhere. No error fails the build: an error drops the declaration or
+/// the rule that CSS drops for it, and the result's `sheet.errors` lists
+/// each one, which `sheet.diagnose()` formats, for the program to log, to
+/// test, or to refuse with `@compileError`. A declaration that parsed and
+/// that zui does not map is in `unmapped`, as `sheet` lists it.
+pub fn sheetRecovering(comptime source: [:0]const u8) Compiled {
+    return comptime compileIn(Sheet.parseComptimeRecovering(source), .{});
+}
+
 /// Compiles the classes of `parsed_sheet` in the compiler, with the
 /// `@media` rules that `outcome` says hold read as if their rules stood in
 /// their place.

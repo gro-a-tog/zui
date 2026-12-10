@@ -32,10 +32,10 @@ pub fn main(init: std.process.Init) !void {
     });
     const window = try app.openWindow(Article, .{}, .{ .title = "First lines and letters" });
     var diagnostics: zui.css.Diagnostics = .{};
-    window.content.setSheet(sheet, &diagnostics) catch |err| switch (err) {
-        error.ParseCss => std.process.fatal("examples/article.css: {f}", .{diagnostics}),
-        error.OutOfMemory => return err,
-    };
+    try window.content.setSheet(sheet, &diagnostics);
+    // An error in the sheet drops what CSS drops for it, and the rest styles
+    // the window.
+    for (diagnostics.errors) |dropped| std.log.warn("examples/article.css:{f}", .{diagnostics.fmt(dropped)});
     try app.run();
 }
 

@@ -30,10 +30,10 @@ pub fn main(init: std.process.Init) !void {
     defer std.log.info("the first list ran its body {d} times, the second {d} times", .{ renders[0], renders[1] });
     const window = try app.openWindow(Page, .{ .renders = &renders }, .{ .title = "Numbered lists" });
     var diagnostics: zui.css.Diagnostics = .{};
-    window.content.setSheet(sheet, &diagnostics) catch |err| switch (err) {
-        error.ParseCss => std.process.fatal("examples/lists.css: {f}", .{diagnostics}),
-        error.OutOfMemory => return err,
-    };
+    try window.content.setSheet(sheet, &diagnostics);
+    // An error in the sheet drops what CSS drops for it, and the rest styles
+    // the window.
+    for (diagnostics.errors) |dropped| std.log.warn("examples/lists.css:{f}", .{diagnostics.fmt(dropped)});
     try app.run();
 }
 

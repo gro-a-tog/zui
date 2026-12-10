@@ -44,10 +44,10 @@ pub fn main(init: std.process.Init) !void {
     });
     const window = try app.openWindow(Studies, .{}, .{ .title = "Motion", .size = .{ .w = 880, .h = 600 }, .filters = &filters });
     var diagnostics: zui.css.Diagnostics = .{};
-    window.content.setSheet(@embedFile("motion.css"), &diagnostics) catch |err| switch (err) {
-        error.ParseCss => std.process.fatal("examples/motion.css: {f}", .{diagnostics}),
-        error.OutOfMemory => return err,
-    };
+    try window.content.setSheet(@embedFile("motion.css"), &diagnostics);
+    // An error in the sheet drops what CSS drops for it, and the rest styles
+    // the window.
+    for (diagnostics.errors) |dropped| std.log.warn("examples/motion.css:{f}", .{diagnostics.fmt(dropped)});
     if (is_reduced) window.content.setPreferences(.{ .is_motion_reduced = true });
     try app.run();
 }

@@ -68,10 +68,10 @@ pub fn main(init: std.process.Init) !void {
     const window = try app.openWindow(NotesApp, .{ .notes = &notes, .gpa = init.gpa }, .{ .title = "Notes", .size = window_size, .keymap = &keymap });
     zui.trace.mark("window-open");
     var diagnostics: zui.css.Diagnostics = .{};
-    window.content.setSheet(sheet, &diagnostics) catch |err| switch (err) {
-        error.ParseCss => std.process.fatal("examples/notes.css: {f}", .{diagnostics}),
-        error.OutOfMemory => return err,
-    };
+    try window.content.setSheet(sheet, &diagnostics);
+    // An error in the sheet drops what CSS drops for it, and the rest styles
+    // the window.
+    for (diagnostics.errors) |dropped| std.log.warn("examples/notes.css:{f}", .{diagnostics.fmt(dropped)});
     zui.trace.mark("sheet-set");
     // With ZUI_INSPECT set, an inspector reads the sheet from its file, run
     // from the repository's root, and again whenever the file changes.

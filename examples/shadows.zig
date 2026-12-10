@@ -35,10 +35,10 @@ pub fn main(init: std.process.Init) !void {
     const window = try app.openWindow(Page, .{ .picture = &picture }, .{ .title = "Shadows", .size = .{ .w = 560, .h = 380 } });
     picture = try window.content.loadImage(.cwd(), "examples/images.png");
     var diagnostics: zui.css.Diagnostics = .{};
-    window.content.setSheet(@embedFile("shadows.css"), &diagnostics) catch |err| switch (err) {
-        error.ParseCss => std.process.fatal("examples/shadows.css: {f}", .{diagnostics}),
-        error.OutOfMemory => return err,
-    };
+    try window.content.setSheet(@embedFile("shadows.css"), &diagnostics);
+    // An error in the sheet drops what CSS drops for it, and the rest styles
+    // the window.
+    for (diagnostics.errors) |dropped| std.log.warn("examples/shadows.css:{f}", .{diagnostics.fmt(dropped)});
     try app.run();
 }
 

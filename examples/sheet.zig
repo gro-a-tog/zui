@@ -3,8 +3,9 @@
 //! quarter of a second it looks at when the file last changed, and when it
 //! did, it reads the file again and gives the window the new sheet, which
 //! restyles every view, lays out and paints what changed, and runs no body.
-//! A sheet that is not valid CSS is logged with its line and column, and the
-//! window keeps the sheet it had. The view declares only classes, ids and
+//! An error in the sheet drops the declaration or the rule that CSS drops for
+//! it, which is logged with its line and column, and the rest of the sheet
+//! styles the window. The view declares only classes, ids and
 //! texts, so everything the window shows past the texts' sizes comes from
 //! the sheet.
 //!
@@ -49,13 +50,12 @@ pub fn main(init: std.process.Init) !void {
         if (try watched.read(init.gpa, init.io)) |source| {
             defer init.gpa.free(source);
             var diagnostics: zui.css.Diagnostics = .{};
-            if (window.content.setSheet(source, &diagnostics)) {
-                sheets += 1;
-                std.log.info("read {s}, after {d} frames and {d} bodies rendered", .{ path, app.stats.frames, app.stats.views_rendered });
-            } else |err| switch (err) {
-                error.ParseCss => std.log.err("{s}: {f}", .{ path, diagnostics }),
-                error.OutOfMemory => return err,
-            }
+            try window.content.setSheet(source, &diagnostics);
+            sheets += 1;
+            std.log.info("read {s}, after {d} frames and {d} bodies rendered", .{ path, app.stats.frames, app.stats.views_rendered });
+            // An error drops what CSS drops for it, and the rest of the
+            // sheet styles the window.
+            for (diagnostics.errors) |dropped| std.log.warn("{s}:{f}", .{ path, diagnostics.fmt(dropped) });
         }
         try app.poll(.{ .duration = .{ .raw = .fromMilliseconds(250), .clock = .awake } });
     }

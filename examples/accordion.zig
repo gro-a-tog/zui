@@ -28,10 +28,10 @@ pub fn main(init: std.process.Init) !void {
     });
     const window = try app.openWindow(Accordion, .{}, .{ .title = "Accordion", .size = .{ .w = 520, .h = 460 } });
     var diagnostics: zui.css.Diagnostics = .{};
-    window.content.setSheet(@embedFile("accordion.css"), &diagnostics) catch |err| switch (err) {
-        error.ParseCss => std.process.fatal("examples/accordion.css: {f}", .{diagnostics}),
-        error.OutOfMemory => return err,
-    };
+    try window.content.setSheet(@embedFile("accordion.css"), &diagnostics);
+    // An error in the sheet drops what CSS drops for it, and the rest styles
+    // the window.
+    for (diagnostics.errors) |dropped| std.log.warn("examples/accordion.css:{f}", .{diagnostics.fmt(dropped)});
     try app.run();
 }
 

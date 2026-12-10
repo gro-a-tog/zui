@@ -192,6 +192,12 @@ sets: std.EnumSet(Style.Property) = .empty,
 features: std.EnumSet(Feature) = .empty,
 /// The declarations that apply nothing, in the sheet's order.
 skipped: []const Skipped,
+/// Every error of the sheet, in its order: what the parse dropped
+/// (`Sheet.errors`), and each declaration of `skipped` whose property zui
+/// maps no field from or whose value it cannot read, which applies
+/// nothing, as CSS drops a declaration it does not know (CSS Syntax Level
+/// 3, section 8.1). Empty, and nothing allocated, for a sheet with none.
+errors: []const Diagnostics.Error = &.{},
 /// For each rule of the sheet, the place of its layer in the layer order:
 /// the larger, the later. Declarations in no layer take the largest.
 layers: []u32,
@@ -678,11 +684,14 @@ pub const Skipped = struct {
 
 /// Parses `source`, files its rules and reads its declarations into
 /// `rules`, which must stay where it is until `deinit`. Keeps a copy of
-/// `source`. On `error.ParseCss`, `diagnostics` says why.
-pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) (Allocator.Error || Sheet.Error)!void {
+/// `source`. The sheet is read with the error recovery of CSS Syntax
+/// Level 3, so only memory fails it: what holds an error is dropped, the
+/// rest applies, and `diagnostics` is given `errors` and the copy of the
+/// source they are in, which stay while `rules` does.
+pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Allocator.Error!void {
     const copy = try gpa.dupeSentinel(u8, source, 0);
     errdefer gpa.free(copy);
-    var sheet = try Sheet.parse(gpa, copy, diagnostics);
+    var sheet = try Sheet.parseRecovering(gpa, copy);
     errdefer sheet.deinit(gpa);
     rules.* = .{
         .source = copy,
@@ -759,6 +768,9 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     errdefer gpa.free(rules.container_applications);
     rules.custom_applications = try builder.customs.toOwnedSlice(gpa);
     errdefer gpa.free(rules.custom_applications);
+    rules.errors = try listErrors(gpa, &rules.sheet, builder.skipped.items);
+    errdefer gpa.free(rules.errors);
+    if (diagnostics) |d| d.* = .{ .source = rules.source, .errors = rules.errors };
     rules.skipped = try builder.skipped.toOwnedSlice(gpa);
     rules.has_pictures = hasPictures(rules.values, rules.contextual);
     for (rules.applications) |application| rules.sets.insert(application.property);
@@ -769,6 +781,52 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
+}
+
+/// The errors of `sheet` in its order, as `Rules.errors` holds them: those
+/// of the parse, and one for each declaration of `skipped` that zui maps
+/// no field from or cannot read the value of. A declaration that another
+/// part of zui reads from the sheet itself is no error.
+fn listErrors(gpa: Allocator, sheet: *const Sheet, skipped: []const Skipped) Allocator.Error![]const Diagnostics.Error {
+    var count: usize = sheet.errors.len;
+    for (skipped) |one| count += @intFromBool(errorOf(sheet, one) != null);
+    if (count == 0) return &.{};
+    const errors = try gpa.alloc(Diagnostics.Error, count);
+    @memcpy(errors[0..sheet.errors.len], sheet.errors);
+    var len = sheet.errors.len;
+    for (skipped) |one| {
+        const err = errorOf(sheet, one) orelse continue;
+        errors[len] = err;
+        len += 1;
+    }
+    std.mem.sort(Diagnostics.Error, errors, {}, Diagnostics.Error.isBefore);
+    return errors;
+}
+
+/// The error a skipped declaration is, or null for one skipped for
+/// another reason than its property or its value.
+fn errorOf(sheet: *const Sheet, skipped: Skipped) ?Diagnostics.Error {
+    const declaration = sheet.declarations[skipped.declaration];
+    const tag: Diagnostics.Tag = switch (skipped.reason) {
+        .property => if (isReadElsewhere(declaration.property)) return null else .unmapped_property,
+        .value => .unmapped_value,
+        .context, .custom, .condition, .starting => return null,
+    };
+    const name = sheet.tokens[declaration.name].loc;
+    const end = if (declaration.value.len() == 0) name.end else sheet.tokens[declaration.value.end - 1].loc.end;
+    return .{ .tag = tag, .dropped = .declaration, .loc = name, .extent = .{ .start = name.start, .end = end } };
+}
+
+/// Whether another part of zui reads `property` from the sheet itself,
+/// though the cascade maps no field from it: the transitions and
+/// animations that `Motions` reads, the content and quotes that
+/// `Generated` reads, and the counters and markers that `Counters` reads.
+fn isReadElsewhere(property: properties.Name) bool {
+    const name = property.text() orelse return false;
+    for ([_][]const u8{ "transition", "animation", "counter-", "list-style" }) |prefix| {
+        if (std.mem.startsWith(u8, name, prefix)) return true;
+    }
+    return std.mem.eql(u8, name, "content") or std.mem.eql(u8, name, "quotes");
 }
 
 /// Marks the clamp of each important declaration of `line-clamp` in
@@ -1097,6 +1155,7 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     rules.images.deinit(gpa);
     rules.moving.deinit(gpa);
     if (rules.one_class) |*one| one.deinit(gpa);
+    gpa.free(rules.errors);
     gpa.free(rules.ranks);
     gpa.free(rules.runs);
     gpa.free(rules.applications);

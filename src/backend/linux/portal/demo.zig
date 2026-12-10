@@ -76,10 +76,10 @@ fn style(window: *zui.App(Native).Window, accent: ?zui.geometry.Color) !void {
     var w: std.Io.Writer = .fixed(&buffer);
     try w.print("{f}{s}", .{ zui.theme.Schemes.default.withAccent(accent), rules });
     var diagnostics: zui.css.Diagnostics = .{};
-    window.content.setSheet(w.buffered(), &diagnostics) catch |err| switch (err) {
-        error.ParseCss => std.process.fatal("the demo's sheet: {f}", .{diagnostics}),
-        error.OutOfMemory => return err,
-    };
+    try window.content.setSheet(w.buffered(), &diagnostics);
+    // An error in the sheet drops what CSS drops for it, and the rest styles
+    // the window.
+    for (diagnostics.errors) |dropped| std.log.warn("the demo's sheet:{f}", .{diagnostics.fmt(dropped)});
 }
 
 fn classes(comptime names: []const []const u8) []const zui.Tape.Class {

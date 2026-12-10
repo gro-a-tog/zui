@@ -41,10 +41,10 @@ pub fn main(init: std.process.Init) !void {
     });
     const window = try app.openWindow(Page, .{ .form = &form, .gpa = init.gpa }, .{ .title = "Form", .size = .{ .w = 360, .h = 200 }, .keymap = &keymap });
     var diagnostics: zui.css.Diagnostics = .{};
-    window.content.setSheet(sheet, &diagnostics) catch |err| switch (err) {
-        error.ParseCss => std.process.fatal("the sheet of examples/form.zig: {f}", .{diagnostics}),
-        error.OutOfMemory => return err,
-    };
+    try window.content.setSheet(sheet, &diagnostics);
+    // An error in the sheet drops what CSS drops for it, and the rest styles
+    // the window.
+    for (diagnostics.errors) |dropped| std.log.warn("the sheet of examples/form.zig:{f}", .{diagnostics.fmt(dropped)});
     try app.run();
 }
 
