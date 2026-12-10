@@ -2097,6 +2097,9 @@ const Builder = struct {
             setLonghand(entry, .scrollbar_color, values.scrollbarColor() orelse return false, values.declaration);
         } else if (eql(u8, property, "scrollbar-gutter")) {
             setLonghand(entry, .scrollbar_gutter, values.scrollbarGutter() orelse return false, values.declaration);
+        } else if (eql(u8, property, "font")) {
+            // Last, so that no other property compares its name with it.
+            return applyFontShorthand(entry, values);
         } else unreachable;
         return true;
     }
@@ -2414,8 +2417,6 @@ const Builder = struct {
             setLonghand(entry, .text_transform, values.textTransform() orelse return false, at);
         } else if (eql(u8, property, "font-family")) {
             setLonghand(entry, .font_family, values.fontFamily() orelse return false, at);
-        } else if (eql(u8, property, "font")) {
-            return applyFontShorthand(entry, values);
         } else if (applyFont(entry, property, values)) |done| {
             return done;
         } else if (applyWrap(entry, property, values)) |done| {
@@ -3297,8 +3298,7 @@ const Builder = struct {
 
     /// Whether the declaration of `p` is of `font`.
     fn isFont(b: *const Builder, p: Pending) bool {
-        const name = b.sheet.declarations[p.declaration].property.text() orelse return false;
-        return std.mem.eql(u8, name, "font");
+        return b.sheet.declarations[p.declaration].property == comptime properties.lookup("font").?;
     }
 
     /// Whether the declaration of `p`, of the property `name`, sets what a

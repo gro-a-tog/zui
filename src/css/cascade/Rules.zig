@@ -1969,6 +1969,15 @@ const Builder = struct {
         return true;
     }
 
+    /// Whether `property`, a part of a shorthand of `parts` longhands whose
+    /// class waits for what only the element knows, for `reason`, needs
+    /// nothing of the element in its own value `tokens`, so that it takes
+    /// what the class read, as the weight of `font: bold larger serif`
+    /// does while the size waits.
+    fn isOwnPart(b: *const Builder, reason: ?Skipped.Reason, parts: usize, tokens: []const Token, property: Style.Property) bool {
+        return reason == .context and parts > 1 and needsOf(tokens, b.sheet.source, property).count() == 0;
+    }
+
     /// `writeClass` with the tokens `value` for the declaration's value.
     fn writeClassOf(b: *Builder, d: Sheet.Declaration, value: Sheet.Range, probe: ?query.Units.Basis, text: *std.Io.Writer, classes_len: *u32) Allocator.Error!u32 {
         const class = classes_len.*;
@@ -2011,12 +2020,7 @@ const Builder = struct {
                     var applied = false;
                     const longhands = Style.propertiesOf(name);
                     for (longhands) |property| {
-                        // A part of a shorthand whose own value needs
-                        // nothing of the element takes what the class read
-                        // while another part waits, as the weight of
-                        // `font: bold larger serif` does.
-                        const is_own_part = reasons[class] == .context and longhands.len > 1 and needsOf(tokens, b.sheet.source, property).count() == 0;
-                        if (read) |named| if (valueOf(property, named)) |value| if (reasons[class] == null or isLonghand(property) or is_own_part) {
+                        if (read) |named| if (valueOf(property, named)) |value| if (reasons[class] == null or isLonghand(property) or b.isOwnPart(reasons[class], longhands.len, tokens, property)) {
                             try b.add(property, declaration.important, order, value);
                             applied = true;
                             continue;

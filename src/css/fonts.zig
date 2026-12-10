@@ -16,6 +16,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const text = @import("../text.zig");
 const Sheet = @import("Sheet.zig");
+const properties = @import("properties.zig");
 const tokenizer = @import("tokenizer.zig");
 const Token = tokenizer.Token;
 const Features = text.Features;
@@ -897,10 +898,11 @@ pub fn find(sheet: *const Sheet, found: *Found) Allocator.Error!void {
         };
         for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |declaration| {
             var value: Reader = .{ .tokens = sheet.tokens, .source = sheet.source, .index = declaration.value.start, .end = declaration.value.end };
-            const property = sheet.propertyName(declaration);
-            if (!tokenizer.eqlKeyword(property, "font-family")) {
-                if (!tokenizer.eqlKeyword(property, "font")) {
-                    try findFeatures(arena, property, value, &found.feature_lists);
+            // The parser named each property, so a sheet of no font pays
+            // no comparison of names here.
+            if (declaration.property != comptime properties.lookup("font-family").?) {
+                if (declaration.property != comptime properties.lookup("font").?) {
+                    try findFeatures(arena, sheet.propertyName(declaration), value, &found.feature_lists);
                     continue;
                 }
                 // The families of `font` follow its other parts, and a
