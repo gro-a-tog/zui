@@ -28,7 +28,9 @@
 //! - A text of white space alone between blocks makes no box, and neither
 //!   does one in a flex, grid or table container, as CSS has it, but such
 //!   a text is not declared at all, so `:empty` reads the element as empty.
-//! - A `br` is an element that holds a preserved line break.
+//! - A `br` is an element that holds a preserved line break, in its
+//!   parent's font and line height, which `ua.css` gives it, so that it
+//!   makes its line no taller, as a `br` of HTML does not.
 //! - The root element fills the window's width whatever width a sheet
 //!   gives it, since no value of a sheet gives a window's first element
 //!   the width CSS's initial containing block gives the root.

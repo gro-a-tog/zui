@@ -237,8 +237,8 @@ resolver: Resolver = .{},
 /// The root's font size and line height, which `rem` and `rlh` measure,
 /// from its last restyle.
 root_font: style.Inherited.Resolved = .{},
-/// The proportions of the fonts other than the window's own that `cap`
-/// and `lh` measured.
+/// The proportions of the fonts other than the window's own that `cap`,
+/// `ch` and `lh` measured.
 fonts: Fonts = .{},
 /// Room for the custom properties the element being restyled declares,
 /// and the rank of each.
@@ -3172,7 +3172,8 @@ fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: 
 /// `text-align` it inherits. Behind one pointer of `Parent`, so that the
 /// cascade of an element that asks none of it tests one pointer.
 /// The proportions of each font other than the window's own that an
-/// element's `cap` or `lh` measured, which the text stack alone can give.
+/// element's `cap`, `ch` or `lh` measured, which the text stack alone can
+/// give.
 /// A restyle that meets a font this does not hold adds it and measures
 /// the window's font meanwhile, and `Window.update` measures what it added
 /// with the text stack before layout and restyles again, with no body.
@@ -3479,10 +3480,10 @@ pub const Parent = struct {
 /// The metrics of a font of `size` and `line_height`, 0 for what its
 /// metrics give and a number as `style.line_height` holds one, with the fallbacks css-values-4 §font-relative-lengths
 /// gives for what the cascade cannot know of a font: an x-height of half
-/// an em, a "0" half an em wide and a "水" an em wide. The height of the
-/// capitals and the line height of `normal` are those `proportions`, the
-/// window's font's, give at `size`, and without them `cap` waits, and so
-/// does `lh` for a line height of `normal`.
+/// an em and a "水" an em wide. The height of the capitals, the advance of
+/// "0" and the line height of `normal` are those `proportions`, the
+/// font's, give at `size`. Without them `cap` waits, and so does `lh` for
+/// a line height of `normal`, and a "0" is half an em wide.
 fn fontOf(size: f32, line_height: f32, proportions: ?css_values.Proportions) css_values.Font {
     const distance = style.line_height.of(line_height, size);
     const font = proportions orelse return .{
@@ -3496,7 +3497,7 @@ fn fontOf(size: f32, line_height: f32, proportions: ?css_values.Proportions) css
         .size = size,
         .x_height = size / 2,
         .cap_height = font.cap_height * size,
-        .zero_advance = size / 2,
+        .zero_advance = font.zero_advance * size,
         .water_advance = size,
         .line_height = if (distance > 0) distance else font.normalLineHeight(size),
     };

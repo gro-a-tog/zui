@@ -1,0 +1,38 @@
+# Tests that tests/wpt/passes.txt once recorded and that zui no longer passes, each under what it waits for. The owner parked them on 2026-12-10, when the `font` shorthand landed: until then zui ignored `font`, so each of these drew its test and its reference alike. `zig build wpt -Dwpt-gains` records one again once it passes, and `lint/checks/wpt-waiting.sh` then asks for its line here to go.
+
+# Waits for `text-box-trim` and `text-box-edge` (css-inline-3 §6).
+css/css-inline/text-box-trim/text-box-trim-float-start-001.html
+css/css-inline/text-box-trim/text-box-trim-half-leading-block-box-003.html
+css/css-inline/text-box-trim/text-box-trim-height-001.html
+css/css-inline/text-box-trim/text-box-trim-not-ignore-nested-text-box-edge.html
+css/css-inline/text-box-trim/text-box-trim-text-emphasis-001.html
+
+# Waits for the shadow of an inline box broken across lines to be drawn as for the unbroken box and sliced (css-break-3 §5.4).
+css/css-backgrounds/box-shadow/inset-shadow-large-spread-fragmented-inline.html
+
+# Waits for the mask of an inline box broken across lines to be sliced the same way (css-break-3 §5.4).
+css/css-masking/mask-image/mask-image-inline-sliced-1.html
+
+# Waits for `-webkit-text-fill-color` of the Compatibility Standard.
+css/css-backgrounds/background-gradient-interpolation-002.html
+
+# Waits for `unicode-range`, by which the first available font skips a face that leaves out U+0020 (css-fonts-4 §4.5).
+css/css-fonts/first-available-font-002.html
+
+# Waits for `text-fit: grow consistent` (css-text-5 §1.1).
+css/css-text/text-fit/writing-mode.html
+
+# Waits for the marker of a list item that has no line to stand on the item's strut, as the marker of `<li><span></span></li>` does.
+css/selectors/has-style-sharing-pseudo-008.html
+
+# Contradicts CSS 2.2 §4.3.2: the test spaces letters by 6em at a font size of 20px, which is 120px, and its reference moves them by 96px. Passing it would mean an em of 16px. None of the six browser builds on wpt.fyi passes it.
+css/CSS2/text/letter-spacing-080.xht
+
+# Contradict css-overflow-4 §4.2 (003 is 008 with the prefixed clamp beside it, as 008's comment says, and was recorded on lane wpt-crashes' branch alone, where it stopped crashing while `font` was still ignored): each expects the line "unbreakable" to give way whole to the block ellipsis, where the draft breaks it at any character once no soft wrap opportunity fits, as block-ellipsis-043, -044 and -045.tentative assert. Passing them fails 043. None of the six browser builds on wpt.fyi passes them.
+css/css-text/white-space/text-wrap-balance-line-clamp-003.html
+css/css-text/white-space/text-wrap-balance-line-clamp-008.html
+css/css-text/white-space/text-wrap-balance-line-clamp-011.html
+
+# Wait for someone to look: each differs by 90 pixels where an empty inline box stands before generated text set in Ahem at 15px, which is the 3px by which the marker test above differs, so the line's strut is the first place to look. Lane wpt-crashes' branch recorded them when they stopped crashing, while `font` was still ignored; with the shorthand read they have never passed on master.
+css/selectors/has-style-sharing-pseudo-001.html
+css/selectors/has-style-sharing-pseudo-002.html

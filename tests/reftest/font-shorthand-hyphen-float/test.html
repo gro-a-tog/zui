@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; }
+}
+</style>
+<style id="sheet">
+/* A line that ends at a soft hyphen shows a hyphen, which takes room at
+   the line's end (css-text-3 5.4). Beside the float "phen" fits and
+   "phen" with its hyphen does not, so the line moves below the float
+   (CSS 2.2 9.5) and is cut again there. The first float ends above the
+   second line. */
+.page { flex-direction: row; padding: 10px; gap: 14px }
+.outer { display: flow-root; width: 76px; font: 20px/24px Inter; hyphens: manual; background-color: #e2e8f0 }
+.float { float: right; width: 24px; background-color: #f59e0b }
+.short { height: 20px }
+.middle { height: 36px }
+.tall { height: 60px }
+</style>
+<div class="page">
+<p class="outer"><span class="float short"></span>hy&shy;phen&shy;ate!</p>
+<p class="outer"><span class="float middle"></span>hy&shy;phen&shy;ate!</p>
+<p class="outer"><span class="float tall"></span>hy&shy;phen&shy;ate!</p>
+</div>

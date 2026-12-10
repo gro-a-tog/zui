@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A family of three faces, each Inter fixed at one weight, 300, 400 and
+   700, and lines that ask for weights by the `font` shorthand. css-fonts-4
+   5.2 searches lighter weights first below 400, heavier ones up to 500
+   and then lighter from 400 to 500, and heavier first above 500: 399
+   takes 300, 400 to 500 take 400, and 501 takes 700. */
+@font-face { font-family: Three; src: url("InterVariable.ttf"); font-weight: 300 }
+@font-face { font-family: Three; src: url("InterVariable.ttf"); font-weight: 400 }
+@font-face { font-family: Three; src: url("InterVariable.ttf"); font-weight: 700 }
+.column { padding: 8px; gap: 2px }
+.w399 { font: 399 16px Three }
+.w400 { font: 400 16px Three }
+.w401 { font: 401 16px Three }
+.w499 { font: 499 16px Three }
+.w500 { font: 500 16px Three }
+.w501 { font: 501 16px Three }
+.w600 { font: 600 16px Three }
+</style>
+<div class="column">
+<p class="w399">399 takes the light face</p>
+<p class="w400">400 takes the regular face</p>
+<p class="w401">401 takes the regular face</p>
+<p class="w499">499 takes the regular face</p>
+<p class="w500">500 takes the regular face</p>
+<p class="w501">501 takes the bold face</p>
+<p class="w600">600 takes the bold face</p>
+</div>
