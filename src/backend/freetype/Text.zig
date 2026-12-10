@@ -140,6 +140,18 @@ pub const Options = struct {
 /// these values.
 pub const darkening: freetype.Library.Darkening = .freetype;
 
+/// The size, in sixty-fourths of a pixel, from which a stack that darkens
+/// renders outlines with no darkening. FreeType darkens no stem as wide as
+/// the last width of `darkening`, and a stem of 75 thousandths of an em,
+/// the width its auto-hinter takes for a face whose stems it cannot
+/// measure, is that wide from 31.1 pixels on. Darkened past that, an
+/// outline would still lose 8 units of its em from its height, the margin
+/// by which the auto-hinter shrinks each darkened outline to keep it in
+/// its blue zones (`af_loader_embolden_glyph_in_slot` of FreeType's
+/// `src/autofit/afloader.c`), and a square of Ahem 100 pixels tall would
+/// draw 99.2.
+const undarkened_size: u32 = std.math.divCeil(u32, @as(u32, darkening.points[3].width) * 64, 75) catch unreachable;
+
 /// The typeface the stack carries. The build takes the two files from the
 /// `inter` package.
 const inter = struct {
@@ -260,6 +272,9 @@ const Face = struct {
     /// renders at that setting, both in sixty-fourths of a pixel.
     raster_size: ?u32 = null,
     rendered_size: u32 = 0,
+    /// Whether `raster` renders with stem darkening off, which a stack
+    /// that darkens turns off from `undarkened_size` on.
+    is_undarkened: bool = false,
     made: Made = .{},
     /// The settings of the `wght` and `wdth` axes of a variable font that
     /// the face is, or 0 for an axis it leaves at its default, which tell
@@ -316,8 +331,9 @@ const Face = struct {
 
     /// Sets the size FreeType renders at and returns the size its bitmaps
     /// will have. The two differ for a face that has only bitmaps, which
-    /// come in the sizes the file carries.
-    fn setRasterSize(face: *Face, size: u32) error{ OutOfMemory, GlyphNotRendered }!u32 {
+    /// come in the sizes the file carries. In a stack that darkens stems,
+    /// `is_darkened`, an outline renders darkened below `undarkened_size`.
+    fn setRasterSize(face: *Face, size: u32, is_darkened: bool) error{ OutOfMemory, GlyphNotRendered }!u32 {
         if (face.raster_size == size) return face.rendered_size;
 
         const rendered_size = if (face.raster.isScalable()) scalable: {
@@ -325,6 +341,11 @@ const Face = struct {
                 error.OutOfMemory => error.OutOfMemory,
                 error.InvalidSize => error.GlyphNotRendered,
             };
+            const is_undarkened = is_darkened and size >= undarkened_size;
+            if (is_undarkened != face.is_undarkened) {
+                face.raster.setStemDarkening(!is_undarkened) catch |err| log.debug("a face keeps its stem darkening: {t}", .{err});
+                face.is_undarkened = is_undarkened;
+            }
             break :scalable size;
         } else fixed: {
             // The smallest strike that is large enough, so that resizing
@@ -2281,7 +2302,7 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
     // at that size.
     if (size == 0) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = .a8 };
     const face = &stack.faces.items[@backingInt(stack.ownerOf(key.font))];
-    const rendered_size = try face.setRasterSize(size);
+    const rendered_size = try face.setRasterSize(size, stack.is_darkened);
     const bitmap = try face.raster.render(key.glyph, .{
         .offset_x = @as(u8, key.subpixel_x) * (64 / 4),
         // A face with outlines and no color draws from its outlines alone,
@@ -3014,7 +3035,7 @@ test "stem darkening is on in each module of FreeType that has it, unless the op
     try testing.expect(modules >= 2);
 }
 
-test "a darkened glyph covers more than a plain one at 12 pixels, and the same at 48" {
+test "a darkened glyph covers more than a plain one at 12 pixels, and is the plain one at 48" {
     const gpa = testing.allocator;
     var darkened: Text = try .init(gpa, testing.io, .{ .system_fonts = false });
     defer darkened.deinit();
@@ -3043,15 +3064,17 @@ test "a darkened glyph covers more than a plain one at 12 pixels, and the same a
             _ = try plain.rasterize(gpa, key, &plain_bitmap);
             for (darkened_bitmap.items) |coverage| darkened_ink += coverage;
             for (plain_bitmap.items) |coverage| plain_ink += coverage;
+            if (px == 48) try testing.expectEqualSlices(u8, plain_bitmap.items, darkened_bitmap.items);
         }
         // At 12 pixels Inter's stems are about a pixel wide, which FreeType
         // grows by about a quarter of a pixel, and the ink grows by about a
-        // tenth. At 48 they are past the widest stem it darkens, and only
-        // the auto-hinter's margin of 8 units of the em, by which it
-        // shrinks every darkened outline's height, is left.
+        // tenth. At 48 they are past the widest stem it darkens, and the
+        // glyphs render with no darkening, so that the auto-hinter's
+        // margin of 8 units of the em, by which it shrinks every darkened
+        // outline's height, takes nothing from them either.
         switch (@as(u8, @intFromFloat(px))) {
             12 => try testing.expect(darkened_ink * 100 > plain_ink * 105),
-            else => try testing.expect(@max(darkened_ink, plain_ink) * 1000 < @min(darkened_ink, plain_ink) * 1005),
+            else => try testing.expectEqual(plain_ink, darkened_ink),
         }
     }
 }
