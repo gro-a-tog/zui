@@ -95,6 +95,8 @@ After the first run of those tests, the owner decided two more on the same day:
 - A sheet can set a font with the `font` shorthand, which 2,566 failing tests use (lane font-shorthand, `.audit/swarm/font-shorthand.md`).
 - The font shorthand lands only once the 22 recorded passes that reading it broke pass again, since each passed only because both of its pages ignored `font`. The rule that no landing loses a recorded pass stays strict.
 
+Also on 2026-12-10 the owner decided that zui plays animated images, for parity with gpui, whose `img()` plays an image's frames with their delays. zigimg already decodes every frame of a GIF, WebP and JPEG XL, and zui keeps only the first (lane animated-images, `.audit/swarm/animated-images.md`).
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |

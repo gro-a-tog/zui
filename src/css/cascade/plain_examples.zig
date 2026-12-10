@@ -108,6 +108,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .text_shadows => ".a { text-shadow: 1px 1px #000000 }",
         .scrollbar_colors => ".a { scrollbar-color: #ff0000 #0000ff }",
         .text_overflow => ".a { overflow: hidden; text-overflow: ellipsis }",
+        .important_wrap_mode => ".a { white-space: nowrap !important }",
     };
 }
 
@@ -132,6 +133,8 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         .scrollbar_colors => window.core.scrollbars.styled.count() != 0,
         // The paragraph inside takes no `text-overflow` from the box.
         .text_overflow => tape.texts.items[0].spacing == .none or tape.spacings.?.get(tape.texts.items[0].spacing).wrapping.overflow == .unset,
+        // The box hands its texts a mode marked important.
+        .important_wrap_mode => window.core.groups.spacingOf(window.core.groups.get(view.groups.items[0]).spacing).wrapping.is_mode_important,
     };
 }
 

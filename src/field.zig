@@ -418,10 +418,12 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
         .focus = .{ .background = look.selection },
     }));
     const text_node: u32 = @intCast(ui.nodes.len);
+    // A field shows its text on one row, which scrolls sideways.
     const text_look: style.Text = .{
         .font = look.font,
         .size = look.size,
         .color = if (is_placeholder) look.placeholder else look.color,
+        .wrap = .none,
     };
     if (composing) |preedit| {
         const at = shown.composed.start;
@@ -2194,6 +2196,20 @@ test "the text scrolls sideways to keep the caret in view" {
     try window.key("ctrl+a");
     try window.key("backspace");
     try testing.expectEqual(text_x, (try quadOf(window, look.caret)).?.x);
+}
+
+test "a field keeps a text of many words on one row, which scrolls" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    const height = (try window.find(name_field)).rect.h;
+    try window.click(name_field);
+    // Far wider than the field, with a place to wrap after every word,
+    // which a text that sets no wrap takes.
+    try window.typeText("one two three four five six seven eight nine ten");
+    try testing.expectEqual(height, (try window.find(name_field)).rect.h);
 }
 
 test "the caret shows only while the field has the focus, and the placeholder while it is empty" {

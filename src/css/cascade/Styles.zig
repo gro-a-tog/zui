@@ -1884,6 +1884,10 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // `text-overflow` acts on the lines of the element that sets it, and
     // CSS hands it to no element inside.
     const scopes_overflow = features.contains(.text_overflow);
+    // An important `text-wrap-mode` ranks over the own `wrap` of the texts
+    // inside the element it applies to, and no element inside inherits
+    // that rank, as no element inherits a declaration's importance.
+    const marks_mode = features.contains(.important_wrap_mode);
     const groups = core.restyles.groups.items;
     const sources = core.restyles.sources.items;
     const base = core.handed.items[row].group;
@@ -1999,6 +2003,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                     styles.has_followers = true;
                 }
                 own = try ownOf(styles.rare.allocator(), core, element, outer, attached, computed);
+                if (marks_mode) own.spacing = try styles.markImportantMode(shared.applicable.items, own.spacing);
                 const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items, &subject);
                 if (moves.sizes) |own_sizes| try view.sizes.append(gpa, .{ .node = node, .sizes = own_sizes });
                 if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list);
@@ -2027,7 +2032,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         if (tracks_line) noteLine(view, tape, node, parent, own_align orelse declaredAlign(tape, node) orelse outer_align);
         const needed = styles.neededFlags(core, tape, element);
         if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
-        if (scopes_overflow and own.spacing == null) own.spacing = try styles.withoutOverflow(core, outer);
+        if ((scopes_overflow or marks_mode) and own.spacing == null) own.spacing = try styles.withoutScoped(core, outer, scopes_overflow, marks_mode);
         groups[node] = outer;
         sources[node] = outer_source;
         if (!std.meta.eql(own, style.Inherited{})) {
@@ -3103,19 +3108,45 @@ noinline fn ownWithText(arena: Allocator, core: *const Core, element: tree.Eleme
     };
 }
 
-/// The spacing of the group `outer` without its `text-overflow`, which an
-/// element that computes no spacing of its own hands down in place of it,
-/// since CSS does not inherit `text-overflow`, or null where `outer` holds
-/// none. Written into the arena of the rare groups. Out of line, as only
-/// the extended copy of the restyle asks, for a sheet that sets
-/// `text-overflow`.
-noinline fn withoutOverflow(styles: *Styles, core: *const Core, outer: inherit.Group) Allocator.Error!?*const style.TextSpacing {
+/// The spacing of the group `outer` without its `text-overflow` where
+/// `clears_overflow` says, and without the importance of its mode where
+/// `clears_importance` says, which an element that computes no spacing of
+/// its own hands down in place of it, since CSS inherits neither, or null
+/// where `outer` holds neither. Written into the arena of the rare groups.
+/// Out of line, as only the extended copy of the restyle asks, for a sheet
+/// that sets `text-overflow` or an important `text-wrap-mode`.
+noinline fn withoutScoped(styles: *Styles, core: *const Core, outer: inherit.Group, clears_overflow: bool, clears_importance: bool) Allocator.Error!?*const style.TextSpacing {
     const spacing = core.groups.spacingOf(core.groups.get(outer).spacing);
-    if (spacing.wrapping.overflow == .unset) return null;
+    const has_overflow = clears_overflow and spacing.wrapping.overflow != .unset;
+    const has_importance = clears_importance and spacing.wrapping.is_mode_important;
+    if (!has_overflow and !has_importance) return null;
     const made = try styles.rare.allocator().create(style.TextSpacing);
     made.* = spacing;
-    made.wrapping.overflow = .unset;
+    if (has_overflow) made.wrapping.overflow = .unset;
+    if (has_importance) made.wrapping.is_mode_important = false;
     return made;
+}
+
+/// `spacing`, which an element hands down, with the mode of its wrapping
+/// marked important where an important declaration among the element's
+/// entries `applicable` sets `text-wrap-mode`, so that the mode ranks
+/// over the own `wrap` of the texts inside it, as
+/// `style.text_wrap.Wrapping.isWrapping` ranks the two. An important
+/// declaration beats every normal one, so the mode is its. Out of line, as
+/// only a sheet with such a declaration asks.
+noinline fn markImportantMode(styles: *Styles, applicable: []const u32, spacing: ?*const style.TextSpacing) Allocator.Error!?*const style.TextSpacing {
+    const own = spacing orelse return null;
+    if (own.wrapping.mode == .auto) return spacing;
+    for (applicable) |entry| {
+        for (styles.rules.applicationsOf(entry)) |application| {
+            if (application.property != .text_wrap_mode or !application.is_important) continue;
+            const made = try styles.rare.allocator().create(style.TextSpacing);
+            made.* = own.*;
+            made.wrapping.is_mode_important = true;
+            return made;
+        }
+    }
+    return spacing;
 }
 
 /// The spacing that the element `element` of the text group `group`, whose

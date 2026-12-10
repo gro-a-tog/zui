@@ -130,9 +130,9 @@ test "a sheet that sets no wrapping hands down no spacing, and the texts keep th
     var window = try examples.open(&root, block ++ ".p { width: 40px; color: red }");
     defer window.deinit();
     try testing.expectEqual(style.text_spacing.Id.none, examples.inherited(&window, .named("p")).spacing);
-    // The text declared no wrap, so its 56 pixels stay on one row in the
-    // block's 40.
-    try testing.expectEqual(16, textRect(&window, .named("p")).h);
+    // The text declared no wrap, so it wraps by default, and its 56 pixels
+    // take two rows in the block's 40.
+    try testing.expectEqual(32, textRect(&window, .named("p")).h);
 }
 
 test "a text wraps where the sheet says it wraps, and stays one row where it says nowrap" {
@@ -212,9 +212,10 @@ test "a text whose sheet stops wrapping it goes back to what it declared" {
     try testing.expectEqual(32, textRect(&window, .named("p")).h);
     try window.setSheet(block ++ ".p { width: 40px }", null);
     try window.frame();
-    try testing.expectEqual(16, textRect(&window, .named("p")).h);
+    // It declared no wrap, so it wraps by default, unclamped: three rows.
+    try testing.expectEqual(48, textRect(&window, .named("p")).h);
     const run = window.core.views.items(.tape)[Core.root].texts.items[0];
-    try testing.expectEqual(style.Wrap.none, run.wrap);
+    try testing.expectEqual(style.Wrap.auto, run.wrap);
     try testing.expectEqual(null, run.max_lines);
 }
 

@@ -78,7 +78,7 @@ pub const TitleBar = struct {
         {
             const label = ui.open(.{ .id = .named("title"), .width = .fill, .clip = true, .classes = &.{.named("zui-title")} });
             defer ui.close(label);
-            ui.write(windowing.title(ui), .{ .weight = .semibold, .overflow = .ellipsis });
+            ui.write(windowing.title(ui), .{ .weight = .semibold, .overflow = .ellipsis, .wrap = .none });
         }
 
         if (now.controls.minimize) {

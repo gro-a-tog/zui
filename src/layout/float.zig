@@ -477,7 +477,7 @@ fn declarePlainBeside(ui: *Ui) void {
 
 fn declarePlainBelow(ui: *Ui) void {
     ui.close(ui.open(box(80, 20, .{ .float = .left })));
-    ui.write("aaa bbb", .{});
+    ui.write("aaa bbb", .{ .wrap = .none });
 }
 
 test "a text written straight into a block stands beside a float, and one with no room beside it goes below (CSS 2.2 9.5)" {

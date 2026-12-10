@@ -455,7 +455,7 @@ test "a text that does not wrap stays on one row and runs past a box that is too
     const gpa = testing.allocator;
     var window: Window = try .init(gpa, testing.io, Page, .{
         .column = 80,
-        .look = .{ .size = 16, .width = .fill },
+        .look = .{ .size = 16, .width = .fill, .wrap = .none },
         .text = "aaaa bbbb cccc",
     }, .{});
     defer window.deinit();
@@ -489,7 +489,7 @@ test "a text that fits its content wraps at its max" {
     try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 8, .h = 12 }, glyphs[6].rect);
 }
 
-test "a text that fits its content and has no max stays on one row" {
+test "a text that fits its content takes no more than its column and wraps in it" {
     var window: Window = try .init(testing.allocator, testing.io, Page, .{
         .column = 60,
         .look = .{ .size = 16, .wrap = .words },
@@ -497,7 +497,9 @@ test "a text that fits its content and has no max stays on one row" {
     }, .{});
     defer window.deinit();
     try window.frame();
-    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 11 * 8, .h = 16 }, rectOf(&window, 1));
+    // Its 88 pixels shrink to the column's 60, which holds "aaa bbb" and
+    // then "ccc" (css-sizing-3 §5.1).
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 60, .h = 2 * 16 }, rectOf(&window, 1));
 }
 
 test "a hard line break starts a row whether the text wraps or not" {
@@ -547,7 +549,7 @@ const Cuts = struct {
         if (props.runs) |runs| runs.* += 1;
         const column = ui.open(.{ .width = if (props.column) |width| .{ .fixed = width } else .fill });
         defer ui.close(column);
-        for (labels) |label| ui.write(label, .{ .size = 16, .color = ink, .width = .fill, .overflow = .ellipsis });
+        for (labels) |label| ui.write(label, .{ .size = 16, .color = ink, .wrap = .none, .width = .fill, .overflow = .ellipsis });
         if (props.paragraph) {
             ui.write(pangram, .{ .size = 16, .color = ink, .width = .fill, .wrap = .words, .overflow = .ellipsis, .max_lines = 2 });
         }
@@ -1019,4 +1021,8 @@ test "a window whose text does not fit the atlas fails the frame, and draws whol
     try window.frame();
     try Giants.expectShades(&window, "abcdefx");
     try testing.expectEqual(window.text.atlas.generation, window.core.atlas_generation);
+}
+
+test {
+    _ = @import("limits_test.zig");
 }

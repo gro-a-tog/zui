@@ -675,6 +675,8 @@ css/CSS2/floats/float-in-inline-anonymous-block-with-overflow-hidden.html
 css/CSS2/floats/float-in-nested-multicol-001.html
 css/CSS2/floats/float-no-content-beside-001.html
 css/CSS2/floats/float-nowrap-1.html
+css/CSS2/floats/float-nowrap-3-ref.html
+css/CSS2/floats/float-nowrap-4.html
 css/CSS2/floats/float-nowrap-6.html
 css/CSS2/floats/float-with-absolutely-positioned-child-with-static-inset.html
 css/CSS2/floats/floats-placement-004.html
@@ -692,6 +694,10 @@ css/CSS2/floats/floats-wrap-top-below-bfc-001l.xht
 css/CSS2/floats/floats-wrap-top-below-bfc-001r.xht
 css/CSS2/floats/floats-wrap-top-below-inline-001l.xht
 css/CSS2/floats/floats-wrap-top-below-inline-001r.xht
+css/CSS2/floats/floats-wrap-top-below-inline-002l.xht
+css/CSS2/floats/floats-wrap-top-below-inline-002r.xht
+css/CSS2/floats/floats-wrap-top-below-inline-003l.xht
+css/CSS2/floats/floats-wrap-top-below-inline-003r.xht
 css/CSS2/floats/negative-block-margin-pushing-float-out-of-block-formatting-context.html
 css/CSS2/floats/negative-margin-float-positioning.html
 css/CSS2/floats/new-fc-beside-float-with-min-width.html
@@ -783,6 +789,7 @@ css/CSS2/fonts/font-size-101.xht
 css/CSS2/fonts/font-size-102.xht
 css/CSS2/fonts/font-size-119.xht
 css/CSS2/fonts/font-size-120.xht
+css/CSS2/fonts/font-size-122.xht
 css/CSS2/fonts/font-size-123.xht
 css/CSS2/fonts/font-size-applies-to-016.xht
 css/CSS2/fonts/font-style-applies-to-001.xht
@@ -2673,6 +2680,7 @@ css/CSS2/selectors/first-letter-selector-019.xht
 css/CSS2/selectors/first-letter-selector-028.xht
 css/CSS2/selectors/first-line-001.xht
 css/CSS2/selectors/first-line-floats-002.xht
+css/CSS2/selectors/first-line-pseudo-007.xht
 css/CSS2/selectors/first-line-pseudo-018.xht
 css/CSS2/selectors/first-line-pseudo-019.xht
 css/CSS2/selectors/first-line-pseudo-020.xht
@@ -5727,6 +5735,7 @@ css/css-multicol/multicol-fill-auto-block-children-003.html
 css/css-multicol/multicol-fill-balance-031.html
 css/css-multicol/multicol-fill-balance-032.html
 css/css-multicol/multicol-fill-balance-034.html
+css/css-multicol/multicol-fill-balance-035.html
 css/css-multicol/multicol-list-item-006.html
 css/css-multicol/multicol-list-item-007.html
 css/css-multicol/multicol-nested-025.html
@@ -5982,6 +5991,10 @@ css/css-shapes/shape-outside/shape-box/shape-outside-half-border-box-radii-001.t
 css/css-shapes/shape-outside/shape-box/shape-outside-half-border-box-radii-002.tentative.html
 css/css-shapes/shape-outside/shape-box/shape-outside-margin-box-001.html
 css/css-shapes/shape-outside/shape-box/shape-outside-margin-box-002.html
+css/css-shapes/shape-outside/supported-shapes/circle/shape-outside-circle-041.html
+css/css-shapes/shape-outside/supported-shapes/circle/shape-outside-circle-047.html
+css/css-shapes/shape-outside/supported-shapes/ellipse/shape-outside-ellipse-044.html
+css/css-shapes/shape-outside/supported-shapes/ellipse/shape-outside-ellipse-045.html
 css/css-shapes/shape-outside/supported-shapes/path/shape-outside-path-003.html
 css/css-shapes/shape-outside/supported-shapes/shape/shape-outside-shape-003.html
 css/css-sizing/abspos-auto-sizing-fit-content-percentage-001.html

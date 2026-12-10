@@ -53,6 +53,9 @@ pub fn System(comptime Stack: type) type {
         row_levels: std.ArrayList(bidi.Level) = .empty,
         row_xs: std.ArrayList(f32) = .empty,
         row_advances: std.ArrayList(f32) = .empty,
+        /// Room for the stretches of a line that the stack drew in another
+        /// face, which `insertFallback` hands to the cache.
+        fallback_runs: std.ArrayList(LineCache.Fallback) = .empty,
         /// The ellipsis of each font at each size that a cut asked for.
         ellipses: std.hash_map.Auto(EllipsisKey, wrap.Ellipsis) = .empty,
         /// The hyphen of each font at each size that a line whose rows
@@ -115,6 +118,7 @@ pub fn System(comptime Stack: type) type {
             system.row_xs.deinit(gpa);
             system.row_advances.deinit(gpa);
             system.placed.deinit(gpa);
+            system.fallback_runs.deinit(gpa);
             system.ellipses.deinit(gpa);
             system.hyphens.deinit(gpa);
             system.transformed.deinit(gpa);
@@ -184,7 +188,7 @@ pub fn System(comptime Stack: type) type {
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
             const fallbacks_before = system.fallbacks();
             try system.shape(gpa, bytes, face, shaped_px, properties);
-            if (row_distance == LineCache.font_line_height and system.fallbacks() != fallbacks_before) return system.insertFallback(gpa, key, bytes, face, shaped_px, .{});
+            if (row_distance == LineCache.font_line_height and system.fallbacks() != fallbacks_before) return system.insertFallback(gpa, key, bytes, face, shaped_px, .{}, true);
             return system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
@@ -225,7 +229,7 @@ pub fn System(comptime Stack: type) type {
             try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .resolve = properties }, .{ .device = device, .space = space });
             const breaking: wrap.Breaking = .{ .emergency = device.breaks.emergency, .style = device.style, .hyphen = device.hyphen };
             const inserted = if (key.line_height == LineCache.font_line_height and system.fallbacks() != fallbacks_before)
-                try system.insertFallback(gpa, key, bytes, face, shaped_px, breaking)
+                try system.insertFallback(gpa, key, bytes, face, shaped_px, breaking, true)
             else
                 try system.lines.insert(gpa, key, bytes, .{
                     .glyphs = system.glyphs.items,
@@ -238,15 +242,18 @@ pub fn System(comptime Stack: type) type {
             // Set after, so that `insert` stores only constants into the
             // flags, as it did before there were any.
             system.lines.at(inserted).is_own = device.own != 0;
+            system.lines.at(inserted).is_nowrap = device.breaks.is_nowrap;
             return inserted;
         }
 
         /// Keeps the glyphs just shaped as the line of `bytes` under `key`,
         /// as `line` does, for a text that the stack drew partly in faces
         /// other than `face`: with metrics at `px` that hold every face, as
-        /// `fallbackMetrics` grows them, and marked as `has_fallback`. Out
-        /// of line, as few lines need it.
-        noinline fn insertFallback(system: *Self, gpa: Allocator, key: LineCache.Key, bytes: []const u8, face: text.FontId, px: f32, breaking: wrap.Breaking) Error!text.LineRef {
+        /// `fallbackMetrics` grows them, and marked as `has_fallback`. A
+        /// line that `cuts_rows`, a text's and not a paragraph's item, keeps
+        /// each stretch in another face too, so that only the rows that
+        /// hold one grow. Out of line, as few lines need it.
+        noinline fn insertFallback(system: *Self, gpa: Allocator, key: LineCache.Key, bytes: []const u8, face: text.FontId, px: f32, breaking: wrap.Breaking, comptime cuts_rows: bool) Error!text.LineRef {
             const inserted = try system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
@@ -256,6 +263,10 @@ pub fn System(comptime Stack: type) type {
                 .breaking = breaking,
             });
             system.lines.at(inserted).has_fallback = true;
+            if (cuts_rows) try system.lines.growRows(gpa, system.lines.at(inserted), .{
+                .own = system.stack.metrics(face, px),
+                .fallbacks = try system.fallbackRuns(gpa, face, px),
+            });
             return inserted;
         }
 
@@ -291,6 +302,37 @@ pub fn System(comptime Stack: type) type {
                 bottom = @max(bottom, other.descent + other.line_gap / 2);
             }
             return .{ .ascent = top - half, .descent = bottom - half, .line_gap = own.line_gap };
+        }
+
+        /// Each stretch of the glyphs just shaped that the stack drew in a
+        /// face other than `face`, with the ascent and the descent that a
+        /// row holding it takes at `px`, as `fallbackMetrics` grows a line
+        /// for every face. The stretches are the system's until the next
+        /// call.
+        fn fallbackRuns(system: *Self, gpa: Allocator, face: text.FontId, px: f32) Allocator.Error![]const LineCache.Fallback {
+            const own = system.stack.metrics(face, px);
+            const half = own.line_gap / 2;
+            system.fallback_runs.clearRetainingCapacity();
+            const glyphs = system.glyphs.items;
+            var at: usize = 0;
+            while (at < glyphs.len) {
+                const font = glyphs[at].font;
+                if (font == face) {
+                    at += 1;
+                    continue;
+                }
+                var end = at + 1;
+                while (end < glyphs.len and glyphs[end].font == font) end += 1;
+                const other = system.stack.metrics(font, px);
+                try system.fallback_runs.append(gpa, .{
+                    .first = @intCast(at),
+                    .end = @intCast(end),
+                    .ascent = @round(@max(own.ascent + half, other.ascent + other.line_gap / 2) - half),
+                    .descent = @round(@max(own.descent + half, other.descent + other.line_gap / 2) - half),
+                });
+                at = end;
+            }
+            return system.fallback_runs.items;
         }
 
         /// A number for `spacing.Device.own` that no line had before.
@@ -403,7 +445,7 @@ pub fn System(comptime Stack: type) type {
             } else {
                 try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .given = levels }, spaced);
             }
-            if (system.fallbacks() != fallbacks_before) return system.insertFallback(gpa, key, bytes, face, shaped_px, .{});
+            if (system.fallbacks() != fallbacks_before) return system.insertFallback(gpa, key, bytes, face, shaped_px, .{}, false);
             return system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
@@ -825,7 +867,7 @@ pub fn System(comptime Stack: type) type {
                 const generation = system.atlas.generation;
                 var count: u32 = 0;
                 for (cached.rowSlice(), 0..) |row, row_index| {
-                    const baseline = cached.baseline + cached.rowTop(row_index);
+                    const baseline = cached.rowBaseline(row_index);
                     if (cached.levels.len != 0) {
                         const placed = try system.placeRow(gpa, cached, row, if (row.ellipsis) ellipsis.width else if (row.hyphen) hyphen.width else 0);
                         for (cached.glyphs[row.first..row.end], placed) |shaped, x| {
@@ -862,17 +904,24 @@ pub fn System(comptime Stack: type) type {
         /// as a caret reads them: in the order of the text, with their x
         /// from the left of the rows. The glyphs are the system's until the
         /// next call.
+        ///
+        /// In text that reads right to left, each stretch ends where the
+        /// widest stretch ends, whatever width the line was last cut at: a
+        /// measure of the text's least width cuts it at every opportunity,
+        /// and `placeRow` would end the stretches where that cut's widest
+        /// row ends.
         pub fn visualGlyphs(system: *Self, gpa: Allocator, ref: text.LineRef) Allocator.Error![]const text.ShapedGlyph {
             const cached = system.lines.at(ref);
             try system.placed.resize(gpa, cached.glyphs.len);
             @memcpy(system.placed.items, cached.glyphs);
+            const offset = if (cached.isRightToLeft() and !cached.is_around) cached.whole.w - cached.wrapped.w else 0;
             var first: u32 = 0;
             var x: f32 = 0;
             for (cached.breaks) |b| {
                 if (!b.mandatory) continue;
                 const row: wrap.Row = .{ .first = first, .end = b.glyph, .x = x, .width = b.x - x };
                 const placed = try system.placeRow(gpa, cached, row, 0);
-                for (system.placed.items[row.first..row.end], placed) |*glyph, at| glyph.x = at;
+                for (system.placed.items[row.first..row.end], placed) |*glyph, at| glyph.x = at + offset;
                 first = b.glyph;
                 x = b.x;
             }
