@@ -312,6 +312,10 @@ fn digestOf(source: []const u8, tokens: []const Token, needs: Rules.Needs, conte
         hasher.update(&.{@backingInt(weight)});
     }
     if (needs.contains(.root)) hashFont(&hasher, context.root);
+    if (needs.contains(.glyph_metrics)) {
+        hashGlyphMetrics(&hasher, context.font);
+        hashGlyphMetrics(&hasher, context.root);
+    }
     if (needs.contains(.viewport)) {
         for ([_]css_values.Size{ context.viewport.small, context.viewport.large, context.viewport.dynamic }) |size| {
             hasher.update(std.mem.asBytes(&size.width));
@@ -336,6 +340,15 @@ fn hashFont(hasher: *std.hash.Wyhash, font: css_values.Font) void {
     hasher.update(std.mem.asBytes(&font.size));
     const line_height = font.line_height orelse -1;
     hasher.update(std.mem.asBytes(&line_height));
+}
+
+/// Hashes what `hashFont` leaves out, which two fonts of one size and line
+/// height may differ in (`Rules.Need.glyph_metrics`).
+fn hashGlyphMetrics(hasher: *std.hash.Wyhash, font: css_values.Font) void {
+    for ([_]?f64{ font.cap_height, font.zero_advance }) |metric| {
+        const known = metric orelse -1;
+        hasher.update(std.mem.asBytes(&known));
+    }
 }
 
 /// Reads `tokens`, the value of the declaration of `contextual`, with what
@@ -419,7 +432,7 @@ fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Proper
             .ident => if (tokenizer.eqlKeyword(raw, "currentcolor")) {
                 try writeColor(writer, context.color);
                 continue;
-            } else if (css_color.systemColor(raw)) |system| {
+            } else if (Rules.systemColorOf(property, raw)) |system| {
                 try writeColor(writer, system_colors.palette(context.scheme, context.accent).get(system));
                 continue;
             } else if (property == .font_weight) {
@@ -495,10 +508,16 @@ fn lightDarkArguments(tokens: []const Token, open: usize) ?struct { light: Sheet
 
 /// What the class of `compiled` sets `property` to: what it read of its
 /// one declaration, or the longhand it read when it could not compose the
-/// rest, as `Rules` takes a class's values.
+/// rest, as `Rules` takes a class's values. A declaration that only waits
+/// for context was read, and gives what it read: the size of `font`,
+/// whose families no field of the box holds, or its weight while its
+/// `larger` waits.
 pub fn valueOf(compiled: classes.Compiled, property: Style.Property) ?Style.Value {
     if (compiled.classes.len != 1) return null;
-    if (compiled.unmapped.len != 0 and !Rules.isLonghand(property)) return null;
+    const is_read = for (compiled.unmapped) |unmapped| {
+        if (unmapped.reason != .context) break false;
+    } else true;
+    if (!is_read and !Rules.isLonghand(property)) return null;
     return Rules.valueOf(property, compiled.classes[0]);
 }
 
@@ -509,4 +528,25 @@ fn holdsLists(value: Style.Value) bool {
         .tracks, .areas, .track_sizes, .images, .text_shadows => true,
         else => false,
     };
+}
+
+test "a value in cap or ch is kept apart for fonts of one size and line height whose glyphs differ" {
+    const viewport: css_values.Viewport = .init(.{ .width = 800, .height = 600 });
+    const serif: Context = .{
+        .font = .{ .size = 20, .cap_height = 13, .zero_advance = 10, .line_height = 23 },
+        .root = .{ .size = 16 },
+        .viewport = viewport,
+        .color = .transparent,
+        .customs = .empty,
+    };
+    var mono = serif;
+    mono.font.zero_advance = 12;
+    const ch: Rules.Needs = .initMany(&.{ .font, .glyph_metrics });
+    try std.testing.expect(digestOf("", &.{}, ch, serif, .regular) != digestOf("", &.{}, ch, mono, .regular));
+    var tall = serif;
+    tall.font.cap_height = 14;
+    try std.testing.expect(digestOf("", &.{}, ch, serif, .regular) != digestOf("", &.{}, ch, tall, .regular));
+    // `em` reads neither, and is kept once for both.
+    const em: Rules.Needs = .initOne(.font);
+    try std.testing.expectEqual(digestOf("", &.{}, em, serif, .regular), digestOf("", &.{}, em, mono, .regular));
 }

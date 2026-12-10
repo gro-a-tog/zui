@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; }
+}
+</style>
+<style id="sheet">
+/* Outside markers whose font the `font` shorthand sets, in an item that
+   holds nothing and one whose paragraph's line holds only an empty span.
+   A line box that holds nothing is not there for the marker (CSS 2.2
+   9.4.2), which stands in both as in the item that holds nothing,
+   though the line of the span has a baseline. Each item stands in a slot
+   of its own height. */
+@font-face { font-family: Slant; src: url("InterVariable.ttf"); font-weight: 100 900 }
+.page { padding: 10px 8px; gap: 0 }
+.slot { display: block; height: 50px; padding-left: 40px; width: 300px; list-style-type: disc }
+.li { display: list-item }
+.li::marker { font: 30px/1 Slant }
+</style>
+<div class="page">
+  <div class="slot"><div class="li"></div></div>
+  <div class="slot"><div class="li"><p><span></span></p></div></div>
+</div>

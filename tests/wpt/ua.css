@@ -86,7 +86,13 @@ ins, u { text-decoration: underline; }
 del, s, strike { text-decoration: line-through; }
 q::before { content: open-quote; }
 q::after { content: close-quote; }
-br { white-space: pre; }
+/* A `br` is a line break, `display-outside: newline` in 15.3.4, and no
+   inline box with a font and a line height of its own. zui has no such
+   box, so the loader declares a `br` as an element that holds a preserved
+   line break, and this rule gives it its parent's font and line height,
+   which no rule of a page overrides: an important declaration of the
+   first layer beats every other. */
+br { white-space: pre; font: inherit !important; }
 nobr { white-space: nowrap; }
 wbr::before { content: "\200B"; }
 

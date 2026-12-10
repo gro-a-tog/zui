@@ -140,6 +140,18 @@ pub const Options = struct {
 /// these values.
 pub const darkening: freetype.Library.Darkening = .freetype;
 
+/// The size, in sixty-fourths of a pixel, from which a stack that darkens
+/// renders outlines with no darkening. FreeType darkens no stem as wide as
+/// the last width of `darkening`, and a stem of 75 thousandths of an em,
+/// the width its auto-hinter takes for a face whose stems it cannot
+/// measure, is that wide from 31.1 pixels on. Darkened past that, an
+/// outline would still lose 8 units of its em from its height, the margin
+/// by which the auto-hinter shrinks each darkened outline to keep it in
+/// its blue zones (`af_loader_embolden_glyph_in_slot` of FreeType's
+/// `src/autofit/afloader.c`), and a square of Ahem 100 pixels tall would
+/// draw 99.2.
+const undarkened_size: u32 = std.math.divCeil(u32, @as(u32, darkening.points[3].width) * 64, 75) catch unreachable;
+
 /// The typeface the stack carries. The build takes the two files from the
 /// `inter` package.
 const inter = struct {
@@ -260,6 +272,9 @@ const Face = struct {
     /// renders at that setting, both in sixty-fourths of a pixel.
     raster_size: ?u32 = null,
     rendered_size: u32 = 0,
+    /// Whether `raster` renders with stem darkening off, which a stack
+    /// that darkens turns off from `undarkened_size` on.
+    is_undarkened: bool = false,
     made: Made = .{},
     /// The settings of the `wght` and `wdth` axes of a variable font that
     /// the face is, or 0 for an axis it leaves at its default, which tell
@@ -316,8 +331,9 @@ const Face = struct {
 
     /// Sets the size FreeType renders at and returns the size its bitmaps
     /// will have. The two differ for a face that has only bitmaps, which
-    /// come in the sizes the file carries.
-    fn setRasterSize(face: *Face, size: u32) error{ OutOfMemory, GlyphNotRendered }!u32 {
+    /// come in the sizes the file carries. In a stack that darkens stems,
+    /// `is_darkened`, an outline renders darkened below `undarkened_size`.
+    fn setRasterSize(face: *Face, size: u32, is_darkened: bool) error{ OutOfMemory, GlyphNotRendered }!u32 {
         if (face.raster_size == size) return face.rendered_size;
 
         const rendered_size = if (face.raster.isScalable()) scalable: {
@@ -325,6 +341,11 @@ const Face = struct {
                 error.OutOfMemory => error.OutOfMemory,
                 error.InvalidSize => error.GlyphNotRendered,
             };
+            const is_undarkened = is_darkened and size >= undarkened_size;
+            if (is_undarkened != face.is_undarkened) {
+                face.raster.setStemDarkening(!is_undarkened) catch |err| log.debug("a face keeps its stem darkening: {t}", .{err});
+                face.is_undarkened = is_undarkened;
+            }
             break :scalable size;
         } else fixed: {
             // The smallest strike that is large enough, so that resizing
@@ -388,14 +409,23 @@ const Rule = struct {
     serves: select.Face,
 
     fn deinit(rule: *Rule, gpa: Allocator) void {
-        for (rule.sources) |source| switch (source) {
-            inline else => |name| gpa.free(name),
-        };
+        for (rule.sources) |source| freeSource(gpa, source);
         gpa.free(rule.sources);
         gpa.free(rule.family);
         rule.* = undefined;
     }
 };
+
+/// Frees the stack's own copies of the names of a rule's source.
+fn freeSource(gpa: Allocator, source: text.FaceRule.Source) void {
+    switch (source) {
+        .local => |name| gpa.free(name),
+        .url => |url| {
+            gpa.free(url.integrity);
+            gpa.free(url.name);
+        },
+    }
+}
 
 pub const InitError = Allocator.Error || fontconfig.Config.InitError || freetype.Library.InitError || AddFileError;
 
@@ -631,10 +661,11 @@ pub fn addFaceRule(stack: *Text, rule: text.FaceRule) Allocator.Error!bool {
         if (std.meta.eql(held.serves, serves) and std.ascii.eqlIgnoreCase(held.family, rule.family) and held.sources.len == rule.sources.len) {
             const same = for (held.sources, rule.sources) |a, b| {
                 if (std.meta.activeTag(a) != std.meta.activeTag(b)) break false;
-                const a_name, const b_name = switch (a) {
-                    inline else => |name, tag| .{ name, @field(b, @tagName(tag)) },
+                const is_same = switch (a) {
+                    .local => |name| std.mem.eql(u8, name, b.local),
+                    .url => |url| std.mem.eql(u8, url.name, b.url.name) and std.mem.eql(u8, url.integrity, b.url.integrity),
                 };
-                if (!std.mem.eql(u8, a_name, b_name)) break false;
+                if (!is_same) break false;
             } else true;
             if (same) return false;
         }
@@ -645,15 +676,17 @@ pub fn addFaceRule(stack: *Text, rule: text.FaceRule) Allocator.Error!bool {
     const sources = try gpa.alloc(text.FaceRule.Source, rule.sources.len);
     var made: usize = 0;
     errdefer {
-        for (sources[0..made]) |source| switch (source) {
-            inline else => |name| gpa.free(name),
-        };
+        for (sources[0..made]) |source| freeSource(gpa, source);
         gpa.free(sources);
     }
     for (rule.sources, sources) |source, *copy| {
         copy.* = switch (source) {
             .local => |name| .{ .local = try gpa.dupe(u8, name) },
-            .url => |name| .{ .url = try gpa.dupe(u8, name) },
+            .url => |url| url: {
+                const name = try gpa.dupe(u8, url.name);
+                errdefer gpa.free(name);
+                break :url .{ .url = .{ .name = name, .integrity = try gpa.dupe(u8, url.integrity) } };
+            },
         };
         made += 1;
     }
@@ -814,8 +847,17 @@ fn match(stack: *Text, font: text.Font, choice: Choice) MatchError!FontId {
     // A list none of whose families is here takes its generic family, as
     // css-fonts-4 §5 takes the default font then.
     const first = primary orelse (try stack.matchEntry(.{ .generic = font.family.generic() }, font, choice)).?;
-    if (stack.later.items.len == 0) return first;
-    return stack.listFace(first, stack.later.items, generic_face);
+    // After the families of the list comes the system's fallback, css-fonts-4
+    // §5's last step, which the installed fonts of the list's generic family
+    // give a list of `@font-face` faces and files, which have none of their
+    // own.
+    var system: ?FontId = null;
+    if (generic_face == null and stack.faces.items[@backingInt(first)].preference == null) {
+        const generic = (try stack.matchEntry(.{ .generic = font.family.generic() }, font, choice)).?;
+        if (stack.faces.items[@backingInt(generic)].preference != null) system = generic;
+    }
+    if (stack.later.items.len == 0 and system == null) return first;
+    return stack.listFace(first, stack.later.items, system orelse generic_face);
 }
 
 /// The entries of the list `family`: those the stack was told, the one
@@ -880,11 +922,32 @@ fn matchInstalled(stack: *Text, config: fontconfig.Config, name: [:0]const u8, f
             return null;
         },
     };
-    for (0..set.len()) |index| {
-        if (family) |accepted| {
-            if (!set.pattern(index).isOfFamily(accepted)) continue;
+    // Of the faces of the family, css-fonts-4 §5.2 chooses in its own
+    // order, which Fontconfig's nearest weight is not: a weight above 500
+    // looks at heavier faces first, so 501 takes a bold face before a
+    // regular one. Of faces that tie, Fontconfig's order decides. A
+    // generic family takes the family of the font Fontconfig puts first.
+    if (family orelse if (set.len() != 0) set.pattern(0).family(0) else null) |accepted| {
+        stack.candidates.clearRetainingCapacity();
+        stack.places.clearRetainingCapacity();
+        for (0..set.len()) |index| {
+            const pattern = set.pattern(index);
+            if (!pattern.isOfFamily(accepted)) continue;
+            try stack.candidates.append(stack.gpa, servesOfPattern(pattern));
+            try stack.places.append(stack.gpa, .{ @intCast(index), 0 });
         }
-        if (try stack.candidate(preference, index)) |id| return id;
+        while (select.best(stack.candidates.items, requestOf(font, choice))) |chosen| {
+            const index = stack.places.items[chosen][0];
+            _ = stack.candidates.orderedRemove(chosen);
+            _ = stack.places.orderedRemove(chosen);
+            if (try stack.candidate(preference, index)) |id| return id;
+        }
+    }
+    // A generic family whose family loads no face takes any that loads.
+    if (strictness == .substitute) {
+        for (0..set.len()) |index| {
+            if (try stack.candidate(preference, index)) |id| return id;
+        }
     }
     if (strictness == .exact) {
         stack.dropLast(preference);
@@ -1106,18 +1169,10 @@ fn load(stack: *Text, pattern: fontconfig.Pattern, preference: u32, font: text.F
     // that stands for every weight of a variable font at once opens at
     // its default and is set on its axes.
     const instance = index >> 16;
-    var serves: select.Face = .{ .style = switch (pattern.slant()) {
-        .roman => .normal,
-        .oblique => .{ .oblique = .{ default_oblique, default_oblique } },
-        else => .italic,
-    } };
-    const weight = pattern.weight().css();
-    serves.weight = .{ weight, weight };
+    const serves = servesOfPattern(pattern);
     var settings: Settings = .{};
     if (pattern.isVariable()) {
         index &= 0xffff;
-        serves.weight = .{ 1, 1000 };
-        serves.stretch = .{ 50, 200 };
         var blob = harfbuzz.Blob.openFile(path) catch return error.Unusable;
         defer blob.close();
         var probe = harfbuzz.Font.init(blob, index, null) catch |err| switch (err) {
@@ -1130,6 +1185,27 @@ fn load(stack: *Text, pattern: fontconfig.Pattern, preference: u32, font: text.F
         settings = settingsFor(font, choice, serves, null, null);
     }
     return stack.open(.{ .file = .{ .path = path, .index = index } }, &.{}, index, if (instance == 0) null else instance - 1, preference, settings);
+}
+
+/// What an installed font serves by Fontconfig's record of it: a pattern
+/// that stands for every instance of a variable font serves every weight
+/// and width, on which `load` sets it.
+fn servesOfPattern(pattern: fontconfig.Pattern) select.Face {
+    var serves: select.Face = .{ .style = switch (pattern.slant()) {
+        .roman => .normal,
+        .oblique => .{ .oblique = .{ default_oblique, default_oblique } },
+        else => .italic,
+    } };
+    if (pattern.isVariable()) {
+        serves.weight = .{ 1, 1000 };
+        serves.stretch = .{ 50, 200 };
+    } else {
+        const weight = pattern.weight().css();
+        serves.weight = .{ weight, weight };
+        const width = pattern.width() orelse 100;
+        serves.stretch = .{ width, width };
+    }
+    return serves;
 }
 
 /// What `select` matches a face against for `font` and `choice`.
@@ -1167,14 +1243,21 @@ fn matchRule(stack: *Text, name: []const u8, font: text.Font, choice: Choice) Ma
 /// null when it does not load.
 fn loadSource(stack: *Text, source: text.FaceRule.Source, font: text.Font, choice: Choice, serves: select.Face) MatchError!?FontId {
     switch (source) {
-        .url => |name| {
+        .url => |url| {
+            const name = url.name;
             if (std.mem.eql(u8, name, inter.upright_name) or std.mem.eql(u8, name, inter.italic_name)) {
                 const italic = std.mem.eql(u8, name, inter.italic_name);
+                const bytes = if (italic) inter.italic else inter.upright;
+                if (!url.matches(bytes)) return null;
                 const axis: harfbuzz.Font.Axis = .{ .min = inter.weights[0], .default = 400, .max = inter.weights[1] };
-                return stack.openFace(.{ .bundled = italic }, if (italic) inter.italic else inter.upright, 0, settingsFor(font, choice, serves, axis, null));
+                return stack.openFace(.{ .bundled = italic }, bytes, 0, settingsFor(font, choice, serves, axis, null));
             }
             for (stack.files.items, 0..) |file, index| {
                 if (!std.mem.eql(u8, file.name, name)) continue;
+                // A file whose digest is not the one `integrity()` names
+                // fails as a network error does (Subresource Integrity
+                // §3.7), and the next source serves.
+                if (!url.matches(file.bytes)) return null;
                 const face_index = file.faces[0].index;
                 return try stack.openFile(@intCast(index), face_index, font, choice, serves);
             }
@@ -1253,18 +1336,19 @@ fn openFile(stack: *Text, file: u32, index: u32, font: text.Font, choice: Choice
 /// The face of a family list whose first family that is here has the
 /// face `first` and whose later ones have the faces `later`: a face that
 /// shares the handles of `first` and falls back on `later`, then on the
-/// installed fonts in the order of the list's generic family, or of
-/// `first`. Two lists of the same faces share it.
+/// installed fonts in the order of `generic_face`, or of `first`. Two
+/// lists of the same faces and the same order share it.
 fn listFace(stack: *Text, first: FontId, later: []const FontId, generic_face: ?FontId) MatchError!FontId {
+    const preference = stack.faces.items[@backingInt(generic_face orelse first)].preference;
     for (stack.faces.items, 0..) |face, id| {
-        if (face.owner == first and face.percent == 100 and std.mem.eql(FontId, face.fallbacks, later)) return @fromBackingInt(@intCast(id));
+        if (face.owner == first and face.percent == 100 and face.preference == preference and std.mem.eql(FontId, face.fallbacks, later)) return @fromBackingInt(@intCast(id));
     }
     const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return first;
     try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
     var face = stack.faces.items[@backingInt(first)];
     face.owner = first;
     face.fallbacks = try stack.gpa.dupe(FontId, later);
-    if (generic_face) |generic| face.preference = stack.faces.items[@backingInt(generic)].preference;
+    face.preference = preference;
     stack.faces.appendAssumeCapacity(face);
     return @fromBackingInt(id);
 }
@@ -1302,6 +1386,15 @@ pub fn xHeight(stack: *Text, font: FontId, px: f32) f32 {
     const face = &stack.faces.items[@backingInt(font)];
     const units = sfnt.xHeight(face.blob.bytes(), faceIndex(face)) orelse return px / 2;
     return px * units[0] / units[1];
+}
+
+/// The advance of "0" in `font` at `px` device pixels, which css-values-4
+/// takes as `1ch`, or null for a face that has no "0".
+pub fn zeroAdvance(stack: *Text, font: FontId, px: f32) ?f32 {
+    const face = stack.faces.items[@backingInt(font)].font;
+    const zero = face.glyph('0') orelse return null;
+    face.setSize(text.GlyphKey.sizeFromPixels(px));
+    return pixels(face.advance(zero));
 }
 
 /// The height of the capitals of `font` at `px` device pixels: the
@@ -1477,6 +1570,17 @@ test "the lines and the cap height of Inter are its post and OS/2 tables'" {
     try std.testing.expectEqual(140, units.strikeout_thickness);
     try std.testing.expectEqual([2]f32{ 1490, 2048 }, sfnt.capHeight(inter.upright, 0).?);
     try std.testing.expectEqual(null, sfnt.decoration("not a font", 0));
+}
+
+test "the advance of 0 is that of the face's glyph for it" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    // Roboto's "0" is 1151 units wide, of 2048 per em.
+    const face = try stack.matchFont(.{ .family = .named("Roboto") });
+    try testing.expectEqual(1151, stack.zeroAdvance(face, 2048).?);
+    // At 16 pixels it comes in sixty-fourths of one.
+    try testing.expectApproxEqAbs(1151.0 / 2048.0 * 16.0, stack.zeroAdvance(face, 16).?, 1.0 / 64.0);
 }
 
 test "the x-height of Inter is its OS/2 table's" {
@@ -2232,7 +2336,7 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
     // at that size.
     if (size == 0) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = .a8 };
     const face = &stack.faces.items[@backingInt(stack.ownerOf(key.font))];
-    const rendered_size = try face.setRasterSize(size);
+    const rendered_size = try face.setRasterSize(size, stack.is_darkened);
     const bitmap = try face.raster.render(key.glyph, .{
         .offset_x = @as(u8, key.subpixel_x) * (64 / 4),
         // A face with outlines and no color draws from its outlines alone,
@@ -2965,7 +3069,7 @@ test "stem darkening is on in each module of FreeType that has it, unless the op
     try testing.expect(modules >= 2);
 }
 
-test "a darkened glyph covers more than a plain one at 12 pixels, and the same at 48" {
+test "a darkened glyph covers more than a plain one at 12 pixels, and is the plain one at 48" {
     const gpa = testing.allocator;
     var darkened: Text = try .init(gpa, testing.io, .{ .system_fonts = false });
     defer darkened.deinit();
@@ -2994,15 +3098,17 @@ test "a darkened glyph covers more than a plain one at 12 pixels, and the same a
             _ = try plain.rasterize(gpa, key, &plain_bitmap);
             for (darkened_bitmap.items) |coverage| darkened_ink += coverage;
             for (plain_bitmap.items) |coverage| plain_ink += coverage;
+            if (px == 48) try testing.expectEqualSlices(u8, plain_bitmap.items, darkened_bitmap.items);
         }
         // At 12 pixels Inter's stems are about a pixel wide, which FreeType
         // grows by about a quarter of a pixel, and the ink grows by about a
-        // tenth. At 48 they are past the widest stem it darkens, and only
-        // the auto-hinter's margin of 8 units of the em, by which it
-        // shrinks every darkened outline's height, is left.
+        // tenth. At 48 they are past the widest stem it darkens, and the
+        // glyphs render with no darkening, so that the auto-hinter's
+        // margin of 8 units of the em, by which it shrinks every darkened
+        // outline's height, takes nothing from them either.
         switch (@as(u8, @intFromFloat(px))) {
             12 => try testing.expect(darkened_ink * 100 > plain_ink * 105),
-            else => try testing.expect(@max(darkened_ink, plain_ink) * 1000 < @min(darkened_ink, plain_ink) * 1005),
+            else => try testing.expectEqual(plain_ink, darkened_ink),
         }
     }
 }
@@ -3624,10 +3730,10 @@ test "a @font-face rule serves by its descriptors, from a file or the bundled In
     const gpa = testing.allocator;
     var stack = try robotoStack(gpa);
     defer stack.deinit();
-    try testing.expect(try stack.addFaceRule(.{ .family = "Face Test", .sources = &.{ .{ .local = "No Such Face" }, .{ .url = "Roboto-Subset.ttf" } } }));
-    try testing.expect(try stack.addFaceRule(.{ .family = "Face Test", .sources = &.{.{ .url = "InterVariable.ttf" }}, .weight = .{ .bold, .bold } }));
+    try testing.expect(try stack.addFaceRule(.{ .family = "Face Test", .sources = &.{ .{ .local = "No Such Face" }, .{ .url = .{ .name = "Roboto-Subset.ttf" } } } }));
+    try testing.expect(try stack.addFaceRule(.{ .family = "Face Test", .sources = &.{.{ .url = .{ .name = "InterVariable.ttf" } }}, .weight = .{ .bold, .bold } }));
     // The same rule again changes nothing.
-    try testing.expect(!try stack.addFaceRule(.{ .family = "Face Test", .sources = &.{.{ .url = "InterVariable.ttf" }}, .weight = .{ .bold, .bold } }));
+    try testing.expect(!try stack.addFaceRule(.{ .family = "Face Test", .sources = &.{.{ .url = .{ .name = "InterVariable.ttf" } }}, .weight = .{ .bold, .bold } }));
     try testing.expectEqual(2, stack.rules.items.len);
     const family: text.Family = .named("Face Test");
     _ = try stack.addFamily(family, &.{.{ .name = "Face Test" }});
@@ -3643,15 +3749,61 @@ test "a @font-face rule serves by its descriptors, from a file or the bundled In
     try testing.expectEqual(try stack.matchFont(.{ .family = family }), try stack.matchFont(.{ .family = family, .weight = .light }));
 }
 
+test "a file whose digest is not the one its integrity() names does not serve, and the next source does" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    // The sha256 of Roboto-Subset.ttf, and a value of the same length that
+    // is not.
+    const digest = "sha256-hQIhB6BWo55aIJbBhNIHYmxAlQgLFKyETH7okhgZ8M0=";
+    const wrong = "sha256-AQIhB6BWo55aIJbBhNIHYmxAlQgLFKyETH7okhgZ8M0=";
+    _ = try stack.addFaceRule(.{ .family = "Kept", .sources = &.{ .{ .url = .{ .name = "Roboto-Subset.ttf", .integrity = digest } }, .{ .url = .{ .name = "InterVariable.ttf" } } } });
+    _ = try stack.addFaceRule(.{ .family = "Refused", .sources = &.{ .{ .url = .{ .name = "Roboto-Subset.ttf", .integrity = wrong } }, .{ .url = .{ .name = "InterVariable.ttf" } } } });
+    _ = try stack.addFaceRule(.{ .family = "Bundled", .sources = &.{ .{ .url = .{ .name = "InterVariable.ttf", .integrity = wrong } }, .{ .url = .{ .name = "Roboto-Subset.ttf" } } } });
+    // Two rules alike but for the metadata are two rules.
+    try testing.expect(try stack.addFaceRule(.{ .family = "Kept", .sources = &.{ .{ .url = .{ .name = "Roboto-Subset.ttf", .integrity = wrong } }, .{ .url = .{ .name = "InterVariable.ttf" } } } }));
+    try testing.expect(!try stack.addFaceRule(.{ .family = "Kept", .sources = &.{ .{ .url = .{ .name = "Roboto-Subset.ttf", .integrity = wrong } }, .{ .url = .{ .name = "InterVariable.ttf" } } } }));
+    inline for (.{ "Kept", "Refused", "Bundled" }) |name| _ = try stack.addFamily(.named(name), &.{.{ .name = name }});
+
+    const roboto_font = try stack.matchFont(.{ .family = .named("Roboto") });
+    try testing.expectEqual(roboto_font, try stack.matchFont(.{ .family = .named("Kept") }));
+    const refused = try stack.matchFont(.{ .family = .named("Refused") });
+    try testing.expectEqual(Face.Source{ .bundled = false }, stack.faces.items[@backingInt(refused)].source);
+    // The bundled Inter is checked as a file is.
+    try testing.expectEqual(roboto_font, try stack.matchFont(.{ .family = .named("Bundled") }));
+}
+
+test "an installed family serves 501 with its bold face and 500 with its regular one, as css-fonts-4 5.2 orders the weights" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const regular = try stack.matchFont(.{ .family = .serif });
+    const bold = try stack.matchFont(.{ .family = .serif, .weight = .bold });
+    // The serif family must be installed, with a bold face of its own:
+    // not a variable font, whose instances serve each weight, and not a
+    // regular face made bold.
+    const regular_face = stack.faces.items[@backingInt(regular)];
+    const bold_face = stack.faces.items[@backingInt(bold)];
+    if (regular_face.source != .file or bold_face.source != .file or regular_face.weight != 0 or bold_face.made.bold or std.meta.eql(regular_face.source, bold_face.source)) {
+        std.debug.print("skipped: the installed serif family has no bold face of its own\n", .{});
+        return error.SkipZigTest;
+    }
+    // Fontconfig's nearest weight to 501 is the regular face.
+    try testing.expectEqual(bold, try stack.matchFont(.{ .family = .serif, .weight = .of(501) }));
+    try testing.expectEqual(bold, try stack.matchFont(.{ .family = .serif, .weight = .of(600) }));
+    try testing.expectEqual(regular, try stack.matchFont(.{ .family = .serif, .weight = .of(500) }));
+    try testing.expectEqual(regular, try stack.matchFont(.{ .family = .serif, .weight = .of(399) }));
+}
+
 test "an oblique request takes a family's oblique face before its italic one" {
     const gpa = testing.allocator;
     var stack = try robotoStack(gpa);
     defer stack.deinit();
     // The italic rule comes first, so a request that told the two styles
     // apart only by a slant would take it.
-    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = "InterVariable-Italic.ttf" }}, .style = .italic });
-    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = "Roboto-Subset.ttf" }}, .style = .{ .oblique = .{ 10, 16 } } });
-    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = "InterVariable.ttf" }} });
+    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = .{ .name = "InterVariable-Italic.ttf" } }}, .style = .italic });
+    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = .{ .name = "Roboto-Subset.ttf" } }}, .style = .{ .oblique = .{ 10, 16 } } });
+    _ = try stack.addFaceRule(.{ .family = "Slant", .sources = &.{.{ .url = .{ .name = "InterVariable.ttf" } }} });
     const family: text.Family = .named("Slant");
     _ = try stack.addFamily(family, &.{.{ .name = "Slant" }});
 
@@ -3665,6 +3817,24 @@ test "an oblique request takes a family's oblique face before its italic one" {
     try testing.expectEqual(Face.Source{ .bundled = true }, stack.faces.items[@backingInt(italic)].source);
     const upright = try stack.matchFont(.{ .family = family });
     try testing.expectEqual(Face.Source{ .bundled = false }, stack.faces.items[@backingInt(upright)].source);
+}
+
+test "a family of files falls back on the installed fonts for a character no file has" {
+    try skipUnlessInstalled("@");
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .files = &.{roboto} });
+    defer stack.deinit();
+    _ = try stack.addFamily(.named("Roboto"), &.{.{ .name = "Roboto" }});
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    // The cut of Roboto has no `@`, which the system's fallback of
+    // css-fonts-4 §5 finds among the installed fonts.
+    try stack.shape(gpa, "a@", try stack.matchFont(.{ .family = .named("Roboto") }), 16, .left_to_right, &glyphs);
+    try testing.expectEqual(2, glyphs.items.len);
+    try testing.expect(glyphs.items[1].glyph != 0);
+    try testing.expect(glyphs.items[1].font != glyphs.items[0].font);
+    // The face draws its own glyphs as it did.
+    try testing.expectEqual(stack.ownerOf(glyphs.items[0].font), stack.ownerOf(try stack.matchFont(.{ .family = .named("Roboto") })));
 }
 
 test "the families a font may name are Inter's, the files' and the installed ones" {

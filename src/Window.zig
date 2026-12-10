@@ -1954,16 +1954,18 @@ fn countsUploads(comptime Renderer: type) bool {
 
 /// What `font` measures on `system`, a pointer to a `text.System`, for
 /// each pixel of its size, read at a size of 100 pixels, or null when the
-/// text stack cannot match the font, which leaves a sheet's `cap` and `lh`
-/// to wait as they did.
+/// text stack cannot match the font, which leaves a sheet's `cap`, `ch`
+/// and `lh` to wait as they did.
 fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font) ?css_values.Proportions {
     const metrics = system.fontMetrics(gpa, font, 100) catch return null;
     const cap_height = system.capHeight(gpa, font, 100) catch return null;
+    const zero_advance = system.zeroAdvance(gpa, font, 100) catch return null;
     // The metrics come at the text scale, and the proportions are the
     // font's own.
     const size = 100 * system.text_scale;
     return .{
         .cap_height = cap_height / size,
+        .zero_advance = zero_advance / size,
         .ascent = metrics.ascent / size,
         .descent = metrics.descent / size,
         .line_gap = metrics.line_gap / size,

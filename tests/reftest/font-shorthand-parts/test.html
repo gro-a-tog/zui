@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Each line sets its font with the `font` shorthand of css-fonts-4 2.7
+   alone: a size and a family, then a weight, a style, a line height after
+   a slash, and all of them. A size and a line height in percent and in em
+   take the parent's 15px and the line's own size, `larger` and `bolder`
+   step from the parent's size and weight, and a background of a fixed
+   width shows each line's height. `font` resets each longhand an earlier declaration of
+   the same rule set, and a longhand after it overrides its part. */
+@font-face { font-family: Slant; src: url("InterVariable-Italic.ttf"); font-style: italic; font-weight: 100 900 }
+@font-face { font-family: Slant; src: url("InterVariable.ttf"); font-weight: 100 900 }
+.column { padding: 8px; gap: 2px; font: 15px Slant }
+.line { width: 300px; background: #dbeafe }
+.size { font: 20px Slant }
+.weight { font: bold 16px Slant }
+.italic { font: italic 16px Slant }
+.all { font: italic 600 condensed 18px/30px Slant }
+.number { font: 14px/2 Slant }
+.percent { font: 120%/1.5 Slant }
+.em { font: 1.2em/1.5em Slant }
+.larger { font: bolder larger Slant }
+.reset { font-weight: 900; font-style: italic; line-height: 3; font: 16px Slant }
+.after { font: italic 16px/3 Slant; font-weight: 800; line-height: normal }
+</style>
+<div class="column">
+<p class="line size">Size and family, 20px</p>
+<p class="line weight">Bold at 16px</p>
+<p class="line italic">Italic at 16px</p>
+<p class="line all">Italic 600 at 18px over 30px</p>
+<p class="line number">A line of 14px twice its size</p>
+<p class="line percent">120% of 15px over 1.5</p>
+<p class="line em">1.2em over 1.5em</p>
+<p class="line larger">Bolder and larger</p>
+<p class="line reset">Reset to upright 400</p>
+<p class="line after">Italic, and weight 800 after it</p>
+</div>

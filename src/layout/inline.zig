@@ -418,6 +418,10 @@ pub const Unit = struct {
     descent: f32 = 0,
     line_height: f32 = 0,
     is_atomic: bool = false,
+    /// Whether a space or a tab of the run takes room at the end of a
+    /// line, as `text_wrap.Wrapping.keepsSpaces` says of the run's
+    /// wrapping, where those of any other run hang there.
+    keeps_spaces: bool = false,
     vertical_align: VerticalAlign = .baseline,
     /// The side a float declared among the runs floats to, which leaves the
     /// line (CSS 2.2 §9.5): its unit is an atomic inline of no width and no
@@ -757,13 +761,11 @@ pub const Lines = struct {
         const wrapping = lines.wrapping;
         const uses_emergency = usesEmergency(wrapping, limit);
         const rooms: Rooms = .{ .limit = limit, .indent = lines.indent, .width = limit };
-        try cutWrapped(gpa, content.breaks, rooms, uses_emergency, &lines.lines);
-        switch (wrapping.style) {
-            .auto, .stable => {},
-            .balance => try lines.balance(gpa, content.breaks, rooms, uses_emergency),
-            .pretty => prettyLines(content.breaks, rooms.of(false, false), lines.lines.items),
-        }
+        const hyphen: Hyphen = .of(lines, content);
+        try cutWrapped(gpa, content.breaks, rooms, uses_emergency, hyphen, .{}, &lines.lines);
+        if (wrapping.style == .pretty) prettyLines(content.breaks, rooms.of(false, false), lines.lines.items);
         const is_clamped = lines.clamp();
+        if (wrapping.style == .balance) try lines.balance(gpa, content, rooms, uses_emergency, hyphen, is_clamped);
         if (lines.lines.items.len == 0) {
             lines.size = .{};
             return;
@@ -779,6 +781,7 @@ pub const Lines = struct {
             const room = limit - by;
             is_after_break = !line.is_soft;
             const is_last = index == last;
+            hyphen.mark(line);
             lines.endLine(content, line, room, is_last and (is_clamped or lines.goes_on));
             line.top = top;
             on.advance(content.units, line.*);
@@ -792,17 +795,15 @@ pub const Lines = struct {
         lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
     }
 
-    /// Ends `line` in a hyphen where a soft hyphen ends it under `hyphens`,
-    /// and shortens it to end in an ellipsis within `room` where it is too
+    /// Shortens `line` to end in an ellipsis within `room` where it is too
     /// wide under `text-overflow: ellipsis`, or is the last line shown of
     /// a clamp, which `ends_clamp` says, whose ellipsis `line-clamp` or
     /// `text-overflow` asks for.
     fn endLine(lines: *const Lines, content: Content, line: *Line, room: f32, ends_clamp: bool) void {
         const wrapping = lines.wrapping;
-        if (wrapping.hyphens.showsHyphen()) lines.markHyphen(content, line);
+        if (ends_clamp and wrapping.clamp.has_ellipsis) return lines.endInBlockEllipsis(content, line, room);
         const is_wide = wrapping.overflow == .ellipsis and line.width > room + wrap.tolerance;
-        const has_ellipsis = wrapping.clamp.has_ellipsis or wrapping.overflow == .ellipsis;
-        if (is_wide or (ends_clamp and has_ellipsis)) lines.endInEllipsis(content, line, room);
+        if (is_wide or (ends_clamp and wrapping.overflow == .ellipsis)) lines.endInEllipsis(content, line, room);
     }
 
     /// Aligns `line` within `room` as `text-align` and the paragraph's
@@ -851,58 +852,83 @@ pub const Lines = struct {
     /// Cuts the lines again at the narrowest width that keeps their
     /// number, as `text-wrap-style: balance` asks, for a paragraph of no
     /// more than `wrap.max_balanced_rows` lines. An indent stays as wide,
-    /// as a share of the paragraph's own width.
-    fn balance(lines: *Lines, gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_emergency: bool) Allocator.Error!void {
+    /// as a share of the paragraph's own width. Where a clamp ends at the
+    /// last line, which `is_clamped` or `goes_on` says, only the content
+    /// that the clamp and its block ellipsis leave is balanced, with room
+    /// for the ellipsis after it, as css-overflow-4 §5.3 balances it.
+    fn balance(lines: *Lines, gpa: Allocator, content: Content, rooms: Rooms, uses_emergency: bool, hyphen: Hyphen, is_clamped: bool) Allocator.Error!void {
         const count = lines.lines.items.len;
         if (count < 2 or count > wrap.max_balanced_rows or std.math.isInf(rooms.limit)) return;
+        var breaks = content.breaks;
+        var ending: Ending = .{};
+        const last = lines.lines.items[count - 1];
+        if (is_clamped or lines.goes_on) {
+            const has_ellipsis = lines.wrapping.clamp.has_ellipsis;
+            const room = rooms.of(false, !lines.lines.items[count - 2].is_soft);
+            var end = if (has_ellipsis) lines.blockEllipsisEnd(content, last, room) else breaks[std.sort.partitionPoint(wrap.Break, breaks, last.end, isBreakBefore)];
+            end.mandatory = true;
+            end.is_emergency = false;
+            breaks = breaks[0 .. std.sort.partitionPoint(wrap.Break, breaks, end.glyph, isBreakBefore) + 1];
+            ending = .{ .last = end, .room = if (has_ellipsis) lines.ellipsis_width else 0 };
+        }
         var low: f32 = 0;
         var high: f32 = rooms.limit;
         var narrower = rooms;
         for (0..16) |_| {
             narrower.limit = (low + high) / 2;
-            try cutWrapped(gpa, breaks, narrower, uses_emergency, &lines.lines);
+            try cutWrapped(gpa, breaks, narrower, uses_emergency, hyphen, ending, &lines.lines);
             if (lines.lines.items.len <= count) high = narrower.limit else low = narrower.limit;
         }
         narrower.limit = high;
-        try cutWrapped(gpa, breaks, narrower, uses_emergency, &lines.lines);
-    }
-
-    /// Ends `line` in a hyphen where a soft hyphen ends it, which takes
-    /// room at its end (css-text-3 §5.4).
-    fn markHyphen(lines: *const Lines, content: Content, line: *Line) void {
-        if (!line.is_soft or line.end >= content.glyphs.len) return;
-        const cluster = content.glyphs[line.end].cluster;
-        if (!std.mem.endsWith(u8, content.text[0..cluster], soft_hyphen)) return;
-        line.has_hyphen = true;
-        line.width += lines.hyphen_width;
+        try cutWrapped(gpa, breaks, narrower, uses_emergency, hyphen, ending, &lines.lines);
+        // A line that the clamp cut after goes on past it.
+        lines.lines.items[lines.lines.items.len - 1].is_soft = last.is_soft;
     }
 
     /// Shortens `line` to the glyphs that leave room for the ellipsis
     /// within `limit`, whole clusters with no white space at the end, and
     /// ends it in the ellipsis.
     fn endInEllipsis(lines: *const Lines, content: Content, line: *Line, limit: f32) void {
-        const room = limit - lines.ellipsis_width;
-        var end = line.first;
-        var width: f32 = 0;
-        var g = line.first;
-        while (g < line.end) {
-            const cluster = content.glyphs[g].cluster;
-            var next = g + 1;
-            var right = content.glyphs[g].x + content.glyphs[g].advance;
-            while (next < line.end and content.glyphs[next].cluster == cluster) : (next += 1) {
-                right = @max(right, content.glyphs[next].x + content.glyphs[next].advance);
-            }
-            if (right - line.x > room + wrap.tolerance) break;
-            if (!(cluster < content.text.len and isBlank(content.text[cluster]))) {
-                end = next;
-                width = right - line.x;
-            }
-            g = next;
-        }
-        line.end = @max(end, line.first);
-        line.width = width + lines.ellipsis_width;
+        lines.endAt(content, line, clusterEnd(content, line.*, limit - lines.ellipsis_width));
+    }
+
+    /// Ends `line`, the last that a clamp shows, in the block ellipsis of
+    /// `line-clamp`, where `blockEllipsisEnd` places it within `limit`.
+    fn endInBlockEllipsis(lines: *const Lines, content: Content, line: *Line, limit: f32) void {
+        lines.endAt(content, line, lines.blockEllipsisEnd(content, line.*, limit));
+    }
+
+    /// Ends `line` where `at` ends the content before it, with no white
+    /// space at the end, and in the ellipsis after it.
+    fn endAt(lines: *const Lines, content: Content, line: *Line, at: wrap.Break) void {
+        var shown = line.*;
+        shown.end = at.glyph;
+        line.end = contentEnd(content, shown);
+        line.width = @max(0, at.content_end - line.x) + lines.ellipsis_width;
         line.has_hyphen = false;
         line.has_ellipsis = true;
+    }
+
+    /// Where `line`, the last that a clamp shows, ends before the block
+    /// ellipsis of `line-clamp` within `limit`, as css-overflow-4 §4.2
+    /// places it: at its own end where the ellipsis fits after it, or
+    /// else at the last soft wrap opportunity on it that leaves room for
+    /// the ellipsis, where an opportunity that only `overflow-wrap` gives
+    /// does not count. Where none does, at the clusters that leave room,
+    /// as `endInEllipsis` shortens a line, since every character is then
+    /// such an opportunity. The line's start is none, whatever ended the
+    /// line before it.
+    fn blockEllipsisEnd(lines: *const Lines, content: Content, line: Line, limit: f32) wrap.Break {
+        const room = limit - lines.ellipsis_width;
+        const width = line.width - if (line.has_hyphen) lines.hyphen_width else 0;
+        if (width <= room + wrap.tolerance) return .{ .glyph = line.end, .x = line.x + width, .content_end = line.x + width, .mandatory = true };
+        const from = std.sort.partitionPoint(wrap.Break, content.breaks, line.first, isBreakBefore);
+        var kept: ?wrap.Break = null;
+        for (content.breaks[from..]) |b| {
+            if (b.glyph >= line.end or b.content_end - line.x > room + wrap.tolerance) break;
+            if (!b.mandatory and !b.is_emergency and b.glyph > line.first) kept = b;
+        }
+        return kept orelse clusterEnd(content, line, room);
     }
 
     /// Spreads the room `line` leaves within `limit` between each two of
@@ -1622,6 +1648,36 @@ fn contentEnd(content: Content, line: Line) u32 {
     return end;
 }
 
+/// Where `line` ends when it keeps only the glyphs within `room` of its
+/// start, whole clusters with no white space at the end, as a break that
+/// ends a line there.
+fn clusterEnd(content: Content, line: Line, room: f32) wrap.Break {
+    var end = line.first;
+    var width: f32 = 0;
+    var g = line.first;
+    while (g < line.end) {
+        const cluster = content.glyphs[g].cluster;
+        var next = g + 1;
+        var right = content.glyphs[g].x + content.glyphs[g].advance;
+        while (next < line.end and content.glyphs[next].cluster == cluster) : (next += 1) {
+            right = @max(right, content.glyphs[next].x + content.glyphs[next].advance);
+        }
+        if (right - line.x > room + wrap.tolerance) break;
+        if (!(cluster < content.text.len and isBlank(content.text[cluster]))) {
+            end = next;
+            width = right - line.x;
+        }
+        g = next;
+    }
+    return .{ .glyph = end, .x = line.x + width, .content_end = line.x + width, .mandatory = true };
+}
+
+/// Whether `b` comes before glyph `glyph`, which orders a paragraph's
+/// breaks for `std.sort.partitionPoint`.
+fn isBreakBefore(glyph: u32, b: wrap.Break) bool {
+    return b.glyph < glyph;
+}
+
 /// The pen after the last of the glyphs from `first` up to `end`, or at
 /// `first` when there are none.
 fn lastRight(content: Content, first: u32, end: u32) f32 {
@@ -1688,6 +1744,7 @@ const Wraps = struct {
     uses_emergency: bool,
     moves: bool,
     most: u32,
+    hyphen: Hyphen,
 
     fn of(lines: *const Lines, content: Content, limit: f32) Wraps {
         const wrapping = lines.wrapping;
@@ -1696,13 +1753,18 @@ const Wraps = struct {
             .uses_emergency = usesEmergency(wrapping, limit),
             .moves = wrapping.overflow != .ellipsis or hasSoftBreak(content.breaks),
             .most = lines.mostLines(),
+            .hyphen = .of(lines, content),
         };
     }
 
-    /// The next line that `cutter` cuts to `room`.
+    /// The next line that `cutter` cuts to `room`, ended in its hyphen
+    /// where a soft hyphen ends it, so that a line too wide for the room
+    /// beside a float with its hyphen moves below the float.
     fn next(wraps: Wraps, cutter: *Cutter, room: f32) ?Line {
         if (!wraps.is_wrapped) return cutter.next(room);
-        return cutter.nextWrapped(room, wraps.uses_emergency);
+        var line = cutter.nextWrapped(room, wraps.uses_emergency, wraps.hyphen) orelse return null;
+        wraps.hyphen.mark(&line);
+        return line;
     }
 };
 
@@ -1723,11 +1785,54 @@ fn usesEmergency(wrapping: text_wrap.Wrapping, limit: f32) bool {
         (wrapping.overflow_wrap == .break_word and limit > wrap.tolerance);
 }
 
+/// The hyphen that a line shows where it ends at a soft hyphen, as
+/// `hyphens: manual` and `auto` ask. It takes room at the line's end
+/// (css-text-3 §5.4), so a line ends at a soft hyphen only where the
+/// hyphen fits after it too, unless the line has nowhere else to end.
+const Hyphen = struct {
+    /// 0 for a paragraph that shows none.
+    width: f32 = 0,
+    text: []const u8 = "",
+    glyphs: []const text.ShapedGlyph = &.{},
+
+    fn of(lines: *const Lines, content: Content) Hyphen {
+        if (!lines.wrapping.hyphens.showsHyphen() or lines.hyphen_width == 0) return .{};
+        return .{ .width = lines.hyphen_width, .text = content.text, .glyphs = content.glyphs };
+    }
+
+    /// The room the hyphen takes at the end of a line that `b` ends: its
+    /// width where `b` follows a soft hyphen and forces no break, or 0.
+    fn after(hyphen: Hyphen, b: wrap.Break) f32 {
+        if (hyphen.width == 0 or b.mandatory or b.glyph >= hyphen.glyphs.len) return 0;
+        const cluster = hyphen.glyphs[b.glyph].cluster;
+        return if (std.mem.endsWith(u8, hyphen.text[0..cluster], soft_hyphen)) hyphen.width else 0;
+    }
+
+    /// Ends `line` in the hyphen where a soft hyphen ends it.
+    fn mark(hyphen: Hyphen, line: *Line) void {
+        if (!line.is_soft) return;
+        const width = hyphen.after(.{ .glyph = line.end, .x = 0, .content_end = 0, .mandatory = false });
+        if (width == 0) return;
+        line.has_hyphen = true;
+        line.width += width;
+    }
+};
+
+/// Where the content that `cutWrapped` cuts ends: at the last of its
+/// breaks, or at `last` in its place, where a clamp cuts the paragraph,
+/// with `room` kept after it for the clamp's ellipsis.
+const Ending = struct {
+    last: ?wrap.Break = null,
+    room: f32 = 0,
+};
+
 /// Cuts a long line into lines as `cut` does, each to its room in
 /// `rooms`, ending a line at an emergency break, where `uses_emergency`,
 /// only when no other break since the line started keeps it within its
-/// room, as `wrap.cutRows` cuts rows.
-fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_emergency: bool, out: *std.ArrayList(Line)) Allocator.Error!void {
+/// room, as `wrap.cutRows` cuts rows, at a soft hyphen only where
+/// `hyphen` fits after it or the line has nowhere else to end, and ending
+/// the content as `ending` says.
+fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_emergency: bool, hyphen: Hyphen, ending: Ending, out: *std.ArrayList(Line)) Allocator.Error!void {
     out.clearRetainingCapacity();
     try out.ensureTotalCapacity(gpa, breaks.len);
     var first: u32 = 0;
@@ -1737,10 +1842,15 @@ fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_eme
     var emergency: ?usize = null;
     var i: usize = 0;
     while (i < breaks.len) : (i += 1) {
-        const b = breaks[i];
+        const is_end = i + 1 == breaks.len;
+        const b = if (is_end) ending.last orelse breaks[i] else breaks[i];
         if (b.is_emergency and !uses_emergency) continue;
-        if (b.content_end - x > room + wrap.tolerance) {
+        const mark = if (is_end) ending.room else hyphen.after(b);
+        if (b.content_end + mark - x > room + wrap.tolerance) {
             if (candidate orelse emergency) |at| {
+                // The content after a soft hyphen may fit where the
+                // hyphen does not.
+                if (!is_end and mark != 0 and b.content_end - x <= room + wrap.tolerance) continue;
                 const found = breaks[at];
                 out.appendAssumeCapacity(started(first, found.glyph, x, @max(0, found.content_end - x), true));
                 first = found.glyph;
@@ -1884,18 +1994,24 @@ const Cutter = struct {
 
     /// `next` for a paragraph whose wrapping may end a line at an
     /// emergency break, which it does, where `uses_emergency`, only when no
-    /// other break since the line started keeps the line within `limit`, as
-    /// `cutWrapped` cuts lines.
-    fn nextWrapped(cutter: *Cutter, limit: f32, uses_emergency: bool) ?Line {
+    /// other break since the line started keeps the line within `limit`,
+    /// and at a soft hyphen only where its hyphen fits too or the line has
+    /// nowhere else to end, as `cutWrapped` cuts lines with `hyphen`.
+    fn nextWrapped(cutter: *Cutter, limit: f32, uses_emergency: bool, hyphen: Hyphen) ?Line {
         while (cutter.index < cutter.breaks.len) {
             const b = cutter.breaks[cutter.index];
             if (b.is_emergency and !uses_emergency) {
                 cutter.index += 1;
                 continue;
             }
-            if (b.content_end - cutter.x > limit + wrap.tolerance) {
+            const mark = hyphen.after(b);
+            if (b.content_end + mark - cutter.x > limit + wrap.tolerance) {
                 const found: ?usize = if (cutter.candidate != null) cutter.candidate_index else cutter.emergency;
                 if (found) |at| {
+                    if (mark != 0 and b.content_end - cutter.x <= limit + wrap.tolerance) {
+                        cutter.index += 1;
+                        continue;
+                    }
                     const end = cutter.breaks[at];
                     const line = started(cutter.first, end.glyph, cutter.x, @max(0, end.content_end - cutter.x), true);
                     cutter.first = end.glyph;
@@ -2061,8 +2177,8 @@ pub const Builder = struct {
     next_opportunity: usize = 0,
     next_unit: u32 = 0,
     pen: f32 = 0,
-    /// The pen after the last glyph that is not white space, and after the
-    /// end edges that followed it.
+    /// The pen after the last glyph that is not white space that hangs,
+    /// and after the end edges with room that followed it.
     content_end: f32 = 0,
     /// The pen before the start edges since the last glyph, where a line
     /// that ends before the next glyph has its end.
@@ -2086,6 +2202,8 @@ pub const Builder = struct {
         // and the pens live in locals that `reach` sees only when it runs.
         var stop = builder.nextStop();
         var unit_end = builder.unitEnd();
+        var next = @min(stop, unit_end);
+        var keeps_spaces = units[builder.next_unit].keeps_spaces;
         var unit_first = first;
         var start = builder.pen;
         var item_pen: f32 = 0;
@@ -2094,26 +2212,33 @@ pub const Builder = struct {
         var open_pen = builder.open_pen;
         for (glyphs, placed, owners, first..) |glyph, *to, *owner, index| {
             const cluster = offset + glyph.cluster;
-            if (cluster >= stop) {
-                const before = builder.next_edge;
-                builder.pen = pen;
-                builder.content_end = content_end;
-                builder.open_pen = open_pen;
-                try builder.reach(gpa, cluster, @intCast(index));
-                pen = builder.pen;
-                content_end = builder.content_end;
-                open_pen = builder.open_pen;
-                // An edge inside an item moves what follows it.
-                if (builder.next_edge != before) {
-                    start = pen - item_pen;
+            if (cluster >= next) {
+                // The white space of a run that keeps its spaces is
+                // content, which nothing reads before here.
+                if (keeps_spaces) content_end = pen;
+                if (cluster >= stop) {
+                    const before = builder.next_edge;
+                    builder.pen = pen;
+                    builder.content_end = content_end;
+                    builder.open_pen = open_pen;
+                    try builder.reach(gpa, cluster, @intCast(index));
+                    pen = builder.pen;
+                    content_end = builder.content_end;
+                    open_pen = builder.open_pen;
+                    // An edge inside an item moves what follows it.
+                    if (builder.next_edge != before) {
+                        start = pen - item_pen;
+                    }
+                    stop = builder.nextStop();
                 }
-                stop = builder.nextStop();
-            }
-            if (cluster >= unit_end) {
-                claim(&units[builder.next_unit], unit_first, @intCast(index));
-                unit_first = @intCast(index);
-                while (builder.next_unit + 1 < units.len and units[builder.next_unit].text_end <= cluster) builder.next_unit += 1;
-                unit_end = builder.unitEnd();
+                if (cluster >= unit_end) {
+                    claim(&units[builder.next_unit], unit_first, @intCast(index));
+                    unit_first = @intCast(index);
+                    while (builder.next_unit + 1 < units.len and units[builder.next_unit].text_end <= cluster) builder.next_unit += 1;
+                    unit_end = builder.unitEnd();
+                    keeps_spaces = units[builder.next_unit].keeps_spaces;
+                }
+                next = @min(stop, unit_end);
             }
             to.* = glyph;
             to.cluster = cluster;
@@ -2126,6 +2251,7 @@ pub const Builder = struct {
             if (!is_blank) content_end = pen;
         }
         claim(&units[builder.next_unit], unit_first, first + @as(u32, @intCast(glyphs.len)));
+        if (keeps_spaces) content_end = pen;
         builder.pen = pen;
         builder.content_end = content_end;
         builder.open_pen = open_pen;
@@ -2223,7 +2349,10 @@ pub const Builder = struct {
                 builder.pen += end_edge;
                 box.end_x = builder.pen;
                 box.end = glyph;
-                builder.content_end = builder.pen;
+                // The white space before an edge that takes no room still
+                // hangs at the end of a line (css-text-4 §4.3.2), where an
+                // edge with room, or a box of edges alone, is content.
+                if (end_edge != 0 or (box.first == glyph and builder.pen != box.start_x)) builder.content_end = builder.pen;
             }
         }
     }

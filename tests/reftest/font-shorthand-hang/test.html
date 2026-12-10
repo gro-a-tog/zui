@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; }
+}
+</style>
+<style id="sheet">
+/* The spaces at the end of a line under white-space: pre-wrap hang
+   (css-text-4 4.3.2): they take no part in fitting the line or in
+   justifying it, though the inline box they are in ends right after
+   them. "cc" touches the right edge of both paragraphs. */
+.page { padding: 10px; gap: 10px }
+.line { width: 90px; font: 20px/28px Inter; white-space: pre-wrap; text-align: justify; background-color: #e2e8f0 }
+</style>
+<div class="page">
+<p class="line"><span>aa bb cc   </span>dd</p>
+<p class="line">aa bb cc   dd</p>
+</div>

@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A family whose only face a sheet loads with `@font-face`, which has no
+   "水", and a list of two such families. After the families of a list
+   comes the system's fallback (css-fonts-4 5), so each line draws its
+   "水" in an installed font, as it would in the window's own font. */
+@font-face { font-family: Loaded; src: url("InterVariable.ttf") }
+@font-face { font-family: Other; src: url("InterVariable-Italic.ttf") }
+.column { padding: 8px; gap: 4px }
+.one { font: 24px Loaded }
+.two { font: 24px Missing, Other, Loaded }
+.own { font: 24px sans-serif }
+</style>
+<div class="column">
+<p class="one">Water 水 in Loaded</p>
+<p class="two">Water 水 in Other</p>
+<p class="own">Water 水 in sans-serif</p>
+</div>

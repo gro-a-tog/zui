@@ -252,6 +252,18 @@ pub const Wrapping = bitpack struct(u64) {
         return wrapping.collapse != .preserve and wrapping.collapse != .break_spaces;
     }
 
+    /// Whether a space or a tab at the end of a line takes room there, as
+    /// one does that a text keeps and cannot wrap after, and one that
+    /// `break-spaces` lets a line break after. Any other is removed there
+    /// or hangs (css-text-4 §4.3.2).
+    pub fn keepsSpaces(wrapping: Wrapping) bool {
+        return switch (wrapping.collapse) {
+            .break_spaces => true,
+            .preserve, .preserve_spaces => wrapping.mode == .nowrap,
+            .collapse, .preserve_breaks => false,
+        };
+    }
+
     /// Whether it changes how the rows of a text are cut past the breaks
     /// its line holds: whether they wrap, which breaks they choose, how a
     /// row that does not fit ends, or how many rows show.
@@ -299,6 +311,14 @@ test Wrapping {
     const clamped: Wrapping = .{ .collapse = .collapse, .clamp = .of(3, true) };
     try std.testing.expect(clamped.cutsRows());
     try std.testing.expect(clamped.hasEllipsis());
+    // `pre` and `break-spaces` keep a space at the end of a line, and
+    // `pre-wrap`, `normal` and zui's own text let it hang or go.
+    try std.testing.expect((Wrapping{ .mode = .nowrap }).keepsSpaces());
+    try std.testing.expect((Wrapping{ .collapse = .break_spaces, .mode = .wrap }).keepsSpaces());
+    try std.testing.expect(!(Wrapping{ .mode = .wrap }).keepsSpaces());
+    try std.testing.expect(!(Wrapping{ .collapse = .collapse, .mode = .nowrap }).keepsSpaces());
+    try std.testing.expect(!Wrapping.initial.keepsSpaces());
+    try std.testing.expect(!Wrapping.none.keepsSpaces());
 }
 
 test "a text's own wrap ranks over a normal mode and under an important one" {
