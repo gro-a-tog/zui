@@ -489,7 +489,7 @@ test "a text that fits its content wraps at its max" {
     try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 8, .h = 12 }, glyphs[6].rect);
 }
 
-test "a text that fits its content and has no max stays on one row" {
+test "a text that fits its content takes no more than its column and wraps in it" {
     var window: Window = try .init(testing.allocator, testing.io, Page, .{
         .column = 60,
         .look = .{ .size = 16, .wrap = .words },
@@ -497,7 +497,9 @@ test "a text that fits its content and has no max stays on one row" {
     }, .{});
     defer window.deinit();
     try window.frame();
-    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 11 * 8, .h = 16 }, rectOf(&window, 1));
+    // Its 88 pixels shrink to the column's 60, which holds "aaa bbb" and
+    // then "ccc" (css-sizing-3 §5.1).
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 60, .h = 2 * 16 }, rectOf(&window, 1));
 }
 
 test "a hard line break starts a row whether the text wraps or not" {

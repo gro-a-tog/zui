@@ -24,22 +24,33 @@
 //!   gaps and the children that do not grow. Growing children share it by
 //!   weight. A growing child is never smaller than its content, so one whose
 //!   share would be keeps its content and the others share what is left.
-//! - Free space is never negative. Children that do not fit start at the
-//!   start and run past the far edge, on both axes, whatever the alignment.
+//! - Free space is never negative. Children that do not fit along a row
+//!   first give up width, those that fit their content, each in proportion
+//!   to its width and down to its min-content width, as items whose
+//!   `flex-shrink` is 1 do (css-flexbox-1 §9.7), so that a text in a row
+//!   wraps. A plain row finds that it runs past its box with one comparison
+//!   and shrinks them out of line (`Pass.shrinkRow`). Children that still
+//!   do not fit start at the start and run past the far edge, on both
+//!   axes, whatever the alignment.
 //! - A `percent` child adds nothing to a parent that fits its content, since
 //!   the fraction is of a size that is not known yet.
-//! - Across the direction, `grow` and `stretch` never make a child smaller
-//!   than its content, and `stretch` stops at the child's `max`. In a
-//!   column laid out as a flexbox, which a flexbox field of it or of a
-//!   child asks for, a child that fits its content and is wider than the
-//!   column takes the column's width, but no less than its min-content
-//!   width, as css-flexbox-1 §9.4 and css-sizing-3 §5.1 size it, so a text
-//!   in it wraps. A plain stack keeps the child's content, as a text keeps
-//!   one row there, and spends no instruction on the case.
+//! - Across the direction, `grow` never makes a child smaller than its
+//!   content, and `stretch` stops at the child's `max`. A child that fits
+//!   its content and is wider than its column takes the column's width,
+//!   but no less than its min-content width, stretched or not, as
+//!   css-flexbox-1 §9.4 and css-sizing-3 §5.1 size it, so a text in it
+//!   wraps. A plain column finds such a child with one comparison and fits
+//!   it out of line (`Pass.fitAcrossStack`), as a column laid out as a
+//!   flexbox does in `fitColumn`. A child with no text in it has no
+//!   min-content width but its content, so it keeps that.
 //! - A border and the padding inside it go around a slot's view, as they go
 //!   around a box's children.
-//! - A text is a leaf as a slot is. It wraps to the width it is given, so
-//!   one that fits its content stays on one row unless a `max` stops it.
+//! - A text is a leaf as a slot is. It wraps to the width it is given. One
+//!   that fits its content is as wide as its widest row where its parent
+//!   has that room, and otherwise takes the room, but no less than its
+//!   longest word: the fit-content width `min(max-content, max(min-content,
+//!   room))` of css-sizing-3 §5.1. So it wraps unless its `wrap` or a
+//!   sheet's `white-space` stops it, or a `max` cuts it first.
 //! - Along an axis it scrolls, a scroll container takes no size from its
 //!   children unless it fits its content. One that grows is then as large
 //!   as its share and its padding, its children are laid out as they would
@@ -1050,7 +1061,7 @@ fn Pass(
                 const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
                 padded = content + padding;
                 const extent: f32 = switch (axis.sizing(layout)) {
-                    .fit => |fit| @max(@min(padded, fit.max), fit.min),
+                    .fit => |fit| atLeast(atMost(padded, fit.max), fit.min),
                     // Only here does a scroll container's content count, since
                     // a percent adds nothing and the other two ignore the
                     // content.
@@ -2258,9 +2269,13 @@ fn Pass(
                         }
                     } else if (layout.direction == axis.direction()) {
                         // Inlined, the loops keep the columns in registers.
-                        @call(.always_inline, arrangeAlong, .{ axis, columns, n, start, inner });
-                    } else {
-                        @call(.always_inline, arrangeAcross, .{ axis, columns, n, start, inner });
+                        if (@call(.always_inline, arrangeAlong, .{ axis, columns, n, start, inner })) {
+                            @branchHint(.unlikely);
+                            try pass.shrinkRow(n, start, inner);
+                        }
+                    } else if (@call(.always_inline, arrangeAcross, .{ axis, columns, n, start, inner })) {
+                        @branchHint(.unlikely);
+                        try pass.fitAcrossStack(n, start, inner);
                     }
                 }
                 // The children were placed from the edges as computed, so two
@@ -2270,6 +2285,113 @@ fn Pass(
                 const high = @round((axis.position(rect).* + axis.extent(rect).*) * scale) * pixel;
                 axis.position(rect).* = low;
                 axis.extent(rect).* = high - low;
+            }
+        }
+
+        /// Sizes and places the children of plain column `n` across it, in
+        /// a content box that starts at `start` and is `inner` wide, as
+        /// `arrangeAcross` does, which stopped at a child that fits its
+        /// content and is wider than the box. Such a child takes the box,
+        /// but no less than its min-content width, within its own bounds:
+        /// the fit-content width of css-sizing-3 §5.1, which a flexbox's
+        /// column gives an item that it does not stretch (css-flexbox-1
+        /// §9.4). One that it stretches keeps at least its min-content
+        /// width too, as zui's stretched children keep their content, and
+        /// a child with no text has no other. Out of line, as few children
+        /// are wider than their column.
+        noinline fn fitAcrossStack(pass: Self, n: usize, start: f32, inner: f32) Error!void {
+            const columns = pass.columns;
+            const alignment = columns.layout[n].align_cross;
+            var c = n + 1;
+            while (c < columns.end[n]) : (c = columns.end[c]) {
+                const rect = &columns.rect[c];
+                switch (columns.layout[c].width) {
+                    .fixed => {},
+                    .min_content, .max_content, .fit_content => unreachable,
+                    .fit => |fit| {
+                        if (alignment == .stretch) rect.w = atLeast(rect.w, atMost(inner, fit.max));
+                        if (rect.w > inner + wrap.tolerance) rect.w = atLeast(atMost(rect.w, atLeast(try pass.minContent(c), inner)), fit.min);
+                    },
+                    .grow => rect.w = atLeast(rect.w, inner),
+                    .percent => |fraction| rect.w = @max(fraction * inner, 0),
+                }
+                const free = @max(inner - rect.w, 0);
+                rect.x = start + switch (alignment) {
+                    .start, .stretch => 0,
+                    .center => free / 2,
+                    .end => free,
+                    .baseline, .last_baseline => unreachable,
+                };
+            }
+        }
+
+        /// Shares what the children of plain row `n` run past its content
+        /// box, which starts at `start` and is `inner` wide, among those
+        /// that fit their content, as css-flexbox-1 §9.7 shrinks items
+        /// whose `flex-shrink` is 1 and whose least size is their
+        /// min-content width (§4.5): each gives up a part in proportion to
+        /// its width, and none goes below its min-content width, so that a
+        /// text alone takes `min(max-content, max(min-content, room))` of
+        /// css-sizing-3 §5.1, the room being what its siblings leave. A
+        /// child of another size keeps it, as an item whose `flex-shrink`
+        /// is 0 does, and the children are placed again from the start, as
+        /// a row that runs past its box has no free space to align. Out of
+        /// line, as `arrangeAlong` finds few rows that run past their box.
+        noinline fn shrinkRow(pass: Self, n: usize, start: f32, inner: f32) Error!void {
+            const columns = pass.columns;
+            const gap = columns.layout[n].gap;
+            // Each child that may shrink holds its least width in its `x`
+            // until it is frozen at a width, which NaN marks, as `resolve`
+            // keeps a flex item's.
+            var frozen: f32 = 0;
+            var c = n + 1;
+            while (c < columns.end[n]) : (c = columns.end[c]) {
+                if (c != n + 1) frozen += gap;
+                const rect = &columns.rect[c];
+                switch (columns.layout[c].width) {
+                    .fit => |fit| {
+                        rect.x = atLeast(try pass.minContent(c), fit.min);
+                        if (rect.x < rect.w) continue;
+                    },
+                    .grow, .fixed, .percent, .min_content, .max_content, .fit_content => {},
+                }
+                rect.x = std.math.nan(f32);
+                frozen += rect.w;
+            }
+            // Each round freezes the children that would go below their
+            // least width, which leaves less for the others, until none
+            // does.
+            while (true) {
+                var shrinking: f32 = 0;
+                c = n + 1;
+                while (c < columns.end[n]) : (c = columns.end[c]) {
+                    if (!std.math.isNan(columns.rect[c].x)) shrinking += columns.rect[c].w;
+                }
+                const over = frozen + shrinking - inner;
+                if (shrinking <= 0 or over <= 0) break;
+                var is_clamped = false;
+                c = n + 1;
+                while (c < columns.end[n]) : (c = columns.end[c]) {
+                    const rect = &columns.rect[c];
+                    if (std.math.isNan(rect.x) or rect.w - over * rect.w / shrinking >= rect.x) continue;
+                    rect.w = rect.x;
+                    rect.x = std.math.nan(f32);
+                    frozen += rect.w;
+                    is_clamped = true;
+                }
+                if (is_clamped) continue;
+                c = n + 1;
+                while (c < columns.end[n]) : (c = columns.end[c]) {
+                    const rect = &columns.rect[c];
+                    if (!std.math.isNan(rect.x)) rect.w -= over * rect.w / shrinking;
+                }
+                break;
+            }
+            var cursor = start;
+            c = n + 1;
+            while (c < columns.end[n]) : (c = columns.end[c]) {
+                columns.rect[c].x = cursor;
+                cursor += columns.rect[c].w + gap;
             }
         }
 
@@ -2501,7 +2623,9 @@ fn Pass(
             while (i > c) {
                 i -= 1;
                 const layout = &columns.layout[i];
-                const flexbox = columns.rareLayoutOf(i);
+                // The passes of plain rows and columns, which `fitAcrossStack`
+                // and `shrinkRow` ask, have no records.
+                const flexbox = if (flexible) columns.rareLayoutOf(i) else &default_rare_layout;
                 const padding = layout.padding.left + layout.padding.right;
                 const inside: f32 = switch (columns.kind[i]) {
                     .box, .icon => blk: {
@@ -2511,12 +2635,12 @@ fn Pass(
                         var most: f32 = 0;
                         var k = i + 1;
                         while (k < columns.end[i]) : (k = columns.end[k]) {
-                            const outer = columns.rect[k].x + pass.margins(.horizontal, k, null);
+                            const outer = columns.rect[k].x + (if (flexible) pass.margins(.horizontal, k, null) else 0);
                             if (k != i + 1) sum += layout.gap;
                             sum += outer;
                             most = @max(most, outer);
                         }
-                        break :blk if (layout.direction == .row and flexbox.wrap == .nowrap and !columns.isBlock(i)) sum else most;
+                        break :blk if (layout.direction == .row and flexbox.wrap == .nowrap and !(flexible and columns.isBlock(i))) sum else most;
                     },
                     .text => switch (layout.width) {
                         .fit, .min_content, .max_content, .fit_content => (try leafSize(pass.context, @fromBackingInt(@intCast(i)), 0)).w,
@@ -2527,7 +2651,7 @@ fn Pass(
                         .grow, .fixed, .percent => 0,
                     },
                 };
-                const padded = if (columns.isContained(.horizontal, i)) padding else inside + padding;
+                const padded = if (flexible and columns.isContained(.horizontal, i)) padding else inside + padding;
                 if (i == c) return padded;
                 const extra = boxExtra(flexbox, padding);
                 const own = switch (layout.width) {
@@ -4572,10 +4696,23 @@ fn contentExtent(comptime flexible: bool, comptime axis: Axis, columns: Columns,
     } else {
         while (c < end) : (c = columns.end[c]) {
             if (flexible and columns.flexbox[c] != Tape.RareLayout.none) return null;
-            result = @max(result, axis.extent(&columns.rect[c]).*);
+            result = atLeast(result, axis.extent(&columns.rect[c]).*);
         }
     }
     return result;
+}
+
+/// `x`, or `least` where that is larger: `@max` for lengths, none of which
+/// is NaN. A comparison is one instruction, where `@max` of two variables
+/// also handles NaN, which took three more on every element that the
+/// passes of rows and columns sized so.
+inline fn atLeast(x: f32, least: f32) f32 {
+    return if (least > x) least else x;
+}
+
+/// `x`, or `most` where that is smaller, as `atLeast` is `@max`.
+inline fn atMost(x: f32, most: f32) f32 {
+    return if (x > most) most else x;
 }
 
 /// The root has no parent, so `available` stands in for a parent's content
@@ -4590,7 +4727,9 @@ fn rootExtent(sizing: style.Sizing, offset: f32, available: f32, measured: f32, 
 }
 
 /// Sizes and places the children of `n` along its direction, in a content
-/// box that starts at `start` and is `inner` long.
+/// box that starts at `start` and is `inner` long, and returns whether they
+/// run past its width, which `Pass.shrinkRow` then shares among those that
+/// fit their content. Down, they never call for it.
 ///
 /// A child here has no rare layout record, as the rows and columns lay out only
 /// such children, so its size is no size of content: every element with
@@ -4599,7 +4738,7 @@ fn rootExtent(sizing: style.Sizing, offset: f32, available: f32, measured: f32, 
 /// sizes are unreachable here, which leaves LLVM the switches of four
 /// sizes. Arms that took them cost a rebuild of the benchmark's small grid
 /// about 3,000 instructions more.
-fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inner: f32) void {
+fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inner: f32) bool {
     const layout = &columns.layout[n];
     const end = columns.end[n];
 
@@ -4667,7 +4806,7 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
         const extent = axis.extent(rect);
         switch (axis.sizing(&columns.layout[c])) {
             .grow => |w| if (w > 0) {
-                extent.* = @max(extent.*, unit * w);
+                extent.* = atLeast(extent.*, unit * w);
             },
             .fit, .fixed, .percent => {},
             .min_content, .max_content, .fit_content => unreachable,
@@ -4675,6 +4814,9 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
         axis.position(rect).* = cursor;
         cursor += extent.* + between;
     }
+    // Children that run past the far edge have no free space, so `between`
+    // is the gap.
+    return axis == .horizontal and cursor - between > start + inner + wrap.tolerance;
 }
 
 /// The length one unit of weight is worth once the growing children of `n`
@@ -4714,8 +4856,11 @@ fn shareUnit(comptime axis: Axis, columns: Columns, n: usize, free: f32, unit: f
 }
 
 /// Sizes and places the children of `n` across its direction, in a content
-/// box that starts at `start` and is `inner` long.
-fn arrangeAcross(comptime axis: Axis, columns: Columns, n: usize, start: f32, inner: f32) void {
+/// box that starts at `start` and is `inner` long. It stops and returns
+/// true at a child that fits its content and is wider than the box, which
+/// `Pass.fitAcrossStack` then fits to it as it places them all. Down, none
+/// calls for it.
+fn arrangeAcross(comptime axis: Axis, columns: Columns, n: usize, start: f32, inner: f32) bool {
     const layout = &columns.layout[n];
     const end = columns.end[n];
     var c = n + 1;
@@ -4726,10 +4871,14 @@ fn arrangeAcross(comptime axis: Axis, columns: Columns, n: usize, start: f32, in
             .fixed => {},
             // A child here has no size of content, as `arrangeAlong` says.
             .min_content, .max_content, .fit_content => unreachable,
-            .fit => |fit| if (layout.align_cross == .stretch) {
-                extent.* = @max(extent.*, @min(inner, fit.max));
+            .fit => |fit| {
+                if (layout.align_cross == .stretch) extent.* = atLeast(extent.*, atMost(inner, fit.max));
+                if (axis == .horizontal and extent.* > inner) {
+                    @branchHint(.unlikely);
+                    return true;
+                }
             },
-            .grow => extent.* = @max(extent.*, inner),
+            .grow => extent.* = atLeast(extent.*, inner),
             .percent => |fraction| extent.* = @max(fraction * inner, 0),
         }
         const free = @max(inner - extent.*, 0);
@@ -4742,6 +4891,7 @@ fn arrangeAcross(comptime axis: Axis, columns: Columns, n: usize, start: f32, in
             .baseline, .last_baseline => unreachable,
         };
     }
+    return false;
 }
 
 test {
