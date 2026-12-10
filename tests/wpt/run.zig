@@ -23,7 +23,6 @@ const Document = @import("Document.zig");
 const Page = @import("Page.zig");
 const declare = @import("declare.zig");
 const fuzzy = @import("fuzzy.zig");
-const recover = @import("recover.zig");
 
 /// The size of wptrunner's window for a reference test.
 pub const size: zui.geometry.Size = .{ .w = 800, .h = 600 };
@@ -91,9 +90,6 @@ pub fn Renderer(comptime Backend: type) type {
         /// The bytes of each font file a window was given, by path, which
         /// outlive the windows.
         fonts: std.array_hash_map.String([]const u8) = .empty,
-        /// What recovery cut out of the user agent sheet, once.
-        ua: [:0]const u8 = "",
-        ua_drops: std.ArrayList(recover.Drop) = .empty,
         /// The pictures drawn last, the oldest first.
         pictures: std.ArrayList(Kept) = .empty,
 
@@ -109,10 +105,7 @@ pub fn Renderer(comptime Backend: type) type {
         };
 
         pub fn init(gpa: Allocator, io: Io, root: Io.Dir, load: LoadFn, text_options: zui.text.System(Backend.Text).Options) !Self {
-            var renderer: Self = .{ .gpa = gpa, .io = io, .root = root, .load = load, .text_options = text_options };
-            errdefer renderer.deinit();
-            renderer.ua = try recover.recover(gpa, ua_sheet, &renderer.ua_drops);
-            return renderer;
+            return .{ .gpa = gpa, .io = io, .root = root, .load = load, .text_options = text_options };
         }
 
         pub fn deinit(renderer: *Self) void {
@@ -122,9 +115,6 @@ pub fn Renderer(comptime Backend: type) type {
                 gpa.free(bytes);
             }
             renderer.fonts.deinit(gpa);
-            if (renderer.ua.len != 0) gpa.free(renderer.ua);
-            for (renderer.ua_drops.items) |drop| gpa.free(drop.lexeme);
-            renderer.ua_drops.deinit(gpa);
             for (renderer.pictures.items) |kept| renderer.free(kept);
             renderer.pictures.deinit(gpa);
         }
@@ -301,13 +291,12 @@ pub fn Renderer(comptime Backend: type) type {
             try renderer.giveFont(&window, "fonts/Ahem.ttf");
             for (page.fonts) |path| try renderer.giveFont(&window, path);
 
-            const sheet = try std.mem.concat(arena, u8, &.{ renderer.ua, "\n", page.sheet });
-            window.setSheet(sheet, null) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                // Recovery left nothing zui refuses, so this is a gap of
-                // the recovery, and the page draws with the agent sheet.
-                error.ParseCss => try window.setSheet(renderer.ua, null),
-            };
+            // zui reads the page's sheets as they are: an error drops what
+            // CSS drops for it, and the diagnostics say what.
+            const sheet = try std.mem.concat(arena, u8, &.{ ua_sheet, "\n", page.sheet });
+            var diagnostics: zui.css.Diagnostics = .{};
+            try window.setSheet(sheet, &diagnostics);
+            if (report) |r| try r.takeErrors(diagnostics, ua_sheet.len + 1);
             try window.frame();
             for (1..max_passes) |_| {
                 if (!try plan.update(arena, &window.core)) break;
@@ -324,7 +313,7 @@ pub fn Renderer(comptime Backend: type) type {
                     try window.frame();
                 }
             }
-            if (report) |r| try r.takeSkipped(&window.core, renderer.ua.len + 1);
+            if (report) |r| try r.takeSkipped(&window.core, ua_sheet.len + 1);
             return .{
                 .width = window.renderer.size[0],
                 .height = window.renderer.size[1],
@@ -380,8 +369,14 @@ fn canvasOf(arena: Allocator, plan: *const declare.Plan, core: anytype) !?zui.ge
 /// What a run learns of a page beyond its outcome, for the report.
 pub const Report = struct {
     gpa: Allocator,
-    /// Each name recovery or the cascade passed over, with why.
+    /// Each name zui dropped from the page's sheet or passed over, with
+    /// why.
     causes: std.ArrayList([]const u8) = .empty,
+    /// How many errors zui reported in the page's sheet that dropped a
+    /// declaration or a rule, and how many of those are for a property zui
+    /// does not draw or a value it cannot read.
+    drops: u32 = 0,
+    unmapped: u32 = 0,
 
     pub fn deinit(report: *Report) void {
         for (report.causes.items) |cause| report.gpa.free(cause);
@@ -397,50 +392,50 @@ pub const Report = struct {
         try report.causes.append(report.gpa, cause);
     }
 
-    /// Takes what recovery cut out of `page`'s sheet.
+    /// Takes what the loader had to say of `page`.
     pub fn take(report: *Report, page: *const Page) !void {
-        for (page.drops) |drop| try report.add("{t} {s}", .{ drop.tag, firstLine(drop.lexeme) });
+        if (page.closed != 0) try report.add("the end of a sheet closed what it cut off", .{});
         if (page.document.is_quirks) try report.add("quirks mode", .{});
     }
 
-    /// Takes the declarations the cascade of `core` passed over from byte
-    /// `start` of its sheet on, which leaves out the user agent sheet.
+    /// Takes the errors zui reported in the page's sheet from byte `start`
+    /// of it on, which leaves out the user agent sheet: what its parser
+    /// dropped, and each declaration whose property zui does not draw or
+    /// whose value it cannot read.
+    pub fn takeErrors(report: *Report, diagnostics: zui.css.Diagnostics, start: usize) !void {
+        for (diagnostics.errors) |err| {
+            if (err.loc.start < start) continue;
+            const found = firstLine(err.loc.slice(diagnostics.source));
+            if (err.dropped != .nothing) report.drops += 1;
+            switch (err.tag) {
+                .unmapped_property => {
+                    report.unmapped += 1;
+                    try report.add("skipped property {s}", .{found});
+                },
+                .unmapped_value => {
+                    report.unmapped += 1;
+                    try report.add("skipped value {s}", .{found});
+                },
+                else => try report.add("{t} {s}", .{ err.tag, found }),
+            }
+        }
+    }
+
+    /// Takes the declarations the cascade of `core` passed over, from byte
+    /// `start` of its sheet on, because they stand inside a group rule
+    /// whose condition zui does not decide yet.
     pub fn takeSkipped(report: *Report, core: anytype, start: usize) !void {
         const styles = core.styles orelse return;
         const rules = &styles.rules;
         for (rules.skipped) |skipped| {
-            switch (skipped.reason) {
-                .property, .value, .condition => {},
-                else => continue,
-            }
+            if (skipped.reason != .condition) continue;
             const declaration = rules.sheet.declarations[skipped.declaration];
             const loc = rules.sheet.tokens[declaration.name].loc;
             if (loc.start < start) continue;
-            const name = loc.slice(rules.sheet.source);
-            if (skipped.reason == .property and isReadElsewhere(name)) continue;
-            try report.add("skipped {t} {s}", .{ skipped.reason, name });
+            try report.add("skipped {t} {s}", .{ skipped.reason, loc.slice(rules.sheet.source) });
         }
     }
 };
-
-/// The properties that the cascade lists as skipped, since no field of its
-/// `Style` holds them, but that zui's generated content and counters read
-/// from the sheet themselves (`src/css/cascade/Generated.zig` and
-/// `src/css/cascade/Counters.zig`), so that a test's use of one is no
-/// cause. Modelled on `Token.keywords` of std/zig/tokenizer.zig.
-const read_elsewhere = std.StaticStringMap(void).initComptime(.{
-    .{"content"},         .{"quotes"},            .{"list-style"},
-    .{"list-style-type"}, .{"list-style-image"},  .{"list-style-position"},
-    .{"counter-reset"},   .{"counter-increment"}, .{"counter-set"},
-});
-
-fn isReadElsewhere(name: []const u8) bool {
-    var buffer: [32]u8 = undefined;
-    if (name.len > buffer.len) return false;
-    const lower = buffer[0..name.len];
-    std.ascii.lowerString(lower, name);
-    return read_elsewhere.has(lower);
-}
 
 /// The first line of `text`, cut to sixty bytes at the start of a UTF-8
 /// sequence.

@@ -628,7 +628,7 @@ fn writeSummary(w: *Io.Writer, arena: Allocator, tests: []const []const u8, resu
 
     // The causes of failures in the specifications with the most failures.
     try w.writeAll("\n## Causes of failure by specification\n\n");
-    try w.writeAll("A cause is what the loader's recovery cut out of a failing test's sheet because zui's parser refused it (`unknown_property`, `unknown_pseudo_class` and so on), or a declaration zui's cascade passed over (`skipped property`, `skipped value`), less the properties of counters, lists and `content`, which zui reads outside the cascade. A crash or a timeout counts as a cause of its own. A failure with none is one zui read in full and drew otherwise.\n\n");
+    try w.writeAll("A cause is what zui dropped from a failing test's sheet: what its parser does not read (`unknown_property`, `unknown_pseudo_class` and so on), or a declaration whose property it does not draw or whose value it cannot read (`skipped property`, `skipped value`), less the properties of counters, lists and `content`, which zui reads outside the cascade. A declaration inside a group rule whose condition zui does not decide is `skipped condition`. A crash or a timeout counts as a cause of its own. A failure with none is one zui read in full and drew otherwise.\n\n");
     const Ranked = struct { spec: []const u8, fails: usize };
     var ranked: std.ArrayList(Ranked) = .empty;
     for (keys) |spec| {

@@ -23,7 +23,6 @@ test {
     _ = @import("fuzzy.zig");
     _ = @import("html.zig");
     _ = @import("manifest.zig");
-    _ = @import("recover.zig");
 }
 
 const Backend = struct {
@@ -136,13 +135,14 @@ test "a page's sheets, style attributes and references" {
     try testing.expectEqual(1, page.references.len);
     try testing.expectEqualStrings("a/test-ref.html", page.references[0].path);
     // The import is in its place, the unknown property and the unknown
-    // pseudo-class are cut out, and the url is a path from the root.
+    // pseudo-class stand as the page wrote them, for zui to drop, and the
+    // url is a path from the root.
     try testing.expect(std.mem.find(u8, page.sheet, "color: green }") != null);
-    try testing.expect(std.mem.find(u8, page.sheet, "colour") == null);
-    try testing.expect(std.mem.find(u8, page.sheet, "frobnicate") == null);
+    try testing.expect(std.mem.find(u8, page.sheet, "colour") != null);
+    try testing.expect(std.mem.find(u8, page.sheet, "frobnicate") != null);
     try testing.expect(std.mem.find(u8, page.sheet, "url(\"a/support/green.png\")") != null);
     try testing.expect(std.mem.find(u8, page.sheet, "[zui-wpt-style=\"") != null);
-    try testing.expectEqual(2, page.drops.len);
+    try testing.expectEqual(0, page.closed);
 }
 
 test "a sheet that its end cuts off inside a url or a string" {
