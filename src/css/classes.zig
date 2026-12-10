@@ -1986,9 +1986,10 @@ const Builder = struct {
             switch (values.shadow() orelse return false) {
                 .shadows => |list| {
                     box.shadow = @as(?style.Shadow, list.first);
-                    // The builder runs in the compiler, so the group is a
-                    // constant that outlives every body.
-                    box.more_shadows = if (list.more.len == 0) @as(?*const style.Shadows, null) else &.{ .list = list.more };
+                    // The group outlives the build as its list does: a
+                    // constant in the compiler, and in the class's memory
+                    // for a sheet read at run time.
+                    box.more_shadows = if (list.more.len == 0) @as(?*const style.Shadows, null) else b.keepOne(style.Shadows, .{ .list = list.more }) orelse return false;
                 },
                 .none => {
                     box.shadow = @as(?style.Shadow, null);
@@ -7044,6 +7045,21 @@ test "a class that sets only a border's color keeps the widths of the class unde
     try std.testing.expectEqual(box, (style.Box{}).with(app.class("edged").box).with(app.class("red").box));
     const wide = (style.Box{}).with(app.class("red").box).with(app.class("wide").box);
     try std.testing.expectEqual(style.Border{ .widths = .{ .top = 1, .right = 2, .bottom = 1, .left = 2 }, .color = .rgb(0xff0000) }, wide.border);
+}
+
+test "a list of box shadows read at run time keeps its group past the build" {
+    const source =
+        \\.two { box-shadow: 0 1px 2px black, 2px 2px 4px 1px red inset }
+        \\.three { box-shadow: 1px 1px blue, 2px 2px green, 3px 3px white }
+    ;
+    var parsed = try Sheet.parse(std.testing.allocator, source, null);
+    defer parsed.deinit(std.testing.allocator);
+    var at_run_time = try compile(std.testing.allocator, &parsed);
+    defer at_run_time.deinit(std.testing.allocator);
+    const at_compile_time = comptime sheet(source);
+    for (at_compile_time.classes, at_run_time.classes) |expected, actual| {
+        try std.testing.expectEqualSlices(style.Shadow, expected.class.box.more_shadows.?.?.list, actual.class.box.more_shadows.?.?.list);
+    }
 }
 
 test "box-shadow maps a list of outer and inset shadows with their colors, and lists what zui cannot draw" {
