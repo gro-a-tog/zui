@@ -948,7 +948,7 @@ pub fn System(comptime Stack: type) type {
         ) !?scene.Record {
             // The pen lands on a quarter of a pixel: the whole part places
             // the bitmap and the rest picks it.
-            const quarters: i32 = @round(x * 4);
+            const quarters = quartersOf(x);
             const glyph = try system.atlas.get(gpa, &system.stack, .{
                 .font = shaped.font,
                 .glyph = shaped.glyph,
@@ -993,7 +993,7 @@ pub fn System(comptime Stack: type) type {
             const flags = system.coverageFlags();
             for (glyphs, pens, firsts) |shaped, pen, *first| {
                 first.* = base + count;
-                const quarters: i32 = @round(pen.x * 4);
+                const quarters = quartersOf(pen.x);
                 const glyph = try system.atlas.get(gpa, &system.stack, .{
                     .font = shaped.font,
                     .glyph = shaped.glyph,
@@ -1040,6 +1040,20 @@ pub fn placeRecords(placed: []scene.Record, records: []const scene.Record, origi
         const written: [3]Lanes = .{ @bitCast(rect + moved), parts[1], rest };
         to.* = std.mem.bytesToValue(scene.Record, std.mem.asBytes(&written));
     }
+}
+
+/// The farthest a pen stands from the corner it is measured from, in device
+/// pixels, either way: four times it is the largest power of two that an
+/// `i32` of quarters holds.
+const max_pen: f32 = 1 << 28;
+
+/// Pen `x`, in device pixels, in whole quarters of a device pixel: the
+/// whole part places the bitmap and the rest picks it. CSS sets no largest
+/// length, and a value past the range an implementation supports becomes
+/// the closest one it does (css-values-4 §5.1), so a pen past `max_pen`
+/// stands at it, out of sight of any window.
+inline fn quartersOf(x: f32) i32 {
+    return @round(std.math.clamp(x, -max_pen, max_pen) * 4);
 }
 
 /// The record of `glyph` with its pen `quarters` quarters of a device pixel
