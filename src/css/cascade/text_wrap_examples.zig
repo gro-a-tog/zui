@@ -184,6 +184,60 @@ test "line-clamp shows that many rows" {
     try testing.expectEqual(80, (try rowsOf("aa bb cc dd ee", ".p { width: 16px; white-space: normal; line-clamp: none }")).h);
 }
 
+/// How many glyphs the paragraph of `words`, 80 wide in a block styled
+/// by `sheet`, draws, and where the last one starts across.
+fn lastGlyph(words: []const u8, comptime sheet: []const u8) !struct { usize, f32 } {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Prose, .{ .words = words }, .{ .sheet = block ++ ".p { width: 80px }\n" ++ sheet });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var count: usize = 0;
+    var x: f32 = 0;
+    for (records) |record| {
+        if (record.kind != .glyph) continue;
+        count += 1;
+        x = record.rect.x;
+    }
+    return .{ count, x };
+}
+
+test "line-clamp's ellipsis ends the last row shown at its last soft wrap opportunity that leaves room, and overflow-wrap adds none (css-overflow-4 4.2)" {
+    // "aa bbbb cc dd" cuts to "aa bbbb cc", 80 wide, and "dd". The first
+    // row leaves no room for the ellipsis, 8 wide, so "cc" goes, though
+    // overflow-wrap lets a row end between its letters: six letters and
+    // the ellipsis after "aa bbbb", at 56.
+    const shortened = try lastGlyph("aa bbbb cc dd", ".p { line-clamp: 1; overflow-wrap: anywhere }");
+    try testing.expectEqual(6 + 1, shortened[0]);
+    try testing.expectEqual(56, shortened[1]);
+    // A row with no soft wrap opportunity loses letters until the
+    // ellipsis fits: nine and the ellipsis at 72.
+    const letters = try lastGlyph("aaaaaaaaaaaa", ".p { line-clamp: 1; overflow-wrap: anywhere }");
+    try testing.expectEqual(9 + 1, letters[0]);
+    try testing.expectEqual(72, letters[1]);
+    // A row that leaves room keeps all its letters: "aa bb" and the
+    // ellipsis at 40.
+    const kept = try lastGlyph("aa bb cccccccc", ".p { line-clamp: 1 }");
+    try testing.expectEqual(4 + 1, kept[0]);
+    try testing.expectEqual(40, kept[1]);
+    // A row that starts at a soft wrap opportunity may lose all its
+    // letters: of "aaaa bbbb", "cccccccccc" and "dd" in 73 the clamp keeps
+    // two, and the second leaves no room, so only the ellipsis stands on it.
+    const alone = try lastGlyph("aaaa bbbb cccccccccc dd", ".p { width: 73px; line-clamp: 2 }");
+    try testing.expectEqual(8 + 1, alone[0]);
+    try testing.expectEqual(0, alone[1]);
+}
+
+test "text-wrap-style: balance balances what line-clamp and its ellipsis leave of a paragraph (css-overflow-4 5.3)" {
+    // In 73, "1 2 3 4 5", "6 7 8 9", "unbreakable" and "stuff" are cut, and
+    // the clamp keeps the first three, the last of which leaves no room for
+    // the ellipsis. Balanced, the nine digits take three rows of three, and
+    // the ellipsis ends the third at 40.
+    const balanced = try lastGlyph("1 2 3 4 5 6 7 8 9 unbreakable stuff", ".p { width: 73px; text-wrap-style: balance; line-clamp: 3 }");
+    try testing.expectEqual(9 + 1, balanced[0]);
+    try testing.expectEqual(40, balanced[1]);
+}
+
 /// Where the glyphs of `page(words)` styled by `block` and `sheet` end
 /// across, as the renderer's records place them.
 fn glyphsEnd(comptime words: []const u8, comptime sheet: []const u8) !f32 {
