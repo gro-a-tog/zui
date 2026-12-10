@@ -158,6 +158,10 @@ pub const Line = struct {
     /// `System` shaped it. A cut that asks for an ellipsis needs it. The
     /// glyphs stay with `System`, which alone draws them.
     ellipsis_width: ?f32,
+    /// The width of the hyphen of the line's font at its size, once
+    /// `System` shaped it for a line whose `breaking` shows one, which its
+    /// rows then end in where a soft hyphen ends them.
+    hyphen_width: ?f32 = null,
 
     /// The distance from one baseline to the next.
     line_height: f32,
@@ -277,6 +281,7 @@ pub const Line = struct {
         const wrap_limit = if (rule.wrap) limit else std.math.inf(f32);
         const all_rows = wrap.cutRows(line.breaks, wrap_limit, line.breaking, line.rows);
         const ellipsis_width = if (rule.ellipsis) line.ellipsis_width.? else 0;
+        if (line.hyphen_width) |hyphen_width| wrap.markHyphens(line.text, line.glyphs, all_rows, hyphen_width);
         const cut_rows = wrap.truncate(line.text, line.glyphs, all_rows, limit, rule, ellipsis_width);
         line.row_count = @intCast(cut_rows.len);
         line.limit = limit;
@@ -311,13 +316,14 @@ pub const Line = struct {
         return line.wrapped;
     }
 
-    /// How many records the rows need: one for each glyph they hold and
-    /// `ellipsis_len` for each ellipsis.
-    pub fn recordsNeeded(line: *const Line, ellipsis_len: usize) usize {
+    /// How many records the rows need: one for each glyph they hold,
+    /// `ellipsis_len` for each ellipsis and `hyphen_len` for each hyphen.
+    pub fn recordsNeeded(line: *const Line, ellipsis_len: usize, hyphen_len: usize) usize {
         var needed: usize = 0;
         for (line.rowSlice()) |row| {
             needed += row.end - row.first;
             if (row.ellipsis) needed += ellipsis_len;
+            if (row.hyphen) needed += hyphen_len;
         }
         return needed;
     }
@@ -672,6 +678,7 @@ pub fn cutAround(cache: *LineCache, gpa: Allocator, line: *Line, width: f32, rul
     }
     const line_height = line.line_height;
     const all = rowsAround(line.breaks, rule, line_height, around, line.rows, line.tops);
+    if (line.hyphen_width) |hyphen_width| wrap.markHyphens(line.text, line.glyphs, all, hyphen_width);
     const kept = all[0..@min(all.len, rule.max_rows)];
     if (rule.ellipsis) {
         const ellipsis_width = line.ellipsis_width.?;

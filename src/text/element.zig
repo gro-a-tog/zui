@@ -403,6 +403,7 @@ noinline fn findStyled(
             const bytes = try shownBytes(system, gpa, tape.textBytes(run.*), value);
             run.line = try system.spacedLine(gpa, bytes, run.font, run.size * scale, line_height, run.bidi, .of(value, scale));
             if (run.overflow == .ellipsis) try system.shapeEllipsis(gpa, run.line);
+            if (value.wrapping.hyphens.showsHyphen() and std.mem.find(u8, bytes, wrap.soft_hyphen) != null) try system.shapeHyphen(gpa, run.line);
         }
     }
     run.used = frame;

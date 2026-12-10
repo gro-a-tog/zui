@@ -42,6 +42,8 @@ pub const Device = struct {
     breaks: line_break.Rules = .{},
     /// How its rows choose among the breaks, as `text-wrap-style` asks.
     style: wrapping.Style = .auto,
+    /// Whether a row that ends at a soft hyphen shows a hyphen.
+    hyphen: bool = false,
 
     /// What `spacing` gives a text at `scale` device pixels to the logical
     /// pixel.
@@ -56,6 +58,7 @@ pub const Device = struct {
             .variant = spacing.variant,
             .breaks = spacing.wrapping.rules(),
             .style = spacing.wrapping.style,
+            .hyphen = spacing.wrapping.hyphens.showsHyphen(),
         };
     }
 
@@ -68,7 +71,7 @@ pub const Device = struct {
     /// A hash of it, which the line cache keys a spaced line by beside its
     /// bytes.
     pub fn hash(device: Device) u64 {
-        const bits = [_]u32{ @bitCast(device.letter), @bitCast(device.word), @bitCast(device.word_share), @bitCast(device.tab), @intFromBool(device.tab_spaces) | (@as(u32, @as(u8, @bitCast(device.breaks))) << 8) | (@as(u32, @backingInt(device.style)) << 16) };
+        const bits = [_]u32{ @bitCast(device.letter), @bitCast(device.word), @bitCast(device.word_share), @bitCast(device.tab), @intFromBool(device.tab_spaces) | (@as(u32, @as(u8, @bitCast(device.breaks))) << 8) | (@as(u32, @backingInt(device.style)) << 16) | (@as(u32, @intFromBool(device.hyphen)) << 18) };
         var hasher: std.hash.Wyhash = .init(2);
         hasher.update(std.mem.sliceAsBytes(&bits));
         if (!device.variant.isNone()) hasher.update(std.mem.asBytes(&device.variant));

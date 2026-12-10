@@ -273,3 +273,30 @@ test "text-justify: none aligns a justified row to the start, and inter-characte
     try testing.expect(spread[1] > 8);
     try testing.expectEqual(72, spread[5]);
 }
+
+/// Where the glyphs on the first row of `page(words)` styled by `block`
+/// and `sheet` end across, as the renderer's records place them.
+fn firstRowEnd(comptime words: []const u8, comptime sheet: []const u8) !f32 {
+    const root = page(words);
+    var window = try examples.open(&root, block ++ sheet);
+    defer window.deinit();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var top: f32 = std.math.inf(f32);
+    for (records) |record| {
+        if (record.kind == .glyph) top = @min(top, record.rect.y);
+    }
+    var end: f32 = 0;
+    for (records) |record| {
+        if (record.kind == .glyph and record.rect.y == top) end = @max(end, record.rect.x + record.rect.w);
+    }
+    return end;
+}
+
+test "a text that breaks at a soft hyphen ends its row in a hyphen under hyphens: manual" {
+    // The testing font draws even the soft hyphen 8 wide, so "aaa" and it
+    // end at 32, and the hyphen after them at 40.
+    try testing.expectEqual(40, try firstRowEnd("aaa\u{ad}bbb", ".p { width: 40px; white-space: normal; hyphens: manual }"));
+    try testing.expectEqual(40, try firstRowEnd("aaa\u{ad}bbb", ".p { width: 40px; white-space: normal; hyphens: auto }"));
+    try testing.expectEqual(32, try firstRowEnd("aaa\u{ad}bbb", ".p { width: 40px; white-space: normal }"));
+}

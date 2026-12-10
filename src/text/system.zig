@@ -55,6 +55,9 @@ pub fn System(comptime Stack: type) type {
         row_advances: std.ArrayList(f32) = .empty,
         /// The ellipsis of each font at each size that a cut asked for.
         ellipses: std.hash_map.Auto(EllipsisKey, wrap.Ellipsis) = .empty,
+        /// The hyphen of each font at each size that a line whose rows
+        /// show one at a soft hyphen asked for.
+        hyphens: std.hash_map.Auto(EllipsisKey, wrap.Ellipsis) = .empty,
         /// The text a transform shows, for the text being shaped.
         transformed: std.ArrayList(u8) = .empty,
         /// How much larger the user asked text to be, which multiplies
@@ -111,6 +114,7 @@ pub fn System(comptime Stack: type) type {
             system.row_advances.deinit(gpa);
             system.placed.deinit(gpa);
             system.ellipses.deinit(gpa);
+            system.hyphens.deinit(gpa);
             system.transformed.deinit(gpa);
             system.* = undefined;
         }
@@ -220,7 +224,7 @@ pub fn System(comptime Stack: type) type {
                 .metrics = system.stack.metrics(face, shaped_px),
                 .levels = system.glyph_levels.items,
                 .base_level = system.base_level,
-                .breaking = .{ .emergency = device.breaks.emergency, .style = device.style },
+                .breaking = .{ .emergency = device.breaks.emergency, .style = device.style, .hyphen = device.hyphen },
             });
         }
 
@@ -348,28 +352,48 @@ pub fn System(comptime Stack: type) type {
         pub fn shapeEllipsis(system: *Self, gpa: Allocator, ref: text.LineRef) Error!void {
             const cached = system.lines.at(ref);
             if (cached.ellipsis_width != null) return;
-            const key: EllipsisKey = .{ .font = cached.key.font, .size = cached.key.size };
-            if (system.ellipses.get(key)) |ellipsis| {
-                cached.ellipsis_width = ellipsis.width;
-                return;
-            }
-            try system.ellipses.ensureUnusedCapacity(gpa, 1);
+            cached.ellipsis_width = (try system.shapeMark(gpa, &system.ellipses, cached.key, &.{ "\u{2026}", "..." })).width;
+        }
+
+        /// Gives a line whose rows show a hyphen at a soft hyphen the hyphen
+        /// of its font at its size, as `shapeEllipsis` gives one its
+        /// ellipsis. The hyphen is U+2010, or "-" when the font has no glyph
+        /// for it, as a paragraph shows it.
+        pub fn shapeHyphen(system: *Self, gpa: Allocator, ref: text.LineRef) Error!void {
+            const cached = system.lines.at(ref);
+            if (cached.hyphen_width != null) return;
+            cached.hyphen_width = (try system.shapeMark(gpa, &system.hyphens, cached.key, &.{ "\u{2010}", "-" })).width;
+        }
+
+        /// The mark of `marks` for the font and the size of `line_key`,
+        /// shaped from the first of `candidates` whose glyphs the font has
+        /// the first time it is asked for.
+        fn shapeMark(
+            system: *Self,
+            gpa: Allocator,
+            marks: *std.hash_map.Auto(EllipsisKey, wrap.Ellipsis),
+            line_key: LineCache.Key,
+            candidates: []const []const u8,
+        ) Error!wrap.Ellipsis {
+            const key: EllipsisKey = .{ .font = line_key.font, .size = line_key.size };
+            if (marks.get(key)) |mark| return mark;
+            try marks.ensureUnusedCapacity(gpa, 1);
             const face = try system.matchFont(gpa, key.font);
             const px = @as(f32, @floatFromInt(key.size)) / 64;
-            var ellipsis: wrap.Ellipsis = .fromGlyphs(&.{});
-            for ([_][]const u8{ "\u{2026}", "..." }) |candidate| {
+            var mark: wrap.Ellipsis = .fromGlyphs(&.{});
+            for (candidates) |candidate| {
                 system.glyphs.clearRetainingCapacity();
                 try system.stack.shape(gpa, candidate, face, px, .left_to_right, &system.glyphs);
                 const glyphs = system.glyphs.items;
                 if (glyphs.len > wrap.Ellipsis.max_len) continue;
-                ellipsis = .fromGlyphs(glyphs);
+                mark = .fromGlyphs(glyphs);
                 // Glyph 0 is the one a font draws for a code point it lacks.
                 for (glyphs) |glyph| {
                     if (glyph.glyph == 0) break;
                 } else break;
             }
-            system.ellipses.putAssumeCapacity(key, ellipsis);
-            cached.ellipsis_width = ellipsis.width;
+            marks.putAssumeCapacity(key, mark);
+            return mark;
         }
 
         /// The size of a line in device pixels, with its rows cut by `cut`
@@ -569,6 +593,7 @@ pub fn System(comptime Stack: type) type {
         fn forgetFonts(system: *Self, gpa: Allocator) void {
             system.fonts.clearRetainingCapacity();
             system.ellipses.clearRetainingCapacity();
+            system.hyphens.clearRetainingCapacity();
             system.lines.clearRetainingCapacity(gpa);
         }
 
@@ -693,7 +718,8 @@ pub fn System(comptime Stack: type) type {
         /// corner of the first row.
         noinline fn makeRecords(system: *Self, gpa: Allocator, cached: *LineCache.Line, scale: f32, target: *scene.Scene) !void {
             const ellipsis: *const wrap.Ellipsis = system.ellipses.getPtr(.{ .font = cached.key.font, .size = cached.key.size }) orelse &no_ellipsis;
-            try system.lines.reserveRecords(gpa, cached, cached.recordsNeeded(ellipsis.len));
+            const hyphen: *const wrap.Ellipsis = system.hyphens.getPtr(.{ .font = cached.key.font, .size = cached.key.size }) orelse &no_ellipsis;
+            try system.lines.reserveRecords(gpa, cached, cached.recordsNeeded(ellipsis.len, hyphen.len));
             cached.records_scale = 0;
             // When the atlas starts over under this line, the records made
             // so far point at cleared pages. A second pass over an atlas
@@ -705,7 +731,7 @@ pub fn System(comptime Stack: type) type {
                 for (cached.rowSlice(), 0..) |row, row_index| {
                     const baseline = cached.baseline + cached.rowTop(row_index);
                     if (cached.levels.len != 0) {
-                        const placed = try system.placeRow(gpa, cached, row, if (row.ellipsis) ellipsis.width else 0);
+                        const placed = try system.placeRow(gpa, cached, row, if (row.ellipsis) ellipsis.width else if (row.hyphen) hyphen.width else 0);
                         for (cached.glyphs[row.first..row.end], placed) |shaped, x| {
                             const record = try system.glyphRecord(gpa, cached.key.size, shaped, x, baseline, scale, target);
                             if (system.atlas.generation != generation) continue :attempt;
@@ -718,9 +744,9 @@ pub fn System(comptime Stack: type) type {
                         cached.records[count] = record orelse continue;
                         count += 1;
                     }
-                    if (!row.ellipsis) continue;
-                    const start = cached.rowOffset(row) + if (cached.isRightToLeft()) 0 else row.width - ellipsis.width;
-                    for (ellipsis.slice()) |shaped| {
+                    const mark: *const wrap.Ellipsis = if (row.ellipsis) ellipsis else if (row.hyphen) hyphen else continue;
+                    const start = cached.rowOffset(row) + if (cached.isRightToLeft()) 0 else row.width - mark.width;
+                    for (mark.slice()) |shaped| {
                         const record = try system.glyphRecord(gpa, cached.key.size, shaped, start + shaped.x, baseline, scale, target);
                         if (system.atlas.generation != generation) continue :attempt;
                         cached.records[count] = record orelse continue;

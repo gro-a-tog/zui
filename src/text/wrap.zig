@@ -51,6 +51,9 @@ pub const Row = struct {
     width: f32,
     /// Whether the row ends in an ellipsis after its glyphs.
     ellipsis: bool = false,
+    /// Whether the row ends at a soft hyphen and shows a hyphen after its
+    /// glyphs, which `width` counts, as `markHyphens` sets it.
+    hyphen: bool = false,
 };
 
 /// What becomes of a line in a width it does not fit, besides being cut at
@@ -134,6 +137,22 @@ pub fn truncate(
     return kept;
 }
 
+/// Ends each row of `cut_rows` but the last that a soft hyphen ends in a
+/// hyphen `hyphen_width` wide, which takes room at its end, as css-text-3
+/// §5.4 shows one where a line breaks at a soft hyphen. `bytes` and
+/// `glyphs` are the line's.
+pub fn markHyphens(bytes: []const u8, glyphs: []const text.ShapedGlyph, cut_rows: []Row, hyphen_width: f32) void {
+    for (cut_rows) |*row| {
+        if (row.end >= glyphs.len) continue;
+        if (!std.mem.endsWith(u8, bytes[0..glyphs[row.end].cluster], soft_hyphen)) continue;
+        row.hyphen = true;
+        row.width += hyphen_width;
+    }
+}
+
+/// U+00AD, where a word may break with a hyphen shown.
+pub const soft_hyphen = "\u{ad}";
+
 /// The start of `row` that ends within `room` of the row's start, with no
 /// white space at its end.
 fn shorten(bytes: []const u8, glyphs: []const text.ShapedGlyph, row: Row, room: f32) Row {
@@ -215,6 +234,9 @@ pub const Breaking = struct {
     emergency: line_break.Emergency = .none,
     /// How rows choose among the breaks, as `text-wrap-style` asks.
     style: wrapping.Style = .auto,
+    /// Whether a row that ends at a soft hyphen shows a hyphen, as
+    /// `hyphens: manual` and `auto` ask.
+    hyphen: bool = false,
 };
 
 /// Cuts a line into rows as `rows` does, as `breaking` asks: at the breaks
