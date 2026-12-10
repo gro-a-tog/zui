@@ -953,7 +953,7 @@ pub fn System(comptime Stack: type) type {
                 .font = shaped.font,
                 .glyph = shaped.glyph,
                 .size = size,
-                .subpixel_x = @intCast(@mod(quarters, 4)),
+                .subpixel_x = subpixelOf(quarters),
             }, target);
             if (glyph.isEmpty()) return null;
             return recordOf(glyph, quarters, baseline + shaped.y, scale, system.coverageFlags());
@@ -998,7 +998,7 @@ pub fn System(comptime Stack: type) type {
                     .font = shaped.font,
                     .glyph = shaped.glyph,
                     .size = size,
-                    .subpixel_x = @intCast(@mod(quarters, 4)),
+                    .subpixel_x = subpixelOf(quarters),
                 }, target);
                 if (system.atlas.generation != generation) return false;
                 if (glyph.isEmpty()) continue;
@@ -1057,6 +1057,15 @@ inline fn quartersOf(x: f32) i32 {
     return @round(std.math.clamp(x, -max_pen, max_pen) * 4);
 }
 
+/// Which of the four bitmaps of a glyph a pen of `quarters` picks: what is
+/// left of them past a whole device pixel, counted from the pixel's left
+/// whichever side of the corner the pen stands on. The mask is `@mod` by
+/// four, which LLVM made of eight instructions a glyph with `@divFloor`
+/// beside it, where the mask and the shift of `recordOf` are two.
+inline fn subpixelOf(quarters: i32) u2 {
+    return @truncate(@as(u32, @bitCast(quarters)));
+}
+
 /// The record of `glyph` with its pen `quarters` quarters of a device pixel
 /// from the left and its baseline at `baseline`, in logical pixels at
 /// `scale`: a glyph record for coverage, an image record for color, as
@@ -1064,7 +1073,9 @@ inline fn quartersOf(x: f32) i32 {
 /// `flags` in its `padding`. Made in one literal for both, so that it is
 /// built in registers and stored once.
 inline fn recordOf(glyph: Atlas.Glyph, quarters: i32, baseline: f32, scale: f32, flags: u8) scene.Record {
-    const left: f32 = @floatFromInt(@divFloor(quarters, 4) + glyph.bearing_x);
+    // The shift of a signed integer rounds toward negative infinity, as
+    // `@divFloor` by four does.
+    const left: f32 = @floatFromInt((quarters >> 2) + glyph.bearing_x);
     const top = @round(baseline) + @as(f32, @floatFromInt(glyph.bearing_y));
     const source = glyph.rect;
     return .{
