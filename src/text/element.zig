@@ -1039,6 +1039,14 @@ pub fn lineHeightOf(run: Tape.Text, scale: f32, normal: f32) f32 {
     return if (distance > 0) distance * scale else normal;
 }
 
+/// Whether a forced break at the end of the paragraph that text `anchor`
+/// of `tape` anchors ends its last line and starts no other: whether a
+/// sheet says how the paragraph wraps, as `inline_layout.Builder` has it.
+fn endsAtBreak(tape: *const Tape, anchor: u32) bool {
+    const id = tape.texts.items[anchor].spacing;
+    return id != .none and !tape.spacings.?.get(id).wrapping.isNone();
+}
+
 /// The run whose font an inline box at element `n` takes its metrics from:
 /// the first text inside it that sets none of the font, the weight, the
 /// size and the line height itself, and so shows what the box hands down.
@@ -1212,6 +1220,7 @@ fn buildParagraph(
         .edges = edges.items,
         .opportunities = opportunities.items,
         .keeps_offsets = byte_levels.len != 0,
+        .ends_at_break = endsAtBreak(tape, declared.anchor),
     };
     var u: usize = 0;
     while (u < shaped.units.items.len) {

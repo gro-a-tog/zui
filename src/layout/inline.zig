@@ -2242,6 +2242,11 @@ pub const Builder = struct {
     /// Whether to keep each glyph's offset in `Shaped.offsets`, which a
     /// paragraph with levels needs to reorder its lines.
     keeps_offsets: bool = false,
+    /// Whether a forced break that the text ends in ends its last line,
+    /// as it does under a sheet: the line box after it would hold nothing,
+    /// and CSS 2.2 §9.4.2 gives such a line no height. zui's own text
+    /// keeps the empty line after a line feed, as an editor shows it.
+    ends_at_break: bool = false,
 
     /// Appends the glyphs of an item that starts at byte `offset` of the
     /// text, as the stack shaped them.
@@ -2353,6 +2358,10 @@ pub const Builder = struct {
     pub fn finish(builder: *Builder, gpa: Allocator) Allocator.Error!void {
         const shaped = builder.shaped;
         try builder.reach(gpa, @intCast(shaped.text.items.len), @intCast(shaped.glyphs.items.len));
+        if (builder.ends_at_break and shaped.breaks.items.len != 0) {
+            const last = shaped.breaks.items[shaped.breaks.items.len - 1];
+            if (last.mandatory and last.glyph == shaped.glyphs.items.len) return;
+        }
         try shaped.breaks.append(gpa, .{
             .glyph = @intCast(shaped.glyphs.items.len),
             .x = builder.pen,
@@ -4484,6 +4493,34 @@ test "text-box-trim cuts a block to the edges of its first and last lines that t
     try testing.expectEqual(144, glyphs[12].y);
     try testing.expectEqual(Rect{ .x = 0, .y = 200, .w = 24, .h = 66 }, rects[14]);
     try testing.expectEqual(208, glyphs[16].y);
+}
+
+/// A paragraph that ends in a line feed, which a sheet has keep its line
+/// feeds where `Props` names a class for it.
+const EndsInBreak = struct {
+    pub const Props = struct { is_styled: bool };
+
+    pub fn render(_: *EndsInBreak, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill });
+        defer ui.close(page);
+        const p = ui.openParagraph(.{ .classes = if (props.is_styled) comptime &.{.fromName("kept")} else &.{} }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        ui.write("ab\ncd\n", .{});
+    }
+};
+
+test "a forced break at the end of a sheet's paragraph ends its last line and starts no other (CSS 2.2 §9.4.2)" {
+    const sheet = ".kept { white-space: pre }";
+    var styled: TestWindow = try .init(testing.allocator, testing.io, EndsInBreak, .{ .is_styled = true }, .{ .sheet = sheet });
+    defer styled.deinit();
+    try styled.frame();
+    try testing.expectEqual(32, rectsOf(&styled)[1].h);
+    // zui's own text keeps the empty line after a line feed.
+    var plain: TestWindow = try .init(testing.allocator, testing.io, EndsInBreak, .{ .is_styled = false }, .{ .sheet = sheet });
+    defer plain.deinit();
+    try plain.frame();
+    try testing.expectEqual(48, rectsOf(&plain)[1].h);
 }
 
 /// Three list items whose markers stand inside them, a disc, a closed
