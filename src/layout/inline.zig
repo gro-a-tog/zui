@@ -2909,8 +2909,9 @@ pub const Scratch = struct {
     /// §10.6.4): an inline-level box where the line's pen stood, at the top
     /// of its line, and a block-level one at the start of a line of its
     /// own, which is the line it stands on when nothing comes before it
-    /// there and the next otherwise. A box after the forced break that
-    /// ends the paragraph would start a line below the last. Null where
+    /// there and the next otherwise. A box after the paragraph's last glyph
+    /// stands at the end of the last line, and after the forced break that
+    /// ends the paragraph it would start a line below the last. Null where
     /// the lines say nothing of it, as those a clamp cut do not.
     pub fn staticOf(scratch: *const Scratch, standing: Standing, is_block: bool) ?geometry.Point {
         const kept = &scratch.kept.items[standing.paragraph];
@@ -2921,7 +2922,10 @@ pub const Scratch = struct {
         if (rect.w < 0) {
             if (lines.natural_count > lines.lines.items.len) return null;
             if (box.first != kept.shaped.glyphs.items.len) return null;
-            return .{ .x = 0, .y = lines.size.h };
+            if (std.mem.endsWith(u8, kept.shaped.text.items, "\n")) return .{ .x = 0, .y = lines.size.h };
+            const last = lines.lines.last() orelse return null;
+            if (!is_block) return .{ .x = last.offset + last.width, .y = last.top };
+            return .{ .x = 0, .y = if (box.first == last.first) last.top else last.top + last.height };
         }
         const middle = rect.y + rect.h / 2;
         for (lines.lines.items) |line| {
@@ -4047,6 +4051,36 @@ test "a box out of flow with no insets stands where its paragraph's lines would 
     try testing.expectEqual(Rect{ .x = 0, .y = 32, .w = 4, .h = 4 }, rects[6]);
 }
 
+fn declareTrailingOuts(ui: *Ui, _: TestProps) void {
+    ui.write("ab cd", .{});
+    ui.close(ui.open(.{ .position = .absolute, .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .background = blue }));
+    ui.close(ui.open(.{ .display = .block, .position = .absolute, .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .background = red }));
+}
+
+fn declareLoneOut(ui: *Ui, _: TestProps) void {
+    const span = ui.open(.{ .position = .relative });
+    ui.close(ui.open(.{ .display = .block, .position = .absolute, .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .background = red }));
+    ui.close(span);
+}
+
+test "a box out of flow after a paragraph's last glyph stands at the end of its last line (CSS 2.2 §10.3.7, §10.6.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareTrailingOuts), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // The inline-level box stands after "ab cd" at the top of its line,
+    // and the block-level one would start a line below it.
+    try testing.expectEqual(Rect{ .x = 40, .y = 0, .w = 4, .h = 4 }, rects[4]);
+    try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 4, .h = 4 }, rects[5]);
+
+    // A block-level box with nothing before it on its line stands at the
+    // line's top, though the line has a height.
+    var lone: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareLoneOut), .{ .width = 200 }, .{});
+    defer lone.deinit();
+    try lone.frame();
+    try testing.expectEqual(0, rectsOf(&lone)[4].y);
+}
+
 /// A paragraph that a sheet clamps to two lines of three, with a box out
 /// of flow in an inline box on its second line and one in an inline box on
 /// its third, each placed against the inline box around it.
@@ -4178,6 +4212,29 @@ fn declareBetweenPixels(ui: *Ui, _: TestProps) void {
     ui.write("de", .{});
     ui.closeParagraph(block);
     ui.write("f", .{});
+}
+
+fn declareFlexBetweenPixels(ui: *Ui, _: TestProps) void {
+    ui.styleText(.{ .size = 15.5 });
+    ui.write("abc", .{});
+    const flex = ui.open(.{ .display = .inline_flex, .background = blue });
+    const item = ui.openParagraph(.{}, .{});
+    ui.write("de", .{});
+    ui.closeParagraph(item);
+    ui.close(flex);
+    ui.write("f", .{});
+}
+
+test "an atomic inline that shrinks to fit the one paragraph inside it is as wide as its lines (CSS 2.2 §10.3.9)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareFlexBetweenPixels), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(6, glyphs.len);
+    // The box starts at 23.25 and its text is 15.5 wide, so "f" starts at
+    // 38.75. After a box of 16 it would start at 39.25.
+    try testing.expectEqual(38, glyphs[5].x);
 }
 
 test "an inline block that starts between two device pixels draws its text from there, and the line goes on from its exact width (CSS 2.2 §10.3.9)" {

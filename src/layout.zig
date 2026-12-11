@@ -4545,13 +4545,16 @@ noinline fn sizeParagraphPart(
         root.width = .{ .fixed = @min(@max(limit - margins, least), widest) };
         if (part.rare_layouts.items.len != 0 and part.rare_layouts.items[0].node == 0) part.rare_layouts.items[0].box_sizing = .border_box;
         size = try runParagraphs(false, Error, part, space, leaf, leafSize);
-    } else if (root.width == .fit and paragraphs.found.items.len != 0 and paragraphs.found.items[0].node == 0) {
-        // A box that shrinks to fit the lines of its own paragraph is as
-        // wide as the widest, which ends between device pixels, and the
-        // line the box stands on goes on from there (CSS 2.2 section
-        // 10.3.9). The box's layout took the next device pixel, which
-        // holds the text.
-        const lines = &paragraphs.kept.items[paragraphs.found.items[0].paragraph].lines;
+    } else if (root.width == .fit or root.width.isIntrinsic()) {
+        // A box that shrinks to fit the lines of its own paragraph, or of
+        // the one paragraph that it holds and nothing beside, is as wide
+        // as the widest, which ends between device pixels, and the line
+        // the box stands on goes on from there (CSS 2.2 section 10.3.9).
+        // The box's layout took the next device pixel, which holds the
+        // text. A size of its content is one of its lines too
+        // (css-sizing-3 section 5.1).
+        const sole = soleParagraph(paragraphs, part, space.scale) orelse return size;
+        const lines = &paragraphs.kept.items[sole].lines;
         var widest: f32 = 0;
         for (lines.lines.items) |line| widest = @max(widest, line.width);
         const over = lines.size.w - widest;
@@ -4563,6 +4566,33 @@ noinline fn sizeParagraphPart(
         keepRootFraction(part, space.scale, &size);
     }
     return size;
+}
+
+/// The paragraph whose lines alone give the root of `part` its width, as
+/// an index into the declared ones: the root itself, or the one paragraph
+/// inside it through boxes that each hold one child as wide as their
+/// content box. Null where anything else has a say in the width, as the
+/// columns of a table have, which are whole pixels wide.
+fn soleParagraph(paragraphs: *const inline_layout.Scratch, part: *const Tape, scale: f32) ?u32 {
+    if (part.rare_layouts.items.len != 0 and part.rare_layouts.items[0].node == 0 and part.rare_layouts.items[0].display.isTableKind()) return null;
+    const nodes = part.nodes.slice();
+    const ends = nodes.items(.end);
+    const rects = nodes.items(.rect);
+    const layouts = nodes.items(.layout);
+    var n: u32 = 0;
+    while (true) {
+        const inner = rects[n].w - layouts[n].padding.left - layouts[n].padding.right;
+        for (paragraphs.found.items) |found| {
+            if (found.node < n) continue;
+            if (found.node > n) break;
+            const lines = &paragraphs.kept.items[found.paragraph].lines;
+            return if (@abs(inner * scale - lines.size.w) <= wrap.tolerance) found.paragraph else null;
+        }
+        const c = n + 1;
+        if (c >= ends[n] or ends[c] != ends[n]) return null;
+        if (@abs(rects[c].w - inner) * scale > wrap.tolerance) return null;
+        n = c;
+    }
 }
 
 /// Whether `Context` is the leaf callback of a part that `sizeFloat` lays
