@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+@font-face { font-family: Inter; font-style: italic; font-weight: 100 900; src: url("InterVariable-Italic.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: block; box-sizing: border-box; flex-shrink: 0; }
+.flex { display: flex; flex-direction: column; align-items: flex-start; }
+.row { flex-direction: row; }
+</style>
+<div style="width: 300px; background: #e5e7eb">
+  <div style="width: min-content; padding: 5px; background: #fde68a">
+    <div style="height: 40px; aspect-ratio: 2; background: #713f12"></div>
+  </div>
+  <div style="width: 100px; height: min-content; aspect-ratio: 4; background: #86efac"></div>
+  <div class="flex row" style="width: 0; height: 50px; background: #94a3b8">
+    <div style="flex-shrink: 1; width: 50px; height: 50px; aspect-ratio: 1; background: #93c5fd"></div>
+  </div>
+  <div class="flex">
+    <div class="flex row" style="align-items: stretch; height: 60px; background: #c4b5fd">
+      <div style="flex-shrink: 1; margin: 10px; aspect-ratio: 1; background: #4c1d95"></div>
+    </div>
+  </div>
+</div>
