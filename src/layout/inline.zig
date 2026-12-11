@@ -2389,7 +2389,10 @@ pub const Builder = struct {
                 // glyph: a preserved line feed has no glyph, so the line
                 // between two of them holds none, and css-text-3 §3 makes
                 // each a forced break.
-                if (opportunity.offset != offset and !opportunity.mandatory) continue;
+                if (opportunity.offset != offset) {
+                    @branchHint(.unlikely);
+                    if (!opportunity.mandatory) continue;
+                }
                 try shaped.breaks.append(gpa, .{
                     .glyph = glyph,
                     .x = builder.open_pen orelse builder.pen,
