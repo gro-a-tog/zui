@@ -494,7 +494,10 @@ const TreeBuilder = struct {
         while (true) {
             const token = try tb.tokenizer.next();
             switch (token) {
-                .eof => return,
+                // A page that ends before its body has one all the same,
+                // which `body::before` and the canvas's background read
+                // (HTML §13.2.6.4.6, "after head", anything else).
+                .eof => return tb.ensureBody(),
                 .doctype => |doctype| if (tb.html == null) {
                     tb.is_quirks = doctype.is_quirks;
                 },
@@ -562,7 +565,10 @@ const TreeBuilder = struct {
         const name = tag.name;
         tb.drops_newline = false;
         if (std.mem.eql(u8, name, "html")) {
-            try tb.ensureHtml();
+            // The root takes the attributes of its tag (HTML §13.2.6.4.2,
+            // "before html"). A second tag adds none, where the standard
+            // adds those the root lacks (§13.2.6.4.7).
+            if (tb.html == null) tb.html = try tb.b.open("html", .html, tag.attributes);
             return;
         }
         if (tb.body == null) {
@@ -1017,6 +1023,21 @@ test "html, head and body are made where a page leaves them out" {
         \\      "One"
         \\    <p>
         \\      "Two < three"
+        \\
+    );
+}
+
+test "the root keeps the attributes of its tag, and a page with no content has a body" {
+    try expectTree(
+        \\<!DOCTYPE html>
+        \\<html class="a b" style="background: green">
+        \\<style>p { color: red }</style>
+    ,
+        \\<html class="a b" style="background: green">
+        \\  <head>
+        \\    <style>
+        \\      "p { color: red }"
+        \\  <body>
         \\
     );
 }

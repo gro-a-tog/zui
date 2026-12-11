@@ -3067,7 +3067,7 @@ fn appendEffect(
     if (has_layers) {
         const painted = switch (layer_paint) {
             .plain => try layers.append(gpa, records, pictures, boxes, effect.backgrounds),
-            .clipped_to_text => try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, boxes, effect.backgrounds, look.background),
+            .clipped_to_text => try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, boxes, effect.backgrounds, rect, look, quad.border_styles),
             .blended => try appendBlended(scene, gpa, segment, index, pictures, boxes, effect.backgrounds, look.background),
         };
         if (painted) |layer_rect| {
@@ -3127,9 +3127,9 @@ fn appendEffect(
 const LayerPaint = enum {
     /// Each over the ones under it, as `layers.append` draws them.
     plain,
-    /// A layer clips to the text, as css-backgrounds-4 §background-clip's
-    /// `text` does, and `appendClippedToText` draws them, each layer
-    /// normally.
+    /// A layer clips to the text or to the border's area, as
+    /// css-backgrounds-4 §background-clip's `text` and `border-area` do,
+    /// and `appendClippedToText` draws them, each layer normally.
     clipped_to_text,
     /// A layer blends with the layers and the color under it, as
     /// compositing-1 §background-blend-mode says, and `appendBlended` draws
@@ -3139,7 +3139,7 @@ const LayerPaint = enum {
     fn of(backgrounds: []const style.Background) LayerPaint {
         var blends = false;
         for (backgrounds) |layer| {
-            if (layer.clip == .text) return .clipped_to_text;
+            if (layer.clip.isShape()) return .clipped_to_text;
             blends = blends or layer.blend != .normal;
         }
         return if (blends) .blended else .plain;
@@ -3205,13 +3205,17 @@ noinline fn appendBlended(
 
 /// Appends the layers `backgrounds` of element `n` of `tape`, painted in
 /// `boxes`, from the last to the first, as `layers.append` does, but each
-/// run of layers that clip to the text in an effect group of its own,
-/// whose mask is the glyphs of the texts of the element and its
-/// descendants, as css-backgrounds-4 §background-clip clips them to the
-/// "geometry of the text". `color` is the element's background color,
-/// which paints in the group of the bottom layer when that one clips to
-/// the text, as css-backgrounds-3 §background-color clips it. Returns a
-/// rectangle that holds what the records draw, or null.
+/// run of layers that clip to one shape that is no box in an effect group
+/// of its own, whose mask is that shape, as css-backgrounds-4
+/// §background-clip clips them: for `text` the glyphs of the texts of the
+/// element and its descendants, the "geometry of the text", for
+/// `border-area` the border as its widths and `styles` draw it, "ignoring
+/// any transparency introduced by border-color", and for both the two
+/// together. `rect` is the element's border box and `look` its paint. The
+/// element's background color, of `look`, paints in the group of the
+/// bottom layer when that one clips to a shape, as css-backgrounds-3
+/// §background-color clips it. Returns a rectangle that holds what the
+/// records draw, or null.
 noinline fn appendClippedToText(
     scene: *Scene,
     gpa: Allocator,
@@ -3223,22 +3227,26 @@ noinline fn appendClippedToText(
     n: usize,
     boxes: layers.Boxes,
     backgrounds: []const style.Background,
-    color: Color,
+    rect: Rect,
+    look: Tape.Paint,
+    styles: style.BorderStyles,
 ) @TypeOf(system.*).Error!?Rect {
     const records = &segment.records;
     const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas };
     const nodes = tape.nodes.slice();
-    const room = 3 + nodes.len - n + tape.decors.items.len;
+    // The marks of a group, the color, the border's mask, and the glyphs.
+    const room = 7 + nodes.len - n + tape.decors.items.len;
+    const color = look.background;
     var drawn: ?Rect = null;
     var end = backgrounds.len;
     while (end > 0) {
-        const is_text = backgrounds[end - 1].clip == .text;
+        const clip = backgrounds[end - 1].clip;
         var start = end - 1;
-        while (start > 0 and (backgrounds[start - 1].clip == .text) == is_text) start -= 1;
+        while (start > 0 and isSameShape(backgrounds[start - 1].clip, clip)) start -= 1;
         const run = backgrounds[start..end];
         defer end = start;
-        if (!is_text) {
-            if (try layers.append(gpa, records, pictures, boxes, run)) |rect| drawn = if (drawn) |inside| hull(inside, rect) else rect;
+        if (!clip.isShape()) {
+            if (try layers.append(gpa, records, pictures, boxes, run)) |painted| drawn = if (drawn) |inside| hull(inside, painted) else painted;
             continue;
         }
         if (scene.effects.items.len <= index) try scene.effects.appendNTimes(gpa, .{}, index + 1 - scene.effects.items.len);
@@ -3249,27 +3257,60 @@ noinline fn appendClippedToText(
         try records.ensureTotalCapacity(gpa, records.items.len + room);
         const open = records.items.len;
         records.appendAssumeCapacity(.group(group, box, .open));
+        // A layer in the border's area reaches the edge of the border
+        // box, where one under a border stops short of it. `layers.Boxes`
+        // knows no clip that is the border's area, so each layer goes to
+        // it as one clipped to the text, the last first as `layers.append`
+        // paints them, with the whole border box as the border's clip.
+        var shaped = boxes;
+        if (clip.isBorderArea()) shaped.border_clip = shaped.border;
         if (end == backgrounds.len and color.a != 0) {
-            records.appendAssumeCapacity(.quad(.{ .rect = boxes.clipOf(.text), .background = color, .corner_radii = boxes.radiiOf(.text) }));
+            records.appendAssumeCapacity(.quad(.{ .rect = shaped.clipOf(.text), .background = color, .corner_radii = shaped.radiiOf(.text) }));
         }
-        _ = try layers.append(gpa, records, pictures, boxes, run);
+        var at = run.len;
+        while (at > 0) {
+            at -= 1;
+            var layer = run[at];
+            layer.clip = .text;
+            _ = try layers.appendLayer(gpa, records, pictures, shaped, layer);
+        }
         try records.ensureTotalCapacity(gpa, records.items.len + room);
         records.appendAssumeCapacity(.maskLayer(group, box, .{}));
-        try appendTextMask(scene, gpa, system, frame, tape, segment, n);
+        if (clip.isBorderArea()) appendBorderMask(records, rect, look, styles);
+        if (clip.isText()) try appendTextMask(scene, gpa, system, frame, tape, segment, n);
         try records.ensureTotalCapacity(gpa, records.items.len + room);
         records.appendAssumeCapacity(.group(group, box, .close));
-        // The glyphs cut the layers to the border box and to themselves.
-        var bounds: ?Rect = null;
-        for (records.items[open + 1 ..]) |record| {
+        // The glyphs cut the layers to the border box and to themselves,
+        // and a border reaches every side of its box.
+        var bounds: ?Rect = if (clip.isBorderArea()) box else null;
+        if (bounds == null) for (records.items[open + 1 ..]) |record| {
             if (record.kind != .glyph and record.kind != .image) continue;
             const glyph = intersect(drawnRect(record), box);
             if (glyph.w > 0 and glyph.h > 0) bounds = if (bounds) |inside| hull(inside, glyph) else glyph;
-        }
+        };
         records.items[open].rect = bounds orelse .{ .x = box.x, .y = box.y, .w = 0, .h = 0 };
-        if (bounds) |rect| drawn = if (drawn) |inside| hull(inside, rect) else rect;
+        if (bounds) |painted| drawn = if (drawn) |inside| hull(inside, painted) else painted;
     }
     try records.ensureTotalCapacity(gpa, records.items.len + room);
     return drawn;
+}
+
+/// Whether two layers whose clips are `a` and `b` paint in one group: both
+/// in boxes, or both cut by the same shape.
+fn isSameShape(a: style.paint.BoxEdge, b: style.paint.BoxEdge) bool {
+    return if (a.isShape() or b.isShape()) a == b else true;
+}
+
+/// Appends the border of the element at `rect`, whose paint is `look`, as
+/// its widths and `styles` draw it, opaque in every color, as the mask
+/// that cuts a layer clipped to the border's area: css-backgrounds-4
+/// §background-clip takes the area "ignoring any transparency introduced
+/// by border-color". The list has room for the four quads of its sides.
+fn appendBorderMask(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, styles: style.BorderStyles) void {
+    if (!hasBorder(look.border_widths) or allNone(styles)) return;
+    var drawn = look;
+    drawn.border_color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
+    appendSides(out, rect, drawn, .{ .border_styles = styles }, true);
 }
 
 /// Appends the glyphs of the texts of element `n` of `tape` and its
@@ -3387,10 +3428,11 @@ pub const EffectQuad = struct {
         const border_apart = quad.isBorderApart(gradient);
         var drawn: Record.Quad = .{
             .rect = rect,
-            // A color clipped to the text paints in the group of the
-            // layers that are, as `appendClippedToText` draws it, and so
-            // does a color that layers blend with.
-            .background = if (quad.clip == .text or quad.is_blended) .transparent else look.background,
+            // A color clipped to the text or to the border's area paints
+            // in the group of the layers that are, as
+            // `appendClippedToText` draws it, and so does a color that
+            // layers blend with.
+            .background = if ((quad.clip != null and quad.clip.?.isShape()) or quad.is_blended) .transparent else look.background,
             .border_color = if (border_apart or quad.is_imaged) .transparent else look.border_color,
             .border_widths = if (quad.clip != null) .{} else look.border_widths,
             .corner_radii = look.radius,
@@ -3399,10 +3441,19 @@ pub const EffectQuad = struct {
             // css-backgrounds-3 §background-color: the color is clipped
             // as the bottom layer is.
             const boxes = quad.boxesOf(rect, look);
-            drawn.rect = boxes.clipOf(clip);
-            drawn.corner_radii = boxes.radiiOf(clip);
+            // A color cut by a shape paints in that shape's group, and
+            // this quad, which is transparent then, keeps the border box.
+            const box: style.paint.BoxEdge = if (clip.isShape()) .border_box else clip;
+            drawn.rect = boxes.clipOf(box);
+            drawn.corner_radii = boxes.radiiOf(box);
         }
-        var made: Record = if (gradient) |linear| .gradient(drawn, linear) else .styledQuad(drawn, ownStyles(border, look.border_color));
+        var made: Record = if (gradient) |linear| .gradient(drawn, linear) else styled: {
+            // A side of no style is none wide, so the sides beside it end
+            // square and not at a miter. A gradient's quad draws a border
+            // only when every side is solid.
+            drawn.border_widths = borderWidthsOf(drawn.border_widths, quad.border_styles);
+            break :styled .styledQuad(drawn, ownStyles(border, look.border_color));
+        };
         if (made.kind == .quad and made.page != 0 and quad.showsBorder(look) and !border_apart) {
             made.padding = cornerFlags(sideOwners(look, border, true), 0, quad.border_styles, look.radius);
         }
@@ -3501,7 +3552,7 @@ fn appendSides(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, effect
         var record: Record = .styledQuad(.{
             .rect = rect,
             .border_color = color,
-            .border_widths = look.border_widths,
+            .border_widths = borderWidthsOf(look.border_widths, effect.border_styles),
             .corner_radii = look.radius,
         }, .{ .top = picked[0], .right = picked[1], .bottom = picked[2], .left = picked[3] });
         record.padding = cornerFlags(owners, index, effect.border_styles, look.radius);
@@ -6554,6 +6605,7 @@ test {
     _ = @import("scene/shadows_test.zig");
     _ = @import("scene/gradients_test.zig");
     _ = @import("scene/text_clip_test.zig");
+    _ = @import("scene/border_area_test.zig");
     _ = @import("scene/layers_test.zig");
     _ = @import("scene/border_image.zig");
     _ = @import("scene/text_decoration_test.zig");

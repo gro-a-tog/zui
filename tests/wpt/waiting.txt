@@ -36,3 +36,14 @@ css/css-text/white-space/text-wrap-balance-line-clamp-011.html
 # Wait for someone to look: each differs by 90 pixels where an empty inline box stands before generated text set in Ahem at 15px, which is the 3px by which the marker test above differs, so the line's strut is the first place to look. Lane wpt-crashes' branch recorded them when they stopped crashing, while `font` was still ignored; with the shorthand read they have never passed on master.
 css/selectors/has-style-sharing-pseudo-001.html
 css/selectors/has-style-sharing-pseudo-002.html
+
+# The owner parked the three below on 2026-12-10, when the loader began to keep the attributes of `<html>` and to leave the canvas transparent under a root of `display: none`.
+
+# Contradicts css-backgrounds-3 on the canvas's background (its §2.11, as lane backgrounds-wpt read it): the test expects a root of `display: none` to color the canvas green, where the canvas is transparent for an element that generates no box, which `css/css-backgrounds/background-color-root-propagation-001.html` tests. Chrome, Firefox and WebKitGTK all fail it.
+css/CSS2/box-display/root-box-003.xht
+
+# Needs script: the body sets the shadow in an `onload` attribute. It passed while the loader dropped the `<html style>` in which its reference sets the same shadow, so that neither page drew one.
+css/css-text-decor/text-shadow/dynamic-blur.html
+
+# Waits for a sticky table cell under a root with `zoom` and `overflow: hidden`: the test and its reference both carry `<html style="zoom: 1.5625; overflow:hidden;">`, which the loader dropped, and with it the sticky row of the test is 444 pixels off its reference.
+css/css-position/sticky/position-sticky-table-td-subpixel-zoom.html
