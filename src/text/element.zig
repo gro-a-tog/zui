@@ -1397,7 +1397,7 @@ fn appendAtomic(
         .first = 0,
         .end = 0,
         .height = height,
-        .ascent = try inline_layout.atomicBaseline(system, gpa, tape, kept, first, n, scale) orelse height,
+        .ascent = try inline_layout.atomicBaseline(system, gpa, tape, paragraphs, kept, first, n, scale) orelse height,
         .is_atomic = true,
         .vertical_align = paragraphs.alignmentOf(n),
         .text_start = offset,

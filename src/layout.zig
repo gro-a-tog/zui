@@ -4167,6 +4167,8 @@ fn runParagraphs(
     const has_parts = hasPartRecord(tape.rare_layouts.items);
     if (has_parts) {
         try sizeFloats(Error, paragraphs, tape, space.scale, context, leafSize);
+    } else if (comptime isFloatLeaf(@TypeOf(context))) {
+        forgetFoundFloats(paragraphs);
     } else {
         forgetFloats(paragraphs);
     }
@@ -4238,7 +4240,7 @@ fn sizeFloats(
     var current: ?*inline_layout.Kept = null;
     var met: usize = 0;
     var met_atomics: usize = 0;
-    for (paragraphs.kept.items[0..paragraphs.declared.items.len]) |*kept| kept.is_float_met = false;
+    for (paragraphs.found.items) |found| paragraphs.kept.items[found.paragraph].is_float_met = false;
     var f: usize = 0;
     while (f < tape.rare_layouts.items.len) : (f += 1) {
         const record = tape.rare_layouts.items[f];
@@ -4246,26 +4248,39 @@ fn sizeFloats(
         if ((record.float == .none and !record.display.isAtomicInline()) or n == 0) continue;
         // The paragraph whose lines hold it: the outermost around it with
         // no float and no atomic inline between them. A paragraph inside
-        // another stays an inline box of it, as `inline_layout.isAtomic`
-        // says, so the outer one's content holds what the inner one holds,
-        // as `buildParagraph` of text/element.zig walks it. Above a
-        // paragraph, no element is a float or an atomic inline, since each
-        // holds that paragraph.
+        // another with neither between them stays an inline box of it, so
+        // the outer one's content holds what the inner one holds, as
+        // `buildParagraph` of text/element.zig walks it. A float or an
+        // atomic inline that a paragraph's lines hold is a block container
+        // of its own, which lays out the paragraphs it holds as a part,
+        // and the floats and atomic inlines of their lines with them, so
+        // this tape passes over one whose paragraph stands inside another
+        // paragraph's float or atomic inline.
         var paragraph: ?u32 = null;
         var at = parents[n];
         var paragraph_node = at;
+        var is_past_part = false;
+        var is_inside_part = false;
         while (true) : (at = parents[at]) {
             if (kinds[at] == .box and at + 1 < ends[at] and kinds[at + 1] == .text) {
                 if (paragraphs.paragraphOfAnchor(payloads[at + 1])) |p| {
                     if (paragraphs.declared.items[p].key == keys[at]) {
+                        if (is_past_part) {
+                            is_inside_part = true;
+                            break;
+                        }
                         paragraph = p;
                         paragraph_node = at;
                     }
                 }
             }
             if (at == 0) break;
-            if (paragraph == null and (inline_layout.floatOf(tape, at) != .none or inline_layout.isAtomic(tape, at))) break;
+            if (inline_layout.floatOf(tape, at) != .none or inline_layout.isAtomic(tape, at)) {
+                if (paragraph == null) break;
+                is_past_part = true;
+            }
         }
+        if (is_inside_part) continue;
         const p = paragraph orelse continue;
         at = paragraph_node;
         const is_float = inline_layout.floatOf(tape, n) != .none;
@@ -4301,7 +4316,8 @@ fn sizeFloats(
     }
     // A paragraph whose floats and atomic inlines the walk met none of has
     // lost them all.
-    for (paragraphs.kept.items[0..paragraphs.declared.items.len]) |*kept| {
+    for (paragraphs.found.items) |found| {
+        const kept = &paragraphs.kept.items[found.paragraph];
         if ((kept.floats.items.len != 0 or kept.atomics.items.len != 0) and !kept.is_float_met) kept.is_shaped = false;
     }
 }
@@ -4349,6 +4365,15 @@ fn forgetFloats(paragraphs: *inline_layout.Scratch) void {
     }
 }
 
+/// `forgetFloats` for the paragraphs of a part, which holds some of its
+/// tape's paragraphs and says nothing of the others.
+fn forgetFoundFloats(paragraphs: *inline_layout.Scratch) void {
+    for (paragraphs.found.items) |found| {
+        const kept = &paragraphs.kept.items[found.paragraph];
+        if (kept.floats.items.len != 0 or kept.atomics.items.len != 0) kept.is_shaped = false;
+    }
+}
+
 /// Lays out float or atomic inline `n` of the paragraph at element
 /// `paragraph` as a part of its own, for `sizeFloats`, in the width that
 /// `kept.part_limit` gives the paragraph's content box: a percent width is
@@ -4373,10 +4398,12 @@ fn sizeFloat(
     part.rare_layouts.clearRetainingCapacity();
     part.grids.clearRetainingCapacity();
     try part.nodes.ensureTotalCapacity(gpa, end - n);
+    var holds_paragraph = false;
     for (n..end) |at| {
         var element = nodes.get(at);
         element.end -= n;
         element.parent = if (at == n) 0 else element.parent - n;
+        if (element.kind == .text and tape.texts.items[element.payload].max_lines == Tape.paragraph_lines) holds_paragraph = true;
         part.nodes.appendAssumeCapacity(element);
     }
     for (tape.rare_layouts.items) |flexbox| {
@@ -4396,29 +4423,111 @@ fn sizeFloat(
         try part.grids.append(gpa, record);
     }
     const Leaf = FloatLeaf(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .first = n };
-    part.layout_scratch = tape.layout_scratch;
-    defer part.layout_scratch = null;
-    const unbounded = std.math.inf(f32);
+    const leaf: Leaf = floatLeaf(Error, context, leafSize, n);
     const limit = kept.part_limit;
-    const space: Space = .{ .width = limit, .height = unbounded, .scale = scale };
-    // `inline_layout.floatOf` leaves out a float that holds a paragraph, so
-    // the part lays out by the passes alone, which keeps its leaf type from
-    // coming back here inside another.
-    var size = try runCopy(Error, part, space, leaf, Leaf.size);
+    const space: Space = .{ .width = limit, .height = std.math.inf(f32), .scale = scale };
+    const size = if (holds_paragraph)
+        try sizeParagraphPart(Error, paragraphs, tape, space, leaf, Leaf.size)
+    else
+        try sizePart(Error, part, tape.layout_scratch, space, leaf, Leaf.size);
+    kept.float_extents.items[n - paragraph - 1] = size;
+    for (part.nodes.items(.rect), n - paragraph - 1..) |rect, offset| kept.float_rects.items[offset] = rect;
+}
+
+/// Lays out `part`, the elements of a float or an atomic inline that holds
+/// no paragraph, in `space`, with the layout scratch of the tape it is a
+/// part of, and returns the size of its margin box. A width that fits its
+/// content shrinks to fit the width of `space`, never below the part's
+/// least width.
+fn sizePart(
+    comptime Error: type,
+    part: *Tape,
+    layout_scratch: ?*Tape.LayoutScratch,
+    space: Space,
+    leaf: anytype,
+    comptime leafSize: fn (@TypeOf(leaf), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
+    part.layout_scratch = layout_scratch;
+    defer part.layout_scratch = null;
+    const limit = space.width;
+    // The part holds no paragraph, so it lays out by the passes alone.
+    var size = try runCopy(Error, part, space, leaf, leafSize);
     const root = &part.nodes.items(.layout)[0];
     if (root.width == .fit and size.w > limit + wrap.tolerance) {
         const widest = part.nodes.items(.rect)[0].w;
         const margins = size.w - widest;
         // The part shares the tape's paragraph scratch, which `leastWidth`
         // would gather the tape's paragraphs into, and holds no paragraph.
-        const least = try leastOfBoxes(Error, part, space, leaf, Leaf.size);
+        const least = try leastOfBoxes(Error, part, space, leaf, leafSize);
         root.width = .{ .fixed = @min(@max(limit - margins, least), widest) };
         if (part.rare_layouts.items.len != 0 and part.rare_layouts.items[0].node == 0) part.rare_layouts.items[0].box_sizing = .border_box;
-        size = try runCopy(Error, part, space, leaf, Leaf.size);
+        size = try runCopy(Error, part, space, leaf, leafSize);
     }
-    kept.float_extents.items[n - paragraph - 1] = size;
-    for (part.nodes.items(.rect), n - paragraph - 1..) |rect, offset| kept.float_rects.items[offset] = rect;
+    return size;
+}
+
+/// `sizePart` for the part in the paragraph scratch of `tape` that holds
+/// paragraphs of its own, as a float and an inline block that are block
+/// containers do (CSS 2.2 §9.2.4 and §9.5): the part lays them out as a
+/// tape lays out its own, with the floats and the atomic inlines of their
+/// lines, each a part in its turn. What `paragraphs` gathered of `tape` is
+/// set aside meanwhile, since the part gathers its own through the same
+/// lists, and the part is back in `float_part` on return. Out of line, as
+/// few floats and atomic inlines hold a paragraph.
+noinline fn sizeParagraphPart(
+    comptime Error: type,
+    paragraphs: *inline_layout.Scratch,
+    tape: *Tape,
+    space: Space,
+    leaf: anytype,
+    comptime leafSize: fn (@TypeOf(leaf), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
+    const level = try paragraphs.enter();
+    defer paragraphs.leave(level);
+    const part = &level.part;
+    part.layout_scratch = tape.layout_scratch;
+    defer part.layout_scratch = null;
+    // The part's texts keep their payloads, which index the tape's texts,
+    // and sizing a part inside this one reads them to tell whether it
+    // holds a paragraph.
+    part.texts = tape.texts;
+    defer part.texts = .empty;
+    const limit = space.width;
+    var size = try runParagraphs(false, Error, part, space, leaf, leafSize);
+    const root = &part.nodes.items(.layout)[0];
+    if (root.width == .fit and size.w > limit + wrap.tolerance) {
+        const widest = part.nodes.items(.rect)[0].w;
+        const margins = size.w - widest;
+        const least = try leastWidth(Error, part, space, leaf, leafSize);
+        root.width = .{ .fixed = @min(@max(limit - margins, least), widest) };
+        if (part.rare_layouts.items.len != 0 and part.rare_layouts.items[0].node == 0) part.rare_layouts.items[0].box_sizing = .border_box;
+        size = try runParagraphs(false, Error, part, space, leaf, leafSize);
+    }
+    return size;
+}
+
+/// Whether `Context` is the leaf callback of a part that `sizeFloat` lays
+/// out, as `std.meta.hasFn` tells whether a type declares a function.
+fn isFloatLeaf(comptime Context: type) bool {
+    switch (@typeInfo(Context)) {
+        .@"struct" => {},
+        else => return false,
+    }
+    return @hasDecl(Context, "is_float_leaf");
+}
+
+/// The leaf callback of the part whose first element is element `first` of
+/// the tape that `context` lays out. A part inside a part takes the type of
+/// the part around it, further along the tape, so that the types of the
+/// leaves end however deep the parts go.
+fn floatLeaf(
+    comptime Error: type,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+    first: u32,
+) FloatLeaf(Error, @TypeOf(context), leafSize) {
+    if (comptime isFloatLeaf(@TypeOf(context))) return .{ .context = context.context, .first = context.first + first };
+    return .{ .context = context, .first = first };
 }
 
 /// The leaf callback of the part that `sizeFloat` lays out, which hands
@@ -4428,9 +4537,14 @@ fn FloatLeaf(
     comptime Context: type,
     comptime leafSize: fn (Context, node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) type {
+    if (isFloatLeaf(Context)) return Context;
     return struct {
         context: Context,
         first: u32,
+
+        /// Tells `isFloatLeaf` the type. Public, since `@hasDecl` finds
+        /// no other declaration.
+        pub const is_float_leaf = true;
 
         fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
             return leafSize(leaf.context, @fromBackingInt(leaf.first + @backingInt(node)), width);

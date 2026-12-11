@@ -2625,7 +2625,12 @@ fn paintOwn(
                 if (around) |areas| try text_element.cutAround(system, gpa, tape, index, rect, frame, scene.scale, areas);
                 defer if (around != null) text_element.forgetAround(system, tape, index);
                 var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) };
-                const in_float = isInParagraphFloat(tape, n);
+                const holder = lineHolderOf(tape, n);
+                const in_float = holder == .none;
+                // A run of a paragraph inside a float or an atomic inline
+                // paints from that paragraph's lines, where the cursor
+                // starts.
+                if (holder == .paragraph) paragraphs.next = holder.paragraph;
                 const text_rect = if (tape.decorations != null or tape.text_shadows != null)
                     try paintLinedText(scene, gpa, system, frame, tape, segment, if (in_float) null else &paragraphs, n)
                 else if (in_float)
@@ -4135,15 +4140,29 @@ const InlineCursor = struct {
     }
 };
 
-/// Whether element `n` of `tape` is a float among a paragraph's runs, or
-/// inside one, for the walk of `position.plan`, which `paintTape` leaves
-/// such a tape to.
-fn isInParagraphFloat(tape: *const Tape, n: usize) bool {
+/// What holds element `n` of `tape` on its lines, for the walk of
+/// `position.plan`, which `paintTape` leaves a tape with a float or an
+/// atomic inline among a paragraph's runs to.
+const LineHolder = union(enum) {
+    /// No paragraph is around it.
+    outside,
+    /// A paragraph, as an index into the tape's declared paragraphs: the
+    /// one around it, or one inside a float or an atomic inline, which is a
+    /// block container of its own (CSS 2.2 §9.2.4).
+    paragraph: u32,
+    /// It is a float or an atomic inline among a paragraph's runs, or an
+    /// element inside one that no paragraph there holds, and paints as any
+    /// element does.
+    none,
+};
+
+fn lineHolderOf(tape: *const Tape, n: usize) LineHolder {
     const declared = tape.declaredParagraphs();
-    if (declared.len == 0) return false;
+    if (declared.len == 0) return .outside;
     var paragraphs: InlineCursor = .{ .declared = declared, .ends = tape.nodes.items(.end) };
-    const p = paragraphs.find(n) orelse return false;
-    return tape.paragraphScratch().?.isInPart(tape, p, n);
+    const p = paragraphs.find(n) orelse return .outside;
+    const holder = tape.paragraphScratch().?.holderOf(tape, p, n) orelse return .none;
+    return .{ .paragraph = holder };
 }
 
 /// Whether a paragraph of `tape` declares a float or an atomic inline among
@@ -4168,9 +4187,9 @@ fn inlineBoxOf(tape: *const Tape, n: usize) ?u32 {
     if (declared.len == 0 or tape.nodes.items(.kind)[n] != .box) return null;
     var paragraphs: InlineCursor = .{ .declared = declared, .ends = tape.nodes.items(.end) };
     const p = paragraphs.find(n) orelse return null;
-    // A float among the paragraph's runs paints as any element does.
-    if (tape.paragraphScratch().?.isInPart(tape, p, n)) return null;
-    return p;
+    // A float among the paragraph's runs paints as any element does, and
+    // an inline box of a paragraph inside it is that paragraph's.
+    return tape.paragraphScratch().?.holderOf(tape, p, n);
 }
 
 /// `paintText` for a tape with a paragraph: the anchor of a paragraph draws

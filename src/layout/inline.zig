@@ -27,6 +27,11 @@
 //!   last line box in flow inside an `inline_block` and of the first inside
 //!   the other two, as CSS 2.2 §10.8.1, css-flexbox-1 §8.5 and CSS 2.2
 //!   §17.5.1 take them, and on its bottom margin edge where it has none.
+//! - A float and an atomic inline are block containers of their own
+//!   (CSS 2.2 §9.2.4 and §9.5): a paragraph inside one breaks its own lines
+//!   in the box's width, with its own line height, and layout lays the box
+//!   out as a part with the paragraphs it holds before the lines around it,
+//!   however deep such boxes stand in one another (`Scratch.enter`).
 //! - `text-align` (css-text-3 §7.1): `start`, `end`, `left`, `right` and
 //!   `center` move a line within the width, `start` and `end` by the
 //!   paragraph's direction. `justify` (§7.4) shares the room a line leaves
@@ -58,7 +63,6 @@
 //! - A float or an atomic inline among the runs is sized in the width the
 //!   paragraph had in the last layout, and the first layout of a paragraph
 //!   with one, or one whose width changed, lays the view out twice.
-//! - A float among the runs that holds a paragraph stays an inline box.
 //! - A paragraph that no walk of a block formatting context asks holds its
 //!   own floats in its height, as a flow root does, where CSS lets them run
 //!   past a paragraph that is a block in flow.
@@ -68,6 +72,9 @@
 //! `Lines` keeps its lists as the unmanaged lists of std/array_list.zig do,
 //! with the allocator on each call that grows them, and `Scratch` keeps the
 //! allocator it grows with, as std/heap/arena_allocator.zig does.
+//! `Scratch.Level` sets a part's surroundings aside with `std.mem.swap` of
+//! std/mem.zig, and its levels are made once with `create`, as
+//! std/heap/arena_allocator.zig keeps the buffers it made.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -2632,6 +2639,74 @@ pub const Scratch = struct {
     /// which element of the tape each of its elements is.
     float_part: Tape = .empty,
     float_part_nodes: std.ArrayList(u32) = .empty,
+    /// What layout sets aside while it lays out a float or an atomic inline
+    /// that holds paragraphs of its own: one for each such box around the
+    /// one being laid out, the outermost first, and those a deeper layout
+    /// left, whose lists keep their capacity.
+    levels: std.ArrayList(*Level) = .empty,
+    /// How many of `levels` are in use.
+    depth: u32 = 0,
+
+    /// What layout was gathering when it came to a float or an atomic
+    /// inline that holds paragraphs of its own, set aside while that box
+    /// lays out its paragraphs through the same lists, as a block
+    /// container of its own does (CSS 2.2 §9.2.4).
+    pub const Level = struct {
+        /// The elements of the box, as `float_part` holds those of a box
+        /// with no paragraph.
+        part: Tape = .empty,
+        /// The `copy`, `copy_nodes`, `before` and `found` of the tape
+        /// around the box.
+        copy: Tape = .empty,
+        copy_nodes: std.ArrayList(u32) = .empty,
+        before: std.ArrayList(u32) = .empty,
+        found: std.ArrayList(Found) = .empty,
+
+        /// Exchanges what the level holds with what `scratch` gathers in,
+        /// as `std.mem.swap` exchanges two values.
+        fn exchange(level: *Level, scratch: *Scratch) void {
+            std.mem.swap(Tape, &level.part, &scratch.float_part);
+            std.mem.swap(Tape, &level.copy, &scratch.copy);
+            std.mem.swap(std.ArrayList(u32), &level.copy_nodes, &scratch.copy_nodes);
+            std.mem.swap(std.ArrayList(u32), &level.before, &scratch.before);
+            std.mem.swap(std.ArrayList(Found), &level.found, &scratch.found);
+        }
+
+        fn deinit(level: *Level, gpa: Allocator) void {
+            assert(level.part.layout_scratch == null);
+            assert(level.copy.layout_scratch == null);
+            level.part.deinit(gpa);
+            level.copy.deinit(gpa);
+            level.copy_nodes.deinit(gpa);
+            level.before.deinit(gpa);
+            level.found.deinit(gpa);
+            level.* = undefined;
+        }
+    };
+
+    /// Sets aside what layout gathered of the tape it lays out, and the
+    /// part in `float_part`, which the level returned holds as `part`
+    /// until `leave`, so that the part lays out its own paragraphs, and
+    /// the parts inside them theirs, through the lists of the scratch.
+    pub fn enter(scratch: *Scratch) Allocator.Error!*Level {
+        if (scratch.depth == scratch.levels.items.len) {
+            const made = try scratch.gpa.create(Level);
+            errdefer scratch.gpa.destroy(made);
+            made.* = .{};
+            try scratch.levels.append(scratch.gpa, made);
+        }
+        const level = scratch.levels.items[scratch.depth];
+        scratch.depth += 1;
+        level.exchange(scratch);
+        return level;
+    }
+
+    /// Puts back what `enter` set aside, and the part in `float_part`.
+    pub fn leave(scratch: *Scratch, level: *Level) void {
+        assert(scratch.levels.items[scratch.depth - 1] == level);
+        level.exchange(scratch);
+        scratch.depth -= 1;
+    }
 
     pub fn deinit(scratch: *Scratch) void {
         const gpa = scratch.gpa;
@@ -2649,6 +2724,12 @@ pub const Scratch = struct {
         assert(scratch.float_part.layout_scratch == null);
         scratch.float_part.deinit(gpa);
         scratch.float_part_nodes.deinit(gpa);
+        assert(scratch.depth == 0);
+        for (scratch.levels.items) |level| {
+            level.deinit(gpa);
+            gpa.destroy(level);
+        }
+        scratch.levels.deinit(gpa);
         scratch.opportunities.deinit(gpa);
         scratch.edges.deinit(gpa);
         scratch.open_boxes.deinit(gpa);
@@ -2701,23 +2782,46 @@ pub const Scratch = struct {
         return @backingInt(record.vertical_align) | (@as(u32, @backingInt(record.unicode_bidi)) << 16);
     }
 
-    /// Whether element `n` of `tape` is a float or an atomic inline among
-    /// the runs of paragraph `p`, or inside one, as building the
-    /// paragraph's content noted them. Such an element paints as any element
-    /// does, at the rectangle layout gave it.
-    pub fn isInPart(scratch: *const Scratch, tape: *const Tape, p: u32, n: usize) bool {
+    /// The paragraph whose lines hold element `n` of `tape`, which is
+    /// inside paragraph `p`, as an index into `declared`: `p`, or, where
+    /// `n` is inside a float or an atomic inline among the runs of `p`,
+    /// the paragraph inside that box whose lines hold it, and so on down,
+    /// since such a box is a block container of its own (CSS 2.2 §9.2.4).
+    /// Null for such a box and for an element inside one that no
+    /// paragraph there holds, which paint as any element does, at the
+    /// rectangle layout gave them.
+    pub fn holderOf(scratch: *const Scratch, tape: *const Tape, p: u32, n: usize) ?u32 {
+        const ends = tape.nodes.items(.end);
+        const declared = scratch.declared.items;
+        var holder = p;
+        while (true) {
+            const part = scratch.partAround(tape, holder, n) orelse return holder;
+            if (part == n) return null;
+            // The outermost paragraph of the part around `n` is the first
+            // one declared from the part's element on that holds it.
+            var q = holder + 1;
+            while (q < declared.len and declared[q].node < n) : (q += 1) {
+                if (declared[q].node >= part and ends[declared[q].node] > n) break;
+            } else return null;
+            holder = q;
+        }
+    }
+
+    /// The float or the atomic inline among the runs of paragraph `p` that
+    /// element `n` of `tape` is, or is inside, or null.
+    fn partAround(scratch: *const Scratch, tape: *const Tape, p: u32, n: usize) ?u32 {
         const kept = &scratch.kept.items[p];
         const paragraph = scratch.declared.items[p].node;
         const ends = tape.nodes.items(.end);
         for (kept.floats.items) |offset| {
             const element = paragraph + offset;
-            if (n >= element and n < ends[element]) return true;
+            if (n >= element and n < ends[element]) return element;
         }
         for (kept.atomics.items) |offset| {
             const element = paragraph + offset;
-            if (n >= element and n < ends[element]) return true;
+            if (n >= element and n < ends[element]) return element;
         }
-        return false;
+        return null;
     }
 
     /// The fragments of element `n` of `tape`, an inline box of a paragraph
@@ -2725,11 +2829,18 @@ pub const Scratch = struct {
     /// for any other element.
     pub fn fragmentsOf(scratch: *const Scratch, tape: *const Tape, n: u32) ?Fragments {
         const declared = scratch.declared.items;
-        const after = std.sort.lowerBound(Tape.Paragraph, declared, n, orderNode);
-        if (after == 0) return null;
-        const p = after - 1;
+        const ends = tape.nodes.items(.end);
+        // The paragraph declared last before `n` that `n` is inside: one
+        // declared after it that ended before `n` is inside a float or an
+        // atomic inline of it.
+        var p = std.sort.lowerBound(Tape.Paragraph, declared, n, orderNode);
+        while (true) {
+            if (p == 0) return null;
+            p -= 1;
+            if (n < ends[declared[p].node]) break;
+        }
         const paragraph = declared[p].node;
-        if (n >= tape.nodes.items(.end)[paragraph] or n == paragraph + 1) return null;
+        if (n == paragraph + 1) return null;
         const kept = &scratch.kept.items[p];
         if (!kept.is_shaped) return null;
         const element = n - paragraph;
@@ -2743,47 +2854,28 @@ pub const Scratch = struct {
 };
 
 /// The side element `n` of `tape`, inside a paragraph, floats to: what its
-/// box declares, or `none` for an element that is no box. A float that
-/// holds a paragraph of its own stays an inline box, since layout sizes a
-/// float inside a paragraph on its own before it lays out any paragraph.
+/// box declares, or `none` for an element that is no box. A float is a
+/// block container of its own (CSS 2.2 §9.5), which layout sizes on its
+/// own with the paragraphs it holds.
 pub fn floatOf(tape: *const Tape, n: u32) style.Float {
-    const nodes = tape.nodes.slice();
-    if (nodes.items(.kind)[n] != .box) return .none;
+    if (tape.nodes.items(.kind)[n] != .box) return .none;
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return .none;
-    const side = rare_layouts[found].float;
-    if (side == .none) return .none;
-    const kinds = nodes.items(.kind);
-    const payloads = nodes.items(.payload);
-    for (n + 1..nodes.items(.end)[n]) |c| {
-        if (kinds[c] == .text and tape.texts.items[payloads[c]].max_lines == Tape.paragraph_lines) return .none;
-    }
-    return side;
+    return rare_layouts[found].float;
 }
 
 /// Whether element `n` of `tape` is an atomic inline where a paragraph's
 /// lines hold it: a box whose `display` is `inline_block`, `inline_flex` or
-/// `inline_table`, which floats nowhere (css-display-3 §2.1). One that holds
-/// a paragraph of its own stays an inline box, as a float does.
+/// `inline_table`, which floats nowhere (css-display-3 §2.1). An
+/// `inline_block` is a block container of its own (CSS 2.2 §9.2.4), which
+/// layout sizes on its own with the paragraphs it holds, as it sizes a
+/// float.
 pub fn isAtomic(tape: *const Tape, n: u32) bool {
-    const nodes = tape.nodes.slice();
-    if (nodes.items(.kind)[n] != .box) return false;
+    if (tape.nodes.items(.kind)[n] != .box) return false;
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
     const record = rare_layouts[found];
-    if (!record.display.isAtomicInline() or record.float != .none) return false;
-    return !holdsParagraph(tape, n);
-}
-
-/// Whether a paragraph's anchor is inside element `n` of `tape`.
-fn holdsParagraph(tape: *const Tape, n: u32) bool {
-    const nodes = tape.nodes.slice();
-    const kinds = nodes.items(.kind);
-    const payloads = nodes.items(.payload);
-    for (n + 1..nodes.items(.end)[n]) |c| {
-        if (kinds[c] == .text and tape.texts.items[payloads[c]].max_lines == Tape.paragraph_lines) return true;
-    }
-    return false;
+    return record.display.isAtomicInline() and record.float == .none;
 }
 
 /// How far below the top of the margin box of atomic inline `n` of `tape`
@@ -2792,39 +2884,63 @@ fn holdsParagraph(tape: *const Tape, n: u32) bool {
 /// `paragraph`. An `inline_block` takes the baseline of its last line box
 /// in flow (CSS 2.2 §10.8.1), and an `inline_flex` and an `inline_table`
 /// that of their first (css-flexbox-1 §8.5, CSS 2.2 §17.5.1). A line box is
-/// a text's, whose first and last lines put the baseline as a paragraph's
-/// strut does. One with no text, or that scrolls, stands on its bottom
+/// one of a paragraph the box holds, as `scratch` keeps its lines, or a
+/// text's, whose first and last lines put the baseline as a paragraph's
+/// strut does. One with neither, or that scrolls, stands on its bottom
 /// margin edge.
 ///
 /// `system` is the text system, as `text/element.zig` takes it, which gives
 /// a font's metrics.
-pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, kept: *const Kept, paragraph: u32, n: u32, scale: f32) @TypeOf(system.*).Error!?f32 {
+pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, scale: f32) @TypeOf(system.*).Error!?f32 {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
-    if (nodes.items(.layout)[n].scroll != .none) return null;
+    const layouts = nodes.items(.layout);
+    if (layouts[n].scroll != .none) return null;
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return null;
     const takes_last = rare_layouts[found].display == .inline_block;
-    var text_node: ?u32 = null;
-    var c = n + 1;
-    while (c < ends[n]) : (c += 1) {
-        if (kinds[c] != .text) continue;
-        text_node = c;
-        if (!takes_last) break;
+    var baseline: ?f32 = null;
+    var c = n;
+    while (c < ends[n]) {
+        if (c - paragraph - 1 >= kept.float_rects.items.len) break;
+        const rect = kept.float_rects.items[c - paragraph - 1];
+        switch (kinds[c]) {
+            .box => {
+                // A float inside is out of flow, and so are its lines.
+                if (c != n and floatOf(tape, c) != .none) {
+                    c = ends[c];
+                    continue;
+                }
+                const q = scratch.paragraphOfNode(c) orelse {
+                    c += 1;
+                    continue;
+                };
+                const lines = scratch.kept.items[q].lines.lines.items;
+                if (lines.len != 0) {
+                    const line = if (takes_last) lines[lines.len - 1] else lines[0];
+                    baseline = (rect.y + layouts[c].padding.top) * scale + line.top + line.baseline;
+                    if (!takes_last) break;
+                }
+                c = ends[c];
+            },
+            .text => {
+                const run = tape.texts.items[nodes.items(.payload)[c]];
+                const px = run.size * scale;
+                const metrics = try system.fontMetrics(gpa, run.font, px);
+                const ascent = @round(metrics.ascent);
+                const descent = @round(metrics.descent);
+                const distance = style.line_height.of(run.line_height, run.size);
+                const line_height = if (distance > 0) @round(distance * scale * system.text_scale) else ascent + descent + @round(metrics.line_gap);
+                const above = (line_height - ascent - descent) / 2 + ascent;
+                baseline = if (takes_last) (rect.y + rect.h) * scale - line_height + above else rect.y * scale + above;
+                if (!takes_last) break;
+                c += 1;
+            },
+            .icon, .slot => c += 1,
+        }
     }
-    const t = text_node orelse return null;
-    if (t - paragraph - 1 >= kept.float_rects.items.len) return null;
-    const rect = kept.float_rects.items[t - paragraph - 1];
-    const run = tape.texts.items[nodes.items(.payload)[t]];
-    const px = run.size * scale;
-    const metrics = try system.fontMetrics(gpa, run.font, px);
-    const ascent = @round(metrics.ascent);
-    const descent = @round(metrics.descent);
-    const distance = style.line_height.of(run.line_height, run.size);
-    const line_height = if (distance > 0) @round(distance * scale * system.text_scale) else ascent + descent + @round(metrics.line_gap);
-    const above = (line_height - ascent - descent) / 2 + ascent;
-    return if (takes_last) (rect.y + rect.h) * scale - line_height + above else rect.y * scale + above;
+    return baseline;
 }
 
 fn orderRareLayout(node: u32, flexbox: Tape.RareLayout) std.math.Order {
@@ -3484,10 +3600,167 @@ test "an atomic inline inside a paragraph inside another takes its size on the o
     var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareNestedAtomic), .{ .width = 200 }, .{});
     defer window.deinit();
     try window.frame();
-    // The inner paragraph holds a paragraph, so it stays an inline box of
-    // the outer one, and the atomic inline stands after "ab" at its size.
+    // The inner paragraph is an inline block, an atomic inline of the
+    // outer one, and the atomic inline on its line stands after "ab" at
+    // its size.
     const rects = rectsOf(&window);
+    // The line of the inner one holds the box on its baseline, above the
+    // strut's descent of 4 (CSS 2.2 §10.8.1).
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 20, .h = 24 }, rects[4]);
     try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 20, .h = 20 }, rects[6]);
+}
+
+fn declareInlineBlockLines(ui: *Ui, props: TestProps) void {
+    ui.write("ab", .{});
+    const block = ui.openParagraph(.{ .display = .inline_block, .width = if (props.icon_size == 0) .{ .fit = .{} } else .{ .fixed = 40 }, .background = blue }, .{});
+    if (props.second == .bold) ui.styleText(.{ .line_height = 24 });
+    ui.write(if (props.middle) |middle| middle.* else "cd ef gh", .{});
+    ui.closeParagraph(block);
+    ui.write("ij", .{});
+}
+
+test "an inline block that holds text breaks its own lines, and stands on the baseline of its last line (CSS 2.2 §9.2.4, §10.8.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareInlineBlockLines), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // The box is 40 wide, which holds "cd ef" and then "gh", on two lines
+    // of 16. Its last baseline is 28 down, where "ab" and "ij" stand.
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 40, .h = 32 }, rects[4]);
+    try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 16, .h = 16 }, rects[3]);
+    try testing.expectEqual(Rect{ .x = 56, .y = 16, .w = 16, .h = 16 }, rects[7]);
+    try testing.expectEqual(32, rects[1].h);
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(10, glyphs.len);
+    // "cd ef" on the box's first line, "gh" on its second, beside "ab".
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 8, .h = 12 }, glyphs[2]);
+    try testing.expectEqual(Rect{ .x = 48, .y = 0, .w = 8, .h = 12 }, glyphs[5]);
+    try testing.expectEqual(Rect{ .x = 16, .y = 16, .w = 8, .h = 12 }, glyphs[6]);
+    try testing.expectEqual(glyphs[0].y, glyphs[6].y);
+}
+
+test "an inline block's own line height sets the height of its lines (CSS 2.2 §10.8.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareInlineBlockLines), .{ .width = 200, .second = .bold }, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // Two lines of 24. The last baseline is 4 of leading and 12 of ascent
+    // below the second line's top, 40 down.
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 40, .h = 48 }, rects[4]);
+    try testing.expectEqual(Rect{ .x = 0, .y = 28, .w = 16, .h = 16 }, rects[3]);
+    try testing.expectEqual(48, rects[1].h);
+}
+
+test "an inline block breaks a line at a preserved line feed (css-text-3 §4.1.2)" {
+    const broken: []const u8 = "cd\nef";
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareInlineBlockLines), .{ .width = 200, .middle = &broken }, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 40, .h = 32 }, rects[4]);
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(8, glyphs.len);
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 8, .h = 12 }, glyphs[2]);
+    try testing.expectEqual(Rect{ .x = 16, .y = 16, .w = 8, .h = 12 }, glyphs[4]);
+}
+
+test "an inline block with no width shrinks to fit its paragraph's width, and no further than its longest word (CSS 2.2 §10.3.9)" {
+    // In 200 it is as wide as its text, 64, on one line.
+    var wide: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareInlineBlockLines), .{ .width = 200, .icon_size = 0 }, .{});
+    defer wide.deinit();
+    try wide.frame();
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 64, .h = 16 }, rectsOf(&wide)[4]);
+    // In 48 it takes the 48, which holds "cd ef", on a line of its own
+    // after "ab", and "gh" goes to its second line.
+    var narrow: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareInlineBlockLines), .{ .width = 48, .icon_size = 0 }, .{});
+    defer narrow.deinit();
+    try narrow.frame();
+    try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 48, .h = 32 }, rectsOf(&narrow)[4]);
+    // In 8 it is as wide as "cd", its longest word.
+    var least: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareInlineBlockLines), .{ .width = 8, .icon_size = 0 }, .{});
+    defer least.deinit();
+    try least.frame();
+    try testing.expectEqual(16, rectsOf(&least)[4].w);
+    try testing.expectEqual(48, rectsOf(&least)[4].h);
+}
+
+fn declareDeepInlineBlocks(ui: *Ui, _: TestProps) void {
+    ui.write("ab", .{});
+    const outer = ui.openParagraph(.{ .display = .inline_block, .padding = .all(2), .background = blue }, .{});
+    ui.write("cd", .{});
+    const inner = ui.openParagraph(.{ .display = .inline_block, .width = .{ .fixed = 16 }, .background = red }, .{});
+    ui.write("ef gh", .{});
+    ui.closeParagraph(inner);
+    ui.closeParagraph(outer);
+}
+
+test "an inline block inside an inline block lays out its own lines, each a block container of its own (CSS 2.2 §9.2.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareDeepInlineBlocks), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // The inner box is 16 wide and two lines high, the outer one "cd" and
+    // the inner box with a padding of 2, and all three texts stand on the
+    // baseline of the inner box's last line.
+    try testing.expectEqual(Rect{ .x = 34, .y = 2, .w = 16, .h = 32 }, rects[7]);
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 36, .h = 36 }, rects[4]);
+    try testing.expectEqual(Rect{ .x = 18, .y = 18, .w = 16, .h = 16 }, rects[6]);
+    try testing.expectEqual(Rect{ .x = 0, .y = 18, .w = 16, .h = 16 }, rects[3]);
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(8, glyphs.len);
+    try testing.expectEqual(Rect{ .x = 34, .y = 2, .w = 8, .h = 12 }, glyphs[4]);
+    try testing.expectEqual(Rect{ .x = 34, .y = 18, .w = 8, .h = 12 }, glyphs[6]);
+}
+
+fn declareFloatLines(ui: *Ui, _: TestProps) void {
+    const floated = ui.openParagraph(.{ .float = .left, .width = .{ .fixed = 24 }, .background = blue }, .{});
+    ui.write("ab cd", .{});
+    ui.closeParagraph(floated);
+    ui.write("ef gh ij kl", .{});
+}
+
+test "a float among a paragraph's runs that holds text lays out its own lines, and the paragraph's lines go beside it (CSS 2.2 §9.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareFloatLines), .{ .width = 80 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // The float is 24 wide and holds "ab" and "cd" on two lines. Beside it
+    // the lines are 56 wide, which hold "ef gh" and "ij kl".
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 24, .h = 32 }, rects[3]);
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(12, glyphs.len);
+    var lefts: [12]f32 = undefined;
+    var tops: [12]f32 = undefined;
+    for (glyphs, &lefts, &tops) |glyph, *left, *top| {
+        left.* = glyph.x;
+        top.* = glyph.y;
+    }
+    std.mem.sort(f32, &lefts, {}, std.sort.asc(f32));
+    try testing.expectEqualSlices(f32, &.{ 0, 0, 8, 8, 24, 24, 32, 32, 48, 48, 56, 56 }, &lefts);
+    std.mem.sort(f32, &tops, {}, std.sort.asc(f32));
+    try testing.expectEqualSlices(f32, &.{ 0, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16 }, &tops);
+}
+
+test "a warm frame with an inline block that holds text inside another allocates nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Paragraph(declareDeepInlineBlocks), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    window.invalidate();
+    try window.frame();
+    const before = failing;
+    for (0..8) |_| {
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(1, window.core.stats.views_rendered);
+    }
+    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.deallocations, failing.deallocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
 }
 
 fn declareOverride(ui: *Ui, _: TestProps) void {
