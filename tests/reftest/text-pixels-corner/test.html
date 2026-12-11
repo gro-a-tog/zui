@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: flex; flex-direction: column; box-sizing: border-box; flex-shrink: 0; }
+.text { display: block; width: 110px; }
+.bar { width: 110px; background: #2563eb; }
+.tick { height: 6px; background: #2563eb; }
+</style>
+<div style="flex-direction: row; padding: 10px; gap: 10px">
+  <div>
+    <div class="bar" style="height: 3.25px"></div>
+    <div class="text" style="background: #f1f5f9; line-height: 18.5px">a quarter of a pixel down</div>
+    <div class="bar" style="height: 3.5px"></div>
+    <div class="text" style="background: #fef9c3; line-height: 1.25">half a pixel further down</div>
+    <div class="bar" style="height: 3.5px"></div>
+    <div class="text" style="background: #dcfce7; line-height: 18.5px">three quarters of a pixel</div>
+    <div class="bar" style="height: 3.25px"></div>
+    <div class="text" style="background: #fde68a; line-height: 20px">and back on a whole pixel</div>
+  </div>
+  <div style="gap: 4px">
+    <div style="flex-direction: row"><div class="tick" style="width: 12.25px"></div><div class="text" style="background: #f1f5f9">a quarter across</div></div>
+    <div style="flex-direction: row"><div class="tick" style="width: 12.5px"></div><div class="text" style="background: #fef9c3">a half across</div></div>
+    <div style="flex-direction: row"><div class="tick" style="width: 12.75px"></div><div class="text" style="background: #dcfce7">three quarters</div></div>
+    <div class="tick" style="width: 30px; height: 2.5px"></div>
+    <div style="flex-direction: row"><div class="tick" style="width: 12.5px"></div><div class="text" style="background: #fde68a; line-height: 18.5px">half a pixel on both axes at once</div></div>
+    <div class="tick" style="width: 30px; height: 2.75px"></div>
+    <div style="flex-direction: row"><div class="tick" style="width: 12.25px"></div><div class="text" style="background: #e9d5ff; line-height: 18.5px">a quarter on both axes at once</div></div>
+  </div>
+</div>

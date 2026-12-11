@@ -1912,6 +1912,14 @@ pub const LayoutScratch = struct {
     /// has a share of its containing block's width in its padding, which a
     /// copy of a tape then hands back with its rectangles.
     has_padding_share: bool = false,
+    /// Written by layout: how far the corner of each leaf stood from the
+    /// device pixel its `rect` went on, by the leaf's node, of which paint
+    /// reads a text's and places its rows from it. A
+    /// paragraph's anchor holds the paragraph's. It is not a column of
+    /// `nodes`, so that an element of a tape with no text stores nothing
+    /// for it, as `flexbox_index` is none. Empty for a tape that has not
+    /// been laid out with a text.
+    corners: std.ArrayList(text.LineCache.Corner) = .empty,
 
     /// A flex item and its largest main size.
     pub const ContentMaximum = struct { node: u32, size: f32 };
@@ -1919,6 +1927,7 @@ pub const LayoutScratch = struct {
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
         scratch.content_maxima.deinit(gpa);
+        scratch.corners.deinit(gpa);
         scratch.flexbox_index.deinit(gpa);
         scratch.grid_index.deinit(gpa);
         scratch.lengths.deinit(gpa);
@@ -1965,6 +1974,28 @@ fn ensureLayoutScratch(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     const scratch = try gpa.create(LayoutScratch);
     scratch.* = .{ .gpa = gpa };
     tape.layout_scratch = scratch;
+}
+
+/// Gives the tape a corner for each of its nodes, as
+/// `LayoutScratch.corners` keeps them, before a layout that writes them,
+/// and makes its `layout_scratch` with `gpa` when it has none. A node the
+/// tape did not have starts with none.
+pub fn ensureCorners(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    const scratch = tape.layout_scratch.?;
+    const corners = &scratch.corners;
+    const len = tape.nodes.len;
+    if (corners.items.len == len) return;
+    try corners.resize(scratch.gpa, len);
+    @memset(corners.items, .{});
+}
+
+/// How far the corner of node `n` stood from the device pixel the last
+/// layout put its `rect` on, or nowhere for a tape that keeps no corners.
+pub fn cornerOf(tape: *const Tape, n: usize) text.LineCache.Corner {
+    const scratch = tape.layout_scratch orelse return .{};
+    const corners = scratch.corners.items;
+    return if (n < corners.len) corners[n] else .{};
 }
 
 /// Keeps an element's rare layout record, with what its lengths hold

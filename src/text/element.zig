@@ -145,15 +145,18 @@ noinline fn cutSize(system: anytype, run: Tape.Text, width: ?f32, scale: f32) ge
 
 /// Appends the glyph records of text `index` of `tape` to `out`, with the
 /// top-left corner of the first row at the corner of `rect`, wrapped as
-/// `measure` cut it for the width of `rect`. New glyph bitmaps go to
-/// `target` as uploads. Returns the size of the rows in logical pixels,
-/// which is larger than `rect` where the text runs past it.
+/// `measure` cut it for the width of `rect`. The corner of `rect` is on a
+/// device pixel, and `corner` is how far the text's corner stood from it
+/// before layout put it there, which each glyph rounds from. New glyph bitmaps go to `target` as uploads. Returns the size of
+/// the rows in logical pixels, which is larger than `rect` where the text
+/// runs past it.
 pub fn paint(
     system: anytype,
     gpa: Allocator,
     tape: *Tape,
     index: u32,
     rect: geometry.Rect,
+    corner: LineCache.Corner,
     frame: u32,
     target: *scene.Scene,
     out: *std.ArrayList(scene.Record),
@@ -166,6 +169,7 @@ pub fn paint(
     const limit = cutWidth(cut, rect.w, scale);
     try system.emit(gpa, run.line, .{
         .origin = .{ .x = rect.x, .y = rect.y },
+        .corner = corner,
         .color = run.color,
         .scale = scale,
         .width = limit,
@@ -1512,14 +1516,24 @@ fn scaled(edges: geometry.Edges, scale: f32) geometry.Edges {
 /// Cuts paragraph `p` of `tape` into lines `limit` device pixels wide,
 /// unless it is cut so already, and keeps where each element inside it
 /// goes, in logical pixels on device pixels, from the corner of its content
-/// box.
+/// box. Each edge rounds from where it stands on the page, so a paragraph
+/// whose lines stand but whose corner moved off the device pixel it was
+/// placed for, as `Kept.corner` has it, places its elements again and
+/// cuts no line.
 fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, limit: f32, scale: f32, clamped: Clamped) Allocator.Error!void {
     const own_gpa = paragraphs.gpa;
     const declared = paragraphs.declared.items[p];
     const kept = &paragraphs.kept.items[p];
     const anchor_spacing = tape.texts.items[declared.anchor].spacing;
     if (kept.laid_contents == kept.contents and kept.limit == limit and kept.text_align == declared.text_align and kept.spacing == anchor_spacing and
-        (anchor_spacing == .none or (kept.lines.max_lines == clamped.max_rows and kept.lines.goes_on == clamped.goes_on))) return;
+        (anchor_spacing == .none or (kept.lines.max_lines == clamped.max_rows and kept.lines.goes_on == clamped.goes_on)))
+    {
+        if (kept.placed_corner.eql(kept.corner)) return;
+        // The records and the fragments follow the corner as they follow
+        // a layout.
+        kept.layouts +%= 1;
+        return placeInside(tape, paragraphs, p, limit, scale);
+    }
     kept.lines.max_lines = clamped.max_rows;
     kept.lines.goes_on = clamped.goes_on;
     if (anchor_spacing != .none) {
@@ -1544,21 +1558,34 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     kept.limit = limit;
     kept.text_align = declared.text_align;
     kept.layouts +%= 1;
+    return placeInside(tape, paragraphs, p, limit, scale);
+}
 
+/// Keeps where each element inside paragraph `p` of `tape` goes, as its
+/// lines of `limit` device pixels put it, in logical pixels on device
+/// pixels, from the corner of its content box, which stands `Kept.corner`
+/// from its device pixel.
+fn placeInside(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, limit: f32, scale: f32) Allocator.Error!void {
+    const own_gpa = paragraphs.gpa;
+    const declared = paragraphs.declared.items[p];
+    const kept = &paragraphs.kept.items[p];
+    const content_view = kept.shaped.content();
+    kept.placed_corner = kept.corner;
+    const at = kept.corner.offset();
     const count = tape.nodes.items(.end)[declared.node] - declared.node - 1;
     try kept.placed.resize(own_gpa, count);
     @memset(kept.placed.items, .{});
     const size = kept.lines.size;
     const width = if (std.math.isInf(limit)) size.w else limit;
-    kept.placed.items[0] = snapped(.{ .x = 0, .y = 0, .w = width, .h = size.h }, scale);
+    kept.placed.items[0] = snapped(.{ .x = 0, .y = 0, .w = width, .h = size.h }, scale, at);
     for (content_view.units, kept.lines.unit_rects.items) |unit, rect| {
-        if (rect.w >= 0) kept.placed.items[unit.element - 1] = snapped(rect, scale);
+        if (rect.w >= 0) kept.placed.items[unit.element - 1] = snapped(rect, scale, at);
     }
     for (content_view.boxes[1..], kept.lines.box_rects.items[1..]) |box, rect| {
-        if (rect.w >= 0) kept.placed.items[box.element - 1] = snapped(rect, scale);
+        if (rect.w >= 0) kept.placed.items[box.element - 1] = snapped(rect, scale, at);
     }
-    if (kept.floats.items.len != 0) placeFloats(tape, kept, declared.node, scale);
-    if (kept.atomics.items.len != 0) kept.placeAtomics(tape, declared.node, scale);
+    if (kept.floats.items.len != 0) placeFloats(tape, kept, declared.node, scale, at);
+    if (kept.atomics.items.len != 0) kept.placeAtomics(tape, declared.node, scale, at);
     if (paragraphs.firsts.items.len != 0) try placeFirsts(paragraphs, p, scale);
 }
 
@@ -1618,8 +1645,9 @@ noinline fn setFloatSizes(gpa: Allocator, kept: *inline_layout.Kept, scale: f32)
 /// Puts each element of each float among a paragraph's runs where the
 /// paragraph's lines placed the float, from the corner of its content box,
 /// in logical pixels on device pixels: layout laid each float out from the
-/// corner of its margin box.
-noinline fn placeFloats(tape: *const Tape, kept: *inline_layout.Kept, paragraph: u32, scale: f32) void {
+/// corner of its margin box. The content box stands `at` from its device
+/// pixel, which each float rounds from.
+noinline fn placeFloats(tape: *const Tape, kept: *inline_layout.Kept, paragraph: u32, scale: f32, at: geometry.Point) void {
     const ends = tape.nodes.items(.end);
     // A floating first letter's float is among them, and holds no element.
     const letter = &kept.typographic;
@@ -1628,8 +1656,8 @@ noinline fn placeFloats(tape: *const Tape, kept: *inline_layout.Kept, paragraph:
     if (own.len != kept.floats.items.len + @intFromBool(has_letter)) return;
     for (kept.floats.items, 0..) |offset, i| {
         const area = own[i + @intFromBool(has_letter and i >= letter.letter_float)];
-        const x = @round(area.left) / scale;
-        const y = @round(area.top) / scale;
+        const x = @floor(area.left + at.x + 0.5) / scale;
+        const y = @floor(area.top + at.y + 0.5) / scale;
         for (offset..ends[paragraph + offset] - paragraph) |e| {
             if (e - 1 >= kept.float_rects.items.len) break;
             const rect = kept.float_rects.items[e - 1];
@@ -1638,13 +1666,15 @@ noinline fn placeFloats(tape: *const Tape, kept: *inline_layout.Kept, paragraph:
     }
 }
 
-/// A rectangle in device pixels with each edge moved to the nearest one,
-/// in logical pixels.
-pub fn snapped(rect: geometry.Rect, scale: f32) geometry.Rect {
-    const left = @round(rect.x);
-    const top = @round(rect.y);
-    const right = @round(rect.x + rect.w);
-    const bottom = @round(rect.y + rect.h);
+/// A rectangle in device pixels, from a corner that stands `at` from its
+/// device pixel, with each edge moved to the nearest device pixel of the
+/// page, a half up, as WebKit's `snapRectToDevicePixels` moves it, in
+/// logical pixels from that device pixel.
+pub fn snapped(rect: geometry.Rect, scale: f32, at: geometry.Point) geometry.Rect {
+    const left = @floor(rect.x + at.x + 0.5);
+    const top = @floor(rect.y + at.y + 0.5);
+    const right = @floor(rect.x + rect.w + at.x + 0.5);
+    const bottom = @floor(rect.y + rect.h + at.y + 0.5);
     return .{ .x = left / scale, .y = top / scale, .w = (right - left) / scale, .h = (bottom - top) / scale };
 }
 
@@ -1674,7 +1704,9 @@ pub fn paintRun(
     run.first_record = @intCast(first);
     run.end_record = @intCast(first);
     if (!kept.is_shaped or std.math.isNan(kept.limit)) return;
-    if (kept.records_layouts != kept.layouts or kept.records_scale != target.scale or kept.records_generation != system.atlas.generation) {
+    if (kept.records_layouts != kept.layouts or kept.records_scale != target.scale or kept.records_generation != system.atlas.generation or
+        !kept.records_corner.eql(kept.corner))
+    {
         try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target);
     }
     if (paragraphs.firsts.items.len != 0) return typographic.paintRun(gpa, tape, paragraphs, p, n, origin, target.scale, out);
@@ -1728,14 +1760,17 @@ noinline fn appendMark(
     const glyphs = mark.slice();
     var pens: [wrap.Ellipsis.max_len]geometry.Point = undefined;
     var firsts: [wrap.Ellipsis.max_len]u32 = undefined;
-    const x = line.offset + line.stretchedWidth(kept.shaped.content()) - mark.width;
-    const y = line.top + line.baseline;
+    const at = kept.corner.offset();
+    const x = line.offset + line.stretchedWidth(kept.shaped.content()) - mark.width + at.x;
+    const y = line.top + line.baseline + at.y;
     for (glyphs, pens[0..glyphs.len]) |glyph, *pen| pen.* = .{ .x = x + glyph.x, .y = y };
     return system.appendGlyphRecords(gpa, kept.marks.size, glyphs, pens[0..glyphs.len], firsts[0..glyphs.len], scale, target, made);
 }
 
-/// Makes the glyph records of a paragraph's lines, from the corner of its
-/// content box, and notes each unit's part of them. A line that holds the
+/// Makes the glyph records of a paragraph's lines, from the device pixel
+/// that the corner of its content box stands `Kept.corner` from, so that
+/// each glyph rounds once from where it stands on the page, and notes each
+/// unit's part of them. A line that holds the
 /// same glyphs at the same place as a line the records were made for last
 /// takes that line's records, which a change of width that cuts some lines
 /// as they were cut leaves to most lines. When the atlas starts over under
@@ -1756,8 +1791,12 @@ fn makeParagraphRecords(
     const content_view = kept.shaped.content();
     const scale = target.scale;
     const lines = kept.lines.lines.items;
-    const positions = kept.lines.positions.items;
     const glyph_count = content_view.glyphs.len;
+    // Each pen stands where the lines put it from the corner of the content
+    // box. A paragraph that stands off its device pixel moves them by that
+    // much first, so that the records round from the page.
+    const at = kept.corner.offset();
+    const positions = if (at.x == 0 and at.y == 0) kept.lines.positions.items else try movedPens(own_gpa, kept, at);
     const has_marks = kept.marks.ellipsis != null or kept.marks.hyphen != null;
     const mark_room = if (has_marks) lines.len * wrap.Ellipsis.max_len else 0;
     try kept.spare_records.ensureTotalCapacity(own_gpa, glyph_count + kept.typographic.letter_glyphs.items.len + mark_room);
@@ -1765,7 +1804,8 @@ fn makeParagraphRecords(
     try kept.unit_records.resize(own_gpa, content_view.units.len);
     try kept.records_lines.ensureTotalCapacity(own_gpa, lines.len);
     var can_keep = kept.records_contents == kept.contents and kept.records_scale == scale and
-        kept.records_generation == system.atlas.generation and kept.glyph_records.items.len == glyph_count + 1;
+        kept.records_generation == system.atlas.generation and kept.glyph_records.items.len == glyph_count + 1 and
+        kept.records_corner.eql(kept.corner);
     var attempts: u2 = 0;
     attempt: while (attempts < 2) : (attempts += 1) {
         const generation = system.atlas.generation;
@@ -1844,9 +1884,20 @@ fn makeParagraphRecords(
         kept.records_contents = kept.contents;
         kept.records_scale = scale;
         kept.records_generation = generation;
+        kept.records_corner = kept.corner;
         return;
     }
     return error.AtlasFull;
+}
+
+/// The pens of a paragraph's glyphs moved by `at`, how far the corner of
+/// its content box stands from its device pixel, in the paragraph's own
+/// list. Out of line, as few paragraphs stand off a device pixel.
+noinline fn movedPens(own_gpa: Allocator, kept: *inline_layout.Kept, at: geometry.Point) Allocator.Error![]const geometry.Point {
+    const positions = kept.lines.positions.items;
+    try kept.corner_pens.resize(own_gpa, positions.len);
+    for (kept.corner_pens.items, positions) |*to, from| to.* = .{ .x = from.x + at.x, .y = from.y + at.y };
+    return kept.corner_pens.items;
 }
 
 test {

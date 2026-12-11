@@ -1332,6 +1332,20 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
             };
         }
 
+        /// Where each node of the tape keeps how far its corner stood from
+        /// the device pixel layout put it on, as `layout.run` asks a
+        /// context for them.
+        pub fn corners(leaf: @This()) System.Error![]text.LineCache.Corner {
+            try leaf.tape.ensureCorners(leaf.core.gpa);
+            return leaf.tape.layout_scratch.?.corners.items;
+        }
+
+        /// Where `node` keeps its corner, as a context that wraps this one
+        /// asks for a text's, once layout has asked for `corners`.
+        pub fn corner(leaf: @This(), node: Tape.Node) *text.LineCache.Corner {
+            return &leaf.tape.layout_scratch.?.corners.items[@backingInt(node)];
+        }
+
         /// The size of a text with each row cut in the room the floats of
         /// `around` leave beside it, as `layout.run` asks a context for it,
         /// or null where the text cuts its rows at one width.

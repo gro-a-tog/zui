@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: flex; flex-direction: column; align-items: flex-start; box-sizing: border-box; flex-shrink: 0; }
+span { white-space: nowrap; flex-shrink: 0; box-sizing: border-box; }
+p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; line-height: 19px; }
+p span { white-space: normal; }
+.row { flex-direction: row; }
+.tick { height: 6px; background: #2563eb; }
+.pad { background: #bfdbfe; padding: 0 2.5px; }
+.thin { background: #fde68a; padding: 0 1.25px; }
+</style>
+<div style="padding: 12px; gap: 5px">
+  <div class="row"><div class="tick" style="width: 7.25px"></div><span>after a quarter of a pixel</span></div>
+  <div class="row"><div class="tick" style="width: 7.5px"></div><span>after half a pixel</span></div>
+  <div class="row"><div class="tick" style="width: 7.75px"></div><span>after three quarters</span></div>
+  <div class="row"><span style="color: #15803d">1.</span><span>the first step</span><span style="color: #b91c1c">, then</span><span>the fifth</span></div>
+  <div class="row" style="gap: 6.5px"><span style="background: #e5e7eb">«</span><span>middle</span><span style="background: #e5e7eb">»</span><span>and the end</span></div>
+  <div class="row"><div class="tick" style="width: 9.25px"></div><p style="width: 220px; background: #f1f5f9">A paragraph after a quarter of a pixel that wraps to a second line.</p></div>
+  <div class="row"><span style="color: #15803d">Label:</span><p style="width: 220px; background: #fef9c3">A paragraph after a text, whose width has a fraction too.</p></div>
+  <p style="width: 300px; background: #dcfce7">Words, <span class="pad">a box</span> of five more pixels, <span class="thin">one</span> of two and a half, <span class="pad">a third</span><span class="thin">and</span> a last word.</p>
+</div>

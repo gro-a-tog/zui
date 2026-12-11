@@ -560,8 +560,8 @@ pub fn System(comptime Stack: type) type {
             assert(options.scale > 0);
             const cached = system.lines.at(ref);
             cached.cut(options.width, options.cut);
-            if (cached.records_scale != options.scale or cached.records_generation != system.atlas.generation) {
-                try system.makeRecords(gpa, cached, options.scale, target);
+            if (cached.records_scale != options.scale or cached.records_generation != system.atlas.generation or !cached.records_corner.eql(options.corner)) {
+                try system.makeRecords(gpa, cached, options.scale, options.corner, target);
             }
             const records = cached.records[0..cached.record_count];
             placeRecords(try out.addManyAsSlice(gpa, records.len), records, options.origin, options.color);
@@ -852,13 +852,15 @@ pub fn System(comptime Stack: type) type {
             }
         }
 
-        /// Makes the records of a line for its rows, relative to the top-left
-        /// corner of the first row.
-        noinline fn makeRecords(system: *Self, gpa: Allocator, cached: *LineCache.Line, scale: f32, target: *scene.Scene) !void {
+        /// Makes the records of a line for its rows, relative to the device
+        /// pixel that the top-left corner of the first row stands `corner`
+        /// from, so that each glyph rounds once from where it stands.
+        noinline fn makeRecords(system: *Self, gpa: Allocator, cached: *LineCache.Line, scale: f32, corner: LineCache.Corner, target: *scene.Scene) !void {
             const ellipsis: *const wrap.Ellipsis = system.ellipses.getPtr(.{ .font = cached.key.font, .size = cached.key.size }) orelse &no_ellipsis;
             const hyphen: *const wrap.Ellipsis = system.hyphens.getPtr(.{ .font = cached.key.font, .size = cached.key.size }) orelse &no_ellipsis;
             try system.lines.reserveRecords(gpa, cached, cached.recordsNeeded(ellipsis.len, hyphen.len));
             cached.records_scale = 0;
+            const at = corner.offset();
             // When the atlas starts over under this line, the records made
             // so far point at cleared pages. A second pass over an atlas
             // that holds nothing else must fit, or the line never will.
@@ -867,17 +869,17 @@ pub fn System(comptime Stack: type) type {
                 const generation = system.atlas.generation;
                 var count: u32 = 0;
                 for (cached.rowSlice(), 0..) |row, row_index| {
-                    const baseline = cached.rowBaseline(row_index);
+                    const baseline = cached.rowBaseline(row_index) + at.y;
                     if (cached.levels.len != 0) {
                         const placed = try system.placeRow(gpa, cached, row, if (row.ellipsis) ellipsis.width else if (row.hyphen) hyphen.width else 0);
                         for (cached.glyphs[row.first..row.end], placed) |shaped, x| {
-                            const record = try system.glyphRecord(gpa, cached.key.size, shaped, x, baseline, scale, target);
+                            const record = try system.glyphRecord(gpa, cached.key.size, shaped, x + at.x, baseline, scale, target);
                             if (system.atlas.generation != generation) continue :attempt;
                             cached.records[count] = record orelse continue;
                             count += 1;
                         }
                     } else for (cached.glyphs[row.first..row.end]) |shaped| {
-                        const record = try system.glyphRecord(gpa, cached.key.size, shaped, shaped.x - row.x, baseline, scale, target);
+                        const record = try system.glyphRecord(gpa, cached.key.size, shaped, shaped.x - row.x + at.x, baseline, scale, target);
                         if (system.atlas.generation != generation) continue :attempt;
                         cached.records[count] = record orelse continue;
                         count += 1;
@@ -885,7 +887,7 @@ pub fn System(comptime Stack: type) type {
                     const mark: *const wrap.Ellipsis = if (row.ellipsis) ellipsis else if (row.hyphen) hyphen else continue;
                     const start = cached.rowOffset(row) + if (cached.isRightToLeft()) 0 else row.width - mark.width;
                     for (mark.slice()) |shaped| {
-                        const record = try system.glyphRecord(gpa, cached.key.size, shaped, start + shaped.x, baseline, scale, target);
+                        const record = try system.glyphRecord(gpa, cached.key.size, shaped, start + shaped.x + at.x, baseline, scale, target);
                         if (system.atlas.generation != generation) continue :attempt;
                         cached.records[count] = record orelse continue;
                         count += 1;
@@ -893,6 +895,7 @@ pub fn System(comptime Stack: type) type {
                 }
                 cached.record_count = count;
                 cached.records_scale = scale;
+                cached.records_corner = corner;
                 cached.records_generation = generation;
                 return;
             }
@@ -943,9 +946,10 @@ pub fn System(comptime Stack: type) type {
         }
 
         /// The record of one glyph whose pen stands `x` from the start of
-        /// its row, relative to the top-left corner of the first row, or
-        /// null for a glyph with no bitmap. The record is stale when the
-        /// atlas's generation changed in the call.
+        /// its row and whose row's baseline stands `baseline` down, from the
+        /// device pixel its record is relative to, or null for a glyph with
+        /// no bitmap. The record is stale when the atlas's generation
+        /// changed in the call.
         pub fn glyphRecord(
             system: *Self,
             gpa: Allocator,
@@ -990,19 +994,22 @@ pub fn System(comptime Stack: type) type {
             target: *scene.Scene,
             out: *std.ArrayList(scene.Record),
         ) Error!bool {
-            const room = out.unusedCapacitySlice();
-            assert(room.len >= glyphs.len);
+            assert(out.unusedCapacitySlice().len >= glyphs.len);
             const generation = system.atlas.generation;
-            const base: u32 = @intCast(out.items.len);
-            // The records go into the room and `out` takes them at the end,
-            // as `addManyAsSliceAssumeCapacity` hands out room: appending
-            // each one loaded the list's length and pointer again after
-            // every record it stored, 14 instructions a glyph.
-            var count: u32 = 0;
-            defer out.items.len += count;
+            // The records go into the list's room and `out` takes them at
+            // the end, as `addManyAsSliceAssumeCapacity` hands out room:
+            // appending each one loaded the list's length and pointer again
+            // after every record it stored, 14 instructions a glyph. They
+            // are counted from the list's start, as `allocatedSlice` gives
+            // it, so that where a record goes is what its glyph notes:
+            // counted from the room's start, each glyph loaded the length
+            // the list had and added it.
+            const records = out.allocatedSlice();
+            var end: u32 = @intCast(out.items.len);
+            defer out.items.len = end;
             const flags = system.coverageFlags();
             for (glyphs, pens, firsts) |shaped, pen, *first| {
-                first.* = base + count;
+                first.* = end;
                 const quarters = quartersOf(pen.x);
                 const glyph = try system.atlas.get(gpa, &system.stack, .{
                     .font = shaped.font,
@@ -1012,8 +1019,8 @@ pub fn System(comptime Stack: type) type {
                 }, target);
                 if (system.atlas.generation != generation) return false;
                 if (glyph.isEmpty()) continue;
-                room[count] = recordOf(glyph, quarters, pen.y + shaped.y, scale, flags);
-                count += 1;
+                records[end] = recordOf(glyph, quarters, pen.y + shaped.y, scale, flags);
+                end += 1;
             }
             return true;
         }
@@ -1062,9 +1069,11 @@ const max_pen: f32 = 1 << 28;
 /// with no end, and a value that an implementation cannot hold "must be
 /// converted to the closest value supported by the implementation"
 /// (css-values-4 §5), so a pen past `max_pen` stands at it, out of sight of
-/// any window.
+/// any window. A pen halfway between two quarters goes up, as Skia rounds
+/// it (`SkGlyphPositionRoundingSpec`), whichever side of the corner it
+/// stands on.
 inline fn quartersOf(x: f32) i32 {
-    return @round(std.math.clamp(x, -max_pen, max_pen) * 4);
+    return @floor(std.math.clamp(x, -max_pen, max_pen) * 4 + 0.5);
 }
 
 /// Which of the four bitmaps of a glyph a pen of `quarters` picks: what is
@@ -1081,12 +1090,13 @@ inline fn subpixelOf(quarters: i32) u2 {
 /// `scale`: a glyph record for coverage, an image record for color, as
 /// `scene.Record.glyph` and `scene.Record.image` make them, a glyph with
 /// `flags` in its `padding`. Made in one literal for both, so that it is
-/// built in registers and stored once.
+/// built in registers and stored once. The baseline goes to the nearest
+/// device pixel, a half up, as WebKit's `roundToDevicePixel` rounds it.
 inline fn recordOf(glyph: Atlas.Glyph, quarters: i32, baseline: f32, scale: f32, flags: u8) scene.Record {
     // The shift of a signed integer rounds toward negative infinity, as
     // `@divFloor` by four does.
     const left: f32 = @floatFromInt((quarters >> 2) + glyph.bearing_x);
-    const top = @round(baseline) + @as(f32, @floatFromInt(glyph.bearing_y));
+    const top = @floor(baseline + 0.5) + @as(f32, @floatFromInt(glyph.bearing_y));
     const source = glyph.rect;
     return .{
         .rect = .{
@@ -1622,6 +1632,57 @@ test "a pen between pixels picks the bitmap for its quarter" {
         try std.testing.expectEqual(text.GlyphKey.sizeFromPixels(16), key.size);
         try std.testing.expectEqual('a', key.glyph);
     }
+}
+
+test "a text whose corner stands at a fraction of a pixel rounds each row's baseline from the page" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    // Rows 10.5 apart have their baselines at 9.25 and 19.75, 12 below the
+    // top of each glyph. A corner a quarter of a pixel below its device
+    // pixel puts them at 9.5 and 20: the first goes a half up to 10, where
+    // the row alone goes to 9, and the second stays.
+    const tight = try system.line(gpa, .none, "a\nb", .{}, 16, 10.5, .{});
+    try system.emit(gpa, tight, .{ .color = red, .corner = .{ .y = 0.25 } }, &target, &out);
+    try expectRects(&.{ .{ .x = 0, .y = -2, .w = 8, .h = 12 }, .{ .x = 0, .y = 8, .w = 8, .h = 12 } }, out.items);
+
+    // Half a pixel above it, they stand at 8.75 and 19.25, and the second
+    // goes down to 19.
+    out.clearRetainingCapacity();
+    try system.emit(gpa, tight, .{ .color = red, .corner = .{ .y = -0.5 } }, &target, &out);
+    try expectRects(&.{ .{ .x = 0, .y = -3, .w = 8, .h = 12 }, .{ .x = 0, .y = 7, .w = 8, .h = 12 } }, out.items);
+
+    // The same corner again copies the records, and asks the atlas nothing.
+    const lookups = system.atlas.lookups;
+    out.clearRetainingCapacity();
+    try system.emit(gpa, tight, .{ .color = red, .corner = .{ .y = -0.5 }, .origin = .{ .x = 0, .y = 30 } }, &target, &out);
+    try expectRects(&.{ .{ .x = 0, .y = 27, .w = 8, .h = 12 }, .{ .x = 0, .y = 37, .w = 8, .h = 12 } }, out.items);
+    try std.testing.expectEqual(lookups, system.atlas.lookups);
+}
+
+test "a text whose corner stands at a fraction of a pixel picks each glyph's bitmap for its quarter on the page" {
+    const gpa = std.testing.allocator;
+    var system: System(Quarters) = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    // Pens 1.25 apart from a corner half a pixel left of its device pixel
+    // stand at -0.5, 0.75, 2, 3.25 and 4.5.
+    const ref = try system.line(gpa, .none, "aaaaa", .{}, 16, null, .{});
+    try system.emit(gpa, ref, .{ .color = red, .corner = .{ .x = -0.5 } }, &target, &out);
+    const xs = [_]f32{ -1, 0, 2, 3, 4 };
+    for (out.items, xs) |record, x| try std.testing.expectEqual(x, record.rect.x);
+    const quarters = [_]u8{ 2, 3, 0, 1 };
+    try std.testing.expectEqual(4, system.stack.key_count);
+    for (system.stack.keys, quarters) |key, quarter| try std.testing.expectEqual(quarter, key.subpixel_x);
 }
 
 test "a line is painted again after the atlas starts over" {

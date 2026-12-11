@@ -695,8 +695,12 @@ pub const LineRef = struct {
 
 /// Where `System.emit` draws a line, and how.
 pub const EmitOptions = struct {
-    /// The top-left corner of the first row, in logical pixels.
+    /// The top-left corner of the first row, in logical pixels, on a device
+    /// pixel.
     origin: geometry.Point = .{},
+    /// How far the corner of the text's box stood from `origin` before
+    /// layout put it on a device pixel, which each glyph rounds from.
+    corner: LineCache.Corner = .{},
     /// The color of the text. A color glyph keeps its own colors and takes
     /// the alpha.
     color: geometry.Color,

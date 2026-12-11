@@ -3,9 +3,6 @@
 
 const zui = @import("zui");
 
-pub const known_difference = "zui draws a stem of the `f` of `the first step` across two pixels where WebKit draws it on one, after the `1.` box; " ++
-    "the same page with the box as a span differs in the same 7 pixels, so it is how the two place text after an inline box whose width has a fraction (.audit/probes/generated-content/README.md)";
-
 fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     return comptime list: {
         var atoms: [names.len]zui.Tape.Class = undefined;

@@ -473,9 +473,12 @@ test "text shows a label in every cell, 5,300 glyphs in all, and a warm frame as
         try testing.expectEqual(Grid.small.rectangles(), countOf(records, .quad));
         try testing.expectEqual(5300, countOf(records, .glyph));
         if (frame == 0) {
-            // A thousand labels, and the twelve glyphs they are made of.
+            // A thousand labels, and the twelve glyphs they are made of,
+            // each at the four quarters of a pixel, since a cell that
+            // grows is 138.2 wide and the label in the next cell starts
+            // that far off a pixel.
             try testing.expectEqual(1000, window.text.stack.shape_calls);
-            try testing.expectEqual(12, window.text.stack.rasterize_calls);
+            try testing.expectEqual(4 * 12, window.text.stack.rasterize_calls);
         } else {
             try testing.expectEqual(stack, window.text.stack);
             try testing.expectEqual(lookups, window.text.atlas.lookups);

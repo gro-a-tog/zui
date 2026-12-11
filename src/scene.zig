@@ -4046,7 +4046,7 @@ noinline fn paintText(
     const rect = nodes.items(.rect)[n];
     const index = nodes.items(.payload)[n];
     const first = segment.records.items.len;
-    const size = try text_element.paint(system, gpa, tape, index, rect, frame, scene, &segment.records);
+    const size = try text_element.paint(system, gpa, tape, index, rect, tape.cornerOf(n), frame, scene, &segment.records);
     const run = &tape.texts.items[index];
     run.first_record = @intCast(first);
     run.end_record = @intCast(segment.records.items.len);
@@ -4261,6 +4261,7 @@ noinline fn paintInlineBox(
     const box = nodes.items(.rect)[paragraph];
     const padding = nodes.items(.layout)[paragraph].padding;
     const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
+    const at = kept.corner.offset();
     const scale = scene.scale;
 
     var count: usize = 0;
@@ -4276,7 +4277,7 @@ noinline fn paintInlineBox(
         seen += 1;
         const is_last = seen == count;
         // The record of a look comes first, at its element's rectangle.
-        const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, scale);
+        const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, at, scale);
         record.* = @intCast(segment.records.items.len);
         segment.records.appendAssumeCapacity(fragmentQuad(look, rect, is_first, is_last));
         drawn = if (drawn) |inside| hull(inside, rect) else rect;

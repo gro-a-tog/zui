@@ -198,6 +198,9 @@ pub const Line = struct {
     records_scale: f32,
     /// The generation of the atlas the records point into.
     records_generation: u32,
+    /// The corner the records were made for, relative to the device pixel
+    /// a text's box stands on.
+    records_corner: Corner = .{},
 
     /// Whether this is the line of these bytes in this font at this size,
     /// with rows this far apart, read this way.
@@ -397,6 +400,42 @@ comptime {
         .{ @sizeOf(Line), line_size, @sizeOf(Line) },
     ));
 }
+
+/// How far the corner of a text's box stood from the device pixel that
+/// layout put it on, across and down, in device pixels, each part from
+/// -0.5 up to 0.5: what the rounding of the box's edges took away. A line's
+/// records are made for one, since a glyph lands where its own place on the
+/// screen rounds to, as WebKit rounds a baseline once from the box's
+/// unrounded top (`TextBoxPainter::textOriginFromPaintRect`) and Skia a pen
+/// to a quarter of a pixel from where it stands
+/// (`SkGlyphPositionRoundingSpec::HalfAxisSampleFreq`). An `f16` holds each
+/// part, which keeps a 64th of a pixel, WebKit's `LayoutUnit`, exactly, so
+/// that a `Line` keeps one in the four bytes it had left.
+pub const Corner = bitpack struct(u32) {
+    x: f16 = 0,
+    y: f16 = 0,
+
+    /// The corner whose parts are `parts`, across and then down, which
+    /// layout rounds together and stores as one integer.
+    pub fn fromParts(parts: @Vector(2, f16)) Corner {
+        return @bitCast(parts);
+    }
+
+    /// Whether `a` and `b` hold the same bits, so that records made for
+    /// one serve the other. One compare of four bytes, which every emit of
+    /// a line makes.
+    pub fn eql(a: Corner, b: Corner) bool {
+        return @as(u32, @bitCast(a)) == @as(u32, @bitCast(b));
+    }
+
+    /// The corner in device pixels, with a part that is no number, as an
+    /// edge at infinity leaves, read as none.
+    pub fn offset(corner: Corner) geometry.Point {
+        const x: f32 = corner.x;
+        const y: f32 = corner.y;
+        return .{ .x = if (std.math.isNan(x)) 0 else x, .y = if (std.math.isNan(y)) 0 else y };
+    }
+};
 
 /// What a line of `line-height: normal` that the stack drew partly in
 /// faces other than the font's keeps, so that only the rows those faces

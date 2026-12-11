@@ -2401,6 +2401,13 @@ pub const Kept = struct {
     /// in logical pixels too.
     sizes: std.ArrayList(geometry.Size) = .empty,
     placed: std.ArrayList(geometry.Rect) = .empty,
+    /// How far the corner of the paragraph's content box stood from the
+    /// device pixel that layout put it on, as the last layout found it.
+    /// The rectangles of `placed`, the fragments and the glyphs round from
+    /// it, as WebKit rounds each from its place on the page.
+    corner: LineCache.Corner = .{},
+    /// The corner the rectangles of `placed` were made for.
+    placed_corner: LineCache.Corner = .{},
     /// The glyph records of the lines, in the order of the glyphs, from
     /// the corner of the content box, and each unit's part of them.
     records: std.ArrayList(scene.Record) = .empty,
@@ -2426,6 +2433,11 @@ pub const Kept = struct {
     records_contents: u32 = 0,
     records_scale: f32 = 0,
     records_generation: u32 = 0,
+    /// The corner the records were made for.
+    records_corner: LineCache.Corner = .{},
+    /// The pens of the glyphs moved by `corner`, while the records of a
+    /// paragraph that stands off a device pixel are made.
+    corner_pens: std.ArrayList(geometry.Point) = .empty,
     /// The floats among the paragraph's runs, as offsets from its element,
     /// in order, which building its content notes.
     floats: std.ArrayList(u32) = .empty,
@@ -2464,16 +2476,18 @@ pub const Kept = struct {
     /// Puts each element of each atomic inline among the runs where the
     /// lines placed the atomic inline's margin box, from the corner of the
     /// content box, in logical pixels on device pixels: layout laid each
-    /// out from the corner of its margin box, as it lays out a float.
-    pub fn placeAtomics(kept: *Kept, tape: *const Tape, paragraph: u32, scale: f32) void {
+    /// out from the corner of its margin box, as it lays out a float. The
+    /// content box stands `at` from its device pixel, which each rounds
+    /// from.
+    pub fn placeAtomics(kept: *Kept, tape: *const Tape, paragraph: u32, scale: f32, at: geometry.Point) void {
         const ends = tape.nodes.items(.end);
         const units = kept.shaped.units.items;
         for (kept.atomics.items) |offset| {
             const u = std.sort.binarySearch(Unit, units, offset, orderUnit) orelse continue;
             const corner = kept.lines.unit_rects.items[u];
             if (corner.w < 0) continue;
-            const x = @round(corner.x) / scale;
-            const y = @round(corner.y) / scale;
+            const x = @floor(corner.x + at.x + 0.5) / scale;
+            const y = @floor(corner.y + at.y + 0.5) / scale;
             for (offset..ends[paragraph + offset] - paragraph) |e| {
                 if (e - 1 >= kept.float_rects.items.len) break;
                 const rect = kept.float_rects.items[e - 1];
@@ -2499,6 +2513,7 @@ pub const Kept = struct {
         kept.records_lines.deinit(gpa);
         kept.spare_records.deinit(gpa);
         kept.spare_glyph_records.deinit(gpa);
+        kept.corner_pens.deinit(gpa);
         kept.typographic.deinit(gpa);
         kept.* = undefined;
     }
@@ -2548,6 +2563,9 @@ pub const Typographic = struct {
     /// For each glyph of the letter, where its records start, which making
     /// them writes.
     letter_firsts: std.ArrayList(u32) = .empty,
+    /// The letter's pens moved by the paragraph's corner, while its records
+    /// are made.
+    letter_moved: std.ArrayList(geometry.Point) = .empty,
 
     pub const whole = std.math.maxInt(u32);
     pub const none = std.math.maxInt(u32);
@@ -2567,6 +2585,7 @@ pub const Typographic = struct {
         typographic.letter_glyphs.deinit(gpa);
         typographic.letter_pens.deinit(gpa);
         typographic.letter_firsts.deinit(gpa);
+        typographic.letter_moved.deinit(gpa);
         typographic.* = undefined;
     }
 
@@ -2717,7 +2736,7 @@ pub const Scratch = struct {
         for (kept.shaped.boxes.items[1..], 1..) |box, b| {
             if (box.element != element) continue;
             const records: []const u32 = if (kept.line_paint == .done) kept.fragment_records.items else &.{};
-            return .{ .all = kept.lines.fragments.items, .box = @intCast(b), .paragraph = paragraph, .records = records };
+            return .{ .all = kept.lines.fragments.items, .box = @intCast(b), .paragraph = paragraph, .at = kept.corner.offset(), .records = records };
         }
         return null;
     }
@@ -2824,6 +2843,10 @@ pub const Fragments = struct {
     box: u32,
     /// The paragraph's element.
     paragraph: u32,
+    /// How far the corner of the paragraph's content box stood from its
+    /// device pixel, in device pixels, which `rectOf` rounds each edge
+    /// from.
+    at: geometry.Point = .{},
     /// For each fragment of `all`, where its quad is among the records of
     /// the paragraph's segment, when the last paint drew the paragraph line
     /// by line and the box's quads are apart. Empty when paint drew them
@@ -2850,14 +2873,22 @@ pub const Fragments = struct {
     /// The rectangle where paint draws `fragment` of a paragraph whose
     /// content box has its corner at `origin`, in logical pixels, with each
     /// edge on the nearest device pixel, as src/scene.zig draws each
-    /// fragment but the first.
-    pub fn rectOf(fragment: Fragment, origin: geometry.Point, scale: f32) geometry.Rect {
+    /// fragment but the first. `origin` is on a device pixel, and the
+    /// content box stood `at` device pixels from it before layout put it
+    /// there. An edge rounds from where it stands on the page, a half up,
+    /// as WebKit's `snapRectToDevicePixels` rounds it, and not from the
+    /// paragraph's corner: an edge half a pixel above a paragraph whose
+    /// top is at 108 goes to 102, where the corner alone would send it
+    /// from -6.5 to -7.
+    pub fn rectOf(fragment: Fragment, origin: geometry.Point, at: geometry.Point, scale: f32) geometry.Rect {
         const rect = fragment.rect;
+        const left = @floor(rect.x + at.x + 0.5);
+        const top = @floor(rect.y + at.y + 0.5);
         return .{
-            .x = origin.x + @round(rect.x) / scale,
-            .y = origin.y + @round(rect.y) / scale,
-            .w = (@round(rect.x + rect.w) - @round(rect.x)) / scale,
-            .h = (@round(rect.y + rect.h) - @round(rect.y)) / scale,
+            .x = origin.x + left / scale,
+            .y = origin.y + top / scale,
+            .w = (@floor(rect.x + rect.w + at.x + 0.5) - left) / scale,
+            .h = (@floor(rect.y + rect.h + at.y + 0.5) - top) / scale,
         };
     }
 
@@ -2868,7 +2899,7 @@ pub const Fragments = struct {
     pub fn holds(fragments: Fragments, origin: geometry.Point, scale: f32, point: geometry.Point) bool {
         for (fragments.all) |fragment| {
             if (fragment.box != fragments.box) continue;
-            const rect = rectOf(fragment, origin, scale);
+            const rect = rectOf(fragment, origin, fragments.at, scale);
             if (point.x >= rect.x and point.x < rect.x + rect.w and point.y >= rect.y and point.y < rect.y + rect.h) return true;
         }
         return false;
@@ -3916,4 +3947,107 @@ test "an inside marker drawn as a shape takes the width WebKit gives it, and a d
     try testing.expectApproxEqAbs(44 - 1171 * unit, open.rect.y, 0.01);
     try testing.expectApproxEqAbs(1198 * unit, open.rect.w, 0.01);
     try testing.expectApproxEqAbs(2 * 1198 * unit, open.rect.h, 0.01);
+}
+
+/// A text a quarter of a pixel down, and below it a paragraph a quarter of
+/// a pixel down and half a pixel across, in a 16 pixel font on lines 18.5
+/// apart: each row's baseline is 13.25 below its top.
+const Fractional = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Fractional, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
+        ui.styleText(.{ .size = 16, .line_height = 18.5 });
+        ui.close(ui.open(.{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 3.25 } }));
+        ui.write("aaa", .{});
+        ui.close(ui.open(.{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 0.5 } }));
+        const row = ui.open(.{ .direction = .row });
+        defer ui.close(row);
+        ui.close(ui.open(.{ .width = .{ .fixed = 12.5 }, .height = .{ .fixed = 6 } }));
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 80 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.write("aaa ", .{});
+        const span = ui.open(.{ .padding = .symmetric(4, 2), .background = blue });
+        ui.write("bbb", .{});
+        ui.close(span);
+    }
+};
+
+test "a text and a paragraph whose corners stand at a fraction of a pixel round each baseline, pen and edge from the page" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Fractional, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    // The text's top is at 3.25 and its baseline at 16.5, which goes a half
+    // up to 17: a top rounded to 3 and a baseline rounded to 13 would make
+    // 16.
+    try testing.expectEqual(Rect{ .x = 0, .y = 5, .w = 8, .h = 12 }, glyphs[0]);
+    // The paragraph's corner is at 12.5 and 22.25. Its baseline at 35.5
+    // goes to 36, where a top at 22 and a baseline at 13 would make 35, and
+    // its first pen at 12.5 draws from pixel 12 the bitmap of half a
+    // pixel, where a corner rounded to 13 would draw from there.
+    try testing.expectEqual(Rect{ .x = 12, .y = 24, .w = 8, .h = 12 }, glyphs[3]);
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    // The inline box starts 32 after the corner, 2 above the content area
+    // that starts 1.25 below the line's top: at 44.5 and 21.5, and it ends
+    // at 76.5 and 41.5. Each edge goes a half up from there. From the
+    // paragraph's corner the top would go from -0.75 to -1, to pixel 21.
+    for (records) |record| {
+        if (record.kind != .quad) continue;
+        try testing.expectEqual(Rect{ .x = 45, .y = 22, .w = 32, .h = 20 }, record.rect);
+        break;
+    } else return error.TestExpectedEqual;
+}
+
+/// A text a quarter of a pixel down, and below it a text half a pixel
+/// across, in a tape with no paragraph, no grid and no flexbox, which lays
+/// out by the plain passes.
+const FractionalPlain = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *FractionalPlain, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{});
+        defer ui.close(root);
+        ui.styleText(.{ .size = 16, .line_height = 18.5 });
+        ui.close(ui.open(.{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 3.25 } }));
+        ui.write("aaa", .{});
+        const row = ui.open(.{ .direction = .row });
+        defer ui.close(row);
+        ui.close(ui.open(.{ .width = .{ .fixed = 12.5 }, .height = .{ .fixed = 6 } }));
+        ui.write("bbb", .{});
+    }
+};
+
+test "a text whose corner stands at a fraction of a pixel in a tape of rows and columns rounds its baseline and its pens from the page" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, FractionalPlain, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    try testing.expect(window.core.tapeOf(0).declaredParagraphs().len == 0);
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    // The first text's top is at 3.25 and its baseline at 16.5, which goes
+    // a half up to 17, where a top at 3 and a baseline at 13 would make 16.
+    try testing.expectEqual(Rect{ .x = 0, .y = 5, .w = 8, .h = 12 }, glyphs[0]);
+    // The second's corner is at 12.5 and 21.75, so its baseline is at 35,
+    // where a top at 22 and a baseline at 13 would make 35 too, and its
+    // first pen at 12.5 draws from pixel 12, where a corner rounded to 13
+    // would draw from there.
+    try testing.expectEqual(Rect{ .x = 12, .y = 23, .w = 8, .h = 12 }, glyphs[3]);
+}
+
+test "a fragment's edges round from where they stand on the page, a half up" {
+    const fragment: Fragment = .{ .box = 0, .rect = .{ .x = 3, .y = -6.5, .w = 10.5, .h = 21 } };
+    // Above a paragraph on a whole pixel, the top at -6.5 goes up to -6,
+    // and the bottom at 14.5 to 15.
+    try testing.expectEqual(Rect{ .x = 13, .y = 94, .w = 11, .h = 21 }, Fragments.rectOf(fragment, .{ .x = 10, .y = 100 }, .{}, 1));
+    // A paragraph that stood a quarter of a pixel above and to the right of
+    // the pixel layout put it on has the edges at -6.75, 14.25, 3.25 and
+    // 13.75.
+    try testing.expectEqual(Rect{ .x = 13, .y = 93, .w = 11, .h = 21 }, Fragments.rectOf(fragment, .{ .x = 10, .y = 100 }, .{ .x = 0.25, .y = -0.25 }, 1));
+    // At a scale of two the edges are in device pixels, and the rectangle
+    // in logical ones.
+    try testing.expectEqual(Rect{ .x = 11.5, .y = 97, .w = 5.5, .h = 10.5 }, Fragments.rectOf(fragment, .{ .x = 10, .y = 100 }, .{}, 2));
 }
