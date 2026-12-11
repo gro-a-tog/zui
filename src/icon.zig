@@ -295,9 +295,11 @@ const Builder = struct {
                     at = n.data.p1;
                     try builder.add(at, .on);
                 },
-                // svg2tvg writes the sweep flag inverted (its util.zig:420
-                // and :435), and dvui reads it the same way
-                // (render_tvg.zig:781).
+                // TinyVG sets the sweep flag for a turn to the left, where
+                // SVG sets it for an arc drawn at growing angles, which
+                // turns right on a screen. `addArc` follows SVG's formula,
+                // so it takes the opposite bit, as the SDK's own writer of
+                // SVG does (svg.zig of svg2tvg's tinyvg).
                 .arc_circle => |n| {
                     try builder.addArc(at, n.data.radius, n.data.radius, 0, n.data.large_arc, !n.data.sweep, n.data.target);
                     at = n.data.target;
