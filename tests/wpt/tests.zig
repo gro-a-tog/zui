@@ -7,7 +7,8 @@
 //! The pages draw boxes alone, so that their pictures do not depend on a
 //! font: a `match` that holds, a `mismatch` that holds, a reference that
 //! has a reference of its own, a difference that `<meta name="fuzzy">`
-//! allows and one it does not, and a page that runs a script.
+//! allows and one it does not, a page that runs a script, and inline
+//! boxes and an element of no known tag that hold blocks.
 
 const std = @import("std");
 const testing = std.testing;
@@ -54,7 +55,17 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "fuzzy.html", .bytes = box("<link rel=match href=match-ref.html><meta name=fuzzy content='0-255;0-100'>", "101", "green") },
     .{ .name = "fuzzy-strict.html", .bytes = box("<link rel=match href=match-ref.html><meta name=fuzzy content='0-255;0-99'>", "101", "green") },
     .{ .name = "script.html", .bytes = box("<link rel=match href=match-ref.html><script>document.body.remove()</script>", "100", "green") },
+    .{ .name = "broken.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><body><span>" ++ two_squares ++ "</span>" },
+    .{ .name = "broken-ref.html", .bytes = "<!DOCTYPE html><body>" ++ two_squares },
+    .{ .name = "unknown.html", .bytes = "<!DOCTYPE html><link rel=match href=unknown-ref.html><style>x-row { display: flex }</style><body><x-row>" ++ two_squares ++ "</x-row>" },
+    .{ .name = "unknown-ref.html", .bytes = "<!DOCTYPE html><body><div style='display: flex'>" ++ two_squares ++ "</div>" },
+    .{ .name = "stacked.html", .bytes = "<!DOCTYPE html><link rel=match href=stacked-ref.html><body><div style='position: relative; z-index: 1; width: 50px; height: 50px; background: red'></div><span style='position: relative; z-index: 2; top: -50px'>" ++ square ++ "</span>" },
+    .{ .name = "stacked-ref.html", .bytes = "<!DOCTYPE html><body>" ++ square },
 };
+
+/// Two blocks of 50 by 50 pixels, one after the other.
+const two_squares = square ++ square;
+const square = "<div style='width: 50px; height: 50px; background: green'></div>";
 
 fn runPage(name: []const u8) !run.Outcome {
     var tmp = testing.tmpDir(.{});
@@ -95,6 +106,31 @@ test "a reference's own reference must hold too" {
     try testing.expectEqualStrings("chain-ref.html", outcome.fail.left);
     try testing.expectEqualStrings("chain-wide-ref.html", outcome.fail.right);
     try testing.expectEqual(@as(u32, 100), outcome.fail.difference.total_pixels);
+}
+
+test "an inline box that holds blocks is broken around them, and they stack in the block around it (CSS 2.2 §9.2.1.1)" {
+    // Beside each other, as the items of a row, the two squares would
+    // differ from the reference's, which stand one under the other.
+    const outcome = try runPage("broken.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "an element of no known tag that holds blocks keeps the display its sheet gives it" {
+    // The plan takes the element for an inline box until the cascade says
+    // it is a flex container, and broken around its blocks on that guess
+    // it would stay no box, with the squares one under the other.
+    const outcome = try runPage("unknown.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "a positioned inline box that holds a block carries the block in its place of the stacking order (CSS 2.2 §9.2.1.1, §9.9.1)" {
+    // The inline box moves the green square over the red one before it,
+    // and its `z-index` draws the square above that one's.
+    const outcome = try runPage("stacked.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }
 
 test "a difference within what the page allows passes, and one beyond fails" {

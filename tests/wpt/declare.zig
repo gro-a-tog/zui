@@ -54,6 +54,8 @@ pub const Display = struct {
     outer: Outer,
     inner: Inner = .flow,
     is_out_of_flow: bool = false,
+    /// Whether it is positioned in flow: `relative` or `sticky`.
+    is_offset: bool = false,
 
     pub const Outer = enum {
         /// No box: the element is declared, and its children are not.
@@ -77,7 +79,7 @@ pub const Display = struct {
 
     pub fn of(display: ComputedDisplay, float: style.Float, position: style.Position) Display {
         const is_out_of_flow = float != .none or position == .absolute or position == .fixed;
-        return switch (display) {
+        const of_display: Display = switch (display) {
             .none => .{ .outer = .none },
             .contents => .{ .outer = .contents, .is_out_of_flow = is_out_of_flow },
             .@"inline" => .{ .outer = .inline_box, .is_out_of_flow = is_out_of_flow },
@@ -86,6 +88,9 @@ pub const Display = struct {
             .block, .flow_root, .list_item, .table_cell, .table_caption => .{ .outer = .block, .is_out_of_flow = is_out_of_flow },
             .flex, .grid, .table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => .{ .outer = .block, .inner = .direct, .is_out_of_flow = is_out_of_flow },
         };
+        var result = of_display;
+        result.is_offset = result.outer != .none and (position == .relative or position == .sticky);
+        return result;
     }
 
     fn eql(a: Display, b: Display) bool {
@@ -127,6 +132,11 @@ pub const Plan = struct {
     displays: []Display,
     /// The tape node each element had in the last render, or `no_node`.
     tape_nodes: []u32,
+    /// Whether the cascade has said what each element displays as. Until
+    /// then its display is a guess, and the walk breaks no inline box on
+    /// a guess, since it declares a broken one as `contents` over its
+    /// sheet, after which the cascade can say nothing else of it.
+    is_known: []bool,
 
     pub const no_node = std.math.maxInt(u32);
 
@@ -139,6 +149,8 @@ pub const Plan = struct {
         const displays = try arena.alloc(Display, n);
         const tape_nodes = try arena.alloc(u32, n);
         @memset(tape_nodes, no_node);
+        const is_known = try arena.alloc(bool, n);
+        @memset(is_known, false);
         for (boxes, displays, 0..) |*box, *display, i| {
             const node: Document.Index = @intCast(i);
             box.* = .{};
@@ -152,7 +164,7 @@ pub const Plan = struct {
         // (CSS 2.2 §10.3.3), and no value of a sheet maps to the width that
         // fills the window, so the root declares it, over a sheet's width.
         boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes };
+        return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -167,12 +179,50 @@ pub const Plan = struct {
             const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = tape_node });
             const position: style.Position = if (computed.placement) |placement| placement.position else .static;
             const now: Display = .of(computed.display, computed.float, position);
-            if (!now.eql(display.*)) {
-                display.* = now;
-                is_changed = true;
-            }
+            // A box that turns out to be positioned in flow is declared
+            // again only where that changes how: the pass below says so.
+            if (!now.eql(display.*)) is_changed = true;
+            display.* = now;
+        }
+        // An inline box that holds a block was declared as a box, and is
+        // declared again as none now that the cascade has said it is one
+        // and whether it is positioned.
+        for (plan.tape_nodes, plan.is_known, 0..) |tape_node, *is_known, i| {
+            if (tape_node == no_node or is_known.*) continue;
+            const node: Document.Index = @intCast(i);
+            if (plan.page.document.kind(node) != .element) continue;
+            is_known.* = true;
+            if (plan.isBroken(node)) is_changed = true;
         }
         return is_changed;
+    }
+
+    /// Whether `node` is an inline box in flow that holds a block, or an
+    /// element whose `display` is `contents` that holds one, by what the
+    /// cascade said of it. A positioned one is none: its offset moves the
+    /// blocks inside it too (CSS 2.2 §9.2.1.1), and it is their containing
+    /// block and their place in the stacking order, which it stays as the
+    /// block-level box the walk declares it as.
+    fn isBroken(plan: *const Plan, node: Document.Index) bool {
+        const display = plan.displays[node];
+        if (!plan.is_known[node] or display.is_out_of_flow or display.is_offset) return false;
+        return (display.outer == .inline_box or display.outer == .contents) and plan.hasBlockInside(node);
+    }
+
+    /// Whether inline box `node` holds a block-level box in flow.
+    fn hasBlockInside(plan: *const Plan, node: Document.Index) bool {
+        var children = plan.page.document.children(node);
+        while (children.next()) |child| {
+            if (plan.page.document.kind(child) != .element) continue;
+            const display = plan.displays[child];
+            if (display.outer == .none or display.is_out_of_flow) continue;
+            switch (display.outer) {
+                .block => return true,
+                .inline_box, .contents => if (plan.hasBlockInside(child)) return true,
+                .none, .atomic => {},
+            }
+        }
+        return false;
     }
 };
 
@@ -351,15 +401,14 @@ const Walk = struct {
             while (all.next()) |child| walk.inlineItem(child);
             return;
         }
-        // An inline box that holds a block is broken around it, and the
-        // lines before and after it are anonymous blocks beside it in the
-        // block container around the inline box (CSS 2.2 §9.2.1.1), so the
-        // inline box makes no box of its own there. The plan then reads it
-        // as an element whose `display` is `contents`, which comes here
-        // too.
-        const outer = walk.plan.displays[node].outer;
-        const opened = if (outer == .inline_box or outer == .contents) walk.openBroken(node) else walk.open(node);
+        const opened = walk.open(node);
         defer walk.ui.close(opened);
+        walk.blocks(node);
+    }
+
+    /// Declares the children of `node`, one of which is block-level: each
+    /// block, and a paragraph around each run of inline content.
+    fn blocks(walk: *Walk, node: Document.Index) void {
         var run_start: ?Document.Index = null;
         var run_has_inline = false;
         var it = walk.document.children(node);
@@ -368,13 +417,28 @@ const Walk = struct {
                 if (run_start) |start| walk.run(start, child, run_has_inline);
                 run_start = null;
                 run_has_inline = false;
-                walk.block(child);
+                // A flex or grid item and a box out of flow are blocks
+                // whatever a sheet displays them as (css-display-3 §2.7),
+                // and none of them is a child here.
+                if (walk.plan.isBroken(child) and !walk.isHidden(child)) walk.broken(child) else walk.block(child);
                 continue;
             }
             if (run_start == null) run_start = child;
             if (walk.classOf(child) == .inline_level) run_has_inline = true;
         }
         if (run_start) |start| walk.run(start, walk.document.end(node), run_has_inline);
+    }
+
+    /// Declares inline box `node`, which holds a block. It is broken
+    /// around the block, and the lines before and after it are anonymous
+    /// blocks beside it in the block container around the inline box
+    /// (CSS 2.2 §9.2.1.1), so the inline box makes no box of its own
+    /// there. The plan then reads it as an element whose `display` is
+    /// `contents`, which comes here too.
+    fn broken(walk: *Walk, node: Document.Index) void {
+        const opened = walk.openBroken(node);
+        defer walk.ui.close(opened);
+        walk.blocks(node);
     }
 
     /// Declares the siblings from `start` up to `stop`, none of them
@@ -448,24 +512,8 @@ const Walk = struct {
             .none => .neutral,
             .block => .block_level,
             .atomic => .inline_level,
-            .inline_box, .contents => if (walk.hasBlockInside(node)) .block_level else .inline_level,
+            .inline_box, .contents => if (walk.plan.hasBlockInside(node)) .block_level else .inline_level,
         };
-    }
-
-    /// Whether inline box `node` holds a block-level box in flow.
-    fn hasBlockInside(walk: *const Walk, node: Document.Index) bool {
-        var children = walk.document.children(node);
-        while (children.next()) |child| {
-            if (walk.document.kind(child) != .element) continue;
-            const display = walk.plan.displays[child];
-            if (display.outer == .none or display.is_out_of_flow) continue;
-            switch (display.outer) {
-                .block => return true,
-                .inline_box, .contents => if (walk.hasBlockInside(child)) return true,
-                .none, .atomic => {},
-            }
-        }
-        return false;
     }
 };
 
