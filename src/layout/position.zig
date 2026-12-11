@@ -1148,8 +1148,10 @@ fn lineStatic(tape: *const Tape, n: u32, scale: f32) ?Point {
     const standing = paragraphs.standingOf(tape, n) orelse return null;
     const display = rareLayoutOf(tape, n).display;
     // A box of zui's default `display` among a paragraph's runs is an
-    // inline box there, as one in flow is.
-    const is_inline = display == .flex or display == .@"inline" or display.isAtomicInline();
+    // inline box there, as one in flow is, unless it is a grid container,
+    // which is no inline box under any `display` but an atomic one.
+    const is_grid = display == .flex and std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) != null;
+    const is_inline = (display == .flex and !is_grid) or display == .@"inline" or display.isAtomicInline();
     const at = paragraphs.staticOf(standing, !is_inline) orelse return null;
     const node = paragraphs.declared.items[standing.paragraph].node;
     const nodes = tape.nodes.slice();

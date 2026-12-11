@@ -17,8 +17,9 @@
 //! and at one size, shaped as one text so that kerning and ligatures reach
 //! across the runs, as css-text-3 §2.1 asks of a change of style that
 //! leaves the font as it was. Items part where the font or the size
-//! changes, at an atomic inline, at an inline box's edge that takes room,
-//! and between runs where a line may break, so that a run that changes
+//! changes, at an atomic inline, at an inline box's edge that takes room
+//! or that is the edge of a box off its parent's baseline, and between
+//! runs where a line may break, so that a run that changes
 //! shapes again only the items it is in.
 
 const std = @import("std");
@@ -1447,6 +1448,7 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
         if (run.spacing == .none) continue;
         const wrapping = tape.spacings.?.get(run.spacing).wrapping;
         unit.keeps_spaces = wrapping.keepsSpaces();
+        unit.holds_spaces = wrapping.holdsSpaces();
         const rules = wrapping.rules();
         if (rules == line_break.Rules{}) continue;
         try line_break.tailor(own_gpa, shaped.text.items, unit.text_start, unit.text_end, rules, &paragraphs.opportunities, 0);
@@ -1591,7 +1593,9 @@ fn closeBoxes(
 
 /// Whether unit `u` of a paragraph's content shapes in one item with the
 /// unit before it: both are runs of one font at one size that meet, no
-/// edge that takes room stands between them, and no line may break there.
+/// edge that takes room stands between them, nor the edge of a box that
+/// stands off its parent's baseline, and no line may break there
+/// (css-text-3 §7.3).
 fn canJoin(
     tape: *const Tape,
     shaped: *const inline_layout.Shaped,
@@ -1613,7 +1617,7 @@ fn canJoin(
         if (edge.offset != unit.text_start) continue;
         const box = shaped.boxes.items[edge.box];
         const room = if (edge.is_start) box.margin_left + box.padding.left else box.padding.right + box.margin_right;
-        if (room != 0) return false;
+        if (room != 0 or box.vertical_align.kind != .baseline) return false;
     }
     return true;
 }

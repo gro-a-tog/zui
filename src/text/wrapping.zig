@@ -264,6 +264,15 @@ pub const Wrapping = bitpack struct(u64) {
         };
     }
 
+    /// Whether a space or a tab at the end of a line that a forced break
+    /// or the paragraph's end ends takes the room that is left there and
+    /// hangs only past it, as one does that a sheet preserves and lets a
+    /// line wrap after (css-text-4 §4.3.2). zui's own text, whose `mode`
+    /// no sheet set, hangs it whole.
+    pub fn holdsSpaces(wrapping: Wrapping) bool {
+        return wrapping.mode == .wrap and (wrapping.collapse == .preserve or wrapping.collapse == .preserve_spaces);
+    }
+
     /// Whether it changes how the rows of a text are cut past the breaks
     /// its line holds: whether they wrap, which breaks they choose, how a
     /// row that does not fit ends, or how many rows show.

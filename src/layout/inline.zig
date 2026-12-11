@@ -429,6 +429,11 @@ pub const Unit = struct {
     /// line, as `text_wrap.Wrapping.keepsSpaces` says of the run's
     /// wrapping, where those of any other run hang there.
     keeps_spaces: bool = false,
+    /// Whether the spaces and the tabs of the run at the end of a line
+    /// that a forced break or the paragraph's end ends take the room that
+    /// is left there, as `text_wrap.Wrapping.holdsSpaces` says of the
+    /// run's wrapping, and hang only past it.
+    holds_spaces: bool = false,
     vertical_align: VerticalAlign = .baseline,
     /// The side a float declared among the runs floats to, which leaves the
     /// line (CSS 2.2 §9.5): its unit is an atomic inline of no width and no
@@ -838,6 +843,7 @@ pub const Lines = struct {
             is_after_break = !line.is_soft;
             const is_last = index == last;
             hyphen.mark(line);
+            if (!line.is_soft) holdEndSpaces(content, line, room);
             lines.endLine(content, line, room, is_last and (is_clamped or lines.goes_on));
             line.top = top;
             on.advance(content.units, line.*);
@@ -1060,6 +1066,7 @@ pub const Lines = struct {
                 made = wraps.next(&cutter, band.width()).?;
             }
             const is_last = cutter.isDone();
+            if (!made.is_soft) holdEndSpaces(content, &made, band.width());
             if (wraps.is_wrapped) lines.endLine(content, &made, band.width(), lines.endsClamp(is_last, wraps.most));
             lines.lines.appendAssumeCapacity(made);
             const line = &lines.lines.items[lines.lines.items.len - 1];
@@ -1517,10 +1524,7 @@ pub const Lines = struct {
         for (xs, offsets) |*x, offset| x.* -= offset;
         reorderWithEdges(content, line, lines.row_levels.items, xs, lines.row_advances.items);
         for (xs, offsets, shaped) |*x, offset, level| x.* += if (level & 1 == 1) -offset else offset;
-        var hang: f32 = 0;
-        if (content.isRightToLeft()) {
-            for (glyphs[contentEnd(content, line)..line.end]) |glyph| hang += glyph.advance;
-        }
+        const hang = if (content.isRightToLeft()) hangOf(content, line) else 0;
         for (positions[line.first..line.end], xs) |*position, x| position.x = x - hang;
 
         for (content.units[on.first..on.end], on.first..) |unit, unit_index| {
@@ -1690,6 +1694,27 @@ fn cover(into: *geometry.Rect, rect: geometry.Rect) void {
     const right = @max(into.x + into.w, rect.x + rect.w);
     const bottom = @max(into.y + into.h, rect.y + rect.h);
     into.* = .{ .x = x, .y = y, .w = right - x, .h = bottom - y };
+}
+
+/// Widens `line`, which a forced break or the paragraph's end ends, by the
+/// white space at its end that fits in `room`, where its run holds it: a
+/// space that a sheet preserves and lets a line wrap after hangs there
+/// only as far as it does not fit, so what fits counts in the line's
+/// width, in its alignment and in a max-content size (css-text-4 §4.3.2,
+/// phase II).
+fn holdEndSpaces(content: Content, line: *Line, room: f32) void {
+    if (line.end == line.first or !content.units[content.owners[line.end - 1]].holds_spaces) return;
+    const last = content.glyphs[line.end - 1];
+    line.width = @max(line.width, @min(last.x + last.advance - line.x, room));
+}
+
+/// How far the white space at the end of `line` hangs past its width.
+fn hangOf(content: Content, line: Line) f32 {
+    var hang: f32 = 0;
+    for (content.glyphs[contentEnd(content, line)..line.end]) |glyph| hang += glyph.advance;
+    if (hang == 0 or line.is_soft or !content.units[content.owners[line.end - 1]].holds_spaces) return hang;
+    const last = content.glyphs[line.end - 1];
+    return @max(last.x + last.advance - line.x - line.width, 0);
 }
 
 /// The glyph after the last one of `line` that is not white space that
@@ -3456,6 +3481,25 @@ test "runs of one font shape across their boundary, and runs of two fonts shape 
     }
 }
 
+fn declareRaisedLigature(ui: *Ui, _: TestProps) void {
+    ui.write("a<", .{});
+    const raised = ui.open(.{});
+    ui.alignInline(.super);
+    ui.write("=b", .{});
+    ui.close(raised);
+}
+
+test "a run in a box that stands off the baseline shapes apart from the run before it (css-text-3 §7.3)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareRaisedLigature), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRecords(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    // "<" and "=" would be one glyph in one item, as the testing stack
+    // ligates them.
+    try testing.expectEqual(4, glyphs.len);
+}
+
 fn declareChanging(ui: *Ui, props: TestProps) void {
     ui.write("aaa ", .{});
     ui.write(props.middle.?.*, .{ .weight = .bold });
@@ -4089,6 +4133,7 @@ fn declareTrailingOuts(ui: *Ui, _: TestProps) void {
     ui.write("ab cd", .{});
     ui.close(ui.open(.{ .position = .absolute, .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .background = blue }));
     ui.close(ui.open(.{ .display = .block, .position = .absolute, .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .background = red }));
+    ui.close(ui.open(.{ .position = .absolute, .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .grid = &.{ .columns = &.{.{ .track = .fixed(4) }} } }));
 }
 
 fn declareLoneOut(ui: *Ui, _: TestProps) void {
@@ -4106,6 +4151,8 @@ test "a box out of flow after a paragraph's last glyph stands at the end of its 
     // and the block-level one would start a line below it.
     try testing.expectEqual(Rect{ .x = 40, .y = 0, .w = 4, .h = 4 }, rects[4]);
     try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 4, .h = 4 }, rects[5]);
+    // A grid container is block-level under zui's default `display` too.
+    try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 4, .h = 4 }, rects[6]);
 
     // A block-level box with nothing before it on its line stands at the
     // line's top, though the line has a height.
@@ -4910,6 +4957,47 @@ test "a block with no line before an element's first line, or after its last, le
     // Both lines keep their 8 of leading above the glyphs and below.
     try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 24, .h = 64 }, rectsOf(&window)[3]);
     try testing.expectEqual(8, glyphs[0].y);
+}
+
+/// An inline block whose text ends in a space, which a sheet has keep its
+/// spaces and wrap, and a text after it.
+const HeldSpace = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *HeldSpace, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill });
+        defer ui.close(page);
+        const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("page")} }, .{});
+        defer ui.closeParagraph(p);
+        const block = ui.openParagraph(.{ .display = .inline_block, .classes = comptime &.{.fromName("kept")} }, .{});
+        ui.write("ab ", .{});
+        ui.closeParagraph(block);
+        ui.write("cd", .{});
+    }
+};
+
+test "a preserved space before the end of a paragraph that wraps counts in its width and its alignment where it fits (css-text-4 §4.3.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, HeldSpace, .{}, .{ .sheet =
+        \\.page { font-size: 16px }
+        \\.kept { white-space: pre-wrap; text-align: right }
+    });
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    // The inline block is as wide as "ab " at its max-content size, 24,
+    // and the space fits there, so "ab" stays at the start, where a space
+    // that hung would let it go right by 8, and "cd" follows at 24, where
+    // a block as wide as "ab" would end at 16.
+    var xs: [4]f32 = undefined;
+    var count: usize = 0;
+    for (glyphs) |glyph| {
+        if (glyph.w == 0 or count == xs.len) continue;
+        xs[count] = glyph.x;
+        count += 1;
+    }
+    try testing.expectEqual(4, count);
+    try testing.expectEqual([4]f32{ 0, 8, 24, 32 }, xs);
 }
 
 /// A paragraph that ends in a line feed, which a sheet has keep its line
