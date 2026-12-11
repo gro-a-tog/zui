@@ -292,7 +292,7 @@ pub const Prepared = struct {
             .missing => return false,
             .picture => |picture| {
                 const scale = pictures.target.scale;
-                prepared.level = try pictures.target.images.uploadFor(gpa, pictures.atlas, picture.index, tile.w * scale, tile.h * scale, pictures.target) orelse return false;
+                prepared.level = try pictures.target.images.uploadFor(gpa, pictures.atlas, picture.index, tile.w * scale, tile.h * scale, pictures.target, records) orelse return false;
                 const columns, const rows = prepared.level.tileCounts();
                 try records.ensureTotalCapacity(gpa, records.items.len + count * columns * rows);
             },

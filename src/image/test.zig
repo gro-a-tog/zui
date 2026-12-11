@@ -732,7 +732,8 @@ test "a mipmap's texel is the mean of the four under it, and a clear texel lends
     defer atlas.deinit(gpa);
     var target: scene.Scene = .empty;
     defer target.deinit(gpa);
-    const level = (try store.uploadFor(gpa, &atlas, store.find(handle).?, 1, 1, &target)).?;
+    var records: std.ArrayList(scene.Record) = .empty;
+    const level = (try store.uploadFor(gpa, &atlas, store.find(handle).?, 1, 1, &target, &records)).?;
     try testing.expectEqual(1, level.index);
     const mip = store.at(store.find(handle).?).mips.items[0];
     // Red and blue, each opaque, and two clear texels: half as opaque, and

@@ -131,6 +131,10 @@ while [ "$round" -lt "$rounds" ]; do
     for lib in $order; do
         run_one "$lib" gradients 300 30
     done
+    # The pictures scene, whose animated pictures each move on a frame.
+    for lib in $order; do
+        run_one "$lib" pictures 300 30
+    done
     round=$((round + 1))
 done
 uptime >&2
