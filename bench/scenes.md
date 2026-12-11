@@ -235,3 +235,55 @@ gpui from the scene's quads when it is built with `scene-stats`.
 `bench/gpui/target/release/gpui-bench gradients <frames> <warmup>` run it,
 `run.sh` runs both with 300 frames after 30, and `zig build bench-check`
 counts zui's.
+
+## The pictures scene
+
+A window of animated pictures, each a picture of its own, where every
+frame of the window shows the next frame of every picture, with no change
+to the app's state.
+
+| Element | Count | Layout | Paint |
+|---|---|---|---|
+| Root | 1 | Row that wraps. Fills the window. Padding 8, gap 8. | Nothing. |
+| Picture | 24 | 64 by 64. | An animated picture of 64 by 64 texels and 8 frames, drawn at its own size. Every texel of frame `f` of picture `p` holds the byte `16 p + f + 1` in each channel. |
+
+Each frame of a picture shows for a tenth of a second, and each frame of
+the window moves the clock by as much, so after `f` frames a picture shows
+its frame `f mod 8`.
+
+zui's side is `bench/zui/pictures.zig`. The window holds the pictures, the
+body names each once, and the first frame draws them. A sample is what the
+platform does at a frame: the clock moved, the step of the pictures, which
+gives each picture's place in the atlas the texels of its next frame, and
+the frame. The sample calls that step itself, `image.Store.step`, and not
+`runFrameTimers`, which calls it in an app: the other steps of
+`runFrameTimers` have nothing to do in this window, and a second caller of
+it in the benchmark's program keeps the compiler from inlining it into the
+gradients scene, whose count then rises by 2.28%
+(`bench/compare.py 71cf614 7fbeb50 "gradients radius"` names
+`LiveReaders.write`, `CustomMotions.stepLive`, `runFrameTimers` and
+`Styles.movingElement`, each no longer inlined into `gradients.measure`). No body runs, nothing is laid out and nothing is painted, and
+the run fails if a sample did any of them. The frame's draw goes to the
+testing renderer, which keeps no texture.
+
+gpui's `img` moves an animated image on only in an active window, and the
+window of its headless platform is never active, so `img` would hold every
+picture on its first frame. gpui's side, `bench/gpui/src/pictures.rs`,
+therefore keeps each frame of a picture as an image of its own, and each
+frame of the window sets the frame's number and notifies the view, which
+renders the pictures again, each as an `img` of that frame. That is the
+work `img` does when it moves on: it asks for an animation frame, which
+notifies its view, and the view renders, lays out and paints every picture
+again with the sprite of its frame. gpui's sample leaves out the read of
+the clock and the compare with the frame's delay that `img` does for each
+picture. Both sides check the frame that the pictures show after the last
+frame, zui from each picture's playback and gpui from its view.
+
+`zig-out/bin/zui-bench pictures <frames> <warmup>` and
+`bench/gpui/target/release/gpui-bench pictures <frames> <warmup>` run it,
+`run.sh` runs both with 300 frames after 30, and `zig build bench-check`
+counts zui's. Three more arguments, `<pictures> <side> <frames of each>`,
+give the window other pictures, and each line prints `peak_rss_kb`, the
+most memory the process held, which is how
+`.audit/probes/animated-images/memory.sh` sets one sticker and one avatar
+on zui beside the same on gpui.

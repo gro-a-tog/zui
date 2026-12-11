@@ -31,6 +31,24 @@
 //! file at that path in `dir`, read off the frame. The store keeps a named
 //! picture for as long as it lives.
 //!
+//! An animated picture plays with no call and no body. Its frames stay
+//! decoded in the store, and its texels in the atlas are those of the frame
+//! it shows. A paint that draws it tells the store which segment drew it,
+//! and from then on `step`, which the window calls when the platform takes
+//! a frame, moves it on once the frame it shows has shown for its time: the
+//! next frame's texels go over the last one's in the atlas, as an upload,
+//! and the parts of the window that show the picture are damaged. No record
+//! changes, so nothing is laid out, painted or composed for it. A picture
+//! moves on only where a record that draws it shows, so one outside every
+//! clip, in an element that is not drawn, or in a window whose platform
+//! takes no frame stays on the frame it reached and goes on from it.
+//! `nextDue` is when the first of them is due, which the window's loop
+//! sleeps no longer than. The times and the play count are WebKitGTK's
+//! (`ImageFrameAnimator.cpp` in its `Source/WebCore/platform/graphics/`):
+//! a picture that is late by more than its frame's time goes on from now,
+//! and one that has played as often as its file says stays on its last
+//! frame.
+//!
 //! Loads run as tasks of an `Io.Group` and hand their pictures back through
 //! an `Io.Queue`, as `connectMany` in std/Io/net/HostName.zig hands back its
 //! connections. A task then posts `token` to the window's wake queue, and the
@@ -43,6 +61,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const assert = std.debug.assert;
 const image = @import("../image.zig");
+const Playback = @import("Playback.zig");
 const Atlas = @import("../text/Atlas.zig");
 const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
@@ -77,6 +96,13 @@ by_name: std.hash_map.String(u32) = .empty,
 dir: Io.Dir = .cwd(),
 /// The loads under way.
 group: Io.Group = .init,
+/// The slots of the animated pictures that a segment draws and that have
+/// frames left to play, which `step` moves on. Empty in a window that shows
+/// no moving picture, which then does no work for one.
+playing: std.ArrayList(u32) = .empty,
+/// Whether `step` moved a picture on since a draw last took the scene's
+/// uploads, which then hold the texels of its frame.
+is_moved: bool = false,
 /// Where a load hands its picture back. The first load makes it, because it
 /// points at `arrivals_buffer`, so the store keeps its address from then on.
 arrivals: ?Io.Queue(Arrival) = null,
@@ -160,6 +186,12 @@ pub const Picture = struct {
     mips: std.ArrayList(Mip) = .empty,
     /// Where the bytes it was decoded from are, when a body named them.
     bytes: ?Bytes = null,
+    /// What an animated picture plays, or null for a still one. `pixels`
+    /// are then those of the frame it shows, which the playback owns.
+    playback: ?*Playback = null,
+    /// Whether `pixels` are the first frame of an animated picture, which
+    /// this one shows still and which owns them.
+    is_borrowed: bool = false,
 
     /// How many tiles it takes across and down.
     pub fn tileCounts(picture: *const Picture) [2]u32 {
@@ -197,9 +229,12 @@ pub const Mip = struct {
     tiles: []Atlas.ImageCell,
     atlas_generation: u32 = 0,
     is_resident: bool = false,
+    /// Whether `pixels` are a part of an animated picture's
+    /// `Playback.Level`, which owns them.
+    is_borrowed: bool = false,
 
     fn deinit(mip: *Mip, gpa: Allocator) void {
-        gpa.free(mip.pixels);
+        if (!mip.is_borrowed) gpa.free(mip.pixels);
         gpa.free(mip.tiles);
         mip.* = undefined;
     }
@@ -244,13 +279,14 @@ pub fn deinit(store: *Store, gpa: Allocator, io: Io) void {
         }
     }
     for (store.pictures.items) |*picture| {
-        gpa.free(picture.pixels);
         gpa.free(picture.tiles);
         picture.waiters.deinit(gpa);
         freeMips(gpa, picture);
         picture.mips.deinit(gpa);
+        freePixels(gpa, picture);
     }
     store.pictures.deinit(gpa);
+    store.playing.deinit(gpa);
     store.free.deinit(gpa);
     store.retired.deinit(gpa);
     store.by_bytes.deinit(gpa);
@@ -426,20 +462,69 @@ pub fn at(store: *Store, index: u32) *Picture {
 pub fn remove(store: *Store, gpa: Allocator, handle: Handle) void {
     const index = store.find(handle) orelse return;
     const picture = &store.pictures.items[index];
-    gpa.free(picture.pixels);
-    picture.pixels = &.{};
-    picture.waiters.clearRetainingCapacity();
-    // Its cells in the atlas stay until `collect` gives them back.
-    for (picture.mips.items) |*mip| {
-        gpa.free(mip.pixels);
-        mip.pixels = &.{};
+    if (picture.playback) |playback| {
+        if (playback.due != null) _ = store.playing.swapRemove(std.mem.findScalar(u32, store.playing.items, index).?);
+        // The picture that shows its first frame still goes with it.
+        if (playback.still) |still| store.retire(gpa, still);
     }
     if (picture.bytes) |key| _ = store.by_bytes.remove(key);
     picture.bytes = null;
+    store.retire(gpa, index);
+}
+
+/// Frees the pixels of the picture in slot `index` and leaves its slot and
+/// its room in the atlas to `collect`.
+fn retire(store: *Store, gpa: Allocator, index: u32) void {
+    const picture = &store.pictures.items[index];
+    picture.waiters.clearRetainingCapacity();
+    // Its cells in the atlas stay until `collect` gives them back.
+    for (picture.mips.items) |*mip| {
+        if (!mip.is_borrowed) gpa.free(mip.pixels);
+        mip.pixels = &.{};
+        mip.is_borrowed = false;
+    }
+    freePixels(gpa, picture);
     picture.state = .removed;
     picture.generation +%= 1;
     // `reserve` made room for every slot.
     store.retired.appendAssumeCapacity(index);
+}
+
+/// Frees the pixels of `picture`: its own, every frame of an animated one
+/// with what plays them, and nothing of one that borrows them.
+fn freePixels(gpa: Allocator, picture: *Picture) void {
+    if (picture.playback) |playback| {
+        playback.destroy(gpa);
+        picture.playback = null;
+    } else if (!picture.is_borrowed) gpa.free(picture.pixels);
+    picture.pixels = &.{};
+    picture.is_borrowed = false;
+}
+
+/// The slot of the picture that shows the first frame of the picture in
+/// slot `index` still, which is `index` itself for a still picture. The
+/// first call for an animated one makes it: a picture of its own in the
+/// store and in the atlas, which borrows the first frame's pixels and goes
+/// when the animated one is removed.
+pub fn stillOf(store: *Store, gpa: Allocator, index: u32) Allocator.Error!u32 {
+    if (store.pictures.items[index].playback) |playback| {
+        if (playback.still) |still| return still;
+    } else return index;
+    const still = try store.reserve(gpa);
+    const slot = &store.pictures.items[still];
+    const source = &store.pictures.items[index];
+    const columns, const rows = source.tileCounts();
+    slot.tiles = gpa.realloc(slot.tiles, @as(usize, columns) * rows) catch |err| {
+        store.release(slot, still);
+        return err;
+    };
+    slot.width = source.width;
+    slot.height = source.height;
+    slot.pixels = source.playback.?.frames[0].pixels;
+    slot.is_borrowed = true;
+    slot.state = .ready;
+    source.playback.?.still = still;
+    return still;
 }
 
 /// Starts a sweep. The window then names each picture that a tape draws,
@@ -527,7 +612,11 @@ pub fn upload(store: *Store, gpa: Allocator, atlas: *Atlas, index: u32, target: 
 /// `is_starved`, so that the window makes room and paints again. Makes the
 /// levels it needs the first time, and allocates nothing once they are
 /// made.
-pub fn uploadFor(store: *Store, gpa: Allocator, atlas: *Atlas, index: u32, width: f32, height: f32, target: *scene.Scene) Allocator.Error!?Level {
+///
+/// `records` is the list the draw's records go to. When it is a segment's
+/// and the picture is animated, the picture plays from now on, as the
+/// store's own comment says, for as long as that segment draws it.
+pub fn uploadFor(store: *Store, gpa: Allocator, atlas: *Atlas, index: u32, width: f32, height: f32, target: *scene.Scene, records: *const std.ArrayList(scene.Record)) Allocator.Error!?Level {
     const picture = &store.pictures.items[index];
     assert(picture.state == .ready);
     var wanted = levelFor(picture.width, picture.height, width, height);
@@ -540,7 +629,10 @@ pub fn uploadFor(store: *Store, gpa: Allocator, atlas: *Atlas, index: u32, width
     }
     var level_index = wanted;
     while (level_index <= max_mips) : (level_index += 1) {
-        if (try store.uploadLevel(gpa, atlas, index, level_index, target)) |level| return level;
+        if (try store.uploadLevel(gpa, atlas, index, level_index, target)) |level| {
+            if (picture.playback) |playback| try store.noteDrawn(gpa, index, playback, target, records);
+            return level;
+        }
         const w, const h = levelSize(picture.width, picture.height, level_index);
         if (w == 1 and h == 1) break;
     }
@@ -621,6 +713,243 @@ fn placeTiles(store: *Store, gpa: Allocator, atlas: *Atlas, width: u32, height: 
     return true;
 }
 
+/// Says that a paint drew the animated picture in slot `index`, which
+/// `playback` plays, into `records`. When they are a segment's, `step`
+/// looks there for where the picture shows, and the picture starts to play
+/// unless it plays already or has ended.
+fn noteDrawn(store: *Store, gpa: Allocator, index: u32, playback: *Playback, target: *const scene.Scene, records: *const std.ArrayList(scene.Record)) Allocator.Error!void {
+    const segment = segmentOf(target, records) orelse return;
+    if (std.mem.findScalar(u32, playback.segments.items, segment) == null) try playback.segments.append(gpa, segment);
+    if (playback.due != null or playback.isEnded()) return;
+    try store.playing.append(gpa, index);
+    playback.due = target.animations.now.addDuration(playback.frames[playback.frame].duration);
+}
+
+/// The index of the segment of `target` whose records `records` are, or
+/// null when they are some other list. A paint hands the picture's draw the
+/// list it appends to and not the segment's index, so the list's address
+/// says which segment it is a field of.
+fn segmentOf(target: *const scene.Scene, records: *const std.ArrayList(scene.Record)) ?u32 {
+    const segments = target.segments.items;
+    const first = @intFromPtr(segments.ptr) + @offsetOf(scene.Segment, "records");
+    const address = @intFromPtr(records);
+    if (address < first or (address - first) % @sizeOf(scene.Segment) != 0) return null;
+    const index = (address - first) / @sizeOf(scene.Segment);
+    return if (index < segments.len) @intCast(index) else null;
+}
+
+/// When the first animated picture that plays moves on to its next frame,
+/// on the window's clock, or null when none does after `now`. A picture
+/// whose time came by `now` waits for the platform to take a frame, which
+/// `step` moves it on at, and for nothing on the clock.
+pub fn nextDue(store: *const Store, now: Io.Timestamp) ?Io.Timestamp {
+    var first: ?Io.Timestamp = null;
+    for (store.playing.items) |index| {
+        const due = store.pictures.items[index].playback.?.due.?;
+        if (due.nanoseconds <= now.nanoseconds) continue;
+        if (first == null or due.nanoseconds < first.?.nanoseconds) first = due;
+    }
+    return first;
+}
+
+/// Whether `step` moved a picture on to a frame whose texels wait in
+/// `target` for a draw, which is whether the window has a frame to draw
+/// with nothing else changed.
+pub fn hasMoved(store: *const Store, target: *const scene.Scene) bool {
+    return store.is_moved and target.uploads.items.len != 0;
+}
+
+/// Moves each animated picture whose frame has shown for its time by `now`,
+/// on the window's clock, on to its next frame, where a record that draws
+/// it shows: writes the frame's texels over the last one's in `atlas`, as
+/// uploads of `target`, and adds to the damage the parts of the window
+/// that show the picture. The window calls this when the platform takes a
+/// frame, and only while `playing` lists a picture.
+///
+/// A picture that no segment draws any more leaves `playing`, and so does
+/// one that reached its last frame as often as its file says. One whose
+/// records show nowhere stays on its frame and is looked at again at the
+/// next frame. A window that works out no damage cannot tell where a
+/// record shows, so there a picture moves on while any record draws it.
+///
+/// Allocates nothing once the scene's upload lists have held a frame of
+/// each picture.
+pub fn step(store: *Store, gpa: Allocator, atlas: *const Atlas, target: *scene.Scene, now: Io.Timestamp) Allocator.Error!void {
+    if (target.uploads.items.len == 0) store.is_moved = false;
+    var turn: usize = 0;
+    while (turn < store.playing.items.len) {
+        const picture = &store.pictures.items[store.playing.items[turn]];
+        const playback = picture.playback.?;
+        const due = playback.due.?;
+        if (due.nanoseconds > now.nanoseconds) {
+            turn += 1;
+            continue;
+        }
+        switch (findShown(picture, playback, atlas, target)) {
+            .unnamed => {
+                playback.due = null;
+                _ = store.playing.swapRemove(turn);
+                continue;
+            },
+            .hidden => {
+                turn += 1;
+                continue;
+            },
+            .shown => {},
+        }
+        try reserveUploads(gpa, picture, atlas, target);
+        const next = (playback.frame + 1) % @as(u32, @intCast(playback.frames.len));
+        showFrame(picture, playback, next);
+        replaceResident(picture, atlas, target);
+        store.is_moved = true;
+        if (next == playback.frames.len - 1) playback.played += 1;
+        if (playback.isEnded()) {
+            playback.due = null;
+            _ = store.playing.swapRemove(turn);
+            continue;
+        }
+        const duration = playback.frames[next].duration;
+        const on_time = due.addDuration(duration);
+        // A picture later than its frame's time goes on from now.
+        playback.due = if (on_time.nanoseconds > now.nanoseconds) on_time else now.addDuration(duration);
+        turn += 1;
+    }
+}
+
+/// What `findShown` found of a picture.
+const Showing = enum {
+    /// No record of the segments that drew it draws it any more.
+    unnamed,
+    /// Records draw it, and none shows in the window.
+    hidden,
+    shown,
+};
+
+/// Looks through the segments that drew `picture` for the records that draw
+/// it, adds to the damage of `target` where each shows, and forgets a
+/// segment that holds none.
+fn findShown(picture: *const Picture, playback: *Playback, atlas: *const Atlas, target: *scene.Scene) Showing {
+    var showing: Showing = .unnamed;
+    var listed: usize = 0;
+    while (listed < playback.segments.items.len) {
+        const segment = playback.segments.items[listed];
+        var is_named = false;
+        const records: []const scene.Record = if (segment < target.segments.items.len) target.segments.items[segment].records.items else &.{};
+        for (records, 0..) |record, n| {
+            if (record.kind != .image or !isOf(picture, atlas, record)) continue;
+            is_named = true;
+            if (!target.has_damage or segment >= target.drawn.items.len) {
+                showing = .shown;
+                break;
+            }
+            const rect = scene.shownRecord(target, segment, @intCast(n));
+            if (!(rect.w > 0 and rect.h > 0)) continue;
+            target.damageRect(rect);
+            showing = .shown;
+        }
+        if (!is_named) {
+            _ = playback.segments.swapRemove(listed);
+            continue;
+        }
+        if (showing == .unnamed) showing = .hidden;
+        listed += 1;
+    }
+    return showing;
+}
+
+/// Whether `record`, an image record, draws texels of `picture`: its source
+/// lies in a cell that a level of the picture has in `atlas`.
+fn isOf(picture: *const Picture, atlas: *const Atlas, record: scene.Record) bool {
+    if (picture.is_resident and picture.atlas_generation == atlas.generation and holds(picture.tiles, record)) return true;
+    for (picture.mips.items) |mip| {
+        if (mip.is_resident and mip.atlas_generation == atlas.generation and holds(mip.tiles, record)) return true;
+    }
+    return false;
+}
+
+fn holds(tiles: []const Atlas.ImageCell, record: scene.Record) bool {
+    const x: u32 = record.a[0];
+    const y: u32 = record.a[1];
+    const w: u32 = record.a[2];
+    const h: u32 = record.a[3];
+    for (tiles) |cell| {
+        if (cell.page != record.page) continue;
+        if (x >= cell.rect.x and y >= cell.rect.y and x + w <= @as(u32, cell.rect.x) + cell.rect.w and y + h <= @as(u32, cell.rect.y) + cell.rect.h) return true;
+    }
+    return false;
+}
+
+/// Makes `picture` hold frame `frame`: its own texels, and those of each of
+/// its levels, of which it makes the ones this frame has not shown at yet
+/// from the level before.
+fn showFrame(picture: *Picture, playback: *Playback, frame: u32) void {
+    playback.frame = frame;
+    picture.pixels = playback.frames[frame].pixels;
+    var from = picture.pixels;
+    var from_width = picture.width;
+    var from_height = picture.height;
+    for (picture.mips.items, playback.levels.items) |*mip, level| {
+        const pixels = level.of(frame);
+        if (!level.is_made[frame]) {
+            halve(from, from_width, from_height, pixels, mip.width, mip.height);
+            level.is_made[frame] = true;
+        }
+        mip.pixels = pixels;
+        from = pixels;
+        from_width = mip.width;
+        from_height = mip.height;
+    }
+}
+
+/// Makes room in `target` for the uploads of every level of `picture` that
+/// is in `atlas`.
+fn reserveUploads(gpa: Allocator, picture: *const Picture, atlas: *const Atlas, target: *scene.Scene) Allocator.Error!void {
+    var cells: usize = 0;
+    var bytes: usize = 0;
+    if (picture.is_resident and picture.atlas_generation == atlas.generation) {
+        cells += picture.tiles.len;
+        bytes += @as(usize, picture.width) * picture.height * 4;
+    }
+    for (picture.mips.items) |mip| {
+        if (!(mip.is_resident and mip.atlas_generation == atlas.generation)) continue;
+        cells += mip.tiles.len;
+        bytes += @as(usize, mip.width) * mip.height * 4;
+    }
+    try target.uploads.ensureUnusedCapacity(gpa, cells);
+    try target.upload_bytes.ensureUnusedCapacity(gpa, bytes);
+}
+
+/// Appends to `target` an upload of the texels `picture` holds now over
+/// each cell that a level of it has in `atlas`. `reserveUploads` made the
+/// room.
+fn replaceResident(picture: *const Picture, atlas: *const Atlas, target: *scene.Scene) void {
+    if (picture.is_resident and picture.atlas_generation == atlas.generation) replaceTiles(picture.width, picture.height, picture.pixels, picture.tiles, target);
+    for (picture.mips.items) |mip| {
+        if (mip.is_resident and mip.atlas_generation == atlas.generation) replaceTiles(mip.width, mip.height, mip.pixels, mip.tiles, target);
+    }
+}
+
+/// Appends to `target` an upload of each tile of `pixels`, a picture
+/// `width` by `height` texels, over its cell of `tiles`. The clear border
+/// around each cell stays as the first upload left it.
+fn replaceTiles(width: u32, height: u32, pixels: []const u8, tiles: []const Atlas.ImageCell, target: *scene.Scene) void {
+    const columns, const rows = tileCountsOf(width, height);
+    const stride = @as(usize, width) * 4;
+    for (0..rows) |row| for (0..columns) |column| {
+        const cell = tiles[row * columns + column];
+        const from = pixels[row * tile_size * stride + column * tile_size * 4 ..];
+        const row_bytes = @as(usize, cell.rect.w) * 4;
+        const start = target.upload_bytes.items.len;
+        const uploaded = target.upload_bytes.addManyAsSliceAssumeCapacity(row_bytes * cell.rect.h);
+        if (row_bytes == stride) {
+            @memcpy(uploaded, from[0..uploaded.len]);
+        } else for (0..cell.rect.h) |y| {
+            @memcpy(uploaded[y * row_bytes ..][0..row_bytes], from[y * stride ..][0..row_bytes]);
+        }
+        target.uploads.appendAssumeCapacity(.{ .format = .rgba8, .page = cell.page, .rect = cell.rect, .start = @intCast(start) });
+    };
+}
+
 /// Level `index` of `picture`, past its own texels, made from the level
 /// before it, and each before that, the first time it is asked for.
 fn makeMip(gpa: Allocator, picture: *Picture, index: u8) Allocator.Error!*Mip {
@@ -634,10 +963,20 @@ fn makeMip(gpa: Allocator, picture: *Picture, index: u8) Allocator.Error!*Mip {
             .{ picture.mips.items[n - 1].width, picture.mips.items[n - 1].height, picture.mips.items[n - 1].pixels };
         const width = @max((from_width + 1) / 2, 1);
         const height = @max((from_height + 1) / 2, 1);
-        const pixels = try gpa.alloc(u8, @as(usize, width) * height * 4);
-        errdefer gpa.free(pixels);
         const columns, const rows = tileCountsOf(width, height);
         const tiles = try gpa.alloc(Atlas.ImageCell, @as(usize, columns) * rows);
+        errdefer gpa.free(tiles);
+        if (picture.playback) |playback| {
+            // The level of every frame, of which this makes the frame that
+            // shows, and `showFrame` each other one when it first shows.
+            const level = try playback.addLevel(gpa, @as(usize, width) * height);
+            const pixels = level.of(playback.frame);
+            halve(from, from_width, from_height, pixels, width, height);
+            level.is_made[playback.frame] = true;
+            picture.mips.appendAssumeCapacity(.{ .width = width, .height = height, .pixels = pixels, .tiles = tiles, .is_borrowed = true });
+            continue;
+        }
+        const pixels = try gpa.alloc(u8, @as(usize, width) * height * 4);
         halve(from, from_width, from_height, pixels, width, height);
         picture.mips.appendAssumeCapacity(.{ .width = width, .height = height, .pixels = pixels, .tiles = tiles });
     }
@@ -741,6 +1080,7 @@ fn finish(gpa: Allocator, slot: *Picture, picture: image.Image) Allocator.Error!
     const columns = std.math.divCeil(u32, picture.width, tile_size) catch unreachable;
     const rows = std.math.divCeil(u32, picture.height, tile_size) catch unreachable;
     slot.tiles = try gpa.realloc(slot.tiles, @as(usize, columns) * rows);
+    if (picture.animation) |animation| slot.playback = try Playback.create(gpa, animation);
     slot.width = picture.width;
     slot.height = picture.height;
     slot.pixels = picture.pixels;

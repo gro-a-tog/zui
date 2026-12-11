@@ -1384,7 +1384,12 @@ fn appendIcon(ui: *Ui, drawn: Icon, look: style.Icon) Allocator.Error!void {
 /// and a frame after that uploads nothing. A picture larger than an atlas
 /// page draws as tiles. The element always has a decor, which holds the
 /// picture, and the picture draws over the element's background and
-/// border, cut to its content box. Its corners are not rounded.
+/// border, cut to its content box and to the element's rounded corners.
+///
+/// An animated picture plays from its first paint on, with no call, and
+/// its frames run no body: the window moves it on, on its clock, while the
+/// picture shows and the platform takes frames, as `image.Store` says. With
+/// `look.is_still` it shows its first frame and stays on it.
 pub fn image(ui: *Ui, source: images.Source, box: style.Box, look: images.Look) images.Shown {
     if (ui.err != null) return .loading;
     return ui.appendImage(source, box, look) catch |err| {
@@ -1413,6 +1418,7 @@ fn appendImage(ui: *Ui, source: images.Source, box: style.Box, look: images.Look
         .failed, .removed => return .failed,
         .ready => {},
     }
+    const shown = if (look.is_still and picture.playback != null and ui.mode == .render) try store.stillOf(core.gpa, index) else index;
     const sized = imageBox(box, @floatFromInt(picture.width), @floatFromInt(picture.height));
     ui.is_replaced = true;
     const appended = ui.append(.box, sized, 0);
@@ -1423,7 +1429,7 @@ fn appendImage(ui: *Ui, source: images.Source, box: style.Box, look: images.Look
         if (!sized.hasDecor()) try ui.appendDecor(.init(element.index, sized));
         const decors = ui.tape.decors.items;
         decors[decors.len - 1].image = .{
-            .picture = index,
+            .picture = shown,
             .fit = look.fit,
             .position = look.position,
             .tint = look.tint,

@@ -39,6 +39,10 @@ pub const Look = struct {
     position: Position = .center,
     /// Multiplies every texel, so that white leaves the picture as it is.
     tint: geometry.Color = .rgb(0xffffff),
+    /// Whether an animated picture shows its first frame and stays on it,
+    /// for an app whose user stops animations. An animated picture plays
+    /// otherwise, with no call, as `Store` says.
+    is_still: bool = false,
 };
 
 /// What `Ui.image` did.
@@ -57,14 +61,55 @@ pub const Shown = enum {
 pub const Image = struct {
     width: u32,
     height: u32,
-    /// Row by row, RGBA8 with straight alpha.
+    /// Row by row, RGBA8 with straight alpha. An animated image's first
+    /// frame, which `animation` holds too.
     pixels: []u8,
+    /// The frames of an animated image, or null for a still one, which
+    /// holds nothing past its pixels.
+    animation: ?Animation = null,
 
     pub fn deinit(image: *Image, gpa: Allocator) void {
-        gpa.free(image.pixels);
+        if (image.animation) |*animation| animation.deinit(gpa) else gpa.free(image.pixels);
         image.* = undefined;
     }
 };
+
+/// The frames of an animated image and how often they play.
+pub const Animation = struct {
+    /// Every frame in the order it shows, two or more, each as large as the
+    /// image. The first frame's pixels are the image's `pixels`.
+    frames: []Frame,
+    /// How many times the frames play in all before the last one stays, or
+    /// null for without end.
+    plays: ?u32,
+
+    pub fn deinit(animation: *Animation, gpa: Allocator) void {
+        for (animation.frames) |frame| gpa.free(frame.pixels);
+        gpa.free(animation.frames);
+        animation.* = undefined;
+    }
+};
+
+/// One frame of an animated image.
+pub const Frame = struct {
+    /// Row by row, RGBA8 with straight alpha, the whole image as it shows
+    /// during this frame.
+    pixels: []u8,
+    /// How long the frame shows before the next one, never under
+    /// `min_frame_duration`.
+    duration: Io.Duration,
+};
+
+/// The shortest time a frame shows. A file that asks for less, which a GIF
+/// with a delay of zero or of one hundredth of a second does, shows the
+/// frame for `short_frame_duration`, as WebKitGTK and Firefox play it
+/// (`ScalableImageDecoder::frameDurationAtIndex` of WebKit's
+/// `Source/WebCore/platform/image-decoders/ScalableImageDecoder.cpp`).
+pub const min_frame_duration: Io.Duration = .fromMilliseconds(11);
+
+/// How long a frame shows whose file asks for less than
+/// `min_frame_duration`.
+pub const short_frame_duration: Io.Duration = .fromMilliseconds(100);
 
 pub const DecodeError = error{
     /// The bytes are in no format the decoders know, or they use a part of
@@ -78,7 +123,10 @@ pub const DecodeError = error{
 /// they are in: BMP, farbfeld, GIF, IFF, JPEG, JPEG XL, PAM, PBM, PCX, PGM,
 /// PNG, PPM, QOI, Sun raster, SGI, TGA, TIFF, WebP or XBM.
 ///
-/// An animated image decodes to its first frame.
+/// An animated GIF, WebP, JPEG XL or PAM decodes to every frame, each the
+/// whole image as it shows, with how long it shows and how often the frames
+/// play. An animated PNG decodes to its first frame, since the PNG decoder
+/// reads no other.
 ///
 /// The caller owns the result and frees it with `Image.deinit`.
 pub fn decode(gpa: Allocator, bytes: []const u8) DecodeError!Image {
@@ -96,7 +144,48 @@ pub fn decode(gpa: Allocator, bytes: []const u8) DecodeError!Image {
 
     const width = std.math.cast(u32, decoded.width) orelse return error.Unsupported;
     const height = std.math.cast(u32, decoded.height) orelse return error.Unsupported;
-    decoded.convert(gpa, .rgba32) catch |err| return switch (err) {
+    const texels = @as(u64, width) * height;
+    const sources = decoded.animation.frames.items;
+    if (sources.len < 2) {
+        const pixels = try takePixels(gpa, &decoded.pixels);
+        errdefer gpa.free(pixels);
+        if (pixels.len != texels * 4) return error.InvalidData;
+        return .{ .width = width, .height = height, .pixels = pixels };
+    }
+
+    const frames = try gpa.alloc(Frame, sources.len);
+    var made: usize = 0;
+    errdefer {
+        for (frames[0..made]) |frame| gpa.free(frame.pixels);
+        gpa.free(frames);
+    }
+    for (sources, frames, 0..) |*source, *frame, index| {
+        // zigimg's image and the first frame of its animation hold the same
+        // pixels, which the image frees.
+        const pixels = try takePixels(gpa, if (index == 0) &decoded.pixels else &source.pixels);
+        frame.* = .{ .pixels = pixels, .duration = durationOf(source.duration) };
+        made += 1;
+        if (pixels.len != texels * 4) return error.InvalidData;
+    }
+    const is_gif = std.mem.startsWith(u8, bytes, "GIF");
+    return .{
+        .width = width,
+        .height = height,
+        .pixels = frames[0].pixels,
+        .animation = .{ .frames = frames, .plays = playsOf(decoded.animation.loop_count, is_gif) },
+    };
+}
+
+/// The pixels of `storage` as RGBA8, which the caller owns: its own memory
+/// where it holds RGBA8, which it then no longer does, and a copy in that
+/// format otherwise.
+fn takePixels(gpa: Allocator, storage: *zigimg.color.PixelStorage) DecodeError![]u8 {
+    if (storage.* == .rgba32) {
+        const pixels = storage.rgba32;
+        storage.* = .invalid;
+        return std.mem.sliceAsBytes(pixels);
+    }
+    const converted = zigimg.PixelFormatConverter.convert(gpa, storage, .rgba32) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.Unsupported,
         error.NoConversionAvailable,
@@ -104,13 +193,37 @@ pub fn decode(gpa: Allocator, bytes: []const u8) DecodeError!Image {
         error.QuantizeError,
         => error.Unsupported,
     };
-    const pixels = decoded.pixels.rgba32;
-    if (pixels.len != @as(u64, width) * height) return error.InvalidData;
+    return std.mem.sliceAsBytes(converted.rgba32);
+}
 
-    // The result takes the pixels, and `decoded` keeps the other frames of
-    // an animation to free.
-    decoded.pixels = .invalid;
-    return .{ .width = width, .height = height, .pixels = std.mem.sliceAsBytes(pixels) };
+/// How long a frame shows that its file gives `seconds`, as
+/// `min_frame_duration` says, to the microsecond: zigimg hands over a
+/// count of hundredths or thousandths of a second as a 32-bit float, which
+/// is a little off the count.
+fn durationOf(seconds: f32) Io.Duration {
+    const shortest: f64 = @floatFromInt(@as(i64, @intCast(min_frame_duration.toMicroseconds())));
+    const longest: f64 = std.time.us_per_week;
+    const microseconds = @round(@as(f64, seconds) * std.time.us_per_s);
+    // Written so that a NaN, which compares false, plays as a short frame.
+    if (!(microseconds >= shortest)) return short_frame_duration;
+    // To 64 bits and no wider: the compiler's own x86_64 backend crashes on
+    // a float turned into the 96 bits of a duration.
+    const whole: i64 = @intFromFloat(@min(microseconds, longest));
+    return .fromMicroseconds(whole);
+}
+
+/// How many times the frames of a file play whose loop count zigimg read as
+/// `loop_count`, as WebKitGTK plays them. A GIF's count is how often it
+/// plays again after the first time, so one that gives a count plays once
+/// more than it, and one that gives none plays once
+/// (`GIFImageDecoder::repetitionCount` of WebKit's
+/// `Source/WebCore/platform/image-decoders/gif/GIFImageDecoder.cpp`). The
+/// count of another format is how often it plays in all.
+fn playsOf(loop_count: i32, is_gif: bool) ?u32 {
+    if (loop_count == zigimg.Image.AnimationLoopInfinite) return null;
+    const count: u32 = @intCast(@max(loop_count, 0));
+    if (is_gif) return count + 1;
+    return @max(count, 1);
 }
 
 /// Encodes pixels as a PNG file and returns its bytes. `rgba` holds `width`
@@ -220,8 +333,90 @@ test "decode reads a lossless WebP" {
     try expectDecoded(fixtures.webp, 3, 2, &pattern);
 }
 
-test "decode reads the first frame of an animated GIF" {
-    try expectDecoded(fixtures.gif, 3, 2, &opaque_pattern);
+test "decode reads every frame of an animated GIF, and how long each shows" {
+    var image = try decode(testing.allocator, fixtures.gif);
+    defer image.deinit(testing.allocator);
+    try testing.expectEqual(3, image.width);
+    try testing.expectEqual(2, image.height);
+    try testing.expectEqualSlices(u8, &opaque_pattern, image.pixels);
+    const animation = image.animation orelse return error.NotAnimated;
+    try testing.expectEqual(2, animation.frames.len);
+    try testing.expectEqual(image.pixels.ptr, animation.frames[0].pixels.ptr);
+    // The second frame is stripes of black and white.
+    try testing.expectEqual(image.pixels.len, animation.frames[1].pixels.len);
+    for (0..6) |texel| {
+        const pixel = animation.frames[1].pixels[texel * 4 ..][0..4];
+        try testing.expect(pixel[0] == pixel[1] and pixel[1] == pixel[2] and (pixel[0] == 0 or pixel[0] == 0xff));
+        try testing.expectEqual(0xff, pixel[3]);
+    }
+    // The first asks for no time, and the second for ten hundredths of a
+    // second.
+    try testing.expectEqual(short_frame_duration, animation.frames[0].duration);
+    try testing.expectEqual(Io.Duration.fromMilliseconds(100), animation.frames[1].duration);
+    // The file asks for no end.
+    try testing.expectEqual(null, animation.plays);
+}
+
+test "decode gives a frame that asks for under 11 ms a tenth of a second" {
+    var file = fixtures.gif.*;
+    // The delay of the second frame, in hundredths of a second.
+    const delay = file[std.mem.findLastLinear(u8, &file, "\x21\xf9\x04").? + 4 ..][0..2];
+    for ([_]struct { u16, i64 }{ .{ 0, 100 }, .{ 1, 100 }, .{ 2, 20 }, .{ 7, 70 }, .{ 250, 2500 } }) |entry| {
+        const hundredths, const milliseconds = entry;
+        std.mem.writeInt(u16, delay, hundredths, .little);
+        var image = try decode(testing.allocator, &file);
+        defer image.deinit(testing.allocator);
+        try testing.expectEqual(Io.Duration.fromMilliseconds(milliseconds), (image.animation orelse return error.NotAnimated).frames[1].duration);
+    }
+    try testing.expectEqual(Io.Duration.fromMilliseconds(100), durationOf(0.010));
+    try testing.expectEqual(Io.Duration.fromMilliseconds(11), durationOf(0.011));
+    try testing.expectEqual(short_frame_duration, durationOf(std.math.nan(f32)));
+    try testing.expectEqual(short_frame_duration, durationOf(-1));
+}
+
+test "decode counts how often a GIF plays as WebKitGTK does" {
+    var file = fixtures.gif.*;
+    // The count of the Netscape extension, after its name and its size.
+    const extension = std.mem.find(u8, &file, "NETSCAPE2.0").?;
+    const count = file[extension + 13 ..][0..2];
+    for ([_]struct { u16, ?u32 }{ .{ 0, null }, .{ 1, 2 }, .{ 5, 6 } }) |entry| {
+        const written, const plays = entry;
+        std.mem.writeInt(u16, count, written, .little);
+        var image = try decode(testing.allocator, &file);
+        defer image.deinit(testing.allocator);
+        try testing.expectEqual(plays, (image.animation orelse return error.NotAnimated).plays);
+    }
+    // A file with no such extension plays once.
+    var short: [fixtures.gif.len - 19]u8 = undefined;
+    @memcpy(short[0 .. extension - 3], file[0 .. extension - 3]);
+    @memcpy(short[extension - 3 ..], file[extension + 16 ..]);
+    var image = try decode(testing.allocator, &short);
+    defer image.deinit(testing.allocator);
+    try testing.expectEqual(1, (image.animation orelse return error.NotAnimated).plays);
+    // Any other format gives the times it plays in all.
+    try testing.expectEqual(null, playsOf(zigimg.Image.AnimationLoopInfinite, false));
+    try testing.expectEqual(3, playsOf(3, false));
+}
+
+test "decode of an animated GIF returns an error wherever memory runs out" {
+    const Check = struct {
+        fn run(gpa: Allocator, bytes: []const u8) !void {
+            var image = try decode(gpa, bytes);
+            image.deinit(gpa);
+        }
+    };
+    // zigimg at this commit leaks when an allocation fails inside its GIF
+    // decoder, so an arena takes what it leaves, and the test shows only
+    // that each failure comes back as an error.
+    var index: usize = 0;
+    var failed_in_decode = false;
+    while (true) : (index += 1) {
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = index });
+        var arena: std.heap.ArenaAllocator = .init(failing.allocator());
+        defer arena.deinit();
+        if (Check.run(arena.allocator(), fixtures.gif)) |_| break else |_| failed_in_decode = true;
+    }
+    try testing.expect(failed_in_decode);
 }
 
 test "decode reads a JPEG" {
@@ -420,6 +615,7 @@ const fixtures = struct {
 };
 
 test {
+    _ = @import("image/animated_test.zig");
     _ = @import("image/element.zig");
     _ = @import("image/test.zig");
 }
