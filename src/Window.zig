@@ -316,6 +316,8 @@ pub const Options = struct {
     has_damage: bool = false,
     /// A sheet in CSS that styles the window's elements at run time, over
     /// what each declares, as `setSheet` sets one. The window keeps a copy.
+    /// An error in it fails nothing: it is read as `setSheet` reads one,
+    /// and `sheetDiagnostics` says what was dropped.
     sheet: ?[]const u8 = null,
     /// What the app chooses over the desktop's preferences, every one of
     /// them, or null to follow the desktop's. `setPreferences` chooses some.
@@ -1158,11 +1160,26 @@ pub fn tapeOf(core: *Self, index: u32) *Tape {
 /// Styles the window from `source`, a sheet in CSS, or from no sheet when
 /// it is null, and marks what it restyled for the next frame to lay out and
 /// paint. The window keeps a copy. It restyles every view and runs no body,
-/// so it must not be called from a body that renders. A sheet that is not
-/// valid CSS changes nothing and fails with `error.ParseCss`, and
-/// `diagnostics` says why.
+/// so it must not be called from a body that renders.
+///
+/// The sheet is read as CSS Syntax Level 3 reads one, since a sheet may be
+/// newer than zui or hold a mistake: a declaration whose property zui does
+/// not know or whose value it cannot read is dropped alone, a rule whose
+/// selector is invalid and an at-rule zui does not know are dropped whole,
+/// the end of the sheet closes what it cuts off, and everything else
+/// styles the window. So only memory fails. `diagnostics` is given every
+/// error with what it dropped, as `sheetDiagnostics` returns them.
 pub fn setSheet(core: *Self, source: ?[]const u8, diagnostics: ?*cascade.Diagnostics) cascade.Styles.Error!void {
     try cascade.Styles.setSheet(core, source, diagnostics);
+}
+
+/// The errors of the window's sheet, each with what it dropped and where,
+/// and the window's copy of the sheet they are in: nothing for a sheet
+/// with no error and for no sheet. They stay until the window takes
+/// another sheet or is closed.
+pub fn sheetDiagnostics(core: *const Self) cascade.Diagnostics {
+    const styles = core.styles orelse return .{};
+    return styles.rules.sheet.diagnose();
 }
 
 /// Finds the view of type `V` that the slot with `key` mounted the last time
@@ -2166,8 +2183,10 @@ pub fn Window(comptime Backend: type) type {
 
         /// Styles the window from `source`, a sheet in CSS, from the next
         /// frame on, as `Options.sheet` does, or from no sheet when it is
-        /// null. The next frame restyles every view and runs no body. A
-        /// sheet that is not valid CSS changes nothing.
+        /// null. The next frame restyles every view and runs no body. An
+        /// error in the sheet drops what CSS drops for it and fails
+        /// nothing, and `diagnostics` is given each one, as the core's
+        /// `setSheet` says. Only memory fails.
         pub fn setSheet(window: *@This(), source: ?[]const u8, diagnostics: ?*cascade.Diagnostics) cascade.Styles.Error!void {
             if (source != null and window.core.font_proportions == null) window.core.font_proportions = proportionsOf(&window.text, window.core.gpa, .{});
             try window.core.setSheet(source, diagnostics);

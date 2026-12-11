@@ -28,10 +28,10 @@ pub fn main(init: std.process.Init) !void {
     });
     const window = try app.openWindow(Ripples, .{}, .{ .title = "Ripple", .size = .{ .w = 640, .h = 480 } });
     var diagnostics: zui.css.Diagnostics = .{};
-    window.content.setSheet(@embedFile("ripple.css"), &diagnostics) catch |err| switch (err) {
-        error.ParseCss => std.process.fatal("examples/ripple.css: {f}", .{diagnostics}),
-        error.OutOfMemory => return err,
-    };
+    try window.content.setSheet(@embedFile("ripple.css"), &diagnostics);
+    // An error in the sheet drops what CSS drops for it, and the rest styles
+    // the window.
+    for (diagnostics.errors) |dropped| std.log.warn("examples/ripple.css:{f}", .{diagnostics.fmt(dropped)});
     try app.run();
 }
 

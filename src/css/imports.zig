@@ -22,6 +22,20 @@
 //! importing sheet's `@namespace` rules go before the imported text, as the
 //! grammar of a sheet asks.
 //!
+//! **Errors.** A window reads a sheet with the error recovery of CSS Syntax
+//! Level 3, and so does this. An at-rule CSS does not define and an
+//! `@import` that names no URL are dropped by the parser and end the head
+//! no more than whitespace does, so an import after one still loads. The
+//! end of a sheet ends an `@import` as a `;` does (section 5.5.2). And an
+//! imported sheet ends where its own text ends: what its end cuts off, a
+//! comment, a string, a url, a block, a function or a rule's prelude, is
+//! closed there by the text `writeClosing` gives, as the end of a sheet
+//! closes it (sections 4.3 and 5.5), and never takes in the importing
+//! sheet's rules after it. A rule the parser drops before an `@import`,
+//! such as a style rule with an invalid selector, still ends the head
+//! here, where CSS would load the import: only the parser knows a
+//! selector.
+//!
 //! `load` reads the sheets through `std.Io` at run time, relative to a
 //! directory, and `embed` in the compiler, through a namespace of the app
 //! that embeds each file, for `css.sheet`. An escape in an import's URL is
@@ -34,6 +48,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const parser = @import("parser.zig");
 const tokenizer = @import("tokenizer.zig");
 const Token = tokenizer.Token;
 const Tokenizer = tokenizer.Tokenizer;
@@ -137,10 +152,15 @@ pub const Head = struct {
                     if (std.ascii.eqlIgnoreCase(name, "namespace")) return head.take(start, end, .namespace);
                     if (std.ascii.eqlIgnoreCase(name, "layer")) return head.take(start, end, .text);
                     if (std.ascii.eqlIgnoreCase(name, "import")) {
-                        head.at = end;
                         var reading = prelude;
-                        return .{ .import = importOf(head.source, &reading) orelse return head.bodyFrom(start, before) };
+                        // An import that names no URL is dropped by the
+                        // parser, and the head goes on after it.
+                        const import = importOf(head.source, &reading) orelse return head.take(start, end, .text);
+                        head.at = end;
+                        return .{ .import = import };
                     }
+                    // So is a statement CSS does not define.
+                    if (parser.lookupAtRule(head.source[token.loc.start..token.loc.end]) == null) return head.take(start, end, .text);
                 }
                 return head.bodyFrom(start, before);
             },
@@ -159,15 +179,15 @@ pub const Head = struct {
         return .{ .body = .{ .start = start, .end = @intCast(head.source.len) } };
     }
 
-    /// Reads to the `;` that ends the rule whose name was just read, and
-    /// returns where the rule ends, or null when it has a block or the
-    /// sheet ends first.
+    /// Reads to the `;` that ends the rule whose name was just read, or to
+    /// the end of the sheet, which ends it too, and returns where the rule
+    /// ends, or null when it has a block.
     fn statementEnd(head: *Head) ?u32 {
         var depth: u32 = 0;
         while (true) {
             const token = head.tokens.next();
             switch (token.tag) {
-                .eof => return null,
+                .eof => return @intCast(head.source.len),
                 .function, .l_paren, .l_bracket => depth += 1,
                 .r_paren, .r_bracket => depth -|= 1,
                 .l_brace => if (depth == 0) return null else {
@@ -185,17 +205,26 @@ pub const Head = struct {
 /// it names no URL.
 fn importOf(source: [:0]const u8, tokens: *Tokenizer) ?Import {
     var first = nextSolid(tokens);
-    var import: Import = .{ .url = switch (first.tag) {
-        .string => source[first.loc.start + 1 .. first.loc.end - 1],
-        .url => std.mem.trim(u8, source[first.loc.start + 4 .. first.loc.end - 1], " \t\n\r\x0c"),
-        .function => url: {
-            if (!std.ascii.eqlIgnoreCase(source[first.loc.start .. first.loc.end - 1], "url")) return null;
-            const string = nextSolid(tokens);
-            if (string.tag != .string or nextSolid(tokens).tag != .r_paren) return null;
-            break :url source[string.loc.start + 1 .. string.loc.end - 1];
+    var import: Import = .{
+        .url = switch (first.tag) {
+            .string => stringText(source, first),
+            .url => url: {
+                const text = source[first.loc.start + 4 .. first.loc.end];
+                // The end of the sheet may stand where the `)` would.
+                const inner = if (std.mem.endsWith(u8, text, ")")) text[0 .. text.len - 1] else text;
+                break :url std.mem.trim(u8, inner, " \t\n\r\x0c");
+            },
+            .function => url: {
+                if (!std.ascii.eqlIgnoreCase(source[first.loc.start .. first.loc.end - 1], "url")) return null;
+                const string = nextSolid(tokens);
+                if (string.tag != .string) return null;
+                const close = nextSolid(tokens);
+                if (close.tag != .r_paren and close.tag != .eof) return null;
+                break :url stringText(source, string);
+            },
+            else => return null,
         },
-        else => return null,
-    } };
+    };
     first = nextSolid(tokens);
     if (first.tag == .ident and std.ascii.eqlIgnoreCase(first.loc.slice(source), "layer")) {
         import.layer = .anonymous;
@@ -221,6 +250,196 @@ fn importOf(source: [:0]const u8, tokens: *Tokenizer) ?Import {
         import.media = source[first.loc.start..last.loc.end];
     }
     return import;
+}
+
+/// What a string token holds between its quotes. The end of the sheet may
+/// stand where the closing quote would.
+fn stringText(source: [:0]const u8, token: Token) []const u8 {
+    const text = token.loc.slice(source);
+    const is_closed = text.len >= 2 and text[text.len - 1] == text[0] and trailingBackslashes(text[0 .. text.len - 1]) % 2 == 0;
+    return text[1 .. text.len - @intFromBool(is_closed)];
+}
+
+/// How many `\` end `text`.
+fn trailingBackslashes(text: []const u8) usize {
+    var count: usize = 0;
+    while (count < text.len and text[text.len - 1 - count] == '\\') count += 1;
+    return count;
+}
+
+/// Writes to `sink`, which has `write(bytes)`, the text that closes what
+/// the end of `source` cuts off, so that a sheet put inside another ends
+/// where its own text ends, as the end of a sheet closes each of them in
+/// CSS Syntax Level 3: a comment (section 4.3.2), a string (4.3.5), a url
+/// (4.3.6), an escape (4.3.7), each block and function left open,
+/// innermost first (5.5.4, 5.5.9 and 5.5.10), an at-rule's prelude, which
+/// ends as at a `;` (5.5.2), and a qualified rule's prelude, which takes an
+/// empty block, since nothing else ends one at the top of a sheet and CSS
+/// drops the rule (5.5.3). Nothing is written for a sheet that ends
+/// between two rules.
+///
+/// It walks the tokens as `Head` does, and each block by a call of its
+/// own, so that the calls returning at the end of the sheet write the
+/// closing brackets innermost first.
+pub fn writeClosing(source: [:0]const u8, sink: anytype) !void {
+    var walk: Walk = .{ .tokens = .init(source) };
+    var prelude: enum { none, at_rule, qualified } = .none;
+    // Whether the token the end cut off is closed, with the brackets
+    // around it.
+    var is_tail_written = false;
+    while (true) {
+        const token = walk.next();
+        const opens: ?u8 = switch (token.tag) {
+            .eof => break,
+            .whitespace, .cdo, .cdc => continue,
+            .at_keyword => {
+                if (prelude == .none) prelude = .at_rule;
+                continue;
+            },
+            .semicolon => {
+                // A `;` ends an at-rule, and is one more token of a
+                // qualified rule's prelude, which it may even start.
+                prelude = if (prelude == .at_rule) .none else .qualified;
+                continue;
+            },
+            .l_brace => '}',
+            .l_paren, .function => ')',
+            .l_bracket => ']',
+            else => null,
+        };
+        if (opens) |close| {
+            const is_cut = try walk.skipBlock(close, sink);
+            // A `{}` block ends the rule it belongs to.
+            if (close == '}') {
+                if (is_cut) return;
+                prelude = .none;
+                continue;
+            }
+            // Brackets the end cut off are closed, and the prelude they
+            // stand in is still to end.
+            if (is_cut) {
+                if (prelude == .none) prelude = .qualified;
+                is_tail_written = true;
+                break;
+            }
+        }
+        if (prelude == .none) prelude = .qualified;
+    }
+    if (!is_tail_written) try walk.writeTail(sink);
+    switch (prelude) {
+        .none => {},
+        .at_rule => try sink.write(";"),
+        .qualified => try sink.write("{}"),
+    }
+}
+
+/// A walk over the tokens of a sheet that knows which token the end of
+/// the sheet cut off.
+const Walk = struct {
+    tokens: Tokenizer,
+    /// The token before the end of the sheet, and the parse error it was
+    /// read with, if any.
+    last: ?Token = null,
+    last_problem: ?tokenizer.Problem = null,
+    /// The parse error the end of the sheet itself was read with: a
+    /// comment it cut off.
+    end_problem: ?tokenizer.Problem = null,
+
+    fn next(walk: *Walk) Token {
+        walk.tokens.problem = null;
+        const token = walk.tokens.next();
+        if (token.tag == .eof) {
+            walk.end_problem = walk.tokens.problem;
+        } else {
+            walk.last = token;
+            walk.last_problem = walk.tokens.problem;
+        }
+        return token;
+    }
+
+    /// Reads to the `close` of the block or function just opened. Returns
+    /// whether the sheet ended first, having written what closes it.
+    fn skipBlock(walk: *Walk, close: u8, sink: anytype) !bool {
+        while (true) {
+            const token = walk.next();
+            const opens: u8 = switch (token.tag) {
+                .eof => {
+                    try walk.writeTail(sink);
+                    try sink.write(&.{close});
+                    return true;
+                },
+                .r_brace => if (close == '}') return false else continue,
+                .r_paren => if (close == ')') return false else continue,
+                .r_bracket => if (close == ']') return false else continue,
+                .l_brace => '}',
+                .l_paren, .function => ')',
+                .l_bracket => ']',
+                else => continue,
+            };
+            if (try walk.skipBlock(opens, sink)) {
+                try sink.write(&.{close});
+                return true;
+            }
+        }
+    }
+
+    /// Writes what ends the token that the end of the sheet cut off.
+    fn writeTail(walk: *const Walk, sink: anytype) !void {
+        if (walk.end_problem != null) return sink.write("*/");
+        const token = walk.last orelse return;
+        if (walk.last_problem == null) return;
+        if (token.loc.end != walk.tokens.buffer.len) return;
+        const text = token.loc.slice(walk.tokens.buffer);
+        const is_escaping = trailingBackslashes(text) % 2 == 1;
+        switch (token.tag) {
+            .string => {
+                // A `\` before the end of the sheet holds nothing in a
+                // string, and a newline after it is a continuation.
+                if (is_escaping) try sink.write("\n");
+                try sink.write(text[0..1]);
+            },
+            .url, .bad_url => {
+                // A bad url may have ended at its `)`. A `)` after a `\`
+                // is an escaped one, which ends nothing.
+                const ends = std.mem.endsWith(u8, text, ")") and trailingBackslashes(text[0 .. text.len - 1]) % 2 == 0;
+                if (token.tag == .bad_url and ends) return;
+                if (is_escaping) try sink.write("FFFD ");
+                try sink.write(")");
+            },
+            // An escape that the end of the sheet cuts off is U+FFFD.
+            else => if (is_escaping) try sink.write("FFFD "),
+        }
+    }
+};
+
+/// What `writeClosing` writes for `source`, appended to `out`.
+pub fn appendClosing(gpa: Allocator, out: *std.ArrayList(u8), source: [:0]const u8) Allocator.Error!void {
+    const Sink = struct {
+        gpa: Allocator,
+        out: *std.ArrayList(u8),
+
+        pub fn write(sink: @This(), bytes: []const u8) Allocator.Error!void {
+            try sink.out.appendSlice(sink.gpa, bytes);
+        }
+    };
+    try writeClosing(source, Sink{ .gpa = gpa, .out = out });
+}
+
+/// What `writeClosing` writes for `source`, in the compiler.
+pub fn closingOf(comptime source: [:0]const u8) []const u8 {
+    comptime {
+        @setEvalBranchQuota(10_000 + 400 * source.len);
+        const Sink = struct {
+            text: []const u8 = "",
+
+            pub fn write(sink: *@This(), bytes: []const u8) error{}!void {
+                sink.text = sink.text ++ bytes;
+            }
+        };
+        var sink: Sink = .{};
+        writeClosing(source, &sink) catch unreachable;
+        return sink.text;
+    }
 }
 
 /// The next token that is no whitespace.
@@ -325,6 +544,8 @@ const Loader = struct {
             .charset, .namespace => {},
             .import => |import| try loader.writeImport(path, import),
         };
+        // An imported sheet ends where its own text ends.
+        if (is_imported) try appendClosing(gpa, &loader.out, source);
     }
 
     fn writeImport(loader: *Loader, importer: []const u8, import: Import) Allocator.Error!void {
@@ -405,6 +626,8 @@ fn embedIn(comptime Files: type, comptime path: []const u8, comptime source: [:0
                 out = out ++ embedIn(Files, imported, Files.embed(imported), true, outer ++ .{path}) ++ import.closing();
             },
         };
+        // An imported sheet ends where its own text ends.
+        if (is_imported) out = out ++ closingOf(source);
         return out;
     }
 }
@@ -524,4 +747,90 @@ test "embed puts the imported sheets in place in the compiler" {
     const text = comptime embed(Files, "app.css");
     try testing.expectEqualStrings("@layer parts {\n.card { margin: 2px }\n\n}\n\n.card { padding: 1px }\n", text);
     try testing.expectEqual(0, text[text.len]);
+}
+
+test writeClosing {
+    const cases = [_][2][:0]const u8{
+        // Between two rules nothing is open.
+        .{ "", "" },
+        .{ ".a { color: red }\n", "" },
+        .{ "@import 'a.css';", "" },
+        // Blocks and functions close innermost first.
+        .{ ".a { color: red", "}" },
+        .{ "@media print { .a { width: calc(1px + (2px", "))}}" },
+        .{ ".a[b", "]{}" },
+        .{ "@media (width > 1px", ");" },
+        // A prelude ends as its rule ends it.
+        .{ ".a", "{}" },
+        .{ "@import 'a.css'", ";" },
+        .{ "@media print", ";" },
+        .{ ".a {} }", "{}" },
+        // A token the end cuts off closes first.
+        .{ ".a {} /* b", "*/" },
+        .{ ".a { content: \"x", "\"}" },
+        .{ ".a { content: 'x\\", "\n'}" },
+        .{ ".a { background: url(x", ")}" },
+        .{ ".a { background: url(x\\", "FFFD )}" },
+        .{ ".a { background: url( x\\)", ")}" },
+        .{ ".a { background: url(x y)", "}" },
+        .{ ".a { background: url(x y\\)", ")}" },
+        .{ ".a\\", "FFFD {}" },
+        .{ "@import \"a.css", "\";" },
+    };
+    inline for (cases) |case| {
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(testing.allocator);
+        try appendClosing(testing.allocator, &out, case[0]);
+        try testing.expectEqualStrings(case[1], out.items);
+        try testing.expectEqualStrings(case[1], comptime closingOf(case[0]));
+    }
+}
+
+test "an imported sheet that its end cuts off ends where its text ends, at run time and in the compiler" {
+    const app = "@import \"cut.css\";\n@import \"string.css\" layer(x);\n.a { padding: 1px }\n";
+    const cut = ".b { color: red; .c { margin: calc(1px + 2px";
+    const string = ".d { content: \"x";
+    const expected = ".b { color: red; .c { margin: calc(1px + 2px)}}\n\n@layer x {\n.d { content: \"x\"}\n}\n\n.a { padding: 1px }\n";
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeFiles(tmp.dir, &.{ .{ "app.css", app }, .{ "cut.css", cut }, .{ "string.css", string } });
+    var diagnostics: Diagnostics = .{};
+    defer diagnostics.deinit(testing.allocator);
+    const text = try load(testing.allocator, testing.io, tmp.dir, "app.css", &diagnostics);
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings(expected, text);
+    try testing.expectEqual(0, diagnostics.failures.items.len);
+
+    const Files = struct {
+        pub fn embed(comptime path: []const u8) [:0]const u8 {
+            if (comptime std.mem.eql(u8, path, "app.css")) return app;
+            if (comptime std.mem.eql(u8, path, "cut.css")) return cut;
+            if (comptime std.mem.eql(u8, path, "string.css")) return string;
+            @compileError("no file " ++ path);
+        }
+    };
+    try testing.expectEqualStrings(expected, comptime embed(Files, "app.css"));
+}
+
+test "the head reads past a statement CSS drops, and an import the end of the sheet cuts off" {
+    // An at-rule no one defines and an import with no url are dropped by
+    // the parser and end no head, so the import after them loads.
+    const source = "@frob x;\n@import;\n@import \"one.css\";\n@import url(two.css";
+    var head: Head = .init(source);
+    var urls: [2][]const u8 = undefined;
+    var count: usize = 0;
+    var body: ?Token.Loc = null;
+    while (head.next()) |item| switch (item) {
+        .import => |import| {
+            urls[count] = import.url;
+            count += 1;
+        },
+        .body => |loc| body = loc,
+        .text, .charset, .namespace => {},
+    };
+    try testing.expectEqual(2, count);
+    try testing.expectEqualStrings("one.css", urls[0]);
+    try testing.expectEqualStrings("two.css", urls[1]);
+    if (body) |loc| try testing.expectEqualStrings("", loc.slice(source));
 }

@@ -246,7 +246,7 @@ test "F12 with Ctrl held is the window's, so the frame overlay's key leaves the 
     try testing.expect(fixture.session.is_picking);
 }
 
-test "a sheet file read again restyles with no body run, and one that does not parse keeps the last good sheet" {
+test "a sheet file read again restyles with no body run, and one with an error styles the window with what CSS keeps of it" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const io = testing.io;
@@ -278,11 +278,13 @@ test "a sheet file read again restyles with no body run, and one that does not p
     now = now.addDuration(SheetFile.interval);
     try fixture.session.poll(&fixture.driver.window, now);
     try fixture.frames();
-    // The window keeps the green of the last sheet that parsed, and the
-    // panel says where the error is.
-    try testing.expectEqual(0xff, paints[title.node].background.g);
-    try testing.expectEqual(3, fixture.session.sheet.?.failure.?.line());
-    if (!fixture.panelShows("app.css:3:3:")) {
+    // The window takes the blue of the sheet and drops the declaration it
+    // cannot read, and the panel says where the error is and what it cost.
+    try testing.expectEqual(0, paints[title.node].background.g);
+    try testing.expectEqual(0xff, paints[title.node].background.b);
+    try testing.expectEqual(1, fixture.session.sheet.?.errors.len);
+    try testing.expectEqual(page_runs, fixture.state.page_runs);
+    if (!fixture.panelShows("app.css:3:3:") or !fixture.panelShows("which drops the declaration")) {
         fixture.printPanel();
         return error.TestExpectedText;
     }

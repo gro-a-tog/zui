@@ -2863,15 +2863,18 @@ css/CSS2/syntax/at-rule-004.xht
 css/CSS2/syntax/at-rule-005.xht
 css/CSS2/syntax/at-rule-006.xht
 css/CSS2/syntax/at-rule-007.xht
+css/CSS2/syntax/at-rule-008.xht
 css/CSS2/syntax/at-rule-010.xht
 css/CSS2/syntax/at-rule-011.xht
 css/CSS2/syntax/at-rule-012.xht
+css/CSS2/syntax/at-rule-013.xht
 css/CSS2/syntax/at-rules-000.xht
 css/CSS2/syntax/at-rules-001.xht
 css/CSS2/syntax/at-rules-002.xht
 css/CSS2/syntax/at-rules-003.xht
 css/CSS2/syntax/at-rules-004.xht
 css/CSS2/syntax/bad-selector-001.xht
+css/CSS2/syntax/blocks-001.xht
 css/CSS2/syntax/blocks-002.xht
 css/CSS2/syntax/blocks-003.xht
 css/CSS2/syntax/blocks-004.xht
@@ -2927,6 +2930,8 @@ css/CSS2/syntax/eof-001.xht
 css/CSS2/syntax/eof-002.xht
 css/CSS2/syntax/eof-003.xht
 css/CSS2/syntax/eof-004.xht
+css/CSS2/syntax/eof-005.xht
+css/CSS2/syntax/eof-006.xht
 css/CSS2/syntax/eof-007.xht
 css/CSS2/syntax/escaped-ident-001.xht
 css/CSS2/syntax/escaped-ident-002.xht
@@ -3001,7 +3006,9 @@ css/CSS2/syntax/malformed-decl-006.xht
 css/CSS2/syntax/malformed-decl-007.xht
 css/CSS2/syntax/malformed-decl-008.xht
 css/CSS2/syntax/malformed-decl-block-001.xht
+css/CSS2/syntax/matching-brackets-001.xht
 css/CSS2/syntax/matching-brackets-002.xht
+css/CSS2/syntax/matching-brackets-003.xht
 css/CSS2/syntax/quoted-keywords-001.xht
 css/CSS2/syntax/quoted-keywords-002.xht
 css/CSS2/syntax/quoted-string-001.xht
@@ -3025,6 +3032,7 @@ css/CSS2/syntax/uri-011.xht
 css/CSS2/syntax/uri-012.xht
 css/CSS2/syntax/uri-014.xht
 css/CSS2/syntax/uri-017.xht
+css/CSS2/syntax/uri-018.xht
 css/CSS2/syntax/whitespace-001.xht
 css/CSS2/syntax/whitespace-002.xht
 css/CSS2/tables/border-collapse-005.html
@@ -4333,6 +4341,7 @@ css/css-conditional/at-supports-026.html
 css/css-conditional/at-supports-027.html
 css/css-conditional/at-supports-028.html
 css/css-conditional/at-supports-029.html
+css/css-conditional/at-supports-030.html
 css/css-conditional/at-supports-031.html
 css/css-conditional/at-supports-032.html
 css/css-conditional/at-supports-033.html
@@ -4400,6 +4409,7 @@ css/css-conditional/css-supports-031.xht
 css/css-conditional/css-supports-032.xht
 css/css-conditional/css-supports-033.xht
 css/css-conditional/css-supports-034.xht
+css/css-conditional/css-supports-035.xht
 css/css-conditional/css-supports-036.xht
 css/css-conditional/css-supports-037.xht
 css/css-conditional/css-supports-038.xht
@@ -6184,8 +6194,11 @@ css/css-multicol/overflow-unsplittable-003.html
 css/css-multicol/spanner-in-opacity.html
 css/css-multicol/subpixel-column-rule-width.tentative.html
 css/css-multicol/with-custom-layout-on-same-element.https.html
+css/css-namespaces/scope-001.xml
 css/css-namespaces/scope-002.xml
 css/css-namespaces/syntax-003.xml
+css/css-namespaces/syntax-004.xml
+css/css-namespaces/syntax-015.xml
 css/css-nesting/conditional-properties.html
 css/css-nesting/conditional-rules.html
 css/css-nesting/contextually-invalid-selectors-002.html
@@ -8752,6 +8765,7 @@ css/selectors/selectors-4/lang-025.html
 css/selectors/selectors-attr-many.html
 css/selectors/selectors-attr-white-space-001.html
 css/selectors/selectors-empty-001.xml
+css/selectors/selectors-namespace-001.xml
 css/selectors/text-emphasis-visited-inheritance.html
 css/selectors/text-fill-color-visited-inheritance.html
 css/selectors/text-stroke-color-visited-inheritance.html

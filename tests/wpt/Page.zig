@@ -10,6 +10,12 @@
 //! `@import` is put in its sheet's place, as `zui.css.imports` does,
 //! reading each imported file relative to the sheet that names it.
 //!
+//! The sheets go to zui as they are, errors and all, since zui reads a
+//! sheet with the error recovery of CSS Syntax Level 3. A browser parses
+//! each sheet of a page apart, so what the end of one sheet cuts off is
+//! closed there, with the text `zui.css.imports.appendClosing` gives, and
+//! does not take in the sheets after it.
+//!
 //! A `style` attribute becomes a rule of its own at the end of the sheet:
 //! the element carries the attribute `zui-wpt-style` with its node's index,
 //! and the rule `[zui-wpt-style="N"]:not(#-zui...)` holds the attribute's
@@ -28,7 +34,6 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const zui = @import("zui");
 const Document = @import("Document.zig");
-const recover = @import("recover.zig");
 const Fuzzy = @import("fuzzy.zig").Fuzzy;
 const Page = @This();
 
@@ -42,14 +47,15 @@ references: []const Reference,
 fuzzy: []const Fuzzy,
 /// Why zui cannot run the page, or null when it can.
 blocker: ?Blocker,
-/// The page's own sheets, then the rules of its `style` attributes, with
-/// what zui cannot read cut out.
+/// The page's own sheets, then the rules of its `style` attributes, as
+/// the page wrote them, each ended where its own text ends.
 sheet: [:0]const u8,
 /// The font files the sheet names in a `url()`, as paths from the root,
 /// which are also the names the sheet gives them.
 fonts: []const []const u8,
-/// What recovery cut out of the sheet, as `recover` reports it.
-drops: []const recover.Drop,
+/// How many of the page's sheets and `style` attributes the end cut off
+/// inside a comment, a string, a block or a rule, which was closed there.
+closed: u32,
 
 pub const Relation = enum { match, mismatch };
 
@@ -129,7 +135,7 @@ pub fn init(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, document: Do
         .blocker = loader.blocker,
         .sheet = loader.sheet,
         .fonts = loader.fonts.items,
-        .drops = loader.drops.items,
+        .closed = loader.closed,
     };
 }
 
@@ -151,11 +157,11 @@ const Loader = struct {
     references: std.ArrayList(Reference) = .empty,
     fuzzy: std.ArrayList(Fuzzy) = .empty,
     blocker: ?Blocker = null,
-    /// The sheets and attribute rules, before recovery.
+    /// The sheets and attribute rules.
     css: std.ArrayList(u8) = .empty,
     sheet: [:0]const u8 = "",
     fonts: std.ArrayList([]const u8) = .empty,
-    drops: std.ArrayList(recover.Drop) = .empty,
+    closed: u32 = 0,
 
     fn block(loader: *Loader, reason: Reason, detail: []const u8) void {
         if (loader.blocker == null) loader.blocker = .{ .reason = reason, .detail = detail };
@@ -181,31 +187,58 @@ const Loader = struct {
             if (document.attribute(node, "style")) |declarations| {
                 const start = style_rules.items.len;
                 try style_rules.print(loader.arena, "[" ++ style_attribute ++ "=\"{d}\"]:not(" ++ sixteen_ids ++ ") {{ ", .{node});
+                const contents = style_rules.items.len;
                 try loader.appendRewritten(&style_rules, std.Io.Dir.path.dirnamePosix(loader.path) orelse "", declarations);
-                try style_rules.appendSlice(loader.arena, " }\n");
-                try loader.recoverFrom(&style_rules, start);
+                style_rules.shrinkRetainingCapacity(contents + try loader.blockEnd(style_rules.items[contents..]));
+                // The end of the attribute closes the rule's block, and
+                // before it whatever the attribute left open.
+                try loader.closeFrom(&style_rules, start, "}");
+                try style_rules.append(loader.arena, '\n');
             }
         }
         try loader.css.appendSlice(loader.arena, style_rules.items);
-        // What a `media` attribute put around a sheet is recovered with
-        // the sheets together.
-        loader.sheet = recover.recover(loader.arena, loader.css.items, &loader.drops) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.TooManyErrors => "",
-        };
+        loader.sheet = try loader.arena.dupeSentinel(u8, loader.css.items, 0);
     }
 
-    /// Recovers what `out` holds from `start` on, one sheet, by itself, as
-    /// a browser parses each sheet of a page apart: a block that the end
-    /// of one sheet leaves open closes there, and does not take in the
-    /// sheets after it.
-    fn recoverFrom(loader: *Loader, out: *std.ArrayList(u8), start: usize) Allocator.Error!void {
-        const recovered = recover.recover(loader.arena, out.items[start..], &loader.drops) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.TooManyErrors => "",
-        };
-        out.shrinkRetainingCapacity(start);
-        try out.appendSlice(loader.arena, recovered);
+    /// Ends what `out` holds from `start` on, one sheet, where its text
+    /// ends, as a browser parses each sheet of a page apart: what the end
+    /// of one sheet cuts off closes there, as CSS Syntax Level 3 closes it,
+    /// and does not take in the sheets after it. `whole` is what closes
+    /// the text when its end cuts nothing off, and a text that takes more
+    /// counts as closed.
+    fn closeFrom(loader: *Loader, out: *std.ArrayList(u8), start: usize, whole: []const u8) Allocator.Error!void {
+        const text = try loader.arena.dupeSentinel(u8, out.items[start..], 0);
+        const before = out.items.len;
+        try zui.css.imports.appendClosing(loader.arena, out, text);
+        if (!std.mem.eql(u8, out.items[before..], whole)) loader.closed += 1;
+    }
+
+    /// Where `declarations`, the text of a `style` attribute, ends as a
+    /// block's contents: at its first `}` that closes nothing in it, where
+    /// CSS Syntax Level 3 stops reading a block's contents (sections 5.4.5
+    /// and 5.5.5), or at its end. In the rule the loader makes of the
+    /// attribute, that `}` would close the rule's block and leave the rest
+    /// to the sheet.
+    fn blockEnd(loader: *Loader, declarations: []const u8) Allocator.Error!usize {
+        const source = try loader.arena.dupeSentinel(u8, declarations, 0);
+        var open: std.ArrayList(u8) = .empty;
+        var tokens: zui.css.tokenizer.Tokenizer = .init(source);
+        while (true) {
+            const token = tokens.next();
+            const top: u8 = if (open.items.len == 0) 0 else open.items[open.items.len - 1];
+            switch (token.tag) {
+                .eof => return declarations.len,
+                .l_brace => try open.append(loader.arena, '}'),
+                .l_paren, .function => try open.append(loader.arena, ')'),
+                .l_bracket => try open.append(loader.arena, ']'),
+                .r_paren => if (top == ')') open.shrinkRetainingCapacity(open.items.len - 1),
+                .r_bracket => if (top == ']') open.shrinkRetainingCapacity(open.items.len - 1),
+                .r_brace => if (top == '}') {
+                    open.shrinkRetainingCapacity(open.items.len - 1);
+                } else if (top == 0) return token.loc.start,
+                else => {},
+            }
+        }
     }
 
     fn loadElement(loader: *Loader, node: Document.Index) InitError!void {
@@ -248,7 +281,7 @@ const Loader = struct {
                 .kept => {},
                 .missing, .remote => |what| loader.block(.resource, what),
             }
-            try loader.recoverFrom(&loader.css, start);
+            try loader.closeFrom(&loader.css, start, "");
             try loader.closeMedia(media);
             return;
         }
@@ -261,7 +294,7 @@ const Loader = struct {
             try loader.openMedia(media);
             const start = loader.css.items.len;
             try loader.appendSheet(dir, text.items, 0);
-            try loader.recoverFrom(&loader.css, start);
+            try loader.closeFrom(&loader.css, start, "");
             try loader.closeMedia(media);
         }
     }

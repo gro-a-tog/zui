@@ -723,7 +723,9 @@ fn checkReads(styles: *const Styles, core: *Core, row: u32, groups: []const inhe
     }
 }
 
-pub const Error = Allocator.Error || Sheet.Error;
+/// What giving a window a sheet fails with: memory alone, since a sheet
+/// is read with the error recovery of CSS Syntax Level 3.
+pub const Error = Allocator.Error;
 
 /// What restyling did.
 pub const Stats = struct {
@@ -756,8 +758,9 @@ pub const Stats = struct {
     followed: u64 = 0,
 };
 
-/// Creates the styles of a window from `source`. On `error.ParseCss`,
-/// `diagnostics` says why.
+/// Creates the styles of a window from `source`, which is read with error
+/// recovery as `Rules.init` reads it, and `diagnostics` says what was
+/// dropped.
 pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Error!*Styles {
     const styles = try gpa.create(Styles);
     errdefer gpa.destroy(styles);
@@ -817,8 +820,10 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
 }
 
 /// Styles `core` from `source`, or from no sheet when it is null, and marks
-/// what changed for the next frame to lay out. A sheet that does not parse
-/// changes nothing, and `diagnostics` says why. A new sheet restyles every
+/// what changed for the next frame to lay out. A sheet that holds an error
+/// loses the declaration or the rule that CSS drops for it and styles the
+/// window with the rest, and `diagnostics` says what was dropped, as
+/// `Rules.init` gives it. Only memory fails. A new sheet restyles every
 /// view and runs no body. What its elements show of a transition or an
 /// animation is put back to what they declared before it restyles them,
 /// and taken in after, so that a value the new sheet changes starts its
@@ -4482,15 +4487,64 @@ test "a new sheet restyles every view and runs no body" {
     try testing.expectEqual(null, window.core.styles);
 }
 
-test "a sheet that is not CSS changes nothing" {
+test "a sheet with errors styles the window with what CSS keeps of it, and says what it dropped" {
     var runs: u32 = 0;
     var window: TestWindow = try .init(testing.allocator, testing.io, Board, .{ .cards = 1, .runs = &runs }, .{ .sheet = ".card { padding: 2px }" });
     defer window.deinit();
     try window.frame();
     var diagnostics: Diagnostics = .{};
-    try testing.expectError(error.ParseCss, window.setSheet(".card { padding: 2px", &diagnostics));
+    // An unknown property, a selector no one defines, a value zui cannot
+    // read, and a block the end of the sheet cuts off.
+    try window.setSheet(".card { paddding: 9px; padding: 5px; padding: 1 2 3 4 5 }\n.card:frob { padding: 9px }\n.card { opacity: 0.5", &diagnostics);
     try window.frame();
-    try testing.expectEqual(geometry.Edges.all(2), firstStyle(&window, 1).padding);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(geometry.Edges.all(5), firstStyle(&window, 1).padding);
+    try testing.expectEqual(0.5, firstStyle(&window, 1).opacity);
+    const expected = [_]Diagnostics.Tag{ .unknown_property, .unmapped_value, .unknown_pseudo_class, .eof_in_block };
+    try testing.expectEqual(expected.len, diagnostics.errors.len);
+    for (expected, diagnostics.errors) |tag, err| try testing.expectEqual(tag, err.tag);
+    try testing.expectEqual(3, diagnostics.drops());
+    try testing.expectEqual(2, diagnostics.locationOf(diagnostics.errors[2].loc).line);
+
+    // A sheet with no error leaves nothing to say.
+    try window.setSheet(".card { padding: 3px }", &diagnostics);
+    try testing.expectEqual(0, diagnostics.errors.len);
+}
+
+test "a media query that holds a stray token matches nothing, and the others of its list still decide" {
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Board, .{ .cards = 1, .runs = &runs }, .{});
+    defer window.deinit();
+    var diagnostics: Diagnostics = .{};
+    // Media Queries Level 4, section 3.2: a query that is not one is
+    // `not all`, and the list holds when another of its queries does.
+    try window.setSheet("@media ), all { .card { padding: 5px } }\n@media ] { .card { opacity: 0.5 } }", &diagnostics);
+    try window.frame();
+    try testing.expectEqual(geometry.Edges.all(5), firstStyle(&window, 1).padding);
+    try testing.expectEqual(1, firstStyle(&window, 1).opacity);
+    try testing.expectEqual(0, diagnostics.drops());
+}
+
+test "a window takes every prefix of a sheet, draws a frame with it, and leaks nothing" {
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Board, .{ .cards = 2, .runs = &runs }, .{});
+    defer window.deinit();
+    try window.frame();
+    for (@import("../parser_test.zig").corpus) |whole| {
+        for (0..whole.len + 1) |len| {
+            var diagnostics: Diagnostics = .{};
+            // Each prefix styles a window that has no sheet. A sheet put
+            // in the place of another is another path, with a fault of its
+            // own that `.audit/probes/sheet-recovery/README.md` records.
+            try window.setSheet(null, null);
+            try window.setSheet(whole[0..len], &diagnostics);
+            try window.frame();
+            // The text the errors are in is the sheet with what its end
+            // cut off closed after it.
+            try testing.expect(diagnostics.source.len >= len);
+            for (diagnostics.errors) |err| try testing.expect(err.extent.end <= diagnostics.source.len);
+        }
+    }
 }
 
 test "a warm frame allocates nothing while a sheet styles the window" {

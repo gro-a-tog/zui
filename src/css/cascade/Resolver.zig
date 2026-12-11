@@ -391,7 +391,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, source: []cons
     };
     errdefer kept_sheet.deinit(gpa);
     const kept_compiled = try classes.compile(gpa, &kept_sheet);
-    resolver.kept.appendAssumeCapacity(.{ .source = copy, .sheet = kept_sheet, .compiled = kept_compiled });
+    resolver.kept.appendAssumeCapacity(.{ .sheet = kept_sheet, .compiled = kept_compiled });
     return .{ .value = valueOf(kept_compiled, contextual.property).? };
 }
 

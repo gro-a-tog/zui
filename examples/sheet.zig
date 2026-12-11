@@ -3,10 +3,15 @@
 //! quarter of a second it looks at when the file last changed, and when it
 //! did, it reads the file again and gives the window the new sheet, which
 //! restyles every view, lays out and paints what changed, and runs no body.
-//! A sheet that is not valid CSS is logged with its line and column, and the
-//! window keeps the sheet it had. The view declares only classes, ids and
+//! An error in the sheet drops the declaration or the rule that CSS drops for
+//! it, which is logged with its line and column, and the rest of the sheet
+//! styles the window. The view declares only classes, ids and
 //! texts, so everything the window shows past the texts' sizes comes from
 //! the sheet.
+//!
+//! With `ZUI_INSPECT=1` the inspector watches the file in the program's
+//! place, the file `ZUI_INSPECT_SHEET` names if it is set, and F12 opens
+//! its panel, which lists each error of the sheet with its line and column.
 //!
 //! With `--time <rounds> <a.css> <b.css>` it opens no window. It builds a
 //! window of 10,101 elements on the testing backend, a page of 100 views,
@@ -44,18 +49,26 @@ pub fn main(init: std.process.Init) !void {
         sheets,
     });
     const window = try app.openWindow(Page, .{}, .{ .title = "Styled at run time" });
+    // With ZUI_INSPECT set, an inspector watches the file in the program's
+    // place, and its panel lists what the sheet dropped.
+    const is_inspected = if (zui.inspect.requested(init.environ_map)) |requested| inspected: {
+        var options = requested;
+        if (options.sheet_path == null) options.sheet_path = path;
+        try app.inspect(window, options);
+        break :inspected true;
+    } else false;
     var watched: Watched = .{ .path = path };
     while (app.windows.items.len != 0) {
-        if (try watched.read(init.gpa, init.io)) |source| {
+        const changed = if (is_inspected) null else try watched.read(init.gpa, init.io);
+        if (changed) |source| {
             defer init.gpa.free(source);
             var diagnostics: zui.css.Diagnostics = .{};
-            if (window.content.setSheet(source, &diagnostics)) {
-                sheets += 1;
-                std.log.info("read {s}, after {d} frames and {d} bodies rendered", .{ path, app.stats.frames, app.stats.views_rendered });
-            } else |err| switch (err) {
-                error.ParseCss => std.log.err("{s}: {f}", .{ path, diagnostics }),
-                error.OutOfMemory => return err,
-            }
+            try window.content.setSheet(source, &diagnostics);
+            sheets += 1;
+            std.log.info("read {s}, after {d} frames and {d} bodies rendered", .{ path, app.stats.frames, app.stats.views_rendered });
+            // An error drops what CSS drops for it, and the rest of the
+            // sheet styles the window.
+            for (diagnostics.errors) |dropped| std.log.warn("{s}:{f}", .{ path, diagnostics.fmt(dropped) });
         }
         try app.poll(.{ .duration = .{ .raw = .fromMilliseconds(250), .clock = .awake } });
     }

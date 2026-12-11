@@ -1260,6 +1260,18 @@ pub fn sheet(comptime source: [:0]const u8) Compiled {
     return comptime compileIn(Sheet.parseComptime(source), .{});
 }
 
+/// Parses `source` and compiles its classes, in the compiler, as `sheet`
+/// does, but with the error recovery of CSS Syntax Level 3, for a sheet
+/// the program's author did not write, such as a theme taken from
+/// elsewhere. No error fails the build: an error drops the declaration or
+/// the rule that CSS drops for it, and the result's `sheet.errors` lists
+/// each one, which `sheet.diagnose()` formats, for the program to log, to
+/// test, or to refuse with `@compileError`. A declaration that parsed and
+/// that zui does not map is in `unmapped`, as `sheet` lists it.
+pub fn sheetRecovering(comptime source: [:0]const u8) Compiled {
+    return comptime compileIn(Sheet.parseComptimeClosed(source), .{});
+}
+
 /// Compiles the classes of `parsed_sheet` in the compiler, with the
 /// `@media` rules that `outcome` says hold read as if their rules stood in
 /// their place.
@@ -7127,6 +7139,24 @@ test "flex and its longhands set how an item grows and shrinks" {
     try expectReasons(app, &.{.value});
     try std.testing.expectEqualStrings("one", app.classes[2].name);
     try std.testing.expectEqual(1, app.classes[2].longhands.flex_grow);
+}
+
+test "a sheet compiled with recovery keeps what CSS keeps of it and lists each error, in the compiler" {
+    const compiled = comptime sheetRecovering(
+        \\.card { colour: red; gap: 4px }
+        \\.card:frob { gap: 9px }
+        \\@frob { .card { gap: 9px } }
+        \\.pill { gap: 2px
+    );
+    try std.testing.expectEqual(4, compiled.class("card").box.gap.?);
+    try std.testing.expectEqual(2, compiled.class("pill").box.gap.?);
+    const expected = [_]@import("Diagnostics.zig").Tag{ .unknown_property, .unknown_pseudo_class, .unknown_at_rule, .eof_in_block };
+    try std.testing.expectEqual(expected.len, compiled.sheet.errors.len);
+    for (expected, compiled.sheet.errors) |tag, err| try std.testing.expectEqual(tag, err.tag);
+    // A program reads the errors in the compiler, to refuse the sheet or
+    // to keep their text for a log.
+    const first = comptime std.fmt.comptimePrint("{f}", .{compiled.sheet.diagnose().fmt(compiled.sheet.errors[0])});
+    try std.testing.expectEqualStrings("1:9: 'colour' is not a property CSS defines, nor a descriptor of the at-rule around it, which drops the declaration", first);
 }
 
 test "what zui does not map stays in the sheet and is listed" {

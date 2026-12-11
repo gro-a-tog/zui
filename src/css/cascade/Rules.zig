@@ -78,6 +78,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const classes = @import("../classes.zig");
 const Diagnostics = @import("../Diagnostics.zig");
+const imports = @import("../imports.zig");
 const grid = @import("../../layout/grid.zig");
 const check = @import("../match/check.zig");
 const Core = @import("../../Window.zig");
@@ -100,8 +101,13 @@ const css_values = @import("../values.zig");
 const Token = tokenizer.Token;
 const Rules = @This();
 
-/// The sheet's text, which the window keeps a copy of.
-source: [:0]const u8,
+/// The sheet. Its `source` is the window's copy of the text, with what
+/// closes it after it when its end cut something off. Its `errors` are
+/// every error of the sheet, in its order: what the parse dropped, and
+/// each declaration of `skipped` whose property zui maps no field from or
+/// whose value it cannot read, which applies nothing, as CSS drops a
+/// declaration it does not know (CSS Syntax Level 3, section 8.1). Empty,
+/// and nothing allocated, for a sheet with none.
 sheet: Sheet,
 index: Index,
 /// For each entry of `index`, the ranks its declarations take, with their
@@ -254,17 +260,29 @@ pub const ContainerApplication = struct {
     contain: Tape.RareLayout.Contain = .none,
 };
 
-/// The sheet that `css.compile` read the values from, its text, and what
-/// it compiled.
+/// The sheet that `css.compile` read the values from, whose `source` is
+/// its text, which this owns, and what it compiled.
 pub const OneClass = struct {
-    source: [:0]const u8,
     sheet: Sheet,
     compiled: classes.Compiled,
 
+    /// Frees the lists of the sheet one by one, as `std.zig.Ast.deinit`
+    /// frees a tree's, and not with `Sheet.deinit`. `css.compile` reads
+    /// the sheet with the strict parse, which lists no error, so `errors`
+    /// holds nothing to free. A call of `Sheet.deinit` here frees it all
+    /// the same, and with that one more call LLVM inlined the restyle
+    /// another way, though no frame of the benchmark runs this: the sheet
+    /// scenes cost 0.1% more, or the gradients scene 107 instructions a
+    /// frame more when this was kept out of line
+    /// (`.audit/probes/sheet-recovery/README.md`).
     pub fn deinit(one: *OneClass, gpa: Allocator) void {
         one.compiled.deinit(gpa);
-        one.sheet.deinit(gpa);
-        gpa.free(one.source);
+        gpa.free(one.sheet.tokens);
+        gpa.free(one.sheet.rules);
+        gpa.free(one.sheet.declarations);
+        gpa.free(one.sheet.selectors);
+        gpa.free(one.sheet.source);
+        one.* = undefined;
     }
 };
 
@@ -678,14 +696,17 @@ pub const Skipped = struct {
 
 /// Parses `source`, files its rules and reads its declarations into
 /// `rules`, which must stay where it is until `deinit`. Keeps a copy of
-/// `source`. On `error.ParseCss`, `diagnostics` says why.
-pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) (Allocator.Error || Sheet.Error)!void {
-    const copy = try gpa.dupeSentinel(u8, source, 0);
+/// `source`. The sheet is read with the error recovery of CSS Syntax
+/// Level 3, so only memory fails it: what holds an error is dropped, the
+/// rest applies, and `diagnostics` is given the errors of `sheet` and the
+/// copy of the source they are in, which stay while `rules` does.
+pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Allocator.Error!void {
+    var copy = try gpa.dupeSentinel(u8, source, 0);
     errdefer gpa.free(copy);
-    var sheet = try Sheet.parse(gpa, copy, diagnostics);
+    var sheet = try Sheet.parseRecovering(gpa, copy);
     errdefer sheet.deinit(gpa);
+    if (sheet.isCutOff()) try close(gpa, &copy, &sheet);
     rules.* = .{
-        .source = copy,
         .sheet = sheet,
         .index = undefined,
         .ranks = &.{},
@@ -759,6 +780,10 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     errdefer gpa.free(rules.container_applications);
     rules.custom_applications = try builder.customs.toOwnedSlice(gpa);
     errdefer gpa.free(rules.custom_applications);
+    try listErrors(gpa, &rules.sheet, builder.skipped.items);
+    // An error after this frees the sheet by this copy of it.
+    sheet.errors = rules.sheet.errors;
+    if (diagnostics) |d| d.* = rules.sheet.diagnose();
     rules.skipped = try builder.skipped.toOwnedSlice(gpa);
     rules.has_pictures = hasPictures(rules.values, rules.contextual);
     for (rules.applications) |application| rules.sets.insert(application.property);
@@ -769,6 +794,75 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
+}
+
+/// Reads `sheet`, whose end cut something off, again with the text that
+/// closes it after `source`, which `imports.writeClosing` gives, as the
+/// end of a sheet closes each of them in CSS Syntax Level 3. The parts of
+/// zui that read the sheet's tokens then find each string, url, function
+/// and block whole. The errors stay those of the text as it was written,
+/// whose places the text after it does not move.
+fn close(gpa: Allocator, source: *[:0]u8, sheet: *Sheet) Allocator.Error!void {
+    @branchHint(.cold);
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    try text.appendSlice(gpa, source.*);
+    try imports.appendClosing(gpa, &text, source.*);
+    const closed_text = try gpa.dupeSentinel(u8, text.items, 0);
+    errdefer gpa.free(closed_text);
+    var closed = try Sheet.parseRecovering(gpa, closed_text);
+    std.mem.swap([]const Diagnostics.Error, &closed.errors, &sheet.errors);
+    sheet.deinit(gpa);
+    gpa.free(source.*);
+    source.* = closed_text;
+    sheet.* = closed;
+}
+
+/// Adds to the errors of `sheet`, which are those of the parse, one for
+/// each declaration of `skipped` that zui maps no field from or cannot
+/// read the value of, and keeps them in the sheet's order. A declaration
+/// that another part of zui reads from the sheet itself is no error.
+fn listErrors(gpa: Allocator, sheet: *Sheet, skipped: []const Skipped) Allocator.Error!void {
+    var count: usize = 0;
+    for (skipped) |one| count += @intFromBool(errorOf(sheet, one) != null);
+    if (count == 0) return;
+    const errors = try gpa.alloc(Diagnostics.Error, sheet.errors.len + count);
+    @memcpy(errors[0..sheet.errors.len], sheet.errors);
+    var len = sheet.errors.len;
+    for (skipped) |one| {
+        const err = errorOf(sheet, one) orelse continue;
+        errors[len] = err;
+        len += 1;
+    }
+    std.mem.sort(Diagnostics.Error, errors, {}, Diagnostics.Error.isBefore);
+    gpa.free(sheet.errors);
+    sheet.errors = errors;
+}
+
+/// The error a skipped declaration is, or null for one skipped for
+/// another reason than its property or its value.
+fn errorOf(sheet: *const Sheet, skipped: Skipped) ?Diagnostics.Error {
+    const declaration = sheet.declarations[skipped.declaration];
+    const tag: Diagnostics.Tag = switch (skipped.reason) {
+        .property => if (isReadElsewhere(declaration.property)) return null else .unmapped_property,
+        .value => .unmapped_value,
+        .context, .custom, .condition, .starting => return null,
+    };
+    const name = sheet.tokens[declaration.name].loc;
+    const end = if (declaration.value.len() == 0) name.end else sheet.tokens[declaration.value.end - 1].loc.end;
+    return .{ .tag = tag, .dropped = .declaration, .loc = name, .extent = .{ .start = name.start, .end = end } };
+}
+
+/// Whether another part of zui reads `property` from the sheet itself,
+/// though the cascade maps no field from it: the transitions and
+/// animations that `Motions` reads, the content and quotes that
+/// `Generated` reads, and the counters and markers that `Counters` reads.
+fn isReadElsewhere(property: properties.Name) bool {
+    const name = property.text() orelse return false;
+    for ([_][]const u8{ "transition", "animation", "counter-", "list-style" }) |prefix| {
+        if (std.mem.startsWith(u8, name, prefix)) return true;
+    }
+    return std.mem.eql(u8, name, "content") or std.mem.eql(u8, name, "quotes");
 }
 
 /// Marks the clamp of each important declaration of `line-clamp` in
@@ -1122,8 +1216,9 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     gpa.free(rules.test_nodes);
     rules.gates.deinit(gpa);
     rules.index.deinit(gpa);
+    const source = rules.sheet.source;
     rules.sheet.deinit(gpa);
-    gpa.free(rules.source);
+    gpa.free(source);
     rules.* = undefined;
 }
 
@@ -1812,7 +1907,7 @@ const Builder = struct {
         errdefer if (one_class) |*parsed| parsed.deinit(b.gpa);
         var compiled: ?classes.Compiled = if (one_class) |*parsed| try classes.compile(b.gpa, parsed) else null;
         if (one_class) |parsed| {
-            b.one_class = .{ .source = one_class_source, .sheet = parsed, .compiled = compiled.? };
+            b.one_class = .{ .sheet = parsed, .compiled = compiled.? };
             one_class_kept = true;
             compiled = b.one_class.?.compiled;
         }

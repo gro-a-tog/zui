@@ -6,12 +6,18 @@
 //! `parse` fills it at run time from an allocator, and `parseComptime` in
 //! the compiler, where a sheet is a constant. Both run the same parser
 //! twice, once to count and once to write, so it allocates nothing of its
-//! own. The shape follows `std.zig.Ast`: a source, flat lists, and indices
-//! into them, with `parse` and `deinit` as `Ast` has them.
+//! own. Both are strict: the first error fails them. `parseRecovering` and
+//! `parseComptimeRecovering` read a sheet whose author is not the
+//! program's as CSS Syntax Level 3 reads one, dropping the declaration or
+//! the rule that holds each error and reading on, and keep each error in
+//! `errors`. The shape follows `std.zig.Ast`: a source, flat lists, and
+//! indices into them, with `parse` and `deinit` and the `errors` of a tree
+//! that parsed with them, as `Ast` has them.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Diagnostics = @import("Diagnostics.zig");
+const imports = @import("imports.zig");
 const parser = @import("parser.zig");
 const properties = @import("properties.zig");
 const selector = @import("selector.zig");
@@ -27,6 +33,9 @@ rules: []const Rule,
 declarations: []const Declaration,
 /// The parts of every style rule's selector list.
 selectors: []const selector.Part,
+/// What a parse with recovery dropped and why, in the sheet's order. A
+/// strict parse leaves it empty, since its first error fails it.
+errors: []const Diagnostics.Error = &.{},
 
 pub const Error = error{ParseCss};
 
@@ -136,7 +145,8 @@ pub const AtRule = enum(u8) {
     vendor,
 };
 
-/// Parses `source`. On `error.ParseCss`, `diagnostics` says why.
+/// Parses `source` strictly: text that is not valid CSS fails with
+/// `error.ParseCss`, and `diagnostics` says why.
 pub fn parse(gpa: Allocator, source: [:0]const u8, diagnostics: ?*Diagnostics) (Allocator.Error || Error)!Sheet {
     var counts: parser.Storage = .{};
     try parser.parse(source, &counts, diagnostics);
@@ -158,12 +168,76 @@ pub fn parse(gpa: Allocator, source: [:0]const u8, diagnostics: ?*Diagnostics) (
     return .{ .source = source, .tokens = tokens, .rules = rules, .declarations = declarations, .selectors = parts };
 }
 
+/// Parses `source` with the error recovery of CSS Syntax Level 3, so
+/// that only memory fails it: each error drops the declaration, the rule
+/// or the at-rule the specification drops for it, the end of the sheet
+/// closes what it cuts off, and `errors` lists each one.
+pub fn parseRecovering(gpa: Allocator, source: [:0]const u8) Allocator.Error!Sheet {
+    var counts: parser.Storage = .{};
+    parser.parseRecovering(source, &counts);
+    const tokens = try gpa.alloc(Token, counts.tokens.len);
+    errdefer gpa.free(tokens);
+    const rules = try gpa.alloc(Rule, counts.rules.len);
+    errdefer gpa.free(rules);
+    const declarations = try gpa.alloc(Declaration, counts.declarations.len);
+    errdefer gpa.free(declarations);
+    const parts = try gpa.alloc(selector.Part, counts.selectors.len);
+    errdefer gpa.free(parts);
+    const errors = try gpa.alloc(Diagnostics.Error, counts.errors.len);
+    errdefer gpa.free(errors);
+    var storage: parser.Storage = .{
+        .tokens = .{ .items = tokens },
+        .rules = .{ .items = rules },
+        .declarations = .{ .items = declarations },
+        .selectors = .{ .items = parts },
+        .errors = .{ .items = errors },
+    };
+    parser.parseRecovering(source, &storage);
+    return .{ .source = source, .tokens = tokens, .rules = rules, .declarations = declarations, .selectors = parts, .errors = errors };
+}
+
 pub fn deinit(sheet: *Sheet, gpa: Allocator) void {
     gpa.free(sheet.tokens);
     gpa.free(sheet.rules);
     gpa.free(sheet.declarations);
     gpa.free(sheet.selectors);
+    gpa.free(sheet.errors);
     sheet.* = undefined;
+}
+
+/// Whether the end of the sheet cut off a comment, a string, a url, an
+/// escape, a block or a function, which a parse with recovery closed
+/// there and listed. The tokens of such a sheet end where the text ends,
+/// with no closing quote or bracket.
+pub fn isCutOff(sheet: *const Sheet) bool {
+    for (sheet.errors) |err| switch (err.tag) {
+        .unterminated_comment, .unterminated_string, .unterminated_url, .eof_in_escape, .eof_in_block => return true,
+        else => {},
+    };
+    return false;
+}
+
+/// Parses `source` in the compiler as `parseComptimeRecovering` does, and
+/// when its end cut something off, reads it with the text that closes it
+/// after it, which `imports.writeClosing` gives, so that every string,
+/// url, function and block the sheet keeps is whole for the code that
+/// reads its tokens. `errors` stays that of the text as written, and
+/// `source` holds the closing text after it.
+pub fn parseComptimeClosed(comptime source: [:0]const u8) Sheet {
+    comptime {
+        const written = parseComptimeRecovering(source);
+        if (!written.isCutOff()) return written;
+        const closed_text: [:0]const u8 = source ++ imports.closingOf(source);
+        var closed = parseComptimeRecovering(closed_text);
+        closed.errors = written.errors;
+        return closed;
+    }
+}
+
+/// The errors of a sheet read with recovery, with the text they are in,
+/// for `Diagnostics.fmt` to write each one.
+pub fn diagnose(sheet: *const Sheet) Diagnostics {
+    return .{ .source = sheet.source, .errors = sheet.errors };
 }
 
 /// Parses `source` in the compiler. A sheet that is not valid CSS is a
@@ -196,6 +270,45 @@ pub fn parseComptime(comptime source: [:0]const u8) Sheet {
             .rules = &final_rules,
             .declarations = &final_declarations,
             .selectors = &final_parts,
+        };
+    }
+}
+
+/// Parses `source` in the compiler with the error recovery of CSS Syntax
+/// Level 3, as `parseRecovering` does at run time, for a sheet that the
+/// program's author did not write. No error fails the build: `errors`
+/// lists each one, for the program to log, to test, or to refuse with
+/// `@compileError`.
+pub fn parseComptimeRecovering(comptime source: [:0]const u8) Sheet {
+    comptime {
+        @setEvalBranchQuota(400_000 + 4_000 * source.len);
+        var counts: parser.Storage = .{};
+        parser.parseRecovering(source, &counts);
+        var tokens: [counts.tokens.len]Token = undefined;
+        var rules: [counts.rules.len]Rule = undefined;
+        var declarations: [counts.declarations.len]Declaration = undefined;
+        var parts: [counts.selectors.len]selector.Part = undefined;
+        var errors: [counts.errors.len]Diagnostics.Error = undefined;
+        var storage: parser.Storage = .{
+            .tokens = .{ .items = &tokens },
+            .rules = .{ .items = &rules },
+            .declarations = .{ .items = &declarations },
+            .selectors = .{ .items = &parts },
+            .errors = .{ .items = &errors },
+        };
+        parser.parseRecovering(source, &storage);
+        const final_tokens = tokens;
+        const final_rules = rules;
+        const final_declarations = declarations;
+        const final_parts = parts;
+        const final_errors = errors;
+        return .{
+            .source = source,
+            .tokens = &final_tokens,
+            .rules = &final_rules,
+            .declarations = &final_declarations,
+            .selectors = &final_parts,
+            .errors = &final_errors,
         };
     }
 }
