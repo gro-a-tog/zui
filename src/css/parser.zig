@@ -680,14 +680,19 @@ const Parser = struct {
     }
 
     /// The `}` of a block. With recovery the end of the sheet closes the
-    /// block, section 5.5.4.
-    fn closeBlock(p: *Parser) Error!void {
+    /// block, section 5.5.4. Inline, since a call of its own cost a parse
+    /// of the benchmark's sheet about 570 instructions.
+    inline fn closeBlock(p: *Parser) Error!void {
         const token = try p.peek();
-        if (token.tag != .r_brace) {
-            if (!p.is_recovering) return p.fail(.eof_in_block, token.loc);
-            return p.noteEnd(token.loc);
-        }
+        if (token.tag != .r_brace) return p.endBlock(token);
         _ = try p.consume();
+    }
+
+    /// The end of the sheet where a block's `}` would stand.
+    fn endBlock(p: *Parser, token: Token) Error!void {
+        @branchHint(.cold);
+        if (!p.is_recovering) return p.fail(.eof_in_block, token.loc);
+        p.noteEnd(token.loc);
     }
 
     /// Checks the preludes whose grammar is short. Those of `@media`,
@@ -869,19 +874,17 @@ const Parser = struct {
             const in_declarations = context.allowsDeclarations();
             if (in_declarations) {
                 const m = p.mark();
-                if (p.declaration(owner)) |is_declaration| {
-                    if (is_declaration) continue;
-                    p.restore(m);
-                } else |_| {
+                const is_declaration = p.declaration(owner) catch {
                     // Section 5.5.5 reads what is no valid declaration
                     // again as a qualified rule that stops at a `;`, so
                     // a declaration CSS refuses costs its own tokens and
                     // nothing else of its block.
                     p.restore(m);
-                    const had_block = try p.dropQualifiedRule(p.startAt(token), true, true);
-                    if (had_block and context == .style) p.endRun(&own, &run_start);
+                    try p.dropItem(p.startAt(token), context, true, &own, &run_start);
                     continue;
-                }
+                };
+                if (is_declaration) continue;
+                p.restore(m);
             }
             const start = p.startAt(token);
             if (!context.allowsQualifiedRules()) {
@@ -890,23 +893,31 @@ const Parser = struct {
                 // a rule and dropped.
                 if (!p.is_recovering) return p.fail(.invalid_block_item, token.loc);
                 p.diagnostics.?.set(.invalid_block_item, token.loc);
-                _ = try p.dropQualifiedRule(start, true, true);
+                try p.dropItem(start, .declarations, true, &own, &run_start);
                 continue;
             }
             const own_before = own;
             p.closeRun(&own, run_start);
-            if (p.qualifiedRule(context)) |_| {
-                run_start = p.storage.declarations.len;
-            } else |_| {
+            p.qualifiedRule(context) catch {
                 // Going back to `start` undoes the run that was closed for
                 // the rule. Only a rule that had a block ends the run.
                 own = own_before;
-                const had_block = try p.dropQualifiedRule(start, true, in_declarations);
-                if (had_block and context == .style) p.endRun(&own, &run_start);
-            }
+                try p.dropItem(start, context, in_declarations, &own, &run_start);
+                continue;
+            };
+            run_start = p.storage.declarations.len;
         }
         p.closeRun(&own, run_start);
         return own.?;
+    }
+
+    /// Drops the item of a block that started at `start` and failed, as
+    /// `dropQualifiedRule` does, and ends the run of declarations before
+    /// it when it was a rule with a block in a style rule.
+    fn dropItem(p: *Parser, start: Start, context: Context, in_declarations: bool, own: *?Range, run_start: *u32) Error!void {
+        @branchHint(.cold);
+        const had_block = try p.dropQualifiedRule(start, true, in_declarations);
+        if (had_block and context == .style) p.endRun(own, run_start);
     }
 
     /// Ends a run of declarations at a rule that was dropped with its
