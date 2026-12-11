@@ -771,8 +771,9 @@ fn trimOf(system: anytype, gpa: Allocator, tape: *const Tape, index: u32, scale:
 /// last, of the element whose index ends in `owner`, which trims that
 /// edge: whether it is the first, or the last, text in flow inside that
 /// element, with no border and no padding between its line and the
-/// element's edge, which leave the trim no effect (css-inline-3 §5.3). A
-/// float and a box out of flow hold no line of the element's.
+/// element's edge, which leave the trim no effect (css-inline-3 §5.3), and
+/// no block in flow without a line between them. A float and a box out of
+/// flow hold no line of the element's.
 fn holdsEdgeLine(tape: *const Tape, index: u32, owner: u16, comptime edge: enum { first, last }) bool {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
@@ -807,6 +808,17 @@ fn holdsEdgeLine(tape: *const Tape, index: u32, owner: u16, comptime edge: enum 
         while (around != element) : (around = parents[around]) {
             const padding = layouts[around].padding;
             if ((if (edge == .first) padding.top else padding.bottom) != 0) return false;
+            // The first formatted line of a block is that of its first
+            // block-level child in flow (CSS 2.2 §5.12.1), and the last
+            // that of its last, so a block with no line before this one,
+            // or after it, leaves the element none to trim.
+            const parent = parents[around];
+            var c = if (edge == .first) parent + 1 else ends[around];
+            const stop = if (edge == .first) around else ends[parent];
+            while (c < stop) : (c = ends[c]) {
+                if (kinds[c] != .box or !inline_layout.isDisplayed(tape, c)) continue;
+                if (inline_layout.floatOf(tape, c) == .none and !inline_layout.isOutOfFlow(tape, c)) return false;
+            }
         }
         return true;
     }

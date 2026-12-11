@@ -2385,7 +2385,11 @@ pub const Builder = struct {
                 const opportunity = builder.opportunities[builder.next_opportunity];
                 builder.next_opportunity += 1;
                 // A line can end only where a glyph starts, or at the end.
-                if (opportunity.offset != offset) continue;
+                // A forced break before that still ends a line, at this
+                // glyph: a preserved line feed has no glyph, so the line
+                // between two of them holds none, and css-text-3 §3 makes
+                // each a forced break.
+                if (opportunity.offset != offset and !opportunity.mandatory) continue;
                 try shaped.breaks.append(gpa, .{
                     .glyph = glyph,
                     .x = builder.open_pen orelse builder.pen,
@@ -2956,6 +2960,14 @@ pub fn floatOf(tape: *const Tape, n: u32) style.Float {
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return .none;
     return rare_layouts[found].float;
+}
+
+/// Whether box `n` of `tape` makes a box, which one whose `display` is
+/// `none` does not (css-display-3 §2.5).
+pub fn isDisplayed(tape: *const Tape, n: u32) bool {
+    const rare_layouts = tape.rare_layouts.items;
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return true;
+    return rare_layouts[found].display != .none;
 }
 
 /// Whether element `n` of `tape` is a box out of flow, which its parent
@@ -4496,10 +4508,45 @@ test "text-box-trim cuts a block to the edges of its first and last lines that t
     try testing.expectEqual(208, glyphs[16].y);
 }
 
+/// A paragraph of two lines between two blocks that hold nothing, in an
+/// element that trims both edges.
+const TrimBlocked = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *TrimBlocked, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill });
+        defer ui.close(page);
+        const outer = ui.open(.{ .classes = comptime &.{.fromName("both")} });
+        defer ui.close(outer);
+        ui.close(ui.open(.{}));
+        {
+            const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("line")} }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("ab cd", .{});
+        }
+        ui.close(ui.open(.{}));
+    }
+};
+
+test "a block with no line before an element's first line, or after its last, leaves text-box-trim none to cut (css-inline-3 §5.3, CSS 2.2 §5.12.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, TrimBlocked, .{}, .{ .size = .{ .w = 400, .h = 400 }, .sheet =
+        \\.line { font-size: 16px; line-height: 32px; width: 24px }
+        \\.both { text-box-trim: trim-both }
+    });
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(4, glyphs.len);
+    // Both lines keep their 8 of leading above the glyphs and below.
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 24, .h = 64 }, rectsOf(&window)[3]);
+    try testing.expectEqual(8, glyphs[0].y);
+}
+
 /// A paragraph that ends in a line feed, which a sheet has keep its line
 /// feeds where `Props` names a class for it.
 const EndsInBreak = struct {
-    pub const Props = struct { is_styled: bool };
+    pub const Props = struct { is_styled: bool, text: []const u8 = "ab\ncd\n" };
 
     pub fn render(_: *EndsInBreak, ui: *Ui, props: Props) !void {
         const page = ui.open(.{ .width = .fill });
@@ -4507,7 +4554,7 @@ const EndsInBreak = struct {
         const p = ui.openParagraph(.{ .classes = if (props.is_styled) comptime &.{.fromName("kept")} else &.{} }, .{});
         defer ui.closeParagraph(p);
         ui.styleText(.{ .size = 16 });
-        ui.write("ab\ncd\n", .{});
+        ui.write(props.text, .{});
     }
 };
 
@@ -4522,6 +4569,20 @@ test "a forced break at the end of a sheet's paragraph ends its last line and st
     defer plain.deinit();
     try plain.frame();
     try testing.expectEqual(48, rectsOf(&plain)[1].h);
+}
+
+test "each of two forced breaks with no glyph between them ends a line (css-text-3 §3)" {
+    const sheet = ".kept { white-space: pre }";
+    // "ab", an empty line, and "cd".
+    var between: TestWindow = try .init(testing.allocator, testing.io, EndsInBreak, .{ .is_styled = true, .text = "ab\n\ncd" }, .{ .sheet = sheet });
+    defer between.deinit();
+    try between.frame();
+    try testing.expectEqual(48, rectsOf(&between)[1].h);
+    // Three lines that hold nothing but their break.
+    var alone: TestWindow = try .init(testing.allocator, testing.io, EndsInBreak, .{ .is_styled = true, .text = "\n\n\n" }, .{ .sheet = sheet });
+    defer alone.deinit();
+    try alone.frame();
+    try testing.expectEqual(48, rectsOf(&alone)[1].h);
 }
 
 /// Three list items whose markers stand inside them, a disc, a closed
