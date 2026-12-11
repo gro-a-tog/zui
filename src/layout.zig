@@ -1941,6 +1941,11 @@ fn Pass(
             };
             const joins = pass.blockJoins(n);
             var stack: block.Stack = .init(joins.top, .empty);
+            // Whether the margins that wait at the end are those of a box
+            // with clearance that they collapse through, which collapse
+            // with those of the boxes after it and never with the bottom
+            // margin of the box around it (CSS 2.2 section 8.3.1).
+            var ends_cleared = false;
             var c = n + 1;
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 const flexbox = columns.rareLayoutOf(c);
@@ -1980,10 +1985,16 @@ fn Pass(
                         is_cleared = true;
                     }
                 }
-                if (is_cleared) css_float.placeCleared(&stack, collapsing, columns.rect[c].h, at) else _ = stack.place(collapsing, columns.rect[c].h);
+                if (is_cleared) {
+                    css_float.placeCleared(&stack, collapsing, columns.rect[c].h, at);
+                    ends_cleared = collapsing.is_through;
+                } else {
+                    _ = stack.place(collapsing, columns.rect[c].h);
+                    if (!collapsing.is_through) ends_cleared = false;
+                }
                 floats.offsets.items[c] = at;
             }
-            return stack.finish(joins.bottom, .empty, joins.through).content;
+            return stack.finish(joins.bottom and !ends_cleared, .empty, joins.through).content;
         }
 
         /// Places float `c` of a container whose content box starts `top`
