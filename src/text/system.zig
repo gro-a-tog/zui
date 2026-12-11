@@ -994,19 +994,22 @@ pub fn System(comptime Stack: type) type {
             target: *scene.Scene,
             out: *std.ArrayList(scene.Record),
         ) Error!bool {
-            const room = out.unusedCapacitySlice();
-            assert(room.len >= glyphs.len);
+            assert(out.unusedCapacitySlice().len >= glyphs.len);
             const generation = system.atlas.generation;
-            const base: u32 = @intCast(out.items.len);
-            // The records go into the room and `out` takes them at the end,
-            // as `addManyAsSliceAssumeCapacity` hands out room: appending
-            // each one loaded the list's length and pointer again after
-            // every record it stored, 14 instructions a glyph.
-            var count: u32 = 0;
-            defer out.items.len += count;
+            // The records go into the list's room and `out` takes them at
+            // the end, as `addManyAsSliceAssumeCapacity` hands out room:
+            // appending each one loaded the list's length and pointer again
+            // after every record it stored, 14 instructions a glyph. They
+            // are counted from the list's start, as `allocatedSlice` gives
+            // it, so that where a record goes is what its glyph notes:
+            // counted from the room's start, each glyph loaded the length
+            // the list had and added it.
+            const records = out.allocatedSlice();
+            var end: u32 = @intCast(out.items.len);
+            defer out.items.len = end;
             const flags = system.coverageFlags();
             for (glyphs, pens, firsts) |shaped, pen, *first| {
-                first.* = base + count;
+                first.* = end;
                 const quarters = quartersOf(pen.x);
                 const glyph = try system.atlas.get(gpa, &system.stack, .{
                     .font = shaped.font,
@@ -1016,8 +1019,8 @@ pub fn System(comptime Stack: type) type {
                 }, target);
                 if (system.atlas.generation != generation) return false;
                 if (glyph.isEmpty()) continue;
-                room[count] = recordOf(glyph, quarters, pen.y + shaped.y, scale, flags);
-                count += 1;
+                records[end] = recordOf(glyph, quarters, pen.y + shaped.y, scale, flags);
+                end += 1;
             }
             return true;
         }
