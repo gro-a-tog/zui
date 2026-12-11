@@ -947,6 +947,9 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
         view.customs.clearRetainingCapacity();
         view.handed_customs = .empty;
     }
+    // So do the lists of the decors the sheet restyled, which the restyle
+    // below would compare with the new sheet's, item by item.
+    styles.forgetLists(core);
     styles.rules.deinit(gpa);
     styles.rules = next;
     // The index points at the sheet, which moved with the rest.
@@ -4054,6 +4057,36 @@ fn restoreAll(styles: *Styles, core: *Core) void {
     }
 }
 
+/// Empties the lists in the decor of every element the sheet restyled, for
+/// a window that takes another sheet: the layers of its background and its
+/// two lists of filters, which `Style.eqlDecor` compares by what they hold
+/// and which point into the sheet that is about to be freed. A decor whose
+/// lists the next sheet gives again then differs and is written with the
+/// next sheet's, so none keeps a list of the old one. What else a decor
+/// holds stays, since a transition of the next sheet starts from it. A
+/// view that lost a list is marked for layout, as `restoreAll` marks one,
+/// since the next sheet may give it none and so change nothing it sees.
+fn forgetLists(styles: *Styles, core: *Core) void {
+    const views = core.views.slice();
+    for (styles.views.items, 0..) |*view, row| {
+        if (view.renders == null or row >= views.len) continue;
+        // A view whose body ran since was declared anew and holds no style.
+        if (view.renders != views.items(.renders)[row]) continue;
+        const tape = &views.items(.tape)[row];
+        var had_any = false;
+        for (view.saved.items) |kept| {
+            const found = tape.decorOf(kept.node) orelse continue;
+            const effect = &tape.decors.items[found].effect;
+            if (effect.backgrounds.len == 0 and effect.filter.len == 0 and effect.backdrop_filter.len == 0) continue;
+            effect.backgrounds = &.{};
+            effect.filter = &.{};
+            effect.backdrop_filter = &.{};
+            had_any = true;
+        }
+        if (had_any) inherit.markLayout(core, @intCast(row));
+    }
+}
+
 /// Writes to `computed` the declarations of `rules` that match one
 /// element, applied over `declared`, what it declared itself, with
 /// `parent` as what its parent computed. `entries` are the entries of
@@ -4487,6 +4520,65 @@ test "a new sheet restyles every view and runs no body" {
     try testing.expectEqual(null, window.core.styles);
 }
 
+test "a sheet put in the place of another leaves no decor a list of the one it replaced" {
+    var runs: u32 = 0;
+    const first = ".card { filter: blur(2px) drop-shadow(0 0 1px red); backdrop-filter: blur(1px) }";
+    // An arena frees nothing before its end, so the lists of a replaced
+    // sheet still read as they were, and a decor that kept one shows by the
+    // list's address. Under an allocator that frees, reading one is a fault.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var window: TestWindow = try .init(arena.allocator(), testing.io, Board, .{ .cards = 2, .runs = &runs }, .{ .sheet = first });
+    defer window.deinit();
+    try window.frame();
+    const before = cardEffect(&window).?;
+    try testing.expectEqual(2, before.filter.len);
+
+    // The same lists from another sheet: the decor holds the new sheet's,
+    // which was read while the old one stood and so lies elsewhere.
+    try window.setSheet(first, null);
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    const again = cardEffect(&window).?;
+    try testing.expectEqual(2, again.filter.len);
+    try testing.expectEqual(1, again.backdrop_filter.len);
+    try testing.expect(again.filter.ptr != before.filter.ptr);
+    try testing.expect(again.backdrop_filter.ptr != before.backdrop_filter.ptr);
+
+    // Other lists, with layers of a background among them, and then none,
+    // which a sheet that names the class for something else gives.
+    try window.setSheet(".card { filter: blur(3px); background-image: linear-gradient(red, blue), linear-gradient(lime, navy) }", null);
+    try window.frame();
+    try testing.expectEqual(1, cardEffect(&window).?.filter.len);
+    try testing.expectEqual(0, cardEffect(&window).?.backdrop_filter.len);
+    try testing.expectEqual(2, cardEffect(&window).?.backgrounds.len);
+    try window.setSheet(".card { padding: 1px }", null);
+    try window.frame();
+    try testing.expectEqual(null, cardEffect(&window));
+    try testing.expectEqual(2, runs);
+}
+
+test "a sheet put in the place of another reads no list of the one it freed" {
+    // The allocator of the tests frees the old sheet, and its lists with
+    // it: comparing a decor with one of them read freed memory.
+    var runs: u32 = 0;
+    const sheet = ".card { filter: blur(2px) drop-shadow(0 0 1px red); backdrop-filter: blur(1px) }";
+    var window: TestWindow = try .init(testing.allocator, testing.io, Board, .{ .cards = 2, .runs = &runs }, .{ .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    try window.setSheet(sheet, null);
+    try window.frame();
+    try testing.expectEqual(2, cardEffect(&window).?.filter.len);
+    try testing.expectEqual(2, runs);
+}
+
+/// What the first card of a board paints beside its box, if anything.
+fn cardEffect(window: *const TestWindow) ?Tape.Effect {
+    const tape = &window.core.views.items(.tape)[1];
+    const found = tape.decorOf(0) orelse return null;
+    return tape.decors.items[found].effect;
+}
+
 test "a sheet with errors styles the window with what CSS keeps of it, and says what it dropped" {
     var runs: u32 = 0;
     var window: TestWindow = try .init(testing.allocator, testing.io, Board, .{ .cards = 1, .runs = &runs }, .{ .sheet = ".card { padding: 2px }" });
@@ -4533,10 +4625,7 @@ test "a window takes every prefix of a sheet, draws a frame with it, and leaks n
     for (@import("../parser_test.zig").corpus) |whole| {
         for (0..whole.len + 1) |len| {
             var diagnostics: Diagnostics = .{};
-            // Each prefix styles a window that has no sheet. A sheet put
-            // in the place of another is another path, with a fault of its
-            // own that `.audit/probes/sheet-recovery/README.md` records.
-            try window.setSheet(null, null);
+            // Each prefix takes the place of the one before it.
             try window.setSheet(whole[0..len], &diagnostics);
             try window.frame();
             // The text the errors are in is the sheet with what its end
