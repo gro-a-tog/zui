@@ -260,10 +260,9 @@ pub const ContainerApplication = struct {
     contain: Tape.RareLayout.Contain = .none,
 };
 
-/// The sheet that `css.compile` read the values from, its text, and what
-/// it compiled.
+/// The sheet that `css.compile` read the values from, whose `source` is
+/// its text, which this owns, and what it compiled.
 pub const OneClass = struct {
-    source: [:0]const u8,
     sheet: Sheet,
     compiled: classes.Compiled,
 
@@ -273,11 +272,15 @@ pub const OneClass = struct {
     /// inlining `Sheet.deinit` here and inlined this into the restyle
     /// instead, which then cost the benchmark's sheet scenes 0.1% more
     /// with no change to its own code
-    /// (`.audit/probes/sheet-recovery/README.md`).
+    /// (`.audit/probes/sheet-recovery/README.md`). `Sheet.deinit` is
+    /// inlined here as it was, since a call of it for each sheet that a
+    /// moving custom property forgets cost the gradients scene 206
+    /// instructions a frame.
     pub noinline fn deinit(one: *OneClass, gpa: Allocator) void {
+        const source = one.sheet.source;
         one.compiled.deinit(gpa);
-        one.sheet.deinit(gpa);
-        gpa.free(one.source);
+        @call(.always_inline, Sheet.deinit, .{ &one.sheet, gpa });
+        gpa.free(source);
     }
 };
 
@@ -1902,7 +1905,7 @@ const Builder = struct {
         errdefer if (one_class) |*parsed| parsed.deinit(b.gpa);
         var compiled: ?classes.Compiled = if (one_class) |*parsed| try classes.compile(b.gpa, parsed) else null;
         if (one_class) |parsed| {
-            b.one_class = .{ .source = one_class_source, .sheet = parsed, .compiled = compiled.? };
+            b.one_class = .{ .sheet = parsed, .compiled = compiled.? };
             one_class_kept = true;
             compiled = b.one_class.?.compiled;
         }
