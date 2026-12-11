@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* An inline-block whose own line height is larger than its paragraph's,
+   and one whose own is smaller. */
+.column { padding: 10px; gap: 10px }
+.para { width: 300px; line-height: 20px; background-color: #f1f5f9 }
+.tall { display: inline-block; width: 80px; line-height: 30px; background-color: #bfdbfe }
+.tight { display: inline-block; width: 80px; line-height: 14px; background-color: #fde68a }
+</style>
+<div class="column">
+<p class="para">Before <span class="tall">two lines far apart</span> and the text after the box.</p>
+<p class="para">Before <span class="tight">two lines close by</span> and the text after the box.</p>
+</div>

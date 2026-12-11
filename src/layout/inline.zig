@@ -3930,12 +3930,12 @@ test "an inline block that clips what it holds stands on its bottom margin edge 
 }
 
 fn declareBetweenPixels(ui: *Ui, _: TestProps) void {
-    ui.styleText(.{ .size = 15 });
-    ui.write("a", .{});
+    ui.styleText(.{ .size = 15.5 });
+    ui.write("abc", .{});
     const block = ui.openParagraph(.{ .display = .inline_block, .background = blue }, .{});
-    ui.write("bcd", .{});
+    ui.write("de", .{});
     ui.closeParagraph(block);
-    ui.write("e", .{});
+    ui.write("f", .{});
 }
 
 test "an inline block that starts between two device pixels draws its text from there, and the line goes on from its exact width (CSS 2.2 §10.3.9)" {
@@ -3944,15 +3944,14 @@ test "an inline block that starts between two device pixels draws its text from 
     try window.frame();
     const glyphs = try glyphRects(&window, testing.allocator);
     defer testing.allocator.free(glyphs);
-    try testing.expectEqual(5, glyphs.len);
-    // At 15 pixels a glyph advances 7.5. The box starts after "a" at 7.5,
-    // so its pens stand at 7.5, 15 and 22.5, and "e" starts where the box
-    // ends, at 30. From a box put on pixel 8 and 23 wide the pens would
-    // stand at 8, 15.5 and 23, and "e" at 31.
-    try testing.expectEqual(7, glyphs[1].x);
-    try testing.expectEqual(15, glyphs[2].x);
-    try testing.expectEqual(22, glyphs[3].x);
-    try testing.expectEqual(30, glyphs[4].x);
+    try testing.expectEqual(6, glyphs.len);
+    // At 15.5 pixels a glyph advances 7.75. The box starts after "abc" at
+    // 23.25, so its pens stand at 23.25 and 31, and "f" starts where the
+    // box ends, at 38.75. From a box put on pixel 23 the second pen would
+    // stand at 30.75, and after a box 16 wide "f" would start at 39.25.
+    try testing.expectEqual(23, glyphs[3].x);
+    try testing.expectEqual(31, glyphs[4].x);
+    try testing.expectEqual(38, glyphs[5].x);
 }
 
 test "a warm frame with an inline block that holds text inside another allocates nothing" {
@@ -4364,13 +4363,15 @@ test "a paragraph in a view that positions an element lays out and paints its ru
 
 /// A paragraph placed relatively that holds a float with text of its own
 /// and then a word, which the walk that orders positioned elements enters
-/// by itself.
+/// by itself. The float before it, a block's, makes that walk the one of
+/// CSS 2.2 Appendix E.
 const PositionedFloat = struct {
     pub const Props = struct {};
 
     pub fn render(_: *PositionedFloat, ui: *Ui, _: Props) !void {
-        const root = ui.open(.{ .width = .fill });
+        const root = ui.open(.{ .display = .block, .width = .fill });
         defer ui.close(root);
+        ui.close(ui.open(.{ .float = .right, .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 } }));
         const p = ui.openParagraph(.{ .width = .{ .fixed = 80 }, .position = .relative }, .{});
         defer ui.closeParagraph(p);
         ui.styleText(.{ .size = 16 });

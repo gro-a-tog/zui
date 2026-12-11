@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* An inline-block in the middle of a line, where the text before it ends
+   between two device pixels, that breaks its own text into two lines and
+   stands on the baseline of the second, and one with no width, which
+   shrinks to fit its text. */
+.column { padding: 10px; gap: 10px }
+.para { width: 300px; background-color: #f1f5f9 }
+.ib { display: inline-block; width: 86px; padding: 2px 4px; background-color: #bfdbfe }
+.fit { display: inline-block; background-color: #fde68a }
+</style>
+<div class="column">
+<p class="para">Text before <span class="ib">a block of two lines</span> and the text after it, on lines that wrap.</p>
+<p class="para">Words, then <span class="fit">a box that fits</span> its text, and more words.</p>
+</div>
