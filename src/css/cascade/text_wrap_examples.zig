@@ -486,12 +486,18 @@ test "the spaces at the end of a line hang though an inline box ends after them 
 test "the spaces at the end of a line take room where their text keeps them and does not wrap (css-text-4 4.3.2)" {
     // "bb" and its two spaces are the only row of 40. Under `pre` the
     // spaces are content, so the row is 32 wide and starts at 8 when it is
-    // aligned to the right. Under `pre-wrap` they hang, and it starts at 24.
+    // aligned to the right.
     const sheet = ".p { width: 40px; text-align: right }\n";
     const kept = try pointsOf(1, Prose, "bb  ", sheet ++ ".p { white-space: pre }");
     try testing.expectEqual(geometry.Point{ .x = 8, .y = 0 }, kept[0]);
-    const hung = try pointsOf(1, Prose, "bb  ", sheet ++ ".p { white-space: pre-wrap }");
+    // Under `pre-wrap` the spaces before a wrap hang, and "bb" starts at
+    // 24, with "cc" on the next row.
+    const hung = try pointsOf(1, Prose, "bb  cc", sheet ++ ".p { white-space: pre-wrap }");
     try testing.expectEqual(geometry.Point{ .x = 24, .y = 0 }, hung[0]);
+    // Before the end of the block, which is a forced break, they hang only
+    // where they do not fit, and here they fit.
+    const held = try pointsOf(1, Prose, "bb  ", sheet ++ ".p { white-space: pre-wrap }");
+    try testing.expectEqual(geometry.Point{ .x = 8, .y = 0 }, held[0]);
 }
 
 /// Two blocks of class `inner` inside a block of class `outer`, each
