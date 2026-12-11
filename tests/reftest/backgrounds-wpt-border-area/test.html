@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* background-clip: border-area (css-backgrounds-4 §2.8): a background shows
+   only where the border paints, whatever the border's color. A transparent
+   solid border of one width, a gradient under a border of four widths, a
+   double border, whose gap shows none of it, a border with one side of the
+   style none, a color with no image, and a layer in the ring over a layer in
+   the padding box. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 10px; gap: 12px; width: 400px }
+.tile { width: 120px; height: 80px; border: 10px solid transparent }
+.ring { background: linear-gradient(#1d4ed8, #1d4ed8) border-area }
+.widths { border-width: 4px 20px 12px 8px; background-image: linear-gradient(90deg, #ef4444 0%, #ef4444 50%, #16a34a 50%, #16a34a 100%); background-origin: border-box; background-clip: border-area }
+.double { border: 12px double transparent; background: linear-gradient(#7c3aed, #7c3aed) border-area }
+.open { border-right-style: none; background: linear-gradient(#0f172a, #0f172a) border-area }
+.color { background-color: #ea580c; background-clip: border-area }
+.layers { background: linear-gradient(#0ea5e9, #0ea5e9) border-area, linear-gradient(#fde68a, #fde68a) padding-box }
+</style>
+<div class="page">
+  <div class="tile ring"></div>
+  <div class="tile widths"></div>
+  <div class="tile double"></div>
+  <div class="tile open"></div>
+  <div class="tile color"></div>
+  <div class="tile layers"></div>
+</div>

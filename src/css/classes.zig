@@ -5317,9 +5317,11 @@ const Values = struct {
         return v.maybeKeyword(style.paint.BoxEdge, &.{ .{ "border-box", .border_box }, .{ "padding-box", .padding_box }, .{ "content-box", .content_box } });
     }
 
-    /// A box or `text`, as `background-clip` names a clip.
+    /// A box, or `border-area` and `text` in either order or one alone, as
+    /// `background-clip` names a clip (css-backgrounds-4 §2.8).
     fn backgroundClip(v: *Values) ?style.paint.BoxEdge {
-        if (v.isKeyword("text")) return .text;
+        if (v.isKeyword("text")) return if (v.isKeyword("border-area")) .border_area_text else .text;
+        if (v.isKeyword("border-area")) return if (v.isKeyword("text")) .border_area_text else .border_area;
         return v.boxEdge();
     }
 
@@ -5858,6 +5860,7 @@ const Values = struct {
             var box_count: usize = 0;
             var attached: style.paint.Attachment = .scroll;
             var is_text_clip = false;
+            var is_area_clip = false;
             while (!v.isEnd() and !v.isAtComma()) {
                 if (v.isKeyword("none")) continue;
                 const token = v.peek().?;
@@ -5879,6 +5882,10 @@ const Values = struct {
                     // css-backgrounds-4 §background: `text` is a clip alone.
                     if (is_text_clip) return null;
                     is_text_clip = true;
+                } else if (v.isKeyword("border-area")) {
+                    // And so is `border-area`, beside `text` or without.
+                    if (is_area_clip) return null;
+                    is_area_clip = true;
                 } else {
                     // The color goes anywhere in the last layer, once.
                     if (final != null) return null;
@@ -5893,7 +5900,7 @@ const Values = struct {
             positions[len] = place;
             repeat_list[len] = tiling;
             origins[len] = if (box_count > 0) boxes[0] else .padding_box;
-            clips[len] = if (is_text_clip) .text else if (box_count > 1) boxes[1] else if (box_count > 0) boxes[0] else .border_box;
+            clips[len] = if (is_area_clip) (if (is_text_clip) .border_area_text else .border_area) else if (is_text_clip) .text else if (box_count > 1) boxes[1] else if (box_count > 0) boxes[0] else .border_box;
             attachments[len] = attached;
             len += 1;
             if (v.isEnd()) break;

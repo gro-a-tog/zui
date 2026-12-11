@@ -494,7 +494,10 @@ const TreeBuilder = struct {
         while (true) {
             const token = try tb.tokenizer.next();
             switch (token) {
-                .eof => return,
+                // A page that ends before its body has one all the same,
+                // which `body::before` and the canvas's background read
+                // (HTML §13.2.6.4.6, "after head", anything else).
+                .eof => return tb.ensureBody(),
                 .doctype => |doctype| if (tb.html == null) {
                     tb.is_quirks = doctype.is_quirks;
                 },
@@ -1017,6 +1020,21 @@ test "html, head and body are made where a page leaves them out" {
         \\      "One"
         \\    <p>
         \\      "Two < three"
+        \\
+    );
+}
+
+test "a page with no content has a body" {
+    try expectTree(
+        \\<!DOCTYPE html>
+        \\<html>
+        \\<style>p { color: red }</style>
+    ,
+        \\<html>
+        \\  <head>
+        \\    <style>
+        \\      "p { color: red }"
+        \\  <body>
         \\
     );
 }

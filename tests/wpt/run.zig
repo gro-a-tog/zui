@@ -344,7 +344,12 @@ pub fn Renderer(comptime Backend: type) type {
 
 /// The canvas's color: the root element's background, or the body's when
 /// the root's is transparent, as css-backgrounds-3 §2.11.2 propagates it.
-/// Null when both are transparent. An image or a gradient does not go to
+/// Null when both are transparent, and when the body has no box, as §2.11
+/// leaves the canvas transparent for one of `display: none`. A root of
+/// `display: none` still gives its color, which
+/// `css/CSS2/box-display/root-box-003.xht` expects against §2.11:
+/// `.audit/probes/backgrounds-wpt/README.md` has the patch that waits for
+/// the owner's word on that test. An image or a gradient does not go to
 /// the canvas, which the report lists among the departures.
 fn canvasOf(arena: Allocator, plan: *const declare.Plan, core: anytype) !?zui.geometry.Color {
     const document = &plan.page.document;
@@ -359,6 +364,7 @@ fn canvasOf(arena: Allocator, plan: *const declare.Plan, core: anytype) !?zui.ge
             const body_node = plan.tape_nodes[child];
             if (body_node == declare.Plan.no_node) return null;
             const body = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = body_node });
+            if (body.display == .none or body.display == .contents) return null;
             if (body.background.a != 0) return body.background;
             return null;
         }
