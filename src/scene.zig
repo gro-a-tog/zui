@@ -3258,13 +3258,22 @@ noinline fn appendClippedToText(
         const open = records.items.len;
         records.appendAssumeCapacity(.group(group, box, .open));
         // A layer in the border's area reaches the edge of the border
-        // box, where one under a border stops short of it.
+        // box, where one under a border stops short of it. `layers.Boxes`
+        // knows no clip that is the border's area, so each layer goes to
+        // it as one clipped to the text, the last first as `layers.append`
+        // paints them, with the whole border box as the border's clip.
         var shaped = boxes;
         if (clip.isBorderArea()) shaped.border_clip = shaped.border;
         if (end == backgrounds.len and color.a != 0) {
-            records.appendAssumeCapacity(.quad(.{ .rect = shaped.clipOf(clip), .background = color, .corner_radii = shaped.radiiOf(clip) }));
+            records.appendAssumeCapacity(.quad(.{ .rect = shaped.clipOf(.text), .background = color, .corner_radii = shaped.radiiOf(.text) }));
         }
-        _ = try layers.append(gpa, records, pictures, shaped, run);
+        var at = run.len;
+        while (at > 0) {
+            at -= 1;
+            var layer = run[at];
+            layer.clip = .text;
+            _ = try layers.appendLayer(gpa, records, pictures, shaped, layer);
+        }
         try records.ensureTotalCapacity(gpa, records.items.len + room);
         records.appendAssumeCapacity(.maskLayer(group, box, .{}));
         if (clip.isBorderArea()) appendBorderMask(records, rect, look, styles);
@@ -3432,8 +3441,11 @@ pub const EffectQuad = struct {
             // css-backgrounds-3 §background-color: the color is clipped
             // as the bottom layer is.
             const boxes = quad.boxesOf(rect, look);
-            drawn.rect = boxes.clipOf(clip);
-            drawn.corner_radii = boxes.radiiOf(clip);
+            // A color cut by a shape paints in that shape's group, and
+            // this quad, which is transparent then, keeps the border box.
+            const box: style.paint.BoxEdge = if (clip.isShape()) .border_box else clip;
+            drawn.rect = boxes.clipOf(box);
+            drawn.corner_radii = boxes.radiiOf(box);
         }
         var made: Record = if (gradient) |linear| .gradient(drawn, linear) else styled: {
             // A side of no style is none wide, so the sides beside it end
