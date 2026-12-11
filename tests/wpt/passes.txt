@@ -499,7 +499,6 @@ css/CSS2/box-display/display-none-003.xht
 css/CSS2/box-display/inline-block-after-block-in-inline-with-intervening-float.html
 css/CSS2/box-display/inline-text-after-block-in-inline-with-intervening-float.html
 css/CSS2/box-display/nested-spans-with-block-in-inline-margin.html
-css/CSS2/box-display/root-box-003.xht
 css/CSS2/box/negative-margin-end-inline-block-no-wrap.html
 css/CSS2/box/negative-margin-inline-003.html
 css/CSS2/box/negative-margin-inline-007.html
@@ -3684,11 +3683,14 @@ css/css-backgrounds/background-clip/clip-text-stacking-context-child.html
 css/css-backgrounds/background-clip/clip-text-text-align.html
 css/css-backgrounds/background-clip/clip-text-text-emphasis.html
 css/css-backgrounds/background-clip_padding-box.html
+css/css-backgrounds/background-color-body-propagation-001.html
+css/css-backgrounds/background-color-body-propagation-002.html
 css/css-backgrounds/background-color-body-propagation-004.html
 css/css-backgrounds/background-color-body-propagation-005.html
 css/css-backgrounds/background-color-body-propagation-007.html
 css/css-backgrounds/background-color-body-propagation-010.html
 css/css-backgrounds/background-color-clip.html
+css/css-backgrounds/background-color-root-propagation-001.html
 css/css-backgrounds/background-color-root-propagation-003.html
 css/css-backgrounds/background-gradient-interpolation-001.html
 css/css-backgrounds/background-gradient-subpixel-fills-area.html
@@ -4024,6 +4026,7 @@ css/css-cascade/all-prop-unset-color.html
 css/css-cascade/all-prop-unset-visited.html
 css/css-cascade/import-conditional-001.html
 css/css-cascade/import-conditional-002.html
+css/css-cascade/initial-background-color.html
 css/css-cascade/initial-color-background-001.html
 css/css-cascade/revert-layer-001.html
 css/css-cascade/revert-layer-002.html
@@ -4539,11 +4542,17 @@ css/css-contain/counter-scoping-006.html
 css/css-contain/quote-scoping-empty-style-boundaries.html
 css/css-content/element-replacement-display-contents.html
 css/css-content/element-replacement-display-none.html
+css/css-content/quotes-002.html
 css/css-content/quotes-003.html
+css/css-content/quotes-016.html
+css/css-content/quotes-018.html
+css/css-content/quotes-025.html
+css/css-content/quotes-027.html
 css/css-content/quotes-028.html
 css/css-content/quotes-029.html
 css/css-content/quotes-031.html
 css/css-content/quotes-032.html
+css/css-content/quotes-033.html
 css/css-content/quotes-035.html
 css/css-content/quotes-first-line.html
 css/css-counter-styles/armenian/counter-armenian-range.html
@@ -6317,6 +6326,7 @@ css/css-overflow/overflow-auto-scrollbar-gutter-intrinsic-002.html
 css/css-overflow/overflow-auto-scrollbar-gutter-intrinsic-003.html
 css/css-overflow/overflow-body-propagation-002.html
 css/css-overflow/overflow-body-propagation-003.html
+css/css-overflow/overflow-body-propagation-004.html
 css/css-overflow/overflow-body-propagation-010.html
 css/css-overflow/overflow-body-propagation-011.html
 css/css-overflow/overflow-clip-margin-002.html
@@ -6372,6 +6382,7 @@ css/css-position/position-fixed-root-element-grid.html
 css/css-position/position-relative-001.html
 css/css-position/position-relative-002.html
 css/css-position/position-relative-empty-inline.html
+css/css-position/position-relative-root-percentage-top.html
 css/css-position/position-relative-table-caption.html
 css/css-position/position-relative-table-tbody-left-absolute-child.html
 css/css-position/position-relative-table-tbody-left.html
@@ -6397,7 +6408,6 @@ css/css-position/static-position/inline-level-absolute-in-block-level-context-01
 css/css-position/sticky/position-sticky-bottom-005.html
 css/css-position/sticky/position-sticky-in-fixed-container.html
 css/css-position/sticky/position-sticky-stacking-context-002.html
-css/css-position/sticky/position-sticky-table-td-subpixel-zoom.html
 css/css-properties-values-api/registered-property-computation-color-001.html
 css/css-properties-values-api/registered-property-computation-color-002.html
 css/css-properties-values-api/registered-property-computation-color-003.html
@@ -6832,7 +6842,6 @@ css/css-text-decor/text-shadow/color-inherit.html
 css/css-text-decor/text-shadow/color-parserorder.html
 css/css-text-decor/text-shadow/currentcolor.html
 css/css-text-decor/text-shadow/decorations-multiple-zorder.html
-css/css-text-decor/text-shadow/dynamic-blur.html
 css/css-text-decor/text-shadow/lineoverflow.html
 css/css-text-decor/text-shadow/multiple-noblur.html
 css/css-text-decor/text-shadow/overflow-not-scrollable-1.html
@@ -8110,6 +8119,10 @@ css/css-values/rlh-unit-001.html
 css/css-values/urls/integrity/url-font-integrity-same-origin-negative.html
 css/css-values/urls/integrity/url-font-integrity-same-origin.html
 css/css-values/urls/integrity/url-image-integrity-same-origin-negative.html
+css/css-values/vh-calc-support-pct.html
+css/css-values/vh-em-inherit.html
+css/css-values/vh-inherit.html
+css/css-values/vh-support-margin.html
 css/css-values/viewport-unit-011.html
 css/css-values/viewport-units-scrollbars-custom-001.html
 css/css-values/viewport-units-scrollbars-scroll-vw-001.html
@@ -8601,6 +8614,7 @@ css/selectors/dir-selector-ltr-003.html
 css/selectors/dir-selector-rtl-001.html
 css/selectors/dir-selector-white-space-001.html
 css/selectors/dir-style-01a.html
+css/selectors/dir-style-02a.html
 css/selectors/dir-style-03a.html
 css/selectors/first-letter-flag-001.html
 css/selectors/floating-first-letter-05d0.html
@@ -8710,6 +8724,7 @@ css/selectors/root-siblings.html
 css/selectors/scope-without-scoping.html
 css/selectors/selector-structural-pseudo-root.html
 css/selectors/selectors-4/details-open-pseudo-001.html
+css/selectors/selectors-4/lang-000.html
 css/selectors/selectors-4/lang-001.html
 css/selectors/selectors-4/lang-002.html
 css/selectors/selectors-4/lang-003.html
