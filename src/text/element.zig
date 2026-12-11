@@ -1011,6 +1011,7 @@ fn buildParagraph(
     try open.append(own_gpa, 0);
     kept.floats.clearRetainingCapacity();
     kept.atomics.clearRetainingCapacity();
+    kept.outs.clearRetainingCapacity();
     var floated_end: u32 = 0;
     const firsts: ?inline_layout.Firsts = if (paragraphs.firsts.items.len != 0) paragraphs.firstsOf(first) else null;
     const is_transforming = firsts != null and typographic.isTransforming(firsts.?);
@@ -1071,13 +1072,22 @@ fn buildParagraph(
                     continue;
                 }
                 var made: inline_layout.Box = if (boxRun(tape, n)) |run| try boxMetrics(system, gpa, run, scale) else shaped.boxes.items[box];
-                const margin = horizontalMargins(tape, n);
+                // A box out of flow is a block container of its own, which
+                // takes no room on the line (CSS 2.2 sections 9.6 and
+                // 10.1): the line keeps the empty box where it would have
+                // stood, and what is inside it is no run of this paragraph.
+                const is_out = inline_layout.isOutOfFlow(tape, n);
+                const margin: [2]f32 = if (is_out) .{ 0, 0 } else horizontalMargins(tape, n);
                 made.element = n - first;
                 made.parent = box;
                 made.vertical_align = paragraphs.alignmentOf(n);
-                made.padding = scaled(layouts[n].padding, scale);
+                made.padding = if (is_out) .{} else scaled(layouts[n].padding, scale);
                 made.margin_left = margin[0] * scale;
                 made.margin_right = margin[1] * scale;
+                if (is_out) {
+                    try kept.outs.append(own_gpa, n - first);
+                    floated_end = ends[n];
+                }
                 made.direction = boxDirection(tape, n, tape.texts.items[declared.anchor].bidi.direction);
                 const index: u32 = @intCast(shaped.boxes.items.len);
                 try shaped.boxes.append(own_gpa, made);
@@ -1586,6 +1596,7 @@ fn placeInside(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, li
     }
     if (kept.floats.items.len != 0) placeFloats(tape, kept, declared.node, scale, at);
     if (kept.atomics.items.len != 0) kept.placeAtomics(tape, declared.node, scale, at);
+    if (kept.floats.items.len != 0 or kept.atomics.items.len != 0) try shiftParts(tape, paragraphs, p, scale, at);
     if (paragraphs.firsts.items.len != 0) try placeFirsts(paragraphs, p, scale);
 }
 
@@ -1648,7 +1659,6 @@ noinline fn setFloatSizes(gpa: Allocator, kept: *inline_layout.Kept, scale: f32)
 /// corner of its margin box. The content box stands `at` from its device
 /// pixel, which each float rounds from.
 noinline fn placeFloats(tape: *const Tape, kept: *inline_layout.Kept, paragraph: u32, scale: f32, at: geometry.Point) void {
-    const ends = tape.nodes.items(.end);
     // A floating first letter's float is among them, and holds no element.
     const letter = &kept.typographic;
     const has_letter = letter.isLetterFloating();
@@ -1656,12 +1666,80 @@ noinline fn placeFloats(tape: *const Tape, kept: *inline_layout.Kept, paragraph:
     if (own.len != kept.floats.items.len + @intFromBool(has_letter)) return;
     for (kept.floats.items, 0..) |offset, i| {
         const area = own[i + @intFromBool(has_letter and i >= letter.letter_float)];
-        const x = @floor(area.left + at.x + 0.5) / scale;
-        const y = @floor(area.top + at.y + 0.5) / scale;
-        for (offset..ends[paragraph + offset] - paragraph) |e| {
-            if (e - 1 >= kept.float_rects.items.len) break;
-            const rect = kept.float_rects.items[e - 1];
-            kept.placed.items[e - 1] = .{ .x = x + rect.x, .y = y + rect.y, .w = rect.w, .h = rect.h };
+        kept.placePart(tape, paragraph, offset, scale, .{ .x = area.left + at.x, .y = area.top + at.y });
+    }
+}
+
+/// Tells each paragraph inside a float or an atomic inline among the runs
+/// of paragraph `p` of `tape` how far that box stands from the device pixel
+/// the lines of `p` put it on, and places again the elements of each that
+/// stood elsewhere: the box's own layout put the paragraph on a device
+/// pixel from the box's corner, and the box stands between two wherever the
+/// text before it on its line ends there. The content box of `p` stands
+/// `at` from its device pixel.
+noinline fn shiftParts(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, scale: f32, at: geometry.Point) Allocator.Error!void {
+    const kept = &paragraphs.kept.items[p];
+    const letter = &kept.typographic;
+    const has_letter = letter.isLetterFloating();
+    const own = kept.lines.own.items;
+    if (own.len == kept.floats.items.len + @intFromBool(has_letter)) {
+        for (kept.floats.items, 0..) |offset, i| {
+            const area = own[i + @intFromBool(has_letter and i >= letter.letter_float)];
+            try shiftPart(tape, paragraphs, p, offset, scale, .{ .x = area.left + at.x, .y = area.top + at.y });
+        }
+    }
+    const units = kept.shaped.units.items;
+    for (kept.atomics.items) |offset| {
+        const u = std.sort.binarySearch(inline_layout.Unit, units, offset, inline_layout.orderUnit) orelse continue;
+        const corner = kept.lines.unit_rects.items[u];
+        if (corner.w < 0) continue;
+        try shiftPart(tape, paragraphs, p, offset, scale, .{ .x = corner.x + at.x, .y = corner.y + at.y });
+    }
+}
+
+/// `shiftParts` for the float or the atomic inline at `offset` from the
+/// element of paragraph `p`, whose margin box's corner stands `corner`
+/// device pixels from the device pixel of the content box's corner.
+fn shiftPart(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, offset: u32, scale: f32, corner: geometry.Point) Allocator.Error!void {
+    const ends = tape.nodes.items(.end);
+    const declared = paragraphs.declared.items;
+    const paragraph = declared[p].node;
+    const end = ends[paragraph + offset];
+    const Pair = @Vector(2, f32);
+    const stood: Pair = .{ corner.x, corner.y };
+    const shift: LineCache.Corner = .fromParts(@floatCast(stood - @floor(stood + @as(Pair, @splat(0.5)))));
+    // The paragraphs of the box itself: each declared inside it that no
+    // paragraph declared before it there holds, which takes its own shift
+    // from the paragraph around it.
+    var q = p + 1;
+    while (q < declared.len and declared[q].node < end) {
+        const node = declared[q].node;
+        if (node < paragraph + offset) {
+            q += 1;
+            continue;
+        }
+        const inner = &paragraphs.kept.items[q];
+        const next = ends[node];
+        defer while (q < declared.len and declared[q].node < next) : (q += 1) {};
+        if (inner.shift.eql(shift)) continue;
+        const before = inner.shift.offset();
+        const now = shift.offset();
+        const base = inner.corner.offset();
+        inner.shift = shift;
+        inner.corner = .fromParts(.{ @floatCast(base.x - before.x + now.x), @floatCast(base.y - before.y + now.y) });
+        if (!inner.is_shaped or std.math.isNan(inner.limit) or inner.placed_corner.eql(inner.corner)) continue;
+        inner.layouts +%= 1;
+        try placeInside(tape, paragraphs, q, inner.limit, scale);
+        // What is inside it goes where its lines now put it, as
+        // `placeParagraphs` of layout.zig put it in the box's own layout.
+        const kept = &paragraphs.kept.items[p];
+        const at = node - paragraph;
+        if (at - 1 >= kept.placed.items.len) continue;
+        const box = kept.placed.items[at - 1];
+        const padding = tape.nodes.items(.layout)[node].padding;
+        for (inner.placed.items, at..) |placed, e| {
+            if (e >= kept.placed.items.len) break;
+            kept.placed.items[e] = .{ .x = box.x + padding.left + placed.x, .y = box.y + padding.top + placed.y, .w = placed.w, .h = placed.h };
         }
     }
 }

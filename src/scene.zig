@@ -3329,7 +3329,7 @@ fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, ta
     const ends = nodes.items(.end);
     const hidden: []const u32 = if (tape.layout_scratch) |scratch| scratch.block.hidden.items else &.{};
     var next_hidden: usize = 0;
-    var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = ends };
+    const paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = ends };
     const first = segment.records.items.len;
     var m = n;
     while (m < ends[n]) {
@@ -3344,7 +3344,17 @@ fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, ta
         // `paintText`, which cost the benchmark's `grid small text` 2.8%.
         // What they note of the text's records the text's own paint later
         // writes again.
-        if (kinds[m] == .text) _ = try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, m);
+        if (kinds[m] != .text) continue;
+        // A text inside a float or an atomic inline is on the lines of the
+        // paragraph inside that box, or on none, where the cursor finds
+        // no paragraph and the text paints as any text does.
+        var own = paragraphs;
+        own.next = switch (lineHolderOf(tape, m)) {
+            .outside => 0,
+            .paragraph => |holder| holder,
+            .none => own.declared.len,
+        };
+        _ = try paintInlineText(scene, gpa, system, frame, tape, segment, &own, m);
     }
     const white: Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
     for (segment.records.items[first..]) |*record| {

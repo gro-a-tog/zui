@@ -2039,10 +2039,19 @@ const Planner = struct {
     /// of its run.
     fn flowAroundFloats(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
         const tape = planner.tape;
-        if (isParagraphBox(tape, n)) return planner.inlineContent(n, alpha);
-        if (!isBlockContainer(tape, n)) return planner.items(n, alpha);
         const scratch = planner.scratch;
         const mark = scratch.floats.items.len;
+        if (isParagraphBox(tape, n)) {
+            // A paragraph that the walk enters by itself, as a float, an
+            // atomic inline or the root of a stacking context is one, has
+            // no block around it whose step 4 set its floats aside.
+            try planner.paragraphFloats(n);
+            var f = mark;
+            while (f < scratch.floats.items.len) : (f += 1) try planner.whole(scratch.floats.items[f], alpha);
+            scratch.floats.shrinkRetainingCapacity(mark);
+            return planner.inlineContent(n, alpha);
+        }
+        if (!isBlockContainer(tape, n)) return planner.items(n, alpha);
         try planner.blockBackgrounds(n, alpha);
         // The floats this walk set aside, each of which may set aside more
         // and paint them before it returns.

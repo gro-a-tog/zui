@@ -2442,6 +2442,12 @@ pub const Kept = struct {
     records_generation: u32 = 0,
     /// The corner the records were made for.
     records_corner: LineCache.Corner = .{},
+    /// For a paragraph inside a float or an atomic inline among the runs
+    /// of another: how far the corner of that box's margin box stands from
+    /// the device pixel its paragraph's lines put it on, which `corner`
+    /// counts, so that the glyphs inside round from where they stand on
+    /// the page as those of the line around the box do.
+    shift: LineCache.Corner = .{},
     /// The pens of the glyphs moved by `corner`, while the records of a
     /// paragraph that stands off a device pixel are made.
     corner_pens: std.ArrayList(geometry.Point) = .empty,
@@ -2452,6 +2458,11 @@ pub const Kept = struct {
     /// offsets from its element, in order, which building its content
     /// notes.
     atomics: std.ArrayList(u32) = .empty,
+    /// The boxes out of flow among the paragraph's runs, as offsets from
+    /// its element, in order, which building its content notes. Each is a
+    /// block container of its own, and nothing inside it is on the
+    /// paragraph's lines.
+    outs: std.ArrayList(u32) = .empty,
     /// Whether the last paint put the paragraph's records in the order of
     /// its lines, as it does when `Lines.isOverlapping`. For each fragment
     /// of `lines.fragments`, where its quad is among the records of the
@@ -2487,19 +2498,38 @@ pub const Kept = struct {
     /// content box stands `at` from its device pixel, which each rounds
     /// from.
     pub fn placeAtomics(kept: *Kept, tape: *const Tape, paragraph: u32, scale: f32, at: geometry.Point) void {
-        const ends = tape.nodes.items(.end);
         const units = kept.shaped.units.items;
         for (kept.atomics.items) |offset| {
             const u = std.sort.binarySearch(Unit, units, offset, orderUnit) orelse continue;
             const corner = kept.lines.unit_rects.items[u];
             if (corner.w < 0) continue;
-            const x = @floor(corner.x + at.x + 0.5) / scale;
-            const y = @floor(corner.y + at.y + 0.5) / scale;
-            for (offset..ends[paragraph + offset] - paragraph) |e| {
-                if (e - 1 >= kept.float_rects.items.len) break;
-                const rect = kept.float_rects.items[e - 1];
-                kept.placed.items[e - 1] = .{ .x = x + rect.x, .y = y + rect.y, .w = rect.w, .h = rect.h };
-            }
+            kept.placePart(tape, paragraph, offset, scale, .{ .x = corner.x + at.x, .y = corner.y + at.y });
+        }
+    }
+
+    /// Puts each element of the float or the atomic inline at `offset` from
+    /// the paragraph's element where its margin box's corner stands `corner`
+    /// device pixels from the device pixel of the content box's corner. The
+    /// box's own border box may end between device pixels, as one that
+    /// shrinks to fit its text does, and each of its sides rounds from
+    /// where it stands on the page.
+    pub fn placePart(kept: *Kept, tape: *const Tape, paragraph: u32, offset: u32, scale: f32, corner: geometry.Point) void {
+        const ends = tape.nodes.items(.end);
+        if (offset - 1 >= kept.float_rects.items.len) return;
+        const x = @floor(corner.x + 0.5) / scale;
+        const y = @floor(corner.y + 0.5) / scale;
+        const box = kept.float_rects.items[offset - 1];
+        const left = @floor(corner.x + box.x * scale + 0.5);
+        kept.placed.items[offset - 1] = .{
+            .x = left / scale,
+            .y = y + box.y,
+            .w = (@floor(corner.x + (box.x + box.w) * scale + 0.5) - left) / scale,
+            .h = box.h,
+        };
+        for (offset + 1..ends[paragraph + offset] - paragraph) |e| {
+            if (e - 1 >= kept.float_rects.items.len) break;
+            const rect = kept.float_rects.items[e - 1];
+            kept.placed.items[e - 1] = .{ .x = x + rect.x, .y = y + rect.y, .w = rect.w, .h = rect.h };
         }
     }
 
@@ -2511,6 +2541,7 @@ pub const Kept = struct {
         kept.placed.deinit(gpa);
         kept.floats.deinit(gpa);
         kept.atomics.deinit(gpa);
+        kept.outs.deinit(gpa);
         kept.fragment_records.deinit(gpa);
         kept.float_rects.deinit(gpa);
         kept.float_extents.deinit(gpa);
@@ -2807,8 +2838,9 @@ pub const Scratch = struct {
         }
     }
 
-    /// The float or the atomic inline among the runs of paragraph `p` that
-    /// element `n` of `tape` is, or is inside, or null.
+    /// The float, the atomic inline or the box out of flow among the runs
+    /// of paragraph `p` that element `n` of `tape` is, or is inside, or
+    /// null.
     fn partAround(scratch: *const Scratch, tape: *const Tape, p: u32, n: usize) ?u32 {
         const kept = &scratch.kept.items[p];
         const paragraph = scratch.declared.items[p].node;
@@ -2818,6 +2850,10 @@ pub const Scratch = struct {
             if (n >= element and n < ends[element]) return element;
         }
         for (kept.atomics.items) |offset| {
+            const element = paragraph + offset;
+            if (n >= element and n < ends[element]) return element;
+        }
+        for (kept.outs.items) |offset| {
             const element = paragraph + offset;
             if (n >= element and n < ends[element]) return element;
         }
@@ -2864,6 +2900,19 @@ pub fn floatOf(tape: *const Tape, n: u32) style.Float {
     return rare_layouts[found].float;
 }
 
+/// Whether element `n` of `tape` is a box out of flow, which its parent
+/// lays out as though it were not there (CSS 2.2 section 9.6).
+pub fn isOutOfFlow(tape: *const Tape, n: u32) bool {
+    const positions = tape.declaredPositions();
+    if (positions.len == 0) return false;
+    const found = std.sort.binarySearch(Tape.Position, positions, n, orderPosition) orelse return false;
+    return positions[found].position.isOutOfFlow();
+}
+
+fn orderPosition(n: u32, record: Tape.Position) std.math.Order {
+    return std.math.order(n, record.node);
+}
+
 /// Whether element `n` of `tape` is an atomic inline where a paragraph's
 /// lines hold it: a box whose `display` is `inline_block`, `inline_flex` or
 /// `inline_table`, which floats nowhere (css-display-3 §2.1). An
@@ -2900,6 +2949,11 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return null;
     const takes_last = rare_layouts[found].display == .inline_block;
+    // An inline block whose `overflow` is not `visible` stands on its
+    // bottom margin edge, one that clips and does not scroll too (CSS 2.2
+    // section 10.8.1). A flex or a grid container takes its baseline from
+    // what it holds all the same (css-align-3 section 9.1).
+    if (takes_last and tape.clipOf(n) != null) return null;
     var baseline: ?f32 = null;
     var c = n;
     while (c < ends[n]) {
@@ -2907,8 +2961,10 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
         const rect = kept.float_rects.items[c - paragraph - 1];
         switch (kinds[c]) {
             .box => {
-                // A float inside is out of flow, and so are its lines.
-                if (c != n and floatOf(tape, c) != .none) {
+                // A float inside is out of flow, and so is a positioned
+                // box that its parent lays out as though it were not
+                // there, and so are their lines.
+                if (c != n and (floatOf(tape, c) != .none or isOutOfFlow(tape, c))) {
                     c = ends[c];
                     continue;
                 }
@@ -2947,7 +3003,7 @@ fn orderRareLayout(node: u32, flexbox: Tape.RareLayout) std.math.Order {
     return std.math.order(node, flexbox.node);
 }
 
-fn orderUnit(element: u32, unit: Unit) std.math.Order {
+pub fn orderUnit(element: u32, unit: Unit) std.math.Order {
     return std.math.order(element, unit.element);
 }
 
@@ -3745,6 +3801,102 @@ test "a float among a paragraph's runs that holds text lays out its own lines, a
     try testing.expectEqualSlices(f32, &.{ 0, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16 }, &tops);
 }
 
+fn declareBlocksInInlineBlock(ui: *Ui, _: TestProps) void {
+    ui.write("ab", .{});
+    const block = ui.open(.{ .display = .inline_block, .width = .{ .fixed = 40 }, .background = blue });
+    ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 10 }, .margin = .{ .bottom = .{ .fixed = 6 } } }));
+    ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 10 }, .margin = .{ .top = .{ .fixed = 4 } } }));
+    ui.close(block);
+}
+
+test "the children of an inline block stack as the blocks of its own block formatting context (CSS 2.2 §9.4.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareBlocksInInlineBlock), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // Each child is as wide as the box, and the margins between the two,
+    // 6 and 4, collapse to 6, so the box is 26 high.
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 40, .h = 26 }, rects[4]);
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 40, .h = 10 }, rects[5]);
+    try testing.expectEqual(Rect{ .x = 16, .y = 16, .w = 40, .h = 10 }, rects[6]);
+}
+
+fn declareOutOfFlow(ui: *Ui, _: TestProps) void {
+    ui.write("ab", .{});
+    const placed = ui.openParagraph(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = 40 }, .left = .{ .fixed = 8 } }, .width = .{ .fixed = 16 }, .background = blue }, .{});
+    ui.write("cd ef", .{});
+    ui.closeParagraph(placed);
+    ui.write("gh", .{});
+}
+
+test "a box out of flow among a paragraph's runs takes no room on its lines, and lays out its own (CSS 2.2 §9.6, §10.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareOutOfFlow), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // "gh" follows "ab" on the line, which is 16 high, and the box stands
+    // where its insets put it, 16 wide, with "cd" and "ef" on two lines.
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 16, .h = 16 }, rects[7]);
+    try testing.expectEqual(16, rects[1].h);
+    try testing.expectEqual(Rect{ .x = 8, .y = 40, .w = 16, .h = 32 }, rects[4]);
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(8, glyphs.len);
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 8, .h = 12 }, glyphs[2]);
+    try testing.expectEqual(Rect{ .x = 8, .y = 40, .w = 8, .h = 12 }, glyphs[4]);
+    try testing.expectEqual(Rect{ .x = 8, .y = 56, .w = 8, .h = 12 }, glyphs[6]);
+}
+
+fn declareClipped(ui: *Ui, props: TestProps) void {
+    ui.write("ab", .{});
+    const block = ui.openParagraph(.{ .display = .inline_block, .clip = props.second == .bold, .padding = .all(2), .background = blue }, .{});
+    ui.write("cd", .{});
+    ui.closeParagraph(block);
+}
+
+test "an inline block that clips what it holds stands on its bottom margin edge (CSS 2.2 §10.8.1)" {
+    var shown: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareClipped), .{ .width = 200 }, .{});
+    defer shown.deinit();
+    try shown.frame();
+    // The box that shows what overflows stands on the baseline of "cd",
+    // 2 below where "ab" starts.
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 20, .h = 20 }, rectsOf(&shown)[4]);
+    try testing.expectEqual(Rect{ .x = 0, .y = 2, .w = 16, .h = 16 }, rectsOf(&shown)[3]);
+    var clipped: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareClipped), .{ .width = 200, .second = .bold }, .{});
+    defer clipped.deinit();
+    try clipped.frame();
+    // The one that clips has its bottom edge, 20 down, on the baseline of
+    // "ab", which is 12 below that text's top.
+    try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 20, .h = 20 }, rectsOf(&clipped)[4]);
+    try testing.expectEqual(Rect{ .x = 0, .y = 8, .w = 16, .h = 16 }, rectsOf(&clipped)[3]);
+}
+
+fn declareBetweenPixels(ui: *Ui, _: TestProps) void {
+    ui.styleText(.{ .size = 15 });
+    ui.write("a", .{});
+    const block = ui.openParagraph(.{ .display = .inline_block, .background = blue }, .{});
+    ui.write("bcd", .{});
+    ui.closeParagraph(block);
+    ui.write("e", .{});
+}
+
+test "an inline block that starts between two device pixels draws its text from there, and the line goes on from its exact width (CSS 2.2 §10.3.9)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareBetweenPixels), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(5, glyphs.len);
+    // At 15 pixels a glyph advances 7.5. The box starts after "a" at 7.5,
+    // so its pens stand at 7.5, 15 and 22.5, and "e" starts where the box
+    // ends, at 30. From a box put on pixel 8 and 23 wide the pens would
+    // stand at 8, 15.5 and 23, and "e" at 31.
+    try testing.expectEqual(7, glyphs[1].x);
+    try testing.expectEqual(15, glyphs[2].x);
+    try testing.expectEqual(22, glyphs[3].x);
+    try testing.expectEqual(30, glyphs[4].x);
+}
+
 test "a warm frame with an inline block that holds text inside another allocates nothing" {
     var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
     var window: TestWindow = try .init(failing.allocator(), testing.io, Paragraph(declareDeepInlineBlocks), .{ .width = 200 }, .{});
@@ -4150,6 +4302,76 @@ test "a paragraph in a view that positions an element lays out and paints its ru
     try testing.expectEqual(12, glyphs.len);
     try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 8, .h = 12 }, glyphs[6]);
     try testing.expectEqual(Rect{ .x = 48, .y = 16, .w = 8, .h = 12 }, glyphs[11]);
+}
+
+/// A paragraph placed relatively that holds a float with text of its own
+/// and then a word, which the walk that orders positioned elements enters
+/// by itself.
+const PositionedFloat = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *PositionedFloat, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 80 }, .position = .relative }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        const floated = ui.openParagraph(.{ .float = .left, .background = red }, .{});
+        ui.write("ab", .{});
+        ui.closeParagraph(floated);
+        ui.write("cd", .{});
+    }
+};
+
+test "a positioned paragraph paints the floats among its runs (CSS 2.2 Appendix E, step 5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, PositionedFloat, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var floats: usize = 0;
+    for (records) |record| {
+        if (record.kind != .quad) continue;
+        try testing.expectEqual(Rect{ .w = 16, .h = 16 }, record.rect);
+        floats += 1;
+    }
+    try testing.expectEqual(1, floats);
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    // "ab" in the float, and "cd" beside it.
+    try testing.expectEqual(4, glyphs.len);
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 8, .h = 12 }, glyphs[0]);
+    try testing.expectEqual(Rect{ .x = 24, .y = 0, .w = 8, .h = 12 }, glyphs[3]);
+}
+
+/// A paragraph whose atomic inline holds a box placed absolutely, which
+/// lays out as a tape of its own that holds none of the paragraphs.
+const PositionedInAtomic = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *PositionedInAtomic, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 80 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        ui.write("ab", .{});
+        const block = ui.open(.{ .display = .inline_block, .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 } });
+        ui.close(ui.open(.{ .position = .absolute, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = red }));
+        ui.close(block);
+        ui.write("cd", .{});
+    }
+};
+
+test "the layout of a box out of flow inside an atomic inline leaves the paragraph around it shaped" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, PositionedInAtomic, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(4, glyphs.len);
+    try testing.expectEqual(Rect{ .x = 0, .y = 8, .w = 8, .h = 12 }, glyphs[0]);
+    try testing.expectEqual(Rect{ .x = 36, .y = 8, .w = 8, .h = 12 }, glyphs[2]);
 }
 
 /// Three list items whose markers stand inside them, a disc, a closed

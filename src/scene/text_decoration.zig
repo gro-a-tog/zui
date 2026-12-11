@@ -541,7 +541,12 @@ const Painter = struct {
             .descent = @round(metrics.descent),
             .metrics = try system.decorationMetrics(painter.gpa, run.font, px),
         };
-        if (paragraphs.find(n)) |p| {
+        // A text inside a float or an atomic inline is on the lines of
+        // the paragraph inside that box, which is a block container of
+        // its own (CSS 2.2 section 9.2.4), or on its own lines where no
+        // paragraph there holds it.
+        const holder: ?u32 = if (paragraphs.find(n)) |outer| tape.paragraphScratch().?.holderOf(tape, outer, n) else null;
+        if (holder) |p| {
             const paragraph = paragraphs.declared[p].node;
             if (n == paragraph + 1) return;
             const scratch = tape.paragraphScratch().?;
@@ -1172,6 +1177,42 @@ test "an underline and an overline paint under the glyphs and over a background 
     try testing.expect(order.underline.? < order.first_glyph.?);
     try testing.expect(order.overline.? < order.first_glyph.?);
     try testing.expect(order.last_glyph.? < order.line_through.?);
+}
+
+/// A paragraph whose inline block underlines its own two lines in red.
+const InlineBlockLines = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *InlineBlockLines, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(page);
+        const p = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16, .color = .rgb(0xff0000) });
+        ui.write("ab", .{});
+        const block = ui.openParagraph(.{ .display = .inline_block, .width = .{ .fixed = 16 } }, .{});
+        ui.decorateText(.{ .line = .{ .underline = true }, .skip_ink = .none });
+        ui.write("cd ef", .{});
+        ui.closeParagraph(block);
+    }
+};
+
+test "an inline block's underline follows the lines of its own paragraph (css-text-decor-3 §2.1, CSS 2.2 §9.2.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, InlineBlockLines, .{}, .{ .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var quads: std.ArrayList(Record) = .empty;
+    defer quads.deinit(testing.allocator);
+    for (records) |record| {
+        if (record.kind == .quad) try quads.append(testing.allocator, record);
+    }
+    // "cd" and "ef" stand on two lines of 16 after "ab", and each has its
+    // line a pixel below its baseline.
+    try testing.expectEqual(2, quads.items.len);
+    try testing.expectEqual(Rect{ .x = 26, .y = 23, .w = 16, .h = 1 }, quads.items[0].rect);
+    try testing.expectEqual(Rect{ .x = 26, .y = 39, .w = 16, .h = 1 }, quads.items[1].rect);
 }
 
 /// An element placed absolutely that underlines its text in red, and one in

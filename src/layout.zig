@@ -4167,8 +4167,6 @@ fn runParagraphs(
     const has_parts = hasPartRecord(tape.rare_layouts.items);
     if (has_parts) {
         try sizeFloats(Error, paragraphs, tape, space.scale, context, leafSize);
-    } else if (comptime isFloatLeaf(@TypeOf(context))) {
-        forgetFoundFloats(paragraphs);
     } else {
         forgetFloats(paragraphs);
     }
@@ -4262,6 +4260,15 @@ fn sizeFloats(
         var is_past_part = false;
         var is_inside_part = false;
         while (true) : (at = parents[at]) {
+            // A box around it that makes no box on this tape, as one out
+            // of flow that a paragraph holds does not, lays out what it
+            // holds as a tape of its own.
+            if (std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, at, orderRareLayout)) |found| {
+                if (tape.rare_layouts.items[found].display == .none) {
+                    is_inside_part = true;
+                    break;
+                }
+            }
             if (kinds[at] == .box and at + 1 < ends[at] and kinds[at + 1] == .text) {
                 if (paragraphs.paragraphOfAnchor(payloads[at + 1])) |p| {
                     if (paragraphs.declared.items[p].key == keys[at]) {
@@ -4355,19 +4362,14 @@ fn boundParts(
     return is_sized;
 }
 
-/// Has each paragraph whose content holds floats built again, for a tape
-/// that declares none any more. A paragraph builds its content from what
-/// it notes of its elements, which a float's side is not part of, so a
-/// float that goes is told here.
+/// Has each paragraph of the tape being laid out whose content holds floats
+/// or atomic inlines built again, for a tape that declares none any more.
+/// A paragraph builds its content from what it notes of its elements,
+/// which a float's side is not part of, so a float that goes is told here.
+/// Only the paragraphs `gatherParagraphs` found are told: the tape may be a
+/// part of another, as a box out of flow or a float is, which holds some
+/// of that tape's paragraphs and says nothing of the others.
 fn forgetFloats(paragraphs: *inline_layout.Scratch) void {
-    for (paragraphs.kept.items[0..paragraphs.declared.items.len]) |*kept| {
-        if (kept.floats.items.len != 0 or kept.atomics.items.len != 0) kept.is_shaped = false;
-    }
-}
-
-/// `forgetFloats` for the paragraphs of a part, which holds some of its
-/// tape's paragraphs and says nothing of the others.
-fn forgetFoundFloats(paragraphs: *inline_layout.Scratch) void {
     for (paragraphs.found.items) |found| {
         const kept = &paragraphs.kept.items[found.paragraph];
         if (kept.floats.items.len != 0 or kept.atomics.items.len != 0) kept.is_shaped = false;
@@ -4412,8 +4414,18 @@ fn sizeFloat(
         record.node -= n;
         // The paragraph's lines place it, and inside the part it is the
         // root, which floats nowhere and whose inside lays out as the
-        // block-level box of its `display` does.
-        if (record.node == 0) record.float = .none;
+        // block-level box of its `display` does: a float and an inline
+        // block start a block formatting context of their own (CSS 2.2
+        // section 9.4.1), where their children stack as blocks.
+        if (record.node == 0) {
+            record.float = .none;
+            record.display = switch (record.display) {
+                .@"inline", .inline_block, .block => .flow_root,
+                .inline_flex => .flex,
+                .inline_table => .table,
+                else => |display| display,
+            };
+        }
         try part.rare_layouts.append(gpa, record);
     }
     for (tape.grids.items) |grid| {
@@ -4502,6 +4514,20 @@ noinline fn sizeParagraphPart(
         root.width = .{ .fixed = @min(@max(limit - margins, least), widest) };
         if (part.rare_layouts.items.len != 0 and part.rare_layouts.items[0].node == 0) part.rare_layouts.items[0].box_sizing = .border_box;
         size = try runParagraphs(false, Error, part, space, leaf, leafSize);
+    } else if (root.width == .fit and paragraphs.found.items.len != 0 and paragraphs.found.items[0].node == 0) {
+        // A box that shrinks to fit the lines of its own paragraph is as
+        // wide as the widest, which ends between device pixels, and the
+        // line the box stands on goes on from there (CSS 2.2 section
+        // 10.3.9). The box's layout took the next device pixel, which
+        // holds the text.
+        const lines = &paragraphs.kept.items[paragraphs.found.items[0].paragraph].lines;
+        var widest: f32 = 0;
+        for (lines.lines.items) |line| widest = @max(widest, line.width);
+        const over = lines.size.w - widest;
+        if (over > wrap.tolerance and over < 1) {
+            size.w -= over / space.scale;
+            part.nodes.items(.rect)[0].w -= over / space.scale;
+        }
     }
     return size;
 }
@@ -4873,6 +4899,9 @@ fn placeParagraphs(
         // page, so a paragraph that moved off the device pixel it was
         // placed for places it again.
         if (comptime keepsCorners(@TypeOf(context))) kept.corner = leafCorner(context, @fromBackingInt(n)).*;
+        // Inside a float or an atomic inline, the corner counts how far
+        // that box stands from its device pixel on its line.
+        if (comptime keepsCorners(@TypeOf(context)) and isFloatLeaf(@TypeOf(context))) kept.corner = shiftedCorner(kept.corner, kept.shift);
         if (!kept.is_shaped or kept.limit != width * scale or !kept.placed_corner.eql(kept.corner)) _ = try leafSize(context, @fromBackingInt(n + 1), width);
         const x = rect.x + padding.left;
         const y = rect.y + padding.top;
@@ -4882,6 +4911,14 @@ fn placeParagraphs(
             to.* = .{ .x = x + placed.x, .y = y + placed.y, .w = placed.w, .h = placed.h };
         }
     }
+}
+
+/// `corner` moved by `shift`, for a paragraph inside a float or an atomic
+/// inline that stands `shift` from the device pixel it was put on.
+fn shiftedCorner(corner: LineCache.Corner, shift: LineCache.Corner) LineCache.Corner {
+    const from = corner.offset();
+    const by = shift.offset();
+    return .fromParts(.{ @floatCast(from.x + by.x), @floatCast(from.y + by.y) });
 }
 
 /// Marks the children of every block container as block-level boxes of its
