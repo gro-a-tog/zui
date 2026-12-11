@@ -331,13 +331,15 @@ pub const BoxEdge = enum(u3) {
     border_box,
     padding_box,
     content_box,
-    /// The glyphs of the text in the element and in its descendants,
-    /// inside the border box, as `background-clip: text` of
-    /// css-backgrounds-4 §background-clip clips a background layer.
-    text,
     /// Nowhere, as `mask-clip: no-clip` of css-masking-1 leaves a mask
     /// layer to paint past the border box.
     no_clip,
+    /// The glyphs of the text in the element and in its descendants,
+    /// inside the border box, as `background-clip: text` of
+    /// css-backgrounds-4 §background-clip clips a background layer. This
+    /// and the tags after it are the shapes, which `isShape` tells from
+    /// the boxes by their place in the list.
+    text,
     /// Where the border paints, by its widths and its styles and whatever
     /// its colors, as `background-clip: border-area` of css-backgrounds-4
     /// §background-clip clips a background layer.
@@ -359,7 +361,14 @@ pub const BoxEdge = enum(u3) {
     /// Whether a layer clipped so is cut by a shape that is no box, which
     /// paint draws as the mask of a group.
     pub fn isShape(edge: BoxEdge) bool {
-        return edge.isText() or edge.isBorderArea();
+        // One comparison, since the paint of every layer asks.
+        return @backingInt(edge) >= @backingInt(BoxEdge.text);
+    }
+
+    comptime {
+        for (std.enums.values(BoxEdge)) |edge| {
+            std.debug.assert(edge.isShape() == (edge.isText() or edge.isBorderArea()));
+        }
     }
 };
 

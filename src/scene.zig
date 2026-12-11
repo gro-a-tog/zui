@@ -3257,10 +3257,14 @@ noinline fn appendClippedToText(
         try records.ensureTotalCapacity(gpa, records.items.len + room);
         const open = records.items.len;
         records.appendAssumeCapacity(.group(group, box, .open));
+        // A layer in the border's area reaches the edge of the border
+        // box, where one under a border stops short of it.
+        var shaped = boxes;
+        if (clip.isBorderArea()) shaped.border_clip = shaped.border;
         if (end == backgrounds.len and color.a != 0) {
-            records.appendAssumeCapacity(.quad(.{ .rect = boxes.clipOf(clip), .background = color, .corner_radii = boxes.radiiOf(clip) }));
+            records.appendAssumeCapacity(.quad(.{ .rect = shaped.clipOf(clip), .background = color, .corner_radii = shaped.radiiOf(clip) }));
         }
-        _ = try layers.append(gpa, records, pictures, boxes, run);
+        _ = try layers.append(gpa, records, pictures, shaped, run);
         try records.ensureTotalCapacity(gpa, records.items.len + room);
         records.appendAssumeCapacity(.maskLayer(group, box, .{}));
         if (clip.isBorderArea()) appendBorderMask(records, rect, look, styles);
@@ -3421,9 +3425,7 @@ pub const EffectQuad = struct {
             // layers blend with.
             .background = if ((quad.clip != null and quad.clip.?.isShape()) or quad.is_blended) .transparent else look.background,
             .border_color = if (border_apart or quad.is_imaged) .transparent else look.border_color,
-            // A side of no style is none wide, so the sides beside it end
-            // square and not at a miter.
-            .border_widths = if (quad.clip != null) .{} else borderWidthsOf(look.border_widths, quad.border_styles),
+            .border_widths = if (quad.clip != null) .{} else look.border_widths,
             .corner_radii = look.radius,
         };
         if (quad.clip) |clip| {
@@ -3433,7 +3435,13 @@ pub const EffectQuad = struct {
             drawn.rect = boxes.clipOf(clip);
             drawn.corner_radii = boxes.radiiOf(clip);
         }
-        var made: Record = if (gradient) |linear| .gradient(drawn, linear) else .styledQuad(drawn, ownStyles(border, look.border_color));
+        var made: Record = if (gradient) |linear| .gradient(drawn, linear) else styled: {
+            // A side of no style is none wide, so the sides beside it end
+            // square and not at a miter. A gradient's quad draws a border
+            // only when every side is solid.
+            drawn.border_widths = borderWidthsOf(drawn.border_widths, quad.border_styles);
+            break :styled .styledQuad(drawn, ownStyles(border, look.border_color));
+        };
         if (made.kind == .quad and made.page != 0 and quad.showsBorder(look) and !border_apart) {
             made.padding = cornerFlags(sideOwners(look, border, true), 0, quad.border_styles, look.radius);
         }
