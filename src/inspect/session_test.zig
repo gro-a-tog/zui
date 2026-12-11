@@ -246,7 +246,7 @@ test "F12 with Ctrl held is the window's, so the frame overlay's key leaves the 
     try testing.expect(fixture.session.is_picking);
 }
 
-test "a sheet file read again restyles with no body run, and one that does not parse keeps the last good sheet" {
+test "a sheet file read again restyles with no body run, and one with an error styles the window with what CSS keeps of it" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const io = testing.io;

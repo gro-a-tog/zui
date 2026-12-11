@@ -9,6 +9,10 @@
 //! texts, so everything the window shows past the texts' sizes comes from
 //! the sheet.
 //!
+//! With `ZUI_INSPECT=1` the inspector watches the file in the program's
+//! place, the file `ZUI_INSPECT_SHEET` names if it is set, and F12 opens
+//! its panel, which lists each error of the sheet with its line and column.
+//!
 //! With `--time <rounds> <a.css> <b.css>` it opens no window. It builds a
 //! window of 10,101 elements on the testing backend, a page of 100 views,
 //! each a row of 100 cells, and prints for each round how long it takes to
@@ -45,9 +49,18 @@ pub fn main(init: std.process.Init) !void {
         sheets,
     });
     const window = try app.openWindow(Page, .{}, .{ .title = "Styled at run time" });
+    // With ZUI_INSPECT set, an inspector watches the file in the program's
+    // place, and its panel lists what the sheet dropped.
+    const is_inspected = if (zui.inspect.requested(init.environ_map)) |requested| inspected: {
+        var options = requested;
+        if (options.sheet_path == null) options.sheet_path = path;
+        try app.inspect(window, options);
+        break :inspected true;
+    } else false;
     var watched: Watched = .{ .path = path };
     while (app.windows.items.len != 0) {
-        if (try watched.read(init.gpa, init.io)) |source| {
+        const changed = if (is_inspected) null else try watched.read(init.gpa, init.io);
+        if (changed) |source| {
             defer init.gpa.free(source);
             var diagnostics: zui.css.Diagnostics = .{};
             try window.content.setSheet(source, &diagnostics);
