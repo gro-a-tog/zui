@@ -52,3 +52,8 @@ css/css-position/sticky/position-sticky-table-td-subpixel-zoom.html
 
 # Waits for namespace matching in selectors: the test declares SVG as its default namespace with `@namespace` and expects `*|*:is(div)` to match no HTML `div`, where zui models no namespace and matches it. It passed while the loader threw away the whole sheet of a page for one error and drew the page with the user agent sheet alone, which is as blank as the reference.
 css/selectors/is-default-ns-001.html
+
+# The owner parked the one below on 2026-12-11, when a text began to keep the fraction of a pixel its corner stands at, as WebKitGTK does.
+
+# Waits for nothing zui lacks: its box has `overflow: hidden` and its left edge at 17.6 pixels, so the clip goes to pixel 18, and the `A` that starts a line stands at 17.6 and draws a little ink in column 17, which the clip cuts. The reference does not clip, and the two differ by 2 pixels. WebKitGTK cuts the same ink: its pictures of `.audit/probes/text-pixels/clip`, one text in a box at 17.6 pixels with `overflow: hidden` and without, differ by 3 pixels in column 17. Passing it would mean drawing a text in a clipping box from a whole device pixel, which WebKitGTK does not do.
+css/css-text/white-space/text-wrap-balance-line-clamp-005.html
