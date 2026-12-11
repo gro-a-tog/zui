@@ -292,6 +292,15 @@ const Walk = struct {
         return opened;
     }
 
+    /// Opens inline box `node`, which holds a block, as an element with no
+    /// box of its own, whose children are its parent's, over what a sheet
+    /// displays it as.
+    fn openBroken(walk: *Walk, node: Document.Index) Tape.Node {
+        const opened = walk.ui.open(walk.plan.boxes[node].with(.{ .display = .contents }));
+        walk.plan.tape_nodes[node] = @backingInt(opened);
+        return opened;
+    }
+
     fn openParagraph(walk: *Walk, node: Document.Index) Tape.Node {
         const opened = walk.ui.openParagraph(walk.plan.boxes[node], .{});
         walk.plan.tape_nodes[node] = @backingInt(opened);
@@ -342,7 +351,14 @@ const Walk = struct {
             while (all.next()) |child| walk.inlineItem(child);
             return;
         }
-        const opened = walk.open(node);
+        // An inline box that holds a block is broken around it, and the
+        // lines before and after it are anonymous blocks beside it in the
+        // block container around the inline box (CSS 2.2 §9.2.1.1), so the
+        // inline box makes no box of its own there. The plan then reads it
+        // as an element whose `display` is `contents`, which comes here
+        // too.
+        const outer = walk.plan.displays[node].outer;
+        const opened = if (outer == .inline_box or outer == .contents) walk.openBroken(node) else walk.open(node);
         defer walk.ui.close(opened);
         var run_start: ?Document.Index = null;
         var run_has_inline = false;
