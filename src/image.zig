@@ -357,6 +357,32 @@ test "decode reads every frame of an animated GIF, and how long each shows" {
     try testing.expectEqual(null, animation.plays);
 }
 
+test "decode reads every frame of an animated WebP" {
+    try expectTwoFrames(fixtures.animated_webp);
+}
+
+test "decode reads every frame of an animated JPEG XL" {
+    try expectTwoFrames(fixtures.animated_jxl);
+}
+
+/// Expects the opaque pattern and then stripes of black and white, each
+/// for a tenth of a second, played without end.
+fn expectTwoFrames(bytes: []const u8) !void {
+    var image = try decode(testing.allocator, bytes);
+    defer image.deinit(testing.allocator);
+    try testing.expectEqual(3, image.width);
+    try testing.expectEqual(2, image.height);
+    try testing.expectEqualSlices(u8, &opaque_pattern, image.pixels);
+    const animation = image.animation orelse return error.NotAnimated;
+    try testing.expectEqual(2, animation.frames.len);
+    try testing.expectEqual(image.pixels.ptr, animation.frames[0].pixels.ptr);
+    try testing.expectEqual(image.pixels.len, animation.frames[1].pixels.len);
+    const stripe = [_]u8{ 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff };
+    for (0..3) |pair| try testing.expectEqualSlices(u8, &stripe, animation.frames[1].pixels[pair * 8 ..][0..8]);
+    for (animation.frames) |frame| try testing.expectEqual(Io.Duration.fromMilliseconds(100), frame.duration);
+    try testing.expectEqual(null, animation.plays);
+}
+
 test "decode gives a frame that asks for under 11 ms a tenth of a second" {
     var file = fixtures.gif.*;
     // The delay of the second frame, in hundredths of a second.
@@ -612,6 +638,24 @@ const fixtures = struct {
         "\x2f\x02\x40\x00\x10\x2f\x20\x10\x48\xda\x1f\x7a\x8d\xf9\x17\x10\x14\xf9\x3f\x9a" ++
         "\x80\xa0\xe8\xba\xe5\x02\xb3\xa5\x6c\x14\x14\xa4\x6d\xc0\xe2\xee\x29\x59\x44\xff" ++
         "\xe3\xea\x00\x00";
+
+    /// Lossless, two frames of a tenth of a second each, played without end.
+    const animated_webp = "\x52\x49\x46\x46\xa0\x00\x00\x00\x57\x45\x42\x50\x56\x50\x38\x58\x0a\x00\x00\x00" ++
+        "\x12\x00\x00\x00\x02\x00\x00\x01\x00\x00\x41\x4e\x49\x4d\x06\x00\x00\x00\x00\x00" ++
+        "\x00\x00\x00\x00\x41\x4e\x4d\x46\x3e\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00" ++
+        "\x00\x01\x00\x00\x64\x00\x00\x02\x56\x50\x38\x4c\x26\x00\x00\x00\x2f\x02\x40\x00" ++
+        "\x00\x2f\x20\x10\x48\xda\x1f\x7a\x8d\xf9\x17\x10\x14\xf9\x3f\xda\xfc\x07\xb2\xa5" ++
+        "\x0c\x06\x05\x69\x1b\xb0\xb8\x7b\x4a\x16\xd1\xff\xb8\x56\x41\x4e\x4d\x46\x2e\x00" ++
+        "\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x00\x01\x00\x00\x64\x00\x00\x00\x56\x50" ++
+        "\x38\x4c\x15\x00\x00\x00\x2f\x02\x40\x00\x10\x17\x30\xff\xf3\x3f\xff\xf3\x1f\x80" ++
+        "\x87\x67\x80\x44\xf4\x3f\x04\x00";
+
+    /// Lossless, two frames of a tenth of a second each, played without end.
+    const animated_jxl = "\xff\x0a\x08\x40\xc1\x00\xd6\x04\x08\x00\x20\x99\x00\x00\x94\x00\x4b\x18\x93\x8e" ++
+        "\x85\x83\x24\xb1\x06\xc5\xce\x53\xb1\x01\x00\x00\xf0\x17\x10\x03\x80\xfc\xfa\x7c" ++
+        "\xd4\xe7\x23\xbf\xbe\x5e\x7e\xbe\x7c\xdc\xec\xbd\x0f\x08\x00\x20\x59\x00\x00\x64" ++
+        "\x00\x4b\x18\x8b\x15\xc2\x09\x6c\x5b\x09\xbc\x5d\x40\x04\x80\xcc\xdf\xed\x73\x07" ++
+        "\x14\x4d\xd4\x4f\x50\x14";
 };
 
 test {
