@@ -6784,13 +6784,19 @@ test "a height's limits apply before its aspect ratio gives the width (css-sizin
     const root = try append(&tape, .box, null, .{ .display = .block, .width = .{ .fixed = 300 } });
     _ = try append(&tape, .box, root, .{ .display = .block, .height = .{ .fixed = 300 }, .max_height = .{ .fixed = 25 }, .aspect_ratio = 4 });
     _ = try append(&tape, .box, root, .{ .display = .block, .height = .{ .fixed = 10 }, .min_height = .{ .fixed = 25 }, .aspect_ratio = 4 });
+    // A flex item's base size is of the limited height too, where no
+    // limit transfers beside it.
+    const row = try append(&tape, .box, root, .{ .display = .flex, .direction = .row, .align_cross = .start });
+    _ = try append(&tape, .box, row, .{ .height = .{ .fixed = 300 }, .max_height = .{ .fixed = 25 }, .aspect_ratio = 4, .min_width = .zero });
 
     _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
 
     try expectRects(&.{
-        .{ .x = 0, .y = 0, .w = 300, .h = 50 },
+        .{ .x = 0, .y = 0, .w = 300, .h = 75 },
         .{ .x = 0, .y = 0, .w = 100, .h = 25 },
         .{ .x = 0, .y = 25, .w = 100, .h = 25 },
+        .{ .x = 0, .y = 50, .w = 300, .h = 25 },
+        .{ .x = 0, .y = 50, .w = 100, .h = 25 },
     }, tape);
 }
 
