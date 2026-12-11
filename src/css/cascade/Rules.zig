@@ -266,21 +266,23 @@ pub const OneClass = struct {
     sheet: Sheet,
     compiled: classes.Compiled,
 
-    /// Never inlined. `Resolver.freeForgotten` calls it from the restyle
-    /// of each frame, for the sheets the frame forgot, which are none in
-    /// most frames. When a sheet gained its list of errors, LLVM stopped
-    /// inlining `Sheet.deinit` here and inlined this into the restyle
-    /// instead, which then cost the benchmark's sheet scenes 0.1% more
-    /// with no change to its own code
-    /// (`.audit/probes/sheet-recovery/README.md`). `Sheet.deinit` is
-    /// inlined here as it was, since a call of it for each sheet that a
-    /// moving custom property forgets cost the gradients scene 206
-    /// instructions a frame.
-    pub noinline fn deinit(one: *OneClass, gpa: Allocator) void {
-        const source = one.sheet.source;
+    /// Frees the lists of the sheet one by one, as `std.zig.Ast.deinit`
+    /// frees a tree's, and not with `Sheet.deinit`. `css.compile` reads
+    /// the sheet with the strict parse, which lists no error, so `errors`
+    /// holds nothing to free. A call of `Sheet.deinit` here frees it all
+    /// the same, and with that one more call LLVM inlined the restyle
+    /// another way, though no frame of the benchmark runs this: the sheet
+    /// scenes cost 0.1% more, or the gradients scene 107 instructions a
+    /// frame more when this was kept out of line
+    /// (`.audit/probes/sheet-recovery/README.md`).
+    pub fn deinit(one: *OneClass, gpa: Allocator) void {
         one.compiled.deinit(gpa);
-        @call(.always_inline, Sheet.deinit, .{ &one.sheet, gpa });
-        gpa.free(source);
+        gpa.free(one.sheet.tokens);
+        gpa.free(one.sheet.rules);
+        gpa.free(one.sheet.declarations);
+        gpa.free(one.sheet.selectors);
+        gpa.free(one.sheet.source);
+        one.* = undefined;
     }
 };
 
