@@ -16,6 +16,7 @@ scene-census = ["gpui/bench-support"]
 [dependencies]
 anyhow = "1"
 futures = "0.3"
+image = { version = "0.25", default-features = false }
 raw-window-handle = "0.6"
 gpui = { git = "https://github.com/zed-industries/zed", rev = "9a1128236c49bf49e3e866be655f129838ab6e7c", default-features = false }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "9a1128236c49bf49e3e866be655f129838ab6e7c", default-features = false, features = ["wayland"] }
