@@ -15,6 +15,9 @@
 //! one larger than the atlas a level that fits in it. Its records take that
 //! level's texels.
 //!
+//! An animated picture draws the frame it shows, and plays from its first
+//! paint on, as `Store` says.
+//!
 //! It takes the atlas as `text/element.zig` takes its text system, as a
 //! pointer whose type is known, and the element's entry from its decor.
 
@@ -62,7 +65,7 @@ pub fn paint(
     const placed = fit.place(entry.fit, entry.position, size, content);
     const shown = scene.intersect(placed, content);
     if (!(shown.w > 0 and shown.h > 0)) return null;
-    const level = try store.uploadFor(gpa, atlas, entry.picture, placed.w * target.scale, placed.h * target.scale, target) orelse return null;
+    const level = try store.uploadFor(gpa, atlas, entry.picture, placed.w * target.scale, placed.h * target.scale, target, &segment.records) orelse return null;
 
     const columns, const rows = level.tileCounts();
     // Room for the records of every tile, and back for the elements after

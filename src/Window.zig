@@ -1780,6 +1780,15 @@ fn nameImages(core: *Self) void {
     }
 }
 
+/// Moves each animated picture whose frame has shown for its time on to
+/// its next frame, as `image.Store.step` does, which runs no body and
+/// paints nothing: the frame's texels go to `atlas`, and the frame the
+/// window then draws shows them. It stays out of line, so that the frame
+/// timers of a window with no such picture are the code they were.
+noinline fn stepPictures(core: *Self, atlas: *const text.Atlas) Allocator.Error!void {
+    try core.scene.images.step(core.gpa, atlas, &core.scene, core.now);
+}
+
 /// Takes the pictures that loads handed back, and marks to render each view
 /// that named one while it loaded.
 fn receiveImages(core: *Self) void {
@@ -2373,15 +2382,21 @@ pub fn Window(comptime Backend: type) type {
             try timer.runFrame(&window.core);
             try animation.step(&window.core);
             if (window.core.styles) |styles| try styles.stepCustomMotions(&window.core);
+            if (window.core.scene.images.playing.items.len != 0) {
+                @branchHint(.unlikely);
+                try window.core.stepPictures(&window.text.atlas);
+            }
         }
 
         /// When the first timer that has a time comes due, the waiting
-        /// keystrokes of a chord go on, a scrollbar starts to fade, or the
-        /// focused field's caret next shows or hides, on the clock
+        /// keystrokes of a chord go on, a scrollbar starts to fade, the
+        /// focused field's caret next shows or hides, or an animated
+        /// picture that shows moves on to its next frame, on the clock
         /// `runTimers` reads. An app sleeps no longer than this.
         pub fn nextDeadline(window: *const @This()) ?Io.Timestamp {
             const due = earlier(timer.nextDeadline(&window.core), window.core.keyboard.nextDeadline());
-            return earlier(earlier(due, scrollbar.nextFade(&window.core)), field.nextBlink(&window.core));
+            const marks = earlier(earlier(due, scrollbar.nextFade(&window.core)), field.nextBlink(&window.core));
+            return earlier(marks, window.core.scene.images.nextDue(window.core.now));
         }
 
         fn earlier(a: ?Io.Timestamp, b: ?Io.Timestamp) ?Io.Timestamp {
@@ -2420,7 +2435,7 @@ pub fn Window(comptime Backend: type) type {
         pub fn needsFrame(window: *const @This()) bool {
             if (speaks and window.providerWaits()) return true;
             if (has_hud) if (window.hud) |overlay| if (overlay.is_dirty) return true;
-            return window.core.needsFrame();
+            return window.core.needsFrame() or window.core.scene.images.hasMoved(&window.core.scene);
         }
 
         /// Brings the scene up to date and draws it. A frame with nothing
@@ -2445,8 +2460,10 @@ pub fn Window(comptime Backend: type) type {
             if (comptime countsUploads(Backend.Renderer)) window.records_uploaded = 0;
             if (speaks) try window.readProvider();
             const is_changed = try core.updateMarked(&window.text, if (has_overlay) &overlay.stages else {});
-            // A panel whose numbers changed draws over a scene that did not.
-            if (!is_changed and !(has_overlay and overlay.is_dirty)) {
+            // A panel whose numbers changed draws over a scene that did not,
+            // and so does an animated picture's next frame, whose texels
+            // wait in the scene's uploads.
+            if (!is_changed and !(has_overlay and overlay.is_dirty) and !core.scene.images.hasMoved(&core.scene)) {
                 window.undrawn_frames += 1;
                 if (speaks) try window.updateProvider();
                 return;
@@ -2492,7 +2509,7 @@ pub fn Window(comptime Backend: type) type {
             try session.observe(core, .invalidated, null);
             const is_changed = try core.update(&window.text);
             const is_overlaid = try session.update(core, is_changed);
-            if (!is_changed and !is_overlaid) {
+            if (!is_changed and !is_overlaid and !core.scene.images.hasMoved(&core.scene)) {
                 window.undrawn_frames += 1;
                 if (speaks) try window.updateProvider();
                 return;
