@@ -581,7 +581,7 @@ pub fn run(
         moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
     } else {
         try gather(scratch, tape, 0);
-        size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{});
+        size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
         moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
         for (scratch.outs.items) |n| {
             // One inside an element that a clamp hid is hidden with it.
@@ -837,9 +837,23 @@ fn Part(
     return struct {
         context: Context,
         nodes: []const u32,
+        /// Whether the part's first element stands at its static position
+        /// across, and down.
+        is_static: [2]bool = .{ false, false },
 
         fn size(part: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
             return leafSize(part.context, @fromBackingInt(part.nodes[@backingInt(node)]), width);
+        }
+
+        /// What a paragraph of the part takes of `shift`, how far the float
+        /// or the atomic inline around it stands from its device pixel on
+        /// its line: along an axis where the part's element stands at its
+        /// static position, it stands where it would in flow, which is
+        /// that far from the pixel its rectangle is on (CSS 2.2 sections
+        /// 10.3.7 and 10.6.4). Along an axis with an inset it stands from
+        /// its containing block's edge.
+        pub fn shiftOf(part: @This(), shift: LineCache.Corner) LineCache.Corner {
+            return .{ .x = if (part.is_static[0]) shift.x else 0, .y = if (part.is_static[1]) shift.y else 0 };
         }
 
         pub fn baseline(part: @This(), node: Tape.Node, width: f32) ?layout.Baselines {
@@ -859,8 +873,9 @@ fn Part(
 }
 
 /// Lays out the part that `gather` made last in `space`, and copies each
-/// rectangle back to the tape moved by `by`. Returns the part's size with
-/// the margins of its first element.
+/// rectangle back to the tape moved by `by`. `is_static` says whether the
+/// part's first element stands at its static position across, and down.
+/// Returns the part's size with the margins of its first element.
 fn layOutPart(
     comptime Error: type,
     scratch: *Scratch,
@@ -869,10 +884,11 @@ fn layOutPart(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
     by: Point,
+    is_static: [2]bool,
 ) Error!geometry.Size {
     const part = &scratch.part;
     const Leaf = Part(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items };
+    const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items, .is_static = is_static };
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
     // The part's texts keep their payloads, which index the tape's texts,
@@ -1020,7 +1036,10 @@ fn placeOut(
     const layout_scratch = tape.layout_scratch.?;
     layout_scratch.padding_basis = cb.w;
     defer layout_scratch.padding_basis = null;
-    _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{});
+    const across_static = left == null and right == null;
+    const down_static = top == null and bottom == null;
+    const is_static: [2]bool = .{ across_static, down_static };
+    _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{}, is_static);
     // A width that shrinks to fit is the content's, bounded by the room the
     // insets leave but never narrower than the content's least width (CSS
     // 2.2 section 10.3.7). Only a box the room cut short asks for that.
@@ -1029,13 +1048,11 @@ fn placeOut(
         if (cut < declared_width.fit.max and scratch.part.nodes.items(.rect)[0].w >= cut) {
             const least = try leastWidthOfPart(Error, scratch, tape, room, context, leafSize);
             root.width = .{ .fit = .{ .min = across.sizing.fit.min, .max = @min(declared_width.fit.max, @max(cut, least)) } };
-            _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{});
+            _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{}, is_static);
         }
     }
 
     const placed = scratch.part.nodes.items(.rect)[0];
-    const across_static = left == null and right == null;
-    const down_static = top == null and bottom == null;
     var static = (if (across_static or down_static) lineStatic(tape, n, space.scale) else null) orelse staticPosition(scratch, tape, n, parent, content, .{
         .w = placed.w + (margin_left orelse 0) + (margin_right orelse 0),
         .h = placed.h + (margin_top orelse 0) + (margin_bottom orelse 0),
@@ -1079,7 +1096,7 @@ fn placeAnchored(
     const unbounded = std.math.inf(f32);
     const width = if (root.width == .fit) unbounded else bounds.w;
     const height = if (root.height == .fit) unbounded else bounds.h;
-    _ = try layOutPart(Error, scratch, tape, .{ .width = width, .height = height, .scale = space.scale }, context, leafSize, .{});
+    _ = try layOutPart(Error, scratch, tape, .{ .width = width, .height = height, .scale = space.scale }, context, leafSize, .{}, .{ false, false });
     const placed = scratch.part.nodes.items(.rect)[0];
     const target = rects[anchorOf(tape, n, anchored)];
     const at = anchor.placeSpaced(target, .{ .w = placed.w, .h = placed.h }, anchored, bounds, spacingOf(scratch, tape, n, bounds));

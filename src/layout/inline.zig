@@ -3151,6 +3151,16 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
                     c = ends[c];
                     continue;
                 }
+                // A block container in flow that scrolls or clips has its
+                // last baseline on its bottom margin edge, whatever lines
+                // it holds (css-align-3 section 9.1).
+                if (takes_last and c != n and (layouts[c].scroll != .none or tape.clipOf(c) != null)) {
+                    if (marginBelowBlock(tape, kept, paragraph, c)) |below| {
+                        baseline = (rect.y + rect.h + below) * scale;
+                        c = ends[c];
+                        continue;
+                    }
+                }
                 const q = scratch.paragraphOfNode(c) orelse {
                     c += 1;
                     continue;
@@ -3180,6 +3190,30 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
         }
     }
     return baseline;
+}
+
+/// The bottom margin of element `c` inside an atomic inline of the
+/// paragraph at element `paragraph`, when it is a block container, and
+/// null when it is none. A percent is of the width of its parent's content
+/// box, which `kept` holds as layout gave it.
+fn marginBelowBlock(tape: *const Tape, kept: *const Kept, paragraph: u32, c: u32) ?f32 {
+    const rare_layouts = tape.rare_layouts.items;
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, c, orderRareLayout) orelse return null;
+    const record = &rare_layouts[found];
+    if (!record.display.isBlockContainer()) return null;
+    return switch (record.margin.bottom) {
+        .fixed => |value| value,
+        .percent => |fraction| percent: {
+            const nodes = tape.nodes.slice();
+            const parent = nodes.items(.parent)[c];
+            const offset = if (tape.lengthsOf(record)) |lengths| lengths.margin.bottom else 0;
+            if (parent <= paragraph or parent - paragraph - 1 >= kept.float_rects.items.len) break :percent offset;
+            const padding = nodes.items(.layout)[parent].padding;
+            const width = kept.float_rects.items[parent - paragraph - 1].w - padding.left - padding.right;
+            break :percent fraction * @max(width, 0) + offset;
+        },
+        .auto, .min_content, .max_content, .fit_content => 0,
+    };
 }
 
 fn orderRareLayout(node: u32, flexbox: Tape.RareLayout) std.math.Order {
@@ -4235,6 +4269,54 @@ test "an atomic inline that shrinks to fit the one paragraph inside it is as wid
     // The box starts at 23.25 and its text is 15.5 wide, so "f" starts at
     // 38.75. After a box of 16 it would start at 39.25.
     try testing.expectEqual(38, glyphs[5].x);
+}
+
+fn declareClippedInside(ui: *Ui, _: TestProps) void {
+    ui.write("ab", .{});
+    const block = ui.open(.{ .display = .inline_block });
+    const inner = ui.openParagraph(.{ .display = .block, .clip = true, .margin = .{ .bottom = .{ .fixed = 4 } } }, .{});
+    ui.write("cd", .{});
+    ui.closeParagraph(inner);
+    ui.close(block);
+}
+
+test "an inline block stands on the bottom margin edge of the block that clips inside it (css-align-3 §9.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareClippedInside), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(4, glyphs.len);
+    // The block is 16 high over a margin of 4, so the line's baseline is
+    // 20 below the inline block's top, and "ab" stands 12 above that. On
+    // the baseline of "cd" it would stand at the top, beside it.
+    try testing.expectEqual(8, glyphs[0].y);
+    try testing.expectEqual(0, glyphs[2].y);
+}
+
+fn declareOutBetweenPixels(ui: *Ui, _: TestProps) void {
+    ui.styleText(.{ .size = 15.5 });
+    ui.write("abc", .{});
+    const block = ui.open(.{ .display = .inline_block, .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .background = blue });
+    const out = ui.openParagraph(.{ .position = .absolute }, .{});
+    ui.write("de", .{});
+    ui.closeParagraph(out);
+    ui.close(block);
+}
+
+test "a box out of flow at its static position in an inline block between two device pixels draws its text from there (CSS 2.2 §10.3.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareOutBetweenPixels), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(5, glyphs.len);
+    // The inline block starts after "abc" at 23.25, and the box out of
+    // flow would stand at its corner, so its pens stand at 23.25 and 31.
+    // From the pixel the block's rectangle is on, 23, the second would
+    // stand at 30.75.
+    try testing.expectEqual(23, glyphs[3].x);
+    try testing.expectEqual(31, glyphs[4].x);
 }
 
 test "an inline block that starts between two device pixels draws its text from there, and the line goes on from its exact width (CSS 2.2 §10.3.9)" {

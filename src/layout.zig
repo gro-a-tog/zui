@@ -4965,6 +4965,12 @@ fn placeParagraphs(
         // Inside a float or an atomic inline, the corner counts how far
         // that box stands from its device pixel on its line.
         if (comptime keepsCorners(@TypeOf(context)) and isFloatLeaf(@TypeOf(context))) kept.corner = shiftedCorner(kept.corner, kept.shift);
+        // In an element out of flow inside such a box it counts that along
+        // the axes the element's leaf says.
+        if (comptime keepsCorners(@TypeOf(context)) and std.meta.hasMethod(@TypeOf(context), "shiftOf")) {
+            const shift = context.shiftOf(kept.shift);
+            if (!shift.eql(.{})) kept.corner = shiftedCorner(kept.corner, shift);
+        }
         if (!kept.is_shaped or kept.limit != width * scale or !kept.placed_corner.eql(kept.corner)) _ = try leafSize(context, @fromBackingInt(n + 1), width);
         const x = rect.x + padding.left;
         const y = rect.y + padding.top;
