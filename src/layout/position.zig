@@ -596,6 +596,7 @@ pub fn run(
     const kept = &tape.layout_scratch.?.block.hidden;
     kept.clearRetainingCapacity();
     if (tape.rare_layouts.items.len != 0) try kept.appendSlice(tape.layout_scratch.?.gpa, scratch.hidden.items);
+    if (tape.paragraphScratch()) |paragraphs| try paragraphs.hideCutAtomics(tape, tape.layout_scratch.?.gpa, kept);
     return size;
 }
 
@@ -1154,15 +1155,9 @@ fn isCutAway(scratch: *const Scratch, tape: *const Tape, n: u32, position: style
 }
 
 /// Hides element `n` and what is inside it, as `findHidden` hides an
-/// element whose `display` is `none`: `hidden` stays in order, and holds
-/// no element inside another of its own.
+/// element whose `display` is `none`.
 fn hide(scratch: *Scratch, tape: *const Tape, n: u32) Allocator.Error!void {
-    const ends = tape.nodes.items(.end);
-    const hidden = &scratch.hidden;
-    const at = std.sort.upperBound(u32, hidden.items, n, orderU32);
-    var end = at;
-    while (end < hidden.items.len and hidden.items[end] < ends[n]) end += 1;
-    try hidden.replaceRange(scratch.gpa, at, end - at, &.{n});
+    return inline_layout.hide(&scratch.hidden, scratch.gpa, tape.nodes.items(.end), n);
 }
 
 /// Whether element `n` is a box with no children and no flexbox or grid

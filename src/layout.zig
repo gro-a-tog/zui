@@ -4195,6 +4195,13 @@ fn runParagraphs(
     for (paragraphs.copy_nodes.items, copy.nodes.items(.rect)) |n, rect| rects[n] = rect;
     if (tape.layout_scratch.?.has_padding_share) copyPadding(tape, copy, paragraphs.copy_nodes.items);
     try placeParagraphs(Error, paragraphs, tape, space.scale, context, leafSize);
+    // The whole tape's layout hides the atomic inlines a clamp cut, once
+    // every paragraph has its lines. A part's layout leaves them to it.
+    if (positioned and has_parts) {
+        const hidden = &tape.layout_scratch.?.block.hidden;
+        if (copy.rare_layouts.items.len == 0) hidden.clearRetainingCapacity();
+        try paragraphs.hideCutAtomics(tape, tape.layout_scratch.?.gpa, hidden);
+    }
     return size;
 }
 

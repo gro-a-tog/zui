@@ -2879,6 +2879,24 @@ pub const Scratch = struct {
         return lines.box_rects.items[standing.box].w < 0 and lines.natural_count > lines.lines.items.len;
     }
 
+    /// Adds to `hidden`, the elements that paint passes over, each atomic
+    /// inline that the clamp of a block left on no line (css-overflow-4
+    /// §5). A paragraph with no atomic inline costs one test.
+    pub fn hideCutAtomics(scratch: *const Scratch, tape: *const Tape, gpa: Allocator, hidden: *std.ArrayList(u32)) Allocator.Error!void {
+        const ends = tape.nodes.items(.end);
+        for (scratch.declared.items, 0..) |declared, p| {
+            const kept = &scratch.kept.items[p];
+            if (kept.atomics.items.len == 0) continue;
+            const lines = &kept.lines;
+            if (!kept.is_shaped or lines.natural_count <= lines.lines.items.len) continue;
+            const units = kept.shaped.units.items;
+            for (kept.atomics.items) |offset| {
+                const u = std.sort.binarySearch(Unit, units, offset, orderUnit) orelse continue;
+                if (u < lines.unit_rects.items.len and lines.unit_rects.items[u].w < 0) try hide(hidden, gpa, ends, declared.node + offset);
+            }
+        }
+    }
+
     /// Whether the clamp of a block left paragraph `p` no line at all.
     pub fn isCutWhole(scratch: *const Scratch, p: u32) bool {
         const lines = &scratch.kept.items[p].lines;
@@ -3035,6 +3053,22 @@ pub fn floatOf(tape: *const Tape, n: u32) style.Float {
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return .none;
     return rare_layouts[found].float;
+}
+
+/// Adds element `n`, whose subtree ends before `ends[n]`, to `hidden`, a
+/// list in order of elements that paint passes over with what is inside
+/// them, none inside another: an element inside one of them is hidden
+/// already, and those inside `n` leave the list.
+pub fn hide(hidden: *std.ArrayList(u32), gpa: Allocator, ends: []const u32, n: u32) Allocator.Error!void {
+    const at = std.sort.upperBound(u32, hidden.items, n, orderU32);
+    if (at != 0 and n < ends[hidden.items[at - 1]]) return;
+    var end = at;
+    while (end < hidden.items.len and hidden.items[end] < ends[n]) end += 1;
+    try hidden.replaceRange(gpa, at, end - at, &.{n});
+}
+
+fn orderU32(a: u32, b: u32) std.math.Order {
+    return std.math.order(a, b);
 }
 
 /// Whether box `n` of `tape` makes a box, which one whose `display` is
@@ -4054,6 +4088,43 @@ test "a clamp hides a box out of flow whose containing block is on a line it cut
         }
     }
     try testing.expectEqual(1, shown);
+}
+
+/// A paragraph that a sheet clamps to two lines, with an inline block that
+/// holds text on its third.
+const ClampedAtomic = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *ClampedAtomic, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill });
+        defer ui.close(page);
+        const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("clamp")} }, .{});
+        defer ui.closeParagraph(p);
+        ui.write("ab cd ef gh ij kl ", .{});
+        const block = ui.openParagraph(.{ .display = .inline_block, .background = blue }, .{});
+        ui.write("mn", .{});
+        ui.closeParagraph(block);
+    }
+};
+
+test "a clamp hides an atomic inline on a line it cut, with the text inside it (css-overflow-4 §5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, ClampedAtomic, .{}, .{ .size = .{ .w = 400, .h = 400 }, .sheet =
+        \\.clamp { font-size: 16px; width: 48px; line-clamp: 2 }
+    });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    for (records) |record| {
+        // The lines are "ab cd", "ef gh" and "ij kl" with the box, and the
+        // box's own text would stand at the paragraph's corner.
+        if (record.kind == .quad) try testing.expect(!std.meta.eql(record.color, blue));
+        if (record.kind == .glyph) try testing.expect(record.rect.y < 32);
+    }
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    // Four glyphs on the first line, and four and an ellipsis on the second.
+    try testing.expectEqual(9, glyphs.len);
 }
 
 fn declareClipped(ui: *Ui, props: TestProps) void {
