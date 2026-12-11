@@ -583,11 +583,8 @@ pub fn run(
         try gather(scratch, tape, 0);
         size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
         moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
-        for (scratch.outs.items) |n| {
-            // One inside an element that a clamp hid is hidden with it.
-            if (scratch.isHidden(ends, n)) continue;
-            try placeOut(Error, scratch, tape, n, space, context, leafSize);
-        }
+        for (scratch.outs.items) |n| try placeOut(Error, scratch, tape, n, space, context, leafSize);
+        try hideCutAway(scratch, tape);
     }
     try keepStickies(scratch, tape);
 
@@ -999,7 +996,6 @@ fn placeOut(
         else => {},
     }
     const nodes = tape.nodes.slice();
-    if (isCutAway(scratch, tape, n, record.position)) return hide(scratch, tape, n);
     if (isPlainLeaf(tape, nodes, n)) return placeLeaf(scratch, tape, nodes, n, space);
     try gather(scratch, tape, n);
     const cb = containingBlock(scratch, tape, nodes, n, record.position, space);
@@ -1171,6 +1167,23 @@ fn isCutAway(scratch: *const Scratch, tape: *const Tape, n: u32, position: style
     if (paragraphs.paragraphOfNode(around)) |p| return paragraphs.isCutWhole(p);
     const standing = paragraphs.standingOf(tape, around) orelse return false;
     return paragraphs.isCut(standing);
+}
+
+/// Hides each element out of flow that the clamp of a block cut away, as
+/// `isCutAway` finds, once all of them are placed and the paragraphs
+/// inside them have their lines. A pass of its own after the placing, as
+/// `keepStickies` is: the test in `placeOut` cost each box of the
+/// benchmark's absolute boxes about 29 instructions on a tape with no
+/// paragraph, where this costs the tape two tests.
+fn hideCutAway(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
+    const paragraphs = tape.paragraphScratch() orelse return;
+    if (paragraphs.declared.items.len == 0) return;
+    const ends = tape.nodes.items(.end);
+    for (scratch.outs.items) |n| {
+        // One inside an element that a clamp hid is hidden with it.
+        if (scratch.isHidden(ends, n)) continue;
+        if (isCutAway(scratch, tape, n, scratch.recordOf(n).?.position)) try hide(scratch, tape, n);
+    }
 }
 
 /// Hides element `n` and what is inside it, as `findHidden` hides an
