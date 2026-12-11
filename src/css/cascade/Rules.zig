@@ -101,8 +101,13 @@ const css_values = @import("../values.zig");
 const Token = tokenizer.Token;
 const Rules = @This();
 
-/// The sheet's text, which the window keeps a copy of.
-source: [:0]const u8,
+/// The sheet. Its `source` is the window's copy of the text, with what
+/// closes it after it when its end cut something off. Its `errors` are
+/// every error of the sheet, in its order: what the parse dropped, and
+/// each declaration of `skipped` whose property zui maps no field from or
+/// whose value it cannot read, which applies nothing, as CSS drops a
+/// declaration it does not know (CSS Syntax Level 3, section 8.1). Empty,
+/// and nothing allocated, for a sheet with none.
 sheet: Sheet,
 index: Index,
 /// For each entry of `index`, the ranks its declarations take, with their
@@ -193,12 +198,6 @@ sets: std.EnumSet(Style.Property) = .empty,
 features: std.EnumSet(Feature) = .empty,
 /// The declarations that apply nothing, in the sheet's order.
 skipped: []const Skipped,
-/// Every error of the sheet, in its order: what the parse dropped
-/// (`Sheet.errors`), and each declaration of `skipped` whose property zui
-/// maps no field from or whose value it cannot read, which applies
-/// nothing, as CSS drops a declaration it does not know (CSS Syntax Level
-/// 3, section 8.1). Empty, and nothing allocated, for a sheet with none.
-errors: []const Diagnostics.Error = &.{},
 /// For each rule of the sheet, the place of its layer in the layer order:
 /// the larger, the later. Declarations in no layer take the largest.
 layers: []u32,
@@ -268,7 +267,14 @@ pub const OneClass = struct {
     sheet: Sheet,
     compiled: classes.Compiled,
 
-    pub fn deinit(one: *OneClass, gpa: Allocator) void {
+    /// Never inlined. `Resolver.freeForgotten` calls it from the restyle
+    /// of each frame, for the sheets the frame forgot, which are none in
+    /// most frames. When a sheet gained its list of errors, LLVM stopped
+    /// inlining `Sheet.deinit` here and inlined this into the restyle
+    /// instead, which then cost the benchmark's sheet scenes 0.1% more
+    /// with no change to its own code
+    /// (`.audit/probes/sheet-recovery/README.md`).
+    pub noinline fn deinit(one: *OneClass, gpa: Allocator) void {
         one.compiled.deinit(gpa);
         one.sheet.deinit(gpa);
         gpa.free(one.source);
@@ -687,8 +693,8 @@ pub const Skipped = struct {
 /// `rules`, which must stay where it is until `deinit`. Keeps a copy of
 /// `source`. The sheet is read with the error recovery of CSS Syntax
 /// Level 3, so only memory fails it: what holds an error is dropped, the
-/// rest applies, and `diagnostics` is given `errors` and the copy of the
-/// source they are in, which stay while `rules` does.
+/// rest applies, and `diagnostics` is given the errors of `sheet` and the
+/// copy of the source they are in, which stay while `rules` does.
 pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Allocator.Error!void {
     var copy = try gpa.dupeSentinel(u8, source, 0);
     errdefer gpa.free(copy);
@@ -696,7 +702,6 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     errdefer sheet.deinit(gpa);
     if (sheet.isCutOff()) try close(gpa, &copy, &sheet);
     rules.* = .{
-        .source = copy,
         .sheet = sheet,
         .index = undefined,
         .ranks = &.{},
@@ -770,9 +775,10 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     errdefer gpa.free(rules.container_applications);
     rules.custom_applications = try builder.customs.toOwnedSlice(gpa);
     errdefer gpa.free(rules.custom_applications);
-    rules.errors = try listErrors(gpa, &rules.sheet, builder.skipped.items);
-    errdefer gpa.free(rules.errors);
-    if (diagnostics) |d| d.* = .{ .source = rules.source, .errors = rules.errors };
+    try listErrors(gpa, &rules.sheet, builder.skipped.items);
+    // An error after this frees the sheet by this copy of it.
+    sheet.errors = rules.sheet.errors;
+    if (diagnostics) |d| d.* = rules.sheet.diagnose();
     rules.skipped = try builder.skipped.toOwnedSlice(gpa);
     rules.has_pictures = hasPictures(rules.values, rules.contextual);
     for (rules.applications) |application| rules.sets.insert(application.property);
@@ -807,15 +813,15 @@ fn close(gpa: Allocator, source: *[:0]u8, sheet: *Sheet) Allocator.Error!void {
     sheet.* = closed;
 }
 
-/// The errors of `sheet` in its order, as `Rules.errors` holds them: those
-/// of the parse, and one for each declaration of `skipped` that zui maps
-/// no field from or cannot read the value of. A declaration that another
-/// part of zui reads from the sheet itself is no error.
-fn listErrors(gpa: Allocator, sheet: *const Sheet, skipped: []const Skipped) Allocator.Error![]const Diagnostics.Error {
-    var count: usize = sheet.errors.len;
+/// Adds to the errors of `sheet`, which are those of the parse, one for
+/// each declaration of `skipped` that zui maps no field from or cannot
+/// read the value of, and keeps them in the sheet's order. A declaration
+/// that another part of zui reads from the sheet itself is no error.
+fn listErrors(gpa: Allocator, sheet: *Sheet, skipped: []const Skipped) Allocator.Error!void {
+    var count: usize = 0;
     for (skipped) |one| count += @intFromBool(errorOf(sheet, one) != null);
-    if (count == 0) return &.{};
-    const errors = try gpa.alloc(Diagnostics.Error, count);
+    if (count == 0) return;
+    const errors = try gpa.alloc(Diagnostics.Error, sheet.errors.len + count);
     @memcpy(errors[0..sheet.errors.len], sheet.errors);
     var len = sheet.errors.len;
     for (skipped) |one| {
@@ -824,7 +830,8 @@ fn listErrors(gpa: Allocator, sheet: *const Sheet, skipped: []const Skipped) All
         len += 1;
     }
     std.mem.sort(Diagnostics.Error, errors, {}, Diagnostics.Error.isBefore);
-    return errors;
+    gpa.free(sheet.errors);
+    sheet.errors = errors;
 }
 
 /// The error a skipped declaration is, or null for one skipped for
@@ -1179,7 +1186,6 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     rules.images.deinit(gpa);
     rules.moving.deinit(gpa);
     if (rules.one_class) |*one| one.deinit(gpa);
-    gpa.free(rules.errors);
     gpa.free(rules.ranks);
     gpa.free(rules.runs);
     gpa.free(rules.applications);
@@ -1205,8 +1211,9 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     gpa.free(rules.test_nodes);
     rules.gates.deinit(gpa);
     rules.index.deinit(gpa);
+    const source = rules.sheet.source;
     rules.sheet.deinit(gpa);
-    gpa.free(rules.source);
+    gpa.free(source);
     rules.* = undefined;
 }
 

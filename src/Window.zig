@@ -1179,7 +1179,7 @@ pub fn setSheet(core: *Self, source: ?[]const u8, diagnostics: ?*cascade.Diagnos
 /// another sheet or is closed.
 pub fn sheetDiagnostics(core: *const Self) cascade.Diagnostics {
     const styles = core.styles orelse return .{};
-    return .{ .source = styles.rules.source, .errors = styles.rules.errors };
+    return styles.rules.sheet.diagnose();
 }
 
 /// Finds the view of type `V` that the slot with `key` mounted the last time
