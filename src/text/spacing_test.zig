@@ -237,3 +237,123 @@ test "a frame of a spaced text that did not change allocates nothing" {
         try testing.expectEqual(before.freed_bytes, failing.freed_bytes);
     }
 }
+
+/// A paragraph `width` wide whose runs take `spacing`: `words`, and then
+/// `boxed` in an inline box with `padding` on its left. The paragraph
+/// stands as far from the left as the page's `nudge` says.
+fn Far(comptime width: f32, comptime text_align: @import("../layout/inline.zig").TextAlign, comptime spacing: style.TextSpacing, comptime words: []const u8, comptime padding: f32, comptime boxed: []const u8) type {
+    return struct {
+        pub const Props = struct { nudge: *const f32 };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .width = .{ .fixed = width }, .padding = .{ .left = props.nudge.* } });
+            defer ui.close(root);
+            const p = ui.openParagraph(.{ .width = .fill }, .{ .text_align = text_align });
+            defer ui.closeParagraph(p);
+            ui.styleText(.{ .size = 16, .spacing = &spacing });
+            ui.write(words, .{});
+            if (boxed.len == 0) return;
+            const span = ui.open(.{ .padding = .{ .left = padding } });
+            defer ui.close(span);
+            ui.write(boxed, .{});
+        }
+    };
+}
+
+/// A window on a `Far` page after its first frame, which makes the
+/// paragraph's first records.
+fn openFar(comptime Page: type, nudge: *const f32) !Window {
+    var window: Window = try .init(testing.allocator, testing.io, Page, .{ .nudge = nudge }, .{});
+    errdefer window.deinit();
+    try window.frame();
+    return window;
+}
+
+/// Moves the paragraph of a `Far` page a quarter of a pixel, so that the
+/// next frame makes its records again from the content it has, with the
+/// corner's fraction added to each pen before it is held.
+fn makeAgain(window: *Window, nudge: *f32) !void {
+    const kept = keptOf(window);
+    const contents = kept.contents;
+    const corner = kept.records_corner;
+    nudge.* += 0.25;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(contents, kept.contents);
+    try testing.expect(!corner.eql(kept.records_corner));
+}
+
+/// What the window keeps of the paragraph of a `Far` page.
+fn keptOf(window: *const Window) *@import("../layout/inline.zig").Kept {
+    return &window.core.views.items(.tape)[Core.root].paragraphScratch().?.kept.items[0];
+}
+
+/// The x of each glyph record the paragraph of a `Far` page keeps.
+fn recordXs(window: *const Window, buffer: []f32) []f32 {
+    const records = keptOf(window).records.items;
+    for (records, buffer[0..records.len]) |record, *x| x.* = record.rect.x;
+    return buffer[0..records.len];
+}
+
+test "a pen that a spacing brings back from a far indent is held where a record can name it, and the next one stands in place" {
+    // An indent of a thousand million pixels puts `a` there, and a letter
+    // spacing as far the other way brings `b` back to the paragraph's
+    // start. Neither the least pen of the run nor its right edge is far,
+    // and `a` is, so no rectangle around the run tells that a pen is far:
+    // each pen is held on its own.
+    var nudge: f32 = 0;
+    var window = try openFar(Far(100, .start, .{ .text_indent = .{ .length = .pixels(1e9) }, .letter_spacing = -1e9 }, "ab", 0, ""), &nudge);
+    defer window.deinit();
+    var buffer: [8]f32 = undefined;
+    for (0..3) |_| {
+        const xs = recordXs(&window, &buffer);
+        try testing.expectEqual(2, xs.len);
+        try testing.expect(xs[0] > 1e8);
+        try testing.expect(@abs(xs[1]) < 100);
+        try makeAgain(&window, &nudge);
+    }
+}
+
+test "a pen past an inline box's far edge and one past a far stretch between words are each held where a record can name them" {
+    var buffer: [8]f32 = undefined;
+    // The box's padding puts `b` a million million pixels along.
+    var edged_nudge: f32 = 0;
+    var edged = try openFar(Far(100, .start, .{}, "a", 1e12, "b"), &edged_nudge);
+    defer edged.deinit();
+    for (0..3) |_| {
+        const past_edge = recordXs(&edged, &buffer);
+        try testing.expectEqual(2, past_edge.len);
+        // The first letter stands at the paragraph's corner, which the
+        // nudge puts up to half a pixel before its device pixel.
+        try testing.expect(@abs(past_edge[0]) <= 1);
+        try testing.expect(past_edge[1] > 1e8);
+        try makeAgain(&edged, &edged_nudge);
+    }
+
+    // A last line justified in a paragraph that wide puts its second word
+    // at the far end.
+    var justified_nudge: f32 = 0;
+    var justified = try openFar(Far(1e12, .justify, .{ .wrapping = .{ .align_last = .justify } }, "a b", 0, ""), &justified_nudge);
+    defer justified.deinit();
+    for (0..3) |_| {
+        const stretched = recordXs(&justified, &buffer);
+        try testing.expect(@abs(stretched[0]) <= 1);
+        try testing.expect(stretched[stretched.len - 1] > 1e8);
+        try makeAgain(&justified, &justified_nudge);
+    }
+}
+
+test "a paragraph that reads right to left holds a far pen too" {
+    inline for (.{ -1.6e13, 1.6e13 }) |length| {
+        var nudge: f32 = 0;
+        var window = try openFar(Far(100, .start, .{ .text_indent = .{ .length = .pixels(length) } }, "\u{5e9}\u{5dc}\u{5d5}\u{5dd}", 0, ""), &nudge);
+        defer window.deinit();
+        var buffer: [8]f32 = undefined;
+        for (0..3) |_| {
+            const xs = recordXs(&window, &buffer);
+            try testing.expectEqual(4, xs.len);
+            for (xs) |x| try testing.expect(@abs(x) > 1e8);
+            try makeAgain(&window, &nudge);
+        }
+    }
+}
