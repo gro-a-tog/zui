@@ -2842,6 +2842,78 @@ pub const Scratch = struct {
         return @intCast(found);
     }
 
+    /// An inline box of a paragraph, as `declared` and the boxes of its
+    /// content index them.
+    pub const Standing = struct {
+        paragraph: u32,
+        box: u32,
+    };
+
+    /// The inline box that element `n` of `tape` is in the nearest
+    /// paragraph around it: one of its inline boxes, or the empty box that
+    /// stands for a box out of flow among its runs. Null for an element
+    /// that is no inline box of that paragraph, as one inside a float or
+    /// an atomic inline there is not, and for one that no paragraph holds.
+    pub fn standingOf(scratch: *const Scratch, tape: *const Tape, n: u32) ?Standing {
+        const parents = tape.nodes.items(.parent);
+        var at = n;
+        while (at != 0) {
+            at = parents[at];
+            const p = scratch.paragraphOfNode(at) orelse continue;
+            const kept = &scratch.kept.items[p];
+            if (!kept.is_shaped) return null;
+            for (kept.shaped.boxes.items, 0..) |box, b| {
+                if (box.element == n - at) return .{ .paragraph = p, .box = @intCast(b) };
+            }
+            return null;
+        }
+        return null;
+    }
+
+    /// Whether the clamp of a block left the inline box `standing` on no
+    /// line: the lines that would hold it are past the clamp's last
+    /// (css-overflow-4 §5).
+    pub fn isCut(scratch: *const Scratch, standing: Standing) bool {
+        const lines = &scratch.kept.items[standing.paragraph].lines;
+        if (standing.box >= lines.box_rects.items.len) return false;
+        return lines.box_rects.items[standing.box].w < 0 and lines.natural_count > lines.lines.items.len;
+    }
+
+    /// Whether the clamp of a block left paragraph `p` no line at all.
+    pub fn isCutWhole(scratch: *const Scratch, p: u32) bool {
+        const lines = &scratch.kept.items[p].lines;
+        return lines.lines.items.len == 0 and lines.max_lines == 0;
+    }
+
+    /// Where the box out of flow that `standing` stands for would be were
+    /// it in flow, in device pixels from the corner of its paragraph's
+    /// content box, which is its static position (CSS 2.2 §10.3.7 and
+    /// §10.6.4): an inline-level box where the line's pen stood, at the top
+    /// of its line, and a block-level one at the start of a line of its
+    /// own, which is the line it stands on when nothing comes before it
+    /// there and the next otherwise. A box after the forced break that
+    /// ends the paragraph would start a line below the last. Null where
+    /// the lines say nothing of it, as those a clamp cut do not.
+    pub fn staticOf(scratch: *const Scratch, standing: Standing, is_block: bool) ?geometry.Point {
+        const kept = &scratch.kept.items[standing.paragraph];
+        const lines = &kept.lines;
+        if (standing.box >= lines.box_rects.items.len) return null;
+        const rect = lines.box_rects.items[standing.box];
+        const box = kept.shaped.boxes.items[standing.box];
+        if (rect.w < 0) {
+            if (lines.natural_count > lines.lines.items.len) return null;
+            if (box.first != kept.shaped.glyphs.items.len) return null;
+            return .{ .x = 0, .y = lines.size.h };
+        }
+        const middle = rect.y + rect.h / 2;
+        for (lines.lines.items) |line| {
+            if (middle >= line.top + line.height) continue;
+            if (!is_block) return .{ .x = rect.x, .y = line.top };
+            return .{ .x = 0, .y = if (box.first == line.first) line.top else line.top + line.height };
+        }
+        return null;
+    }
+
     /// The paragraph whose anchor is text `anchor` of the tape, as an index
     /// into `declared`, or null.
     pub fn paragraphOfAnchor(scratch: *const Scratch, anchor: u32) ?u32 {
@@ -3920,6 +3992,70 @@ test "a box out of flow among a paragraph's runs takes no room on its lines, and
     try testing.expectEqual(Rect{ .x = 8, .y = 56, .w = 8, .h = 12 }, glyphs[6]);
 }
 
+fn declareStaticOuts(ui: *Ui, _: TestProps) void {
+    ui.write("ab cd ef gh", .{});
+    ui.close(ui.open(.{ .position = .absolute, .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .background = blue }));
+    ui.write(" ij", .{});
+    ui.close(ui.open(.{ .display = .block, .position = .absolute, .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .background = red }));
+    ui.write("kl", .{});
+}
+
+test "a box out of flow with no insets stands where its paragraph's lines would have put it (CSS 2.2 §10.3.7, §10.6.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareStaticOuts), .{ .width = 80 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // The second line is "gh ij kl". The first box is inline-level and
+    // stands after "gh", at the top of that line. The second is
+    // block-level and comes after " ij", so it would start a line of its
+    // own below.
+    try testing.expectEqual(Rect{ .x = 16, .y = 16, .w = 4, .h = 4 }, rects[4]);
+    try testing.expectEqual(Rect{ .x = 0, .y = 32, .w = 4, .h = 4 }, rects[6]);
+}
+
+/// A paragraph that a sheet clamps to two lines of three, with a box out
+/// of flow in an inline box on its second line and one in an inline box on
+/// its third, each placed against the inline box around it.
+const ClampedOuts = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *ClampedOuts, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill });
+        defer ui.close(page);
+        const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("clamp")} }, .{});
+        defer ui.closeParagraph(p);
+        ui.write("ab cd ", .{});
+        inline for (.{ .{ "ef", blue }, .{ "kl", red } }) |each| {
+            const span = ui.open(.{ .position = .relative });
+            ui.write(each[0], .{});
+            ui.close(ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 } }, .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .background = each[1] }));
+            ui.close(span);
+            ui.write(" gh ij ", .{});
+        }
+    }
+};
+
+test "a clamp hides a box out of flow whose containing block is on a line it cut (css-overflow-4 §5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, ClampedOuts, .{}, .{ .size = .{ .w = 400, .h = 400 }, .sheet =
+        \\.clamp { font-size: 16px; width: 48px; line-clamp: 2 }
+    });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var shown: u32 = 0;
+    for (records) |record| {
+        if (record.kind != .quad) continue;
+        // The box on the third line would stand at the paragraph's corner.
+        try testing.expect(!std.meta.eql(record.color, red));
+        if (std.meta.eql(record.color, blue)) {
+            try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 4, .h = 4 }, record.rect);
+            shown += 1;
+        }
+    }
+    try testing.expectEqual(1, shown);
+}
+
 fn declareClipped(ui: *Ui, props: TestProps) void {
     ui.write("ab", .{});
     const block = ui.openParagraph(.{ .display = .inline_block, .clip = props.second == .bold, .padding = .all(2), .background = blue }, .{});
@@ -3942,6 +4078,26 @@ test "an inline block that clips what it holds stands on its bottom margin edge 
     // "ab", which is 12 below that text's top.
     try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 20, .h = 20 }, rectsOf(&clipped)[4]);
     try testing.expectEqual(Rect{ .x = 0, .y = 8, .w = 16, .h = 16 }, rectsOf(&clipped)[3]);
+}
+
+fn declareHalfPixelBlocks(ui: *Ui, _: TestProps) void {
+    inline for (0..2) |_| {
+        ui.close(ui.open(.{ .display = .inline_block, .width = .{ .fixed = 20.5 }, .height = .{ .fixed = 10 }, .background = blue }));
+    }
+}
+
+test "two inline blocks whose widths end between device pixels fill a line as wide as both (CSS 2.2 §10.3.9)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareHalfPixelBlocks), .{ .width = 41 }, .{});
+    defer window.deinit();
+    try window.frame();
+    // Each box is 20.5 wide, and the second starts where the first ends.
+    // Boxes of 21 would not fit the line of 41, and the second would
+    // stand on a line of its own.
+    const rects = rectsOf(&window);
+    try testing.expectEqual(rects[rects.len - 2].y, rects[rects.len - 1].y);
+    try testing.expectEqual(21, rects[rects.len - 1].x);
+    try testing.expectEqual(20, rects[rects.len - 1].w);
+    try testing.expectEqual(21, rects[rects.len - 2].w);
 }
 
 fn declareBetweenPixels(ui: *Ui, _: TestProps) void {

@@ -4475,7 +4475,31 @@ fn sizePart(
         if (part.rare_layouts.items.len != 0 and part.rare_layouts.items[0].node == 0) part.rare_layouts.items[0].box_sizing = .border_box;
         size = try runCopy(Error, part, space, leaf, leafSize);
     }
+    keepRootFraction(part, space.scale, &size);
     return size;
+}
+
+/// Gives the root of `part`, which a layout just placed, the width that a
+/// length declares for its border box, where that ends between device
+/// pixels, and `size` with it: a box in a line stands where the line put
+/// it, and the line goes on from where the box ends (CSS 2.2 section
+/// 10.3.9), so two boxes of 57.6 pixels take 115.2 of a line. What is
+/// inside the box was laid out in the box of whole pixels. A width that a
+/// minimum or a maximum changed is a pixel or more from the length, and
+/// stays.
+fn keepRootFraction(part: *Tape, scale: f32, size: *geometry.Size) void {
+    if (part.rare_layouts.items.len == 0 or part.rare_layouts.items[0].node != 0) return;
+    const layout = &part.nodes.items(.layout)[0];
+    const declared = switch (layout.width) {
+        .fixed => |length| length,
+        else => return,
+    };
+    const root = &part.nodes.items(.rect)[0];
+    const exact = declared + boxExtra(&part.rare_layouts.items[0], layout.padding.left + layout.padding.right);
+    const over = root.w - exact;
+    if (@abs(over) * scale <= wrap.tolerance or @abs(over) * scale >= 1) return;
+    size.w -= over;
+    root.w -= over;
 }
 
 /// `sizePart` for the part in the paragraph scratch of `tape` that holds
@@ -4528,6 +4552,8 @@ noinline fn sizeParagraphPart(
             size.w -= over / space.scale;
             part.nodes.items(.rect)[0].w -= over / space.scale;
         }
+    } else {
+        keepRootFraction(part, space.scale, &size);
     }
     return size;
 }

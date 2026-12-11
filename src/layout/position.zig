@@ -583,7 +583,11 @@ pub fn run(
         try gather(scratch, tape, 0);
         size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{});
         moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
-        for (scratch.outs.items) |n| try placeOut(Error, scratch, tape, n, space, context, leafSize);
+        for (scratch.outs.items) |n| {
+            // One inside an element that a clamp hid is hidden with it.
+            if (scratch.isHidden(ends, n)) continue;
+            try placeOut(Error, scratch, tape, n, space, context, leafSize);
+        }
     }
     try keepStickies(scratch, tape);
 
@@ -978,6 +982,7 @@ fn placeOut(
         else => {},
     }
     const nodes = tape.nodes.slice();
+    if (isCutAway(scratch, tape, n, record.position)) return hide(scratch, tape, n);
     if (isPlainLeaf(tape, nodes, n)) return placeLeaf(scratch, tape, nodes, n, space);
     try gather(scratch, tape, n);
     const cb = containingBlock(scratch, tape, nodes, n, record.position, space);
@@ -1028,10 +1033,12 @@ fn placeOut(
     }
 
     const placed = scratch.part.nodes.items(.rect)[0];
-    var static = staticPosition(scratch, tape, n, parent, content, .{
+    const across_static = left == null and right == null;
+    const down_static = top == null and bottom == null;
+    var static = (if (across_static or down_static) lineStatic(tape, n, space.scale) else null) orelse staticPosition(scratch, tape, n, parent, content, .{
         .w = placed.w + (margin_left orelse 0) + (margin_right orelse 0),
         .h = placed.h + (margin_top orelse 0) + (margin_bottom orelse 0),
-    }, left == null and right == null, top == null and bottom == null);
+    }, across_static, down_static);
     if (top == null and bottom == null and Tape.generatedOf(nodes, n) == .marker) static.y = markerTop(scratch, tape, context, n, parent, margin_top orelse 0) orelse static.y;
     const is_wide = declared_width == .fixed or declared_width == .percent or declared_width.isIntrinsic();
     const is_high = declared_height == .fixed or declared_height == .percent or declared_height.isIntrinsic();
@@ -1112,6 +1119,52 @@ pub fn anchorOf(tape: *const Tape, n: u32, anchored: style.Anchor) u32 {
     return if (to < n) to else boxParent(tape, n);
 }
 
+/// The static position of element `n`, out of flow among the runs of a
+/// paragraph, in the view's coordinates: where the paragraph's lines would
+/// have put it, as `inline_layout.Scratch.staticOf` finds it. Null for an
+/// element that no paragraph holds among its runs, and where the lines say
+/// nothing of it.
+fn lineStatic(tape: *const Tape, n: u32, scale: f32) ?Point {
+    const paragraphs = tape.paragraphScratch() orelse return null;
+    if (paragraphs.declared.items.len == 0) return null;
+    const standing = paragraphs.standingOf(tape, n) orelse return null;
+    const display = rareLayoutOf(tape, n).display;
+    // A box of zui's default `display` among a paragraph's runs is an
+    // inline box there, as one in flow is.
+    const is_inline = display == .flex or display == .@"inline" or display.isAtomicInline();
+    const at = paragraphs.staticOf(standing, !is_inline) orelse return null;
+    const node = paragraphs.declared.items[standing.paragraph].node;
+    const nodes = tape.nodes.slice();
+    const content = inside(nodes.items(.rect)[node], nodes.items(.layout)[node].padding);
+    return .{ .x = content.x + at.x / scale, .y = content.y + at.y / scale };
+}
+
+/// Whether the clamp of a block hides element `n`, out of flow: its
+/// containing block is an inline box that the clamp left on no line, or a
+/// paragraph that it left no line (css-overflow-4 §5). An element whose
+/// containing block is before the clamp's last line shows, wherever its
+/// own place among the lines is.
+fn isCutAway(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) bool {
+    const paragraphs = tape.paragraphScratch() orelse return false;
+    if (paragraphs.declared.items.len == 0) return false;
+    const around = containerAround(scratch, tape, n, position) orelse return false;
+    if (paragraphs.paragraphOfNode(around)) |p| return paragraphs.isCutWhole(p);
+    const standing = paragraphs.standingOf(tape, around) orelse return false;
+    return paragraphs.isCut(standing);
+}
+
+/// Hides element `n` and what is inside it, as `findHidden` hides an
+/// element whose `display` is `none`: `hidden` stays in order, and holds
+/// no element inside another of its own.
+fn hide(scratch: *Scratch, tape: *const Tape, n: u32) Allocator.Error!void {
+    const ends = tape.nodes.items(.end);
+    const hidden = &scratch.hidden;
+    const at = std.sort.upperBound(u32, hidden.items, n, orderU32);
+    var end = at;
+    while (end < hidden.items.len and hidden.items[end] < ends[n]) end += 1;
+    try hidden.replaceRange(scratch.gpa, at, end - at, &.{n});
+}
+
 /// Whether element `n` is a box with no children and no flexbox or grid
 /// record, whose size its own fields give with no layout.
 fn isPlainLeaf(tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32) bool {
@@ -1160,7 +1213,7 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, nodes: std.MultiArrayList(Tap
     // A box its insets place along both axes reads no static position, and
     // the call alone cost each such box about forty instructions.
     const static: Point = if (across_static or down_static)
-        staticPosition(scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
+        lineStatic(tape, n, space.scale) orelse staticPosition(scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
     else
         .{ .x = content.x, .y = content.y };
     const is_wide = own.width == .fixed or own.width == .percent or own.width.isIntrinsic();
