@@ -3165,6 +3165,7 @@ fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: 
     const made = try arena.create(style.TextSpacing);
     made.* = group.over(core.groups.spacingOf(core.groups.get(outer).spacing));
     made.wrapping = Style.Wrapping.scope(group.text_wrap, made.wrapping, element.node, overflow_x);
+    made.text_box = group.scope(made.text_box, element.node);
     if (group.text_transform != null and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
     return made;
 }

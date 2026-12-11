@@ -555,6 +555,9 @@ pub const Clamped = struct {
     max_rows: u32 = wrap.Cut.unlimited,
     has_ellipsis: bool = false,
     goes_on: bool = false,
+    /// The edges that the `text-box-trim` of an element around a
+    /// paragraph cuts its lines to, which no other text has.
+    trim: inline_layout.Trim = .{},
 };
 
 /// What the clamp of the block around text `index` of `tape` leaves it, or
@@ -659,7 +662,7 @@ fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, fram
         const kept = &paragraphs.kept.items[p];
         if (may_shape and kept.limit != width * scale) {
             try shapeParagraph(system, gpa, tape, paragraphs, p, scale);
-            try layOutParagraph(tape, paragraphs, p, width * scale, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on });
+            try layOutParagraph(tape, paragraphs, p, width * scale, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .trim = kept.lines.trim });
         }
         return kept.lines.natural_count;
     }
@@ -704,8 +707,8 @@ fn measureParagraph(
     const limit = if (width) |logical| logical * scale else std.math.inf(f32);
     // A clamp of a block around the paragraph counts the lines of the
     // texts before it, which a paragraph with no width has not.
-    const clamped: Clamped = if (width != null and tape.texts.items[index].spacing != .none)
-        try paragraphClamp(system, gpa, tape, index, scale)
+    const clamped: Clamped = if (tape.texts.items[index].spacing != .none)
+        try paragraphClamp(system, gpa, tape, index, scale, width != null)
     else
         .{};
     // A first line whose look moves glyphs takes the content laid out
@@ -724,11 +727,90 @@ fn measureParagraph(
 }
 
 /// What the clamp of a block around the paragraph that text `index` of
-/// `tape` anchors leaves it, as `clampOf` works it out. Out of line, as
-/// few paragraphs are clamped, and it reads the frame from the anchor,
-/// which `find` marked.
-noinline fn paragraphClamp(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32) @TypeOf(system.*).Error!Clamped {
-    return try clampOf(system, gpa, tape, index, scale, tape.texts.items[index].used, true) orelse .{};
+/// `tape` anchors leaves it, as `clampOf` works it out, for a paragraph
+/// that `has_width`, and the edges its lines are cut to, as `trimOf`
+/// finds them. Out of line, as few paragraphs are clamped or trimmed, and
+/// it reads the frame from the anchor, which `find` marked.
+noinline fn paragraphClamp(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32, has_width: bool) @TypeOf(system.*).Error!Clamped {
+    var clamped: Clamped = .{};
+    if (has_width) clamped = try clampOf(system, gpa, tape, index, scale, tape.texts.items[index].used, true) orelse .{};
+    clamped.trim = try trimOf(system, gpa, tape, index, scale);
+    return clamped;
+}
+
+/// The edges that `text-box-trim` cuts the lines of the paragraph that
+/// text `index` of `tape` anchors to, in device pixels (css-inline-3
+/// §5.3): the over edge where the paragraph holds the first formatted line
+/// of an element that trims its start, and the under edge where it holds
+/// the last line of one that trims its end. `text-box-edge` names the
+/// metric of the paragraph's own font that each edge is (§5.2), with the
+/// ascent and the descent in whole pixels, as a line stacks them.
+fn trimOf(system: anytype, gpa: Allocator, tape: *const Tape, index: u32, scale: f32) @TypeOf(system.*).Error!inline_layout.Trim {
+    const run = tape.texts.items[index];
+    const box = tape.spacings.?.get(run.spacing).text_box;
+    if (!box.isTrimmed()) return .{};
+    const trims_start = box.trims_start and holdsEdgeLine(tape, index, box.start_owner, .first);
+    const trims_end = box.trims_end and holdsEdgeLine(tape, index, box.end_owner, .last);
+    if (!trims_start and !trims_end) return .{};
+    const px = run.size * scale;
+    const metrics = try system.fontMetrics(gpa, run.font, px);
+    return .{
+        .over = if (!trims_start) null else switch (box.over) {
+            .text => @round(metrics.ascent),
+            .cap => try system.capHeight(gpa, run.font, px),
+            .ex => try system.xHeight(gpa, run.font, px),
+        },
+        .under = if (!trims_end) null else switch (box.under) {
+            .text => @round(metrics.descent),
+            .alphabetic => 0,
+        },
+    };
+}
+
+/// Whether text `index` of `tape` holds the first formatted line, or the
+/// last, of the element whose index ends in `owner`, which trims that
+/// edge: whether it is the first, or the last, text in flow inside that
+/// element, with no border and no padding between its line and the
+/// element's edge, which leave the trim no effect (css-inline-3 §5.3). A
+/// float and a box out of flow hold no line of the element's.
+fn holdsEdgeLine(tape: *const Tape, index: u32, owner: u16, comptime edge: enum { first, last }) bool {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const payloads = nodes.items(.payload);
+    const parents = nodes.items(.parent);
+    const ends = nodes.items(.end);
+    const layouts = nodes.items(.layout);
+    var element: u32 = owner;
+    // `owner` holds the low bits of the element's index.
+    while (element < kinds.len) : (element += 1 << @bitSizeOf(@TypeOf(owner))) {
+        if (kinds[element] != .box) continue;
+        var found: ?u32 = null;
+        var is_inside = false;
+        var n = element + 1;
+        while (n < ends[element]) {
+            const at = n;
+            n += 1;
+            if (kinds[at] != .text) {
+                if (kinds[at] == .box and (inline_layout.floatOf(tape, at) != .none or inline_layout.isOutOfFlow(tape, at))) n = ends[at];
+                continue;
+            }
+            // The runs of a paragraph are lines of its anchor.
+            if (tape.texts.items[payloads[at]].max_lines == Tape.paragraph_lines) n = ends[parents[at]];
+            is_inside = is_inside or payloads[at] == index;
+            if (edge == .first and found != null) continue;
+            found = at;
+        }
+        if (!is_inside) continue;
+        const holder = found.?;
+        if (payloads[holder] != index) return false;
+        var around = parents[holder];
+        while (around != element) : (around = parents[around]) {
+            const padding = layouts[around].padding;
+            if ((if (edge == .first) padding.top else padding.bottom) != 0) return false;
+        }
+        return true;
+    }
+    return false;
 }
 
 /// Builds the content of paragraph `p` of `tape` again, unless what it was
@@ -1536,7 +1618,7 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     const kept = &paragraphs.kept.items[p];
     const anchor_spacing = tape.texts.items[declared.anchor].spacing;
     if (kept.laid_contents == kept.contents and kept.limit == limit and kept.text_align == declared.text_align and kept.spacing == anchor_spacing and
-        (anchor_spacing == .none or (kept.lines.max_lines == clamped.max_rows and kept.lines.goes_on == clamped.goes_on)))
+        (anchor_spacing == .none or (kept.lines.max_lines == clamped.max_rows and kept.lines.goes_on == clamped.goes_on and std.meta.eql(kept.lines.trim, clamped.trim))))
     {
         if (kept.placed_corner.eql(kept.corner)) return;
         // The records and the fragments follow the corner as they follow
@@ -1546,6 +1628,7 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     }
     kept.lines.max_lines = clamped.max_rows;
     kept.lines.goes_on = clamped.goes_on;
+    kept.lines.trim = clamped.trim;
     if (anchor_spacing != .none) {
         setStyled(kept, tape.spacings.?.get(anchor_spacing), scale);
     } else if (kept.shaped.has_emergency) {
@@ -1612,7 +1695,7 @@ fn setStyled(kept: *inline_layout.Kept, value: style_text_spacing.TextSpacing, s
     kept.lines.wrapping = wrapping;
     kept.lines.hyphen_width = if (kept.marks.hyphen) |hyphen| hyphen.width else 0;
     kept.lines.ellipsis_width = if (kept.marks.ellipsis) |ellipsis| ellipsis.width else 0;
-    kept.lines.is_rare = !kept.lines.indent.isZero() or !wrapping.isNone() or kept.shaped.fallbacks.items.len != 0;
+    kept.lines.is_rare = !kept.lines.indent.isZero() or !wrapping.isNone() or kept.shaped.fallbacks.items.len != 0 or !kept.lines.trim.isNone();
 }
 
 /// `indent` in device pixels at `scale`, with its share as it is.

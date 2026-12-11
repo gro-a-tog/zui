@@ -2,7 +2,9 @@
 //! inherit: CSS's `letter-spacing` and `word-spacing` (css-text-3 §8.2 and
 //! §8.1), `text-indent` (§9.1), `tab-size` (§4.2) and `text-transform`
 //! (§2.1), and with them the variant of their font, `text.Variant`, which
-//! few texts set either.
+//! few texts set either, and the edges that `text-box-trim` and
+//! `text-box-edge` cut their block's first and last lines to (css-inline-3
+//! §5).
 //!
 //! An element declares them with `Ui.styleText`, through a pointer in
 //! `style.Inherited`, or a sheet's rules do, and the texts inside take
@@ -45,6 +47,9 @@ pub const TextSpacing = struct {
     variant: text.Variant = .{},
     /// How the text wraps, as a sheet's `white-space` and its kin say.
     wrapping: Wrapping = .none,
+    /// Which edges of the block around the text are cut to the text, and
+    /// to which of its font's metrics.
+    text_box: TextBox = .{},
 
     pub const none: TextSpacing = .{};
 
@@ -54,6 +59,74 @@ pub const TextSpacing = struct {
     pub fn movesGlyphs(spacing: TextSpacing) bool {
         return spacing.letter_spacing != 0 or spacing.word_spacing.px != 0 or spacing.word_spacing.percent != 0 or
             !std.meta.eql(spacing.tab_size, TabSize{});
+    }
+};
+
+/// What css-inline-3 §5 asks of the first and the last line of a block:
+/// `text-box-trim` cuts the block's start edge to the over edge of its
+/// first formatted line and its end edge to the under edge of its last,
+/// and `text-box-edge` says which metric of the font each edge is.
+///
+/// CSS inherits the edges and not the trim. zui hands the trim down within
+/// the spacing, each side marked with the element that set it, as a
+/// wrapping's `clamp_owner` marks a clamp, since the line that an element
+/// trims is the first or the last of the texts inside it, in whichever
+/// block inside it that line stands.
+pub const TextBox = struct {
+    /// Whether an element around the text trims its start edge, and its
+    /// end edge.
+    trims_start: bool = false,
+    trims_end: bool = false,
+    over: Over = .text,
+    under: Under = .text,
+    /// The low bits of the index of the element that trims each edge.
+    /// Meaningless for an edge that none trims. A spacing that an element
+    /// declares with `Ui.styleText` names element 0, the root of its
+    /// tape.
+    start_owner: u16 = 0,
+    end_owner: u16 = 0,
+
+    /// The metric a start edge is cut to. `auto` is `text`, as css-inline-3
+    /// §5.2 reads the initial `line-fit-edge` for a trim. zui reads no
+    /// ideographic baseline from a font, and takes `ideographic` and
+    /// `ideographic-ink` as `text`.
+    pub const Over = enum(u2) {
+        /// The font's ascent.
+        text,
+        /// The height of its capitals.
+        cap,
+        /// Its x-height.
+        ex,
+    };
+
+    /// The metric an end edge is cut to.
+    pub const Under = enum(u1) {
+        /// The font's descent.
+        text,
+        /// The baseline.
+        alphabetic,
+    };
+
+    /// The value of `text-box-trim`.
+    pub const Trim = struct {
+        start: bool = false,
+        end: bool = false,
+    };
+
+    /// The value of `text-box-edge`.
+    pub const Edge = struct {
+        over: Over = .text,
+        under: Under = .text,
+    };
+
+    /// Whether an element around the text trims an edge.
+    pub fn isTrimmed(box: TextBox) bool {
+        return box.trims_start or box.trims_end;
+    }
+
+    /// `owner` for the element at `node`.
+    pub fn ownerOf(node: u32) u16 {
+        return @truncate(node);
     }
 };
 
@@ -187,12 +260,17 @@ const Key = extern struct {
     /// One bit each: `full-width`, a tab size that is a length, `hanging`
     /// and `each-line`.
     flags: u8,
-    padding: u8 = 0,
+    /// One bit each for a trimmed start and a trimmed end, then two bits
+    /// of the over edge and one of the under edge.
+    text_box: u8,
+    start_owner: u16,
+    end_owner: u16,
     variant: text.Variant,
 
     fn of(spacing: TextSpacing) Key {
         const indent = spacing.text_indent;
         const transform = spacing.text_transform;
+        const box = spacing.text_box;
         return .{
             .wrapping = @bitCast(spacing.wrapping),
             .letter_spacing = bits(spacing.letter_spacing),
@@ -205,6 +283,12 @@ const Key = extern struct {
             .language = @backingInt(transform.language),
             .flags = @as(u8, @intFromBool(transform.full_width)) | (@as(u8, @intFromBool(spacing.tab_size.is_length)) << 1) |
                 (@as(u8, @intFromBool(indent.hanging)) << 2) | (@as(u8, @intFromBool(indent.each_line)) << 3),
+            .text_box = @as(u8, @intFromBool(box.trims_start)) | (@as(u8, @intFromBool(box.trims_end)) << 1) |
+                (@as(u8, @backingInt(box.over)) << 2) | (@as(u8, @backingInt(box.under)) << 4),
+            // An edge that none trims has no owner, so that two values
+            // that differ only there are one.
+            .start_owner = if (box.trims_start) box.start_owner else 0,
+            .end_owner = if (box.trims_end) box.end_owner else 0,
             .variant = spacing.variant,
         };
     }
@@ -226,6 +310,14 @@ const Key = extern struct {
             },
             .variant = key.variant,
             .wrapping = @bitCast(key.wrapping),
+            .text_box = .{
+                .trims_start = key.text_box & 1 != 0,
+                .trims_end = key.text_box & 2 != 0,
+                .over = @fromBackingInt(@as(u2, @truncate(key.text_box >> 2))),
+                .under = @fromBackingInt(@as(u1, @truncate(key.text_box >> 4))),
+                .start_owner = key.start_owner,
+                .end_owner = key.end_owner,
+            },
         };
     }
 
@@ -253,6 +345,10 @@ test Table {
     try testing.expect(small_caps_id != .none and small_caps_id != id);
     try testing.expectEqual(small_caps, table.get(small_caps_id));
     try testing.expectEqual(TextSpacing.none, table.get(.none));
+    const trimmed: TextSpacing = .{ .text_box = .{ .trims_start = true, .over = .cap, .under = .alphabetic, .start_owner = 7 } };
+    const trimmed_id = try table.intern(testing.allocator, trimmed);
+    try testing.expect(trimmed_id != .none and trimmed_id != id);
+    try testing.expectEqual(trimmed, table.get(trimmed_id));
 }
 
 test Indent {

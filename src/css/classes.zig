@@ -669,6 +669,11 @@ pub const Longhands = struct {
     font_synthesis: ?text.Synthesis = null,
     font_variant_alternates: ?fonts.Alternates = null,
     font_variant_emoji: ?text.Features.Emoji = null,
+    /// The edges of a text's block, which the cascade keeps with the
+    /// spacing: css-inline-3's `text-box-trim` (§5.3) and `text-box-edge`
+    /// (§5.2).
+    text_box_trim: ?style.text_spacing.TextBox.Trim = null,
+    text_box_edge: ?style.text_spacing.TextBox.Edge = null,
     /// How text wraps, which no field of the box holds either:
     /// css-text-4's `white-space-collapse` (§4.1), `text-wrap-mode` (§6.1)
     /// and `text-wrap-style` (§6.2), css-text-3's `overflow-wrap` (§5.5),
@@ -729,7 +734,8 @@ pub const Longhands = struct {
         .font_variant_caps, .font_variant_numeric,    .font_variant_east_asian, .font_variant_position, .font_kerning,
         .font_synthesis,    .font_variant_alternates, .font_variant_emoji,      .white_space_collapse,  .text_wrap_mode,
         .text_wrap_style,   .overflow_wrap,           .word_break,              .line_break,            .hyphens,
-        .text_align_last,   .text_justify,            .text_overflow,           .line_clamp,
+        .text_align_last,   .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
+        .text_box_edge,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2430,6 +2436,32 @@ const Builder = struct {
             setLonghand(entry, .text_transform, values.textTransform() orelse return false, at);
         } else if (eql(u8, property, "font-family")) {
             setLonghand(entry, .font_family, values.fontFamily() orelse return false, at);
+        } else if (eql(u8, property, "text-box-trim")) {
+            setLonghand(entry, .text_box_trim, values.textBoxTrim() orelse return false, at);
+        } else if (eql(u8, property, "text-box-edge")) {
+            setLonghand(entry, .text_box_edge, values.textBoxEdge() orelse return false, at);
+        } else if (eql(u8, property, "text-box")) {
+            // `normal | <'text-box-trim'> || <'text-box-edge'>`: a trim
+            // left out is `trim-both`, and an edge left out is `auto`
+            // (css-inline-3 §5.1).
+            var trim: ?style.text_spacing.TextBox.Trim = null;
+            var edge: ?style.text_spacing.TextBox.Edge = null;
+            if (values.isKeyword("normal")) {
+                trim = .{};
+            } else while (!values.isEnd()) {
+                if (trim == null) if (values.textBoxTrim()) |found| {
+                    trim = found;
+                    continue;
+                };
+                if (edge == null) if (values.textBoxEdge()) |found| {
+                    edge = found;
+                    continue;
+                };
+                return false;
+            }
+            if (trim == null and edge == null) return false;
+            setLonghand(entry, .text_box_trim, trim orelse .{ .start = true, .end = true }, at);
+            setLonghand(entry, .text_box_edge, edge orelse .{}, at);
         } else if (applyFont(entry, property, values)) |done| {
             return done;
         } else if (applyWrap(entry, property, values)) |done| {
@@ -3633,6 +3665,9 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "font-synthesis", &[_]Longhands.Name{.font_synthesis} },
     .{ "font-variant-alternates", &[_]Longhands.Name{.font_variant_alternates} },
     .{ "font-variant-emoji", &[_]Longhands.Name{.font_variant_emoji} },
+    .{ "text-box", &[_]Longhands.Name{ .text_box_trim, .text_box_edge } },
+    .{ "text-box-trim", &[_]Longhands.Name{.text_box_trim} },
+    .{ "text-box-edge", &[_]Longhands.Name{.text_box_edge} },
     .{ "white-space", &[_]Longhands.Name{ .white_space_collapse, .text_wrap_mode } },
     .{ "white-space-collapse", &[_]Longhands.Name{.white_space_collapse} },
     .{ "text-wrap", &[_]Longhands.Name{ .text_wrap_mode, .text_wrap_style } },
@@ -4799,6 +4834,33 @@ const Values = struct {
             }
         }
         return if (has_length) indent else null;
+    }
+
+    /// A `text-box-trim`: which edges of a block are cut to its text
+    /// (css-inline-3 §5.3).
+    fn textBoxTrim(v: *Values) ?style.text_spacing.TextBox.Trim {
+        return v.maybeKeyword(style.text_spacing.TextBox.Trim, &.{
+            .{ "none", .{} },                  .{ "trim-start", .{ .start = true } },
+            .{ "trim-end", .{ .end = true } }, .{ "trim-both", .{ .start = true, .end = true } },
+        });
+    }
+
+    /// A `text-box-edge`: `auto`, one keyword that both edges take, or
+    /// the over edge and then the under edge (css-inline-3 §5.2). `cap`
+    /// and `ex` name an over edge alone, so the under edge follows them.
+    /// zui reads no ideographic baseline from a font, and takes
+    /// `ideographic` and `ideographic-ink` as `text`.
+    fn textBoxEdge(v: *Values) ?style.text_spacing.TextBox.Edge {
+        const Over = style.text_spacing.TextBox.Over;
+        const Under = style.text_spacing.TextBox.Under;
+        if (v.isKeyword("auto")) return .{};
+        const over = v.maybeKeyword(Over, &.{
+            .{ "text", .text }, .{ "ideographic", .text }, .{ "ideographic-ink", .text }, .{ "cap", .cap }, .{ "ex", .ex },
+        }) orelse return null;
+        const under = v.maybeKeyword(Under, &.{
+            .{ "text", .text }, .{ "ideographic", .text }, .{ "ideographic-ink", .text }, .{ "alphabetic", .alphabetic },
+        }) orelse return if (over == .text) .{} else null;
+        return .{ .over = over, .under = under };
     }
 
     /// A `tab-size`: a number of spaces or a length, neither negative

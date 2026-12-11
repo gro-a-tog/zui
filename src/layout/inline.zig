@@ -610,6 +610,20 @@ pub const Fragment = struct {
 
 /// A paragraph cut into line boxes at one width, with where each glyph,
 /// each unit and each inline box ends up.
+/// What `text-box-trim` leaves of a paragraph's line boxes (css-inline-3
+/// §5.3): how far above the baseline of its first line the content box
+/// starts, and how far below the baseline of its last line it ends, in
+/// device pixels, each null for an edge that is not cut. `text-box-edge`
+/// chooses the metric of the font that each is (§5.2).
+pub const Trim = struct {
+    over: ?f32 = null,
+    under: ?f32 = null,
+
+    pub fn isNone(trim: Trim) bool {
+        return trim.over == null and trim.under == null;
+    }
+};
+
 pub const Lines = struct {
     lines: std.ArrayList(Line) = .empty,
     /// For each glyph, its pen on its baseline, from the corner of the
@@ -676,6 +690,11 @@ pub const Lines = struct {
     /// clamps.
     max_lines: u32 = std.math.maxInt(u32),
     goes_on: bool = false,
+    /// The edges that `text-box-trim` cuts the line boxes to, which
+    /// `text/element.zig` sets for a paragraph that holds the first or the
+    /// last line of an element that trims, with `is_rare`. Most paragraphs
+    /// are cut at neither edge.
+    trim: Trim = .{},
     /// How many lines the paragraph had before a clamp cut them, which the
     /// texts after it inside a clamped block count against the clamp.
     natural_count: u32 = 0,
@@ -752,8 +771,38 @@ pub const Lines = struct {
     /// `layOut` for a paragraph whose lines go around floats, are
     /// indented, or wrap as its anchor's wrapping says.
     fn layOutRare(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
-        if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0) return lines.layOutAround(gpa, content, limit, text_align);
-        return lines.layOutWrapped(gpa, content, limit, text_align);
+        if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0) {
+            try lines.layOutAround(gpa, content, limit, text_align);
+        } else {
+            try lines.layOutWrapped(gpa, content, limit, text_align);
+        }
+        if (!lines.trim.isNone()) lines.trimEdges();
+    }
+
+    /// Cuts the line boxes to `trim`, as css-inline-3 §5.3 trims a block
+    /// container: every line moves up by what the first line holds above
+    /// its over edge, so that the edge stands at the top of the content
+    /// box, and the height ends at the under edge of the last line. An
+    /// edge outside its line box, as a line height under the font's own
+    /// leaves it, moves the other way. The floats the paragraph placed
+    /// among its lines move with them. Out of line, as few paragraphs trim.
+    noinline fn trimEdges(lines: *Lines) void {
+        const items = lines.lines.items;
+        if (items.len == 0) return;
+        const last = items[items.len - 1];
+        const start = if (lines.trim.over) |over| items[0].top + items[0].baseline - over else 0;
+        const end = if (lines.trim.under) |under| last.height - last.baseline - under else 0;
+        lines.size.h -= start + end;
+        if (start == 0) return;
+        for (items) |*line| line.top -= start;
+        for (lines.positions.items) |*position| position.y -= start;
+        for (lines.fragments.items) |*fragment| fragment.rect.y -= start;
+        for (lines.unit_rects.items) |*rect| rect.y -= start;
+        for (lines.box_rects.items) |*rect| rect.y -= start;
+        for (lines.own.items) |*area| {
+            area.top -= start;
+            area.bottom -= start;
+        }
     }
 
     /// `layOut` for a paragraph with no float beside it whose anchor sets
@@ -4372,6 +4421,69 @@ test "the layout of a box out of flow inside an atomic inline leaves the paragra
     try testing.expectEqual(4, glyphs.len);
     try testing.expectEqual(Rect{ .x = 0, .y = 8, .w = 8, .h = 12 }, glyphs[0]);
     try testing.expectEqual(Rect{ .x = 36, .y = 8, .w = 8, .h = 12 }, glyphs[2]);
+}
+
+/// Five paragraphs of two lines 32 apart in a 16 pixel font, whose glyphs
+/// stand 12 above the baseline and 4 below: one that trims both edges, one
+/// that trims its start, one that trims to the x-height and the baseline,
+/// and two in an element that trims both edges, the second of them with a
+/// padding.
+const Trimmed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Trimmed, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill });
+        defer ui.close(page);
+        inline for (.{ "both", "start", "ex" }) |name| {
+            const p = ui.openParagraph(.{ .classes = comptime &.{ .fromName("line"), .fromName(name) } }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("ab cd", .{});
+        }
+        const outer = ui.open(.{ .classes = comptime &.{.fromName("both")} });
+        defer ui.close(outer);
+        inline for (.{ "first", "padded" }) |name| {
+            const p = ui.openParagraph(.{ .classes = comptime &.{ .fromName("line"), .fromName(name) } }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("ab cd", .{});
+        }
+    }
+};
+
+test "text-box-trim cuts a block to the edges of its first and last lines that text-box-edge names (css-inline-3 §5.2, §5.3)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Trimmed, .{}, .{ .size = .{ .w = 400, .h = 400 }, .sheet =
+        \\.line { font-size: 16px; line-height: 32px; width: 24px }
+        \\.both { text-box-trim: trim-both }
+        \\.start { text-box: trim-start text }
+        \\.ex { text-box: ex alphabetic }
+        \\.padded { padding-bottom: 2px }
+    });
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(20, glyphs.len);
+    // Two lines of 32 hold 8 of leading above the glyphs and 8 below. Cut
+    // at both edges the block is 48 high, and its first glyph stands at
+    // its top.
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 24, .h = 48 }, rects[1]);
+    try testing.expectEqual(0, glyphs[0].y);
+    try testing.expectEqual(32, glyphs[2].y);
+    // Cut at the start alone it keeps the 8 below its last line.
+    try testing.expectEqual(Rect{ .x = 0, .y = 48, .w = 24, .h = 56 }, rects[4]);
+    try testing.expectEqual(48, glyphs[4].y);
+    // The x-height is 8 above the baseline, so the block starts 12 below
+    // the line's top and its glyphs rise 4 above it, and it ends on the
+    // baseline of the last line, 12 above that line's bottom.
+    try testing.expectEqual(Rect{ .x = 0, .y = 104, .w = 24, .h = 40 }, rects[7]);
+    try testing.expectEqual(100, glyphs[8].y);
+    // The first line of the element that trims is in its first block,
+    // whose start is cut, and its last line is in its second, behind a
+    // padding, which leaves the end as it is.
+    try testing.expectEqual(Rect{ .x = 0, .y = 144, .w = 24, .h = 56 }, rects[11]);
+    try testing.expectEqual(144, glyphs[12].y);
+    try testing.expectEqual(Rect{ .x = 0, .y = 200, .w = 24, .h = 66 }, rects[14]);
+    try testing.expectEqual(208, glyphs[16].y);
 }
 
 /// Three list items whose markers stand inside them, a disc, a closed

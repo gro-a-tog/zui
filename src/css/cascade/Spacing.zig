@@ -11,6 +11,12 @@
 //! `caption_side` is in the table's group, and the group is null while all
 //! are.
 //!
+//! css-inline-3's `text-box-edge` (§5.2) is one more of them, and its
+//! `text-box-trim` (§5.3) is here though CSS does not inherit it: `scope`
+//! hands the texts inside the element each side it trims, marked with the
+//! element, as `Wrapping.scope` hands them a clamp, and
+//! `Style.Property.isInherited` still says CSS's answer.
+//!
 //! The texts inside an element take the first five whole, as one
 //! `style.TextSpacing`, which `over` makes from the group and the value the
 //! element inherits, with the variant of their font that the font's
@@ -56,6 +62,8 @@ font_kerning: ?text.Features.Kerning = null,
 font_synthesis: ?text.Synthesis = null,
 font_variant_alternates: ?fonts.Alternates = null,
 font_variant_emoji: ?text.Features.Emoji = null,
+text_box_trim: ?text_spacing.TextBox.Trim = null,
+text_box_edge: ?text_spacing.TextBox.Edge = null,
 /// How the texts wrap, or null while the element sets none of it.
 text_wrap: ?*const Wrapping = null,
 
@@ -107,6 +115,8 @@ pub fn of(whole: style.TextSpacing) Spacing {
         .font_synthesis = variant.synthesis,
         .font_variant_alternates = .{ .list = variant.alternates, .historical_forms = features.historical_forms },
         .font_variant_emoji = features.emoji,
+        .text_box_trim = .{ .start = whole.text_box.trims_start, .end = whole.text_box.trims_end },
+        .text_box_edge = .{ .over = whole.text_box.over, .under = whole.text_box.under },
     };
 }
 
@@ -134,7 +144,43 @@ pub fn over(spacing: Spacing, inherited: style.TextSpacing) style.TextSpacing {
         .text_transform = spacing.text_transform orelse inherited.text_transform,
         .variant = spacing.variantOver(inherited.variant),
         .wrapping = if (spacing.text_wrap) |group| group.over(inherited.wrapping) else inherited.wrapping,
+        .text_box = spacing.textBoxOver(inherited.text_box),
     };
+}
+
+/// The edges of a text's block that this group puts over `inherited`: its
+/// `text-box-edge`, and each side its `text-box-trim` cuts, which the
+/// element that declared them with `Ui.styleText` hands down as it
+/// declared them. A side it leaves is still cut where an element around
+/// it cuts it, since that element's first or last line may stand inside
+/// this one.
+fn textBoxOver(spacing: Spacing, inherited: text_spacing.TextBox) text_spacing.TextBox {
+    var box = inherited;
+    if (spacing.text_box_edge) |edge| {
+        box.over = edge.over;
+        box.under = edge.under;
+    }
+    const trim = spacing.text_box_trim orelse return box;
+    if (trim.start) {
+        box.trims_start = true;
+        box.start_owner = 0;
+    }
+    if (trim.end) {
+        box.trims_end = true;
+        box.end_owner = 0;
+    }
+    return box;
+}
+
+/// `made`, what an element of the group `group` hands its texts, as the
+/// element at `node` hands it: with each side its `text-box-trim` cuts
+/// marked as its own (css-inline-3 §5.3).
+pub fn scope(group: Spacing, made: text_spacing.TextBox, node: u32) text_spacing.TextBox {
+    var result = made;
+    const trim = group.text_box_trim orelse return result;
+    if (trim.start) result.start_owner = text_spacing.TextBox.ownerOf(node);
+    if (trim.end) result.end_owner = text_spacing.TextBox.ownerOf(node);
+    return result;
 }
 
 /// The variant of a font that this group's font properties put over
@@ -198,6 +244,18 @@ test over {
     }, own.over(inherited));
     try std.testing.expectEqual(style.TextSpacing{ .wrapping = .initial }, initial.over(inherited));
     try std.testing.expectEqual(inherited, (Spacing{}).over(inherited));
+}
+
+test scope {
+    // An element that trims its end leaves the start that an element
+    // around it trims, and takes the edges it inherits.
+    const inherited: style.TextSpacing = .{ .text_box = .{ .trims_start = true, .start_owner = 3, .over = .cap } };
+    const own: Spacing = .{ .text_box_trim = .{ .end = true } };
+    const made = scope(own, own.over(inherited).text_box, 9);
+    try std.testing.expectEqual(text_spacing.TextBox{ .trims_start = true, .trims_end = true, .start_owner = 3, .end_owner = 9, .over = .cap }, made);
+    // `text-box-trim: none` cuts nothing more and nothing less.
+    const none: Spacing = .{ .text_box_trim = .{}, .text_box_edge = .{ .under = .alphabetic } };
+    try std.testing.expectEqual(text_spacing.TextBox{ .trims_start = true, .start_owner = 3, .under = .alphabetic }, scope(none, none.over(inherited).text_box, 9));
 }
 
 test "a font's properties go over the variant it inherits, each whole" {

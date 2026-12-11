@@ -388,6 +388,11 @@ pub const mapped = [_]Mapping{
     .{ .property = "table-layout", .target = .box, .fields = &.{"table_layout"} },
     .{ .property = "text-align", .target = .line, .fields = &.{"text_align"} },
     .{ .property = "text-align-last", .target = .box, .fields = &.{} },
+    // The edges of a text's block are no field of the box either: the
+    // cascade hands them to the texts in their `style.TextSpacing`.
+    .{ .property = "text-box", .target = .box, .fields = &.{} },
+    .{ .property = "text-box-edge", .target = .box, .fields = &.{} },
+    .{ .property = "text-box-trim", .target = .box, .fields = &.{} },
     // A decoration is no field of the box: the cascade composes it, as
     // `Ui.decorateText` declares one.
     .{ .property = "text-decoration", .target = .box, .fields = &.{} },
