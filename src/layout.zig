@@ -2811,6 +2811,19 @@ fn Pass(
             return inside + padding;
         }
 
+        /// Whether text `i`, whose width is no size of content, still has
+        /// its longest word as its min-content width in the measure of
+        /// `c`: when it is `c` itself, whose min-content size is of its
+        /// content whatever width it declares (css-sizing-3 §5.1), as the
+        /// content size suggestion of a flex item is (css-flexbox-1 §4.5),
+        /// and when it is a paragraph in the flow of a block container,
+        /// which fills the container and so declares no width of its own.
+        fn hasWordFloor(pass: Self, i: usize, c: usize) bool {
+            if (i == c) return true;
+            const entries = pass.scratch.block.entries.items;
+            return i < entries.len and entries[i].is_in_flow and pass.columns.layout[i].width == .grow;
+        }
+
         /// The least width the content of element `c` and its padding can
         /// take without the content running out: CSS's min-content size,
         /// which a text has at its longest word, whatever the width of `c`
@@ -2845,7 +2858,7 @@ fn Pass(
                     },
                     .text => switch (layout.width) {
                         .fit, .min_content, .max_content, .fit_content => (try leafSize(pass.context, @fromBackingInt(@intCast(i)), 0)).w,
-                        .grow, .fixed, .percent => 0,
+                        .grow, .fixed, .percent => if (flexible and pass.hasWordFloor(i, c)) (try leafSize(pass.context, @fromBackingInt(@intCast(i)), 0)).w else 0,
                     },
                     .slot => switch (layout.width) {
                         .fit, .min_content, .max_content, .fit_content => @max(columns.rect[i].w - padding, 0),
@@ -7100,6 +7113,28 @@ test "a text that shrinks stops at its longest word (flexbox 4.5)" {
             .{ .x = width, .y = 0, .w = 50, .h = 10 },
         }, tape);
     }
+}
+
+test "an item that holds a paragraph, or is a text of a set width, shrinks no further than its longest word (css-flexbox-1 §4.5)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, flexRow(60, 50, .{}));
+    // A block whose paragraph fills it: 100 wide on one row.
+    const holder = try append(&tape, .box, root, .{ .display = .block, .flex = .initial });
+    _ = try append(&tape, .text, holder, .{ .width = .fill });
+    // A text with a width of its own, which a basis of zero passes over.
+    _ = try append(&tape, .text, root, .{ .width = .{ .fixed = 90 }, .flex = .{ .basis = .{ .fixed = 0 } } });
+
+    const words: Words = .{ .widths = &.{ 30, 40, 20 } };
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, words, Words.size);
+
+    // Each stops at the longest word, 40, and wraps onto three rows.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 60, .h = 50 },
+        .{ .x = 0, .y = 0, .w = 40, .h = 30 },
+        .{ .x = 0, .y = 0, .w = 40, .h = 30 },
+        .{ .x = 40, .y = 0, .w = 40, .h = 30 },
+    }, tape);
 }
 
 /// A view that declares a row that wraps, with margins, an order and an

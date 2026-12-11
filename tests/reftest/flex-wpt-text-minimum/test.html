@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+@font-face { font-family: Inter; font-style: italic; font-weight: 100 900; src: url("InterVariable-Italic.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: block; box-sizing: border-box; flex-shrink: 0; }
+p { margin: 0; }
+.flex { display: flex; flex-direction: column; align-items: flex-start; }
+.row { flex-direction: row; }
+</style>
+<div style="width: 300px; background: #e5e7eb">
+  <div class="flex row" style="width: 150px; background: #fde68a">
+    <div style="flex-shrink: 1; background: #93c5fd"><p>several words wrapping</p></div>
+    <div style="width: 140px; height: 20px; background: #1e3a8a"></div>
+  </div>
+</div>
