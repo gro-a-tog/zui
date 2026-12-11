@@ -8633,7 +8633,6 @@ css/selectors/has-style-sharing-pseudo-006.html
 css/selectors/has-style-sharing-pseudo-007.html
 css/selectors/has-visited.html
 css/selectors/historical-xmlid.xht
-css/selectors/is-default-ns-001.html
 css/selectors/is-where-pseudo-elements.html
 css/selectors/not-default-ns-001.html
 css/selectors/not-links.html
