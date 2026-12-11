@@ -1886,6 +1886,18 @@ pub const LayoutScratch = struct {
     /// limit that is a size of content, so that a flex container looks
     /// for maxima to note only on a tape that has one.
     has_content_limit: bool = false,
+    /// Written by layout: whether an element measured in this layout
+    /// takes a size from its aspect ratio, so that a flex container looks
+    /// for the sizes a ratio gives its items only on a tape that has one.
+    has_ratio: bool = false,
+    /// Written by layout: whether `parents` holds the parents of the tape
+    /// being laid out, which it does once the tape has a block container.
+    has_parents: bool = false,
+    /// Written by layout: each element's parent, where `has_parents` says
+    /// so, through which layout finds the row that an item with an aspect
+    /// ratio stretches in. Past the layout that wrote it, it names memory
+    /// the tape may have moved.
+    parents: []const u32 = &.{},
     /// Written by the positioned layout: the width a share of the root's
     /// padding is of while it lays out an element out of flow, which lays
     /// out in the room its insets leave though its padding is of its
