@@ -1079,7 +1079,7 @@ fn endsAtBreak(tape: *const Tape, anchor: u32) bool {
 /// The run whose font an inline box at element `n` takes its metrics from:
 /// the first text inside it that sets none of the font, the weight, the
 /// size and the line height itself, and so shows what the box hands down.
-fn boxRun(tape: *const Tape, n: u32) ?Tape.Text {
+pub fn boxRun(tape: *const Tape, n: u32) ?Tape.Text {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const payloads = nodes.items(.payload);

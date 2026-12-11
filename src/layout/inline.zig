@@ -171,6 +171,26 @@ pub const VerticalAlign = bitpack struct(u16) {
     }
 };
 
+/// How far below the baseline of the box of element `outer` the baseline
+/// of box `inner` of `boxes` stands, in device pixels at `scale`: the sum
+/// of what `vertical-align` moves each box from `inner` up to that one by,
+/// as `Lines.stack` adds them. `outer` is an offset from the paragraph's
+/// element, as `Box.element` is, and the root inline box stands for an
+/// element that is none of the boxes around `inner`. Null where one of
+/// them stands against the top or the bottom of its line, which only the
+/// line knows.
+pub fn shiftWithin(boxes: []const Box, inner: u32, outer: u32, scale: f32) ?f32 {
+    var shift: f32 = 0;
+    var b = inner;
+    while (b != 0 and boxes[b].element != outer) : (b = boxes[b].parent) {
+        const box = boxes[b];
+        if (box.vertical_align.kind == .baseline) continue;
+        if (box.vertical_align.isLineEdge()) return null;
+        shift += box.vertical_align.shiftIn(boxes[box.parent], box.bounds(), box.line_height, scale);
+    }
+    return shift;
+}
+
 /// Where a line goes within the paragraph's width, as CSS's `text-align`
 /// says. `start` is the left in a paragraph that reads left to right and
 /// the right in one that reads right to left, and `end` the other side.
