@@ -4752,6 +4752,10 @@ css/css-flexbox/align-self-013.html
 css/css-flexbox/align-self-015.html
 css/css-flexbox/anonymous-block.html
 css/css-flexbox/anonymous-flex-item-004.html
+css/css-flexbox/aspect-ratio-intrinsic-size-003.html
+css/css-flexbox/aspect-ratio-intrinsic-size-008.html
+css/css-flexbox/aspect-ratio-intrinsic-size-009.html
+css/css-flexbox/aspect-ratio-intrinsic-size-010.html
 css/css-flexbox/aspect-ratio-transferred-max-size.html
 css/css-flexbox/auto-height-column-with-border-and-padding.html
 css/css-flexbox/balance/balance-004.html
@@ -6556,6 +6560,7 @@ css/css-sizing/aspect-ratio/flex-aspect-ratio-012.html
 css/css-sizing/aspect-ratio/flex-aspect-ratio-019.html
 css/css-sizing/aspect-ratio/flex-aspect-ratio-020.html
 css/css-sizing/aspect-ratio/flex-aspect-ratio-021.html
+css/css-sizing/aspect-ratio/flex-aspect-ratio-025.html
 css/css-sizing/aspect-ratio/flex-aspect-ratio-031.html
 css/css-sizing/aspect-ratio/flex-aspect-ratio-032.html
 css/css-sizing/aspect-ratio/flex-aspect-ratio-033.html
@@ -6574,6 +6579,8 @@ css/css-sizing/aspect-ratio/flex-aspect-ratio-048.html
 css/css-sizing/aspect-ratio/flex-aspect-ratio-050.html
 css/css-sizing/aspect-ratio/flex-aspect-ratio-051.html
 css/css-sizing/aspect-ratio/flex-aspect-ratio-052.html
+css/css-sizing/aspect-ratio/flex-aspect-ratio-053.html
+css/css-sizing/aspect-ratio/flex-aspect-ratio-054.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-002.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-008.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-009.html
@@ -6597,9 +6604,15 @@ css/css-sizing/aspect-ratio/grid-aspect-ratio-037.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-039.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-042.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-align-items-center.html
+css/css-sizing/aspect-ratio/intrinsic-size-001.html
 css/css-sizing/aspect-ratio/intrinsic-size-002.html
+css/css-sizing/aspect-ratio/intrinsic-size-004.html
+css/css-sizing/aspect-ratio/intrinsic-size-005.html
 css/css-sizing/aspect-ratio/intrinsic-size-007.html
+css/css-sizing/aspect-ratio/intrinsic-size-011.html
+css/css-sizing/aspect-ratio/intrinsic-size-012.html
 css/css-sizing/aspect-ratio/intrinsic-size-013.html
+css/css-sizing/aspect-ratio/intrinsic-size-014.html
 css/css-sizing/aspect-ratio/intrinsic-size-015.html
 css/css-sizing/aspect-ratio/intrinsic-size-016.html
 css/css-sizing/aspect-ratio/percentage-resolution-001.html
