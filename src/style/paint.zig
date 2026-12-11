@@ -324,19 +324,52 @@ pub const Repeat = enum(u2) {
 };
 
 /// One of an element's boxes, as `background-clip` and `-origin` name
-/// them, and the two clips that are no box. Only a clip takes `text` and
-/// `no_clip`: a layer is placed in a box.
+/// them, and the clips that are no box. Only a clip takes `text`,
+/// `no_clip`, `border_area` and `border_area_text`: a layer is placed in a
+/// box.
 pub const BoxEdge = enum(u3) {
     border_box,
     padding_box,
     content_box,
-    /// The glyphs of the text in the element and in its descendants,
-    /// inside the border box, as `background-clip: text` of
-    /// css-backgrounds-4 §background-clip clips a background layer.
-    text,
     /// Nowhere, as `mask-clip: no-clip` of css-masking-1 leaves a mask
     /// layer to paint past the border box.
     no_clip,
+    /// The glyphs of the text in the element and in its descendants,
+    /// inside the border box, as `background-clip: text` of
+    /// css-backgrounds-4 §background-clip clips a background layer. This
+    /// and the tags after it are the shapes, which `isShape` tells from
+    /// the boxes by their place in the list.
+    text,
+    /// Where the border paints, by its widths and its styles and whatever
+    /// its colors, as `background-clip: border-area` of css-backgrounds-4
+    /// §background-clip clips a background layer.
+    border_area,
+    /// Where the border paints and the glyphs of the text, as
+    /// `background-clip: border-area text` clips a layer to both.
+    border_area_text,
+
+    /// Whether a layer clipped so paints through the glyphs of the text.
+    pub fn isText(edge: BoxEdge) bool {
+        return edge == .text or edge == .border_area_text;
+    }
+
+    /// Whether a layer clipped so paints where the border does.
+    pub fn isBorderArea(edge: BoxEdge) bool {
+        return edge == .border_area or edge == .border_area_text;
+    }
+
+    /// Whether a layer clipped so is cut by a shape that is no box, which
+    /// paint draws as the mask of a group.
+    pub fn isShape(edge: BoxEdge) bool {
+        // One comparison, since the paint of every layer asks.
+        return @backingInt(edge) >= @backingInt(BoxEdge.text);
+    }
+
+    comptime {
+        for (std.enums.values(BoxEdge)) |edge| {
+            std.debug.assert(edge.isShape() == (edge.isText() or edge.isBorderArea()));
+        }
+    }
 };
 
 /// Where a background layer is fixed, as `background-attachment` of
