@@ -745,7 +745,9 @@ noinline fn paragraphClamp(system: anytype, gpa: Allocator, tape: *Tape, index: 
 /// of an element that trims its start, and the under edge where it holds
 /// the last line of one that trims its end. `text-box-edge` names the
 /// metric of the paragraph's own font that each edge is (§5.2), with the
-/// ascent and the descent in whole pixels, as a line stacks them.
+/// ascent and the descent in whole pixels, as a line stacks them. The
+/// over edge is of the font that a sheet's `::first-line` gives the first
+/// line's root inline box, where it gives one (css-pseudo-4 §2.3).
 fn trimOf(system: anytype, gpa: Allocator, tape: *const Tape, index: u32, scale: f32) @TypeOf(system.*).Error!inline_layout.Trim {
     const run = tape.texts.items[index];
     const box = tape.spacings.?.get(run.spacing).text_box;
@@ -755,17 +757,31 @@ fn trimOf(system: anytype, gpa: Allocator, tape: *const Tape, index: u32, scale:
     if (!trims_start and !trims_end) return .{};
     const px = run.size * scale;
     const metrics = try system.fontMetrics(gpa, run.font, px);
+    const first = firstLineRun(tape, index, run);
+    const first_px = first.size * scale;
     return .{
         .over = if (!trims_start) null else switch (box.over) {
-            .text => @round(metrics.ascent),
-            .cap => try system.capHeight(gpa, run.font, px),
-            .ex => try system.xHeight(gpa, run.font, px),
+            .text => @round((try system.fontMetrics(gpa, first.font, first_px)).ascent),
+            .cap => try system.capHeight(gpa, first.font, first_px),
+            .ex => try system.xHeight(gpa, first.font, first_px),
         },
         .under = if (!trims_end) null else switch (box.under) {
             .text => @round(metrics.descent),
             .alphabetic => 0,
         },
     };
+}
+
+/// `run`, the anchor of the paragraph that text `index` of `tape` anchors,
+/// as the root inline box of the paragraph's first line has it: in the
+/// look a sheet's `::first-line` gives the paragraph, or as it is.
+fn firstLineRun(tape: *const Tape, index: u32, run: Tape.Text) Tape.Text {
+    const paragraphs = tape.paragraphScratch() orelse return run;
+    if (paragraphs.firsts.items.len == 0) return run;
+    const p = paragraphs.paragraphOfAnchor(index) orelse return run;
+    const firsts = paragraphs.firstsOf(paragraphs.declared.items[p].node) orelse return run;
+    const line = firsts.line orelse return run;
+    return line.look.apply(run);
 }
 
 /// Whether text `index` of `tape` holds the first formatted line, or the
