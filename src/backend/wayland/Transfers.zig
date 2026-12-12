@@ -51,8 +51,15 @@ pub const Pipe = struct {
 pub const Purpose = union(enum) {
     /// The text of a selection.
     paste: input.Selection,
+    /// What a selection holds that is not text: a picture or files.
+    content: Content,
     /// The data of a drag that dropped on the window.
     drop,
+
+    pub const Content = struct {
+        selection: input.Selection,
+        content: zui.desktop.Content,
+    };
 };
 
 /// What a finished pipe brought for a window.

@@ -98,6 +98,7 @@ const color_scheme = @import("../color_scheme.zig");
 const css_color = @import("../color.zig");
 const logical = @import("../logical.zig");
 const css_values = @import("../values.zig");
+const user_select = @import("../../selection/user_select.zig");
 const Token = tokenizer.Token;
 const Rules = @This();
 
@@ -2003,7 +2004,13 @@ const Builder = struct {
             }
             return .{ .skip = if (css_values.hasVar(value, b.sheet.source)) .context else .value };
         };
-        const mapping = properties.mapping(d.property) orelse return .{ .skip = .property };
+        const mapping = properties.mapping(d.property) orelse {
+            // `user-select` maps to no field, so it is looked for here,
+            // where a declaration that maps to one never comes.
+            if (!isUserSelect(d)) return .{ .skip = .property };
+            const is_valid = user_select.valueOf(b.sheet.tokens[d.value.start..d.value.end], b.sheet.source) != null;
+            return .{ .skip = if (is_valid) .custom else .value };
+        };
         const value = b.sheet.tokens[d.value.start..d.value.end];
         if (value.len == 1 and value[0].tag == .ident) {
             const word = value[0].loc.slice(b.sheet.source);
@@ -2310,6 +2317,17 @@ pub fn isColorScheme(d: Sheet.Declaration) bool {
 pub fn isControlColor(d: Sheet.Declaration) bool {
     const name = d.property.text() orelse return false;
     return std.mem.eql(u8, name, "caret-color") or std.mem.eql(u8, name, "accent-color");
+}
+
+/// Whether declaration `d` sets `user-select` (css-ui-4 §6.2). zui keeps no
+/// field for it and no mark that a sheet names it: only a selection reads
+/// it, when a person makes one (`selection/user_select.zig`), and what an
+/// element uses comes from the elements around it as an inherited value
+/// does. So it goes with the custom properties, as `caret-color` does
+/// (`isControlColor`).
+pub fn isUserSelect(d: Sheet.Declaration) bool {
+    const name = d.property.text() orelse return false;
+    return std.mem.eql(u8, name, user_select.name);
 }
 
 /// Whether `tokens` are a value `caret-color` or `accent-color` takes:

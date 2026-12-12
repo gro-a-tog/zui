@@ -4,6 +4,11 @@
 //! file or a folder, and it opens a link in the program the user picked for
 //! it.
 //!
+//! It also says what a selection holds beside text: `Content` names the
+//! kinds of data a body can ask a paste for and put on a selection, a
+//! picture in one of four formats or files, which the clipboard of a
+//! platform reads and offers by their MIME types.
+//!
 //! A backend may declare `Desktop`, which `App` makes once in `init`, as it
 //! makes what the renderers of its windows share. A backend that declares
 //! none gets `Null`, which says nothing and answers every dialog as failed,
@@ -23,6 +28,98 @@ const query = @import("css/query.zig");
 const Tape = @import("Tape.zig");
 
 pub const Preferences = query.Preferences;
+
+/// A kind of data a selection holds. Text is what `Ui.copy` puts there and
+/// `Ui.requestPaste` asks for. The others reach a body that asks for them
+/// with `Ui.requestPasteOf`, and a body puts a picture there with
+/// `Ui.copyPicture`.
+pub const Content = enum(u8) {
+    /// UTF-8.
+    text,
+    /// A picture, as the bytes of a file of that format.
+    png,
+    jpeg,
+    webp,
+    gif,
+    /// Files, as their paths, which `Paths` holds.
+    files,
+
+    /// The MIME type a platform's clipboard names the kind by. Text has
+    /// several, and this is the one that says it is UTF-8.
+    pub fn mime(content: Content) [:0]const u8 {
+        return switch (content) {
+            .text => "text/plain;charset=utf-8",
+            .png => "image/png",
+            .jpeg => "image/jpeg",
+            .webp => "image/webp",
+            .gif => "image/gif",
+            .files => "text/uri-list",
+        };
+    }
+
+    /// The kind beside text that the MIME type `name` names, or null for
+    /// text and for a type zui does not read.
+    pub fn ofMime(name: []const u8) ?Content {
+        inline for (.{ Content.png, Content.jpeg, Content.webp, Content.gif, Content.files }) |content| {
+            if (std.mem.eql(u8, name, comptime content.mime())) return content;
+        }
+        return null;
+    }
+
+    pub fn isPicture(content: Content) bool {
+        return switch (content) {
+            .png, .jpeg, .webp, .gif => true,
+            .text, .files => false,
+        };
+    }
+};
+
+/// A set of kinds, as a paste may bring any of several.
+pub const Contents = std.EnumSet(Content);
+
+/// The kinds a paste brings, the best first: files before a picture of
+/// them, since a file manager offers both for a copied picture file, a
+/// picture before text, since a browser offers both for a copied picture,
+/// and a format that loses nothing before one that does.
+pub const paste_order = [_]Content{ .files, .png, .webp, .gif, .jpeg, .text };
+
+/// The first kind of `paste_order` that is in both `accepted` and
+/// `offered`, or null when they share none.
+pub fn bestContent(accepted: Contents, offered: Contents) ?Content {
+    for (paste_order) |content| {
+        if (accepted.contains(content) and offered.contains(content)) return content;
+    }
+    return null;
+}
+
+/// Every picture format.
+pub const pictures: Contents = .initMany(&.{ .png, .jpeg, .webp, .gif });
+
+/// A picture as a selection holds it: the bytes of an image file.
+pub const Picture = struct {
+    /// Which format the bytes are in, one of `pictures`.
+    format: Content,
+    bytes: []const u8,
+};
+
+test Content {
+    try std.testing.expectEqual(.png, Content.ofMime("image/png"));
+    try std.testing.expectEqual(.files, Content.ofMime("text/uri-list"));
+    try std.testing.expectEqual(null, Content.ofMime("text/plain;charset=utf-8"));
+    try std.testing.expectEqual(null, Content.ofMime("image/svg+xml"));
+    for (std.enums.values(Content)) |content| {
+        try std.testing.expectEqual(pictures.contains(content), content.isPicture());
+        if (content != .text) try std.testing.expectEqual(content, Content.ofMime(content.mime()));
+    }
+}
+
+test bestContent {
+    const all: Contents = .full;
+    try std.testing.expectEqual(.files, bestContent(all, all));
+    try std.testing.expectEqual(.png, bestContent(all, .initMany(&.{ .text, .jpeg, .png })));
+    try std.testing.expectEqual(.text, bestContent(.initOne(.text), all));
+    try std.testing.expectEqual(null, bestContent(pictures, .initMany(&.{ .text, .files })));
+}
 
 /// A dialog that asks the user for a file to open, a place to save one, or
 /// a folder. Its strings and lists are the caller's, as the slices of

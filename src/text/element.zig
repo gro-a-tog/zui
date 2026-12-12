@@ -302,6 +302,169 @@ pub fn caretEdges(
     return line.base_level;
 }
 
+/// What a selection reads of one text or of one paragraph: its rows from
+/// the top, and for each the bytes it shows and the shaped clusters of
+/// those bytes where they stand on screen. The lengths are logical pixels
+/// from the corner of the element's box, and the offsets are bytes of the
+/// text `selectionRows` returns. It keeps its room between calls, as the
+/// lists `caretEdges` fills do, and each call fills it again.
+pub const SelectionRows = struct {
+    list: std.ArrayList(Row) = .empty,
+    clusters: std.ArrayList(caret.Cluster) = .empty,
+    /// Room for the glyphs of one row where they stand on screen.
+    glyphs: std.ArrayList(text.ShapedGlyph) = .empty,
+    work: std.ArrayList(caret.Cluster) = .empty,
+    levels: std.ArrayList(bidi.Level) = .empty,
+    xs: std.ArrayList(f32) = .empty,
+    advances: std.ArrayList(f32) = .empty,
+
+    pub const empty: SelectionRows = .{};
+
+    pub const Row = struct {
+        top: f32,
+        bottom: f32,
+        /// The bytes the row shows: from `start` up to `end`.
+        start: u32,
+        end: u32,
+        /// The row's clusters in `clusters`, in text order.
+        first: u32,
+        len: u32,
+    };
+
+    pub fn deinit(rows: *SelectionRows, gpa: Allocator) void {
+        rows.list.deinit(gpa);
+        rows.clusters.deinit(gpa);
+        rows.glyphs.deinit(gpa);
+        rows.work.deinit(gpa);
+        rows.levels.deinit(gpa);
+        rows.xs.deinit(gpa);
+        rows.advances.deinit(gpa);
+        rows.* = undefined;
+    }
+
+    /// The clusters of `row`, in text order.
+    pub fn clustersOf(rows: *const SelectionRows, row: Row) []const caret.Cluster {
+        return rows.clusters.items[row.first..][0..row.len];
+    }
+
+    /// The row whose band holds `y`, or the nearest one above or below it,
+    /// as an index into `list`. Null for a text with no row.
+    pub fn rowAt(rows: *const SelectionRows, y: f32) ?usize {
+        const list = rows.list.items;
+        if (list.len == 0) return null;
+        for (list, 0..) |row, i| {
+            if (y < row.bottom) return i;
+        }
+        return list.len - 1;
+    }
+
+    /// Adds a row that shows the glyphs of `rows.glyphs`, which stand where
+    /// they do on screen in device pixels, `left` right of the box's
+    /// corner. Its bytes end where the next row added starts.
+    fn append(rows: *SelectionRows, gpa: Allocator, levels: []const bidi.Level, left: f32, top: f32, bottom: f32, scale: f32) Allocator.Error!void {
+        if (rows.glyphs.items.len == 0) return;
+        try caret.rowClusters(gpa, rows.glyphs.items, levels, &rows.work);
+        const first: u32 = @intCast(rows.clusters.items.len);
+        const start = rows.work.items[0].start;
+        if (rows.list.items.len != 0) rows.list.items[rows.list.items.len - 1].end = start;
+        try rows.clusters.ensureUnusedCapacity(gpa, rows.work.items.len);
+        for (rows.work.items) |cluster| rows.clusters.appendAssumeCapacity(.{
+            .start = cluster.start,
+            .left = (cluster.left + left) / scale,
+            .right = (cluster.right + left) / scale,
+            .level = cluster.level,
+        });
+        try rows.list.append(gpa, .{ .top = top / scale, .bottom = bottom / scale, .start = start, .end = start, .first = first, .len = @intCast(rows.work.items.len) });
+    }
+};
+
+/// Fills `out` with the rows of the element at `node` of `tape`, a text
+/// that stands on rows of its own or a paragraph, as the last layout cut
+/// them, and returns the text they show: what a transform or a collapse
+/// of white space left of the bytes the body declared, and for a
+/// paragraph the texts inside it together, with U+FFFC where a box stands
+/// among them. A paragraph that no layout has cut has no rows.
+pub fn selectionRows(
+    system: anytype,
+    gpa: Allocator,
+    tape: *Tape,
+    node: u32,
+    scale: f32,
+    frame: u32,
+    out: *SelectionRows,
+) @TypeOf(system.*).Error![]const u8 {
+    out.list.clearRetainingCapacity();
+    out.clusters.clearRetainingCapacity();
+    const nodes = tape.nodes.slice();
+    if (nodes.items(.kind)[node] != .text) return paragraphRows(gpa, tape, node, scale, out);
+    const run = &tape.texts.items[nodes.items(.payload)[node]];
+    try find(system, gpa, tape, run, scale, frame);
+    const line = system.lines.at(run.line);
+    // A text beside a float keeps the rows `cutAround` gave it.
+    if (!line.is_around) {
+        const width = nodes.items(.rect)[node].w;
+        const cut = paintCut(run.*, isWhole(run.*, width));
+        line.cut(cutWidth(cut, width, scale), cut);
+    }
+    const cut_rows = line.rowSlice();
+    for (cut_rows, 0..) |row, i| {
+        const shaped = line.glyphs[row.first..row.end];
+        try out.glyphs.resize(gpa, shaped.len);
+        @memcpy(out.glyphs.items, shaped);
+        var levels: []const bidi.Level = &.{};
+        if (line.levels.len != 0) {
+            try out.levels.resize(gpa, shaped.len);
+            try out.xs.resize(gpa, shaped.len);
+            try out.advances.resize(gpa, shaped.len);
+            const mark_width = if (row.ellipsis)
+                (if (system.ellipses.getPtr(.{ .font = line.key.font, .size = line.key.size })) |mark| mark.width else 0)
+            else if (row.hyphen)
+                (if (system.hyphens.getPtr(.{ .font = line.key.font, .size = line.key.size })) |mark| mark.width else 0)
+            else
+                0;
+            line.placeRow(row, mark_width, out.levels.items, out.xs.items, out.advances.items);
+            for (out.glyphs.items, out.xs.items) |*glyph, x| glyph.x = x;
+            levels = out.levels.items;
+        } else for (out.glyphs.items) |*glyph| {
+            glyph.x -= row.x;
+        }
+        const top = line.rowTop(i);
+        const bottom = if (i + 1 < cut_rows.len) line.rowTop(i + 1) else @max(top + line.line_height, line.wrapped.h);
+        try out.append(gpa, levels, 0, top, bottom, scale);
+    }
+    if (out.list.items.len != 0) out.list.items[out.list.items.len - 1].end = @intCast(line.text.len);
+    return line.text;
+}
+
+/// `selectionRows` for the paragraph whose element is `node`: one row for
+/// each of its lines, with the glyphs where the lines put them.
+fn paragraphRows(gpa: Allocator, tape: *const Tape, node: u32, scale: f32, out: *SelectionRows) Allocator.Error![]const u8 {
+    const scratch = tape.paragraphScratch() orelse return "";
+    const p = std.sort.binarySearch(Tape.Paragraph, scratch.declared.items, node, orderParagraph) orelse return "";
+    const kept = &scratch.kept.items[p];
+    if (!kept.is_shaped or std.math.isNan(kept.limit)) return "";
+    const padding = tape.nodes.items(.layout)[node].padding;
+    const glyphs = kept.shaped.glyphs.items;
+    const positions = kept.lines.positions.items;
+    for (kept.lines.lines.items) |line| {
+        if (line.end > positions.len) break;
+        try out.glyphs.resize(gpa, line.end - line.first);
+        for (out.glyphs.items, glyphs[line.first..line.end], positions[line.first..line.end]) |*placed, glyph, at| {
+            placed.* = glyph;
+            placed.x = at.x;
+        }
+        const levels: []const bidi.Level = if (kept.shaped.levels.items.len != 0) kept.shaped.levels.items[line.first..line.end] else &.{};
+        const top = padding.top * scale + line.top;
+        try out.append(gpa, levels, padding.left * scale, top, top + line.height, scale);
+    }
+    if (out.list.items.len != 0) out.list.items[out.list.items.len - 1].end = @intCast(kept.shaped.text.items.len);
+    return kept.shaped.text.items;
+}
+
+fn orderParagraph(node: u32, paragraph: Tape.Paragraph) std.math.Order {
+    return std.math.order(node, paragraph.node);
+}
+
 /// Carries the offsets of the edges and the clusters of a text whose
 /// transform shows other bytes to the bytes the body declared, which a
 /// caret and a selection read, and drops each edge inside what one

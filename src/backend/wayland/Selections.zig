@@ -10,6 +10,12 @@
 //! `Transfers`, so that neither blocks the loop, and a paste becomes a
 //! `paste` event when its pipe closes.
 //!
+//! A selection also holds a picture or files, the kinds of
+//! `zui.desktop.Content` beside text. A copy of one offers it under its
+//! one MIME type. A paste names the kinds it takes, and asks the offer for
+//! the best of them that it has: files come as a `text/uri-list` and reach
+//! the window as paths, and a picture comes as the bytes of its file.
+//!
 //! The two protocols differ only in names for what a selection needs, so one
 //! type serves both, chosen at compile time, as `std.hash_map` makes one map
 //! type for many keys.
@@ -28,11 +34,14 @@ const protocols = @import("wayland_protocols");
 const wl = protocols.client.wl;
 const zwp = protocols.client.zwp;
 const zui = @import("zui");
+const Content = zui.desktop.Content;
+const Contents = zui.desktop.Contents;
 const input = zui.input;
 
 const Connection = @import("Connection.zig");
 const Drags = @import("Drags.zig");
 const listen = @import("listen.zig").listen;
+const Transfers = @import("Transfers.zig");
 
 clipboard: Selection(clipboard_protocol),
 primary: Selection(primary_protocol),
@@ -118,23 +127,38 @@ pub fn detach(selections: *Selections, gpa: Allocator) void {
     selections.primary.detach(gpa);
 }
 
-/// Puts a copy of `text` on `selection`, with the serial of the input event
-/// that asked for it. Nothing happens where the compositor lacks the
+/// Puts a copy of `bytes`, which are data of the kind `content`, on
+/// `selection`, with the serial of the input event that asked for it.
+/// Files are paths, as `zui.desktop.Paths` holds them, and go out as a
+/// `text/uri-list`. Nothing happens where the compositor lacks the
 /// selection.
-pub fn copy(selections: *Selections, selection: input.Selection, text: []const u8, serial: u32) Allocator.Error!void {
+pub fn copy(selections: *Selections, selection: input.Selection, content: Content, bytes: []const u8, serial: u32) Allocator.Error!void {
     switch (selection) {
-        .clipboard => try selections.clipboard.copy(text, serial),
-        .primary => try selections.primary.copy(text, serial),
+        .clipboard => try selections.clipboard.copy(content, bytes, serial),
+        .primary => try selections.primary.copy(content, bytes, serial),
     }
 }
 
-/// Asks for the text on `selection` for `window`. A paste event follows,
-/// with empty text when the selection holds none.
-pub fn requestPaste(selections: *Selections, window: input.WindowId, selection: input.Selection) void {
+/// Asks for what is on `selection` for `window`, of the best kind among
+/// `accepted` that it has. A paste event of that kind follows, or one of
+/// empty text when the selection holds none of them.
+pub fn requestPaste(selections: *Selections, window: input.WindowId, selection: input.Selection, accepted: Contents) void {
     switch (selection) {
-        .clipboard => selections.clipboard.requestPaste(window),
-        .primary => selections.primary.requestPaste(window),
+        .clipboard => selections.clipboard.requestPaste(window, accepted),
+        .primary => selections.primary.requestPaste(window, accepted),
     }
+}
+
+/// Queues the paste of a picture or of files that a pipe brought `window`.
+/// A picture's bytes go on as they came. Files came as a `text/uri-list`,
+/// and go on as the paths of those on this host, as a drop's do.
+pub fn arrive(connection: *Connection, window: input.WindowId, wanted: Transfers.Purpose.Content, bytes: []const u8) void {
+    const event: input.Event = .{ .paste = .{ .selection = wanted.selection, .text = "", .content = wanted.content } };
+    if (wanted.content != .files) return connection.pushText(window, event, bytes);
+    var paths: std.ArrayList(u8) = .empty;
+    defer paths.deinit(connection.gpa);
+    _ = Drags.appendPaths(&paths, connection.gpa, bytes) catch |err| return connection.fail(err);
+    connection.pushText(window, event, paths.items);
 }
 
 /// One selection, over the objects of `protocol`. It lives in its
@@ -149,8 +173,9 @@ fn Selection(comptime protocol: Protocol) type {
         device: ?*protocol.device = null,
         /// What this client has on the selection, while it does.
         source: ?*protocol.source = null,
-        /// The text `source` hands out.
+        /// What `source` hands out, and what kind of data it is.
         text: std.ArrayList(u8) = .empty,
+        content: Content = .text,
         /// The offers the compositor made that are still alive. Each lives
         /// on the heap, because its listener points at it.
         offers: std.ArrayList(*Offer) = .empty,
@@ -164,6 +189,8 @@ fn Selection(comptime protocol: Protocol) type {
             mime: ?Mime = null,
             /// Whether it has files, as a `text/uri-list`.
             has_files: bool = false,
+            /// The kinds it has beside text.
+            contents: Contents = .empty,
             /// The action of the drag it offers, as the compositor last
             /// chose it.
             action: wl.DataDeviceManager.DndAction = .{},
@@ -204,14 +231,23 @@ fn Selection(comptime protocol: Protocol) type {
             selection.device = null;
         }
 
-        fn copy(selection: *Self, text: []const u8, serial: u32) Allocator.Error!void {
+        fn copy(selection: *Self, content: Content, bytes: []const u8, serial: u32) Allocator.Error!void {
             const manager = selection.manager orelse return;
             const device = selection.device orelse return;
             const source = if (protocol.manager == wl.DataDeviceManager) try manager.createDataSource() else try manager.createSource();
             errdefer source.destroy();
             selection.text.clearRetainingCapacity();
-            try selection.text.appendSlice(selection.connection.gpa, text);
-            for (std.enums.values(Mime)) |mime| source.offer(mime.name());
+            if (content == .files) {
+                try Drags.appendUriList(&selection.text, selection.connection.gpa, .{ .bytes = bytes });
+            } else {
+                try selection.text.appendSlice(selection.connection.gpa, bytes);
+            }
+            selection.content = content;
+            if (content == .text) {
+                for (std.enums.values(Mime)) |mime| source.offer(mime.name());
+            } else {
+                source.offer(content.mime());
+            }
             listen(source, selection, onSource);
             device.setSelection(source, serial);
             // After the new source, so that the selection is never empty.
@@ -219,17 +255,24 @@ fn Selection(comptime protocol: Protocol) type {
             selection.source = source;
         }
 
-        fn requestPaste(selection: *Self, window: input.WindowId) void {
+        fn requestPaste(selection: *Self, window: input.WindowId, accepted: Contents) void {
             const owner = selection.connection;
-            const mime = if (selection.current) |offer| offer.mime else null;
-            const wanted = mime orelse return owner.arrive(.{ .window = window, .purpose = .{ .paste = kind }, .text = "" });
-            const write_end = owner.transfers.receive(window, .{ .paste = kind }) catch |err| {
+            const nothing: Transfers.Arrival = .{ .window = window, .purpose = .{ .paste = kind }, .text = "" };
+            const offer = selection.current orelse return owner.arrive(nothing);
+            var offered = offer.contents;
+            if (offer.mime != null) offered.insert(.text);
+            const content = zui.desktop.bestContent(accepted, offered) orelse return owner.arrive(nothing);
+            const purpose: Transfers.Purpose = if (content == .text)
+                .{ .paste = kind }
+            else
+                .{ .content = .{ .selection = kind, .content = content } };
+            const write_end = owner.transfers.receive(window, purpose) catch |err| {
                 log.warn("no pipe for a paste ({t}), so it brings nothing", .{err});
-                return owner.arrive(.{ .window = window, .purpose = .{ .paste = kind }, .text = "" });
+                return owner.arrive(nothing);
             };
             // libwayland sends a duplicate of the descriptor, so this end
             // closes at once and the other client's close ends the pipe.
-            selection.current.?.proxy.receive(wanted.name(), write_end.handle);
+            offer.proxy.receive(if (content == .text) offer.mime.?.name() else content.mime(), write_end.handle);
             write_end.close(owner.io);
         }
 
@@ -312,6 +355,7 @@ fn Selection(comptime protocol: Protocol) type {
                 inline else => |payload, tag| if (comptime isNamed(tag, "offer")) {
                     const name = std.mem.span(payload.mime_type);
                     if (std.mem.eql(u8, name, Drags.uri_list)) offer.has_files = true;
+                    if (Content.ofMime(name)) |content| offer.contents.insert(content);
                     const mime = Mime.of(name) orelse return;
                     if (offer.mime == null or @backingInt(mime) < @backingInt(offer.mime.?)) offer.mime = mime;
                 } else if (comptime isNamed(tag, "action")) {
@@ -325,7 +369,9 @@ fn Selection(comptime protocol: Protocol) type {
             switch (event) {
                 inline else => |payload, tag| if (comptime isNamed(tag, "send")) {
                     const file: Io.File = .{ .handle = payload.fd, .flags = .{ .nonblocking = false } };
-                    if (Mime.of(std.mem.span(payload.mime_type)) == null) return file.close(owner.io);
+                    const wanted = std.mem.span(payload.mime_type);
+                    const has = if (selection.content == .text) Mime.of(wanted) != null else std.mem.eql(u8, wanted, selection.content.mime());
+                    if (!has) return file.close(owner.io);
                     owner.transfers.send(file, selection.text.items) catch |err| {
                         log.warn("a copy cannot go out ({t})", .{err});
                     };
@@ -482,6 +528,88 @@ test "a paste of a selection that holds nothing brings empty text" {
     window.requestPaste(.clipboard);
     const pasted = try display_test.expectEvent(&platform, window, .paste);
     try testing.expectEqualStrings("", pasted.text);
+}
+
+test "a picture pastes back as its bytes and its kind, to a paste that takes pictures" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "picture" });
+    defer platform.closeWindow(window);
+    try display_test.showFocused(&platform, window);
+
+    // Bytes that are no UTF-8, and more than a pipe holds.
+    const long = try display_test.longText(1 << 20);
+    defer testing.allocator.free(long);
+    const picture = try std.mem.concat(testing.allocator, u8, &.{ "\x89PNG\r\n\x1a\n\x00\xff\xfe", long });
+    defer testing.allocator.free(picture);
+    try window.copyContent(.clipboard, .png, picture);
+    try display_test.roundtrip(&platform);
+
+    window.requestPasteOf(.clipboard, .full);
+    const pasted = try display_test.expectEvent(&platform, window, .paste);
+    try testing.expectEqual(.png, pasted.content);
+    try testing.expectEqualSlices(u8, picture, pasted.text);
+
+    // A paste of text finds none, and one of another format finds none.
+    window.requestPaste(.clipboard);
+    const text = try display_test.expectEvent(&platform, window, .paste);
+    try testing.expectEqual(.text, text.content);
+    try testing.expectEqualStrings("", text.text);
+    window.requestPasteOf(.clipboard, .initMany(&.{ .jpeg, .files }));
+    const other = try display_test.expectEvent(&platform, window, .paste);
+    try testing.expectEqualStrings("", other.text);
+    try testing.expectEqual(0, platform.connection.transfers.pipes.items.len);
+}
+
+test "a paste that takes pictures takes text where the selection holds only text" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "text" });
+    defer platform.closeWindow(window);
+    try display_test.showFocused(&platform, window);
+
+    try window.copy(.clipboard, "only words");
+    try display_test.roundtrip(&platform);
+    window.requestPasteOf(.clipboard, .full);
+    const pasted = try display_test.expectEvent(&platform, window, .paste);
+    try testing.expectEqual(.text, pasted.content);
+    try testing.expectEqualStrings("only words", pasted.text);
+
+    // A paste that takes no text gets none of it.
+    window.requestPasteOf(.clipboard, zui.desktop.pictures);
+    const nothing = try display_test.expectEvent(&platform, window, .paste);
+    try testing.expectEqualStrings("", nothing.text);
+}
+
+test "files paste as their paths, from a list of URIs" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "files" });
+    defer platform.closeWindow(window);
+    try display_test.showFocused(&platform, window);
+
+    const paths = "/tmp/a b.png\x00/tmp/caf\xc3\xa9\x00";
+    try window.copyContent(.clipboard, .files, paths);
+    try testing.expectEqualStrings("file:///tmp/a%20b.png\r\nfile:///tmp/caf%C3%A9\r\n", platform.connection.selections.clipboard.text.items);
+    try display_test.roundtrip(&platform);
+    window.requestPasteOf(.clipboard, .full);
+    const pasted = try display_test.expectEvent(&platform, window, .paste);
+    try testing.expectEqual(.files, pasted.content);
+    try testing.expectEqualStrings(paths, pasted.text);
+
+    // A list as another program writes it: a comment, a file of another
+    // host and a link are no files here.
+    const list = "# copied\r\nfile:///home/me/one.jpg\r\nfile://elsewhere/two.jpg\r\nhttps://example.org/three.jpg\r\n";
+    platform.connection.arrive(.{ .window = window.id(), .purpose = .{ .content = .{ .selection = .primary, .content = .files } }, .text = list });
+    const listed = try display_test.expectEvent(&platform, window, .paste);
+    try testing.expectEqual(.primary, listed.selection);
+    try testing.expectEqualStrings("/home/me/one.jpg\x00", listed.text);
+
+    // A pipe that failed brings a paste of nothing.
+    platform.connection.arrive(.{ .window = window.id(), .purpose = .{ .content = .{ .selection = .clipboard, .content = .png } }, .text = null });
+    const failed = try display_test.expectEvent(&platform, window, .paste);
+    try testing.expectEqual(.png, failed.content);
+    try testing.expectEqualStrings("", failed.text);
 }
 
 test "a paste that is not UTF-8 arrives as UTF-8" {

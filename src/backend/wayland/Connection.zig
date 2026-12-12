@@ -312,6 +312,7 @@ fn setText(event: *input.Event, text: []const u8) void {
 pub fn arrive(connection: *Connection, arrival: Transfers.Arrival) void {
     switch (arrival.purpose) {
         .paste => |selection| connection.pushRepaired(arrival.window, .{ .paste = .{ .selection = selection, .text = "" } }, arrival.text orelse ""),
+        .content => |wanted| Selections.arrive(connection, arrival.window, wanted, arrival.text orelse ""),
         .drop => connection.selections.drags.arrive(arrival.text),
     }
 }

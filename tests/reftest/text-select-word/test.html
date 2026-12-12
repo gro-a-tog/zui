@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+  ::before, ::after { box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A double click selects the word under it, which paints as the
+   paragraph's `::selection` rule says (css-pseudo-4 section 3.1): its
+   background behind the word, and the word in its color. */
+.column { padding: 12px; gap: 14px }
+.para { width: 260px }
+.para::selection { background-color: #1d4ed8; color: #ffffff }
+</style>
+<meta name="input" content="click 100 22; click 100 22">
+<div class="column">
+<p class="para">A double click selects the word under the pointer, and nothing else of the paragraph.</p>
+<p class="para">This paragraph stays as it was.</p>
+</div>
