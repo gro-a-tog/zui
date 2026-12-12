@@ -63,6 +63,7 @@ const input = @import("input.zig");
 const style = @import("style.zig");
 const view = @import("view.zig");
 const looks = @import("looks.zig");
+const selection = @import("selection.zig");
 const Tape = @import("Tape.zig");
 const Core = @import("Window.zig");
 const Point = geometry.Point;
@@ -139,6 +140,11 @@ pub const Held = struct {
     /// Where the last move of the drag put the pointer. Null until the press
     /// is a drag.
     dragged: ?Point = null,
+    /// Whether the press went down on no element that takes one and
+    /// selects text (`selection.zig`). `over` is then the innermost scroll
+    /// container under it, which a drag near an edge scrolls, or an element
+    /// that no key names, and no body hears of the press or the drag.
+    selects: bool = false,
 };
 
 const Last = struct {
@@ -542,8 +548,22 @@ pub fn press(core: *Core, at: Point, button: Button) Allocator.Error!void {
         if (button == .left) updateElement(core, over, .{ .press = true });
     } else {
         pointer.last = null;
+        if (button == .left) try pressText(core, at);
     }
     if (button == .left) try focus.pointerPressed(core);
+}
+
+/// Starts or extends a selection of text with a press of the left button
+/// at `at` that no element takes. The press is held as any other, so that
+/// a move follows it with the test every move makes already.
+fn pressText(core: *Core, at: Point) Allocator.Error!void {
+    var over: Over = .{ .ref = .{ .view = @fromBackingInt(0), .element = @fromBackingInt(0) }, .flags = .{}, .handle = .{} };
+    if (hit.find(core, at, .{ .scrolls = true })) |found| {
+        over.ref = .{ .view = core.views.items(.key)[found.view], .element = hit.keyOf(core, found) };
+        over.flags = .{ .scrolls = true };
+    }
+    core.pointer.held = .{ .over = over, .button = .left, .start = at, .count = 1, .selects = true };
+    try selection.press(core, at, core.modifiers.shift);
 }
 
 /// A wheel or a touchpad scrolled by `delta` with the pointer at `at`.
@@ -626,6 +646,7 @@ fn letGo(core: *Core, phase: ?Drag.Phase) Allocator.Error!void {
     const pointer = &core.pointer;
     const held = pointer.held.?;
     pointer.held = null;
+    if (held.selects) return selection.release(core);
     if (held.button == .left) updateElement(core, held.over, .{ .press = true });
     const previous = held.dragged orelse return;
     wake(core, held.over, .{ .drag = true });
@@ -646,6 +667,13 @@ fn letGo(core: *Core, phase: ?Drag.Phase) Allocator.Error!void {
 fn follow(core: *Core, point: Point) Allocator.Error!void {
     const pointer = &core.pointer;
     const held = if (pointer.held) |*held| held else return;
+    if (held.selects) {
+        if (held.dragged) |previous| {
+            if (std.meta.eql(previous, point)) return;
+        }
+        held.dragged = point;
+        return selection.drag(core, point);
+    }
     if (held.dragged) |previous| {
         if (std.meta.eql(previous, point)) return;
         held.dragged = point;
@@ -1078,7 +1106,9 @@ test "a press on an element that is not clickable presses nothing" {
     const down = try bench.records();
     try expectChanged(&.{3}, rest, down);
     try testing.expectEqual(paint.hover, down[3].color);
-    try testing.expectEqual(null, window.core.pointer.held);
+    // The press holds no element: it is one that selects text.
+    try testing.expect(window.core.pointer.held.?.selects);
+    try testing.expectEqual(@as(Tape.Key, @fromBackingInt(0)), window.core.pointer.held.?.over.ref.element);
 }
 
 test "the pointer leaving the window puts every look back, and ends a press" {

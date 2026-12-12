@@ -46,6 +46,7 @@ const hit = @import("hit.zig");
 const input = @import("input.zig");
 const Layer = @import("overlay/Layer.zig");
 const Pointer = @import("Pointer.zig");
+const selection = @import("selection.zig");
 const Tape = @import("Tape.zig");
 const Core = @import("Window.zig");
 const Ref = Pointer.Ref;
@@ -322,6 +323,8 @@ fn perform(core: *Core, binding: *const input.Binding, keystroke: input.Keystrok
             break :done true;
         },
         input.actions.dismiss => try Layer.dismissFocused(core, focused),
+        // A text field that has the focus copies its own selection.
+        input.actions.copy => (if (core.focused) |ref| !core.text_fields.states.contains(ref.element) else true) and selection.copy(core),
         input.actions.activate => done: {
             const at = focused orelse break :done false;
             const target = core.views.items(.tape)[at.view].targets.items[at.target];

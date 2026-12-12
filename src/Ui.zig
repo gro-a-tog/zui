@@ -32,6 +32,7 @@ const edit = @import("edit.zig");
 const element_rect = @import("element_rect.zig");
 const element_state = @import("element_state.zig");
 const scrollbar = @import("scrollbar.zig");
+const text_selection = @import("selection.zig");
 const field = @import("field.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
@@ -2019,6 +2020,71 @@ pub fn pastedText(ui: *const Ui, node: Node) ?[]const u8 {
 pub fn copy(ui: *Ui, selection: input.Selection, text: []const u8) void {
     if (ui.mode != .event or ui.err != null) return;
     ui.core.text_input.copy(ui.core.gpa, selection, text) catch |err| {
+        ui.err = err;
+    };
+}
+
+/// Sets whether a person can select the text of the innermost open element
+/// and of the elements inside it, from here to its `close`, as CSS's
+/// `user-select` does (css-ui-4 §6.2): `none` keeps its text out of every
+/// selection, `all` has a selection take all of it or none, `contain`
+/// keeps a selection that starts inside it from leaving it, `text` makes
+/// it selectable where an element around it is not, and `auto` leaves it
+/// to the elements around it. Every text is selectable but the text of an
+/// element that takes a click, such as a button's label, and this goes
+/// over what a sheet says.
+///
+/// The element must belong to the body that is running. It keeps the
+/// value while each render of the body sets it.
+pub fn styleUserSelect(ui: *Ui, value: text_selection.UserSelect) void {
+    if (ui.err != null or ui.mode == .event) return;
+    const opened = ui.core.open.items;
+    assert(opened.len > ui.base);
+    text_selection.declare(ui.core, ui.current, opened[opened.len - 1].key, value) catch |err| {
+        ui.err = err;
+    };
+}
+
+/// The text a person selected in the window outside its fields, as the
+/// last press, drag or release left it, or nothing. A body that reads it
+/// runs again when it changes. The bytes are good while the body runs.
+pub fn selectedText(ui: *Ui) []const u8 {
+    if (ui.err != null) return "";
+    if (ui.mode != .render) return ui.core.selection.text.items;
+    return text_selection.read(ui.core, ui.core.views.items(.key)[ui.current]) catch |err| {
+        ui.err = err;
+        return "";
+    };
+}
+
+/// Selects nothing in the window, as a click on no text does.
+pub fn clearSelection(ui: *Ui) void {
+    if (ui.err != null) return;
+    text_selection.clear(ui.core);
+}
+
+/// The rows of virtual list `list` whose text a copy of the selection
+/// lacks, since the list declares only the rows that show, or null when no
+/// copy waits for any. A body whose list holds text a person selects
+/// answers it where it declares the list, with `copyRow` for each row, in
+/// order:
+///
+///     if (ui.rowsToCopy(list)) |rows| {
+///         for (rows.first..rows.end) |row| ui.copyRow(list, row, lines[row]);
+///     }
+///
+/// The rows are those strictly between the two rows the selection starts
+/// and ends in, whose parts the window keeps itself.
+pub fn rowsToCopy(ui: *Ui, list: List) ?text_selection.Rows {
+    if (ui.err != null) return null;
+    return text_selection.rowsWanted(ui.core, ui.keyOf(list.node));
+}
+
+/// Gives `text` as what a copy takes for row `row` of virtual list
+/// `list`, one of the rows `rowsToCopy` named. The bytes are copied.
+pub fn copyRow(ui: *Ui, list: List, row: usize, text: []const u8) void {
+    if (ui.err != null) return;
+    text_selection.provide(ui.core, ui.keyOf(list.node), @intCast(row), text) catch |err| {
         ui.err = err;
     };
 }

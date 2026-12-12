@@ -39,6 +39,9 @@ pub fn lookup(raw: []const u8) ?Name {
         // css-overflow-4 §4.2 keeps `-webkit-line-clamp` for the pages
         // that clamp with it, which zui reads as `line-clamp`.
         if (tokenizer.eqlKeyword(raw, "-webkit-line-clamp")) return @fromBackingInt(@as(u16, comptime indexOf("line-clamp")));
+        // css-ui-4 §6.2 has browsers keep `-webkit-user-select` as an alias
+        // of `user-select`, which pages still write for Safari.
+        if (tokenizer.eqlKeyword(raw, "-webkit-user-select")) return @fromBackingInt(@as(u16, comptime indexOf("user-select")));
         return .vendor;
     }
     var buffer: [64]u8 = undefined;

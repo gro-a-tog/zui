@@ -98,6 +98,7 @@ const color_scheme = @import("../color_scheme.zig");
 const css_color = @import("../color.zig");
 const logical = @import("../logical.zig");
 const css_values = @import("../values.zig");
+const user_select = @import("../../selection/user_select.zig");
 const Token = tokenizer.Token;
 const Rules = @This();
 
@@ -141,6 +142,9 @@ has_scheme_customs: bool = false,
 /// Whether a declaration sets `caret-color` or `accent-color`, which a
 /// control reads when it shows itself (`isControlColor`).
 has_control_colors: bool = false,
+/// Whether a declaration sets `user-select`, which a selection reads when
+/// a person makes one (`isUserSelect`).
+has_user_select: bool = false,
 /// Whether a value measures the element's own font with `cap`, `ch` or
 /// `lh`, or the root's with `rch`, so that the cascade computes the
 /// element's font family and weight before its other values.
@@ -764,6 +768,7 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.scheme_rules = builder.scheme_rules;
     rules.has_scheme_customs = builder.has_scheme_customs;
     rules.has_control_colors = builder.has_control_colors;
+    rules.has_user_select = builder.has_user_select;
     builder.scheme_rules = .{};
     errdefer rules.scheme_rules.deinit(gpa);
     rules.environment_rules = try rules.viewport_rules.clone(gpa);
@@ -1544,6 +1549,7 @@ const Builder = struct {
     /// `light-dark()`, which a `var()` may take.
     has_scheme_customs: bool = false,
     has_control_colors: bool = false,
+    has_user_select: bool = false,
     record_rules: std.bit_set.Dynamic = .{},
     skipped: std.ArrayList(Skipped) = .empty,
     one_class: ?OneClass = null,
@@ -1993,6 +1999,11 @@ const Builder = struct {
             if (is_valid) b.has_control_colors = true;
             return .{ .skip = if (is_valid) .custom else .value };
         }
+        if (isUserSelect(d)) {
+            const is_valid = user_select.valueOf(b.sheet.tokens[d.value.start..d.value.end], b.sheet.source) != null;
+            if (is_valid) b.has_user_select = true;
+            return .{ .skip = if (is_valid) .custom else .value };
+        }
         if (containerOf(b.sheet, d)) |found| return found;
         if (d.property.text()) |name| if (std.mem.eql(u8, name, "all")) {
             // `all` takes only the CSS-wide keywords, and resets every
@@ -2310,6 +2321,16 @@ pub fn isColorScheme(d: Sheet.Declaration) bool {
 pub fn isControlColor(d: Sheet.Declaration) bool {
     const name = d.property.text() orelse return false;
     return std.mem.eql(u8, name, "caret-color") or std.mem.eql(u8, name, "accent-color");
+}
+
+/// Whether declaration `d` sets `user-select` (css-ui-4 §6.2). zui keeps no
+/// field for it: only a selection reads it, when a person makes one
+/// (`selection/user_select.zig`), and what an element uses comes from the
+/// elements around it as an inherited value does. So it goes with the
+/// custom properties, as `caret-color` does (`isControlColor`).
+pub fn isUserSelect(d: Sheet.Declaration) bool {
+    const name = d.property.text() orelse return false;
+    return std.mem.eql(u8, name, user_select.name);
 }
 
 /// Whether `tokens` are a value `caret-color` or `accent-color` takes:
