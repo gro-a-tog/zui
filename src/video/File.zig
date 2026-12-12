@@ -412,7 +412,9 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
         std.mem.swap(ffmpeg.Frame, frame, &picture.held.frame.?);
         picture.held.image = image;
         picture.format = .gpu;
-        picture.bytes = &.{};
+        // What the slot held of a picture decoded in software, for the
+        // renderer that drew the window's first frames.
+        if (picture.buffer.len != 0) picture.clearAndFree(gpa);
         return true;
     };
     var from = frame;

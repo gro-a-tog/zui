@@ -277,16 +277,26 @@ pub const Picture = struct {
     /// picture it has uploaded.
     stamp: u64 = 0,
 
-    /// Makes `bytes` `len` long and returns it, with whatever it held.
+    /// Makes `bytes` `len` long and returns it, with whatever it held. A
+    /// slot keeps memory for the pictures it takes now and no more: after
+    /// a renderer that draws NV12 took the window over from one that
+    /// draws RGBA, a slot that kept the larger buffer would hold a third
+    /// of it for nothing, 5 MB of a 1080p picture.
     pub fn reserve(picture: *Picture, gpa: Allocator, len: usize) Allocator.Error![]u8 {
-        if (picture.buffer.len < len) {
-            gpa.free(picture.buffer);
-            picture.buffer = &.{};
-            picture.bytes = &.{};
+        if (picture.buffer.len != len) {
+            picture.clearAndFree(gpa);
             picture.buffer = try gpa.alloc(u8, len);
         }
         picture.bytes = picture.buffer[0..len];
         return picture.bytes;
+    }
+
+    /// Frees the memory of its texels, for a picture that is on the GPU
+    /// and has none.
+    pub fn clearAndFree(picture: *Picture, gpa: Allocator) void {
+        gpa.free(picture.buffer);
+        picture.buffer = &.{};
+        picture.bytes = &.{};
     }
 
     /// The luma of an `nv12` picture.
