@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* A click hides one named box and shows another inside a view
+   transition, held 500 milliseconds into its second. The box that is
+   gone has an old picture alone, which fades out where it was. The box
+   that came has a new picture alone, which fades in where it is, over
+   the other, since the names of the old state come first in the tree.
+   Each shows at half its opacity.
+
+   WebKitGTK 2.54 cannot play the transition for the reference: its web
+   process crashes at document.startViewTransition, as
+   .audit/probes/view-transitions/webkit.sh shows. So this page's own
+   elements are the tree of pseudo-elements that css-view-transitions-1 §7
+   lays over the page at that time, written out by hand with the styles
+   the user agent gives them, and WebKit draws those. zui reads the sheet
+   below, takes the click, and plays the transition. */
+.page { width: 400px; height: 300px; padding: 20px; }
+.box { width: 100px; height: 100px; }
+.gone { background-color: #ff0000; view-transition-name: gone; }
+.came { display: none; margin-left: 50px; margin-top: 30px; background-color: #0000ff; view-transition-name: came; }
+.page.on .gone { display: none; }
+.page.on .came { display: flex; }
+::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: 1s; animation-timing-function: linear; }
+</style>
+<style>
+.ref { position: relative; width: 400px; height: 300px; }
+.ref div { position: absolute; }
+.ref .shown-gone { left: 20px; top: 20px; width: 100px; height: 100px; background: #ff0000; opacity: 0.5; }
+.ref .shown-came { left: 70px; top: 50px; width: 100px; height: 100px; background: #0000ff; opacity: 0.5; }
+</style>
+<meta name="input" content="click 380 280; wait 500">
+<div class="ref">
+  <div class="shown-gone"></div>
+  <div class="shown-came"></div>
+</div>
