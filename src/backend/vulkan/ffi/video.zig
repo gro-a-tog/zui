@@ -3,14 +3,25 @@
 //! and a plane of color differences, the descriptor set that names the two
 //! planes of one picture, and the draw of one rectangle.
 //!
+//! It also has what lets FFmpeg decode on the renderer's device and the
+//! renderer read the image a picture was decoded into: what `vk.Device`
+//! is made with for it (`Decoding`), the device as FFmpeg takes it
+//! (`Decoding.gpu`), views of the two planes of FFmpeg's image (`Planes`),
+//! and a submission that waits for the decoder and tells it when the
+//! renderer has read (`Timeline`, `submit`).
+//!
 //! It follows `vk.zig`: each wrapper takes Zig values, fills the C
 //! structure, and turns a `VkResult` into `vk.Error`, and a type that owns
 //! device objects takes the device on each call.
 
 const std = @import("std");
 const assert = std.debug.assert;
+const zui = @import("zui");
 const c = @import("vulkan_c");
 const vk = @import("vk.zig");
+
+const is_enabled = zui.video.has_files;
+const Gpu = zui.video.Player.File.Gpu;
 
 /// Two bytes a texel, which is what a plane of color difference pairs is.
 pub const pair_format: vk.Format = @fromBackingInt(c.VK_FORMAT_R8G8_UNORM);
@@ -33,7 +44,9 @@ pub const Constants = extern struct {
     /// top-left, top-right, bottom-right, bottom-left.
     radii: [4]f32,
     /// What luma, the blue difference and the red difference each add to
-    /// red, green and blue, and the offset added after them.
+    /// red, green and blue, and the offset added after them. The fourth
+    /// of `from_luma` and of `from_blue` are the part of the planes that
+    /// the picture is, across and down.
     from_luma: [4]f32,
     from_blue: [4]f32,
     from_red: [4]f32,
@@ -254,6 +267,312 @@ pub const Pipeline = struct {
     /// Both stages read the push constants.
     const stages = c.VK_SHADER_STAGE_VERTEX_BIT | c.VK_SHADER_STAGE_FRAGMENT_BIT;
 };
+
+/// What a device is made with so that FFmpeg decodes on it, beside what
+/// the renderer needs of it.
+///
+/// FFmpeg submits its own commands from the thread that decodes, to a
+/// compute queue and to the queue that decodes. A queue takes one thread
+/// at a time, and FFmpeg's lock on a queue is its own, which the bindings
+/// do not let a program share (`.audit/patches/zig-ffmpeg.md`). So FFmpeg
+/// gets queues of families other than the renderer's, and a device whose
+/// only compute family is the renderer's decodes in software.
+pub const Decoding = struct {
+    /// A family with compute queues that is not the renderer's.
+    compute_family: u32,
+    /// The family that decodes.
+    decode_family: u32,
+    /// The renderer's family.
+    graphics_family: u32,
+    extensions: [max_extensions][*:0]const u8,
+    extension_count: u32,
+
+    /// As many as FFmpeg is told of.
+    pub const max_extensions = 8;
+    /// The queue families a device with decoding has queues of beside the
+    /// renderer's.
+    pub const max_families = 2;
+
+    /// The two extensions decoding needs, and one for each codec, which a
+    /// device may lack.
+    const required = [_][*:0]const u8{ "VK_KHR_video_queue", "VK_KHR_video_decode_queue" };
+    const codecs = [_][*:0]const u8{ "VK_KHR_video_decode_h264", "VK_KHR_video_decode_h265", "VK_KHR_video_decode_vp9", "VK_KHR_video_decode_av1" };
+
+    /// The features FFmpeg's decoder uses, chained to the device's.
+    pub const Features = struct {
+        v11: c.VkPhysicalDeviceVulkan11Features = .{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES },
+        v12: c.VkPhysicalDeviceVulkan12Features = .{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES },
+    };
+
+    /// What `physical` can be made with for decoding, or null when the
+    /// build plays no files, the device decodes nothing, or it has no
+    /// compute queue apart from the family `graphics_family`.
+    pub fn find(physical: c.VkPhysicalDevice, graphics_family: u32) ?Decoding {
+        if (!is_enabled) return null;
+        var offered: [512]c.VkExtensionProperties = undefined;
+        var offered_count: u32 = offered.len;
+        switch (c.vkEnumerateDeviceExtensionProperties(physical, null, &offered_count, &offered)) {
+            c.VK_SUCCESS, c.VK_INCOMPLETE => {},
+            else => return null,
+        }
+        var decoding: Decoding = .{
+            .compute_family = undefined,
+            .decode_family = undefined,
+            .graphics_family = graphics_family,
+            .extensions = undefined,
+            .extension_count = 0,
+        };
+        for (required) |name| {
+            if (!isOffered(offered[0..offered_count], name)) return null;
+            decoding.extensions[decoding.extension_count] = name;
+            decoding.extension_count += 1;
+        }
+        for (codecs) |name| {
+            if (!isOffered(offered[0..offered_count], name)) continue;
+            decoding.extensions[decoding.extension_count] = name;
+            decoding.extension_count += 1;
+        }
+        if (decoding.extension_count == required.len) return null;
+
+        var features: Features = .{};
+        var features13: c.VkPhysicalDeviceVulkan13Features = .{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = &features.v12 };
+        features.v12.pNext = &features.v11;
+        var features2: c.VkPhysicalDeviceFeatures2 = .{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &features13 };
+        c.vkGetPhysicalDeviceFeatures2(physical, &features2);
+        if (features.v11.samplerYcbcrConversion == c.VK_FALSE or features.v12.timelineSemaphore == c.VK_FALSE or features13.synchronization2 == c.VK_FALSE) return null;
+
+        var families: [32]c.VkQueueFamilyProperties = undefined;
+        var family_count: u32 = families.len;
+        c.vkGetPhysicalDeviceQueueFamilyProperties(physical, &family_count, &families);
+        var compute: ?u32 = null;
+        var decode: ?u32 = null;
+        for (families[0..family_count], 0..) |family, index| {
+            if (index == graphics_family or family.queueCount == 0) continue;
+            if (decode == null and (family.queueFlags & c.VK_QUEUE_VIDEO_DECODE_BIT_KHR) != 0) decode = @intCast(index);
+            if (compute == null and (family.queueFlags & c.VK_QUEUE_COMPUTE_BIT) != 0) compute = @intCast(index);
+        }
+        decoding.compute_family = compute orelse return null;
+        decoding.decode_family = decode orelse return null;
+        if (decoding.compute_family == decoding.decode_family) return null;
+        return decoding;
+    }
+
+    fn isOffered(offered: []const c.VkExtensionProperties, name: [*:0]const u8) bool {
+        for (offered) |*extension| {
+            if (std.mem.eql(u8, std.mem.sliceTo(&extension.extensionName, 0), std.mem.span(name))) return true;
+        }
+        return false;
+    }
+
+    /// Adds to what a device is created with: the extensions, one queue
+    /// of each of the two families, and the features, which it chains
+    /// after `features13`.
+    pub fn addTo(
+        decoding: *const Decoding,
+        extensions: [][*c]const u8,
+        extension_count: *u32,
+        queues: []c.VkDeviceQueueCreateInfo,
+        queue_count: *u32,
+        priority: *const f32,
+        features: *Features,
+        features13: *c.VkPhysicalDeviceVulkan13Features,
+    ) void {
+        for (decoding.extensions[0..decoding.extension_count]) |name| {
+            extensions[extension_count.*] = name;
+            extension_count.* += 1;
+        }
+        for ([_]u32{ decoding.compute_family, decoding.decode_family }) |family| {
+            queues[queue_count.*] = .{
+                .sType = c.VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+                .queueFamilyIndex = family,
+                .queueCount = 1,
+                .pQueuePriorities = priority,
+            };
+            queue_count.* += 1;
+        }
+        // FFmpeg's decoder makes a conversion for the views of its images,
+        // orders its work by timeline semaphores, and submits and moves
+        // images between layouts with the calls of synchronization2.
+        features.v11.samplerYcbcrConversion = c.VK_TRUE;
+        features.v12.timelineSemaphore = c.VK_TRUE;
+        features13.synchronization2 = c.VK_TRUE;
+        features.v12.pNext = &features.v11;
+        features.v11.pNext = features13.pNext;
+        features13.pNext = &features.v12;
+    }
+
+    /// The device as FFmpeg takes one that another program made.
+    pub fn gpu(decoding: *const Decoding, instance: vk.Instance, device: vk.Device) Gpu {
+        comptime assert(max_extensions == Gpu.max_extensions);
+        var shared: Gpu = .{
+            .instance = @fromBackingInt(@intFromPtr(instance.handle)),
+            .physical_device = @fromBackingInt(@intFromPtr(device.physical)),
+            .logical_device = @fromBackingInt(@intFromPtr(device.handle)),
+            .get_instance_proc_addr = @ptrCast(&c.vkGetInstanceProcAddr),
+        };
+        @memcpy(shared.extensions[0..decoding.extension_count], decoding.extensions[0..decoding.extension_count]);
+        shared.extension_count = decoding.extension_count;
+        // A compute queue also copies, which FFmpeg asks a family for by
+        // the name of transfer.
+        shared.families[0] = .{ .index = decoding.compute_family, .count = 1, .flags = .{ .compute = true, .transfer = true } };
+        shared.families[1] = .{ .index = decoding.decode_family, .count = 1, .flags = .{ .video_decode = true } };
+        // FFmpeg asks for no graphics queue while it decodes, and an image
+        // it makes is shared among the families it was told of.
+        shared.families[2] = .{ .index = decoding.graphics_family, .count = 1, .flags = .{ .graphics = true } };
+        shared.family_count = 3;
+        return shared;
+    }
+};
+
+/// Whether a message of the validation layer, by the name of its rule, is
+/// about a call that FFmpeg's decoder makes on the device it shares with
+/// the renderer, and not about a call of the renderer's.
+///
+/// FFmpeg makes the images it decodes into with more uses and flags than
+/// the driver lists for the codec's formats: sampled, with a view for each
+/// plane, which is what lets the renderer draw from them. The layer
+/// reports each such image, and the driver makes it and decodes into it.
+/// `.audit/patches/zig-ffmpeg.md` has the message.
+pub fn isDecoderMessage(rule: ?[*:0]const u8) bool {
+    if (!is_enabled) return false;
+    const name = std.mem.span(rule orelse return false);
+    return std.mem.eql(u8, name, "VUID-VkImageCreateInfo-pNext-06811");
+}
+
+/// Views of the two planes of an image that FFmpeg's decoder made, which
+/// has luma in one plane and pairs of color differences in the other.
+pub const Planes = struct {
+    luma: vk.ImageView,
+    chroma: vk.ImageView,
+
+    /// `image` is a `VkImage` of `device`, as the number FFmpeg gives.
+    pub fn init(device: vk.Device, image: u64) vk.Error!Planes {
+        const handle: c.VkImage = @ptrFromInt(@as(usize, @intCast(image)));
+        var views: [2]c.VkImageView = .{ null, null };
+        errdefer for (views) |view| if (view != null) c.vkDestroyImageView(device.handle, view, null);
+        const formats = [2]c.VkFormat{ c.VK_FORMAT_R8_UNORM, c.VK_FORMAT_R8G8_UNORM };
+        const aspects = [2]c.VkImageAspectFlags{ c.VK_IMAGE_ASPECT_PLANE_0_BIT, c.VK_IMAGE_ASPECT_PLANE_1_BIT };
+        for (&views, formats, aspects) |*view, format, aspect| {
+            // The image is also what the decoder writes and reads, which a
+            // view in the format of one plane cannot be used for.
+            const usage: c.VkImageViewUsageCreateInfo = .{
+                .sType = c.VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+                .usage = c.VK_IMAGE_USAGE_SAMPLED_BIT,
+            };
+            const info: c.VkImageViewCreateInfo = .{
+                .sType = c.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                .pNext = &usage,
+                .image = handle,
+                .viewType = c.VK_IMAGE_VIEW_TYPE_2D,
+                .format = format,
+                .subresourceRange = .{ .aspectMask = aspect, .levelCount = 1, .layerCount = 1 },
+            };
+            try check(c.vkCreateImageView(device.handle, &info, null, view));
+        }
+        return .{ .luma = .{ .handle = views[0], .image = handle }, .chroma = .{ .handle = views[1], .image = handle } };
+    }
+
+    pub fn deinit(planes: *Planes, device: vk.Device) void {
+        c.vkDestroyImageView(device.handle, planes.luma.handle, null);
+        c.vkDestroyImageView(device.handle, planes.chroma.handle, null);
+        planes.* = undefined;
+    }
+};
+
+/// The layout a shader samples an image in, and how it then uses it, as
+/// the numbers FFmpeg keeps of an image's state.
+pub const sampled_layout: u32 = c.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+pub const sampled_access: u64 = c.VK_ACCESS_2_SHADER_READ_BIT;
+
+/// Records the move of FFmpeg's `image` from `layout`, the one its decoder
+/// left it in, to the layout a shader samples it in. The submission waits
+/// for the decoder by the image's semaphore, so the move waits for no
+/// stage of its own.
+pub fn makeSampled(commands: vk.CommandBuffer, image: u64, layout: u32) void {
+    const barrier: c.VkImageMemoryBarrier = .{
+        .sType = c.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = 0,
+        .dstAccessMask = c.VK_ACCESS_SHADER_READ_BIT,
+        .oldLayout = layout,
+        .newLayout = c.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        .srcQueueFamilyIndex = c.VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = c.VK_QUEUE_FAMILY_IGNORED,
+        .image = @ptrFromInt(@as(usize, @intCast(image))),
+        .subresourceRange = .{
+            .aspectMask = c.VK_IMAGE_ASPECT_COLOR_BIT,
+            .levelCount = 1,
+            .layerCount = c.VK_REMAINING_ARRAY_LAYERS,
+        },
+    };
+    c.vkCmdPipelineBarrier(commands.handle, c.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, c.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, null, 0, null, 1, &barrier);
+}
+
+/// A timeline semaphore of FFmpeg's that a submission waits for at one
+/// value and signals to the next.
+pub const Timeline = struct {
+    /// The `VkSemaphore`, as the number FFmpeg gives.
+    semaphore: u64,
+    wait: u64,
+    signal: u64,
+};
+
+/// The most images of FFmpeg's one submission reads.
+pub const max_timelines = 16;
+
+/// Submits `commands` as `vk.Device.submit` does, and has them also wait
+/// for each of `timelines` before a fragment shader runs, and signal each
+/// when they have finished.
+pub fn submit(device: vk.Device, commands: vk.CommandBuffer, options: vk.Device.Submit, timelines: []const Timeline) vk.Error!void {
+    assert(timelines.len <= max_timelines);
+    var waits: [max_timelines + 1]c.VkSemaphore = undefined;
+    var wait_values: [max_timelines + 1]u64 = undefined;
+    var wait_stages: [max_timelines + 1]c.VkPipelineStageFlags = undefined;
+    var signals: [max_timelines + 1]c.VkSemaphore = undefined;
+    var signal_values: [max_timelines + 1]u64 = undefined;
+    var wait_count: u32 = 0;
+    var signal_count: u32 = 0;
+    // A semaphore that is no timeline ignores its value.
+    if (options.wait) |semaphore| {
+        waits[0] = semaphore.handle;
+        wait_values[0] = 0;
+        wait_stages[0] = c.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | c.VK_PIPELINE_STAGE_TRANSFER_BIT;
+        wait_count = 1;
+    }
+    if (options.signal) |semaphore| {
+        signals[0] = semaphore.handle;
+        signal_values[0] = 0;
+        signal_count = 1;
+    }
+    for (timelines) |timeline| {
+        const handle: c.VkSemaphore = @ptrFromInt(@as(usize, @intCast(timeline.semaphore)));
+        waits[wait_count] = handle;
+        wait_values[wait_count] = timeline.wait;
+        wait_stages[wait_count] = c.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        wait_count += 1;
+        signals[signal_count] = handle;
+        signal_values[signal_count] = timeline.signal;
+        signal_count += 1;
+    }
+    const values: c.VkTimelineSemaphoreSubmitInfo = .{
+        .sType = c.VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+        .waitSemaphoreValueCount = wait_count,
+        .pWaitSemaphoreValues = &wait_values,
+        .signalSemaphoreValueCount = signal_count,
+        .pSignalSemaphoreValues = &signal_values,
+    };
+    const info: c.VkSubmitInfo = .{
+        .sType = c.VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .pNext = &values,
+        .waitSemaphoreCount = wait_count,
+        .pWaitSemaphores = &waits,
+        .pWaitDstStageMask = &wait_stages,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &commands.handle,
+        .signalSemaphoreCount = signal_count,
+        .pSignalSemaphores = &signals,
+    };
+    try check(c.vkQueueSubmit(device.queue, 1, &info, options.fence.handle));
+}
 
 fn createShaderModule(device: vk.Device, code: []align(4) const u8) vk.Error!c.VkShaderModule {
     const info: c.VkShaderModuleCreateInfo = .{

@@ -23,14 +23,17 @@ layout(push_constant) uniform Frame {
     // bottom-right, bottom-left.
     vec4 radii;
     // What luma, the blue difference and the red difference each add to
-    // red, green and blue, and the offset added after them.
+    // red, green and blue, and the offset added after them. The fourth of
+    // from_luma and of from_blue are the part of the planes that the
+    // picture is, across and down: an image a GPU decoder made is larger
+    // than its picture.
     vec4 from_luma;
     vec4 from_blue;
     vec4 from_red;
     vec4 offset;
 } frame;
 
-// Where the vertex is in the stored picture, from 0 to 1.
+// Where the vertex is in the stored picture, from 0 to 1 of the picture.
 layout(location = 0) out vec2 stored;
 // Where the vertex is from the rectangle's center, in device pixels.
 layout(location = 1) out vec2 local;

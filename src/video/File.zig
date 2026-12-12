@@ -11,9 +11,10 @@
 //!
 //! How often a picture's bytes are copied depends on where it is decoded:
 //!
-//! - On the GPU, the decoder writes the picture into images of the
+//! - On the GPU, the decoder writes the picture into an image of the
 //!   renderer's device, and `next` moves the decoder's frame, which names
-//!   them, into the player's slot. Nothing is copied.
+//!   it, into the player's slot. Nothing is copied. The GPU decodes H.264,
+//!   VP9 and AV1 so, and no HEVC, for the reason `imageSize` gives.
 //! - In software, FFmpeg decodes into its own planes, and `next` converts
 //!   them once into the slot's bytes, as NV12 for a renderer that samples
 //!   luma and color differences, or as RGBA. That pass is the one time
@@ -43,6 +44,7 @@ opened: ?*Opened,
 options: Options,
 /// The stream that holds the pictures.
 stream: usize,
+codec: ffmpeg.Codec,
 video: ffmpeg.Demuxer.Stream.Video,
 length: ?Io.Duration,
 has_sound: bool,
@@ -78,24 +80,107 @@ pub const Options = struct {
 };
 
 /// The decoder's frame of a picture that the GPU decoded, which names the
-/// images it is in.
+/// image it is in.
 pub const Held = struct {
     frame: ?ffmpeg.Frame = null,
+    /// The image, while `frame` holds a picture a renderer draws from it.
+    image: ?Image = null,
 
     pub const none: Held = .{};
 
     pub fn drop(held: *Held) void {
         if (held.frame) |*frame| frame.deinit();
         held.frame = null;
+        held.image = null;
     }
 };
 
-/// The renderer's device, for FFmpeg to decode on.
-pub const Gpu = struct {
-    /// The device as the bindings take one that another program made. The
-    /// renderer keeps what its slices point at for as long as it lives.
-    device: ffmpeg.vulkan.Device.Options,
+/// The image of the renderer's device that the GPU decoded a picture
+/// into: one image of two planes, luma and pairs of color differences.
+/// FFmpeg owns it, and it lives while the slot holds the picture.
+pub const Image = struct {
+    picture: ffmpeg.vulkan.Picture,
+    /// The image's size, which is the picture's rounded up to the blocks
+    /// the codec works in. The picture is its top-left part.
+    width: u32,
+    height: u32,
+
+    /// What a renderer needs of the image to read it in a submission.
+    pub const Use = struct {
+        /// The `VkImage`, as a number.
+        image: u64,
+        /// The pool the image came out of. Another pool may give an image
+        /// of the same number.
+        pool: usize,
+        /// The `VkImageLayout` the image is in before the submission.
+        layout: u32,
+        /// The `VkSemaphore` of the image, a timeline, as a number, and
+        /// the value the submission waits for. The submission signals the
+        /// value after it.
+        semaphore: u64,
+        value: u64,
+    };
+
+    /// Says that the caller's next submission reads the image: returns
+    /// what the submission waits for and moves the image out of, and
+    /// tells FFmpeg that it leaves the image in `layout`, last used with
+    /// `access`, a `VkAccessFlags2`. The decoder's next use of the image
+    /// then waits for the submission. Threadsafe.
+    pub fn use(image: Image, layout: u32, access: u64) Use {
+        image.picture.lock();
+        defer image.picture.unlock();
+        const state = image.picture.image(0);
+        image.picture.update(0, .{
+            .layout = layout,
+            .access = access,
+            .semaphore_value = state.semaphore_value + 1,
+            .queue_family = state.queue_family,
+        });
+        return .{
+            .image = @backingInt(state.image),
+            .pool = @intFromPtr(image.picture.frames),
+            .layout = state.layout,
+            .semaphore = @backingInt(state.semaphore),
+            .value = state.semaphore_value,
+        };
+    }
+
+    /// The `VkImage` and its pool, for a renderer to know the image by.
+    pub fn name(image: Image) [2]u64 {
+        image.picture.lock();
+        defer image.picture.unlock();
+        return .{ @backingInt(image.picture.image(0).image), @intFromPtr(image.picture.frames) };
+    }
 };
+
+/// The renderer's device, for FFmpeg to decode on, as the bindings take a
+/// device that another program made. The renderer fills it.
+pub const Gpu = struct {
+    instance: ffmpeg.vulkan.Instance,
+    physical_device: ffmpeg.vulkan.PhysicalDevice,
+    logical_device: ffmpeg.vulkan.LogicalDevice,
+    get_instance_proc_addr: ffmpeg.vulkan.GetInstanceProcAddr,
+    /// The extensions the device was made with, which name what it
+    /// decodes. The strings outlive the player.
+    extensions: [max_extensions][*:0]const u8 = undefined,
+    extension_count: usize = 0,
+    /// The queue families FFmpeg may use, in the order it looks through
+    /// them: one it submits its own work to, which no other thread of the
+    /// program submits to, the one that decodes, and the renderer's,
+    /// which FFmpeg submits nothing to and which makes its images the
+    /// renderer's to read.
+    families: [max_families]ffmpeg.vulkan.QueueFamily = undefined,
+    family_count: usize = 0,
+
+    pub const max_extensions = 8;
+    pub const max_families = 4;
+};
+
+/// `VK_IMAGE_USAGE_SAMPLED_BIT` and `VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT`:
+/// what an image needs for a renderer to sample each of its planes
+/// through a view of the plane.
+const usage_sampled = 0x4;
+const create_mutable_format = 0x8;
 
 pub const OpenError = ffmpeg.Error || Allocator.Error || Io.File.OpenError || error{NoVideo};
 
@@ -135,6 +220,7 @@ fn open(gpa: Allocator, io: Io, source: ffmpeg.Source, options: Options) OpenErr
         .opened = null,
         .options = options,
         .stream = index,
+        .codec = stream.codec,
         .video = stream.media.video,
         .length = demuxer.duration() orelse stream.duration,
         .has_sound = demuxer.bestStream(.audio) != null,
@@ -183,8 +269,18 @@ pub const BeginError = ffmpeg.Error || Allocator.Error;
 /// that cannot be shared with FFmpeg is no error: the file then decodes
 /// in software.
 pub fn begin(file: *File, gpa: Allocator, target: Player.Target) BeginError!void {
-    if (target.gpu != null and file.options.decodes_on_gpu and ffmpeg.vulkan.enabled) {
-        file.device = ffmpeg.vulkan.Device.init(gpa, target.gpu.?.device) catch |err| device: {
+    if (target.gpu != null and file.options.decodes_on_gpu and ffmpeg.vulkan.enabled and
+        imageSize(file.codec, file.video.width, file.video.height) != null)
+    {
+        const gpu = &target.gpu.?;
+        file.device = ffmpeg.vulkan.Device.init(gpa, .{
+            .instance = gpu.instance,
+            .physical_device = gpu.physical_device,
+            .logical_device = gpu.logical_device,
+            .get_instance_proc_addr = gpu.get_instance_proc_addr,
+            .device_extensions = gpu.extensions[0..gpu.extension_count],
+            .queue_families = gpu.families[0..gpu.family_count],
+        }) catch |err| device: {
             log.warn("FFmpeg cannot decode on the renderer's device, and decodes in software: {t}", .{err});
             break :device null;
         };
@@ -236,15 +332,17 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
     picture.width = frame.width();
     picture.height = frame.height();
     picture.color = colorOf(frame);
-    if (frame.isHardware() and target.gpu != null) {
+    picture.held.image = null;
+    if (target.gpu != null) if (file.imageOf(frame)) |image| {
         // The slot takes the decoder's frame, and the decoder the frame
         // the slot held, which its next `receive` empties.
         if (picture.held.frame == null) picture.held.frame = try .init();
         std.mem.swap(ffmpeg.Frame, frame, &picture.held.frame.?);
+        picture.held.image = image;
         picture.format = .gpu;
         picture.bytes = &.{};
         return true;
-    }
+    };
     var from = frame;
     if (frame.isHardware()) {
         if (file.downloaded == null) file.downloaded = try .init();
@@ -256,6 +354,37 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
     const bytes = try picture.reserve(gpa, format.len(picture.width, picture.height));
     try file.scaler.convert(from, .tight(format, bytes, picture.width, picture.height));
     return true;
+}
+
+/// The image `frame` is in, when the GPU decoded it into one that a
+/// renderer can sample: eight bits a sample, luma and color differences
+/// as two planes of one image.
+fn imageOf(file: *const File, frame: *const ffmpeg.Frame) ?Image {
+    const picture = frame.vulkan() orelse return null;
+    if (picture.software_format != .nv12 or picture.image_count != 1 or picture.layer_count != 1) return null;
+    if ((picture.usage & usage_sampled) == 0 or (picture.create_flags & create_mutable_format) == 0) return null;
+    const size = imageSize(file.codec, picture.width, picture.height) orelse return null;
+    return .{ .picture = picture, .width = size[0], .height = size[1] };
+}
+
+/// The size of the image a GPU decoder of `codec` writes a picture of
+/// `width` by `height` into, or null for a codec whose image the size of
+/// its picture does not give.
+///
+/// The bindings say the size of the picture and not of its image
+/// (`.audit/patches/zig-ffmpeg.md`), and a renderer that samples the image
+/// must know what part of it the picture is. H.264 codes whole macroblocks
+/// of 16 samples, and VP9 and AV1 give FFmpeg the picture's own size,
+/// which it makes even. HEVC codes whole blocks of a size that only its
+/// stream says, so the GPU decodes no HEVC until the bindings say the
+/// image's size.
+fn imageSize(codec: ffmpeg.Codec, width: u32, height: u32) ?[2]u32 {
+    const block: u32 = switch (codec) {
+        .h264 => 16,
+        .vp9, .av1 => 2,
+        else => return null,
+    };
+    return .{ std.mem.alignForward(u32, width, block), std.mem.alignForward(u32, height, block) };
 }
 
 /// How the luma and the color differences of `frame` turn into colors. A

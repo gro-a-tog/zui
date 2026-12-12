@@ -721,8 +721,10 @@ pub fn deinit(renderer: *Renderer) void {
     }
     const device = renderer.device;
     renderer.context.waitIdle(renderer.io);
-    for (&renderer.frames) |*frame| frame.deinit(renderer.gpa, device);
+    // Before the frames, whose holds keep a decoder's images, which the
+    // views are of.
     renderer.video.deinit(renderer.gpa, device);
+    for (&renderer.frames) |*frame| frame.deinit(renderer.gpa, device);
     renderer.pipeline.deinit(device);
     renderer.effects.deinit(renderer.gpa, device);
     renderer.planned.deinit(renderer.gpa);
@@ -847,7 +849,7 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     // with no 3D context, drawn into a frame that kept none, has none to
     // place.
     if (drawn.spatial.items.len != 0 or frame.snapshot.contexts.items.len != 0) try renderer.placeContexts(frame, drawn);
-    if (Video.is_enabled and (drawn.videos.entries.items.len != 0 or frame.video.draws.items.len != 0 or frame.video.uploads.items.len != 0)) try renderer.placeVideos(frame, drawn);
+    if (Video.is_enabled and (drawn.videos.entries.items.len != 0 or !frame.video.isIdle())) try renderer.placeVideos(frame, drawn);
     try renderer.copySegments(frame, drawn);
     var staged_size: usize = 0;
     for (drawn.uploads.items) |upload| staged_size = stagedOffset(staged_size) + texelBytes(upload);
@@ -865,6 +867,7 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
 /// record stands.
 fn placeVideos(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
     try renderer.video.place(renderer.gpa, .{
+        .instance = renderer.context.instance,
         .device = renderer.device,
         .sampler = renderer.sampler,
         .target_format = renderer.target.format(),
@@ -1116,7 +1119,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
         Video.recordUploads(commands, &frame.video);
         try commands.end();
         try device.resetFence(frame.finished);
-        try renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished });
+        try renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished, .timelines = frame.video.timelines.items });
         return false;
     }
     const is_captured = renderer.context.capture.begin();
@@ -1179,7 +1182,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     try device.resetFence(frame.finished);
     switch (renderer.target) {
         .headless => {
-            try renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished });
+            try renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished, .timelines = frame.video.timelines.items });
             renderer.is_kept = true;
             renderer.submitted = frame;
             return false;
@@ -1187,7 +1190,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
         .window => |*window| {
             const index = acquired.?;
             const rendered = window.rendered[index];
-            try renderer.context.submit(renderer.io, commands, .{ .wait = frame.acquired, .signal = rendered, .fence = frame.finished });
+            try renderer.context.submit(renderer.io, commands, .{ .wait = frame.acquired, .signal = rendered, .fence = frame.finished, .timelines = frame.video.timelines.items });
             renderer.is_kept = true;
             renderer.submitted = frame;
             var changed: [scene.Damage.capacity]vk.Area = undefined;

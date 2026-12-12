@@ -99,6 +99,10 @@ is_drained: bool = false,
 /// Whether the window found the queue empty and waits for a picture, so
 /// that the task wakes it when one arrives.
 is_starved: bool = false,
+/// How many holds a renderer has on its pictures, over every slot.
+held: u32 = 0,
+/// Whether `destroy` was called while a renderer held a picture.
+is_destroyed: bool = false,
 /// Why the source stopped, when it failed.
 failure: ?anyerror = null,
 /// How many pictures the task decoded.
@@ -374,8 +378,22 @@ pub fn openReader(gpa: Allocator, io: Io, reader: *Io.Reader, file_options: File
 /// Stops the decoding and frees the player and its pictures. The window
 /// that showed it draws nothing in its place from then on.
 pub fn destroy(player: *Player) void {
-    const gpa = player.gpa;
     if (player.attachment) |attachment| attachment.table.detach(player);
+    {
+        player.mutex.lockUncancelable(player.io);
+        defer player.mutex.unlock(player.io);
+        if (player.held != 0) {
+            // A frame the GPU has not finished reads a picture of its
+            // decoder's, and the renderer's `release` frees the player.
+            player.is_destroyed = true;
+            return;
+        }
+    }
+    player.free();
+}
+
+fn free(player: *Player) void {
+    const gpa = player.gpa;
     if (player.task) |*task| {
         // A source that failed has returned already, and the cancel gives
         // back what it returned.
@@ -469,6 +487,12 @@ pub fn showing(player: *const Player) ?*const Picture {
     return &player.slots[player.shown orelse return null].picture;
 }
 
+/// The picture of slot `index`, which `hold` returned and `release` has
+/// not given back.
+pub fn pictureAt(player: *const Player, index: u8) *const Picture {
+    return &player.slots[index].picture;
+}
+
 /// Keeps the picture it shows from being decoded over until `release`,
 /// and returns its slot. A renderer calls this for a picture on the GPU
 /// that a frame in flight draws.
@@ -477,16 +501,22 @@ pub fn hold(player: *Player) ?u8 {
     player.mutex.lockUncancelable(player.io);
     defer player.mutex.unlock(player.io);
     player.slots[index].holds += 1;
+    player.held += 1;
     return index;
 }
 
-/// Gives back what `hold` returned. Threadsafe.
+/// Gives back what `hold` returned, on the thread that commands the
+/// player. A player that was destroyed while a picture of its was held is
+/// freed by the release of the last.
 pub fn release(player: *Player, index: u8) void {
-    {
+    const is_last = last: {
         player.mutex.lockUncancelable(player.io);
         defer player.mutex.unlock(player.io);
         player.slots[index].holds -= 1;
-    }
+        player.held -= 1;
+        break :last player.is_destroyed and player.held == 0;
+    };
+    if (is_last) return player.free();
     player.room.signal(player.io);
 }
 

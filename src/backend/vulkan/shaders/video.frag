@@ -33,8 +33,13 @@ layout(location = 1) in vec2 local;
 layout(location = 0) out vec4 color;
 
 void main() {
-    float y = texture(luma, stored).r;
-    vec2 differences = texture(chroma, stored).rg;
+    // The picture is the top-left part of its planes, and a sample stays
+    // half a texel inside it, so that it mixes in nothing of what a decoder
+    // left beside the picture.
+    vec2 extent = vec2(frame.from_luma.a, frame.from_blue.a);
+    vec2 within = stored * extent;
+    float y = texture(luma, min(within, extent - 0.5 / vec2(textureSize(luma, 0)))).r;
+    vec2 differences = texture(chroma, min(within, extent - 0.5 / vec2(textureSize(chroma, 0)))).rg;
     vec3 rgb = clamp(frame.from_luma.rgb * y + frame.from_blue.rgb * differences.x + frame.from_red.rgb * differences.y + frame.offset.rgb, 0.0, 1.0);
 
     // The distance to a box with one radius for each corner, as the record

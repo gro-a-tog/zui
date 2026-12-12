@@ -19,6 +19,18 @@
 //! The renderer asks a player for NV12, so that a picture is uploaded at
 //! twelve bits a texel and not at thirty-two.
 //!
+//! A picture that the GPU decoded is in an image of this device already,
+//! which FFmpeg's decoder made and wrote: the renderer hands its device to
+//! the player (`ffi.Decoding.gpu`), and the decoder works on queues of
+//! other families than the renderer's. `place` makes a view of each plane
+//! of that image the first time a picture is in it, and the frame samples
+//! the image where it is. No byte of the picture is copied. The frame's
+//! submission waits for the decoder by the image's semaphore and signals
+//! it, so that the decoder, which may read the image again as a reference
+//! for later pictures, waits for the frame in turn. The player keeps the
+//! picture from being decoded over until the GPU has finished the frame
+//! (`Player.hold`).
+//!
 //! Only a build with `-Dvideo` compiles any of this, since only it has the
 //! shaders. Without, `is_enabled` is false and each function returns at
 //! once.
@@ -47,8 +59,10 @@ const vertex_shader: [@embedFile("video.vert.spv").len]u8 align(4) = @embedFile(
 const fragment_shader: [@embedFile("video.frag.spv").len]u8 align(4) = @embedFile("video.frag.spv").*;
 
 /// How many pictures can have their planes named at once: the textures of
-/// the videos a window shows.
-const max_sets = 64;
+/// the videos a window shows, and each image a GPU decoder of one of them
+/// writes its pictures into in turn, which is a few more than the pictures
+/// its codec refers back to.
+const max_sets = 256;
 
 /// Made when a frame first draws a video.
 pipeline: ?ffi.Pipeline = null,
@@ -59,6 +73,9 @@ textures: std.ArrayList(Texture) = .empty,
 retired: std.ArrayList(Retired) = .empty,
 /// How many frames `place` was called for.
 placed: u64 = 0,
+/// The device as a decoder takes it, once `place` has looked for it.
+gpu: ?Player.File.Gpu = null,
+has_looked: bool = false,
 stats: Stats = .{},
 
 /// What the renderer counted, for a test or a report.
@@ -67,6 +84,11 @@ pub const Stats = struct {
     uploads: u64 = 0,
     /// The bytes of those pictures.
     upload_bytes: u64 = 0,
+    /// Pictures drawn from the image the GPU decoded them into, counted
+    /// once for each frame that drew one.
+    sampled: u64 = 0,
+    /// Images of a decoder that the renderer made views of.
+    borrowed: u64 = 0,
 };
 
 /// The two planes of one video's picture.
@@ -75,20 +97,30 @@ const Texture = struct {
     /// generation then.
     index: u32,
     generation: u32,
-    width: u32,
-    height: u32,
-    luma: vk.Image,
-    chroma: vk.Image,
+    source: Source,
     set: ffi.Set,
     /// The picture its planes hold, or zero before the first.
     stamp: u64 = 0,
     /// How the picture it holds turns into colors.
     color: zui.video.Color = .{},
 
+    const Source = union(enum) {
+        /// Textures of the renderer's, which it copies pictures into.
+        own: struct { width: u32, height: u32, luma: vk.Image, chroma: vk.Image },
+        /// Views of an image that a GPU decoder writes pictures into,
+        /// which FFmpeg owns.
+        borrowed: struct { image: u64, pool: u64, planes: ffi.Planes },
+    };
+
     fn deinit(texture: *Texture, device: vk.Device, pipeline: ffi.Pipeline) void {
         pipeline.freeSet(device, texture.set);
-        texture.luma.deinit(device);
-        texture.chroma.deinit(device);
+        switch (texture.source) {
+            .own => |*own| {
+                own.luma.deinit(device);
+                own.chroma.deinit(device);
+            },
+            .borrowed => |*borrowed| borrowed.planes.deinit(device),
+        }
         texture.* = undefined;
     }
 };
@@ -105,13 +137,42 @@ pub const Frame = struct {
     staging: ?vk.Buffer = null,
     uploads: std.ArrayList(Upload) = .empty,
     draws: std.ArrayList(Draw) = .empty,
+    /// The pictures it samples from the images a GPU decoded them into,
+    /// each kept from being decoded over until the GPU has finished the
+    /// frame.
+    holds: std.ArrayList(Hold) = .empty,
+    /// The semaphores of those images, which the frame's submission waits
+    /// for and signals.
+    timelines: std.ArrayList(ffi.Timeline) = .empty,
 
+    /// The GPU must have finished the frame.
     pub fn deinit(frame: *Frame, gpa: Allocator, device: vk.Device) void {
         if (frame.staging) |*staging| staging.deinit(device);
+        frame.release();
         frame.uploads.deinit(gpa);
         frame.draws.deinit(gpa);
+        frame.holds.deinit(gpa);
+        frame.timelines.deinit(gpa);
         frame.* = undefined;
     }
+
+    /// Whether the frame holds nothing of a video, so that a scene with
+    /// none needs no `place` for it.
+    pub fn isIdle(frame: *const Frame) bool {
+        return frame.draws.items.len == 0 and frame.uploads.items.len == 0 and frame.holds.items.len == 0;
+    }
+
+    fn release(frame: *Frame) void {
+        if (!is_enabled) return;
+        for (frame.holds.items) |hold| hold.player.release(hold.slot);
+        frame.holds.clearRetainingCapacity();
+    }
+};
+
+/// A picture on the GPU that a frame samples.
+const Hold = struct {
+    player: *Player,
+    slot: u8,
 };
 
 /// A picture to copy from the frame's staging buffer into a texture.
@@ -148,6 +209,9 @@ pub const Draw = struct {
     alpha: f32,
     turns: u2,
     color: zui.video.Color,
+    /// The part of the planes across and down that the picture is. An
+    /// image of a GPU decoder is larger than its picture.
+    extent: [2]f32 = .{ 1, 1 },
     set: ffi.Set,
 };
 
@@ -164,6 +228,7 @@ pub fn deinit(video: *Video, gpa: Allocator, device: vk.Device) void {
 }
 
 pub const Options = struct {
+    instance: vk.Instance,
     device: vk.Device,
     sampler: vk.Sampler,
     target_format: vk.Format,
@@ -180,7 +245,12 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
     const device = options.device;
     frame.uploads.clearRetainingCapacity();
     frame.draws.clearRetainingCapacity();
+    frame.timelines.clearRetainingCapacity();
     video.placed += 1;
+    if (!video.has_looked) {
+        video.has_looked = true;
+        if (device.decoding) |*decoding| video.gpu = decoding.gpu(options.instance, device);
+    }
     if (video.pipeline == null) video.pipeline = try .init(device, .{
         .vertex = &vertex_shader,
         .fragment = &fragment_shader,
@@ -188,7 +258,10 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
         .sets = max_sets,
     });
     const pipeline = video.pipeline.?;
+    // Before the holds go, since the release of a player's last hold may
+    // free the player, and with it the images that retired views are of.
     video.collect(device, pipeline, drawn);
+    frame.release();
 
     // The pictures to upload, and how many bytes they are, before the
     // staging buffer is made large enough for them.
@@ -199,11 +272,39 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
         const first_draw = frame.draws.items.len;
         for (entry.places.items) |at| try listDraws(gpa, frame, drawn, at, @intCast(index));
         if (frame.draws.items.len == first_draw) continue;
-        player.begin(.{ .format = .nv12 });
+        player.begin(.{ .format = .nv12, .gpu = video.gpu });
         const picture = player.showing() orelse {
             frame.draws.shrinkRetainingCapacity(first_draw);
             continue;
         };
+        if (picture.format == .gpu) {
+            const image = picture.held.image.?;
+            const borrowed = video.borrow(gpa, frame, device, pipeline, options.sampler, @intCast(index), entry.generation, image) catch |err| switch (err) {
+                error.OutOfMemory => |e| return e,
+                else => |e| none: {
+                    log.warn("no view of a video's picture on the GPU, which draws nothing: {t}", .{e});
+                    break :none null;
+                },
+            };
+            const texture = borrowed orelse {
+                frame.draws.shrinkRetainingCapacity(first_draw);
+                continue;
+            };
+            // `borrow` made room for both.
+            frame.holds.appendAssumeCapacity(.{ .player = player, .slot = player.hold().? });
+            video.stats.sampled += 1;
+            const extent: [2]f32 = .{
+                @as(f32, @floatFromInt(picture.width)) / @as(f32, @floatFromInt(image.width)),
+                @as(f32, @floatFromInt(picture.height)) / @as(f32, @floatFromInt(image.height)),
+            };
+            for (frame.draws.items[first_draw..]) |*draw| {
+                draw.set = texture.set;
+                draw.color = picture.color;
+                draw.turns = player.info.turns;
+                draw.extent = extent;
+            }
+            continue;
+        }
         if (picture.format != .nv12 or picture.width == 0 or picture.height == 0) {
             frame.draws.shrinkRetainingCapacity(first_draw);
             continue;
@@ -218,8 +319,8 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
         };
         if (texture.stamp != picture.stamp) {
             try frame.uploads.append(gpa, .{
-                .luma = texture.luma.view,
-                .chroma = texture.chroma.view,
+                .luma = texture.source.own.luma.view,
+                .chroma = texture.source.own.chroma.view,
                 .width = picture.width,
                 .height = picture.height,
                 .offset = staged,
@@ -310,29 +411,80 @@ fn collect(video: *Video, device: vk.Device, pipeline: ffi.Pipeline, drawn: *con
             at += 1;
             continue;
         }
-        // `textureFor` made room for it.
-        video.retired.appendAssumeCapacity(.{ .texture = video.textures.swapRemove(at), .at = video.placed });
+        video.retire(at);
     }
 }
 
 fn find(video: *Video, index: u32, generation: u32) ?*Texture {
     for (video.textures.items) |*texture| {
-        if (texture.index == index and texture.generation == generation) return texture;
+        if (texture.index == index and texture.generation == generation and texture.source == .own) return texture;
     }
     return null;
+}
+
+/// Moves texture `at` to the retired ones, which `reserve` made room for.
+fn retire(video: *Video, at: usize) void {
+    video.retired.appendAssumeCapacity(.{ .texture = video.textures.swapRemove(at), .at = video.placed });
+}
+
+/// Makes room for one more texture, and for every texture to be retired.
+fn reserve(video: *Video, gpa: Allocator) Allocator.Error!void {
+    try video.textures.ensureUnusedCapacity(gpa, 1);
+    try video.retired.ensureTotalCapacity(gpa, video.retired.items.len + video.textures.items.len + 1);
+}
+
+/// The views of `image`, which a GPU decoder wrote the picture of entry
+/// `index` into, made the first time a picture is in that image. Null
+/// when the frame samples as many images of decoders as one submission
+/// can wait for.
+fn borrow(video: *Video, gpa: Allocator, frame: *Frame, device: vk.Device, pipeline: ffi.Pipeline, sampler: vk.Sampler, index: u32, generation: u32, image: Player.File.Image) (vk.Error || Allocator.Error)!?*Texture {
+    if (frame.holds.items.len == ffi.max_timelines) return null;
+    try frame.holds.ensureUnusedCapacity(gpa, 1);
+    try frame.timelines.ensureTotalCapacity(gpa, frame.holds.items.len + 1);
+    const handle, const pool = image.name();
+    var found: ?usize = null;
+    var at: usize = 0;
+    while (at < video.textures.items.len) {
+        const texture = &video.textures.items[at];
+        if (texture.index != index or texture.generation != generation or texture.source != .borrowed) {
+            at += 1;
+            continue;
+        }
+        const borrowed = texture.source.borrowed;
+        if (borrowed.pool != pool) {
+            // The decoder made its images again, as it does when the size
+            // of the pictures changes, and those of the pool before are
+            // gone or going.
+            video.retire(at);
+            continue;
+        }
+        if (borrowed.image == handle) found = at;
+        at += 1;
+    }
+    if (found) |known| return &video.textures.items[known];
+    try video.reserve(gpa);
+    var planes: ffi.Planes = try .init(device, handle);
+    errdefer planes.deinit(device);
+    const set = try pipeline.allocateSet(device, sampler, planes.luma, planes.chroma);
+    video.textures.appendAssumeCapacity(.{
+        .index = index,
+        .generation = generation,
+        .source = .{ .borrowed = .{ .image = handle, .pool = pool, .planes = planes } },
+        .set = set,
+    });
+    video.stats.borrowed += 1;
+    return &video.textures.items[video.textures.items.len - 1];
 }
 
 /// The texture of entry `index`, as large as `picture`, which it makes when
 /// the entry has none or one of another size.
 fn textureFor(video: *Video, gpa: Allocator, device: vk.Device, pipeline: ffi.Pipeline, sampler: vk.Sampler, index: u32, generation: u32, picture: *const Player.Picture) (vk.Error || Allocator.Error)!*Texture {
     if (video.find(index, generation)) |texture| {
-        if (texture.width == picture.width and texture.height == picture.height) return texture;
+        if (texture.source.own.width == picture.width and texture.source.own.height == picture.height) return texture;
         const at = (@intFromPtr(texture) - @intFromPtr(video.textures.items.ptr)) / @sizeOf(Texture);
-        video.retired.appendAssumeCapacity(.{ .texture = video.textures.swapRemove(at), .at = video.placed });
+        video.retire(at);
     }
-    try video.textures.ensureUnusedCapacity(gpa, 1);
-    // Room to retire every texture, this one too.
-    try video.retired.ensureTotalCapacity(gpa, video.retired.items.len + video.textures.items.len + 1);
+    try video.reserve(gpa);
     var luma: vk.Image = try .init(device, .{
         .format = .r8_unorm,
         .size = .{ picture.width, picture.height },
@@ -350,19 +502,27 @@ fn textureFor(video: *Video, gpa: Allocator, device: vk.Device, pipeline: ffi.Pi
     video.textures.appendAssumeCapacity(.{
         .index = index,
         .generation = generation,
-        .width = picture.width,
-        .height = picture.height,
-        .luma = luma,
-        .chroma = chroma,
+        .source = .{ .own = .{ .width = picture.width, .height = picture.height, .luma = luma, .chroma = chroma } },
         .set = set,
     });
     return &video.textures.items[video.textures.items.len - 1];
 }
 
-/// Records the copies of the frame's pictures into their textures. Called
-/// outside a render pass.
-pub fn recordUploads(commands: vk.CommandBuffer, frame: *const Frame) void {
+/// Records the copies of the frame's pictures into their textures, and
+/// for each picture it samples from a decoder's image the move of that
+/// image to the layout a shader samples, whose semaphore it lists for the
+/// frame's submission. Called outside a render pass, on the thread that
+/// submits the commands, which it must do once this was called: the
+/// decoder is told here that the submission comes, and waits for it.
+pub fn recordUploads(commands: vk.CommandBuffer, frame: *Frame) void {
     if (!is_enabled) return;
+    frame.timelines.clearRetainingCapacity();
+    for (frame.holds.items) |hold| {
+        const image = hold.player.pictureAt(hold.slot).held.image orelse continue;
+        const use = image.use(ffi.sampled_layout, ffi.sampled_access);
+        if (use.layout != ffi.sampled_layout) ffi.makeSampled(commands, use.image, use.layout);
+        frame.timelines.appendAssumeCapacity(.{ .semaphore = use.semaphore, .wait = use.value, .signal = use.value + 1 });
+    }
     for (frame.uploads.items) |upload| {
         const from: vk.Layout = if (upload.is_filled) .shader_read else .undefined;
         const luma_len = @as(usize, upload.width) * upload.height;
@@ -401,8 +561,8 @@ pub fn record(pipeline: ?ffi.Pipeline, commands: vk.CommandBuffer, frame: *const
         .alpha = alpha,
         .part = draw.part,
         .radii = .{ draw.radii[0] * s, draw.radii[1] * s, draw.radii[2] * s, draw.radii[3] * s },
-        .from_luma = matrix.columns[0] ++ .{0},
-        .from_blue = matrix.columns[1] ++ .{0},
+        .from_luma = matrix.columns[0] ++ .{draw.extent[0]},
+        .from_blue = matrix.columns[1] ++ .{draw.extent[1]},
         .from_red = matrix.columns[2] ++ .{0},
         .offset = matrix.offset ++ .{0},
     };

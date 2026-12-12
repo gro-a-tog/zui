@@ -232,3 +232,145 @@ test "a steady frame of a playing video asks the renderer's allocator for nothin
     }
     try testing.expect(renderer.video.stats.uploads >= 24);
 }
+
+/// Two boxes that show one player each at its own size, side by side.
+const Pair = struct {
+    pub const Props = struct { players: *const [2]?*Player };
+
+    pub fn render(_: *Pair, ui: *zui.Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .direction = .row });
+        defer ui.close(page);
+        for (props.players) |shown| if (shown) |player| ui.video(player, .{}, .{});
+    }
+};
+
+/// How far apart the two halves of `pixels`, a picture `width` across, are
+/// at most in any channel.
+fn halvesApart(pixels: []const u8, width: usize) u8 {
+    var largest: u8 = 0;
+    const half = width / 2;
+    var row: usize = 0;
+    while (row * width * 4 < pixels.len) : (row += 1) {
+        const left = pixels[row * width * 4 ..][0 .. half * 4];
+        const right = pixels[(row * width + half) * 4 ..][0 .. half * 4];
+        for (left, right) |a, b| largest = @max(largest, @max(a, b) - @min(a, b));
+    }
+    return largest;
+}
+
+test "a picture the GPU decoded draws from the decoder's image as the software decoder's picture draws" {
+    const io = testing.io;
+    var renderer: Renderer = try .init(gpa, io, try test_context.get(), .headless, .{ 640, 180 });
+    defer renderer.deinit();
+    if (renderer.device.decoding == null) return error.SkipZigTest;
+
+    const samples = try Io.Dir.cwd().openDir(io, "examples/video", .{});
+    defer samples.close(io);
+    const on_gpu = try Player.openPath(gpa, io, samples, "clip.mp4", .{});
+    defer on_gpu.destroy();
+    const in_memory = try Player.openPath(gpa, io, samples, "clip.mp4", .{ .decodes_on_gpu = false });
+    defer in_memory.destroy();
+
+    const players: [2]?*Player = .{ on_gpu, in_memory };
+    var window: zui.testing.Window = try .init(gpa, io, Pair, .{ .players = &players }, .{ .size = .{ .w = 640, .h = 180 }, .background = paper });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    try renderer.draw(drawn);
+
+    var now: i64 = 0;
+    for (0..12) |step| {
+        on_gpu.waitQueued(1);
+        in_memory.waitQueued(1);
+        now += 40;
+        try window.runTimers(at(now));
+        try window.runFrameTimers();
+        drawn.damageAll();
+        try renderer.draw(drawn);
+        const pixels = try renderer.readPixels(gpa);
+        defer gpa.free(pixels);
+        Renderer.unpremultiply(pixels);
+        try testing.expectEqual(.gpu, on_gpu.showing().?.format);
+        try testing.expectEqual(.nv12, in_memory.showing().?.format);
+        try testing.expectEqual(in_memory.showing().?.time.nanoseconds, on_gpu.showing().?.time.nanoseconds);
+        // The same numbers through the same shader.
+        const apart = halvesApart(pixels, 640);
+        errdefer std.debug.print("picture {d}: the halves are {d} apart\n", .{ step, apart });
+        try testing.expect(apart <= 1);
+        // The top gray patch of the sample: luma 20 and 20 more for each
+        // picture, which is no flat color the two halves could share by
+        // drawing nothing.
+        const patch = pixels[(40 * 640 + 40) * 4 ..][0..4];
+        try testing.expect(patch[0] == patch[1] and patch[1] == patch[2]);
+        if (step == 0) {
+            // The poster, and then the pictures play.
+            on_gpu.play();
+            in_memory.play();
+        }
+    }
+    try testing.expectEqual(.vulkan, on_gpu.source.file.acceleration().?);
+    try testing.expectEqual(.software, in_memory.source.file.acceleration().?);
+    // One of the two was copied into textures, and the other never.
+    try testing.expectEqual(in_memory.stats.shown, renderer.video.stats.uploads);
+    try testing.expect(renderer.video.stats.sampled >= on_gpu.stats.shown);
+    try testing.expect(on_gpu.stats.shown >= 10);
+
+    // A seek shows the picture at the place sought on both.
+    on_gpu.pause();
+    in_memory.pause();
+    on_gpu.seek(.fromMilliseconds(2500));
+    in_memory.seek(.fromMilliseconds(2500));
+    now += 40;
+    try window.runTimers(at(now));
+    try window.runFrameTimers();
+    on_gpu.waitQueued(1);
+    in_memory.waitQueued(1);
+    now += 40;
+    try window.runTimers(at(now));
+    try window.runFrameTimers();
+    drawn.damageAll();
+    try renderer.draw(drawn);
+    const pixels = try renderer.readPixels(gpa);
+    defer gpa.free(pixels);
+    Renderer.unpremultiply(pixels);
+    try testing.expectEqual(2480 * std.time.ns_per_ms, on_gpu.showing().?.time.nanoseconds);
+    try testing.expectEqual(in_memory.showing().?.time.nanoseconds, on_gpu.showing().?.time.nanoseconds);
+    try testing.expect(halvesApart(pixels, 640) <= 1);
+    try renderer.waitIdle();
+}
+
+test "a player destroyed while a frame draws its picture from the GPU is freed once the frames are done" {
+    const io = testing.io;
+    var renderer: Renderer = try .init(gpa, io, try test_context.get(), .headless, .{ 640, 180 });
+    defer renderer.deinit();
+    if (renderer.device.decoding == null) return error.SkipZigTest;
+
+    const samples = try Io.Dir.cwd().openDir(io, "examples/video", .{});
+    defer samples.close(io);
+    const player = try Player.openPath(gpa, io, samples, "clip.mkv", .{});
+    var players: [2]?*Player = .{ player, null };
+    var window: zui.testing.Window = try .init(gpa, io, Pair, .{ .players = &players }, .{ .size = .{ .w = 640, .h = 180 }, .background = paper });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    try renderer.draw(drawn);
+    player.waitQueued(1);
+    try window.runTimers(at(40));
+    try window.runFrameTimers();
+    drawn.damageAll();
+    try renderer.draw(drawn);
+    try testing.expectEqual(.gpu, player.showing().?.format);
+
+    // The frame that drew it may not be done, and holds the picture.
+    player.destroy();
+    players[0] = null;
+    window.invalidate();
+    try window.frame();
+    for (0..3) |_| {
+        drawn.damageAll();
+        try renderer.draw(drawn);
+    }
+    try renderer.waitIdle();
+    // The testing allocator fails the test for a player that was not
+    // freed.
+}
