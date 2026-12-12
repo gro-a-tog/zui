@@ -497,7 +497,7 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
     const keys = nodes.items(.key);
     const rects = nodes.items(.rect);
     const scale = core.scene.scale;
-    const styles = if (core.styles) |styles| (if (styles.rules.has_user_select) styles else null) else null;
+    const styles = core.styles;
     const has_declared = state.declared.count() != 0;
     const paragraphs = tape.declaredParagraphs();
     const targets = tape.targets.items;
@@ -1236,6 +1236,12 @@ fn pointIn(w: *Harness.Driver, id: Tape.Id, x: f32) !Point {
     return .{ .x = rect.x + x, .y = rect.y + 10 };
 }
 
+/// The text the window put on `target` since the last call. A test that
+/// finds none fails, where an unwrapped null would end the test binary.
+fn taken(w: *Harness.Driver, target: input.Selection) ![]const u8 {
+    return w.takeCopy(target) orelse error.TestExpectedCopy;
+}
+
 /// The quads the highlight draws: the records of the selection's segment.
 fn highlighted(w: *Harness.Driver) []const scene.Record {
     const state = &w.window.core.selection;
@@ -1251,7 +1257,7 @@ test "a drag selects from the letter under the press to the one under the pointe
 
     // From before "world" to after "second".
     try dragBetween(w, try pointIn(w, .named("first"), 61), try pointIn(w, .named("second"), 59));
-    try testing.expectEqualStrings("world\nsecond", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("world\nsecond", try taken(w, .primary));
     try testing.expectEqualStrings("world\nsecond", w.window.core.selection.text.items);
     // One quad for each row: "world" from 70 to 120, "second" from 10 to 70.
     const quads = highlighted(w);
@@ -1261,7 +1267,7 @@ test "a drag selects from the letter under the press to the one under the pointe
 
     // A drag back over the start selects the other way.
     try dragBetween(w, try pointIn(w, .named("second"), 59), try pointIn(w, .named("first"), 61));
-    try testing.expectEqualStrings("world\nsecond", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("world\nsecond", try taken(w, .primary));
 
     // A click selects nothing, and the highlight goes.
     try w.act(&.{
@@ -1323,7 +1329,7 @@ test "a drag that selects runs no body, lays nothing out, and damages the rows i
     try testing.expectEqual(0, total.segments_painted);
     try testing.expectEqual(0, total.event_passes);
     try testing.expectEqual(0, total.event_views);
-    try testing.expectEqualStrings("llo world\nsecond lin", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("llo world\nsecond lin", try taken(w, .primary));
 }
 
 test "a warm drag that selects allocates nothing" {
@@ -1353,9 +1359,9 @@ test "a double click selects a word, a triple click the text, and a drag after e
     try w.act(&(.{input.Event{ .pointer_move = at }} ++ click));
     try testing.expectEqual(null, w.takeCopy(.primary));
     try w.act(&click);
-    try testing.expectEqualStrings("world", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("world", try taken(w, .primary));
     try w.act(&click);
-    try testing.expectEqualStrings("hello world", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("hello world", try taken(w, .primary));
 
     // A press far from the last one counts from one again.
     const second = try pointIn(w, .named("second"), 25);
@@ -1370,7 +1376,7 @@ test "a double click selects a word, a triple click the text, and a drag after e
     // back to "hello", on the row above.
     try w.moveTo(try pointIn(w, .named("first"), 25));
     try w.release();
-    try testing.expectEqualStrings("hello world\nsecond", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("hello world\nsecond", try taken(w, .primary));
 }
 
 test "Shift with a click extends the selection to the click, and the copy key puts it on the clipboard" {
@@ -1393,10 +1399,10 @@ test "Shift with a click extends the selection to the click, and the copy key pu
         .{ .pointer_button = .{ .position = to, .button = .left, .pressed = false } },
     });
     try w.setModifiers(.{});
-    try testing.expectEqualStrings("hello", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("hello", try taken(w, .primary));
     try testing.expectEqual(null, w.takeCopy(.clipboard));
     try w.key("ctrl+c");
-    try testing.expectEqualStrings("hello", w.takeCopy(.clipboard).?);
+    try testing.expectEqualStrings("hello", try taken(w, .clipboard));
     // No body ran for the copy.
     try testing.expectEqual(1, probe.renders);
 }
@@ -1414,17 +1420,17 @@ test "user-select keeps a text out, takes it whole, or keeps a selection inside 
     // on it starts in the text that can be selected nearest above or
     // below, here the first.
     try dragBetween(w, first, third);
-    try testing.expectEqualStrings("llo world\nthird", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("llo world\nthird", try taken(w, .primary));
     try testing.expectEqual(2, highlighted(w).len);
     try dragBetween(w, .{ .x = second.x, .y = second.y - 6 }, third);
-    try testing.expectEqualStrings("lo world\nthird", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("lo world\nthird", try taken(w, .primary));
 
     // `all`: a selection that reaches it takes all of it.
     probe.select = .{ .auto, .all, .auto };
     w.window.core.invalidate(Core.root);
     try w.settle();
     try dragBetween(w, first, second);
-    try testing.expectEqualStrings("llo world\nsecond line", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("llo world\nsecond line", try taken(w, .primary));
     // A click on it selects it, and a click elsewhere selects nothing.
     try w.act(&.{
         .{ .pointer_move = .{ .x = 250, .y = 180 } },
@@ -1437,7 +1443,7 @@ test "user-select keeps a text out, takes it whole, or keeps a selection inside 
         .{ .pointer_button = .{ .position = second, .button = .left, .pressed = true } },
         .{ .pointer_button = .{ .position = second, .button = .left, .pressed = false } },
     });
-    try testing.expectEqualStrings("second line", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("second line", try taken(w, .primary));
     try testing.expectEqual(1, highlighted(w).len);
 
     // `contain`: a selection that starts in it ends in it.
@@ -1445,7 +1451,7 @@ test "user-select keeps a text out, takes it whole, or keeps a selection inside 
     w.window.core.invalidate(Core.root);
     try w.settle();
     try dragBetween(w, first, third);
-    try testing.expectEqualStrings("llo world", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("llo world", try taken(w, .primary));
 
     // A button's label is not selectable by the look zui gives it, so a
     // drag down over it ends in the text above, and a press on the button
@@ -1455,7 +1461,7 @@ test "user-select keeps a text out, takes it whole, or keeps a selection inside 
     try w.settle();
     const button = try pointIn(w, .named("button"), 1);
     try dragBetween(w, try pointIn(w, .named("third"), 61), button);
-    try testing.expectEqualStrings("third ", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("third ", try taken(w, .primary));
     try dragBetween(w, button, first);
     try testing.expectEqual(null, w.takeCopy(.primary));
 }
@@ -1470,7 +1476,7 @@ test "the place under a point is found on the rows of a wrapped text, in a run t
     const wrapped = (try w.find(.{ .id = .named("wrapped") })).rect;
     try testing.expectEqual(40, wrapped.h);
     try dragBetween(w, .{ .x = wrapped.x + 51, .y = wrapped.y + 10 }, .{ .x = wrapped.x + 41, .y = wrapped.y + 30 });
-    try testing.expectEqualStrings("bbbb cccc", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("bbbb cccc", try taken(w, .primary));
     var quads = highlighted(w);
     try testing.expectEqual(2, quads.len);
     // The space the first row ends in is selected and not highlighted.
@@ -1482,14 +1488,14 @@ test "the place under a point is found on the rows of a wrapped text, in a run t
     // selects the two, which stand side by side.
     const mixed = (try w.find(.{ .id = .named("mixed") })).rect;
     try dragBetween(w, .{ .x = mixed.x + 59, .y = mixed.y + 10 }, .{ .x = mixed.x + 41, .y = mixed.y + 10 });
-    try testing.expectEqualStrings("\u{5d0}\u{5d1}", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("\u{5d0}\u{5d1}", try taken(w, .primary));
     quads = highlighted(w);
     try testing.expectEqual(1, quads.len);
     try testing.expectEqual(Rect{ .x = mixed.x + 40, .y = mixed.y, .w = 20, .h = 20 }, quads[0].rect);
     // A drag from the Latin on the left into the Hebrew selects up to the
     // letter under the pointer in the order of the text, in two pieces.
     try dragBetween(w, .{ .x = mixed.x + 11, .y = mixed.y + 10 }, .{ .x = mixed.x + 49, .y = mixed.y + 10 });
-    try testing.expectEqualStrings("b \u{5d0}", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("b \u{5d0}", try taken(w, .primary));
     try testing.expectEqual(2, highlighted(w).len);
 
     // The paragraph holds an inline box whose padding takes 10 on each
@@ -1497,7 +1503,7 @@ test "the place under a point is found on the rows of a wrapped text, in a run t
     // that room, and the selection runs through the box.
     const boxed = (try w.find(.{ .id = .named("boxed") })).rect;
     try dragBetween(w, .{ .x = boxed.x + 11, .y = boxed.y + 10 }, .{ .x = boxed.x + 86, .y = boxed.y + 10 });
-    try testing.expectEqualStrings("b xy c", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("b xy c", try taken(w, .primary));
     quads = highlighted(w);
     try testing.expect(quads.len >= 1);
     try testing.expectEqual(boxed.x + 10, quads[0].rect.x);
@@ -1532,7 +1538,7 @@ test "a selection holds across rows of a measured list that scroll out, and a co
     defer expected.deinit(testing.allocator);
     for (1..41) |i| try expected.print(testing.allocator, "row {d}\n", .{i});
     try expected.appendSlice(testing.allocator, "row ");
-    try testing.expectEqualStrings(expected.items, w.takeCopy(.primary).?);
+    try testing.expectEqualStrings(expected.items, try taken(w, .primary));
     // The body ran once, to give the rows between.
     try testing.expectEqual(renders + 1, probe.renders);
     // Every row that shows down to the click is highlighted.
@@ -1540,7 +1546,7 @@ test "a selection holds across rows of a measured list that scroll out, and a co
 
     // The copy key gives the same, with the body asked again.
     try w.key("ctrl+c");
-    try testing.expectEqualStrings(expected.items, w.takeCopy(.clipboard).?);
+    try testing.expectEqualStrings(expected.items, try taken(w, .clipboard));
 }
 
 test "a sheet's user-select keeps a text out, and its ::selection rule paints the selected part" {
@@ -1551,7 +1557,7 @@ test "a sheet's user-select keeps a text out, and its ::selection rule paints th
         \\.marked::selection { background-color: #ff0000; color: #00ff00 }
     });
     try dragBetween(w, try pointIn(w, .named("first"), 21), try pointIn(w, .named("third"), 49));
-    try testing.expectEqualStrings("llo world\nthird", w.takeCopy(.primary).?);
+    try testing.expectEqualStrings("llo world\nthird", try taken(w, .primary));
     const records = highlighted(w);
     // The first text takes the accent color, which the text shows through.
     try testing.expectEqual(7, records.len);

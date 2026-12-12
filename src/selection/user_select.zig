@@ -74,10 +74,9 @@ pub fn valueOf(tokens: []const Token, source: []const u8) ?UserSelect {
 }
 
 /// The value a sheet gives element `node` of view `row`, declared on it or
-/// handed down to it, or `auto` where no rule reaches it. A sheet that
-/// never names the property costs one test.
+/// handed down to it, or `auto` where no rule reaches it.
 pub fn sheetValue(styles: *const Styles, row: u32, node: u32) UserSelect {
-    if (!styles.rules.has_user_select or row >= styles.views.items.len) return .auto;
+    if (row >= styles.views.items.len) return .auto;
     const maps = styles.views.items[row].customs.items;
     if (node >= maps.len) return .auto;
     const source = styles.customs.sourceOf(styles.rules.sheet.source);

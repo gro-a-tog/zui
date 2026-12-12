@@ -180,9 +180,6 @@ element_rects: element_rect.Store = .empty,
 scrollbars: scrollbar.Store = .empty,
 /// Where an autoscroll under a drag stands.
 autoscrolling: autoscroll.State = .{},
-/// The text a person selected outside a field, and what the selection
-/// keeps to find it again.
-selection: text_selection.State = .empty,
 /// What `update` does once paint has placed every view, beyond the frame
 /// it always makes.
 after_paint: AfterPaint = .{},
@@ -249,6 +246,10 @@ keep_marks: u32 = 0,
 has_kept: bool = false,
 /// What the stale-view check keeps, which only a build that has it has.
 stale_check: stale_views.State = .{},
+/// The text a person selected outside a field, and what the selection
+/// keeps to find it again. It stands last, so that no field a frame reads
+/// moves for it.
+selection: text_selection.State = .empty,
 
 /// The root view is always row 0.
 pub const root = 0;
