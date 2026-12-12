@@ -374,6 +374,10 @@ pub const AreaOptions = struct {
     /// What a paste from the clipboard may bring, as `Options.pastes`
     /// says.
     pastes: desktop.Contents = .initOne(.text),
+    /// What a tool that reads the window, such as a screen reader, calls
+    /// the area. Null takes the placeholder. The area reads as a text
+    /// input by that name, with its text as the label inside it.
+    name: ?[]const u8 = null,
     /// How many rows of text the area shows.
     rows: Span = .{},
     /// The distance from one baseline to the next, as `style.Text` takes
@@ -407,18 +411,21 @@ pub const AreaOptions = struct {
     }
 };
 
-/// How high an area is, in logical pixels, which a field of one line has
-/// none of.
+/// What an area has that a field of one line has none of: how high it is,
+/// in logical pixels, and its name.
 const Shape = struct {
     line_height: f32,
     least: f32,
     most: f32,
+    name: ?[]const u8,
 
     fn of(options: AreaOptions) Shape {
+        const name = options.name orelse if (options.placeholder.len != 0) options.placeholder else null;
         const distance = line_height.of(options.line_height, options.look.size);
-        if (distance <= 0) return .{ .line_height = options.line_height, .least = 0, .most = std.math.inf(f32) };
+        if (distance <= 0) return .{ .line_height = options.line_height, .least = 0, .most = std.math.inf(f32), .name = name };
         const least = @max(options.rows.least, 1);
         return .{
+            .name = name,
             .line_height = options.line_height,
             .least = distance * @as(f32, @floatFromInt(least)),
             .most = distance * @as(f32, @floatFromInt(@max(options.rows.most, least))),
@@ -632,6 +639,10 @@ fn declareWith(ui: *Ui, id: Tape.Id, model: *Model, options: Options, shape: ?Sh
     });
     defer ui.close(box);
     if (ui.err != null) return .{};
+    // A tool reads the area as a text input and its text as the label
+    // inside it. `accessibility.Description` has no caret, no selection and
+    // no word for several lines, so the area says none of them.
+    if (shape) |area| ui.describe(box, .{ .role = .text_input, .name = area.name });
     const result: Result = if (ui.mode == .event) react(ui, box, model, options, shape != null) else .{};
 
     const bytes = options.text.items;
@@ -1890,9 +1901,17 @@ const Log = struct {
     changes: u32 = 0,
     submits: u32 = 0,
     clicks: u32 = 0,
+    /// What the area of `Chat` takes from the clipboard, and the picture
+    /// and the files its results held.
+    pastes: desktop.Contents = .initOne(.text),
+    picture_format: ?desktop.Content = null,
+    picture: std.ArrayList(u8) = .empty,
+    files: std.ArrayList(u8) = .empty,
 
     fn deinit(log: *Log) void {
         log.text.deinit(log.gpa);
+        log.picture.deinit(log.gpa);
+        log.files.deinit(log.gpa);
     }
 };
 
@@ -3071,9 +3090,15 @@ const Chat = struct {
                 .placeholder = "Message",
                 .width = .{ .fixed = 200 },
                 .rows = .{ .least = 1, .most = 3 },
+                .pastes = log.pastes,
             });
             if (result.changed) log.changes += 1;
             if (result.submitted) log.submits += 1;
+            if (result.picture) |picture| {
+                log.picture_format = picture.format;
+                log.picture.appendSlice(log.gpa, picture.bytes) catch unreachable;
+            }
+            if (result.files) |files| log.files.appendSlice(log.gpa, files.bytes) catch unreachable;
         }
     };
 };
@@ -3529,4 +3554,72 @@ test "a field of one line keeps none of what an area keeps" {
     const states = &window.window.core.text_fields.states;
     try testing.expectEqual(1, states.count());
     try testing.expectEqual(null, states.values()[0].lines);
+}
+
+test "a paste brings an area that takes them a picture or files in its result, and its text stays" {
+    var log: Log = .{ .gpa = testing.allocator, .pastes = .full };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try openChat(&harness, &log);
+    const asked = &window.window.core.text_input;
+    try window.click(message);
+    try window.typeText("look");
+
+    try window.key("ctrl+v");
+    try testing.expect(asked.accepted.get(.clipboard).eql(.full));
+    const changes = log.changes;
+    try window.act(&.{.{ .paste = .{ .selection = .clipboard, .text = "\x89PNG\x00\xff", .content = .png } }});
+    try testing.expectEqual(.png, log.picture_format.?);
+    try testing.expectEqualSlices(u8, "\x89PNG\x00\xff", log.picture.items);
+    try testing.expectEqualStrings("look", log.text.items);
+    try testing.expectEqual(changes, log.changes);
+
+    try window.key("ctrl+v");
+    try window.act(&.{.{ .paste = .{ .selection = .clipboard, .text = "/tmp/a.png\x00", .content = .files } }});
+    try testing.expectEqualStrings("/tmp/a.png\x00", log.files.items);
+    try testing.expectEqualStrings("look", log.text.items);
+
+    // Text still goes into the area, and a middle click asks for text.
+    try window.key("ctrl+v");
+    try window.act(&.{.{ .paste = .{ .selection = .clipboard, .text = " here" } }});
+    try testing.expectEqualStrings("look here", log.text.items);
+    try window.act(&.{
+        .{ .pointer_button = .{ .position = .{ .x = 30, .y = 20 }, .button = .middle, .pressed = true } },
+        .{ .pointer_button = .{ .position = .{ .x = 30, .y = 20 }, .button = .middle, .pressed = false } },
+    });
+    try testing.expect(asked.accepted.get(.primary).eql(.initOne(.text)));
+}
+
+test "an area that takes text alone asks a paste for text alone" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try openChat(&harness, &log);
+    try window.click(message);
+    try window.key("ctrl+v");
+    try testing.expect(window.window.core.text_input.accepted.get(.clipboard).eql(.initOne(.text)));
+    try window.act(&.{.{ .paste = .{ .selection = .clipboard, .text = "\x89PNG", .content = .png } }});
+    try testing.expectEqual(null, log.picture_format);
+    try testing.expectEqualStrings("", log.text.items);
+}
+
+test "a tool that reads the window finds an area as a text input by its name, with its text inside" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try openChat(&harness, &log);
+    try window.enableAccessibility();
+    const area: Harness.Accessible = .{ .role = .text_input, .name = "Message" };
+    _ = try window.findAccessible(area);
+
+    // The tool gives it the focus, and what is typed then reads as the
+    // label inside it.
+    try window.invoke(area, .focus);
+    try testing.expect(window.window.core.focused != null);
+    try window.typeText("hello");
+    _ = try window.findAccessible(area);
+    _ = try window.findAccessible(.{ .role = .label, .name = "hello" });
 }
