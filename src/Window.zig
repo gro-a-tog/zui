@@ -26,6 +26,7 @@ const desktop = @import("desktop.zig");
 const element_rect = @import("element_rect.zig");
 const element_state = @import("element_state.zig");
 const scrollbar = @import("scrollbar.zig");
+const text_selection = @import("selection.zig");
 const autoscroll = @import("autoscroll.zig");
 const geometry = @import("geometry.zig");
 const hud = @import("hud/root.zig");
@@ -245,6 +246,10 @@ keep_marks: u32 = 0,
 has_kept: bool = false,
 /// What the stale-view check keeps, which only a build that has it has.
 stale_check: stale_views.State = .{},
+/// The text a person selected outside a field, and what the selection
+/// keeps to find it again. `selection.zig` makes it on its first use and
+/// says why, and `after_paint.is_selection_made` tells that it is made.
+selection: text_selection.State = undefined,
 
 /// The root view is always row 0.
 pub const root = 0;
@@ -399,6 +404,7 @@ pub fn deinit(core: *Self) void {
     core.lists.deinit(gpa);
     core.element_states.deinit(gpa);
     core.element_rects.deinit(gpa);
+    text_selection.deinit(core);
     core.scrollbars.deinit(gpa);
     core.timers.deinit(gpa);
     core.text_input.deinit(gpa);
@@ -728,7 +734,13 @@ pub const AfterPaint = bitpack struct(u8) {
     has_rects: bool = false,
     /// A scrollbar shows, which `scrollbar.place` draws.
     has_bars: bool = false,
-    unused: u6 = 0,
+    /// Text is selected or a gesture that selects waits, which
+    /// `selection.finish` takes to the highlight.
+    has_selection: bool = false,
+    /// `selection` is made. While it is, each frame looks here for what
+    /// to do after paint and finds nothing.
+    is_selection_made: bool = false,
+    unused: u4 = 0,
 };
 
 /// The end of `update`'s paint for a window that asks for more, as
@@ -744,6 +756,7 @@ noinline fn finishPaint(core: *Self, system: anytype, stages: anytype) @TypeOf(s
         if (core.after_paint.has_rects) _ = element_rect.check(core);
     }
     if (core.after_paint.has_bars) try scrollbar.place(core);
+    if (core.after_paint.has_selection) try text_selection.finish(core, system);
 }
 
 /// Runs the bodies that paint marked, and lays out and paints again,

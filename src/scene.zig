@@ -1312,6 +1312,65 @@ pub fn setBars(scene: *Scene, gpa: Allocator, records: *std.ArrayList(Record), s
     }
 }
 
+/// Takes `records` as what the scene draws over everything segment `root`
+/// and the segments under it draw: the highlight of the text a person
+/// selected, in the coordinates of `root`, cut already by what clips the
+/// text. They go in a segment of the scene's own, which `held` names once
+/// the first highlight shows, and which stands last among the children of
+/// `root`, where `compose` places it as it places a view's. The list the
+/// scene hands back is the caller's to fill for the next frame, as
+/// `setBars` hands its lists back, so a frame that changes nothing
+/// allocates nothing.
+///
+/// A window that works out its damage damages each record that differs
+/// from the one in its place before, where it was and where it is, so a
+/// highlight that grows by a row damages that row.
+pub fn setHighlight(scene: *Scene, gpa: Allocator, root: u32, held: *u32, records: *std.ArrayList(Record)) Allocator.Error!void {
+    if (held.* == Bars.none) {
+        if (records.items.len == 0) return;
+        try scene.segments.ensureUnusedCapacity(gpa, 1);
+        try scene.drawn.ensureUnusedCapacity(gpa, 1);
+        held.* = @intCast(scene.segments.items.len);
+        scene.segments.appendAssumeCapacity(.{});
+        // `drawn` keeps one for each segment, as the window keeps it.
+        if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{});
+    }
+    const parent = &scene.segments.items[root];
+    const children = parent.children.items;
+    const is_attached = children.len != 0 and children[children.len - 1].segment == held.*;
+    if (records.items.len != 0 and !is_attached) {
+        // A paint of `root` empties its children, and this one goes back
+        // after the last of them, over every record.
+        try parent.children.append(gpa, .{ .segment = held.*, .before = @intCast(parent.records.items.len), .origin = .{} });
+    } else if (records.items.len == 0 and is_attached) {
+        parent.children.items.len -= 1;
+    }
+    const segment = &scene.segments.items[held.*];
+    const before = segment.records.items;
+    const now = records.items;
+    if (std.mem.eql(u8, std.mem.sliceAsBytes(before), std.mem.sliceAsBytes(now))) return;
+    if (scene.has_damage) {
+        for (0..@max(before.len, now.len)) |i| {
+            const is_same = i < before.len and i < now.len and std.mem.eql(u8, std.mem.asBytes(&before[i]), std.mem.asBytes(&now[i]));
+            if (is_same) continue;
+            if (i < before.len) scene.damageRect(drawnRect(before[i]));
+            if (i < now.len) scene.damageRect(drawnRect(now[i]));
+        }
+    }
+    var bounds: Rect = .{};
+    for (now) |record| bounds = if (bounds.w == 0) drawnRect(record) else hull(bounds, drawnRect(record));
+    try segment.records.ensureTotalCapacityPrecise(gpa, records.capacity);
+    std.mem.swap(std.ArrayList(Record), &segment.records, records);
+    segment.bounds = bounds;
+    segment.generation +%= 1;
+    // The damage is added, so `compose` finds the segment as it drew it.
+    if (held.* < scene.drawn.items.len) {
+        const drawn = &scene.drawn.items[held.*];
+        drawn.generation = segment.generation;
+        drawn.covered = intersect(bounds, drawn.placement.clip);
+    }
+}
+
 /// Draws the bars of run `run` of segment `index`, which `composeSpan` just
 /// drew at `offset`, cut by `cut`, faded by `opacity`. `compose` takes this
 /// path only in a frame that shows a bar, so that one that shows none

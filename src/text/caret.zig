@@ -239,6 +239,42 @@ pub fn clusterAt(list: []const Edge, x: f32) u32 {
     return if (end == list[list.len - 1].offset) list[list.len - 2].offset else end;
 }
 
+/// Fills `clusters` with the shaped clusters of the glyphs of one row, in
+/// text order, as `edges` leaves them for a whole line. `glyphs` stand
+/// where they do on screen, and `levels` holds the level of each, or is
+/// empty, as `edges` takes them. A selection that runs over rows asks each
+/// row for its own, since a place on screen means a row and a place in it.
+pub fn rowClusters(gpa: Allocator, glyphs: []const text.ShapedGlyph, levels: []const u8, clusters: *std.ArrayList(Cluster)) Allocator.Error!void {
+    return merge(gpa, glyphs, levels, clusters);
+}
+
+/// Returns the grapheme cluster boundary of one row nearest to `x`.
+/// `clusters` are the row's, in text order, and `bytes` is the text up to
+/// where the row ends, which is where its last cluster ends. A point past
+/// either end of the row gives the boundary at that end, and a point in a
+/// shaped cluster that holds several grapheme clusters, such as a ligature,
+/// gives each a share of its width, as `edges` places a caret there. A row
+/// with no cluster gives the length of `bytes`.
+pub fn offsetAt(clusters: []const Cluster, bytes: []const u8, x: f32) u32 {
+    var best: usize = bytes.len;
+    var best_distance = std.math.inf(f32);
+    for (clusters, 0..) |cluster, i| {
+        const end = if (i + 1 < clusters.len) clusters[i + 1].start else bytes.len;
+        const distance = if (x < cluster.left) cluster.left - x else if (x > cluster.right) x - cluster.right else 0;
+        if (distance >= best_distance) continue;
+        best_distance = distance;
+        const width = cluster.right - cluster.left;
+        const along = if (width > 0) std.math.clamp((x - cluster.left) / width, 0, 1) else 0;
+        const all: f32 = @floatFromInt(countClusters(bytes, cluster.start, end));
+        // How many grapheme clusters stand before the point in text order.
+        const before: usize = @round((if (cluster.isRightToLeft()) 1 - along else along) * all);
+        var at: usize = cluster.start;
+        for (0..before) |_| at = grapheme.nextBoundary(bytes, at);
+        best = @min(at, end);
+    }
+    return @intCast(best);
+}
+
 fn orderByOffset(offset: usize, edge: Edge) std.math.Order {
     return std.math.order(offset, edge.offset);
 }
@@ -630,6 +666,26 @@ test "a part of mixed text covers a stretch for each piece a change of direction
     try expectSpans(&.{ .{ .left = 21, .right = 28 }, .{ .left = 42, .right = 56 } }, glyphs, &mixed.levels, mixed.bytes, 7, 11);
     // All of it is one stretch.
     try expectSpans(&.{.{ .left = 0, .right = 63 }}, glyphs, &mixed.levels, mixed.bytes, 0, mixed.bytes.len);
+}
+
+test "a point in a row finds the boundary nearest to it, in either direction" {
+    var buffer: [8]text.ShapedGlyph = undefined;
+    var clusters: std.ArrayList(Cluster) = .empty;
+    defer clusters.deinit(testing.allocator);
+    try rowClusters(testing.allocator, monospace("abcd", 7, &buffer), &.{}, &clusters);
+    try testing.expectEqual(0, offsetAt(clusters.items, "abcd", -20));
+    try testing.expectEqual(0, offsetAt(clusters.items, "abcd", 3));
+    try testing.expectEqual(1, offsetAt(clusters.items, "abcd", 4));
+    try testing.expectEqual(2, offsetAt(clusters.items, "abcd", 15));
+    try testing.expectEqual(4, offsetAt(clusters.items, "abcd", 400));
+    // Hebrew reads right to left: the first letter stands at the right.
+    var wide: [16]text.ShapedGlyph = undefined;
+    const glyphs = placed(mixed.bytes, &mixed.slots, 7, &wide);
+    try rowClusters(testing.allocator, glyphs, &mixed.levels, &clusters);
+    // Alef, at bytes 3 and 4, stands from 35 to 42, and reads leftward.
+    try testing.expectEqual(3, offsetAt(clusters.items, mixed.bytes, 41));
+    try testing.expectEqual(5, offsetAt(clusters.items, mixed.bytes, 36));
+    try testing.expectEqual(0, offsetAt(&.{}, "", 5));
 }
 
 test "a part that ends inside a ligature covers a share of it" {

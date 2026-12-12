@@ -127,6 +127,15 @@ const Chat = struct {
         for (list.first..list.end) |i| {
             _ = ui.mount(Message, .{ .index = @intCast(i) }, .{ .id = .index(i), .width = .fill, .padding = .symmetric(0, 4) });
         }
+        // A person may select across more messages than the list declares.
+        // A copy then asks for the text of the rest, as a message shows it.
+        if (ui.rowsToCopy(list)) |rows| {
+            var buffer: [512]u8 = undefined;
+            for (rows.first..rows.end) |i| {
+                const text = std.mem.print(&buffer, "#{d} {s}\n{s}", .{ i + 1, look.authors[i % look.authors.len], sayings[i % sayings.len] }) catch continue;
+                ui.copyRow(list, i, text);
+            }
+        }
         ui.close(list.node);
 
         const footer = ui.open(.{ .direction = .row, .width = .fill, .padding = .symmetric(16, 8), .gap = 12, .background = look.bar, .border = .{ .widths = .{ .top = 1 }, .color = look.edge } });
