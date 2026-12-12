@@ -2920,6 +2920,17 @@ noinline fn appendChildAssumeCapacity(nodes: *const std.MultiArrayList(Tape.Elem
     });
 }
 
+/// Paints the video whose slot `picture` is, when it is one, and returns
+/// `drawn` grown by where it drew. A picture that drew nothing may be the
+/// slot of a video. Out of line, so that `paintDecorated` holds none of
+/// its code: inlined there, it cost each element with a decor eight
+/// instructions of saved registers, whether or not a window shows a video
+/// (`.audit/probes/video/gradients-radius.txt`).
+noinline fn paintVideo(scene: *Scene, gpa: Allocator, picture: Tape.Image, tape: *Tape, segment: *Segment, n: usize, drawn: ?Rect) Allocator.Error!?Rect {
+    const video_rect = try video.element.paint(scene, gpa, picture, tape, segment, n) orelse return drawn;
+    return if (drawn) |inside| hull(inside, video_rect) else video_rect;
+}
+
 /// Paints the element of a run of kind `decor`: its shadow, its quad or
 /// gradient, and what a slot or a text holds, or the picture or the path of a box. Returns a rectangle that
 /// holds what it drew, or null when it drew nothing. Out of line, as
@@ -2957,10 +2968,8 @@ noinline fn paintDecorated(
                 if (picture.rendering.isNearest()) sampleNearest(segment.records.items[first..]);
                 drawn = if (drawn) |inside| hull(inside, image_rect) else image_rect;
             } else if (scene.videos.entries.items.len != 0) {
-                // A picture that drew nothing may be the slot of a video.
-                if (try video.element.paint(scene, gpa, picture, tape, segment, n)) |video_rect| {
-                    drawn = if (drawn) |inside| hull(inside, video_rect) else video_rect;
-                }
+                @branchHint(.cold);
+                drawn = try paintVideo(scene, gpa, picture, tape, segment, n, drawn);
             }
         } else if (decor.path != Tape.Decor.none) {
             if (try path.element.paint(scene, gpa, system, tape, decor.path, segment, n)) |path_rect| {
