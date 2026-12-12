@@ -112,6 +112,9 @@ pub const Delivery = enum {
     /// A keystroke, for a body that watches every keystroke, as
     /// `Keyboard.zig` shows them.
     keystroke,
+    /// A transition or an animation of an element started, ended or was
+    /// cancelled.
+    motion,
 
     pub fn of(delivery: event_pass.Delivery) Delivery {
         return switch (delivery) {
@@ -129,6 +132,7 @@ pub const Delivery = enum {
             .wake => .wake,
             .timer => .timer,
             .keystroke => .keystroke,
+            .motion => .motion,
         };
     }
 };

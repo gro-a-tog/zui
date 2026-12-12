@@ -2440,6 +2440,10 @@ pub fn Window(comptime Backend: type) type {
         pub fn runFrameTimers(window: *@This()) !void {
             try timer.runFrame(&window.core);
             try animation.step(&window.core);
+            if (window.core.scene.animations.hearing != null) {
+                @branchHint(.unlikely);
+                try animation.tell(&window.core);
+            }
             try view_transition.step(&window.core);
             if (window.core.styles) |styles| try styles.stepCustomMotions(&window.core);
             if (window.core.scene.images.playing.items.len != 0) {
@@ -2484,7 +2488,7 @@ pub fn Window(comptime Backend: type) type {
         /// at it.
         pub fn hasFrameTimers(window: *@This()) bool {
             const moves_customs = if (window.core.styles) |styles| styles.isMovingCustoms(window.core.scene.animations.now) else false;
-            return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations) or view_transition.isRunning(&window.core) or moves_customs or scrollbar.isFading(&window.core) or autoscroll.isPending(&window.core);
+            return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations) or animation.isUnheard(&window.core.scene.animations) or view_transition.isRunning(&window.core) or moves_customs or scrollbar.isFading(&window.core) or autoscroll.isPending(&window.core);
         }
 
         /// Whether the next `frame` may have anything to draw, or anything

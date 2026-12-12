@@ -8,6 +8,10 @@
 //! starts the pictures. No frame after it runs app code until the
 //! transition ends. When the window closes the example logs how often the
 //! app woke, how many frames it drew, and how many times a view's body ran.
+//!
+//! Under the panel a chip says what the transition of its own color did
+//! last. The view asks with `Ui.motionEvent`, and its body runs once when
+//! the color starts to change and once when it has arrived.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -56,6 +60,9 @@ const Transitions = struct {
     picked: ?u8 = null,
     /// Which panel shows.
     panel: u8 = 0,
+    /// What the chip reads once its transition did something.
+    heard: [48]u8 = undefined,
+    heard_len: usize = 0,
 
     pub const Props = struct {};
 
@@ -120,10 +127,25 @@ const Transitions = struct {
             self.panel = (self.panel + 1) % 3;
             ui.startViewTransition();
         }
-        const panel = ui.open(.{ .classes = panel_classes[self.panel] });
-        defer ui.close(panel);
-        label(ui, "label", items[self.panel]);
-        label(ui, "text", "The next panel slides over this one.");
+        {
+            const panel = ui.open(.{ .classes = panel_classes[self.panel] });
+            defer ui.close(panel);
+            label(ui, "label", items[self.panel]);
+            label(ui, "text", "The next panel slides over this one.");
+        }
+        self.chip(ui);
+    }
+
+    /// A chip whose color a hover changes in 300 milliseconds, and which
+    /// reads what that transition did last.
+    fn chip(self: *Transitions, ui: *zui.Ui) void {
+        const box = ui.open(.{ .id = .named("chip"), .classes = classes(&.{"chip"}) });
+        defer ui.close(box);
+        if (ui.motionEvent(box)) |event| {
+            const text = std.mem.print(&self.heard, "Its color: {t} at {d} ms", .{ event.kind, event.elapsed.toMilliseconds() }) catch "";
+            self.heard_len = text.len;
+        }
+        label(ui, "label", if (self.heard_len == 0) "Hover this chip" else self.heard[0..self.heard_len]);
     }
 };
 

@@ -2235,6 +2235,28 @@ pub fn styleScrollbar(ui: *Ui, look: style.Scrollbar) void {
     };
 }
 
+/// What a transition or an animation of element `node` did, when this body
+/// runs because one started, ended or was cancelled, and null otherwise.
+/// A body that asks while it renders hears of that element's motions from
+/// then on: the window runs it once for each start, each end and each
+/// cancel, in an event pass, and then renders it, as a timer does. A view
+/// whose body asks about no element is never run for a motion.
+pub fn motionEvent(ui: *Ui, node: Node) ?animation.Event {
+    if (ui.err != null) return null;
+    switch (ui.mode) {
+        .render => {
+            animation.listen(ui.core, ui.keyOf(node), ui.current) catch |err| {
+                ui.err = err;
+            };
+            return null;
+        },
+        .event => return switch (ui.core.delivery.?) {
+            .motion => |event| if (event.element == ui.keyOf(node)) event.* else null,
+            else => null,
+        },
+    }
+}
+
 /// Whether the event this body runs for is a worker's post of this view's
 /// `Invalidator`. When the window's queue overflowed, every view is woken.
 /// The views above it run too, and are not woken.

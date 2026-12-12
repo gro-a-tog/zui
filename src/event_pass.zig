@@ -15,6 +15,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const animation = @import("animation.zig");
 const geometry = @import("geometry.zig");
 const focus = @import("focus.zig");
 const input = @import("input.zig");
@@ -56,6 +57,9 @@ pub const Delivery = union(enum) {
     /// A keystroke, for the views whose bodies watch every keystroke, as
     /// Keyboard.zig shows them.
     keystroke: input.Watched,
+    /// A transition or an animation of an element started, ended or was
+    /// cancelled, for the view that asked to hear of it.
+    motion: *const animation.Event,
 };
 
 /// Runs the bodies on the path from the root to view `target` in event

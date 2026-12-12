@@ -37,6 +37,12 @@
 ::view-transition-new(.panel):only-child { animation: slide-in 350ms ease-out; }
 @keyframes slide-in { from { translate: 100% 0; } }
 
+/* A chip that says what the transition of its own color did. The view
+   asks to hear of the chip's motions with `Ui.motionEvent`, and its body
+   runs once when the color starts to change and once when it has arrived. */
+.chip { width: 100%; padding: 10px 14px; border-radius: 8px; background-color: #232833; transition: background-color 300ms linear; }
+.chip:hover { background-color: #3e63dd; }
+
 /* A user who asked for less motion gets a short fade and no move. */
 @media (prefers-reduced-motion) {
   ::view-transition-group(*) { animation-duration: 1ms; }
