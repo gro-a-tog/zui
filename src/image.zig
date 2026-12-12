@@ -123,10 +123,11 @@ pub const DecodeError = error{
 /// they are in: BMP, farbfeld, GIF, IFF, JPEG, JPEG XL, PAM, PBM, PCX, PGM,
 /// PNG, PPM, QOI, Sun raster, SGI, TGA, TIFF, WebP or XBM.
 ///
-/// An animated GIF, WebP, JPEG XL or PAM decodes to every frame, each the
-/// whole image as it shows, with how long it shows and how often the frames
-/// play. An animated PNG decodes to its first frame, since the PNG decoder
-/// reads no other.
+/// An animated GIF, PNG, WebP, JPEG XL or PAM decodes to every frame, each
+/// the whole image as it shows, with how long it shows and how often the
+/// frames play. An animated PNG whose frames would together take more than
+/// a gibibyte, which is zigimg's limit, is `error.InvalidData`, and so is
+/// one with a broken frame.
 ///
 /// The caller owns the result and frees it with `Image.deinit`.
 pub fn decode(gpa: Allocator, bytes: []const u8) DecodeError!Image {
@@ -363,6 +364,42 @@ test "decode reads every frame of an animated WebP" {
 
 test "decode reads every frame of an animated JPEG XL" {
     try expectTwoFrames(fixtures.animated_jxl);
+}
+
+test "decode reads every frame of an animated PNG" {
+    try expectTwoFrames(fixtures.animated_png);
+}
+
+test "decode refuses an animated PNG with a broken frame, and survives one with a wrong byte" {
+    var file = fixtures.animated_png.*;
+    // The sequence number of the second frame's control chunk, which is 1.
+    const control = std.mem.findLast(u8, &file, "fcTL").?;
+    file[control + 7] = 2;
+    try testing.expectError(error.InvalidData, decode(testing.allocator, &file));
+    file[control + 7] = 1;
+
+    // Each chunk but the image data has a checksum that the decoder
+    // compares, so most wrong bytes are errors. A wrong byte in the name of
+    // the chunk that makes the file an animated one leaves a still picture.
+    for ([_]u8{ 0xff, 0x01, 0x80 }) |mask| {
+        for (&file) |*byte| {
+            byte.* ^= mask;
+            defer byte.* ^= mask;
+            var image = decode(testing.allocator, &file) catch continue;
+            defer image.deinit(testing.allocator);
+            try testing.expectEqual(@as(usize, image.width) * image.height * 4, image.pixels.len);
+        }
+    }
+}
+
+test "decode of an animated PNG frees what it holds when memory runs out" {
+    const Check = struct {
+        fn run(gpa: Allocator, bytes: []const u8) !void {
+            var image = try decode(gpa, bytes);
+            image.deinit(gpa);
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, Check.run, .{@as([]const u8, fixtures.animated_png)});
 }
 
 /// Expects the opaque pattern and then stripes of black and white, each
@@ -649,6 +686,22 @@ const fixtures = struct {
         "\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x00\x01\x00\x00\x64\x00\x00\x00\x56\x50" ++
         "\x38\x4c\x15\x00\x00\x00\x2f\x02\x40\x00\x10\x17\x30\xff\xf3\x3f\xff\xf3\x1f\x80" ++
         "\x87\x67\x80\x44\xf4\x3f\x04\x00";
+
+    /// Two frames of a tenth of a second each, played without end. The
+    /// second is clear wherever the first has the stripe's color already,
+    /// so it shows the stripes only as the decoder composes it over the
+    /// first. `.audit/probes/apng/make-pictures.py` writes the file.
+    const animated_png = "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x03" ++
+        "\x00\x00\x00\x02\x08\x06\x00\x00\x00\x9d\x74\x66\x1a\x00\x00\x00\x08\x61\x63\x54" ++
+        "\x4c\x00\x00\x00\x02\x00\x00\x00\x00\xf3\x8d\x93\x70\x00\x00\x00\x1a\x66\x63\x54" ++
+        "\x4c\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00" ++
+        "\x00\x00\x01\x00\x0a\x00\x00\x3f\xb6\x5c\x58\x00\x00\x00\x18\x49\x44\x41\x54\x78" ++
+        "\xda\x63\xf8\xcf\xc0\xf0\x1f\x0c\x19\xfe\x03\x49\x20\x60\x00\xb1\x80\x4c\x00\xa8" ++
+        "\x71\x0d\xf3\x5f\x4a\x06\x60\x00\x00\x00\x1a\x66\x63\x54\x4c\x00\x00\x00\x01\x00" ++
+        "\x00\x00\x03\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x0a\x00" ++
+        "\x01\xd3\xc2\x86\x1a\x00\x00\x00\x18\x66\x64\x41\x54\x00\x00\x00\x02\x78\xda\x63" ++
+        "\x60\x60\x60\xf8\x0f\x02\x20\x9a\x01\x06\x40\x02\x00\x7b\x9e\x09\xf7\x30\x67\x17" ++
+        "\x27\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
 
     /// Lossless, two frames of a tenth of a second each, played without end.
     const animated_jxl = "\xff\x0a\x08\x40\xc1\x00\xd6\x04\x08\x00\x20\x99\x00\x00\x94\x00\x4b\x18\x93\x8e" ++
