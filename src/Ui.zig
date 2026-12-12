@@ -27,6 +27,7 @@ const assert = std.debug.assert;
 const Io = std.Io;
 const accessibility = @import("accessibility.zig");
 const animation = @import("animation.zig");
+const view_transition = @import("view_transition.zig");
 const desktop = @import("desktop.zig");
 const edit = @import("edit.zig");
 const element_rect = @import("element_rect.zig");
@@ -2322,6 +2323,26 @@ pub fn runEvery(ui: *Ui, id: Tape.Id, period: Io.Duration) void {
 /// does, which is how an animation runs.
 pub fn runNextFrame(ui: *Ui, id: Tape.Id) void {
     ui.declareTimer(id, .frame, .zero);
+}
+
+/// Asks that the change of state this event pass makes show as a view
+/// transition (css-view-transitions-1), as `document.startViewTransition`
+/// asks of a page: zui keeps what the window draws now, runs the bodies the
+/// change marked, and moves each element that the sheet gives a
+/// `view-transition-name` from where it was to where it is, fading what
+/// it drew into what it draws, with everything else fading as one picture.
+/// The sheet's rules for `::view-transition-group()` and the
+/// pseudo-elements inside it replace the fade and the move. No body runs
+/// while the transition plays.
+///
+/// A body asks where an input query answered, beside the change itself,
+/// as `focus` is called. A transition that plays ends at once when another
+/// is asked for. A body that runs to render asks nothing.
+pub fn startViewTransition(ui: *Ui) void {
+    if (ui.mode != .event or ui.err != null) return;
+    view_transition.request(ui.core) catch |err| {
+        ui.err = err;
+    };
 }
 
 /// What `tooltip` and `openTooltip` take.

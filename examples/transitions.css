@@ -1,0 +1,44 @@
+/* The page of examples/transitions.zig: three changes that show as view
+   transitions (css-view-transitions-1). Each is a name in this sheet and
+   one call of `Ui.startViewTransition` in the program. No app code runs
+   while a transition plays. */
+
+.page { width: 100%; height: 100%; padding: 24px; gap: 24px; flex-direction: row; background-color: #14161a; }
+.column { width: 220px; height: 100%; gap: 10px; }
+.heading { color: #9aa3b2; font-size: 14px; }
+.button { padding: 8px 14px; border-radius: 8px; background-color: #3e63dd; cursor: pointer; }
+.button:hover { background-color: #5472e4; }
+.label { color: #e6e9ef; font-size: 15px; }
+
+/* Rows that glide. Each row has a name of its own, from the element
+   itself, so a row that changes its place moves there from where it was. */
+.row { width: 100%; padding: 10px 14px; border-radius: 8px; background-color: #232833; view-transition-name: match-element; view-transition-class: row; }
+::view-transition-group(.row) { animation-duration: 400ms; animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+/* A card that grows into a page and back. The card and the page of one
+   item share a name, so the group moves and grows from one to the other
+   while the one fades into the other. */
+.cards { width: 100%; gap: 10px; }
+.card { width: 100px; height: 64px; padding: 10px; border-radius: 8px; cursor: pointer; }
+.sheet { width: 100%; height: 300px; padding: 18px; gap: 12px; border-radius: 12px; cursor: pointer; }
+.item-0 { background-color: #7c3aed; view-transition-name: item-0; }
+.item-1 { background-color: #0d9488; view-transition-name: item-1; }
+.item-2 { background-color: #d97706; view-transition-name: item-2; }
+.text { color: #e6e9ef; font-size: 14px; }
+
+/* A panel that slides over the last. Each panel has a name of its own,
+   so the old one leaves and the new one enters. The old one stays where
+   it is, and the new one comes in from the right over it. */
+.panel { width: 100%; height: 240px; padding: 18px; gap: 12px; border-radius: 12px; view-transition-class: panel; }
+.panel-0 { background-color: #1d4ed8; view-transition-name: panel-0; }
+.panel-1 { background-color: #be185d; view-transition-name: panel-1; }
+.panel-2 { background-color: #15803d; view-transition-name: panel-2; }
+::view-transition-old(.panel):only-child { animation: none; }
+::view-transition-new(.panel):only-child { animation: slide-in 350ms ease-out; }
+@keyframes slide-in { from { translate: 100% 0; } }
+
+/* A user who asked for less motion gets a short fade and no move. */
+@media (prefers-reduced-motion) {
+  ::view-transition-group(*) { animation-duration: 1ms; }
+  ::view-transition-new(.panel):only-child { animation: none; }
+}

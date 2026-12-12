@@ -59,6 +59,7 @@ const uint kind_composite = 20u;
 const uint kind_backdrop = 21u;
 const uint kind_drop = 22u;
 const uint kind_fold = 23u;
+const uint kind_picture = 24u;
 
 // The sRGB transfer function, from an encoded channel to linear light, and
 // back.
@@ -661,6 +662,29 @@ void main() {
                 vec3 cb = backdrop.a > 0.0 ? backdrop.rgb / backdrop.a : vec3(0.0);
                 vec3 mixed = vec3(blendChannel(mode, cb.r, cs.r), blendChannel(mode, cb.g, cs.g), blendChannel(mode, cb.b, cs.b));
                 pixel = vec4(source.a * ((1.0 - backdrop.a) * cs + backdrop.a * mixed), source.a);
+            }
+        } else if (record_kind == kind_picture) {
+            // A picture of a view transition (`scene.Picture`): the source
+            // stretched over where the pass draws, between the centers of
+            // its texels, and faded by `b.y` of 65535. With `b.x` set it
+            // adds to what is behind it, as `mix-blend-mode: plus-lighter`
+            // does. The pipeline draws the pixel over what is behind it,
+            // so the pixel is the one that drawn over it gives the sum.
+            vec2 spot = texel_bounds.xy + (gl_FragCoord.xy - outer.xy) / outer.zw * texel_bounds.zw - 0.5;
+            vec2 low = texel_bounds.xy + 0.5;
+            vec2 high = texel_bounds.xy + texel_bounds.zw - 0.5;
+            vec2 first = floor(spot) + 0.5;
+            vec2 part = spot - floor(spot);
+            vec4 top = mix(sourceAt(clamp(first, low, high)), sourceAt(clamp(first + vec2(1.0, 0.0), low, high)), part.x);
+            vec4 bottom = mix(sourceAt(clamp(first + vec2(0.0, 1.0), low, high)), sourceAt(clamp(first + vec2(1.0, 1.0), low, high)), part.x);
+            vec4 source = mix(top, bottom, part.y) * (widths.y / 65535.0);
+            if (widths.x < 0.5) {
+                pixel = source;
+            } else {
+                vec4 backdrop = textureLod(layer_backdrop, vec3(gl_FragCoord.xy / vec2(textureSize(layer_backdrop, 0).xy), 0.0), 0.0);
+                vec4 sum = min(source + backdrop, vec4(1.0));
+                float alpha = backdrop.a < 1.0 ? (sum.a - backdrop.a) / (1.0 - backdrop.a) : 1.0;
+                pixel = vec4(sum.rgb - backdrop.rgb * (1.0 - alpha), alpha);
             }
         } else if (record_kind == kind_fold) {
             // A layer of a mask, read from the mask's home at `b.xy`, folded

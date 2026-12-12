@@ -27,6 +27,7 @@ const element_rect = @import("element_rect.zig");
 const element_state = @import("element_state.zig");
 const scrollbar = @import("scrollbar.zig");
 const autoscroll = @import("autoscroll.zig");
+const view_transition = @import("view_transition.zig");
 const geometry = @import("geometry.zig");
 const hud = @import("hud/root.zig");
 const image = @import("image.zig");
@@ -158,6 +159,11 @@ modifiers: input.Mods = .{},
 /// Where a body asked the focus to go, which it goes once the event pass
 /// that ran the body ends.
 focus_request: ?focus.Request = null,
+/// The window's view transition, from the first `Ui.startViewTransition`
+/// on, which `view_transition.zig` moves. Null in a window that starts
+/// none, which then pays the tests of it in `updateScene` and nothing
+/// more.
+transition: ?*view_transition.Transition = null,
 /// A move of the focus that the bodies which asked to hear of it have not
 /// heard of yet.
 focus_change: ?focus.Change = null,
@@ -372,6 +378,7 @@ pub fn deinit(core: *Self) void {
         if (retired) |header| header.free(gpa);
     }
     if (core.styles) |styles| styles.destroy(gpa);
+    if (core.transition) |transition| transition.destroy(gpa);
     core.views.deinit(gpa);
     core.free_views.deinit(gpa);
     core.by_key.deinit(gpa);
@@ -643,6 +650,10 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
         return core.stats.records_patched != 0;
     }
     core.frame +%= 1;
+    if (core.transition) |transition| if (transition.phase == .requested) {
+        @branchHint(.unlikely);
+        try core.captureTransition(system, transition);
+    };
     if (core.views.items(.dirty)[root].render) {
         try core.render();
         markStage(stages, .declare);
@@ -660,6 +671,7 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
         try Layer.sync(core);
     }
     markStage(stages, .layout);
+    if (core.transition) |transition| try view_transition.mark(core, transition);
     try core.paint(system);
     if (core.frame == 1) trace.mark("paint");
     markStage(stages, .paint);
@@ -686,10 +698,24 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
         @branchHint(.unlikely);
         try Layer.compose(core);
     }
+    if (core.transition) |transition| try view_transition.arrange(core, transition);
     core.stats.placements = @intCast(core.scene.placements.items.len);
     core.takePending();
     core.is_stale = false;
     return true;
+}
+
+/// Paints and composes the state that the bodies are about to change, with
+/// a mark around each element that has a `view-transition-name`, and has
+/// the transition keep what the window draws then as its old state. Out of
+/// line, since it runs once for each transition.
+noinline fn captureTransition(core: *Self, system: anytype, transition: *view_transition.Transition) @TypeOf(system.*).Error!void {
+    try view_transition.markOld(core, transition);
+    try core.paint(system);
+    const top = core.views.items(.segment)[root];
+    if (core.scene.has_damage) try composeScene(&core.scene, core.gpa, top, true) else try composeScene(&core.scene, core.gpa, top, false);
+    if (core.overlays.open.items.len != 0) try Layer.compose(core);
+    try view_transition.captureOld(core, transition);
 }
 
 /// `updateMarked`, and then, after a frame that ran a body, the stale-view
@@ -2414,6 +2440,7 @@ pub fn Window(comptime Backend: type) type {
         pub fn runFrameTimers(window: *@This()) !void {
             try timer.runFrame(&window.core);
             try animation.step(&window.core);
+            try view_transition.step(&window.core);
             if (window.core.styles) |styles| try styles.stepCustomMotions(&window.core);
             if (window.core.scene.images.playing.items.len != 0) {
                 @branchHint(.unlikely);
@@ -2457,7 +2484,7 @@ pub fn Window(comptime Backend: type) type {
         /// at it.
         pub fn hasFrameTimers(window: *@This()) bool {
             const moves_customs = if (window.core.styles) |styles| styles.isMovingCustoms(window.core.scene.animations.now) else false;
-            return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations) or moves_customs or scrollbar.isFading(&window.core) or autoscroll.isPending(&window.core);
+            return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations) or view_transition.isRunning(&window.core) or moves_customs or scrollbar.isFading(&window.core) or autoscroll.isPending(&window.core);
         }
 
         /// Whether the next `frame` may have anything to draw, or anything

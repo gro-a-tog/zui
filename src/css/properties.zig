@@ -435,7 +435,7 @@ pub const mapped = [_]Mapping{
 /// (css-view-transitions-1 §view-transition-name, and `view-transition-class`
 /// and `view-transition-group` of level 2). zui maps none of them to a
 /// field: a transition reads them from the rules that match an element when
-/// it starts (`view_transition/Names.zig`), so an element pays for none.
+/// it starts (`view_transition/names.zig`), so an element pays for none.
 pub const Transition = enum {
     name,
     class,

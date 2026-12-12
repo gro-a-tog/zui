@@ -61,6 +61,7 @@ pub const testing = @import("testing.zig");
 pub const text = @import("text.zig");
 pub const theme = @import("theme.zig");
 pub const timer = @import("timer.zig");
+pub const view_transition = @import("view_transition.zig");
 pub const trace = @import("trace.zig");
 pub const view = @import("view.zig");
 pub const visibility = @import("visibility.zig");

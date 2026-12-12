@@ -59,6 +59,7 @@ const kind_bake = 19;
 const kind_composite = 20;
 const kind_drop = 22;
 const kind_fold = 23;
+const kind_picture = 24;
 
 /// The number of steps in a turn of a gradient's angle, as `scene.Record`
 /// has it.
@@ -846,6 +847,26 @@ fn pass(kind: u32) Vec4 {
         const offset: Vec2 = .{ signed16(@intFromFloat(widths[0] + 0.5)), signed16(@intFromFloat(widths[1] + 0.5)) };
         return in.fill.* * vec4(sourceAt(at - offset)[3]);
     }
+    if (kind == kind_picture) {
+        // A picture of a view transition, as `record.frag` draws one.
+        const origin: Vec2 = .{ bounds[0], bounds[1] };
+        const extent: Vec2 = .{ bounds[2], bounds[3] };
+        const spot = origin + (here - Vec2{ outer[0], outer[1] }) / Vec2{ outer[2], outer[3] } * extent - vec2(0.5);
+        const low = origin + vec2(0.5);
+        const high = origin + extent - vec2(0.5);
+        const whole = @floor(spot);
+        const part = spot - whole;
+        const first = whole + vec2(0.5);
+        const top = mix(sourceAt(clampPoint(first, low, high)), sourceAt(clampPoint(first + Vec2{ 1.0, 0.0 }, low, high)), part[0]);
+        const bottom = mix(sourceAt(clampPoint(first + Vec2{ 0.0, 1.0 }, low, high)), sourceAt(clampPoint(first + Vec2{ 1.0, 1.0 }, low, high)), part[0]);
+        const source = mix(top, bottom, part[1]) * vec4(widths[1] / 65535.0);
+        if (widths[0] < 0.5) return source;
+        const backdrop = sample(layer_backdrop, here, 0.0);
+        const sum = @min(source + backdrop, vec4(1.0));
+        const alpha: f32 = if (backdrop[3] < 1.0) (sum[3] - backdrop[3]) / (1.0 - backdrop[3]) else 1.0;
+        const under = backdrop * vec4(1.0 - alpha);
+        return .{ sum[0] - under[0], sum[1] - under[1], sum[2] - under[2], alpha };
+    }
     if (kind == kind_composite) {
         const source = sourceAt(at);
         const mode: u32 = @intFromFloat(widths[0] + 0.5);
@@ -947,6 +968,11 @@ fn vec2(value: f32) Vec2 {
 
 fn vec4(value: f32) Vec4 {
     return @splat(value);
+}
+
+/// `point` held inside the rectangle from `low` to `high`.
+fn clampPoint(point: Vec2, low: Vec2, high: Vec2) Vec2 {
+    return .{ clamp(point[0], low[0], high[0]), clamp(point[1], low[1], high[1]) };
 }
 
 fn clamp(value: f32, low: f32, high: f32) f32 {
