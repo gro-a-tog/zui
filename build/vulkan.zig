@@ -134,4 +134,5 @@ fn addShaders(b: *std.Build, renderer: *std.Build.Module) void {
             .root_source_file = @import("shaders.zig").compileGlsl(b, name),
         });
     }
+    @import("video.zig").addShaders(b, renderer);
 }

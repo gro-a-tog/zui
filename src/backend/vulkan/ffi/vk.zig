@@ -16,6 +16,7 @@ const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const c = @import("vulkan_c");
 const zui = @import("zui");
+const video = @import("video.zig");
 
 const log = std.log.scoped(.vulkan);
 
@@ -330,6 +331,7 @@ fn onMessage(
 ) callconv(.c) c.VkBool32 {
     _ = kinds;
     _ = user_data;
+    if (video.isDecoderMessage(data.*.pMessageIdName)) return c.VK_FALSE;
     const message = std.mem.span(data.*.pMessage);
     if ((severity & c.VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) != 0) {
         log.err("{s}", .{message});
@@ -396,6 +398,9 @@ pub const Device = struct {
     /// The nanoseconds of one tick of a timestamp, or null when the queue
     /// writes none.
     timestamp_period: ?f32,
+    /// What the device was made with for FFmpeg to decode videos on it,
+    /// in a build that plays video files, when the device can.
+    decoding: ?video.Decoding = null,
 
     pub const Options = struct {
         /// Enables the swapchain extension, and `VK_KHR_incremental_present`
@@ -418,14 +423,23 @@ pub const Device = struct {
             .queueCount = 1,
             .pQueuePriorities = &priority,
         };
-        const extensions = [_][*c]const u8{ c.VK_KHR_SWAPCHAIN_EXTENSION_NAME, c.VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME };
         const has_incremental_present = options.swapchain and physical.has_incremental_present;
+        var extensions: [2 + video.Decoding.max_extensions][*c]const u8 = undefined;
+        extensions[0] = c.VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+        extensions[1] = c.VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME;
+        var extension_count: u32 = if (has_incremental_present) 2 else if (options.swapchain) 1 else 0;
+        var queues: [1 + video.Decoding.max_families]c.VkDeviceQueueCreateInfo = undefined;
+        queues[0] = queue_info;
+        var queue_count: u32 = 1;
+        var decoding_features: video.Decoding.Features = .{};
+        const decoding = video.Decoding.find(physical.handle, physical.queue_family);
+        if (decoding) |*found| found.addTo(&extensions, &extension_count, &queues, &queue_count, &priority, &decoding_features, &features13);
         const info: c.VkDeviceCreateInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
             .pNext = &features13,
-            .queueCreateInfoCount = 1,
-            .pQueueCreateInfos = &queue_info,
-            .enabledExtensionCount = if (has_incremental_present) 2 else if (options.swapchain) 1 else 0,
+            .queueCreateInfoCount = queue_count,
+            .pQueueCreateInfos = &queues,
+            .enabledExtensionCount = extension_count,
             .ppEnabledExtensionNames = &extensions,
         };
         var device: Device = .{
@@ -436,6 +450,7 @@ pub const Device = struct {
             .memory = undefined,
             .has_incremental_present = has_incremental_present,
             .timestamp_period = timestampPeriod(physical),
+            .decoding = decoding,
         };
         try check(c.vkCreateDevice(physical.handle, &info, null, &device.handle));
         c.vkGetDeviceQueue(device.handle, physical.queue_family, 0, &device.queue);
@@ -543,9 +558,13 @@ pub const Device = struct {
         signal: ?Semaphore = null,
         /// Signaled when the commands have finished.
         fence: Fence,
+        /// The semaphores of the images of a video decoder that the
+        /// commands read.
+        timelines: []const video.Timeline = &.{},
     };
 
     pub fn submit(device: Device, commands: CommandBuffer, options: Submit) Error!void {
+        if (options.timelines.len != 0) return video.submit(device, commands, options, options.timelines);
         const wait_stage: c.VkPipelineStageFlags = c.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | c.VK_PIPELINE_STAGE_TRANSFER_BIT;
         const info: c.VkSubmitInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_SUBMIT_INFO,

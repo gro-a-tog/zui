@@ -1,0 +1,59 @@
+#version 450
+
+// Colors one pixel of a video's picture: samples its luma and its two
+// color differences, each from a texture of its own, turns them into red,
+// green and blue by the matrix of the file's color space and range, and
+// cuts the picture by the rounded corners of its box.
+//
+// The two textures are the planes of an NV12 picture: the ones the
+// renderer uploaded, or the planes of the image a GPU decoder wrote,
+// through a view of each. The color differences are sampled at the luma's
+// position, which puts them a quarter of their texel from where H.264
+// sites them.
+
+layout(set = 0, binding = 0) uniform sampler2D luma;
+layout(set = 0, binding = 1) uniform sampler2D chroma;
+
+layout(push_constant) uniform Frame {
+    vec4 rect;
+    vec2 target;
+    float turns;
+    float alpha;
+    vec4 part;
+    vec4 radii;
+    vec4 from_luma;
+    vec4 from_blue;
+    vec4 from_red;
+    vec4 offset;
+} frame;
+
+layout(location = 0) in vec2 stored;
+layout(location = 1) in vec2 local;
+
+layout(location = 0) out vec4 color;
+
+void main() {
+    // The picture is the top-left part of its planes, and a sample stays
+    // half a texel inside it, so that it mixes in nothing of what a decoder
+    // left beside the picture.
+    vec2 extent = vec2(frame.from_luma.a, frame.from_blue.a);
+    vec2 within = stored * extent;
+    float y = texture(luma, min(within, extent - 0.5 / vec2(textureSize(luma, 0)))).r;
+    vec2 differences = texture(chroma, min(within, extent - 0.5 / vec2(textureSize(chroma, 0)))).rg;
+    vec3 rgb = clamp(frame.from_luma.rgb * y + frame.from_blue.rgb * differences.x + frame.from_red.rgb * differences.y + frame.offset.rgb, 0.0, 1.0);
+
+    // The distance to a box with one radius for each corner, as the record
+    // shader measures a quad's, and coverage over one device pixel.
+    float radius = local.x < 0.0
+        ? (local.y < 0.0 ? frame.radii.x : frame.radii.w)
+        : (local.y < 0.0 ? frame.radii.y : frame.radii.z);
+    float coverage = 1.0;
+    if (radius > 0.0) {
+        vec2 from_corner = abs(local) - frame.rect.zw * 0.5 + radius;
+        float distance = length(max(from_corner, 0.0)) + min(max(from_corner.x, from_corner.y), 0.0) - radius;
+        coverage = clamp(0.5 - distance, 0.0, 1.0);
+    }
+    // The target blends premultiplied colors.
+    float alpha = frame.alpha * coverage;
+    color = vec4(rgb * alpha, alpha);
+}

@@ -2451,6 +2451,10 @@ pub fn Window(comptime Backend: type) type {
                 @branchHint(.unlikely);
                 try window.core.stepPictures(&window.text.atlas);
             }
+            if (window.core.scene.videos.entries.items.len != 0) {
+                @branchHint(.unlikely);
+                window.core.scene.videos.step(&window.core.scene, window.core.now);
+            }
         }
 
         /// When the first timer that has a time comes due, the waiting
@@ -2461,7 +2465,9 @@ pub fn Window(comptime Backend: type) type {
         pub fn nextDeadline(window: *const @This()) ?Io.Timestamp {
             const due = earlier(timer.nextDeadline(&window.core), window.core.keyboard.nextDeadline());
             const marks = earlier(earlier(due, scrollbar.nextFade(&window.core)), field.nextBlink(&window.core));
-            return earlier(marks, window.core.scene.images.nextDue(window.core.now));
+            const pictures = earlier(marks, window.core.scene.images.nextDue(window.core.now));
+            if (window.core.scene.videos.entries.items.len == 0) return pictures;
+            return earlier(pictures, window.core.scene.videos.nextDue(window.core.now));
         }
 
         fn earlier(a: ?Io.Timestamp, b: ?Io.Timestamp) ?Io.Timestamp {
@@ -2500,7 +2506,7 @@ pub fn Window(comptime Backend: type) type {
         pub fn needsFrame(window: *const @This()) bool {
             if (speaks and window.providerWaits()) return true;
             if (has_hud) if (window.hud) |overlay| if (overlay.is_dirty) return true;
-            return window.core.needsFrame() or window.core.scene.images.hasMoved(&window.core.scene);
+            return window.core.needsFrame() or window.core.scene.images.hasMoved(&window.core.scene) or window.core.scene.videos.has_moved;
         }
 
         /// Brings the scene up to date and draws it. A frame with nothing
@@ -2528,7 +2534,7 @@ pub fn Window(comptime Backend: type) type {
             // A panel whose numbers changed draws over a scene that did not,
             // and so does an animated picture's next frame, whose texels
             // wait in the scene's uploads.
-            if (!is_changed and !(has_overlay and overlay.is_dirty) and !core.scene.images.hasMoved(&core.scene)) {
+            if (!is_changed and !(has_overlay and overlay.is_dirty) and !core.scene.images.hasMoved(&core.scene) and !core.scene.videos.has_moved) {
                 window.undrawn_frames += 1;
                 if (speaks) try window.updateProvider();
                 return;
@@ -2574,7 +2580,7 @@ pub fn Window(comptime Backend: type) type {
             try session.observe(core, .invalidated, null);
             const is_changed = try core.update(&window.text);
             const is_overlaid = try session.update(core, is_changed);
-            if (!is_changed and !is_overlaid and !core.scene.images.hasMoved(&core.scene)) {
+            if (!is_changed and !is_overlaid and !core.scene.images.hasMoved(&core.scene) and !core.scene.videos.has_moved) {
                 window.undrawn_frames += 1;
                 if (speaks) try window.updateProvider();
                 return;
