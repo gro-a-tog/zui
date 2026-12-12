@@ -1,5 +1,5 @@
 //! Opens a chat's composer under its messages: a text area that is one row
-//! high while its text is short, grows as lines are typed up to four rows,
+//! high while its text is short, grows as lines are typed up to three rows,
 //! and scrolls past that. Enter sends the message and Shift with Enter
 //! breaks its line, which the window's keymap says with
 //! `zui.field.enter_sends`, as the area itself binds no Enter.
@@ -28,7 +28,7 @@ const keymap = zui.input.default_keymap ++ zui.field.area_keymap ++ zui.field.en
 pub fn main(init: std.process.Init) !void {
     var room: Room = .init(init.gpa);
     defer room.deinit();
-    try room.post("Morning! The composer below grows as you type lines, up to four rows.", null);
+    try room.post("Morning! The composer below grows as you type lines, up to three rows.", null);
     try room.post("Shift with Enter breaks the line, and Enter sends.", null);
     try room.post("Click this picture to copy it, then paste it into the composer.", .{ .format = .png, .bytes = @embedFile("images.png") });
 
@@ -215,7 +215,7 @@ const Composer = struct {
             .gpa = room.gpa,
             .placeholder = "Message",
             .look = look.area,
-            .rows = .{ .least = 1, .most = 4 },
+            .rows = .{ .least = 1, .most = 3 },
             .pastes = .full,
         });
         if (result.picture) |picture| try room.attach(picture);
