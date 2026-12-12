@@ -57,3 +57,95 @@ css/selectors/is-default-ns-001.html
 
 # Waits for nothing zui lacks: its box has `overflow: hidden` and its left edge at 17.6 pixels, so the clip goes to pixel 18, and the `A` that starts a line stands at 17.6 and draws a little ink in column 17, which the clip cuts. The reference does not clip, and the two differ by 2 pixels. WebKitGTK cuts the same ink: its pictures of `.audit/probes/text-pixels/clip`, one text in a box at 17.6 pixels with `overflow: hidden` and without, differ by 3 pixels in column 17. Passing it would mean drawing a text in a clipping box from a whole device pixel, which WebKitGTK does not do.
 css/css-text/white-space/text-wrap-balance-line-clamp-005.html
+
+# The owner parked the 52 below on 2026-12-11, when an inline block, a float, a box out of flow in a paragraph and an inline grid became boxes of their own and each forced break began to end a line. Each passed only while one of those was not so. Lane inline-layout was sent back for them first and won back 21 others. The letters are WebKitGTK, Chrome and Firefox on wpt.fyi, P for a pass and F for a failure.
+
+# Wait for multi-column layout (css-multicol-1). The test and its reference both ignore `columns`, and each of two forced breaks now ends a line (css-text-3 §3), so they differ by the lines between two `br`, or the reference is made of `br`. (FPF, but -014 and -022 PPF and column-count-used-001 PPP.)
+css/css-break/widows-001.html
+css/css-break/widows-orphans-008.html
+css/css-break/widows-orphans-009.html
+css/css-break/widows-orphans-010.html
+css/css-break/widows-orphans-011.html
+css/css-break/widows-orphans-012.html
+css/css-break/widows-orphans-013.html
+css/css-break/widows-orphans-014.html
+css/css-break/widows-orphans-015.html
+css/css-break/widows-orphans-016.html
+css/css-break/widows-orphans-018.html
+css/css-break/widows-orphans-022.html
+css/css-break/widows-orphans-023.html
+css/css-multicol/column-count-used-001.html
+
+# Wait for multi-column layout (css-multicol-1): a spanner's rule, and a mask on an inline box that is broken around a block and across columns. The second passed until the loader of the tests declared an inline box that holds a block as no box (CSS 2.2 §9.2.1.1): as a box it was a block, as its reference's is. (PPP and FPP.)
+css/css-multicol/multicol-span-all-rule-002.html
+css/css-masking/mask-image/mask-image-ib-split-2.html
+
+# Wait for ruby (css-ruby-1). (rt-text-indent-001 PPP, the others FFP.)
+css/css-ruby/rt-text-indent-001.html
+css/css-ruby/ruby-base-container-abs.html
+css/css-ruby/ruby-base-container-float.html
+css/css-ruby/ruby-intrinsic-isize-001.html
+css/css-ruby/ruby-intrinsic-isize-003.html
+
+# Wait for a vertical writing mode (css-writing-modes-4). The five of css-grid are grids that are now real inline grids, with an item or a subgrid in `vertical-lr` or `vertical-rl`. (PPP)
+css/css-writing-modes/float-vlr-005.xht
+css/css-sizing/vert-block-size-small-or-larger-than-container-with-min-or-max-content-2a.html
+css/css-sizing/vert-block-size-small-or-larger-than-container-with-min-or-max-content-2b.html
+css/css-grid/subgrid/grid-gap-007.html
+css/css-grid/subgrid/grid-gap-008.html
+css/css-grid/subgrid/grid-gap-009.html
+css/css-grid/grid-definition/grid-template-rows-fit-content-001.html
+css/css-grid/grid-items/percentage-size-subitems-001.html
+
+# Waits for `@scope` to reach a pseudo-element (css-cascade-6 §2.5). (PPP)
+css/css-cascade/scope-pseudo-element.html
+
+# Waits for a subgrid inside a subgrid to take its own gap over its parent's (css-grid-2 §9): the rows of the inner one stand 20px apart, the gap of the grid, where its `gap: 100px` asks for 100. A block grid of the same content does the same, on master too. The inline grid around them has the reference's size and place. (PPP)
+css/css-grid/subgrid/grid-gap-004.html
+
+# Waits for a grid item that clips with `overflow: hidden` to have no automatic minimum size, as one with `overflow: auto` has none (css-grid-2 §6.6), and for a flex item to stretch to its container's definite height, which its reference needs (css-flexbox-1 §9.4). A block grid and a block flex container of the same content do the same, on master too. (PPP)
+css/css-grid/grid-items/grid-item-min-size-auto-overflow-001.html
+
+# Waits for `contain-intrinsic-size` (css-sizing-4 `#intrinsic-size-override`), which zui does not read: an inline grid under `contain: size` is as wide as its `min-width`, where the reference's is the 200px of its intrinsic size. (PPP)
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-026.html
+
+# Waits for the baseline alignment of the items of a grid whose rows are sized by those items (css-grid-1 `#row-align`). Only Chrome passes. (FPF)
+css/css-grid/alignment/grid-baseline-align-cycles-001.html
+
+# Waits for a paragraph to break its lines at the width its box had before layout rounded it to whole pixels: the test's inline block is 115.2px wide and zui breaks its lines at 115px. Every text leaf is measured at the rounded width, so this is no change of an inline block's alone. (PPP)
+css/css-inline/firefox-bug-2073465.html
+
+# Wait for a paragraph that is a table cell to be laid out as a cell, which `src/layout/table.zig` does not do (`table-paragraph-cell.patch` beside this file does, and gains 53 tests and loses 6), and for a table's columns to keep the fraction of a pixel that their text has. (PPP)
+css/CSS2/box-display/display-007.xht
+css/CSS2/bidi-text/unicode-bidi-applies-to-014.xht
+
+# Waits for `filter` to make its element the containing block of the boxes out of flow inside it (filter-effects-1 §5). The test passed while its reference, a relative inline box as the containing block, was placed as wrongly as it was. (PPP)
+css/filter-effects/filtered-inline-is-container-with-block-content.html
+
+# Waits for a clamp to hide the block-level boxes after its clamp point (css-overflow-4 §5). The two blocks after the fifth line passed at no width, as items of the row that an inline box holding blocks was laid out as, until the loader declared such a box as none (CSS 2.2 §9.2.1.1). (PFF)
+css/css-overflow/line-clamp/line-clamp-031.html
+
+# Waits for `alignment-baseline` (css-inline-3 §4.2.1), which zui does not read. Only Firefox passes. (FFP)
+css/css-inline/alignment-baseline/alignment-baseline-nested-001.html
+css/css-inline/alignment-baseline/alignment-baseline-nested-002.html
+
+# Waits for an ideographic space (U+3000) at the end of a line to hang (css-text-3 §4.1.2), which most tests of trailing-ideographic-space-* wait for. Only Chrome passes. (FPF)
+css/css-text/white-space/trailing-ideographic-space-028.html
+
+# Waits for `text-transform: full-width` to map halfwidth katakana, hangul and symbols to their wide forms (css-text-3 §2.1). Only Firefox passes. (FFP)
+css/css-text/text-transform/text-transform-fullwidth-001.xht
+
+# Contradicts css-pseudo-4 §2.3.1: the text of a float is in the float's block container and not on the first formatted line of the block around it, so `::first-line` of that block does not color it, and the test expects it colored. Only Firefox passes. (FFP)
+css/CSS2/selectors/first-line-floats-002.xht
+
+# Contradict CSS 2.2 §10.8.1: each expects an inline block whose `overflow` is not `visible` to stand on the higher of its bottom margin edge and its last line's baseline, as a change proposed for the section has it, where the section puts it on its bottom margin edge. No browser passes. (FFF)
+css/CSS2/visudet/inline-block-baseline-003.xht
+css/CSS2/visudet/inline-block-baseline-004.xht
+
+# No browser passes, and zui passed only while an inline block or an inline grid was no box of its own. (FFF)
+css/CSS2/box/negative-margin-inline-003.html
+css/css-grid/grid-lanes/baseline/grid-lanes-grid-item-self-baseline-001.html
+css/css-grid/grid-lanes/baseline/grid-lanes-grid-item-self-baseline-002a.html
+css/css-grid/grid-lanes/baseline/grid-lanes-grid-item-self-baseline-002b.html
+css/css-text/line-breaking/line-breaking-atomic-016.html
+css/css-text/line-breaking/line-breaking-atomic-017.html
