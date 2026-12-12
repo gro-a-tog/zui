@@ -1234,7 +1234,69 @@ pub const Group = struct {
     backdrop_filter: []const style.Filter = &.{},
     clip_path: ?*const style.ClipPath = null,
     blend: style.Blend = .normal,
+    /// How the group shows its texture when it is a picture, as `Picture`
+    /// says, or null for a group that composites its texture where its
+    /// records drew it. Whoever made the group keeps what it points at, and
+    /// moves the picture by writing to it, which changes no record.
+    picture: ?*const Picture = null,
 };
+
+/// How an effect group shows its texture as a picture: a view transition's
+/// `::view-transition-old()` or `::view-transition-new()`, which
+/// css-view-transitions-1 §3.2 makes a replaced element whose image is
+/// what its element painted. A renderer draws the group's records into its
+/// texture where they stand, and keeps the texture while they stand, as it
+/// does for every group. It then composites what the texture holds of
+/// `from` stretched onto `to`, where any other group composites its texture
+/// in place.
+pub const Picture = struct {
+    /// What the texture holds: where the group's records drew, in window
+    /// coordinates.
+    from: Rect,
+    /// Where the picture shows now, in window coordinates.
+    to: Rect,
+    /// Multiplies the texture.
+    opacity: f32 = 1,
+    blend: Blend = .over,
+
+    pub const Blend = enum(u8) {
+        /// Source over what is under it.
+        over,
+        /// `plus-lighter` of compositing-2: the picture's premultiplied
+        /// color and alpha added to what is under it, which mixes the two
+        /// pictures of a pair by their opacities with nothing lost.
+        add,
+    };
+
+    /// The point of the texture that shows at `point`, both in device
+    /// pixels at `scale`.
+    pub fn sourceOf(shown: Picture, point: [2]f32, scale: f32) [2]f32 {
+        return .{
+            (shown.from.x + (point[0] / scale - shown.to.x) * shown.from.w / shown.to.w) * scale,
+            (shown.from.y + (point[1] / scale - shown.to.y) * shown.from.h / shown.to.h) * scale,
+        };
+    }
+};
+
+/// Appends a picture group to segment `index`: a group that shows as
+/// `shown` says, and the records that open and close it, with nothing
+/// between them. Returns where the open record is, and the close record
+/// is the one after it. Whoever composes the scene names the two records in its draw
+/// list around the records the picture holds, which may be those of other
+/// segments. `shown` outlives the group.
+pub fn appendPicture(scene: *Scene, gpa: Allocator, index: u32, shown: *const Picture) Allocator.Error!u32 {
+    if (scene.effects.items.len <= index) try scene.effects.appendNTimes(gpa, .{}, index + 1 - scene.effects.items.len);
+    const groups = &scene.effects.items[index].groups;
+    const records = &scene.segments.items[index].records;
+    try groups.ensureUnusedCapacity(gpa, 1);
+    try records.ensureUnusedCapacity(gpa, 2);
+    const group: u32 = @intCast(groups.items.len);
+    groups.appendAssumeCapacity(.{ .box = shown.from, .radii = .{}, .picture = shown });
+    const open: u32 = @intCast(records.items.len);
+    records.appendAssumeCapacity(.group(group, shown.from, .open));
+    records.appendAssumeCapacity(.group(group, shown.from, .close));
+    return open;
+}
 
 /// The scrollbars a window shows, as `scrollbar.place` hands them over: their
 /// records, in a segment of the scene's own, and the run of a view's

@@ -18,6 +18,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
+const Picture = @import("../scene.zig").Picture;
 const style = @import("../style.zig");
 
 /// A premultiplied color: red, green and blue times alpha, and alpha, each
@@ -380,6 +381,47 @@ pub fn blendChannel(mode: style.Blend, cb: f32, cs: f32) f32 {
         .difference => @abs(cb - cs),
         .exclusion => cb + cs - 2 * cb * cs,
     };
+}
+
+/// The color a picture shows at the pixel centered on `point`, in device
+/// pixels at `scale`: what `layer`, its group's texture, holds where the
+/// picture's `to` maps back onto its `from`, mixed from the four texels
+/// nearest to that point, as a linear sampler mixes them, and multiplied
+/// by the picture's opacity. A picture as large as what it shows, at a
+/// whole position, gives every pixel exactly its texel.
+pub fn samplePicture(layer: *const Layer, shown: *const Picture, point: Vec2, scale: f32) Color {
+    const at: Vec2 = shown.sourceOf(point, scale);
+    // Texel `i` has its center at `i + 0.5`.
+    const base = @floor(at - @as(Vec2, @splat(0.5)));
+    const part = at - @as(Vec2, @splat(0.5)) - base;
+    const column: i32 = @trunc(base[0]);
+    const row: i32 = @trunc(base[1]);
+    const top = mix(layer.sample(column, row), layer.sample(column + 1, row), part[0]);
+    const bottom = mix(layer.sample(column, row + 1), layer.sample(column + 1, row + 1), part[0]);
+    return mix(top, bottom, part[1]) * @as(Color, @splat(shown.opacity));
+}
+
+fn mix(a: Color, b: Color, part: f32) Color {
+    return a + (b - a) * @as(Color, @splat(part));
+}
+
+/// `source`, a picture's color, composited over `backdrop` by the
+/// picture's blend: source over, or `plus-lighter`, which adds the two and
+/// holds each channel at 1 (compositing-2 §plus-lighter).
+pub fn compositePicture(blend: Picture.Blend, source: Color, backdrop: Color) Color {
+    return switch (blend) {
+        .over => over(source, backdrop),
+        .add => @min(source + backdrop, @as(Color, @splat(1))),
+    };
+}
+
+/// Adds to `hasher` what a picture shows, so that a group around it is
+/// drawn again when the picture moves or fades.
+pub fn hashPicture(hasher: *std.hash.Wyhash, shown: *const Picture) void {
+    hasher.update(std.mem.asBytes(&shown.from));
+    hasher.update(std.mem.asBytes(&shown.to));
+    hasher.update(std.mem.asBytes(&shown.opacity));
+    hasher.update(std.mem.asBytes(&shown.blend));
 }
 
 pub fn over(above: Color, below: Color) Color {

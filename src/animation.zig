@@ -2323,7 +2323,7 @@ fn relayout(core: *Core, row: u32) void {
 }
 
 /// Marks view `row` to paint again with no layout.
-fn repaint(core: *Core, row: u32) Allocator.Error!void {
+pub fn repaint(core: *Core, row: u32) Allocator.Error!void {
     const marks = &core.views.items(.dirty)[row];
     if (marks.paint) return;
     try core.repaint.ensureUnusedCapacity(core.gpa, 1);
@@ -2331,9 +2331,138 @@ fn repaint(core: *Core, row: u32) Allocator.Error!void {
     marks.paint = true;
 }
 
+/// What the animations of a pseudo-element of a view transition give it
+/// at one time: the properties that `view_transition.zig` moves a picture
+/// or a group by. A pseudo-element is no element of a tape, so no column
+/// holds these.
+pub const PseudoValues = struct {
+    opacity: f32 = 1,
+    /// How far it moves from where it lies, in logical pixels, from
+    /// `translate` and the translations of `transform`.
+    translate: geometry.Point = .{},
+    /// How much it grows about its center, from `scale` and the scales of
+    /// `transform`.
+    scale: geometry.Point = .{ .x = 1, .y = 1 },
+    /// Its size, where a keyframe sets one in pixels.
+    width: ?f32 = null,
+    height: ?f32 = null,
+};
+
+/// What the animations from `list` on give a pseudo-element `elapsed`
+/// after its transition started, over `base`, what it has with none. A
+/// percentage in a translation is of `size`, the pseudo-element's box. A
+/// later animation of the list goes over an earlier one, as
+/// css-animations-1 §animation-name orders them.
+pub fn samplePseudo(list: ?*const style.Animation, elapsed: Io.Duration, base: PseudoValues, size: geometry.Size) PseudoValues {
+    var values = base;
+    var at: ?*const style.Animation = list;
+    while (at) |item| : (at = item.next) {
+        const progress = css.sample(.{
+            .duration = item.duration,
+            .delay = item.delay,
+            .count = item.iterations,
+            .direction = item.direction,
+            .fill = item.fill,
+        }, elapsed) orelse continue;
+        values.opacity = pseudoNumbers(1, item, progress, .{values.opacity}, size, pseudoOpacity)[0];
+        const moved = pseudoNumbers(4, item, progress, .{ 0, 0, 1, 1 }, size, pseudoTransform);
+        const shifted = pseudoNumbers(2, item, progress, .{ 0, 0 }, size, pseudoTranslate);
+        const grown = pseudoNumbers(2, item, progress, .{ 1, 1 }, size, pseudoScale);
+        values.translate.x += moved[0] + shifted[0];
+        values.translate.y += moved[1] + shifted[1];
+        values.scale.x *= moved[2] * grown[0];
+        values.scale.y *= moved[3] * grown[1];
+        const sized = pseudoNumbers(2, item, progress, .{ values.width orelse size.w, values.height orelse size.h }, size, pseudoSize);
+        if (item.keyframes.properties().contains(.width)) values.width = sized[0];
+        if (item.keyframes.properties().contains(.height)) values.height = sized[1];
+    }
+    return values;
+}
+
+/// Whether every animation from `list` on has ended `elapsed` after its
+/// transition started. One that repeats for ever never has.
+pub fn isPseudoDone(list: ?*const style.Animation, elapsed: Io.Duration) bool {
+    var at: ?*const style.Animation = list;
+    while (at) |item| : (at = item.next) {
+        const iterations: css.Iterations = .{ .duration = item.duration, .delay = item.delay, .count = item.iterations, .direction = item.direction, .fill = item.fill };
+        if (iterations.phaseOf(elapsed) != .after) return false;
+    }
+    return true;
+}
+
+fn pseudoOpacity(frame: *const style.Keyframe, _: geometry.Size) ?[1]f32 {
+    return .{frame.opacity orelse return null};
+}
+
+fn pseudoTransform(frame: *const style.Keyframe, size: geometry.Size) ?[4]f32 {
+    const transforms = frame.transform orelse return null;
+    return .{
+        transforms.translate.x + transforms.translate_fraction.x * size.w,
+        transforms.translate.y + transforms.translate_fraction.y * size.h,
+        transforms.scale.x,
+        transforms.scale.y,
+    };
+}
+
+fn pseudoTranslate(frame: *const style.Keyframe, size: geometry.Size) ?[2]f32 {
+    const vector = (frame.translate orelse return null).vector(size);
+    return .{ vector.x, vector.y };
+}
+
+fn pseudoScale(frame: *const style.Keyframe, _: geometry.Size) ?[2]f32 {
+    const scale = frame.scale orelse return null;
+    return .{ scale.x, scale.y };
+}
+
+fn pseudoSize(frame: *const style.Keyframe, size: geometry.Size) ?[2]f32 {
+    if (frame.width == null and frame.height == null) return null;
+    return .{ pseudoLength(frame.width, size.w), pseudoLength(frame.height, size.h) };
+}
+
+fn pseudoLength(sizing: ?style.Sizing, whole: f32) f32 {
+    return switch (sizing orelse return whole) {
+        .fixed => |length| length,
+        .percent => |fraction| whole * fraction,
+        else => whole,
+    };
+}
+
+/// The `n` numbers that `valueOf` takes from the keyframes of `item` at
+/// `progress` through its iteration, between the two keyframes that set
+/// them on either side, with `base` at 0 and at 1 where no keyframe sets
+/// them there, as `keyframeValue` takes an element's.
+fn pseudoNumbers(comptime n: usize, item: *const style.Animation, progress: f32, base: [n]f32, size: geometry.Size, comptime valueOf: fn (*const style.Keyframe, geometry.Size) ?[n]f32) [n]f32 {
+    var stops: [max_stops]css.Stop = undefined;
+    var values: [max_stops][n]f32 = undefined;
+    var len: usize = 0;
+    for (item.keyframes.frames) |*frame| {
+        const value = valueOf(frame, size) orelse continue;
+        if (len == 0 and frame.offset > 0) {
+            stops[0] = .{ .offset = 0, .easing = item.easing };
+            values[0] = base;
+            len = 1;
+        }
+        if (len == max_stops - 1) break;
+        stops[len] = .{ .offset = frame.offset, .easing = frame.easing orelse item.easing };
+        values[len] = value;
+        len += 1;
+    }
+    if (len == 0) return base;
+    if (stops[len - 1].offset < 1) {
+        stops[len] = .{ .offset = 1, .easing = item.easing };
+        values[len] = base;
+        len += 1;
+    }
+    if (len == 1) return values[0];
+    const interval = css.between(stops[0..len], progress);
+    var result: [n]f32 = undefined;
+    for (&result, values[interval.first], values[interval.second]) |*out, from, to| out.* = from + (to - from) * interval.fraction;
+    return result;
+}
+
 /// Gives element `node` of `tape` a decor when it has none, so that its
 /// shadow and its opacity can move.
-fn ensureDecor(tape: *Tape, gpa: Allocator, node: u32) Allocator.Error!void {
+pub fn ensureDecor(tape: *Tape, gpa: Allocator, node: u32) Allocator.Error!void {
     if (tape.decorOf(node) != null) return;
     try tape.decors.ensureUnusedCapacity(gpa, 1);
     const at = std.sort.lowerBound(Tape.Decor, tape.decors.items, node, orderDecor);

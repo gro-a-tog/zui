@@ -59,6 +59,7 @@ const Rect = geometry.Rect;
 const AtlasFormat = @import("../scene.zig").AtlasFormat;
 const Damage = @import("../scene.zig").Damage;
 const PixelRect = @import("../scene.zig").PixelRect;
+const Picture = @import("../scene.zig").Picture;
 const Placement = @import("../scene.zig").Placement;
 const PlaneItem = @import("../scene.zig").PlaneItem;
 const Record = @import("../scene.zig").Record;
@@ -382,6 +383,9 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                     }
                     const group = &scene.effects.items[item.segment].groups.items[mark.index];
                     if (group.backdrop_filter.len != 0 and renderer.is_kept and touches(areas, bounds)) areas.add(bounds);
+                    // A picture moves with no record changed, so a group
+                    // around it draws again when it does.
+                    if (group.picture) |shown| for (hashers[0 .. depth - 1]) |*hasher| effects.hashPicture(hasher, shown);
                 },
                 .mask => {},
                 .close => {
@@ -505,7 +509,21 @@ fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
         }
         kept.is_drawn = true;
     }
+    if (group.picture) |shown| return renderer.compositePicture(&kept.layer, shown, open.placement.clip, scene.scale);
     renderer.compositeLayer(&kept.layer, group.blend, open.placement.clip, scene.scale);
+}
+
+/// Composites what `layer` holds of a picture's `from` over what the open
+/// groups or the image hold under its `to`, as `scene.Picture` says, inside
+/// `clip`.
+fn compositePicture(renderer: *Renderer, layer: *const effects.Layer, shown: *const Picture, clip: Rect, scale: f32) void {
+    if (!(shown.opacity > 0 and shown.to.w > 0 and shown.to.h > 0)) return;
+    var it = renderer.pixelsInside(.init(shown.to, .{}, scale), .init(clip, .{}, scale));
+    while (it.next()) |pixel| {
+        const source = effects.samplePicture(layer, shown, pixel.center, scale);
+        if (source[3] <= 0) continue;
+        renderer.storeAtCanvas(pixel, effects.compositePicture(shown.blend, source, renderer.pixelAtCanvas(pixel)));
+    }
 }
 
 /// Begins a layer of the innermost open group's mask, which meets the
