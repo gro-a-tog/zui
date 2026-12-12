@@ -393,8 +393,10 @@ pub fn provide(core: *Core, list: Tape.Key, row: u32, bytes: []const u8) Allocat
 
 /// The end of a frame's paint in a window where a selection shows or a
 /// gesture waits: finds the texts of the window, takes each gesture to
-/// its place, and hands the scene the highlight.
-pub fn finish(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
+/// its place, and hands the scene the highlight. It stays out of line, so
+/// that `Window.finishPaint`, which a window with a scrollbar runs in each
+/// frame, keeps the small frame it had.
+pub noinline fn finish(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
     const state = &core.selection;
     try walk(core);
     const gestures = state.gestures[0..state.gestures_len];
