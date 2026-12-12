@@ -373,6 +373,22 @@ pub fn textField(ui: *Ui, id: Tape.Id, model: *edit.Field, options: field.Option
     return field.declare(ui, id, model, options);
 }
 
+/// Declares a text area with `id`: a field of several lines over the same
+/// text and the same `model` as `textField` takes. Its text wraps to its
+/// width, and it is as high as its rows, from the least to the most that
+/// `options.rows` names, past which the rows scroll inside it. Returns what
+/// happened to the area in the event this body runs for, as `textField`
+/// does.
+///
+/// The caret moves by the rows as drawn, with the bindings of
+/// `zui.field.area_keymap`. Those bind no Enter: a window's keymap says
+/// which key submits the area and which breaks its line, with
+/// `zui.field.enter_sends`, `zui.field.enter_breaks`, or bindings of its
+/// own. Typed and pasted text keeps its line breaks, each as one line feed.
+pub fn textArea(ui: *Ui, id: Tape.Id, model: *edit.Field, options: field.AreaOptions) field.Result {
+    return field.declareArea(ui, id, model, options);
+}
+
 /// Closes `node`, which must be the innermost open element.
 pub fn close(ui: *Ui, node: Node) void {
     if (ui.err != null) return;

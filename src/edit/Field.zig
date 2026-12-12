@@ -241,6 +241,17 @@ fn destination(field: Field, text: []const u8, motion: Motion) usize {
 /// screen. A carriage return and a line feed side by side end one line.
 const line_terminators = [_][]const u8{ "\n", "\r", "\x0b", "\x0c", "\u{85}", "\u{2028}", "\u{2029}" };
 
+/// The length of the line terminator that `text` starts with, or 0 when it
+/// starts with none. A carriage return and a line feed side by side are one
+/// terminator of two bytes.
+pub fn terminatorLength(text: []const u8) usize {
+    if (std.mem.startsWith(u8, text, "\r\n")) return 2;
+    for (line_terminators) |terminator| {
+        if (std.mem.startsWith(u8, text, terminator)) return terminator.len;
+    }
+    return 0;
+}
+
 /// Every terminator is a control, and a cluster boundary lies on both sides
 /// of a control, except between a carriage return and a line feed. A search
 /// from a boundary reaches the outer side of that pair first, so the two

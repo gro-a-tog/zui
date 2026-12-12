@@ -64,6 +64,26 @@
 //! code of looks.zig, and `blinkCaret` shows and hides the caret on the
 //! window's clock, as `Blink` says. Neither runs a body.
 //!
+//! A text area is a field of several lines, which `Ui.textArea` declares
+//! with the same text and the same model. Its text wraps to its width, and
+//! it is as high as its rows, from the least number of them to the most
+//! that `AreaOptions.rows` names. Past the most, the box that clips the
+//! text is a scroll container: a wheel moves the rows with no body run, and
+//! a caret that moves comes into view. The caret moves up and down by the
+//! rows as drawn and keeps its column across a row too short to reach it,
+//! Home and End go to the ends of the drawn row, a triple click selects
+//! the line between two line breaks, and a selection paints the stretch of
+//! each row it covers, up to the edge of the area where it goes on to the
+//! next row. Typed and pasted text keeps its line breaks, each as one line
+//! feed. `edit/Rows.zig` has the rows, which `place` fills from the shaped
+//! line as paint cuts it.
+//!
+//! An area's keys are those of `area_keymap`, bound in `area_context`. It
+//! binds no Enter: a window adds `enter_sends`, for a chat that sends on
+//! Enter and breaks the line on shift with it, or `enter_breaks`, for a
+//! form that does the reverse, or bindings of its own to `actions.submit`
+//! and `actions.break_line`.
+//!
 //! The kept state is a struct of unmanaged lists with `empty` and
 //! `deinit(gpa)`, as std/zig/Ast.zig keeps its lists. `Options` is an
 //! options struct with its defaults in place, as `std.json.ParseOptions` is
@@ -74,6 +94,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Model = @import("edit/Field.zig");
 const grapheme = @import("edit/grapheme.zig");
+const Rows = @import("edit/Rows.zig");
 const utf8 = @import("edit/utf8.zig");
 const word = @import("edit/word.zig");
 const geometry = @import("geometry.zig");
@@ -82,11 +103,14 @@ const input = @import("input.zig");
 const Pointer = @import("Pointer.zig");
 const scene = @import("scene.zig");
 const style = @import("style.zig");
+const line_height = @import("style/line_height.zig");
 const Tape = @import("Tape.zig");
 const TextInput = @import("TextInput.zig");
 const text = @import("text.zig");
 const bidi = @import("text/bidi.zig");
 const caret = @import("text/caret.zig");
+const LineCache = @import("text/LineCache.zig");
+const wrap = @import("text/wrap.zig");
 const Styles = @import("css/cascade/Styles.zig");
 const pseudo_cascade = @import("css/cascade/typographic.zig");
 const tree = @import("css/tree.zig");
@@ -96,7 +120,7 @@ const view = @import("view.zig");
 const Core = @import("Window.zig");
 const Color = geometry.Color;
 const Point = geometry.Point;
-const Rows = std.MultiArrayList(view.Record);
+const ViewRows = std.MultiArrayList(view.Record);
 
 /// The name of the key context a field declares.
 const context_name = "zui.field";
@@ -105,7 +129,21 @@ const context_name = "zui.field";
 /// name.
 pub const context: Tape.Id = .named(context_name);
 
-/// The actions a text field takes, which a keymap binds in `context`.
+/// The name of the key context a text area declares.
+const area_context_name = "zui.text_area";
+
+/// The key context of every text area, which the bindings of `area_keymap`
+/// name.
+pub const area_context: Tape.Id = .named(area_context_name);
+
+/// Whether `id` is the key context of a text field, of one line or of
+/// several.
+pub fn isContext(id: Tape.Id) bool {
+    return id == context or id == area_context;
+}
+
+/// The actions a text field takes, which a keymap binds in `context`, and
+/// a text area, in `area_context`.
 pub const actions = struct {
     /// Moves the caret by `motion` and selects nothing.
     pub fn move(comptime motion: Model.Motion) input.Action {
@@ -124,48 +162,101 @@ pub const actions = struct {
         return comptime .named(context_name ++ ".delete_" ++ @tagName(motion));
     }
 
+    /// Moves the caret of a text area one drawn row up or down, to the
+    /// place nearest the column it had when a run of such moves began, and
+    /// selects nothing. From the first row it goes up to the start of the
+    /// text, and from the last down to its end.
+    pub fn moveRow(comptime direction: Rows.Direction) input.Action {
+        return comptime .named(context_name ++ ".move_" ++ @tagName(direction));
+    }
+
+    /// Moves the caret of a text area as `moveRow` does and keeps the
+    /// anchor.
+    pub fn selectRow(comptime direction: Rows.Direction) input.Action {
+        return comptime .named(context_name ++ ".select_" ++ @tagName(direction));
+    }
+
     pub const select_all: input.Action = .named(context_name ++ ".select_all");
     /// What `Result.submitted` reports.
     pub const submit: input.Action = .named(context_name ++ ".submit");
+    /// Breaks the line of a text area at the caret, with a line feed in
+    /// place of the selection.
+    pub const break_line: input.Action = .named(context_name ++ ".break_line");
 };
 
 /// The editing keys of the text fields of GTK and Qt, bound in `context`.
 /// The clipboard's keys are bound here too, so that a field keeps them in a
 /// window whose own bindings give them other work.
-pub const keymap = input.keymap(.{
-    .{ "left", actions.move(.backward), context_name },
-    .{ "right", actions.move(.forward), context_name },
-    .{ "ctrl+left", actions.move(.word_backward), context_name },
-    .{ "ctrl+right", actions.move(.word_forward), context_name },
-    .{ "home", actions.move(.line_start), context_name },
-    .{ "end", actions.move(.line_end), context_name },
-    .{ "ctrl+home", actions.move(.text_start), context_name },
-    .{ "ctrl+end", actions.move(.text_end), context_name },
-    .{ "shift+left", actions.select(.backward), context_name },
-    .{ "shift+right", actions.select(.forward), context_name },
-    .{ "ctrl+shift+left", actions.select(.word_backward), context_name },
-    .{ "ctrl+shift+right", actions.select(.word_forward), context_name },
-    .{ "shift+home", actions.select(.line_start), context_name },
-    .{ "shift+end", actions.select(.line_end), context_name },
-    .{ "ctrl+shift+home", actions.select(.text_start), context_name },
-    .{ "ctrl+shift+end", actions.select(.text_end), context_name },
-    .{ "backspace", actions.delete(.backward), context_name },
-    .{ "shift+backspace", actions.delete(.backward), context_name },
-    .{ "delete", actions.delete(.forward), context_name },
-    .{ "ctrl+backspace", actions.delete(.word_backward), context_name },
-    .{ "ctrl+delete", actions.delete(.word_forward), context_name },
-    .{ "ctrl+a", actions.select_all, context_name },
-    // Of two bindings of one action, a shortcut shows the later, so the
-    // usual keys come last.
-    .{ "ctrl+insert", input.actions.copy, context_name },
-    .{ "ctrl+c", input.actions.copy, context_name },
-    .{ "shift+delete", input.actions.cut, context_name },
-    .{ "ctrl+x", input.actions.cut, context_name },
-    .{ "shift+insert", input.actions.paste, context_name },
-    .{ "ctrl+v", input.actions.paste, context_name },
+pub const keymap = editingKeys(context_name) ++ input.keymap(.{
     .{ "enter", actions.submit, context_name },
     .{ "space", .none, context_name },
 });
+
+/// The editing keys of a text area, bound in `area_context`: those of
+/// `keymap`, and the up and down arrows by drawn rows. Enter is bound to
+/// nothing here, since a chat sends on it and a form breaks the line:
+/// `enter_sends` and `enter_breaks` bind it either way.
+pub const area_keymap = editingKeys(area_context_name) ++ input.keymap(.{
+    .{ "up", actions.moveRow(.up), area_context_name },
+    .{ "down", actions.moveRow(.down), area_context_name },
+    .{ "shift+up", actions.selectRow(.up), area_context_name },
+    .{ "shift+down", actions.selectRow(.down), area_context_name },
+    .{ "space", .none, area_context_name },
+});
+
+/// Enter submits a text area and shift with Enter breaks its line, as a
+/// chat's composer does.
+pub const enter_sends = input.keymap(.{
+    .{ "enter", actions.submit, area_context_name },
+    .{ "shift+enter", actions.break_line, area_context_name },
+});
+
+/// Enter breaks the line of a text area and ctrl with Enter submits it, as
+/// a form's does.
+pub const enter_breaks = input.keymap(.{
+    .{ "enter", actions.break_line, area_context_name },
+    .{ "shift+enter", actions.break_line, area_context_name },
+    .{ "ctrl+enter", actions.submit, area_context_name },
+});
+
+/// The keys that edit a field of one line or of several, bound in the key
+/// context named `where`.
+fn editingKeys(comptime where: []const u8) [editing_key_count]input.Binding {
+    return input.keymap(.{
+        .{ "left", actions.move(.backward), where },
+        .{ "right", actions.move(.forward), where },
+        .{ "ctrl+left", actions.move(.word_backward), where },
+        .{ "ctrl+right", actions.move(.word_forward), where },
+        .{ "home", actions.move(.line_start), where },
+        .{ "end", actions.move(.line_end), where },
+        .{ "ctrl+home", actions.move(.text_start), where },
+        .{ "ctrl+end", actions.move(.text_end), where },
+        .{ "shift+left", actions.select(.backward), where },
+        .{ "shift+right", actions.select(.forward), where },
+        .{ "ctrl+shift+left", actions.select(.word_backward), where },
+        .{ "ctrl+shift+right", actions.select(.word_forward), where },
+        .{ "shift+home", actions.select(.line_start), where },
+        .{ "shift+end", actions.select(.line_end), where },
+        .{ "ctrl+shift+home", actions.select(.text_start), where },
+        .{ "ctrl+shift+end", actions.select(.text_end), where },
+        .{ "backspace", actions.delete(.backward), where },
+        .{ "shift+backspace", actions.delete(.backward), where },
+        .{ "delete", actions.delete(.forward), where },
+        .{ "ctrl+backspace", actions.delete(.word_backward), where },
+        .{ "ctrl+delete", actions.delete(.word_forward), where },
+        .{ "ctrl+a", actions.select_all, where },
+        // Of two bindings of one action, a shortcut shows the later, so the
+        // usual keys come last.
+        .{ "ctrl+insert", input.actions.copy, where },
+        .{ "ctrl+c", input.actions.copy, where },
+        .{ "shift+delete", input.actions.cut, where },
+        .{ "ctrl+x", input.actions.cut, where },
+        .{ "shift+insert", input.actions.paste, where },
+        .{ "ctrl+v", input.actions.paste, where },
+    });
+}
+
+const editing_key_count = 28;
 
 /// How a field looks. The defaults suit a light page.
 pub const Look = struct {
@@ -259,6 +350,73 @@ pub const Options = struct {
     invalid: bool = false,
 };
 
+/// What `Ui.textArea` takes beside the area's id and model: what `Options`
+/// has, and how high the area is.
+pub const AreaOptions = struct {
+    /// The text the area shows and edits, which the author owns. Its lines
+    /// end in a line feed.
+    text: *std.ArrayList(u8),
+    /// What the text grows with.
+    gpa: Allocator,
+    /// What the area shows while its text is empty.
+    placeholder: []const u8 = "",
+    width: style.Sizing = .fill,
+    look: Look = .{},
+    /// The classes a sheet styles the area's box by.
+    classes: []const Tape.Class = &.{},
+    required: bool = false,
+    invalid: bool = false,
+    /// How many rows of text the area shows.
+    rows: Span = .{},
+    /// The distance from one baseline to the next, as `style.Text` takes
+    /// it: a length in logical pixels, or a number times the font size, as
+    /// `style.line_height.times` writes it. An area sizes itself in rows
+    /// before a font is at hand, so with the font's own distance,
+    /// `style.line_height.normal`, it is as high as its text and never
+    /// scrolls.
+    line_height: f32 = 20,
+
+    /// The fewest rows an area is high, and the most it grows to before
+    /// its text scrolls.
+    pub const Span = struct {
+        least: u32 = 1,
+        most: u32 = 6,
+    };
+
+    /// The part of the options a field of one line has too.
+    fn shared(options: AreaOptions) Options {
+        return .{
+            .text = options.text,
+            .gpa = options.gpa,
+            .placeholder = options.placeholder,
+            .width = options.width,
+            .look = options.look,
+            .classes = options.classes,
+            .required = options.required,
+            .invalid = options.invalid,
+        };
+    }
+};
+
+/// How high an area is, in logical pixels, which a field of one line has
+/// none of.
+const Shape = struct {
+    line_height: f32,
+    least: f32,
+    most: f32,
+
+    fn of(options: AreaOptions) Shape {
+        const distance = line_height.of(options.line_height, options.look.size);
+        if (distance <= 0) return .{ .line_height = options.line_height, .least = 0, .most = std.math.inf(f32) };
+        const least = @max(options.rows.least, 1);
+        return .{
+            .line_height = options.line_height,
+            .least = distance * @as(f32, @floatFromInt(least)),
+            .most = distance * @as(f32, @floatFromInt(@max(options.rows.most, least))),
+        };
+    }
+};
+
 /// What happened to a field in the pass that declared it. Every field is
 /// false when the body runs to render.
 pub const Result = struct {
@@ -331,6 +489,9 @@ pub const State = struct {
     edges: std.ArrayList(caret.Edge) = .empty,
     clusters: std.ArrayList(caret.Cluster) = .empty,
     spans: std.ArrayList(caret.Span) = .empty,
+    /// What a field of several lines keeps beyond these, or null for a
+    /// field of one line, which carries none of it.
+    lines: ?*Area = null,
 
     /// The offset in the author's text of `offset` in the text the field
     /// shows. An offset inside a composition stands where the composition
@@ -352,7 +513,56 @@ pub const State = struct {
         state.edges.deinit(gpa);
         state.clusters.deinit(gpa);
         state.spans.deinit(gpa);
+        if (state.lines) |area| {
+            area.deinit(gpa);
+            gpa.destroy(area);
+        }
         state.* = undefined;
+    }
+};
+
+/// What zui keeps for a field of several lines beyond a `State`: the rows
+/// its text was last drawn on, and what a caret needs to know between two
+/// events that an offset does not say.
+const Area = struct {
+    rows: Rows = .empty,
+    /// Room that `placeArea` works in, which keeps its capacity: the
+    /// glyphs of one row where they stand on it, the places they give, and
+    /// what puts a row of mixed directions in visual order.
+    glyphs: std.ArrayList(text.ShapedGlyph) = .empty,
+    edges: std.ArrayList(caret.Edge) = .empty,
+    levels: std.ArrayList(bidi.Level) = .empty,
+    xs: std.ArrayList(f32) = .empty,
+    advances: std.ArrayList(f32) = .empty,
+    /// How far from the left of the rows a run of moves up and down keeps
+    /// the caret, or null when the last event was no such move.
+    goal: ?f32 = null,
+    /// Whether the caret stands at the end of the row that wrapping cut at
+    /// its offset, and not at the start of the next.
+    is_upstream: bool = false,
+    /// The caret the rows were last scrolled to show, so that a wheel may
+    /// scroll it out of view until it moves.
+    revealed: ?Revealed = null,
+
+    const Revealed = struct {
+        offset: usize,
+        len: usize,
+        is_upstream: bool,
+    };
+
+    fn deinit(area: *Area, gpa: Allocator) void {
+        area.rows.deinit(gpa);
+        area.glyphs.deinit(gpa);
+        area.edges.deinit(gpa);
+        area.levels.deinit(gpa);
+        area.xs.deinit(gpa);
+        area.advances.deinit(gpa);
+        area.* = undefined;
+    }
+
+    /// Where the caret at `offset` of the text the area shows stands.
+    fn placeOf(area: *const Area, offset: usize) Rows.Place {
+        return .{ .offset = @intCast(offset), .affinity = if (area.is_upstream) .upstream else .downstream };
     }
 };
 
@@ -378,6 +588,16 @@ pub const Store = struct {
 /// Declares a field and reacts to the event the body runs for. `Ui`
 /// documents it as `textField`.
 pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
+    return declareWith(ui, id, model, options, null);
+}
+
+/// Declares a field of several lines and reacts to the event the body runs
+/// for. `Ui` documents it as `textArea`.
+pub fn declareArea(ui: *Ui, id: Tape.Id, model: *Model, options: AreaOptions) Result {
+    return declareWith(ui, id, model, options.shared(), .of(options));
+}
+
+fn declareWith(ui: *Ui, id: Tape.Id, model: *Model, options: Options, shape: ?Shape) Result {
     const look = options.look;
     const box = ui.open(.{
         .id = id,
@@ -393,24 +613,32 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
         .draggable = true,
         .cursor = .text,
         .focusable = true,
-        .key_context = context,
+        .key_context = if (shape != null) area_context else context,
     });
     defer ui.close(box);
     if (ui.err != null) return .{};
-    const result: Result = if (ui.mode == .event) react(ui, box, model, options) else .{};
+    const result: Result = if (ui.mode == .event) react(ui, box, model, options, shape != null) else .{};
 
     const bytes = options.text.items;
     const composing = ui.preedit(box);
     const shown: Shown = .of(model.*, bytes, composing);
     const is_placeholder = bytes.len == 0 and composing == null;
     const validity = validityOf(ui, box, options, result, is_placeholder);
-    const area = ui.open(.{ .direction = .row, .width = .{ .percent = 1 }, .clip = true });
+    // An area's rows scroll in the box that clips them, which a wheel moves
+    // with no body run, once they are more than the most it grows to.
+    const area = ui.open(if (shape) |rows| .{
+        .direction = .row,
+        .width = .{ .percent = 1 },
+        .height = .{ .fit = .{ .min = rows.least, .max = rows.most } },
+        .scroll = .vertical,
+    } else .{ .direction = .row, .width = .{ .percent = 1 }, .clip = true });
     // The focus look of the selection and the caret is never theirs to
     // show, since neither takes the focus, but it gives each a record that
     // `showFocus` rewrites.
     const selected: Model.Range = if (is_placeholder) .{ .start = 0, .end = 0 } else shown.selected;
     const kept = ui.core.text_fields.states.getPtr(ui.nodes.items(.key)[@backingInt(box)]);
-    const slots = selectionSlots(if (kept) |state| state.is_rtl else false, bytes, composing, selected);
+    const is_rtl = if (kept) |state| state.is_rtl else false;
+    const slots = if (shape != null) areaSelectionSlots(is_rtl, bytes, composing, selected) else selectionSlots(is_rtl, bytes, composing, selected);
     const selection: u32 = @intCast(ui.nodes.len);
     for (0..slots) |_| ui.close(ui.open(.{
         .width = .{ .fixed = 0 },
@@ -418,8 +646,16 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
         .focus = .{ .background = look.selection },
     }));
     const text_node: u32 = @intCast(ui.nodes.len);
-    // A field shows its text on one row, which scrolls sideways.
-    const text_look: style.Text = .{
+    // A field shows its text on one row, which scrolls sideways, and an
+    // area on as many rows as its width cuts it into.
+    const text_look: style.Text = if (shape) |rows| .{
+        .font = look.font,
+        .size = look.size,
+        .line_height = rows.line_height,
+        .color = if (is_placeholder) look.placeholder else look.color,
+        .wrap = .words,
+        .width = .fill,
+    } else .{
         .font = look.font,
         .size = look.size,
         .color = if (is_placeholder) look.placeholder else look.color,
@@ -444,7 +680,7 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
     });
     ui.close(caret_node);
     ui.close(area);
-    if (ui.mode == .render and ui.err == null) keep(ui, .{
+    if (ui.mode == .render and ui.err == null) keep(ui, shape != null, .{
         .view = ui.current,
         .view_key = ui.core.views.items(.key)[ui.current],
         .renders = ui.core.views.items(.renders)[ui.current],
@@ -538,8 +774,9 @@ const Shown = struct {
 };
 
 /// Keeps what a render declared of a field, beside what zui kept for it
-/// before.
-fn keep(ui: *Ui, declared: State) void {
+/// before. A field of several lines, which `is_area` says it is, gets room
+/// for its rows the first time.
+fn keep(ui: *Ui, is_area: bool, declared: State) void {
     const core = ui.core;
     const key = ui.nodes.items(.key)[declared.box];
     const entry = core.text_fields.states.getOrPut(core.gpa, key) catch |err| {
@@ -548,24 +785,51 @@ fn keep(ui: *Ui, declared: State) void {
     };
     if (!entry.found_existing) {
         entry.value_ptr.* = declared;
+    } else {
+        const kept = entry.value_ptr;
+        var next = declared;
+        next.scroll = kept.scroll;
+        next.aligned = kept.aligned;
+        next.caret_x = kept.caret_x;
+        next.is_rtl = kept.is_rtl;
+        next.edges = kept.edges;
+        next.clusters = kept.clusters;
+        next.spans = kept.spans;
+        next.lines = kept.lines;
+        kept.* = next;
+    }
+    const state = entry.value_ptr;
+    if (is_area == (state.lines != null)) return;
+    if (state.lines) |area| {
+        area.deinit(core.gpa);
+        core.gpa.destroy(area);
+        state.lines = null;
         return;
     }
-    const kept = entry.value_ptr;
-    var next = declared;
-    next.scroll = kept.scroll;
-    next.aligned = kept.aligned;
-    next.caret_x = kept.caret_x;
-    next.is_rtl = kept.is_rtl;
-    next.edges = kept.edges;
-    next.clusters = kept.clusters;
-    next.spans = kept.spans;
-    kept.* = next;
+    const area = core.gpa.create(Area) catch |err| {
+        ui.err = err;
+        return;
+    };
+    area.* = .{};
+    state.lines = area;
 }
 
 /// The most elements a selection paints, one for each stretch of the line
 /// it covers. A selection in a line that changes direction more often
 /// paints its last stretch over the rest.
 pub const max_selection_spans = 8;
+
+/// How many elements the selection `selected` of an area declares: one
+/// while nothing is selected, and else one for the first row it covers,
+/// one for its last, and one for every row between them, which it covers
+/// whole. In text that may change direction, the first and the last row
+/// each get as many as a field's one line.
+fn areaSelectionSlots(is_rtl: bool, bytes: []const u8, composing: ?input.Preedit, selected: Model.Range) u32 {
+    if (selected.len() == 0) return 1;
+    const preedit = if (composing) |preedit| preedit.text else "";
+    if (!is_rtl and !mayReorder(bytes) and !mayReorder(preedit)) return 3;
+    return 2 * max_selection_spans + 1;
+}
 
 /// How many elements the selection `selected` of a field declares: one
 /// where the text reads one way, and in text that may change direction, one
@@ -612,22 +876,27 @@ fn mayReorder(bytes: []const u8) bool {
 /// Reacts to the event the body runs for, which reaches the field at `box`
 /// when it is typed into, clicked, or has the focus as a binding of
 /// `keymap` matches.
-fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options) Result {
+fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options, is_area: bool) Result {
     const core = ui.core;
     const key = ui.nodes.items(.key)[@backingInt(box)];
+    const lines: Lines = if (is_area) .kept else .joined;
     switch (core.delivery.?) {
         .text => {
             const typed = ui.typedText(box) orelse return .{};
             restartBlink(core, key);
-            return .{ .changed = insertPrintable(ui, model, options, typed) };
+            settle(core, key);
+            return .{ .changed = insertPrintable(ui, model, options, typed, lines) };
         },
         .pointer => {
             const state = core.text_fields.states.getPtr(key) orelse return .{};
             const bytes = options.text.items;
-            if (ui.clicked(box) != null or ui.dragged(box) != null) restartBlink(core, key);
+            if (ui.clicked(box) != null or ui.dragged(box) != null) {
+                restartBlink(core, key);
+                settle(core, key);
+            }
             if (ui.clicked(box)) |click| {
                 if (click.button == .middle) {
-                    if (textX(core, key, state, click.position)) |x| model.moveTo(bytes, state.authorOffset(caret.nearest(state.edges.items, x)), .collapse);
+                    if (placeUnder(core, key, state, click.position)) |under| moveToPlace(state, model, bytes, under, .collapse);
                     ui.requestPaste(.primary);
                     return .{};
                 }
@@ -644,25 +913,89 @@ fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options) Result {
             // keymap binds.
             if (ui.pastedText(box) orelse ui.typedText(box)) |arrived| {
                 restartBlink(core, key);
-                return .{ .changed = insertPrintable(ui, model, options, arrived) };
+                settle(core, key);
+                return .{ .changed = insertPrintable(ui, model, options, arrived, lines) };
             }
             const focused = core.focused orelse return .{};
             if (focused.element != key) return .{};
             restartBlink(core, key);
             const before = model.selection(options.text.items);
             if (core.text_fields.states.getPtr(key)) |state| {
-                if (moveVisually(state, model, options.text.items, action)) {
+                const is_moved = if (state.lines) |area|
+                    moveByRow(state, area, model, options.text.items, Shown.of(model.*, options.text.items, ui.preedit(box)).caret, action)
+                else
+                    false;
+                if (is_moved or moveVisually(state, model, options.text.items, action)) {
                     if (!std.meta.eql(before, model.selection(options.text.items))) copyPrimary(ui, model, options.text.items);
                     return .{};
                 }
             }
-            const result = run(ui, model, options, action);
+            const result = run(ui, model, options, action, lines);
             if (!std.meta.eql(before, model.selection(options.text.items))) copyPrimary(ui, model, options.text.items);
             return result;
         },
         else => {},
     }
     return .{};
+}
+
+/// Forgets what the area with `key` knows of its caret beyond its offset,
+/// the column a run of moves up and down keeps and the row of a caret at
+/// a wrap, since an event that is no such move ends both. A field of one
+/// line has neither.
+fn settle(core: *Core, key: Tape.Key) void {
+    const state = core.text_fields.states.getPtr(key) orelse return;
+    const area = state.lines orelse return;
+    area.goal = null;
+    area.is_upstream = false;
+}
+
+/// Moves the caret of the area of `state` for the actions that go by drawn
+/// rows, and returns whether `action` was one: a row up or down, and for
+/// Home and End, the ends of the row the caret is drawn on. `caret_offset`
+/// is the caret in the text the area shows. Every other action ends a run
+/// of moves up and down.
+fn moveByRow(state: *const State, area: *Area, model: *Model, bytes: []const u8, caret_offset: usize, action: input.Action) bool {
+    const from = area.placeOf(caret_offset);
+    const goal = area.goal;
+    area.goal = null;
+    area.is_upstream = false;
+    const rows = &area.rows;
+    if (rows.count() == 0) return false;
+    inline for (.{ Model.Mode.collapse, Model.Mode.extend }) |mode| {
+        inline for (.{ Rows.Direction.up, Rows.Direction.down }) |direction| {
+            if (action == (if (mode == .collapse) actions.moveRow(direction) else actions.selectRow(direction))) {
+                const kept = goal orelse rows.xOf(from);
+                if (rows.vertical(from, kept, direction)) |to| {
+                    moveToPlace(state, model, bytes, to, mode);
+                } else {
+                    model.move(bytes, if (direction == .up) .text_start else .text_end, mode);
+                }
+                area.goal = kept;
+                return true;
+            }
+        }
+        const start, const end = if (mode == .collapse)
+            .{ actions.move(.line_start), actions.move(.line_end) }
+        else
+            .{ actions.select(.line_start), actions.select(.line_end) };
+        if (action == start) {
+            moveToPlace(state, model, bytes, rows.rowStart(from), mode);
+            return true;
+        }
+        if (action == end) {
+            moveToPlace(state, model, bytes, rows.rowEnd(from), mode);
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Moves the caret to the place `to` of the text the field of `state` shows, and
+/// in an area, to the row of that place.
+fn moveToPlace(state: *const State, model: *Model, bytes: []const u8, to: Rows.Place, mode: Model.Mode) void {
+    model.moveTo(bytes, state.authorOffset(to.offset), mode);
+    if (state.lines) |area| area.is_upstream = to.affinity == .upstream;
 }
 
 /// Starts the caret of the field with `key` blinking again from now, shown,
@@ -776,9 +1109,14 @@ fn repaintMark(core: *Core, state: *const State, node: u32, color: Color) void {
 /// placed, from the field's top-left corner. Only the focused field's
 /// caret counts.
 fn reportCaret(core: *Core, key: Tape.Key, state: *const State) void {
-    const rects = core.views.items(.tape)[state.view].nodes.items(.rect);
+    const tape = &core.views.items(.tape)[state.view];
+    const rects = tape.nodes.items(.rect);
     const box = rects[state.box];
-    const shown = rects[state.caret];
+    var shown = rects[state.caret];
+    // An area's rows scroll inside its box, and its caret with them.
+    if (state.lines != null) {
+        if (tape.clipOf(state.area)) |clip| shown.y -= tape.clips.items[clip].placed(core.scene.scale).y;
+    }
     TextInput.reportCaret(core, state.view, key, .{ .x = shown.x - box.x, .y = shown.y - box.y, .w = shown.w, .h = shown.h });
 }
 
@@ -804,7 +1142,7 @@ fn copyPrimary(ui: *Ui, model: *const Model, bytes: []const u8) void {
 
 /// Runs the command `action` names, if it is one of `actions` or a command
 /// of the clipboard.
-fn run(ui: *Ui, model: *Model, options: Options, action: input.Action) Result {
+fn run(ui: *Ui, model: *Model, options: Options, action: input.Action, lines: Lines) Result {
     const list = options.text;
     inline for (@typeInfo(Model.Motion).@"enum".field_names) |name| {
         const motion = @field(Model.Motion, name);
@@ -821,6 +1159,7 @@ fn run(ui: *Ui, model: *Model, options: Options, action: input.Action) Result {
     switch (action) {
         actions.select_all => model.selectAll(list.items),
         actions.submit => return .{ .submitted = true },
+        actions.break_line => if (lines == .kept) return .{ .changed = insert(ui, model, options, "\n") },
         input.actions.copy, input.actions.cut => {
             const selected = model.selected(list.items);
             if (selected.len == 0) return .{};
@@ -860,15 +1199,24 @@ fn moveVisually(state: *const State, model: *Model, bytes: []const u8, action: i
         .right
     else
         return false;
-    const edges = state.edges.items;
+    // An area moves among the places of the row its caret is drawn on.
+    const edges = if (state.lines) |area| row: {
+        if (area.rows.count() == 0) return false;
+        break :row area.rows.edgesOf(area.rows.rowOf(.{ .offset = @intCast(state.caret_offset) }));
+    } else state.edges.items;
     if (!state.is_rtl and caret.isLeftToRight(edges)) return false;
     const selected = model.selection(bytes);
+    const toward_end = (side == .right) != state.is_rtl;
     if (selected.len() != 0) {
-        const toward_end = (side == .right) != state.is_rtl;
         model.moveTo(bytes, if (toward_end) selected.end else selected.start, .collapse);
         return true;
     }
-    const target = caret.visualNeighbor(edges, state.caret_offset, side) orelse return true;
+    const target = caret.visualNeighbor(edges, state.caret_offset, side) orelse {
+        // Past the end of a row of an area lies the row before it or
+        // after it, in the order of the text.
+        if (state.lines != null) model.move(bytes, if (toward_end) .forward else .backward, .collapse);
+        return true;
+    };
     model.moveTo(bytes, state.authorOffset(target), .collapse);
     return true;
 }
@@ -898,13 +1246,23 @@ fn insert(ui: *Ui, model: *Model, options: Options, bytes: []const u8) bool {
     return bytes.len != 0 or replaced != 0;
 }
 
+/// What a field does with the line breaks of text that arrives.
+const Lines = enum {
+    /// A field of one line drops them, so the lines join.
+    joined,
+    /// An area keeps each as one line feed.
+    kept,
+};
+
 /// Replaces the selection with the code points of `arrived` that a line of
 /// text shows, and returns whether the text changed. A key such as Tab or
 /// ctrl with a letter commits a control character, and a line ends at a
 /// line terminator, so a field drops both, as HTML's text input strips the
-/// line breaks of a paste. The first run of shown code points replaces the
-/// selection, even when it is empty, and each later run goes in after it.
-fn insertPrintable(ui: *Ui, model: *Model, options: Options, arrived: []const u8) bool {
+/// line breaks of a paste. An area keeps each line terminator as one line
+/// feed, as HTML's `textarea` does those of a paste. The first run of shown
+/// code points replaces the selection, even when it is empty, and each
+/// later run goes in after it.
+fn insertPrintable(ui: *Ui, model: *Model, options: Options, arrived: []const u8, lines: Lines) bool {
     var changed = false;
     var rest = arrived;
     var is_first = true;
@@ -918,7 +1276,16 @@ fn insertPrintable(ui: *Ui, model: *Model, options: Options, arrived: []const u8
         if (len != 0 or is_first) changed = insert(ui, model, options, rest[0..len]) or changed;
         if (ui.err != null) return changed;
         rest = rest[len..];
-        while (rest.len > 0 and !isShown(utf8.decodeFirst(rest).value)) rest = rest[utf8.decodeFirst(rest).len..];
+        while (rest.len > 0 and !isShown(utf8.decodeFirst(rest).value)) {
+            const terminator = Model.terminatorLength(rest);
+            if (lines == .kept and terminator != 0) {
+                changed = insert(ui, model, options, "\n") or changed;
+                if (ui.err != null) return changed;
+                rest = rest[terminator..];
+            } else {
+                rest = rest[utf8.decodeFirst(rest).len..];
+            }
+        }
     }
     return changed;
 }
@@ -935,20 +1302,19 @@ fn isShown(code_point: u21) bool {
 /// What a click of the left button on the field with `key` does: one puts
 /// the caret at the boundary nearest the pointer, a double click selects
 /// the word under it, and a triple click or more selects its line, with
-/// the caret at the end.
+/// the caret at the end. In an area that line is the text between two line
+/// breaks, on however many rows it is drawn.
 fn clickAt(core: *const Core, key: Tape.Key, state: *const State, model: *Model, bytes: []const u8, click: Pointer.Click) void {
     if (click.button != .left) return;
-    const x = textX(core, key, state, click.position) orelse return;
-    const edges = state.edges.items;
     switch (click.count) {
-        0, 1 => model.moveTo(bytes, state.authorOffset(caret.nearest(edges, x)), .collapse),
+        0, 1 => moveToPlace(state, model, bytes, placeUnder(core, key, state, click.position) orelse return, .collapse),
         2 => {
-            const range = wordAround(bytes, state.authorOffset(caret.clusterAt(edges, x)));
+            const range = wordAround(bytes, state.authorOffset(clusterUnder(core, key, state, click.position) orelse return));
             model.moveTo(bytes, range.start, .collapse);
             model.moveTo(bytes, range.end, .extend);
         },
         else => {
-            model.moveTo(bytes, state.authorOffset(caret.clusterAt(edges, x)), .collapse);
+            model.moveTo(bytes, state.authorOffset(clusterUnder(core, key, state, click.position) orelse return), .collapse);
             model.move(bytes, .line_start, .collapse);
             model.move(bytes, .line_end, .extend);
         },
@@ -961,13 +1327,46 @@ fn clickAt(core: *const Core, key: Tape.Key, state: *const State, model: *Model,
 /// it selected.
 fn dragAt(core: *const Core, key: Tape.Key, state: *const State, model: *Model, bytes: []const u8, drag: Pointer.Drag) void {
     if (drag.button != .left or drag.phase == .cancel) return;
-    const edges = state.edges.items;
-    if (drag.phase == .start) {
-        const from = textX(core, key, state, drag.start) orelse return;
-        model.moveTo(bytes, state.authorOffset(caret.nearest(edges, from)), .collapse);
+    if (drag.phase == .start) moveToPlace(state, model, bytes, placeUnder(core, key, state, drag.start) orelse return, .collapse);
+    moveToPlace(state, model, bytes, placeUnder(core, key, state, drag.position) orelse return, .extend);
+}
+
+/// The place of the text the field with `key` shows that is nearest the
+/// window's point `pointer`. Null when the field's view has not laid it
+/// out since the field was declared.
+fn placeUnder(core: *const Core, key: Tape.Key, state: *const State, pointer: Point) ?Rows.Place {
+    if (state.lines) |area| {
+        const at = rowsPoint(core, key, state, pointer) orelse return null;
+        return area.rows.nearest(at.x, at.y);
     }
-    const to = textX(core, key, state, drag.position) orelse return;
-    model.moveTo(bytes, state.authorOffset(caret.nearest(edges, to)), .extend);
+    return .{ .offset = caret.nearest(state.edges.items, textX(core, key, state, pointer) orelse return null) };
+}
+
+/// The offset in the text the field with `key` shows where the grapheme
+/// cluster under the window's point `pointer` starts, or null as
+/// `placeUnder` gives it.
+fn clusterUnder(core: *const Core, key: Tape.Key, state: *const State, pointer: Point) ?u32 {
+    if (state.lines) |area| {
+        const at = rowsPoint(core, key, state, pointer) orelse return null;
+        return area.rows.clusterAt(at.x, at.y);
+    }
+    return caret.clusterAt(state.edges.items, textX(core, key, state, pointer) orelse return null);
+}
+
+/// Where the window's point `pointer` is among the rows of the area with
+/// `key`, from the left of the rows and the top of the first, as the area
+/// was last laid out and scrolled. Null when the area's view has not laid
+/// it out since the area was declared.
+fn rowsPoint(core: *const Core, key: Tape.Key, state: *const State, pointer: Point) ?Point {
+    const views = core.views.slice();
+    if (!isDeclared(core, views, key, state) or views.items(.dirty)[state.view].layout) return null;
+    const tape = &views.items(.tape)[state.view];
+    const origin = viewOrigin(core, state.view);
+    // The scroll containers around the text, of which the area's own box
+    // is the innermost, moved it this far.
+    const moved = hit.shift(tape, state.text, core.scene.scale);
+    const rows = tape.nodes.items(.rect)[state.text];
+    return .{ .x = ((pointer.x - origin.x) + moved.x) - rows.x, .y = ((pointer.y - origin.y) + moved.y) - rows.y };
 }
 
 /// The run of grapheme clusters of one kind, as `edit.word` tells them
@@ -1028,7 +1427,7 @@ fn viewOrigin(core: *const Core, index: u32) Point {
 
 /// Whether the field with `key` is what its view declared when it last
 /// rendered, and that view is still mounted.
-fn isDeclared(core: *const Core, views: Rows.Slice, key: Tape.Key, state: *const State) bool {
+fn isDeclared(core: *const Core, views: ViewRows.Slice, key: Tape.Key, state: *const State) bool {
     if (state.view >= views.len) return false;
     if (core.by_key.get(state.view_key) != state.view) return false;
     if (views.items(.renders)[state.view] != state.renders) return false;
@@ -1064,7 +1463,11 @@ noinline fn placeAll(core: *Core, system: anytype) @TypeOf(system.*).Error!void 
             continue;
         }
         if (!views.items(.dirty)[state.view].paint) continue;
-        try placeOne(core, system, states.keys()[i], state);
+        if (state.lines) |area| {
+            try placeArea(core, system, states.keys()[i], state, area);
+        } else {
+            try placeOne(core, system, states.keys()[i], state);
+        }
     }
 }
 
@@ -1143,6 +1546,263 @@ fn placeOne(core: *Core, system: anytype, key: Tape.Key, state: *State) @TypeOf(
     underline.h = underline_width;
     rects[state.underline] = underline;
     reportCaret(core, key, state);
+}
+
+/// `placeOne` for a field of several lines: fills the rows of the area of
+/// `state` from its shaped line, cut as paint cuts it, puts the caret, the
+/// selection and the underline on their rows, and scrolls the rows the
+/// least that shows a caret that moved.
+fn placeArea(core: *Core, system: anytype, key: Tape.Key, state: *State, area: *Area) @TypeOf(system.*).Error!void {
+    const gpa = core.gpa;
+    const tape = &core.views.items(.tape)[state.view];
+    const scale = core.scene.scale;
+    const nodes = tape.nodes.slice();
+    const payload = nodes.items(.payload)[state.text];
+    if (core.styles) |styles| try followSheet(core, styles, tape, payload, state);
+    const rects = nodes.items(.rect);
+    const box = rects[state.area];
+    const block = &rects[state.text];
+
+    // The line, with its rows cut by the rule `paint` of text/element.zig
+    // asks them by, so that the rows here are the rows drawn and paint
+    // finds them cut.
+    _ = try text_element.measure(system, gpa, tape, payload, scale, core.frame, block.w);
+    const shaped = tape.texts.items[payload];
+    const line = system.lines.at(shaped.line);
+    const is_whole = shaped.max_lines == null and shaped.has_content and block.w >= shaped.content.w;
+    const rule: wrap.Cut = if (is_whole) .{ .wrap = false } else .{
+        .wrap = shaped.wrap.isWrapping(),
+        .max_rows = shaped.max_lines orelse wrap.Cut.unlimited,
+        .ellipsis = shaped.overflow == .ellipsis and line.ellipsis_width != null,
+    };
+    line.cut(if (rule.isWidthBound()) block.w * scale else null, rule);
+    state.is_rtl = line.isRightToLeft();
+
+    // Rows that read right to left end at the right of the area.
+    const width = line.wrapped.w / scale;
+    if (state.is_rtl) block.x = snap((box.x + box.w) - width, scale);
+    const origin: Point = .{ .x = block.x, .y = block.y };
+    var marks: SelectionMarks = .{ .left = box.x - origin.x, .right = (box.x + box.w) - origin.x };
+    try fillRows(gpa, state, area, line, scale, &marks);
+    const rows = &area.rows;
+
+    const at = area.placeOf(state.caret_offset);
+    const row_index = rows.rowOf(at);
+    const row = rows.rows.items[row_index];
+    const caret_x = rows.xOf(at);
+    state.caret_x = caret_x;
+    // A caret as tall as the font's ascent and descent, centred in its
+    // row, as `placeOne` centres it in the one line.
+    const metrics = try system.fontMetrics(gpa, shaped.font, shaped.size * scale);
+    const font_height = @round(metrics.ascent) + @round(metrics.descent);
+    const half = ((row.height * scale) - font_height) / 2;
+    const caret_width = state.caret_width;
+    const caret_left = @max(@min(snap(origin.x + caret_x, scale), (box.x + box.w) - caret_width), box.x);
+    rects[state.caret] = .{ .x = caret_left, .y = (origin.y + row.top) + (@round(half) / scale), .w = caret_width, .h = font_height / scale };
+
+    for (0..state.selection_slots) |k| {
+        const node = state.selection + k;
+        if (k >= marks.len) {
+            rects[node] = .{ .x = origin.x, .y = origin.y + row.top, .w = 0, .h = row.height };
+            continue;
+        }
+        const mark = marks.rects[k];
+        const left = snap(origin.x + mark.x, scale);
+        const right = snap(origin.x + mark.x + mark.w, scale);
+        rects[node] = .{ .x = left, .y = origin.y + mark.y, .w = right - left, .h = mark.h };
+    }
+
+    // What an input method composes is underlined on the caret's row.
+    const edges = rows.edgesOf(row_index);
+    const composed: Model.Range = .{
+        .start = std.math.clamp(state.composed.start, row.start, row.end),
+        .end = std.math.clamp(state.composed.end, row.start, row.end),
+    };
+    const row_rect: geometry.Rect = .{ .x = origin.x, .y = origin.y + row.top, .w = width, .h = row.height };
+    var underline = rectOver(edges, composed, origin.x, row_rect, scale);
+    underline.y = (row_rect.y + row_rect.h) - underline_width;
+    underline.h = underline_width;
+    rects[state.underline] = underline;
+
+    if (tape.clipOf(state.area)) |clip_index| {
+        const clip = &tape.clips.items[clip_index];
+        var scrolled = clip.offset.y;
+        const revealed: Area.Revealed = .{ .offset = state.caret_offset, .len = line.text.len, .is_upstream = area.is_upstream };
+        if (area.revealed == null or !std.meta.eql(area.revealed.?, revealed)) {
+            area.revealed = revealed;
+            if (row.top < scrolled) scrolled = row.top;
+            if (row.top + row.height > scrolled + box.h) scrolled = (row.top + row.height) - box.h;
+        }
+        clip.offset.y = snap(std.math.clamp(scrolled, 0, @max(block.h - box.h, 0)), scale);
+    }
+    reportCaret(core, key, state);
+}
+
+/// The rectangles a selection of an area paints, from the left of its rows
+/// and the top of the first: the stretches it covers of the first and of
+/// the last row it touches, and one block over the rows between them. A
+/// row whose end the selection goes past is covered up to the edge of the
+/// area on the side its text ends at, so that a selected line break shows,
+/// and an empty row too.
+const SelectionMarks = struct {
+    /// The edges of the area, from the left of the rows.
+    left: f32,
+    right: f32,
+    rects: [2 * max_selection_spans + 1]geometry.Rect = undefined,
+    len: usize = 0,
+    /// The block over rows covered whole, when it is the last rectangle.
+    block: ?usize = null,
+
+    fn add(marks: *SelectionMarks, rect: geometry.Rect) void {
+        marks.block = null;
+        if (marks.len == marks.rects.len) return;
+        marks.rects[marks.len] = rect;
+        marks.len += 1;
+    }
+
+    /// Covers a row whole, which joins the rows covered whole above it.
+    fn addWhole(marks: *SelectionMarks, row: Rows.Row) void {
+        if (marks.block) |index| {
+            marks.rects[index].h = (row.top + row.height) - marks.rects[index].y;
+            return;
+        }
+        marks.add(.{ .x = marks.left, .y = row.top, .w = marks.right - marks.left, .h = row.height });
+        if (marks.len != 0) marks.block = marks.len - 1;
+    }
+};
+
+/// Fills the rows of `area` from `line`, whose rows are cut, each with the
+/// places a caret can stand on it in logical pixels, and notes in `marks`
+/// what the selection of `state` covers of each. A placeholder gives one
+/// row with one place, where its first row starts.
+fn fillRows(gpa: Allocator, state: *State, area: *Area, line: *const LineCache.Line, scale: f32, marks: *SelectionMarks) Allocator.Error!void {
+    const rows = &area.rows;
+    rows.clearRetainingCapacity();
+    const bytes = line.text;
+    const cut = line.rowSlice();
+    const is_rtl = line.isRightToLeft();
+    const width = line.wrapped.w / scale;
+    if (state.is_placeholder or cut.len == 0) {
+        const height = (if (cut.len > 1) line.rowTop(1) else line.wrapped.h) / scale;
+        try rows.append(gpa, .{ .start = 0, .end = 0, .is_wrapped = false, .top = 0, .height = height }, &.{.{ .offset = 0, .x = if (is_rtl) width else 0 }});
+        return;
+    }
+    const selected = state.selected;
+    var segment: Segment = .at(bytes, 0);
+    var mandatory = nextMandatory(line.breaks, 0);
+    var starts_segment = true;
+    for (cut, 0..) |row, index| {
+        // A row that starts no segment starts where wrapping cut the one
+        // before it, at a glyph, in a segment whose glyphs are in the order
+        // of the text: text/wrap.zig cuts no other.
+        const start: u32 = if (starts_segment or row.first >= line.glyphs.len) segment.start else line.glyphs[row.first].cluster;
+        const ends_segment = mandatory >= line.breaks.len or row.end >= line.glyphs.len or row.end == line.breaks[mandatory].glyph;
+        const end: u32 = @max(start, if (ends_segment) segment.end else line.glyphs[row.end].cluster);
+        const top = line.rowTop(index) / scale;
+        const bottom = (if (index + 1 < cut.len) line.rowTop(index + 1) else line.wrapped.h) / scale;
+
+        try placeGlyphs(gpa, area, line, row, start);
+        const levels: []const bidi.Level = if (line.levels.len == 0) &.{} else line.levels[row.first..row.end];
+        try caret.edges(gpa, area.glyphs.items, levels, line.base_level, bytes[start..end], &state.clusters, &area.edges);
+        for (area.edges.items) |*edge| {
+            edge.x /= scale;
+            edge.offset += start;
+        }
+        for (state.clusters.items) |*cluster| {
+            cluster.left /= scale;
+            cluster.right /= scale;
+        }
+        // A row with no glyph starts where its rows do.
+        if (row.first == row.end and is_rtl) area.edges.items[0].x = width;
+        const kept: Rows.Row = .{ .start = start, .end = end, .is_wrapped = !ends_segment, .top = top, .height = bottom - top };
+        try rows.append(gpa, kept, area.edges.items);
+        try markSelection(gpa, state, bytes[start..end], area.edges.items, kept, selected, is_rtl, marks);
+
+        starts_segment = ends_segment;
+        if (ends_segment) {
+            segment = .at(bytes, segment.next orelse @intCast(bytes.len));
+            mandatory = nextMandatory(line.breaks, mandatory + 1);
+        }
+    }
+}
+
+/// Notes in `marks` what the part `selected` of the text covers of `row`,
+/// whose bytes are `bytes`, whose places are `edges`, and whose shaped
+/// clusters `state.clusters` holds, as `caret.edges` left them.
+fn markSelection(gpa: Allocator, state: *State, bytes: []const u8, edges: []const caret.Edge, row: Rows.Row, selected: Model.Range, is_rtl: bool, marks: *SelectionMarks) Allocator.Error!void {
+    if (selected.len() == 0) return;
+    // The selection goes on past the row's end, over its line break or to
+    // the row that wrapping cut it from.
+    const goes_on = selected.end > row.end and (if (row.is_wrapped) selected.start < row.end else selected.start <= row.end);
+    if (!goes_on and !(selected.start < row.end and selected.end > row.start)) return;
+    if (goes_on and selected.start <= row.start) return marks.addWhole(row);
+
+    const from = @max(selected.start, row.start) - row.start;
+    const to = @min(selected.end, row.end) - row.start;
+    try caret.spans(gpa, state.clusters.items, bytes, from, to, &state.spans);
+    const spans = state.spans.items;
+    if (goes_on) {
+        // Up to the edge of the area, from where the row's text ends.
+        const row_end = caret.xOf(edges, row.end);
+        if (spans.len == 0) {
+            const tail: caret.Span = if (is_rtl) .{ .left = marks.left, .right = row_end } else .{ .left = row_end, .right = marks.right };
+            return marks.add(.{ .x = tail.left, .y = row.top, .w = tail.right - tail.left, .h = row.height });
+        }
+        if (is_rtl) spans[0].left = marks.left else spans[spans.len - 1].right = marks.right;
+    }
+    for (spans) |span| marks.add(.{ .x = span.left, .y = row.top, .w = span.right - span.left, .h = row.height });
+}
+
+/// Fills `area.glyphs` with the glyphs of `row` of `line`, each where it
+/// stands from the left of the rows, in device pixels, and with its cluster
+/// counted from `start`, the offset where the row's bytes start, as
+/// `caret.edges` reads the glyphs of a text of its own.
+fn placeGlyphs(gpa: Allocator, area: *Area, line: *const LineCache.Line, row: wrap.Row, start: u32) Allocator.Error!void {
+    const glyphs = line.glyphs[row.first..row.end];
+    try area.glyphs.resize(gpa, glyphs.len);
+    @memcpy(area.glyphs.items, glyphs);
+    if (line.levels.len == 0) {
+        for (area.glyphs.items) |*glyph| {
+            glyph.x -= row.x;
+            glyph.cluster -|= start;
+        }
+        return;
+    }
+    try area.levels.resize(gpa, glyphs.len);
+    try area.xs.resize(gpa, glyphs.len);
+    try area.advances.resize(gpa, glyphs.len);
+    line.placeRow(row, 0, area.levels.items, area.xs.items, area.advances.items);
+    for (area.glyphs.items, area.xs.items) |*glyph, x| {
+        glyph.x = x;
+        glyph.cluster -|= start;
+    }
+}
+
+/// The stretch of a text between two line terminators, as
+/// `wrap.SegmentIterator` cuts the text a line is shaped from.
+const Segment = struct {
+    start: u32,
+    /// Where its content ends, before the terminator.
+    end: u32,
+    /// Where the next one starts, or null after the last.
+    next: ?u32,
+
+    fn at(bytes: []const u8, start: u32) Segment {
+        var end: usize = start;
+        while (end < bytes.len) : (end += 1) {
+            const terminator = Model.terminatorLength(bytes[end..]);
+            if (terminator != 0) return .{ .start = start, .end = @intCast(end), .next = @intCast(end + terminator) };
+        }
+        return .{ .start = start, .end = @intCast(bytes.len), .next = null };
+    }
+};
+
+/// The first break of `breaks` at `from` or after it at which a row must
+/// end, or their count when none is left.
+fn nextMandatory(breaks: []const wrap.Break, from: usize) usize {
+    var index = from;
+    while (index < breaks.len and !breaks[index].mandatory) index += 1;
+    return index;
 }
 
 /// Gives the placeholder of the field of `state` the color a sheet's
@@ -2362,4 +3022,494 @@ test "a sheet's caret-color and accent-color paint the caret and the selection, 
     try testing.expect(try quadOf(window, .{ .r = 0x1c, .g = 0x71, .b = 0xd8, .a = selection_alpha }) != null);
     try window.key("right");
     try testing.expect(try quadOf(window, .rgb(0x00ff00)) != null);
+}
+
+/// The keymap of the tests of an area: a chat's, which sends on Enter.
+const chat_keymap = input.default_keymap ++ keymap ++ area_keymap ++ enter_sends;
+
+/// A page with a view that never changes above a view that holds an area
+/// 200 wide, from one row to three, with rows 20 apart. The area's text
+/// starts at x 19, each character of the testing text stack is 7 wide, and
+/// a row holds 26 of them.
+const Chat = struct {
+    pub const Props = struct { log: *Log };
+
+    pub fn render(_: *Chat, ui: *Ui, props: Props) !void {
+        props.log.form_runs += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10), .gap = 4 });
+        defer ui.close(page);
+        _ = ui.mount(Composer, .{ .log = props.log }, .{ .id = .named("composer") });
+        _ = ui.mount(Form.Sibling, .{ .log = props.log }, .{ .id = .named("sibling") });
+    }
+
+    const Composer = struct {
+        pub const Props = struct { log: *Log };
+
+        pub fn render(_: *Composer, ui: *Ui, props: Composer.Props) !void {
+            const log = props.log;
+            log.clicks += 1;
+            const result = ui.textArea(.named("message"), &log.model, .{
+                .text = &log.text,
+                .gpa = log.gpa,
+                .placeholder = "Message",
+                .width = .{ .fixed = 200 },
+                .rows = .{ .least = 1, .most = 3 },
+            });
+            if (result.changed) log.changes += 1;
+            if (result.submitted) log.submits += 1;
+        }
+    };
+};
+
+const message: Harness.Target = .{ .id = .named("message") };
+/// How far apart the rows of the area of `Chat` are, and how many
+/// characters one holds.
+const row_height = 20;
+const row_columns = 26;
+
+fn openChat(harness: *Harness, log: *Log) !*Harness.Driver {
+    return harness.openWindow(Chat, .{ .log = log }, .{ .size = .{ .w = 400, .h = 300 } });
+}
+
+/// The column and the row the caret of the area of `Chat` is drawn at, on
+/// screen, counted from the first row the area shows.
+fn caretCell(driver: *const Harness.Driver) ![2]f32 {
+    const drawn = (try Marks.of(driver)).caret orelse return error.TestExpectedEqual;
+    const box = (try driver.find(message)).rect;
+    // A caret is as tall as the font, centred in its row.
+    const top = box.y + 7;
+    return .{ (drawn.x - text_x) / 7, @floor((drawn.y - top) / row_height) };
+}
+
+/// How far the rows of the area of `Chat` are scrolled, in logical pixels.
+fn scrolledBy(driver: *const Harness.Driver) !f32 {
+    const core = &driver.window.core;
+    const state = core.text_fields.states.getPtr((try driver.find(message)).key).?;
+    const tape = &core.views.items(.tape)[state.view];
+    return tape.clips.items[tape.clipOf(state.area).?].offset.y;
+}
+
+test "an area keeps the line breaks of typed and pasted text, each as one line feed" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try openChat(&harness, &log);
+
+    try window.click(message);
+    try window.typeText("a\tb\nc\u{7f}");
+    try testing.expectEqualStrings("ab\nc", log.text.items);
+    try testing.expectEqual(4, log.model.caret);
+
+    // A paste brings every kind of line terminator, and each is one line
+    // feed in the text.
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "d\r\ne\rf\u{2028}g\u{2029}\x07h");
+    try testing.expectEqualStrings("ab\ncd\ne\nf\ng\nh", log.text.items);
+    try testing.expectEqual(log.text.items.len, log.model.caret);
+    try window.expectText("ab\ncd\ne\nf\ng\nh");
+
+    // A paste over a selection replaces it.
+    try window.key("ctrl+a");
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "one\ntwo");
+    try testing.expectEqualStrings("one\ntwo", log.text.items);
+    try testing.expectEqual(7, log.model.caret);
+    try testing.expectEqual([2]f32{ 3, 1 }, try caretCell(window));
+}
+
+test "the window's keymap says whether Enter sends an area or breaks its line" {
+    inline for (.{ enter_sends, enter_breaks }, .{ "enter", "ctrl+enter" }, .{ "shift+enter", "enter" }) |bindings, sends, breaks| {
+        var log: Log = .{ .gpa = testing.allocator };
+        defer log.deinit();
+        const bound = input.default_keymap ++ keymap ++ area_keymap ++ bindings;
+        var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &bound });
+        defer harness.deinit();
+        const window = try openChat(&harness, &log);
+
+        try window.click(message);
+        try window.typeText("one");
+        try window.key(breaks);
+        try testing.expectEqualStrings("one\n", log.text.items);
+        try testing.expectEqual(0, log.submits);
+        try testing.expectEqual([2]f32{ 0, 1 }, try caretCell(window));
+        try window.typeText("two");
+        try window.key(sends);
+        try testing.expectEqualStrings("one\ntwo", log.text.items);
+        try testing.expectEqual(1, log.submits);
+    }
+}
+
+test "an area with no binding of Enter neither sends nor breaks the line" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    const bound = input.default_keymap ++ keymap ++ area_keymap;
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &bound });
+    defer harness.deinit();
+    const window = try openChat(&harness, &log);
+
+    try window.click(message);
+    try window.typeText("one");
+    try window.key("enter");
+    try testing.expectEqualStrings("one", log.text.items);
+    try testing.expectEqual(3, log.model.caret);
+    try testing.expectEqual(0, log.submits);
+}
+
+test "an area grows with its rows up to the most, then scrolls to keep the caret in view" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try openChat(&harness, &log);
+
+    // One row, and the border and the padding around it.
+    const empty = (try window.find(message)).rect.h;
+    try testing.expectEqual(row_height + 14, empty);
+    try window.click(message);
+    try window.typeText("one");
+    try testing.expectEqual(empty, (try window.find(message)).rect.h);
+    try window.key("shift+enter");
+    try testing.expectEqual(empty + row_height, (try window.find(message)).rect.h);
+    try window.typeText("two");
+    try window.key("shift+enter");
+    try window.typeText("three");
+    try testing.expectEqual(empty + (2 * row_height), (try window.find(message)).rect.h);
+    try testing.expectEqual(0, try scrolledBy(window));
+    try testing.expectEqual([2]f32{ 5, 2 }, try caretCell(window));
+
+    // A fourth row is past the most: the area stays three rows high, and
+    // the rows scroll one up, so the caret is on the last row shown.
+    try window.key("shift+enter");
+    try window.typeText("four");
+    try testing.expectEqual(empty + (2 * row_height), (try window.find(message)).rect.h);
+    try testing.expectEqual(row_height, try scrolledBy(window));
+    try testing.expectEqual([2]f32{ 4, 2 }, try caretCell(window));
+    try window.expectText("one\ntwo\nthree\nfour");
+
+    // The caret goes back to the first row, and the rows scroll back.
+    try window.key("ctrl+home");
+    try testing.expectEqual(0, try scrolledBy(window));
+    try testing.expectEqual([2]f32{ 0, 0 }, try caretCell(window));
+
+    // Text that goes shrinks the area again.
+    try window.key("ctrl+a");
+    try window.key("backspace");
+    try testing.expectEqual(empty, (try window.find(message)).rect.h);
+    try testing.expectEqual(0, try scrolledBy(window));
+}
+
+test "an area wraps its text to its width, and the caret follows the rows" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try openChat(&harness, &log);
+
+    try window.click(message);
+    // Thirty characters, of which a row holds twenty-six: the last word
+    // goes to a second row, and the space before it hangs at the end of
+    // the first.
+    try window.typeText("aaaa bbbb cccc dddd eeee ffff");
+    try testing.expectEqual(row_height + 14 + row_height, (try window.find(message)).rect.h);
+    try testing.expectEqual([2]f32{ 4, 1 }, try caretCell(window));
+    try window.key("home");
+    try testing.expectEqual(25, log.model.caret);
+    try testing.expectEqual([2]f32{ 0, 1 }, try caretCell(window));
+    // The left arrow crosses the wrap to before the space that hangs.
+    try window.key("left");
+    try testing.expectEqual(24, log.model.caret);
+    try testing.expectEqual([2]f32{ 24, 0 }, try caretCell(window));
+    // End of the first row is the offset the second starts at, drawn at
+    // the end of the first.
+    try window.key("end");
+    try testing.expectEqual(25, log.model.caret);
+    try testing.expectEqual([2]f32{ 25, 0 }, try caretCell(window));
+    // Home from there is the start of the first row, not of the second.
+    try window.key("home");
+    try testing.expectEqual(0, log.model.caret);
+    try window.key("down");
+    try testing.expectEqual(25, log.model.caret);
+    try testing.expectEqual([2]f32{ 0, 1 }, try caretCell(window));
+    try window.key("end");
+    try testing.expectEqual(29, log.model.caret);
+    try window.key("shift+home");
+    try testing.expectEqual(25, log.model.caret);
+    try testing.expectEqual(29, log.model.anchor);
+}
+
+test "up and down move the caret by drawn rows and keep its column across a short row" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try openChat(&harness, &log);
+
+    try window.click(message);
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "a long first row\nab\n\na long last row");
+    // From the eleventh column of the first row.
+    try window.key("ctrl+home");
+    for (0..11) |_| try window.key("right");
+    try testing.expectEqual(11, log.model.caret);
+    const moves = [_]struct { []const u8, usize }{
+        .{ "down", 19 },
+        .{ "down", 20 },
+        .{ "down", 32 },
+        // Down from the last row is the end of the text.
+        .{ "down", 36 },
+        // The column is still the eleventh, which the last row's end is
+        // past.
+        .{ "up", 20 },
+        .{ "up", 19 },
+        .{ "up", 11 },
+        // Up from the first row is the start of the text.
+        .{ "up", 0 },
+        .{ "up", 0 },
+    };
+    inline for (moves) |step| {
+        try window.key(step[0]);
+        try testing.expectEqual(step[1], log.model.caret);
+        try testing.expectEqual(step[1], log.model.anchor);
+    }
+    // A move that is not up or down starts the column over.
+    try window.key("right");
+    try window.key("down");
+    try testing.expectEqual(18, log.model.caret);
+    try window.key("down");
+    try testing.expectEqual(20, log.model.caret);
+    try window.key("down");
+    try testing.expectEqual(22, log.model.caret);
+}
+
+test "a selection across the lines of an area paints each row it covers" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try openChat(&harness, &log);
+    const look: Look = .{};
+
+    try window.click(message);
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "one\ntwo\nthree\nfour");
+    try window.key("ctrl+home");
+    try window.key("right");
+    try window.key("shift+down");
+    try window.key("shift+down");
+    try window.key("shift+right");
+    try testing.expectEqual(1, log.model.anchor);
+    try testing.expectEqual(10, log.model.caret);
+    try testing.expectEqualStrings("ne\ntwo\nth", window.takeCopy(.primary).?);
+
+    // The first row from the anchor to the edge of the area, the second
+    // whole, and the third up to the caret.
+    const box = (try window.find(message)).rect;
+    const right = (box.x + box.w) - 9;
+    const drawn = try quadsOf(window, look.selection);
+    defer testing.allocator.free(drawn);
+    try testing.expectEqual(3, drawn.len);
+    std.sort.insertion(Rect, drawn, {}, struct {
+        fn lessThan(_: void, a: Rect, b: Rect) bool {
+            return a.y < b.y;
+        }
+    }.lessThan);
+    const top = box.y + 7;
+    try testing.expectEqual(Rect{ .x = text_x + 7, .y = top, .w = right - (text_x + 7), .h = row_height }, drawn[0]);
+    try testing.expectEqual(Rect{ .x = text_x, .y = top + row_height, .w = right - text_x, .h = row_height }, drawn[1]);
+    try testing.expectEqual(Rect{ .x = text_x, .y = top + (2 * row_height), .w = 2 * 7, .h = row_height }, drawn[2]);
+    // The caret hides while text is selected.
+    try testing.expectEqual(null, (try Marks.of(window)).caret);
+
+    // Deleting the selection joins the lines.
+    try window.key("backspace");
+    try testing.expectEqualStrings("oree\nfour", log.text.items);
+    try testing.expectEqual(1, log.model.caret);
+
+    // The whole text: its rows are one block, and the last row to its end.
+    try window.key("ctrl+a");
+    const all = try quadsOf(window, look.selection);
+    defer testing.allocator.free(all);
+    try testing.expectEqual(2, all.len);
+}
+
+test "a click, a drag and a triple click find their place among the rows of an area" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try openChat(&harness, &log);
+
+    try window.click(message);
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "first\naaaa bbbb cccc dddd eeee ffff\nlast");
+    // Four rows in an area of three: the caret is at the end, so the rows
+    // are scrolled one up, and the first row shown is the second.
+    try testing.expectEqual(row_height, try scrolledBy(window));
+    // The column and the row shown that a click is on, the offset it
+    // finds, and the column the caret is drawn at.
+    const cells = [_]struct { f32, f32, usize, f32 }{
+        // The third character of "aaaa", on the first row shown.
+        .{ 2, 0, 8, 2 },
+        // Past the end of that row, which wrapping cut: its end.
+        .{ 26, 0, 31, row_columns - 1 },
+        // The row "ffff", which starts where that one ended.
+        .{ 0, 1, 31, 0 },
+        .{ 3, 1, 34, 3 },
+        // Past the end of "last".
+        .{ 20, 2, 40, 4 },
+    };
+    for (cells) |cell| {
+        try harness.advance(.fromSeconds(1));
+        try window.clickAt(message, .{ .x = 9 + (cell[0] * 7) + 1, .y = 7 + (cell[1] * row_height) + 10 });
+        try testing.expectEqual(cell[2], log.model.caret);
+        try testing.expectEqual(cell[2], log.model.anchor);
+        try testing.expectEqual([2]f32{ cell[3], cell[1] }, try caretCell(window));
+    }
+
+    // A drag from the first row shown down to the last selects across them.
+    try harness.advance(.fromSeconds(1));
+    try window.dragAt(message, .{ .x = 9 + (2 * 7) + 1, .y = 17 }, .{ .x = 7, .y = 2 * row_height }, 4);
+    try testing.expectEqual(8, log.model.anchor);
+    try testing.expectEqual(39, log.model.caret);
+
+    // A double click takes the word, and a triple click the line between
+    // two line breaks, on both of its rows.
+    try harness.advance(.fromSeconds(1));
+    const on_ffff: Point = .{ .x = 9 + (2 * 7), .y = 7 + row_height + 10 };
+    try window.clickAt(message, on_ffff);
+    try window.clickAt(message, on_ffff);
+    try testing.expectEqual(31, log.model.anchor);
+    try testing.expectEqual(35, log.model.caret);
+    try window.clickAt(message, on_ffff);
+    try testing.expectEqual(6, log.model.anchor);
+    try testing.expectEqual(35, log.model.caret);
+}
+
+test "a wheel scrolls the rows of an area and runs no body" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try openChat(&harness, &log);
+
+    try window.click(message);
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "1\n2\n3\n4\n5\n6");
+    try testing.expectEqual(3 * row_height, try scrolledBy(window));
+    const runs = log.clicks;
+    try window.scroll(message, .{ .x = 0, .y = -2 * row_height });
+    try testing.expectEqual(row_height, try scrolledBy(window));
+    try testing.expectEqual(runs, log.clicks);
+    try testing.expectEqual(0, window.lastFrame().stats.views_rendered);
+    // The caret went with its row, below the area, which clips it, and a
+    // click finds the row that came into view under the pointer.
+    const box = (try window.find(message)).rect;
+    try testing.expect((try Marks.of(window)).caret.?.y > box.y + box.h);
+    try harness.advance(.fromSeconds(1));
+    try window.clickAt(message, .{ .x = 9 + 30, .y = 7 + 10 });
+    try testing.expectEqual(3, log.model.caret);
+    try testing.expectEqual(row_height, try scrolledBy(window));
+    // A caret that moves comes back into view.
+    try window.key("ctrl+end");
+    try testing.expectEqual(3 * row_height, try scrolledBy(window));
+}
+
+test "what an input method composes in an area shows on the caret's row, and it hears where the caret is" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try openChat(&harness, &log);
+
+    try window.click(message);
+    try window.typeText("one");
+    try window.key("shift+enter");
+    try window.typeText("ab");
+    try window.key("left");
+    try window.act(&.{.{ .preedit = .{ .text = "xyz" } }});
+    try testing.expectEqualStrings("one\nab", log.text.items);
+    try window.expectText("one\naxyzb");
+    const box = (try window.find(message)).rect;
+    const marks: Marks = try .of(window);
+    try testing.expectEqual(text_x + 7, marks.underline.?.x);
+    try testing.expectEqual(3 * 7, marks.underline.?.w);
+    try testing.expectEqual(box.y + 7 + (2 * row_height) - 1, marks.underline.?.y);
+
+    try window.act(&.{.{ .commit = "XY" }});
+    try testing.expectEqualStrings("one\naXYb", log.text.items);
+    try testing.expectEqual([2]f32{ 3, 1 }, try caretCell(window));
+    const heard = window.window.core.text_input.textInput().?.caret;
+    const drawn = (try Marks.of(window)).caret.?;
+    try testing.expectEqual(drawn, heard);
+
+    // Rows that scroll take the caret the input method hears with them.
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "\n3\n4\n5");
+    try testing.expectEqual(2 * row_height, try scrolledBy(window));
+    try testing.expectEqual((try Marks.of(window)).caret.?, window.window.core.text_input.textInput().?.caret);
+}
+
+test "typing in an area runs and lays out the views on its path, and no view beside them" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try openChat(&harness, &log);
+
+    try window.click(message);
+    try window.typeText("a");
+    const sibling_runs = log.sibling_runs;
+    // The event runs the page and the composer, as any event runs the
+    // views from the root to its target, and each lays out its own
+    // elements: the page's three and the six of the area. The view beside
+    // the composer is a leaf of the page, which neither runs nor lays out.
+    try window.typeText("b");
+    var frame = window.lastFrame().stats;
+    try testing.expectEqual(2, frame.views_rendered);
+    try testing.expectEqual(2, frame.layouts);
+    try testing.expectEqual(9, frame.elements_laid_out);
+    try testing.expectEqual(sibling_runs, log.sibling_runs);
+
+    // A new row makes the area higher and moves the view below it, which
+    // still neither runs nor lays out.
+    const below = (try window.find(.{ .id = .named("sibling") })).rect.y;
+    try window.key("shift+enter");
+    frame = window.lastFrame().stats;
+    try testing.expectEqual(below + row_height, (try window.find(.{ .id = .named("sibling") })).rect.y);
+    try testing.expectEqual(2, frame.views_rendered);
+    try testing.expectEqual(2, frame.layouts);
+    try testing.expectEqual(9, frame.elements_laid_out);
+    try testing.expectEqual(sibling_runs, log.sibling_runs);
+}
+
+test "a warm frame of a window with an area allocates nothing" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try openChat(&harness, &log);
+
+    try window.click(message);
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "one\naaaa bbbb cccc dddd eeee ffff\nthree");
+    // Every move renders the area's view, places its rows again and paints.
+    inline for (.{ "ctrl+home", "down", "shift+down", "up", "end", "ctrl+end", "ctrl+home", "down", "shift+down", "up", "end", "ctrl+end" }, 0..) |spec, index| {
+        try window.key(spec);
+        try testing.expect(window.lastFrame().stats.views_rendered != 0);
+        if (index >= 6) try testing.expectEqual(0, window.lastFrame().allocations);
+    }
+}
+
+test "a field of one line keeps none of what an area keeps" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    try window.click(name_field);
+    try window.typeText("one");
+    const states = &window.window.core.text_fields.states;
+    try testing.expectEqual(1, states.count());
+    try testing.expectEqual(null, states.values()[0].lines);
 }
