@@ -63,6 +63,8 @@ frame: ?ffmpeg.Frame = null,
 /// renderer that cannot draw it where it is.
 downloaded: ?ffmpeg.Frame = null,
 scaler: ffmpeg.Scaler = .init(.{}),
+/// Whether the decoder was opened for a renderer with a device to share.
+is_shared: bool = false,
 /// Whether the file has no packet left and the decoder was told.
 is_ended: bool = false,
 /// Whether `next` said once that a picture came out of the GPU's decoder
@@ -267,11 +269,17 @@ pub const BeginError = ffmpeg.Error || Allocator.Error;
 
 /// Opens the decoder, for a renderer that draws from `target`. A device
 /// that cannot be shared with FFmpeg is no error: the file then decodes
-/// in software.
+/// in software. A second call, for a renderer that took the window over,
+/// opens the decoder again when the new renderer has a device to share and
+/// the old had none, or the other way about. The caller then seeks to
+/// where it was.
 pub fn begin(file: *File, gpa: Allocator, target: Player.Target) BeginError!void {
-    if (target.gpu != null and file.options.decodes_on_gpu and ffmpeg.vulkan.enabled and
-        imageSize(file.codec, file.video.width, file.video.height) != null)
-    {
+    const shares = target.gpu != null and file.options.decodes_on_gpu and ffmpeg.vulkan.enabled and
+        imageSize(file.codec, file.video.width, file.video.height) != null;
+    if (file.decoder != null and shares == file.is_shared) return;
+    if (file.decoder) |*decoder| decoder.deinit();
+    file.decoder = null;
+    if (shares and file.device == null) {
         const gpu = &target.gpu.?;
         file.device = ffmpeg.vulkan.Device.init(gpa, .{
             .instance = gpu.instance,
@@ -285,12 +293,17 @@ pub fn begin(file: *File, gpa: Allocator, target: Player.Target) BeginError!void
             break :device null;
         };
     }
+    // A picture a renderer still draws may be in an image of the device,
+    // so the device stays until `deinit`, also when no decoder uses it.
     file.decoder = try .init(&file.demuxer, file.stream, .{
         .thread_count = file.options.thread_count,
-        .vulkan = if (file.device) |*device| device else null,
+        .vulkan = if (shares) if (file.device) |*device| device else null else null,
     });
-    file.packet = try .init();
-    file.frame = try .init();
+    file.is_shared = shares;
+    if (file.packet == null) file.packet = try .init();
+    if (file.frame == null) file.frame = try .init();
+    file.is_ended = false;
+    file.has_reported = false;
 }
 
 /// Moves to the last key frame at or before `place`, so that the pictures

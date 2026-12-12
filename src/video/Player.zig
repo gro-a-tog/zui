@@ -69,8 +69,11 @@ shown: ?u8 = null,
 attachment: ?Attachment = null,
 /// The view that hears the end.
 view: ?Wake.Token = null,
-/// What the renderer of the window draws pictures from, which `begin` set.
+/// What the renderer of the window draws pictures from, as the decoding
+/// task decodes for it.
 target: Target = .{},
+/// What the last `begin` asked for.
+asked: Target = .{},
 /// The decoding task, once `begin` started it.
 task: ?Io.Future(Io.Cancelable!void) = null,
 stats: Stats = .{},
@@ -99,6 +102,9 @@ is_drained: bool = false,
 /// Whether the window found the queue empty and waits for a picture, so
 /// that the task wakes it when one arrives.
 is_starved: bool = false,
+/// What a renderer that drew the player after another asked for, which
+/// the task has yet to decode for.
+retarget: ?Target = null,
 /// How many holds a renderer has on its pictures, over every slot.
 held: u32 = 0,
 /// Whether `destroy` was called while a renderer held a picture.
@@ -521,10 +527,33 @@ pub fn release(player: *Player, index: u8) void {
 }
 
 /// Starts the decoding, for a renderer that draws pictures from `target`.
-/// A renderer calls this the first time it draws the player, so that a
-/// player no window shows decodes nothing. A second call does nothing.
+/// A renderer calls this each time it draws the player, so that a player
+/// no window shows decodes nothing. A call with the target of the call
+/// before does nothing. A call with another, as the first frame of a
+/// renderer that takes a window over from another makes, has the task
+/// decode for it from the place the player is at, and until its first
+/// picture the player shows the one it had.
 pub fn begin(player: *Player, target: Target) void {
-    if (player.task != null) return;
+    if (player.task != null) {
+        if (player.asked.format == target.format and (player.asked.gpu == null) == (target.gpu == null)) return;
+        player.asked = target;
+        const io = player.io;
+        const place = player.position();
+        {
+            player.mutex.lockUncancelable(io);
+            defer player.mutex.unlock(io);
+            player.retarget = target;
+            player.serial +%= 1;
+            player.sought = place;
+            player.is_drained = false;
+            while (player.popQueued()) |index| player.slots[index].use = .free;
+        }
+        player.room.signal(io);
+        player.wanted_place = place;
+        player.awaits_picture = true;
+        return;
+    }
+    player.asked = target;
     player.target = target;
     player.task = player.io.concurrent(decode, .{player}) catch |err| {
         log.err("no task to decode a video on: {t}", .{err});
@@ -706,7 +735,16 @@ fn decode(player: *Player) Io.Cancelable!void {
         }
         if (player.sought) |place| {
             player.sought = null;
+            const retarget = player.retarget;
+            player.retarget = null;
             player.mutex.unlock(io);
+            if (retarget) |target| {
+                player.target = target;
+                switch (player.source) {
+                    .made => {},
+                    .file => |*file| file.begin(gpa, target) catch |err| return player.fail(null, err),
+                }
+            }
             switch (player.source) {
                 .made => |*made| made.seek(place),
                 .file => |*file| file.seek(place) catch |err| return player.fail(null, err),
@@ -846,6 +884,40 @@ test "a seek shows the picture at the place sought, also while paused" {
     player.waitQueued(queue_len);
     try testing.expect(!player.step(at(900)));
     try testing.expectEqual(Io.Duration.fromMilliseconds(250), player.position());
+}
+
+test "a renderer that takes the window over gets pictures in its own format from the place the player is at" {
+    const io = testing.io;
+    const player = try createMade(testing.allocator, io, .{ .width = 4, .height = 2, .count = 10 });
+    defer player.destroy();
+    player.begin(.{ .format = .rgba });
+    player.waitQueued(1);
+    try testing.expect(player.step(at(0)));
+    player.play();
+    try testing.expect(!player.step(at(0)));
+    player.waitQueued(queue_len);
+    try testing.expect(player.step(at(120)));
+    try testing.expectEqual(Io.Duration.fromMilliseconds(120), player.showing().?.time);
+    try testing.expectEqual(.rgba, player.showing().?.format);
+
+    // The same target again changes nothing.
+    player.waitQueued(queue_len);
+    const decoded = player.decoded;
+    player.begin(.{ .format = .rgba });
+    player.waitQueued(queue_len);
+    try testing.expectEqual(decoded, player.decoded);
+
+    player.begin(.{ .format = .nv12 });
+    // Until the first picture for the new renderer, the old one shows.
+    try testing.expectEqual(.rgba, player.showing().?.format);
+    player.waitQueued(1);
+    try testing.expect(player.step(at(125)));
+    try testing.expectEqual(.nv12, player.showing().?.format);
+    try testing.expectEqual(Io.Duration.fromMilliseconds(120), player.showing().?.time);
+    try testing.expectEqual(.playing, player.state);
+    player.waitQueued(1);
+    try testing.expect(player.step(at(165)));
+    try testing.expectEqual(Io.Duration.fromMilliseconds(160), player.showing().?.time);
 }
 
 test "a player ends once at the end of its file, and one that loops starts again" {

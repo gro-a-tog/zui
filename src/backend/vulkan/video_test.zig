@@ -259,16 +259,27 @@ fn halvesApart(pixels: []const u8, width: usize) u8 {
 }
 
 test "a picture the GPU decoded draws from the decoder's image as the software decoder's picture draws" {
+    try expectSameAsSoftware("clip.mp4");
+}
+
+test "a WebM's VP9 decodes on the GPU where the device decodes VP9, and draws as the software decoder's" {
+    try expectSameAsSoftware("clip.webm");
+}
+
+/// Plays the sample `sub_path` twice side by side, decoded on the GPU and
+/// on the processor, and compares the two halves of each frame.
+fn expectSameAsSoftware(sub_path: []const u8) !void {
     const io = testing.io;
     var renderer: Renderer = try .init(gpa, io, try test_context.get(), .headless, .{ 640, 180 });
     defer renderer.deinit();
-    if (renderer.device.decoding == null) return error.SkipZigTest;
+    const decoding = renderer.device.decoding orelse return error.SkipZigTest;
+    if (std.mem.endsWith(u8, sub_path, ".webm") and !decoding.decodes_vp9) return error.SkipZigTest;
 
     const samples = try Io.Dir.cwd().openDir(io, "examples/video", .{});
     defer samples.close(io);
-    const on_gpu = try Player.openPath(gpa, io, samples, "clip.mp4", .{});
+    const on_gpu = try Player.openPath(gpa, io, samples, sub_path, .{});
     defer on_gpu.destroy();
-    const in_memory = try Player.openPath(gpa, io, samples, "clip.mp4", .{ .decodes_on_gpu = false });
+    const in_memory = try Player.openPath(gpa, io, samples, sub_path, .{ .decodes_on_gpu = false });
     defer in_memory.destroy();
 
     const players: [2]?*Player = .{ on_gpu, in_memory };

@@ -286,6 +286,8 @@ pub const Decoding = struct {
     graphics_family: u32,
     extensions: [max_extensions][*:0]const u8,
     extension_count: u32,
+    /// Whether the device decodes VP9, and is made with the feature.
+    decodes_vp9: bool,
 
     /// As many as FFmpeg is told of.
     pub const max_extensions = 8;
@@ -298,10 +300,19 @@ pub const Decoding = struct {
     const required = [_][*:0]const u8{ "VK_KHR_video_queue", "VK_KHR_video_decode_queue" };
     const codecs = [_][*:0]const u8{ "VK_KHR_video_decode_h264", "VK_KHR_video_decode_h265", "VK_KHR_video_decode_vp9", "VK_KHR_video_decode_av1" };
 
+    /// Whether the Vulkan headers zui was built against know the decoding
+    /// of VP9, which came later than the others and is the one codec that
+    /// a device must also be asked for as a feature.
+    const has_vp9 = @hasDecl(c, "VkPhysicalDeviceVideoDecodeVP9FeaturesKHR");
+    const vp9_name = "VK_KHR_video_decode_vp9";
+
     /// The features FFmpeg's decoder uses, chained to the device's.
     pub const Features = struct {
         v11: c.VkPhysicalDeviceVulkan11Features = .{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES },
         v12: c.VkPhysicalDeviceVulkan12Features = .{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES },
+        /// Nothing with headers that do not know it.
+        vp9: if (has_vp9) c.VkPhysicalDeviceVideoDecodeVP9FeaturesKHR else void =
+            if (has_vp9) .{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_DECODE_VP9_FEATURES_KHR } else {},
     };
 
     /// What `physical` can be made with for decoding, or null when the
@@ -321,25 +332,30 @@ pub const Decoding = struct {
             .graphics_family = graphics_family,
             .extensions = undefined,
             .extension_count = 0,
+            .decodes_vp9 = false,
         };
         for (required) |name| {
             if (!isOffered(offered[0..offered_count], name)) return null;
             decoding.extensions[decoding.extension_count] = name;
             decoding.extension_count += 1;
         }
+        var features: Features = .{};
+        var features13: c.VkPhysicalDeviceVulkan13Features = .{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = &features.v12 };
+        features.v12.pNext = &features.v11;
+        const offers_vp9 = has_vp9 and isOffered(offered[0..offered_count], vp9_name);
+        if (has_vp9 and offers_vp9) features.v11.pNext = &features.vp9;
+        var features2: c.VkPhysicalDeviceFeatures2 = .{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &features13 };
+        c.vkGetPhysicalDeviceFeatures2(physical, &features2);
+        if (features.v11.samplerYcbcrConversion == c.VK_FALSE or features.v12.timelineSemaphore == c.VK_FALSE or features13.synchronization2 == c.VK_FALSE) return null;
+        decoding.decodes_vp9 = if (has_vp9) offers_vp9 and features.vp9.videoDecodeVP9 != c.VK_FALSE else false;
+
         for (codecs) |name| {
             if (!isOffered(offered[0..offered_count], name)) continue;
+            if (std.mem.orderZ(u8, name, vp9_name) == .eq and !decoding.decodes_vp9) continue;
             decoding.extensions[decoding.extension_count] = name;
             decoding.extension_count += 1;
         }
         if (decoding.extension_count == required.len) return null;
-
-        var features: Features = .{};
-        var features13: c.VkPhysicalDeviceVulkan13Features = .{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = &features.v12 };
-        features.v12.pNext = &features.v11;
-        var features2: c.VkPhysicalDeviceFeatures2 = .{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &features13 };
-        c.vkGetPhysicalDeviceFeatures2(physical, &features2);
-        if (features.v11.samplerYcbcrConversion == c.VK_FALSE or features.v12.timelineSemaphore == c.VK_FALSE or features13.synchronization2 == c.VK_FALSE) return null;
 
         var families: [32]c.VkQueueFamilyProperties = undefined;
         var family_count: u32 = families.len;
@@ -399,6 +415,11 @@ pub const Decoding = struct {
         features.v12.pNext = &features.v11;
         features.v11.pNext = features13.pNext;
         features13.pNext = &features.v12;
+        if (has_vp9 and decoding.decodes_vp9) {
+            features.vp9.videoDecodeVP9 = c.VK_TRUE;
+            features.vp9.pNext = features.v11.pNext;
+            features.v11.pNext = &features.vp9;
+        }
     }
 
     /// The device as FFmpeg takes one that another program made.
