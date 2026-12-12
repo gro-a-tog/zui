@@ -161,8 +161,7 @@ modifiers: input.Mods = .{},
 focus_request: ?focus.Request = null,
 /// The window's view transition, from the first `Ui.startViewTransition`
 /// on, which `view_transition.zig` moves. Null in a window that starts
-/// none, which then pays the tests of it in `updateScene` and nothing
-/// more.
+/// none, which pays nothing for it.
 transition: ?*view_transition.Transition = null,
 /// A move of the focus that the bodies which asked to hear of it have not
 /// heard of yet.
@@ -650,10 +649,6 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
         return core.stats.records_patched != 0;
     }
     core.frame +%= 1;
-    if (core.transition) |transition| if (transition.phase == .requested) {
-        @branchHint(.unlikely);
-        try core.captureTransition(system, transition);
-    };
     if (core.views.items(.dirty)[root].render) {
         try core.render();
         markStage(stages, .declare);
@@ -671,7 +666,6 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
         try Layer.sync(core);
     }
     markStage(stages, .layout);
-    if (core.transition) |transition| try view_transition.mark(core, transition);
     try core.paint(system);
     if (core.frame == 1) trace.mark("paint");
     markStage(stages, .paint);
@@ -698,24 +692,10 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
         @branchHint(.unlikely);
         try Layer.compose(core);
     }
-    if (core.transition) |transition| try view_transition.arrange(core, transition);
     core.stats.placements = @intCast(core.scene.placements.items.len);
     core.takePending();
     core.is_stale = false;
     return true;
-}
-
-/// Paints and composes the state that the bodies are about to change, with
-/// a mark around each element that has a `view-transition-name`, and has
-/// the transition keep what the window draws then as its old state. Out of
-/// line, since it runs once for each transition.
-noinline fn captureTransition(core: *Self, system: anytype, transition: *view_transition.Transition) @TypeOf(system.*).Error!void {
-    try view_transition.markOld(core, transition);
-    try core.paint(system);
-    const top = core.views.items(.segment)[root];
-    if (core.scene.has_damage) try composeScene(&core.scene, core.gpa, top, true) else try composeScene(&core.scene, core.gpa, top, false);
-    if (core.overlays.open.items.len != 0) try Layer.compose(core);
-    try view_transition.captureOld(core, transition);
 }
 
 /// `updateMarked`, and then, after a frame that ran a body, the stale-view
@@ -754,7 +734,13 @@ pub const AfterPaint = bitpack struct(u8) {
     has_rects: bool = false,
     /// A scrollbar shows, which `scrollbar.place` draws.
     has_bars: bool = false,
-    unused: u6 = 0,
+    /// A view transition is under way, which `view_transition.afterPaint`
+    /// marks the named elements for.
+    has_transition: bool = false,
+    /// A view asked to hear of the motions of an element, which
+    /// `animation.keepTelling` asks a frame for while any is under way.
+    has_hearing: bool = false,
+    unused: u4 = 0,
 };
 
 /// The end of `update`'s paint for a window that asks for more, as
@@ -768,6 +754,13 @@ noinline fn finishPaint(core: *Self, system: anytype, stages: anytype) @TypeOf(s
     if (core.views.items(.dirty)[root].render) {
         try core.paintAgain(system, stages);
         if (core.after_paint.has_rects) _ = element_rect.check(core);
+    }
+    if (core.after_paint.has_hearing) try animation.keepTelling(core);
+    if (core.after_paint.has_transition) {
+        // The marks of a transition are painted in the frame that puts
+        // them, so that no frame shows an element and its picture both.
+        if (try view_transition.afterPaint(core)) try core.paint(system);
+        try view_transition.attach(core);
     }
     if (core.after_paint.has_bars) try scrollbar.place(core);
 }
@@ -2440,11 +2433,6 @@ pub fn Window(comptime Backend: type) type {
         pub fn runFrameTimers(window: *@This()) !void {
             try timer.runFrame(&window.core);
             try animation.step(&window.core);
-            if (window.core.scene.animations.hearing != null) {
-                @branchHint(.unlikely);
-                try animation.tell(&window.core);
-            }
-            try view_transition.step(&window.core);
             if (window.core.styles) |styles| try styles.stepCustomMotions(&window.core);
             if (window.core.scene.images.playing.items.len != 0) {
                 @branchHint(.unlikely);
@@ -2488,7 +2476,7 @@ pub fn Window(comptime Backend: type) type {
         /// at it.
         pub fn hasFrameTimers(window: *@This()) bool {
             const moves_customs = if (window.core.styles) |styles| styles.isMovingCustoms(window.core.scene.animations.now) else false;
-            return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations) or animation.isUnheard(&window.core.scene.animations) or view_transition.isRunning(&window.core) or moves_customs or scrollbar.isFading(&window.core) or autoscroll.isPending(&window.core);
+            return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations) or moves_customs or scrollbar.isFading(&window.core) or autoscroll.isPending(&window.core);
         }
 
         /// Whether the next `frame` may have anything to draw, or anything

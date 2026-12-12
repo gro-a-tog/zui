@@ -1278,26 +1278,6 @@ pub const Picture = struct {
     }
 };
 
-/// Appends a picture group to segment `index`: a group that shows as
-/// `shown` says, and the records that open and close it, with nothing
-/// between them. Returns where the open record is, and the close record
-/// is the one after it. Whoever composes the scene names the two records in its draw
-/// list around the records the picture holds, which may be those of other
-/// segments. `shown` outlives the group.
-pub fn appendPicture(scene: *Scene, gpa: Allocator, index: u32, shown: *const Picture) Allocator.Error!u32 {
-    if (scene.effects.items.len <= index) try scene.effects.appendNTimes(gpa, .{}, index + 1 - scene.effects.items.len);
-    const groups = &scene.effects.items[index].groups;
-    const records = &scene.segments.items[index].records;
-    try groups.ensureUnusedCapacity(gpa, 1);
-    try records.ensureUnusedCapacity(gpa, 2);
-    const group: u32 = @intCast(groups.items.len);
-    groups.appendAssumeCapacity(.{ .box = shown.from, .radii = .{}, .picture = shown });
-    const open: u32 = @intCast(records.items.len);
-    records.appendAssumeCapacity(.group(group, shown.from, .open));
-    records.appendAssumeCapacity(.group(group, shown.from, .close));
-    return open;
-}
-
 /// The scrollbars a window shows, as `scrollbar.place` hands them over: their
 /// records, in a segment of the scene's own, and the run of a view's
 /// segment that each is drawn right after, cut as that run is cut, so that

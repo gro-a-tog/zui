@@ -69,6 +69,7 @@ const scene = @import("scene.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
+const timer = @import("timer.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
 const visibility = @import("visibility.zig");
@@ -522,7 +523,7 @@ pub noinline fn takeDeclared(core: *Core, everything: bool) Allocator.Error!void
         previous = row;
         if (row < views.len) try takeInView(core, row);
     }
-    if (table.hearing) |hearing| hearing.is_behind = hearing.is_behind or table.declared.items.len != 0;
+    if (table.hearing) |hearing| if (table.declared.items.len != 0 and hearing.listeners.count() != 0) try timer.declareOwn(core, timer_id);
     table.declared.clearRetainingCapacity();
     table.before.clearRetainingCapacity();
     if (table.stored.count() != 0) pruneStored(table, gpa);
@@ -2361,9 +2362,9 @@ pub const Hearing = struct {
     /// How many times `tell` ran, which tells the motions it found from
     /// those that are gone.
     turn: u32 = 0,
-    /// Whether a take-in changed what the elements declare since the last
-    /// `tell`, so that the window needs a frame to tell of it.
-    is_behind: bool = false,
+    /// Whether a motion was under way at the last `keepTelling`, so that
+    /// the frame after the last one ends tells of its end.
+    was_moving: bool = false,
 
     /// One element that a body asked about.
     pub const Listener = struct {
@@ -2523,17 +2524,31 @@ pub fn listen(core: *Core, element: Tape.Key, index: u32) Allocator.Error!void {
     const found = try hearing.listeners.getOrPut(gpa, element);
     found.value_ptr.* = .{ .view = index, .view_key = views.items(.key)[index], .renders = views.items(.renders)[index] };
     if (found.found_existing) return;
+    core.after_paint.has_hearing = true;
     for (table.entries.keys(), table.entries.values()) |key, *entry| {
         if (key.element != element or hearing.heard.contains(key)) continue;
         try hearing.know(gpa, key, liveOf(entry, table.now) orelse continue, false);
     }
 }
 
-/// Whether a take-in changed what an element declares since the views that
-/// listen were last told, so that the window needs a frame to tell them.
-pub fn isUnheard(table: *const Table) bool {
-    const hearing = table.hearing orelse return false;
-    return hearing.is_behind and hearing.listeners.count() != 0;
+/// The window's own frame timer that runs `tell`.
+pub const timer_id: Tape.Id = .named("motion events");
+
+/// After the paint of each frame of a window where a view asked to hear of
+/// motions: asks for the frame timer that runs `tell` while a motion is
+/// under way, and once more after the last one ended, which tells of its
+/// end. `takeDeclared` asks for it when the elements declare other motions.
+/// A window whose listeners are all gone stops asking.
+pub fn keepTelling(core: *Core) Allocator.Error!void {
+    const table = &core.scene.animations;
+    const hearing = table.hearing orelse return;
+    if (hearing.listeners.count() == 0 and hearing.heard.count() == 0) {
+        core.after_paint.has_hearing = false;
+        return;
+    }
+    const is_moving = table.running != 0;
+    if (is_moving or hearing.was_moving) try timer.declareOwn(core, timer_id);
+    hearing.was_moving = is_moving;
 }
 
 /// Tells the views that asked what the motions of their elements did since
@@ -2541,15 +2556,14 @@ pub fn isUnheard(table: *const Table) bool {
 /// event pass where `Ui.motionEvent` returns it, and marks it to render. A
 /// motion that an element stopped declaring was cancelled, unless its time
 /// was up. A motion that came and went between two frames is never told.
-/// `Window.runFrameTimers` calls it after `step`, in a window where a view
-/// asked. Out of line, as `drop` is.
+/// It runs as a frame timer of the window's own, which `keepTelling` and
+/// `takeDeclared` ask for. Out of line, as `drop` is.
 pub noinline fn tell(core: *Core) Allocator.Error!void {
     const table = &core.scene.animations;
     const hearing = table.hearing orelse return;
     const gpa = core.gpa;
     const now = table.now;
     forget(core, hearing);
-    hearing.is_behind = false;
     hearing.turn +%= 1;
     hearing.queued.clearRetainingCapacity();
     hearing.names.clearRetainingCapacity();

@@ -89,12 +89,17 @@ const Shown = struct {
         }
     }
 
-    /// Presses and releases the left button on the page's button.
+    /// Presses and releases the left button on the page's button, and
+    /// takes the frames in which a transition starts: the one that marks
+    /// the old state, the one that runs the bodies, and, at the next frame
+    /// the platform takes, the one that shows the pictures at their start.
     fn click(shown: *Shown) !void {
         const point: geometry.Point = .{ .x = 10, .y = 10 };
         try shown.window.dispatch(.{ .pointer_move = point });
         try shown.window.dispatch(.{ .pointer_button = .{ .position = point, .button = .left, .pressed = true } });
         try shown.window.dispatch(.{ .pointer_button = .{ .position = point, .button = .left, .pressed = false } });
+        try shown.settle();
+        try shown.window.runFrameTimers();
         try shown.settle();
     }
 
