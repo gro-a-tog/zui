@@ -19,4 +19,5 @@ pub fn addImports(b: *std.Build, zui: *std.Build.Module) void {
     @import("image.zig").import(copy, zui);
     @import("tracy.zig").import(copy, zui);
     @import("unicode.zig").import(copy, zui);
+    @import("video.zig").import(copy, zui);
 }

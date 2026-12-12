@@ -104,6 +104,7 @@ const vk = @import("ffi/vk.zig");
 pub const Context = @import("Context.zig");
 pub const PipelineCache = @import("PipelineCache.zig");
 const Effects = @import("Effects.zig");
+const Video = @import("Video.zig");
 
 /// The renderer draws only the scene's damage, so the core works it out.
 pub const draws_damage = true;
@@ -137,6 +138,9 @@ frames: [frame_count]Frame,
 draws: u32 = 0,
 /// What the last draw did.
 stats: Stats = .{},
+/// The textures and the pipeline that draw the pictures of videos, which a
+/// renderer that draws no video leaves empty.
+video: Video = .{},
 /// The task that records, submits and presents what `draw` hands it.
 worker: Worker = .unstarted,
 /// Guards `handed`, `finished` and `failure`, which `draw` and the worker
@@ -304,6 +308,9 @@ const Frame = struct {
     passes: vk.Buffer,
     /// What the worker records the frame from.
     snapshot: Snapshot = .{},
+    /// The videos the frame draws, and the pictures on their way to their
+    /// textures.
+    video: Video.Frame = .{},
     /// When the GPU started and finished the frame.
     timestamps: vk.Timestamps,
     /// The device pixels the frame drew: the damage, or all of the target
@@ -360,6 +367,7 @@ const Frame = struct {
 
     fn deinit(frame: *Frame, gpa: Allocator, device: vk.Device) void {
         frame.snapshot.deinit(gpa);
+        frame.video.deinit(gpa, device);
         frame.plan.deinit(gpa);
         frame.passes.deinit(device);
         frame.slots.deinit(gpa);
@@ -411,6 +419,10 @@ const Snapshot = struct {
         end_run: u32,
         /// A rectangle that holds what it draws, in window coordinates.
         box: geometry.Rect,
+        /// For the record of a video, which is listed here to draw in its
+        /// place among the records as a context does, its draw among the
+        /// frame's. It has no runs.
+        video: u32 = Video.none,
     };
 
     /// A run of one segment's records, drawn through the map that `plane`
@@ -710,6 +722,7 @@ pub fn deinit(renderer: *Renderer) void {
     const device = renderer.device;
     renderer.context.waitIdle(renderer.io);
     for (&renderer.frames) |*frame| frame.deinit(renderer.gpa, device);
+    renderer.video.deinit(renderer.gpa, device);
     renderer.pipeline.deinit(device);
     renderer.effects.deinit(renderer.gpa, device);
     renderer.planned.deinit(renderer.gpa);
@@ -834,6 +847,7 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     // with no 3D context, drawn into a frame that kept none, has none to
     // place.
     if (drawn.spatial.items.len != 0 or frame.snapshot.contexts.items.len != 0) try renderer.placeContexts(frame, drawn);
+    if (Video.is_enabled and (drawn.videos.entries.items.len != 0 or frame.video.draws.items.len != 0 or frame.video.uploads.items.len != 0)) try renderer.placeVideos(frame, drawn);
     try renderer.copySegments(frame, drawn);
     var staged_size: usize = 0;
     for (drawn.uploads.items) |upload| staged_size = stagedOffset(staged_size) + texelBytes(upload);
@@ -843,6 +857,25 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     try renderer.planGroups(frame, drawn);
     frame.snapshot.presents = renderer.decidePresent(drawn);
     try renderer.handOff(frame);
+}
+
+/// Lists the videos that the items of `drawn` draw, as `Video.place` finds
+/// them, and gives each a place among the frame's contexts, in the order of
+/// the items and of their records, so that `recordRun` draws it where its
+/// record stands.
+fn placeVideos(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
+    try renderer.video.place(renderer.gpa, .{
+        .device = renderer.device,
+        .sampler = renderer.sampler,
+        .target_format = renderer.target.format(),
+    }, &frame.video, drawn);
+    const contexts = &frame.snapshot.contexts;
+    try contexts.ensureUnusedCapacity(renderer.gpa, frame.video.draws.items.len);
+    for (frame.video.draws.items, 0..) |shown, index| {
+        var at: usize = 0;
+        while (at < contexts.items.len and (contexts.items[at].item < shown.item or (contexts.items[at].item == shown.item and contexts.items[at].record < shown.record))) at += 1;
+        contexts.insertAssumeCapacity(at, .{ .item = shown.item, .record = shown.record, .first_run = 0, .end_run = 0, .box = shown.box, .video = @intCast(index) });
+    }
 }
 
 /// Plans the effect groups that the items of `drawn` draw, writes their
@@ -1077,9 +1110,10 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     if (!is_drawn) {
         // Nothing shows another pixel, but the textures take what the
         // scene added to the atlases, which the core forgets after `draw`.
-        if (drawn.uploads.items.len == 0) return false;
+        if (drawn.uploads.items.len == 0 and frame.video.uploads.items.len == 0) return false;
         try commands.begin();
         renderer.recordUploads(commands, frame, drawn);
+        Video.recordUploads(commands, &frame.video);
         try commands.end();
         try device.resetFence(frame.finished);
         try renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished });
@@ -1117,6 +1151,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     commands.resetTimestamps(frame.timestamps);
     commands.writeTimestamp(frame.timestamps, .start);
     renderer.recordUploads(commands, frame, drawn);
+    Video.recordUploads(commands, &frame.video);
     commands.transition(canvas, if (is_whole) .undefined else .transfer_source, .color_attachment);
     renderer.context.names.beginLabel(commands, "zui records");
     commands.beginRendering(canvas, size, .keep);
@@ -1866,6 +1901,12 @@ fn pushPass(commands: vk.CommandBuffer, pipeline: vk.Pipeline, size: [2]u32, sca
 fn recordContext(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, context: Snapshot.ContextDraw, constants: PushConstants, size: [2]u32, area: vk.Area) void {
     const reach: scene.PixelRect = .of(context.box, drawn.scale, size);
     if (!reach.overlaps(.{ .x = area.x, .y = area.y, .w = area.w, .h = area.h })) return;
+    if (context.video != Video.none) {
+        Video.record(renderer.video.pipeline, commands, &frame.video, context.video, .{ .size = size, .offset = constants.offset, .scale = constants.scale, .opacity = constants.opacity });
+        commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
+        commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
+        return;
+    }
     commands.bindVariant(renderer.pipeline, .projective);
     for (drawn.runs.items[context.first_run..context.end_run]) |run| {
         // The map places the records, so no offset moves them.
@@ -1959,4 +2000,5 @@ test {
     _ = @import("effects_test.zig");
     _ = @import("gradient_test.zig");
     _ = @import("paint_modes_test.zig");
+    if (Video.is_enabled) _ = @import("video_test.zig");
 }

@@ -30,6 +30,7 @@ const trace = @import("trace.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
 const text_element = @import("text/element.zig");
+const video = @import("video.zig");
 const visibility = @import("visibility.zig");
 const Color = geometry.Color;
 const Point = geometry.Point;
@@ -393,6 +394,43 @@ pub const Record = extern struct {
         if (record.kind != .quad or !std.meta.eql(record.end_color, context_mark)) return null;
         return @as(u32, record.a[0]) | (@as(u32, record.a[1]) << 16);
     }
+
+    /// The record that stands where entry `index` of the scene's `videos`
+    /// draws its picture, which a renderer draws over `rect` from the
+    /// player's picture. It is a quad with transparent colors, which draws
+    /// nothing in a renderer that does not know it, as a context record
+    /// is, and the index is in the red and green of its background, whose
+    /// alpha is zero. `part` is the part of the video that shows in `rect`, its left,
+    /// top, right and bottom, each from 0 at the video's start to 65535 at
+    /// its end, and `radii` are the corners the picture is cut by, as an
+    /// image's are. The record holds nothing of the picture, so a video
+    /// that plays changes no record.
+    pub fn video(index: u32, rect: Rect, part: [4]u16, radii: [4]u16) Record {
+        return .{
+            .rect = rect,
+            .a = radii,
+            .b = part,
+            .color = .{ .r = @truncate(index), .g = @truncate(index >> 8), .b = 0, .a = 0 },
+            .kind = .quad,
+            .end_color = video_mark,
+        };
+    }
+
+    /// The `end_color` of a video record, whose red, green and blue no
+    /// other quad has. Its alpha is how opaque the video draws, which
+    /// `faded` scales as it scales a color's.
+    pub const video_mark: Color = .{ .r = 0x3f, .g = 0x3f, .b = 0x3f, .a = 255 };
+
+    /// The entry of the scene's `videos` that the record draws, or null
+    /// when it is no video record.
+    pub fn videoIndex(record: Record) ?u32 {
+        if (record.kind != .quad or record.end_color.r != video_mark.r or record.end_color.g != video_mark.g or record.end_color.b != video_mark.b) return null;
+        return @as(u32, record.color.r) | (@as(u32, record.color.g) << 8);
+    }
+
+    /// How many videos a scene can show, which is how many indices a
+    /// video record can hold.
+    pub const max_videos = 1 << 16;
 
     /// A quad whose border draws each side in its style, as
     /// css-backgrounds-3 §border-style draws them, and whose background
@@ -1377,6 +1415,9 @@ pub const Scene = struct {
     /// The rasters of the paths the window draws, which paint keeps. A
     /// renderer does not read it.
     paths: path.Cache = .empty,
+    /// The videos the window shows, which paint reads for where each one
+    /// draws, and a renderer for the picture a video record draws.
+    videos: video.Table = .empty,
     /// The runs that `composeTop` draws over everything, in the order it
     /// draws them, which damage reads to find where a record of one shows.
     /// A renderer does not read it.
@@ -1447,6 +1488,7 @@ pub const Scene = struct {
         scene.uploads.deinit(gpa);
         scene.upload_bytes.deinit(gpa);
         scene.paths.deinit(gpa);
+        scene.videos.deinit(gpa);
         scene.top_layer.deinit(gpa);
         for (scene.effects.items) |*effects| effects.deinit(gpa);
         scene.effects.deinit(gpa);
@@ -2914,6 +2956,11 @@ noinline fn paintDecorated(
             if (try image_element.paint(scene, gpa, &system.atlas, picture, tape, segment, n)) |image_rect| {
                 if (picture.rendering.isNearest()) sampleNearest(segment.records.items[first..]);
                 drawn = if (drawn) |inside| hull(inside, image_rect) else image_rect;
+            } else if (scene.videos.entries.items.len != 0) {
+                // A picture that drew nothing may be the slot of a video.
+                if (try video.element.paint(scene, gpa, picture, tape, segment, n)) |video_rect| {
+                    drawn = if (drawn) |inside| hull(inside, video_rect) else video_rect;
+                }
             }
         } else if (decor.path != Tape.Decor.none) {
             if (try path.element.paint(scene, gpa, system, tape, decor.path, segment, n)) |path_rect| {

@@ -55,6 +55,14 @@
             .hash = "xml-0.2.0-cafefOs6AgCRo90etN3KjOpHekhM4Sw7GUZU7FCtTtrV",
             .lazy = true,
         },
+        // The Zig bindings of FFmpeg, which fetch the build of FFmpeg and
+        // decode what `zui.video` plays. Only `-Dvideo` fetches them, so a
+        // program that plays no video fetches and links nothing of FFmpeg.
+        .ffmpeg = .{
+            .url = "git+https://github.com/gro-a-tog/zig-ffmpeg#595eaa26e6ae9d67d19caabc79ae85cb8f0a7cef",
+            .hash = "zig_ffmpeg-0.1.0-ewpkJVv6AQDNPPUCBQuaqKRoQGvEGcs3IsKOFkFrnxSM",
+            .lazy = true,
+        },
     },
     .paths = .{
         "build.zig",

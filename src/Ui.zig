@@ -39,6 +39,7 @@ const Icon = @import("icon.zig").Icon;
 const paragraph = @import("layout/inline.zig");
 const query = @import("css/query.zig");
 const images = @import("image.zig");
+const videos = @import("video.zig");
 const inherit = @import("inherit.zig");
 const input = @import("input.zig");
 const Keyboard = @import("Keyboard.zig");
@@ -1437,6 +1438,63 @@ fn appendImage(ui: *Ui, source: images.Source, box: style.Box, look: images.Look
         };
     }
     return .shown;
+}
+
+/// Declares an element that shows the picture of `player` in a box that
+/// `box` sizes and paints, fitted and placed as `look` says. Its content
+/// size is the video's own size, in logical pixels, turned as its file
+/// says, and a side that `box` leaves to fit its content takes the
+/// video's proportions, as `image` sizes a picture.
+///
+/// The element shows the picture where the player is: the first of the
+/// file before it plays, which is its poster, and the one at the place
+/// sought after a seek. The player starts to decode when a frame first
+/// draws the element, so a video that no window shows decodes nothing.
+///
+/// A playing video runs no body: the window shows each picture when its
+/// time comes on the window's clock, as `video.Table` says, and draws only
+/// the element's box again. The body that declares the element runs once
+/// more when the video ends, with `wasWoken` true, when the window has a
+/// queue in `Options.wake`. It commands the player through the player
+/// itself, `play`, `pause` and `seek` among them, and reads its `state`
+/// and `position` there.
+///
+/// A player shows in one window, and outlives no frame that draws it:
+/// destroy it after the view that shows it is gone, or before the window's
+/// next frame.
+pub fn video(ui: *Ui, player: *videos.Player, box: style.Box, look: videos.Look) void {
+    if (ui.err != null) return;
+    ui.appendVideo(player, box, look) catch |err| {
+        if (ui.err == null) ui.err = err;
+    };
+}
+
+fn appendVideo(ui: *Ui, player: *videos.Player, box: style.Box, look: videos.Look) Allocator.Error!void {
+    const core = ui.core;
+    const width, const height = player.size();
+    const sized = imageBox(box, @floatFromInt(width), @floatFromInt(height));
+    ui.is_replaced = true;
+    const appended = ui.append(.box, sized, 0);
+    ui.is_replaced = false;
+    const element = try appended;
+    // An event pass paints nothing and keeps no decor.
+    if (ui.mode != .render) return;
+    const table = &core.scene.videos;
+    const index = if (player.attachment) |attachment| attachment.index else try table.attach(core.gpa, &core.scene.images, player);
+    if (core.wake) |wake| {
+        // The decoding task reads the queue, so it is set once.
+        if (player.wake != wake) player.wake = wake;
+        player.view = @fromBackingInt(@backingInt(core.views.items(.key)[ui.current]));
+    }
+    if (!sized.hasDecor()) try ui.appendDecor(.init(element.index, sized));
+    const decors = ui.tape.decors.items;
+    decors[decors.len - 1].image = .{
+        .picture = table.entries.items[index].slot,
+        .fit = look.fit,
+        .position = look.position,
+        .tint = .rgb(0xffffff),
+        .left = .{ .width = box.width == .fit or box.width.isIntrinsic(), .height = box.height == .fit or box.height.isIntrinsic() },
+    };
 }
 
 /// Declares an element that draws `drawn` in a box that `box` sizes and

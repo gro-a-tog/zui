@@ -52,6 +52,7 @@ const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const backend = @import("../backend.zig");
 const trace = @import("../trace.zig");
+const video = @import("video.zig");
 const geometry = @import("../geometry.zig");
 const Color = geometry.Color;
 const Point = geometry.Point;
@@ -207,6 +208,7 @@ pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
 /// composited from it, and its records are passed over.
 fn drawItems(renderer: *Renderer, scene: *const Scene, cut: Rect) Allocator.Error!void {
     const items = scene.items.items;
+    const has_videos = scene.videos.entries.items.len != 0;
     var at: Cursor = .{};
     while (at.item < items.len) : (at.record +%= 1) {
         const item = items[at.item];
@@ -233,7 +235,37 @@ fn drawItems(renderer: *Renderer, scene: *const Scene, cut: Rect) Allocator.Erro
             try renderer.drawContext(scene, item.segment, context, placement);
             continue;
         }
+        if (has_videos) if (record.videoIndex()) |index| {
+            renderer.drawVideo(scene, record, index, placement);
+            continue;
+        };
         renderer.drawRecord(record, placement, scene.scale);
+    }
+}
+
+/// Draws the picture of the video that `record` stands for, entry `index`
+/// of the scene's videos, over the record's rectangle, cut by its rounded
+/// corners, as `video.zig` reads it from the player.
+fn drawVideo(renderer: *Renderer, scene: *const Scene, record: Record, index: u32, placement: Placement) void {
+    const sampler = video.Sampler.init(scene, record, index) orelse return;
+    const box: Box = .init(record.rect, placement.offset, scene.scale);
+    const clip: Box = .init(placement.clip, .{}, scene.scale);
+    const opacity = splat4(placement.opacity * sampler.alpha);
+    const extent = box.max - box.min;
+    var it = renderer.pixelsInside(box, clip);
+    if (!std.mem.allEqual(u16, &record.a, 0)) {
+        var shape = record;
+        shape.b = @splat(0);
+        const corners: Quad = .init(shape, box, scene.scale);
+        while (it.next()) |pixel| {
+            const covered, _ = corners.coverageAt(pixel.center);
+            const straight = sampler.colorAt((pixel.center - box.min) / extent);
+            renderer.blend(pixel, premultiplyUnit(straight) * splat4(covered) * opacity);
+        }
+        return;
+    }
+    while (it.next()) |pixel| {
+        renderer.blend(pixel, premultiplyUnit(sampler.colorAt((pixel.center - box.min) / extent)) * opacity);
     }
 }
 

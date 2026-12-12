@@ -57,6 +57,7 @@ pub fn build(b: *std.Build) void {
     @import("build/text.zig").add(b, zui, test_step);
     @import("build/tracy.zig").add(b, zui, test_step);
     @import("build/unicode.zig").add(b, zui, test_step);
+    @import("build/video.zig").add(b, zui, test_step);
     @import("build/vulkan.zig").add(b, zui, test_step);
     @import("build/wayland.zig").add(b, zui, test_step);
     @import("build/wpt.zig").add(b, zui, test_step);
