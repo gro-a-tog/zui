@@ -363,14 +363,29 @@ const prefix = "wayland:";
 /// seat reported. Nothing happens where the compositor lacks the selection.
 pub fn copy(window: *Window, selection: input.Selection, text: []const u8) Allocator.Error!void {
     const connection = window.connection;
-    try connection.selections.copy(selection, text, connection.seat.serial);
+    try connection.selections.copy(selection, .text, text, connection.seat.serial);
 }
 
 /// Asks for the text on `selection`. A `paste` event for the window follows
 /// once the other client has written all of it, with empty text when the
 /// selection holds none or the compositor lacks it.
 pub fn requestPaste(window: *Window, selection: input.Selection) void {
-    window.connection.selections.requestPaste(window.number, selection);
+    window.requestPasteOf(selection, .initOne(.text));
+}
+
+/// Puts a copy of `bytes`, a picture or files as `content` says, on
+/// `selection`, as `copy` puts text there.
+pub fn copyContent(window: *Window, selection: input.Selection, content: zui.desktop.Content, bytes: []const u8) Allocator.Error!void {
+    const connection = window.connection;
+    try connection.selections.copy(selection, content, bytes, connection.seat.serial);
+}
+
+/// Asks for what is on `selection`, of the best kind among `accepted` that
+/// it has, as `zui.desktop.bestContent` chooses. A `paste` event of that
+/// kind follows, or one of empty text when the selection holds none of
+/// them.
+pub fn requestPasteOf(window: *Window, selection: input.Selection, accepted: zui.desktop.Contents) void {
+    window.connection.selections.requestPaste(window.number, selection, accepted);
 }
 
 /// Hands the compositor a drag of `bytes`, files or text as `offer` says,

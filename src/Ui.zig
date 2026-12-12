@@ -389,6 +389,46 @@ pub fn textArea(ui: *Ui, id: Tape.Id, model: *edit.Field, options: field.AreaOpt
     return field.declareArea(ui, id, model, options);
 }
 
+/// Puts `picture` on `selection`, where other windows and other apps paste
+/// it from, in place of what the selection held. Call it where an input
+/// query answered, as `copy` is. A body that runs to render copies nothing.
+pub fn copyPicture(ui: *Ui, selection: input.Selection, picture: desktop.Picture) void {
+    if (ui.mode != .event or ui.err != null) return;
+    assert(picture.format.isPicture());
+    ui.core.text_input.copyContent(ui.core.gpa, selection, picture.format, picture.bytes) catch |err| {
+        ui.err = err;
+    };
+}
+
+/// Asks the platform for what is on `selection`, for the focused element,
+/// as `requestPaste` does for text: of the kinds in `accepted`, the paste
+/// brings the first that the selection has, in the order of
+/// `desktop.paste_order`. Text arrives as `pastedText`, a picture as
+/// `pastedPicture`, and files as `pastedFiles`.
+pub fn requestPasteOf(ui: *Ui, selection: input.Selection, accepted: desktop.Contents) void {
+    if (ui.mode != .event or ui.err != null) return;
+    TextInput.requestPasteOf(ui.core, selection, accepted);
+}
+
+/// The picture that a paste brought `node`, which asked for one with
+/// `requestPasteOf` and still has the focus: the bytes of an image file.
+/// Null otherwise. The bytes are good while the body runs, so a body that
+/// shows the picture keeps a copy, which `image` takes as its `bytes`.
+pub fn pastedPicture(ui: *const Ui, node: Node) ?desktop.Picture {
+    if (ui.mode != .event or ui.err != null) return null;
+    const data = TextInput.pastedData(ui.core, ui.keyOf(node)) orelse return null;
+    return if (data.content.isPicture()) .{ .format = data.content, .bytes = data.bytes } else null;
+}
+
+/// The files that a paste brought `node`, which asked for them with
+/// `requestPasteOf` and still has the focus, as their paths. Null
+/// otherwise. The paths are good while the body runs.
+pub fn pastedFiles(ui: *const Ui, node: Node) ?desktop.Paths {
+    if (ui.mode != .event or ui.err != null) return null;
+    const data = TextInput.pastedData(ui.core, ui.keyOf(node)) orelse return null;
+    return if (data.content == .files) .{ .bytes = data.bytes } else null;
+}
+
 /// Closes `node`, which must be the innermost open element.
 pub fn close(ui: *Ui, node: Node) void {
     if (ui.err != null) return;

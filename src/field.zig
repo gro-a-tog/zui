@@ -92,6 +92,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const desktop = @import("desktop.zig");
 const Model = @import("edit/Field.zig");
 const grapheme = @import("edit/grapheme.zig");
 const Rows = @import("edit/Rows.zig");
@@ -348,6 +349,10 @@ pub const Options = struct {
     /// Whether the author finds the text invalid, as HTML's
     /// `setCustomValidity` makes a field.
     invalid: bool = false,
+    /// What a paste from the clipboard may bring. Text goes into the
+    /// field. A picture or files, which the paste brings in place of text
+    /// when the clipboard has them, go to the author in the `Result`.
+    pastes: desktop.Contents = .initOne(.text),
 };
 
 /// What `Ui.textArea` takes beside the area's id and model: what `Options`
@@ -366,6 +371,9 @@ pub const AreaOptions = struct {
     classes: []const Tape.Class = &.{},
     required: bool = false,
     invalid: bool = false,
+    /// What a paste from the clipboard may bring, as `Options.pastes`
+    /// says.
+    pastes: desktop.Contents = .initOne(.text),
     /// How many rows of text the area shows.
     rows: Span = .{},
     /// The distance from one baseline to the next, as `style.Text` takes
@@ -394,6 +402,7 @@ pub const AreaOptions = struct {
             .classes = options.classes,
             .required = options.required,
             .invalid = options.invalid,
+            .pastes = options.pastes,
         };
     }
 };
@@ -424,6 +433,12 @@ pub const Result = struct {
     changed: bool = false,
     /// Enter was pressed while the field had the focus.
     submitted: bool = false,
+    /// The picture a paste brought, where `Options.pastes` takes one. The
+    /// bytes are good while the body runs.
+    picture: ?desktop.Picture = null,
+    /// The files a paste brought, where `Options.pastes` takes them. The
+    /// paths are good while the body runs.
+    files: ?desktop.Paths = null,
 };
 
 /// What zui keeps for one field, by the key of its element.
@@ -916,6 +931,8 @@ fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options, is_area: bool) 
                 settle(core, key);
                 return .{ .changed = insertPrintable(ui, model, options, arrived, lines) };
             }
+            if (ui.pastedPicture(box)) |picture| return .{ .picture = picture };
+            if (ui.pastedFiles(box)) |files| return .{ .files = files };
             const focused = core.focused orelse return .{};
             if (focused.element != key) return .{};
             restartBlink(core, key);
@@ -1166,7 +1183,7 @@ fn run(ui: *Ui, model: *Model, options: Options, action: input.Action, lines: Li
             ui.copy(.clipboard, selected);
             if (action == input.actions.cut) return .{ .changed = model.delete(list, .forward) };
         },
-        input.actions.paste => ui.requestPaste(.clipboard),
+        input.actions.paste => ui.requestPasteOf(.clipboard, options.pastes),
         else => {},
     }
     return .{};

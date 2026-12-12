@@ -429,10 +429,7 @@ pub fn App(comptime Backend: type) type {
             /// Tells the input method where the caret is when that changed.
             fn flush(window: *Window) Allocator.Error!void {
                 const asked = &window.content.core.text_input;
-                for (std.enums.values(input.Selection)) |selection| {
-                    if (asked.takeCopy(selection)) |text| try window.platform.copy(selection, text);
-                    if (asked.takePasteRequest(selection)) window.platform.requestPaste(selection);
-                }
+                try asked.handOver(window.platform);
                 const exchange = &window.content.core.exchange;
                 if (exchange.asked.items.len != 0) {
                     const parent = desktop.windowIdentifier(window.platform);
