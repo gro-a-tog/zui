@@ -20,6 +20,12 @@
 //!   luma and color differences, or as RGBA. That pass is the one time
 //!   zui writes the picture in memory.
 //!
+//! A file opened with `Options.sound` has its sound decoded beside its
+//! pictures, by the same task and as far as the pictures are: each packet
+//! of the sound's stream that `next` passes on its way to a picture's is
+//! decoded, resampled to the format asked for, and written to the
+//! player's `Sound`. A file opened without decodes no sound.
+//!
 //! The file is read through `std.Io`, by an `Io.File.Reader` that FFmpeg
 //! reads and seeks through, so the reads are the decoding task's and take
 //! part in its cancelation.
@@ -33,6 +39,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const ffmpeg = @import("ffmpeg");
 const Player = @import("Player.zig");
+const Sound = @import("Sound.zig");
 const File = @This();
 
 const log = std.log.scoped(.video);
@@ -71,6 +78,25 @@ is_ended: bool = false,
 /// or out of the software one.
 has_reported: bool = false,
 
+/// Where the file's sound goes, when the options asked for it and the
+/// file has some.
+sound: ?*Sound = null,
+sound_stream: usize = 0,
+sound_decoder: ?ffmpeg.Decoder = null,
+sound_frame: ?ffmpeg.Frame = null,
+resampler: ffmpeg.Resampler = .init(.{ .sample_rate = 0 }),
+/// The samples of one frame of sound, resampled. It grows to the largest
+/// frame and stays.
+converted: []f32 = &.{},
+/// The place of the first sound decoded since the last seek, and how many
+/// moments were written from there on. A sound's place is counted and not
+/// read from each frame, so that it has no steps where a file's times are
+/// rounded.
+sound_start: ?Io.Duration = null,
+sound_moments: u64 = 0,
+/// Whether a fault in the sound was reported, which is done once.
+has_sound_fault: bool = false,
+
 pub const Options = struct {
     /// Whether the GPU decodes the file when the renderer has a device to
     /// share and the device decodes the file's codec. Without, FFmpeg
@@ -79,6 +105,10 @@ pub const Options = struct {
     /// The threads a software decoder may start. Null leaves the number to
     /// FFmpeg, which starts one for each core.
     thread_count: ?u32 = null,
+    /// The format an output of sound takes. Null decodes no sound. With a
+    /// format, a file that has sound gives the player a `Sound`, and the
+    /// player's clock follows what the output says it played.
+    sound: ?Sound.Format = null,
 };
 
 /// The decoder's frame of a picture that the GPU decoded, which names the
@@ -216,6 +246,8 @@ fn open(gpa: Allocator, io: Io, source: ffmpeg.Source, options: Options) OpenErr
     errdefer demuxer.deinit();
     const index = demuxer.bestStream(.video) orelse return error.NoVideo;
     const stream = demuxer.stream(index);
+    const sound_stream = demuxer.bestStream(.audio);
+    const sound: ?*Sound = if (options.sound) |format| if (sound_stream != null) try Sound.create(gpa, format) else null else null;
     return .{
         .io = io,
         .demuxer = demuxer,
@@ -225,8 +257,11 @@ fn open(gpa: Allocator, io: Io, source: ffmpeg.Source, options: Options) OpenErr
         .codec = stream.codec,
         .video = stream.media.video,
         .length = demuxer.duration() orelse stream.duration,
-        .has_sound = demuxer.bestStream(.audio) != null,
+        .has_sound = sound_stream != null,
         .can_seek = source.seek != null,
+        .sound = sound,
+        .sound_stream = sound_stream orelse 0,
+        .resampler = if (sound) |made| .init(.{ .sample_rate = made.format.sample_rate, .channel_count = made.format.channel_count }) else .init(.{ .sample_rate = 0 }),
     };
 }
 
@@ -237,6 +272,11 @@ pub fn deinit(file: *File, gpa: Allocator) void {
     file.scaler.deinit();
     if (file.decoder) |*decoder| decoder.deinit();
     if (file.device) |*device| device.deinit();
+    if (file.sound_frame) |*frame| frame.deinit();
+    if (file.sound_decoder) |*decoder| decoder.deinit();
+    file.resampler.deinit();
+    gpa.free(file.converted);
+    if (file.sound) |sound| sound.destroy(gpa);
     file.demuxer.deinit();
     if (file.opened) |opened| {
         opened.file.close(file.io);
@@ -302,6 +342,12 @@ pub fn begin(file: *File, gpa: Allocator, target: Player.Target) BeginError!void
     file.is_shared = shares;
     if (file.packet == null) file.packet = try .init();
     if (file.frame == null) file.frame = try .init();
+    if (file.sound != null and file.sound_decoder == null) {
+        // Sound decodes in a fraction of the time it plays for, so one
+        // thread is enough.
+        file.sound_decoder = try .init(&file.demuxer, file.sound_stream, .{ .thread_count = 1 });
+        file.sound_frame = try .init();
+    }
     file.is_ended = false;
     file.has_reported = false;
 }
@@ -313,6 +359,15 @@ pub fn seek(file: *File, place: Io.Duration) ffmpeg.Error!void {
     try file.demuxer.seek(place, .{});
     file.decoder.?.flush();
     file.is_ended = false;
+    const sound = file.sound orelse return;
+    file.sound_decoder.?.flush();
+    // What the resampler held back is sound of the place the file left.
+    const kept = file.resampler;
+    file.resampler.deinit();
+    file.resampler = .init(.{ .sample_rate = kept.sample_rate, .channel_count = kept.channel_count });
+    file.sound_start = null;
+    file.sound_moments = 0;
+    sound.reset(file.io, place);
 }
 
 pub const NextError = ffmpeg.Error || Allocator.Error;
@@ -328,11 +383,15 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
         while (true) {
             if (!try file.demuxer.readPacket(packet)) {
                 try decoder.sendEnd();
+                if (file.sound != null) try file.decodeSound(gpa, null);
                 file.is_ended = true;
                 break;
             }
             defer packet.clear();
-            if (packet.streamIndex() != file.stream) continue;
+            if (packet.streamIndex() != file.stream) {
+                if (file.sound != null and packet.streamIndex() == file.sound_stream) try file.decodeSound(gpa, packet);
+                continue;
+            }
             try decoder.send(packet);
             break;
         }
@@ -367,6 +426,48 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
     const bytes = try picture.reserve(gpa, format.len(picture.width, picture.height));
     try file.scaler.convert(from, .tight(format, bytes, picture.width, picture.height));
     return true;
+}
+
+/// Decodes `packet` of the sound's stream, or what the decoder holds back
+/// at the end of the file when `packet` is null, and writes it to the
+/// player's sound in the format its output takes. A fault in the sound
+/// leaves a gap in it and the pictures go on.
+fn decodeSound(file: *File, gpa: Allocator, packet: ?*const ffmpeg.Packet) Allocator.Error!void {
+    file.writeSound(gpa, packet) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            if (file.has_sound_fault) return;
+            file.has_sound_fault = true;
+            log.warn("a video's sound has a gap: {t}", .{err});
+        },
+    };
+}
+
+fn writeSound(file: *File, gpa: Allocator, packet: ?*const ffmpeg.Packet) NextError!void {
+    const sound = file.sound.?;
+    const decoder = &file.sound_decoder.?;
+    const frame = &file.sound_frame.?;
+    const channels = sound.format.channel_count;
+    if (packet) |given| try decoder.send(given) else try decoder.sendEnd();
+    while (try decoder.receive(frame)) {
+        const bound = file.resampler.outputBound(frame) * channels;
+        if (file.converted.len < bound) file.converted = try gpa.realloc(file.converted, bound);
+        const moments = try file.resampler.convert(frame, file.converted);
+        file.putSound(sound, frame.time, moments);
+    }
+    if (packet != null or file.converted.len == 0) return;
+    while (true) {
+        const moments = try file.resampler.drain(file.converted);
+        if (moments == 0) return;
+        file.putSound(sound, null, moments);
+    }
+}
+
+fn putSound(file: *File, sound: *Sound, time: ?Io.Duration, moments: usize) void {
+    if (file.sound_start == null) file.sound_start = time orelse .zero;
+    const place: Io.Duration = .fromNanoseconds(file.sound_start.?.nanoseconds + sound.durationOf(file.sound_moments).nanoseconds);
+    sound.write(file.io, place, file.converted[0 .. moments * sound.format.channel_count]);
+    file.sound_moments += moments;
 }
 
 /// The image `frame` is in, when the GPU decoded it into one that a

@@ -13,6 +13,13 @@
 //! and nothing else, and a renderer draws the picture from where the
 //! decoder left it. The one thing a view hears is the end of the file.
 //!
+//! zui plays no sound. A file opened with `Player.File.Options.sound` has
+//! its sound decoded and resampled into the player's `Sound`, which an
+//! output reads on its own thread, and the player's clock then follows
+//! what the output says it played, so that the pictures follow the sound.
+//! `Sound` says what an output through PipeWire and one through ALSA would
+//! each take.
+//!
 //! Files are decoded by FFmpeg, through its Zig bindings, which only a
 //! build with `-Dvideo` fetches and links (`build/video.zig`). In a build
 //! without it `Player.has_files` is false, a player plays only made-up
@@ -27,6 +34,7 @@ const image = @import("image.zig");
 pub const Clock = @import("video/Clock.zig");
 pub const Made = @import("video/Made.zig");
 pub const Player = @import("video/Player.zig");
+pub const Sound = @import("video/Sound.zig");
 pub const Table = @import("video/Table.zig");
 
 pub const element = @import("video/element.zig");
@@ -53,6 +61,7 @@ test {
     _ = Clock;
     _ = Made;
     _ = Player;
+    _ = Sound;
     _ = Table;
     _ = element;
     _ = @import("video/test.zig");

@@ -39,6 +39,7 @@ const options = @import("video_options");
 const Wake = @import("../input/Wake.zig");
 const Clock = @import("Clock.zig");
 const Made = @import("Made.zig");
+const Sound = @import("Sound.zig");
 const Table = @import("Table.zig");
 const Player = @This();
 
@@ -76,6 +77,10 @@ target: Target = .{},
 asked: Target = .{},
 /// The decoding task, once `begin` started it.
 task: ?Io.Future(Io.Cancelable!void) = null,
+/// The sound of a file opened with `File.Options.sound`, which an output
+/// reads and the file owns. Null for a file with no sound, and for one
+/// whose sound nothing asked for, which decodes none.
+sound: ?*Sound = null,
 stats: Stats = .{},
 
 // What follows is shared with the decoding task, behind `mutex`.
@@ -368,7 +373,9 @@ pub fn openPath(gpa: Allocator, io: Io, dir: Io.Dir, sub_path: []const u8, file_
     if (!has_files) @compileError("a player of a file needs zui built with -Dvideo");
     var file = try File.openPath(gpa, io, dir, sub_path, file_options);
     errdefer file.deinit(gpa);
-    return try create(gpa, io, .{ .file = file });
+    const player = try create(gpa, io, .{ .file = file });
+    player.sound = file.sound;
+    return player;
 }
 
 /// Makes a player of the video that `reader` gives, which outlives the
@@ -378,7 +385,9 @@ pub fn openReader(gpa: Allocator, io: Io, reader: *Io.Reader, file_options: File
     if (!has_files) @compileError("a player of a file needs zui built with -Dvideo");
     var file = try File.openReader(gpa, io, reader, file_options);
     errdefer file.deinit(gpa);
-    return try create(gpa, io, .{ .file = file });
+    const player = try create(gpa, io, .{ .file = file });
+    player.sound = file.sound;
+    return player;
 }
 
 /// Stops the decoding and frees the player and its pictures. The window
@@ -446,6 +455,9 @@ pub fn seek(player: *Player, place: Io.Duration) void {
         while (player.popQueued()) |index| player.slots[index].use = .free;
     }
     player.room.signal(io);
+    // What an output read before the seek moves no clock after it, and it
+    // reads nothing until the picture at the place sought shows.
+    if (player.sound) |sound| sound.reset(io, to);
     player.wanted_place = to;
     player.awaits_picture = true;
     if (player.state == .ended) player.state = .paused;
@@ -572,7 +584,10 @@ pub fn isActive(player: *const Player) bool {
 }
 
 /// Brings the clock to what the app commanded since the last call, at
-/// `now` on the window's clock.
+/// `now` on the window's clock. A player whose sound an output plays then
+/// puts the clock where the output said the sound is, so the sound is the
+/// master and the pictures follow it. Sound flows only while the player
+/// plays at the file's own rate and shows the picture of its place.
 pub fn sync(player: *Player, now: Io.Timestamp) void {
     player.now = now;
     if (player.wanted_place) |place| {
@@ -584,6 +599,10 @@ pub fn sync(player: *Player, now: Io.Timestamp) void {
         player.wanted_rate = null;
     }
     if (player.state == .playing) player.clock.start(now) else if (player.clock.isRunning()) player.clock.stop(now);
+    const sound = player.sound orelse return;
+    const is_flowing = player.state == .playing and !player.awaits_picture and player.clock.rate == 1;
+    const heard = sound.sync(player.io, is_flowing) orelse return;
+    if (is_flowing) player.clock.follow(heard.place, heard.at, now);
 }
 
 /// Shows the picture whose time has come at `now`, on the window's clock,
@@ -952,6 +971,51 @@ test "a player ends once at the end of its file, and one that loops starts again
     }
     try testing.expectEqual(.playing, player.state);
     try testing.expectEqual(1, player.stats.ends);
+}
+
+test "a player's clock follows the sound that its output played" {
+    const io = testing.io;
+    const player = try createMade(testing.allocator, io, .{ .width = 4, .height = 2, .count = 50 });
+    defer player.destroy();
+    const sound = try Sound.create(testing.allocator, .{ .sample_rate = 1000, .channel_count = 1 });
+    defer sound.destroy(testing.allocator);
+    player.sound = sound;
+    player.begin(.{});
+    player.play();
+    player.waitQueued(1);
+    try testing.expect(player.step(at(0)));
+    try testing.expectEqual(0, player.showing().?.time.toMilliseconds());
+    // The frame asks when the next picture is due, and the sound flows
+    // from then on.
+    _ = player.nextDue(at(0));
+
+    // The decoder wrote 300 ms of sound, and the output took the first 100
+    // and says that the speaker plays their start at 60 ms: the output
+    // runs 60 ms behind the window's clock.
+    const silence: [300]f32 = @splat(0);
+    sound.write(io, .zero, &silence);
+    var out: [100]f32 = undefined;
+    const taken = sound.read(io, &out);
+    try testing.expectEqual(100, taken.moments);
+    sound.noteHeard(io, taken.serial, taken.place, at(60));
+
+    // At 100 ms the window's own clock would show the picture of 80 ms.
+    // The sound is at 40 ms, and so is the picture.
+    player.waitQueued(queue_len);
+    _ = player.step(at(100));
+    try testing.expectEqual(40, player.position().toMilliseconds());
+    try testing.expectEqual(40, player.showing().?.time.toMilliseconds());
+
+    // A paused player gives its output no sound, and a seek keeps word of
+    // the sound from before it away from the clock.
+    player.pause();
+    player.sync(at(120));
+    try testing.expectEqual(0, sound.read(io, &out).moments);
+    player.seek(.fromMilliseconds(1000));
+    sound.noteHeard(io, taken.serial, .fromMilliseconds(100), at(130));
+    player.play();
+    player.sync(at(140));
+    try testing.expectEqual(1000, player.position().toMilliseconds());
 }
 
 test "a rate plays the pictures faster" {

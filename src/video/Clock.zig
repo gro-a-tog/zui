@@ -6,8 +6,10 @@
 //! never ticked: a frame asks it where the video is, and a player with no
 //! frame to draw costs nothing. A paused clock holds its place and no time.
 //!
-//! A file with sound moves the clock by the samples its output took
-//! instead, with `advance`, so that the picture follows the sound.
+//! A file whose sound an output plays puts the clock where the sound is,
+//! with `follow`, so that the picture follows the sound and not the other
+//! way about: an ear hears a sound that stretches or skips, and an eye
+//! does not see a picture that shows a few milliseconds early or late.
 //!
 //! Its shape, a small struct of values with no allocation, follows
 //! `std.Io.Timestamp` and `std.Io.Duration` (std/Io.zig), whose arithmetic
@@ -76,12 +78,12 @@ pub fn setRate(clock: *Clock, rate: f32, now: Io.Timestamp) void {
     clock.rate = rate;
 }
 
-/// Moves a running clock on to `now` by `played` of the file and no more,
-/// which is what the output of a file's sound took since `since`. A clock
-/// that does not run stays.
-pub fn advance(clock: *Clock, played: Io.Duration, now: Io.Timestamp) void {
+/// Puts a running clock where the file's sound is at `now`, when its
+/// output said that the sound of `place` reached the speaker at `heard`.
+/// A clock that does not run stays.
+pub fn follow(clock: *Clock, place: Io.Duration, heard: Io.Timestamp, now: Io.Timestamp) void {
     if (clock.since == null) return;
-    clock.place = .fromNanoseconds(clock.place.nanoseconds + played.nanoseconds);
+    clock.place = .fromNanoseconds(place.nanoseconds + scaled(heard.durationTo(now).nanoseconds, clock.rate));
     clock.since = now;
 }
 
@@ -140,13 +142,15 @@ test "a seek puts a running clock and a stopped one at the place sought" {
     try testing.expectEqual(Io.Duration.fromMilliseconds(1100), clock.placeAt(at(1000)));
 }
 
-test "sound moves the clock by what was played" {
+test "a clock follows the sound to where its output heard it" {
     var clock: Clock = .{};
     clock.start(at(0));
-    // The output took 30 ms of sound in 40 ms.
-    clock.advance(.fromMilliseconds(30), at(40));
-    try testing.expectEqual(Io.Duration.fromMilliseconds(30), clock.placeAt(at(40)));
-    clock.stop(at(40));
-    clock.advance(.fromMilliseconds(30), at(80));
-    try testing.expectEqual(Io.Duration.fromMilliseconds(30), clock.placeAt(at(80)));
+    // The speaker played the sound of 30 ms at 35 ms, so the output runs
+    // behind the window's clock.
+    clock.follow(.fromMilliseconds(30), at(35), at(40));
+    try testing.expectEqual(Io.Duration.fromMilliseconds(35), clock.placeAt(at(40)));
+    try testing.expectEqual(Io.Duration.fromMilliseconds(45), clock.placeAt(at(50)));
+    clock.stop(at(50));
+    clock.follow(.fromMilliseconds(90), at(80), at(80));
+    try testing.expectEqual(Io.Duration.fromMilliseconds(45), clock.placeAt(at(80)));
 }

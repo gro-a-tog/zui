@@ -10,6 +10,7 @@ const testing = std.testing;
 const samples_dir = "examples/video";
 const Player = @import("Player.zig");
 const File = @import("File.zig");
+const Sound = @import("Sound.zig");
 
 /// The number of the picture that `picture` holds, which its left half
 /// says in two gray patches: the ones above the tens.
@@ -137,4 +138,134 @@ test "a phone's file says the quarter turn that shows it upright" {
     defer player.destroy();
     try testing.expectEqual(1, player.info.turns);
     try testing.expectEqual([2]u32{ 180, 320 }, player.size());
+}
+
+/// Reads what `sound` holds onto the end of `heard`, and checks that it
+/// goes on where the sound read before it stopped.
+fn readSound(sound: *Sound, heard: *std.ArrayList(f32), first: *?Io.Duration) !void {
+    const channels = sound.format.channel_count;
+    var out: [4096]f32 = undefined;
+    while (true) {
+        const taken = sound.read(testing.io, &out);
+        if (taken.moments == 0) return;
+        if (first.* == null) first.* = taken.place;
+        const expected = first.*.?.nanoseconds + sound.durationOf(heard.items.len / channels).nanoseconds;
+        // A place is a count of moments, rounded down to a nanosecond at
+        // each read.
+        try testing.expectApproxEqAbs(@as(f64, @floatFromInt(expected)), @as(f64, @floatFromInt(taken.place.nanoseconds)), 1000);
+        try heard.appendSlice(testing.allocator, out[0 .. taken.moments * channels]);
+    }
+}
+
+/// How often the left channel of `samples` rises through zero.
+fn risesOf(samples: []const f32, channels: usize) usize {
+    var rises: usize = 0;
+    var index = channels;
+    while (index < samples.len) : (index += channels) {
+        if (samples[index - channels] < 0 and samples[index] >= 0) rises += 1;
+    }
+    return rises;
+}
+
+test "a file's sound comes out as its tone, resampled, in order and as far as its pictures" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    const format: Sound.Format = .{ .sample_rate = 44_100, .channel_count = 2 };
+    for ([_][]const u8{ "clip.mp4", "clip.mkv", "clip.webm" }) |name| {
+        var dir = try Io.Dir.cwd().openDir(io, samples_dir, .{});
+        defer dir.close(io);
+        var file = try File.openPath(gpa, io, dir, name, .{ .sound = format });
+        defer file.deinit(gpa);
+        const sound = file.sound.?;
+        _ = sound.sync(io, true);
+        try file.begin(gpa, .{});
+
+        var picture: Player.Picture = .{};
+        defer picture.deinit(gpa);
+        var heard: std.ArrayList(f32) = .empty;
+        defer heard.deinit(gpa);
+        var first: ?Io.Duration = null;
+        // Two seconds of pictures.
+        for (0..50) |_| {
+            try testing.expect(try file.next(gpa, &picture, .{}));
+            try readSound(sound, &heard, &first);
+        }
+        try testing.expectEqual(0, sound.dropped);
+        // A file keeps its sound near its pictures, here within a second
+        // ahead, and the sound is decoded as it comes.
+        const ahead = first.?.nanoseconds + sound.durationOf(heard.items.len / format.channel_count).nanoseconds - picture.time.nanoseconds;
+        try testing.expect(ahead > 0 and ahead < std.time.ns_per_s);
+        // A codec starts its sound a few milliseconds off the file's start.
+        try testing.expectApproxEqAbs(0.0, @as(f64, @floatFromInt(first.?.toMilliseconds())), 30);
+        const moments = heard.items.len / format.channel_count;
+        const seconds = @as(f64, @floatFromInt(moments)) / @as(f64, @floatFromInt(format.sample_rate));
+        // The file's tone of 440 Hz, the same in both channels.
+        const rises: f64 = @floatFromInt(risesOf(heard.items, format.channel_count));
+        try testing.expectApproxEqAbs(440.0 * seconds, rises, 3);
+        var loudest: f32 = 0;
+        for (0..moments) |moment| {
+            try testing.expectEqual(heard.items[moment * 2], heard.items[moment * 2 + 1]);
+            loudest = @max(loudest, @abs(heard.items[moment * 2]));
+        }
+        try testing.expect(loudest > 0.05);
+
+        // After a seek the sound starts at the place sought.
+        try file.seek(.fromMilliseconds(3000));
+        _ = sound.sync(io, true);
+        heard.clearRetainingCapacity();
+        first = null;
+        while (try file.next(gpa, &picture, .{})) try readSound(sound, &heard, &first);
+        try readSound(sound, &heard, &first);
+        // The first sound at or after the place. A WebM seeks to the
+        // cluster of a key frame, and its sound goes on with the packet
+        // after that, some milliseconds in.
+        const late = first.?.nanoseconds - 3000 * std.time.ns_per_ms;
+        try testing.expect(late >= 0 and late <= 30 * std.time.ns_per_ms);
+        const rest = @as(f64, @floatFromInt(heard.items.len / format.channel_count)) / @as(f64, @floatFromInt(format.sample_rate));
+        try testing.expectApproxEqAbs(1.0, rest, 0.06);
+        try testing.expectEqual(0, sound.dropped);
+    }
+}
+
+test "a player opened with no sound format decodes no sound" {
+    const player = try openSample("clip.mp4", .{});
+    defer player.destroy();
+    try testing.expect(player.info.has_sound);
+    try testing.expectEqual(null, player.sound);
+    try testing.expectEqual(null, player.source.file.sound_decoder);
+}
+
+test "a player of a file gives its output the sound of the place it plays, and follows it" {
+    const io = testing.io;
+    const player = try openSample("clip.mkv", .{ .sound = .{} });
+    defer player.destroy();
+    const sound = player.sound.?;
+    player.begin(.{});
+    player.play();
+    player.waitQueued(Player.queue_len);
+    try testing.expect(player.step(at(0)));
+    _ = player.nextDue(at(0));
+
+    // Ten milliseconds of two channels at 48 kHz, which the output says
+    // the speaker plays 25 ms into the window's clock.
+    var out: [960]f32 = undefined;
+    const taken = sound.read(io, &out);
+    try testing.expectEqual(480, taken.moments);
+    try testing.expectApproxEqAbs(0.0, @as(f64, @floatFromInt(taken.place.toMilliseconds())), 30);
+    sound.noteHeard(io, taken.serial, taken.place, at(25));
+    _ = player.step(at(40));
+    try testing.expectEqual(taken.place.toMilliseconds() + 15, player.position().toMilliseconds());
+
+    // A seek gives no sound until the picture of the place shows, and then
+    // the sound of that place.
+    player.seek(.fromMilliseconds(2000));
+    try testing.expectEqual(0, sound.read(io, &out).moments);
+    player.waitQueued(Player.queue_len);
+    try testing.expect(player.step(at(80)));
+    try testing.expectEqual(50, try numberOf(player.showing().?));
+    _ = player.nextDue(at(80));
+    const after = sound.read(io, &out);
+    try testing.expectEqual(480, after.moments);
+    const late = after.place.nanoseconds - 2000 * std.time.ns_per_ms;
+    try testing.expect(late >= 0 and late <= 30 * std.time.ns_per_ms);
 }
