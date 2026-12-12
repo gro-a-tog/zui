@@ -671,6 +671,8 @@ pub const Property = enum(u8) {
     font_synthesis,
     font_variant_alternates,
     font_variant_emoji,
+    text_box_trim,
+    text_box_edge,
     white_space_collapse,
     text_wrap_mode,
     text_wrap_style,
@@ -746,7 +748,7 @@ pub const Property = enum(u8) {
         return switch (property) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .caption_side, .empty_cells => true,
             .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .text_shadow => true,
-            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .visibility => true,
+            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .text_box_edge, .visibility => true,
             .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify => true,
             .scrollbar_color => true,
             else => false,
@@ -1126,6 +1128,8 @@ pub const Value = union(enum) {
     font_synthesis: ?text.Synthesis,
     font_variant_alternates: ?fonts.Alternates,
     font_variant_emoji: ?text.Features.Emoji,
+    text_box_trim: ?style.text_spacing.TextBox.Trim,
+    text_box_edge: ?style.text_spacing.TextBox.Edge,
     white_space_collapse: ?text_wrap.Collapse,
     text_wrap_mode: ?text_wrap.Mode,
     text_wrap_style: ?text_wrap.Style,
@@ -1264,7 +1268,8 @@ pub const Value = union(enum) {
             .{ style.Mixed(style.Length), .mixed },                  .{ style.Mixed(style.Basis), .mixed_basis },
             .{ Padding, .padding },                                  .{ Ratio, .ratio },
             .{ scrollbar.Width, .scrollbar_width },                  .{ ?scrollbar.Colors, .scrollbar_colors },
-            .{ scrollbar.Gutter, .scrollbar_gutter },
+            .{ scrollbar.Gutter, .scrollbar_gutter },                .{ ?style.text_spacing.TextBox.Trim, .text_box_trim },
+            .{ ?style.text_spacing.TextBox.Edge, .text_box_edge },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1990,7 +1995,7 @@ fn distanceOf(length: grid.Length) style.Distance {
 noinline fn getWide(s: *const Style, property: Property) Value {
     return switch (property) {
         .padding => s.getLength(.padding),
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji => s.getText(property),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .text_box_trim, .text_box_edge => s.getText(property),
         .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp => s.getWrap(property),
         else => unreachable,
     };
@@ -2001,7 +2006,7 @@ noinline fn getWide(s: *const Style, property: Property) Value {
 fn getText(s: *const Style, property: Property) Value {
     const group = s.text_spacing orelse return .inherit;
     return switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji => |tag| if (@field(group, @tagName(tag)) == null)
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .text_box_trim, .text_box_edge => |tag| if (@field(group, @tagName(tag)) == null)
             .inherit
         else
             .of(FieldOf(tag), @field(group, @tagName(tag))),
@@ -2042,7 +2047,7 @@ noinline fn setWrap(s: *Style, arena: Allocator, property: Property, value: Valu
 /// as `set` does. Out of line, so that its arms add nothing to `set`.
 noinline fn setText(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
     switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji => |tag| {
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .text_box_trim, .text_box_edge => |tag| {
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (s.text_spacing == null and field == null) return;
             var group = s.rare(.text_spacing).*;
@@ -2191,7 +2196,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .padding => s.getWide(property),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .text_box_trim, .text_box_edge, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp, .padding => s.getWide(property),
         inline .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => |tag| s.getLength(tag),
         inline .width, .height, .flex_basis, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => |tag| s.getLength(tag),
         // A part is known here, so that it reads its side as directly as a
@@ -2243,7 +2248,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             group.text_shadow = list;
             try s.setRare(arena, .layers, group);
         },
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji => try s.setText(arena, property, value),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .text_box_trim, .text_box_edge => try s.setText(arena, property, value),
         .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .line_clamp => try s.setWrap(arena, property, value),
         .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
         .width, .height, .flex_basis, .padding, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => try s.setLength(arena, property, value),
@@ -2280,7 +2285,7 @@ pub fn eqlProperty(a: *const Style, b: *const Style, property: Property) bool {
     const value_b = b.get(property);
     if (std.meta.activeTag(value_a) != std.meta.activeTag(value_b)) return false;
     return switch (value_a) {
-        .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji => eqlApart(a, b, property),
+        .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .text_box_trim, .text_box_edge => eqlApart(a, b, property),
         inline else => |value, tag| eqlDeep(value, @field(value_b, @tagName(tag))),
     };
 }
@@ -2301,7 +2306,7 @@ pub fn hasAgentValue(s: *const Style, property: Property) bool {
     const held = &agent_values[@backingInt(property)];
     if (std.meta.activeTag(value) != std.meta.activeTag(held.*)) return false;
     return switch (value) {
-        .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji => eqlApart(s, &agent, property),
+        .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .text_box_trim, .text_box_edge => eqlApart(s, &agent, property),
         inline else => |own, tag| eqlDeep(own, @field(held.*, @tagName(tag))),
     };
 }

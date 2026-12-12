@@ -52,6 +52,7 @@ const decoration = style.text_decoration;
 const TextDecoration = style.TextDecoration;
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
+const text_element = @import("../text/element.zig");
 
 /// Which lines of the decorations around a text `paintAround` draws: the
 /// underlines and overlines, which paint under the text's glyphs, or the
@@ -94,7 +95,7 @@ pub fn paintAround(
         painter.look = lookOf(tape, around[i], n, part) orelse continue;
         paragraphs.next = 0;
         const first = segment.records.items.len;
-        try painter.paintText(system, tape, &paragraphs, n);
+        try painter.paintText(system, tape, &paragraphs, n, tape.decors.items[around[i]].node);
         const end = segment.records.items.len;
         if (painter.look.follows and end != first) {
             try declared.drawn.append(gpa, .{ .decor = around[i], .text = n, .first = @intCast(first), .end = @intCast(end), .color = painter.look.color });
@@ -509,6 +510,10 @@ const Glyphs = struct {
     /// paragraph stood from the device pixel of `origin`, so that a pen
     /// picks the bitmap its glyph was drawn with.
     shift: f32 = 0,
+    /// How far below the span's baseline their own stands: other than 0
+    /// for the glyphs of a box that `vertical-align` moved off the
+    /// baseline of the box whose lines cross them.
+    rise: f32 = 0,
     /// The size they rasterize at, as `text.GlyphKey.sizeFromPixels`
     /// gives it.
     size: u32 = 0,
@@ -525,7 +530,9 @@ const Painter = struct {
     look: Look,
     drawn: ?Rect = null,
 
-    fn paintText(painter: *Painter, system: anytype, tape: *Tape, paragraphs: *Paragraphs, n: u32) @TypeOf(system.*).Error!void {
+    /// Appends the lines that element `decorator` draws across text
+    /// element `n`.
+    fn paintText(painter: *Painter, system: anytype, tape: *Tape, paragraphs: *Paragraphs, n: u32, decorator: u32) @TypeOf(system.*).Error!void {
         const nodes = tape.nodes.slice();
         const run = tape.texts.items[nodes.items(.payload)[n]];
         const px = run.size * painter.scale;
@@ -541,7 +548,12 @@ const Painter = struct {
             .descent = @round(metrics.descent),
             .metrics = try system.decorationMetrics(painter.gpa, run.font, px),
         };
-        if (paragraphs.find(n)) |p| {
+        // A text inside a float or an atomic inline is on the lines of
+        // the paragraph inside that box, which is a block container of
+        // its own (CSS 2.2 section 9.2.4), or on its own lines where no
+        // paragraph there holds it.
+        const holder: ?u32 = if (paragraphs.find(n)) |outer| tape.paragraphScratch().?.holderOf(tape, outer, n) else null;
+        if (holder) |p| {
             const paragraph = paragraphs.declared[p].node;
             if (n == paragraph + 1) return;
             const scratch = tape.paragraphScratch().?;
@@ -550,6 +562,28 @@ const Painter = struct {
             const units = kept.shaped.units.items;
             const u = std.sort.binarySearch(inline_layout.Unit, units, n - paragraph, orderUnit) orelse return;
             const unit = units[u];
+            // The lines of one decorating box keep one position and one
+            // thickness on a line (css-text-decor-4 §2), so a text in a
+            // box inside the decorating box takes them from that box:
+            // from its baseline, which `vertical-align` may have moved
+            // the text's own from, and by its font.
+            const boxes = kept.shaped.boxes.items;
+            const outer = decorator -| paragraph;
+            var shift: f32 = 0;
+            if (boxes[unit.box].element != outer and unit.box != 0) {
+                if (inline_layout.shiftWithin(boxes, unit.box, outer, painter.scale)) |below| {
+                    shift = below;
+                    const of = if (outer == 0) tape.texts.items[nodes.items(.payload)[paragraph + 1]] else text_element.boxRun(tape, decorator) orelse run;
+                    const size = of.size * painter.scale;
+                    if (size > 0) {
+                        const around = try system.fontMetrics(painter.gpa, of.font, size);
+                        span.size = size;
+                        span.ascent = @round(around.ascent);
+                        span.descent = @round(around.descent);
+                        span.metrics = try system.decorationMetrics(painter.gpa, of.font, size);
+                    }
+                }
+            }
             const box = nodes.items(.rect)[paragraph];
             const padding = nodes.items(.layout)[paragraph].padding;
             const origin: geometry.Point = .{ .x = (box.x + padding.left) * painter.scale, .y = (box.y + padding.top) * painter.scale };
@@ -577,12 +611,14 @@ const Painter = struct {
                 }
                 span.x = origin.x + at.x + left;
                 span.width = right - left;
-                span.baseline = origin.y + @floor(positions[first].y + at.y + 0.5);
+                const own = origin.y + @floor(positions[first].y + at.y + 0.5);
+                span.baseline = if (shift == 0) own else origin.y + @floor(positions[first].y - shift + at.y + 0.5);
                 try painter.paintSpan(system, span, .{
                     .shaped = glyphs[first..last],
                     .positions = positions[first..last],
                     .origin = origin,
                     .shift = -at.x,
+                    .rise = own - span.baseline,
                     .size = unit.size,
                 });
             }
@@ -644,7 +680,7 @@ const Painter = struct {
                 .gpa = painter.gpa,
                 .target = painter.target,
                 .glyphs = if (skips) glyphs else .{},
-                .baseline = span.baseline,
+                .baseline = span.baseline + glyphs.rise,
                 .band = band,
             };
             var clear: Clear(@TypeOf(ink)) = .init(&ink, band.thickness, left, right);
@@ -1172,6 +1208,83 @@ test "an underline and an overline paint under the glyphs and over a background 
     try testing.expect(order.underline.? < order.first_glyph.?);
     try testing.expect(order.overline.? < order.first_glyph.?);
     try testing.expect(order.last_glyph.? < order.line_through.?);
+}
+
+/// A paragraph whose inline block underlines its own two lines in red.
+const InlineBlockLines = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *InlineBlockLines, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(page);
+        const p = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16, .color = .rgb(0xff0000) });
+        ui.write("ab", .{});
+        const block = ui.openParagraph(.{ .display = .inline_block, .width = .{ .fixed = 16 } }, .{});
+        ui.decorateText(.{ .line = .{ .underline = true }, .skip_ink = .none });
+        ui.write("cd ef", .{});
+        ui.closeParagraph(block);
+    }
+};
+
+test "an inline block's underline follows the lines of its own paragraph (css-text-decor-3 §2.1, CSS 2.2 §9.2.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, InlineBlockLines, .{}, .{ .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var quads: std.ArrayList(Record) = .empty;
+    defer quads.deinit(testing.allocator);
+    for (records) |record| {
+        if (record.kind == .quad) try quads.append(testing.allocator, record);
+    }
+    // "cd" and "ef" stand on two lines of 16 after "ab", and each has its
+    // line a pixel below its baseline.
+    try testing.expectEqual(2, quads.items.len);
+    try testing.expectEqual(Rect{ .x = 26, .y = 23, .w = 16, .h = 1 }, quads.items[0].rect);
+    try testing.expectEqual(Rect{ .x = 26, .y = 39, .w = 16, .h = 1 }, quads.items[1].rect);
+}
+
+/// A paragraph that underlines its text of 32 pixels, the last two letters
+/// of which are half as large in a box that `super` raises.
+const RaisedInside = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *RaisedInside, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(page);
+        const p = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 32, .color = .rgb(0xff0000) });
+        ui.decorateText(.{ .line = .{ .underline = true }, .skip_ink = .none });
+        ui.write("ab", .{});
+        const raised = ui.open(.{});
+        ui.alignInline(.super);
+        ui.styleText(.{ .size = 16 });
+        ui.write("cd", .{});
+        ui.close(raised);
+    }
+};
+
+test "an underline keeps its place and its thickness under a box raised inside the decorating box (css-text-decor-4 §2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, RaisedInside, .{}, .{ .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var quads: std.ArrayList(Record) = .empty;
+    defer quads.deinit(testing.allocator);
+    for (records) |record| {
+        if (record.kind == .quad) try quads.append(testing.allocator, record);
+    }
+    // "ab" is 32 wide and "cd" 16. The paragraph's baseline is 24 below
+    // its top at 10, and its line is two pixels thick, a sixteenth of its
+    // font size, a pixel below that. It runs on under the raised letters,
+    // whose own font would draw it one pixel thick below their baseline.
+    try testing.expectEqual(2, quads.items.len);
+    try testing.expectEqual(Rect{ .x = 10, .y = 35, .w = 32, .h = 2 }, quads.items[0].rect);
+    try testing.expectEqual(Rect{ .x = 42, .y = 35, .w = 16, .h = 2 }, quads.items[1].rect);
 }
 
 /// An element placed absolutely that underlines its text in red, and one in

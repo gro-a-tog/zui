@@ -882,6 +882,19 @@ test "a first line in a larger size breaks where that size breaks it, and the ru
     try testing.expect(rect.h >= lines[0].height + lines[1].height);
 }
 
+test "text-box-trim cuts a first line in a larger size to the edge of that size's font (css-inline-3 §5.3, css-pseudo-4 §2.3)" {
+    var window = try open(testing.allocator, "aaaa bbbb cccc dddd",
+        \\.para { font-size: 10px; line-height: 3; width: 125px; text-box: trim-start text }
+        \\.para::first-line { font-size: 20px }
+    );
+    defer window.deinit();
+    const lines = keptOf(&window).lines.lines.items;
+    // At 20 pixels the first line is 60 high with its baseline at 35, and
+    // the font's ascent is 15, so 20 above it go. The ascent of 8 that
+    // the paragraph's own 10 pixels have would take 27.
+    try testing.expectEqual(-20, lines[0].top);
+}
+
 test "a first letter is a unit of its own in its look, with the punctuation beside it" {
     var window = try open(testing.allocator, "\u{201c}(A)\u{201d} words after it",
         \\.para { font-size: 10px; width: 200px }

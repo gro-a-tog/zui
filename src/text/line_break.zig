@@ -95,7 +95,8 @@ pub const Rules = bitpack struct(u8) {
     /// Whether a line may not start after a soft hyphen.
     is_soft_hyphen_off: bool = false,
     emergency: Emergency = .none,
-    /// Whether a line may start after each space, and between two spaces.
+    /// Whether a line may start after each space and each tab, and between
+    /// two of them.
     is_space_breaking: bool = false,
     /// Whether a line may start only where it must.
     is_nowrap: bool = false,
@@ -162,7 +163,9 @@ fn decided(text: []const u8, offset: u32, is_allowed: bool, rules: Rules) ?Break
     if (rules.word_break == .break_all and is_letters) is_soft = true;
     if (rules.is_soft_hyphen_off and std.mem.endsWith(u8, text[0..offset], "\u{ad}")) is_soft = false;
     if (rules.is_any) is_soft = true;
-    if (rules.is_space_breaking and before == .sp) is_soft = true;
+    // A tab is a preserved white space as a space is (css-text-4 §4.1),
+    // and Unicode's rules give it a class of its own.
+    if (rules.is_space_breaking and (before == .sp or text[offset - 1] == '\t')) is_soft = true;
     if (is_soft) return .{ .offset = offset, .mandatory = false };
     if (rules.emergency == .none or before == .sp or after == .sp or hard_breaks.contains(after)) return null;
     return .{ .offset = offset, .mandatory = false, .is_emergency = true };
@@ -633,6 +636,10 @@ test opportunitiesUnder {
     // `break-spaces` breaks after each space, and `line-break: anywhere`
     // around every character.
     try expectTailored("a  b", .{ .is_space_breaking = true }, &.{
+        .{ .offset = 2, .mandatory = false },
+        .{ .offset = 3, .mandatory = false },
+    });
+    try expectTailored("a\t\tb", .{ .is_space_breaking = true }, &.{
         .{ .offset = 2, .mandatory = false },
         .{ .offset = 3, .mandatory = false },
     });

@@ -17,8 +17,9 @@
 //! and at one size, shaped as one text so that kerning and ligatures reach
 //! across the runs, as css-text-3 §2.1 asks of a change of style that
 //! leaves the font as it was. Items part where the font or the size
-//! changes, at an atomic inline, at an inline box's edge that takes room,
-//! and between runs where a line may break, so that a run that changes
+//! changes, at an atomic inline, at an inline box's edge that takes room
+//! or that is the edge of a box off its parent's baseline, and between
+//! runs where a line may break, so that a run that changes
 //! shapes again only the items it is in.
 
 const std = @import("std");
@@ -555,6 +556,9 @@ pub const Clamped = struct {
     max_rows: u32 = wrap.Cut.unlimited,
     has_ellipsis: bool = false,
     goes_on: bool = false,
+    /// The edges that the `text-box-trim` of an element around a
+    /// paragraph cuts its lines to, which no other text has.
+    trim: inline_layout.Trim = .{},
 };
 
 /// What the clamp of the block around text `index` of `tape` leaves it, or
@@ -659,7 +663,7 @@ fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, fram
         const kept = &paragraphs.kept.items[p];
         if (may_shape and kept.limit != width * scale) {
             try shapeParagraph(system, gpa, tape, paragraphs, p, scale);
-            try layOutParagraph(tape, paragraphs, p, width * scale, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on });
+            try layOutParagraph(tape, paragraphs, p, width * scale, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .trim = kept.lines.trim });
         }
         return kept.lines.natural_count;
     }
@@ -704,8 +708,8 @@ fn measureParagraph(
     const limit = if (width) |logical| logical * scale else std.math.inf(f32);
     // A clamp of a block around the paragraph counts the lines of the
     // texts before it, which a paragraph with no width has not.
-    const clamped: Clamped = if (width != null and tape.texts.items[index].spacing != .none)
-        try paragraphClamp(system, gpa, tape, index, scale)
+    const clamped: Clamped = if (tape.texts.items[index].spacing != .none)
+        try paragraphClamp(system, gpa, tape, index, scale, width != null)
     else
         .{};
     // A first line whose look moves glyphs takes the content laid out
@@ -724,11 +728,118 @@ fn measureParagraph(
 }
 
 /// What the clamp of a block around the paragraph that text `index` of
-/// `tape` anchors leaves it, as `clampOf` works it out. Out of line, as
-/// few paragraphs are clamped, and it reads the frame from the anchor,
-/// which `find` marked.
-noinline fn paragraphClamp(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32) @TypeOf(system.*).Error!Clamped {
-    return try clampOf(system, gpa, tape, index, scale, tape.texts.items[index].used, true) orelse .{};
+/// `tape` anchors leaves it, as `clampOf` works it out, for a paragraph
+/// that `has_width`, and the edges its lines are cut to, as `trimOf`
+/// finds them. Out of line, as few paragraphs are clamped or trimmed, and
+/// it reads the frame from the anchor, which `find` marked.
+noinline fn paragraphClamp(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32, has_width: bool) @TypeOf(system.*).Error!Clamped {
+    var clamped: Clamped = .{};
+    if (has_width) clamped = try clampOf(system, gpa, tape, index, scale, tape.texts.items[index].used, true) orelse .{};
+    clamped.trim = try trimOf(system, gpa, tape, index, scale);
+    return clamped;
+}
+
+/// The edges that `text-box-trim` cuts the lines of the paragraph that
+/// text `index` of `tape` anchors to, in device pixels (css-inline-3
+/// §5.3): the over edge where the paragraph holds the first formatted line
+/// of an element that trims its start, and the under edge where it holds
+/// the last line of one that trims its end. `text-box-edge` names the
+/// metric of the paragraph's own font that each edge is (§5.2), with the
+/// ascent and the descent in whole pixels, as a line stacks them. The
+/// over edge is of the font that a sheet's `::first-line` gives the first
+/// line's root inline box, where it gives one (css-pseudo-4 §2.3).
+fn trimOf(system: anytype, gpa: Allocator, tape: *const Tape, index: u32, scale: f32) @TypeOf(system.*).Error!inline_layout.Trim {
+    const run = tape.texts.items[index];
+    const box = tape.spacings.?.get(run.spacing).text_box;
+    if (!box.isTrimmed()) return .{};
+    const trims_start = box.trims_start and holdsEdgeLine(tape, index, box.start_owner, .first);
+    const trims_end = box.trims_end and holdsEdgeLine(tape, index, box.end_owner, .last);
+    if (!trims_start and !trims_end) return .{};
+    const px = run.size * scale;
+    const metrics = try system.fontMetrics(gpa, run.font, px);
+    const first = firstLineRun(tape, index, run);
+    const first_px = first.size * scale;
+    return .{
+        .over = if (!trims_start) null else switch (box.over) {
+            .text => @round((try system.fontMetrics(gpa, first.font, first_px)).ascent),
+            .cap => try system.capHeight(gpa, first.font, first_px),
+            .ex => try system.xHeight(gpa, first.font, first_px),
+        },
+        .under = if (!trims_end) null else switch (box.under) {
+            .text => @round(metrics.descent),
+            .alphabetic => 0,
+        },
+    };
+}
+
+/// `run`, the anchor of the paragraph that text `index` of `tape` anchors,
+/// as the root inline box of the paragraph's first line has it: in the
+/// look a sheet's `::first-line` gives the paragraph, or as it is.
+fn firstLineRun(tape: *const Tape, index: u32, run: Tape.Text) Tape.Text {
+    const paragraphs = tape.paragraphScratch() orelse return run;
+    if (paragraphs.firsts.items.len == 0) return run;
+    const p = paragraphs.paragraphOfAnchor(index) orelse return run;
+    const firsts = paragraphs.firstsOf(paragraphs.declared.items[p].node) orelse return run;
+    const line = firsts.line orelse return run;
+    return line.look.apply(run);
+}
+
+/// Whether text `index` of `tape` holds the first formatted line, or the
+/// last, of the element whose index ends in `owner`, which trims that
+/// edge: whether it is the first, or the last, text in flow inside that
+/// element, with no border and no padding between its line and the
+/// element's edge, which leave the trim no effect (css-inline-3 §5.3), and
+/// no block in flow without a line between them. A float and a box out of
+/// flow hold no line of the element's.
+fn holdsEdgeLine(tape: *const Tape, index: u32, owner: u16, comptime edge: enum { first, last }) bool {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const payloads = nodes.items(.payload);
+    const parents = nodes.items(.parent);
+    const ends = nodes.items(.end);
+    const layouts = nodes.items(.layout);
+    var element: u32 = owner;
+    // `owner` holds the low bits of the element's index.
+    while (element < kinds.len) : (element += 1 << @bitSizeOf(@TypeOf(owner))) {
+        if (kinds[element] != .box) continue;
+        var found: ?u32 = null;
+        var is_inside = false;
+        var n = element + 1;
+        while (n < ends[element]) {
+            const at = n;
+            n += 1;
+            if (kinds[at] != .text) {
+                if (kinds[at] == .box and (inline_layout.floatOf(tape, at) != .none or inline_layout.isOutOfFlow(tape, at))) n = ends[at];
+                continue;
+            }
+            // The runs of a paragraph are lines of its anchor.
+            if (tape.texts.items[payloads[at]].max_lines == Tape.paragraph_lines) n = ends[parents[at]];
+            is_inside = is_inside or payloads[at] == index;
+            if (edge == .first and found != null) continue;
+            found = at;
+        }
+        if (!is_inside) continue;
+        const holder = found.?;
+        if (payloads[holder] != index) return false;
+        var around = parents[holder];
+        while (around != element) : (around = parents[around]) {
+            const padding = layouts[around].padding;
+            if ((if (edge == .first) padding.top else padding.bottom) != 0) return false;
+            // The first formatted line of a block is that of its first
+            // block-level child in flow (CSS 2.2 §5.12.1), and the last
+            // that of its last, so a block with no line before this one,
+            // or after it, leaves the element none to trim.
+            const parent = parents[around];
+            var c = if (edge == .first) parent + 1 else ends[around];
+            const stop = if (edge == .first) around else ends[parent];
+            while (c < stop) : (c = ends[c]) {
+                if (kinds[c] != .box or !inline_layout.isDisplayed(tape, c)) continue;
+                if (inline_layout.floatOf(tape, c) == .none and !inline_layout.isOutOfFlow(tape, c)) return false;
+            }
+        }
+        return true;
+    }
+    return false;
 }
 
 /// Builds the content of paragraph `p` of `tape` again, unless what it was
@@ -957,10 +1068,18 @@ pub fn lineHeightOf(run: Tape.Text, scale: f32, normal: f32) f32 {
     return if (distance > 0) distance * scale else normal;
 }
 
+/// Whether a forced break at the end of the paragraph that text `anchor`
+/// of `tape` anchors ends its last line and starts no other: whether a
+/// sheet says how the paragraph wraps, as `inline_layout.Builder` has it.
+fn endsAtBreak(tape: *const Tape, anchor: u32) bool {
+    const id = tape.texts.items[anchor].spacing;
+    return id != .none and !tape.spacings.?.get(id).wrapping.isNone();
+}
+
 /// The run whose font an inline box at element `n` takes its metrics from:
 /// the first text inside it that sets none of the font, the weight, the
 /// size and the line height itself, and so shows what the box hands down.
-fn boxRun(tape: *const Tape, n: u32) ?Tape.Text {
+pub fn boxRun(tape: *const Tape, n: u32) ?Tape.Text {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const payloads = nodes.items(.payload);
@@ -1011,6 +1130,7 @@ fn buildParagraph(
     try open.append(own_gpa, 0);
     kept.floats.clearRetainingCapacity();
     kept.atomics.clearRetainingCapacity();
+    kept.outs.clearRetainingCapacity();
     var floated_end: u32 = 0;
     const firsts: ?inline_layout.Firsts = if (paragraphs.firsts.items.len != 0) paragraphs.firstsOf(first) else null;
     const is_transforming = firsts != null and typographic.isTransforming(firsts.?);
@@ -1071,13 +1191,22 @@ fn buildParagraph(
                     continue;
                 }
                 var made: inline_layout.Box = if (boxRun(tape, n)) |run| try boxMetrics(system, gpa, run, scale) else shaped.boxes.items[box];
-                const margin = horizontalMargins(tape, n);
+                // A box out of flow is a block container of its own, which
+                // takes no room on the line (CSS 2.2 sections 9.6 and
+                // 10.1): the line keeps the empty box where it would have
+                // stood, and what is inside it is no run of this paragraph.
+                const is_out = inline_layout.isOutOfFlow(tape, n);
+                const margin: [2]f32 = if (is_out) .{ 0, 0 } else horizontalMargins(tape, n);
                 made.element = n - first;
                 made.parent = box;
                 made.vertical_align = paragraphs.alignmentOf(n);
-                made.padding = scaled(layouts[n].padding, scale);
+                made.padding = if (is_out) .{} else scaled(layouts[n].padding, scale);
                 made.margin_left = margin[0] * scale;
                 made.margin_right = margin[1] * scale;
+                if (is_out) {
+                    try kept.outs.append(own_gpa, n - first);
+                    floated_end = ends[n];
+                }
                 made.direction = boxDirection(tape, n, tape.texts.items[declared.anchor].bidi.direction);
                 const index: u32 = @intCast(shaped.boxes.items.len);
                 try shaped.boxes.append(own_gpa, made);
@@ -1120,6 +1249,7 @@ fn buildParagraph(
         .edges = edges.items,
         .opportunities = opportunities.items,
         .keeps_offsets = byte_levels.len != 0,
+        .ends_at_break = endsAtBreak(tape, declared.anchor),
     };
     var u: usize = 0;
     while (u < shaped.units.items.len) {
@@ -1334,6 +1464,7 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
         if (run.spacing == .none) continue;
         const wrapping = tape.spacings.?.get(run.spacing).wrapping;
         unit.keeps_spaces = wrapping.keepsSpaces();
+        unit.holds_spaces = wrapping.holdsSpaces();
         const rules = wrapping.rules();
         if (rules == line_break.Rules{}) continue;
         try line_break.tailor(own_gpa, shaped.text.items, unit.text_start, unit.text_end, rules, &paragraphs.opportunities, 0);
@@ -1397,7 +1528,7 @@ fn appendAtomic(
         .first = 0,
         .end = 0,
         .height = height,
-        .ascent = try inline_layout.atomicBaseline(system, gpa, tape, kept, first, n, scale) orelse height,
+        .ascent = try inline_layout.atomicBaseline(system, gpa, tape, paragraphs, kept, first, n, scale) orelse height,
         .is_atomic = true,
         .vertical_align = paragraphs.alignmentOf(n),
         .text_start = offset,
@@ -1478,7 +1609,9 @@ fn closeBoxes(
 
 /// Whether unit `u` of a paragraph's content shapes in one item with the
 /// unit before it: both are runs of one font at one size that meet, no
-/// edge that takes room stands between them, and no line may break there.
+/// edge that takes room stands between them, nor the edge of a box that
+/// stands off its parent's baseline, and no line may break there
+/// (css-text-3 §7.3).
 fn canJoin(
     tape: *const Tape,
     shaped: *const inline_layout.Shaped,
@@ -1500,7 +1633,7 @@ fn canJoin(
         if (edge.offset != unit.text_start) continue;
         const box = shaped.boxes.items[edge.box];
         const room = if (edge.is_start) box.margin_left + box.padding.left else box.padding.right + box.margin_right;
-        if (room != 0) return false;
+        if (room != 0 or box.vertical_align.kind != .baseline) return false;
     }
     return true;
 }
@@ -1526,7 +1659,7 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     const kept = &paragraphs.kept.items[p];
     const anchor_spacing = tape.texts.items[declared.anchor].spacing;
     if (kept.laid_contents == kept.contents and kept.limit == limit and kept.text_align == declared.text_align and kept.spacing == anchor_spacing and
-        (anchor_spacing == .none or (kept.lines.max_lines == clamped.max_rows and kept.lines.goes_on == clamped.goes_on)))
+        (anchor_spacing == .none or (kept.lines.max_lines == clamped.max_rows and kept.lines.goes_on == clamped.goes_on and std.meta.eql(kept.lines.trim, clamped.trim))))
     {
         if (kept.placed_corner.eql(kept.corner)) return;
         // The records and the fragments follow the corner as they follow
@@ -1536,6 +1669,7 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     }
     kept.lines.max_lines = clamped.max_rows;
     kept.lines.goes_on = clamped.goes_on;
+    kept.lines.trim = clamped.trim;
     if (anchor_spacing != .none) {
         setStyled(kept, tape.spacings.?.get(anchor_spacing), scale);
     } else if (kept.shaped.has_emergency) {
@@ -1586,6 +1720,7 @@ fn placeInside(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, li
     }
     if (kept.floats.items.len != 0) placeFloats(tape, kept, declared.node, scale, at);
     if (kept.atomics.items.len != 0) kept.placeAtomics(tape, declared.node, scale, at);
+    if (kept.floats.items.len != 0 or kept.atomics.items.len != 0) try shiftParts(tape, paragraphs, p, scale, at);
     if (paragraphs.firsts.items.len != 0) try placeFirsts(paragraphs, p, scale);
 }
 
@@ -1601,7 +1736,7 @@ fn setStyled(kept: *inline_layout.Kept, value: style_text_spacing.TextSpacing, s
     kept.lines.wrapping = wrapping;
     kept.lines.hyphen_width = if (kept.marks.hyphen) |hyphen| hyphen.width else 0;
     kept.lines.ellipsis_width = if (kept.marks.ellipsis) |ellipsis| ellipsis.width else 0;
-    kept.lines.is_rare = !kept.lines.indent.isZero() or !wrapping.isNone() or kept.shaped.fallbacks.items.len != 0;
+    kept.lines.is_rare = !kept.lines.indent.isZero() or !wrapping.isNone() or kept.shaped.fallbacks.items.len != 0 or !kept.lines.trim.isNone();
 }
 
 /// `indent` in device pixels at `scale`, with its share as it is.
@@ -1648,7 +1783,6 @@ noinline fn setFloatSizes(gpa: Allocator, kept: *inline_layout.Kept, scale: f32)
 /// corner of its margin box. The content box stands `at` from its device
 /// pixel, which each float rounds from.
 noinline fn placeFloats(tape: *const Tape, kept: *inline_layout.Kept, paragraph: u32, scale: f32, at: geometry.Point) void {
-    const ends = tape.nodes.items(.end);
     // A floating first letter's float is among them, and holds no element.
     const letter = &kept.typographic;
     const has_letter = letter.isLetterFloating();
@@ -1656,12 +1790,80 @@ noinline fn placeFloats(tape: *const Tape, kept: *inline_layout.Kept, paragraph:
     if (own.len != kept.floats.items.len + @intFromBool(has_letter)) return;
     for (kept.floats.items, 0..) |offset, i| {
         const area = own[i + @intFromBool(has_letter and i >= letter.letter_float)];
-        const x = @floor(area.left + at.x + 0.5) / scale;
-        const y = @floor(area.top + at.y + 0.5) / scale;
-        for (offset..ends[paragraph + offset] - paragraph) |e| {
-            if (e - 1 >= kept.float_rects.items.len) break;
-            const rect = kept.float_rects.items[e - 1];
-            kept.placed.items[e - 1] = .{ .x = x + rect.x, .y = y + rect.y, .w = rect.w, .h = rect.h };
+        kept.placePart(tape, paragraph, offset, scale, .{ .x = area.left + at.x, .y = area.top + at.y });
+    }
+}
+
+/// Tells each paragraph inside a float or an atomic inline among the runs
+/// of paragraph `p` of `tape` how far that box stands from the device pixel
+/// the lines of `p` put it on, and places again the elements of each that
+/// stood elsewhere: the box's own layout put the paragraph on a device
+/// pixel from the box's corner, and the box stands between two wherever the
+/// text before it on its line ends there. The content box of `p` stands
+/// `at` from its device pixel.
+noinline fn shiftParts(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, scale: f32, at: geometry.Point) Allocator.Error!void {
+    const kept = &paragraphs.kept.items[p];
+    const letter = &kept.typographic;
+    const has_letter = letter.isLetterFloating();
+    const own = kept.lines.own.items;
+    if (own.len == kept.floats.items.len + @intFromBool(has_letter)) {
+        for (kept.floats.items, 0..) |offset, i| {
+            const area = own[i + @intFromBool(has_letter and i >= letter.letter_float)];
+            try shiftPart(tape, paragraphs, p, offset, scale, .{ .x = area.left + at.x, .y = area.top + at.y });
+        }
+    }
+    const units = kept.shaped.units.items;
+    for (kept.atomics.items) |offset| {
+        const u = std.sort.binarySearch(inline_layout.Unit, units, offset, inline_layout.orderUnit) orelse continue;
+        const corner = kept.lines.unit_rects.items[u];
+        if (corner.w < 0) continue;
+        try shiftPart(tape, paragraphs, p, offset, scale, .{ .x = corner.x + at.x, .y = corner.y + at.y });
+    }
+}
+
+/// `shiftParts` for the float or the atomic inline at `offset` from the
+/// element of paragraph `p`, whose margin box's corner stands `corner`
+/// device pixels from the device pixel of the content box's corner.
+fn shiftPart(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, offset: u32, scale: f32, corner: geometry.Point) Allocator.Error!void {
+    const ends = tape.nodes.items(.end);
+    const declared = paragraphs.declared.items;
+    const paragraph = declared[p].node;
+    const end = ends[paragraph + offset];
+    const Pair = @Vector(2, f32);
+    const stood: Pair = .{ corner.x, corner.y };
+    const shift: LineCache.Corner = .fromParts(@floatCast(stood - @floor(stood + @as(Pair, @splat(0.5)))));
+    // The paragraphs of the box itself: each declared inside it that no
+    // paragraph declared before it there holds, which takes its own shift
+    // from the paragraph around it.
+    var q = p + 1;
+    while (q < declared.len and declared[q].node < end) {
+        const node = declared[q].node;
+        if (node < paragraph + offset) {
+            q += 1;
+            continue;
+        }
+        const inner = &paragraphs.kept.items[q];
+        const next = ends[node];
+        defer while (q < declared.len and declared[q].node < next) : (q += 1) {};
+        if (inner.shift.eql(shift)) continue;
+        const before = inner.shift.offset();
+        const now = shift.offset();
+        const base = inner.corner.offset();
+        inner.shift = shift;
+        inner.corner = .fromParts(.{ @floatCast(base.x - before.x + now.x), @floatCast(base.y - before.y + now.y) });
+        if (!inner.is_shaped or std.math.isNan(inner.limit) or inner.placed_corner.eql(inner.corner)) continue;
+        inner.layouts +%= 1;
+        try placeInside(tape, paragraphs, q, inner.limit, scale);
+        // What is inside it goes where its lines now put it, as
+        // `placeParagraphs` of layout.zig put it in the box's own layout.
+        const kept = &paragraphs.kept.items[p];
+        const at = node - paragraph;
+        if (at - 1 >= kept.placed.items.len) continue;
+        const box = kept.placed.items[at - 1];
+        const padding = tape.nodes.items(.layout)[node].padding;
+        for (inner.placed.items, at..) |placed, e| {
+            if (e >= kept.placed.items.len) break;
+            kept.placed.items[e] = .{ .x = box.x + padding.left + placed.x, .y = box.y + padding.top + placed.y, .w = placed.w, .h = placed.h };
         }
     }
 }

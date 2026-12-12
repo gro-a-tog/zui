@@ -177,10 +177,13 @@ pub fn place(areas: []const Area, float: Float, left: f32, right: f32) Area {
 /// below where the margins before it would put it, as clearance puts a box
 /// that clears floats (CSS 2.2 section 9.5.2). The clearance stands between
 /// its top margin and the margins before it, which collapse no more, and
-/// the margins after it start from its own bottom margin.
+/// the margins after it start from its own bottom margin. The margins of a
+/// child that they collapse through are one margin, which ends at its
+/// border edge and collapses with those after it (section 8.3.1), so what
+/// comes next starts from where that margin starts.
 pub fn placeCleared(stack: *block.Stack, margins: block.Margins, height: f32, at: f32) void {
     stack.is_leading = false;
-    stack.cursor = at + height;
+    stack.cursor = if (margins.is_through) at - margins.bottom.collapsed() else at + height;
     stack.pending = margins.bottom;
 }
 
@@ -676,6 +679,57 @@ test "a block that clears goes below the floats it names, and its margin then co
     try testing.expectEqual(Rect{ .x = 80, .y = 115, .w = 20, .h = 20 }, rects[5]);
     try testing.expectEqual(Rect{ .y = 155, .w = 100, .h = 10 }, rects[6]);
     try testing.expectEqual(165, rects[0].h);
+}
+
+/// A float 50 high, an empty block that clears it, whose margins collapse
+/// through it into one of 30, and a block after it.
+fn declareEmptyCleared(ui: *Ui) void {
+    ui.close(ui.open(box(20, 50, .{ .float = .left })));
+    ui.close(ui.open(.{ .display = .block, .clear = .left, .margin = vertical(0, 30) }));
+    ui.close(ui.open(box(100, 10, .{ .display = .block, .margin = vertical(5, 0) })));
+}
+
+test "an empty block that clears keeps its one margin above its border edge, and the next block's margin collapses with it (CSS 2.2 8.3.1, 9.5.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareEmptyCleared), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // The margin of 30 would put the empty block's border edge at 30,
+    // beside the float, so clearance of 20 puts it at the float's bottom.
+    // The margin lies from 20 to 50, and the next block's margin of 5
+    // collapses into it: a margin counted again below the edge would put
+    // the block at 80.
+    try testing.expectEqual(50, rects[2].y);
+    try testing.expectEqual(Rect{ .y = 50, .w = 100, .h = 10 }, rects[3]);
+    try testing.expectEqual(60, rects[0].h);
+}
+
+/// A block whose bottom margin is 40, around a block 10 high, a float 30
+/// high and an empty block that clears it with a margin of 20, and a block
+/// after the first.
+fn declareEmptyClearedLast(ui: *Ui) void {
+    {
+        const around = ui.open(.{ .display = .block, .margin = vertical(0, 40) });
+        defer ui.close(around);
+        ui.close(ui.open(box(100, 10, .{ .display = .block })));
+        ui.close(ui.open(box(20, 30, .{ .float = .left })));
+        ui.close(ui.open(.{ .display = .block, .clear = .left, .margin = vertical(20, 0) }));
+    }
+    ui.close(ui.open(box(100, 10, .{ .display = .block })));
+}
+
+test "the margin of an empty block that clears collapses with no bottom margin of the block around it (CSS 2.2 8.3.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareEmptyClearedLast), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // The float goes from 10 to 40, and the empty block's border edge to
+    // its bottom, where the block around them ends: its own margin of 40
+    // starts there. Collapsed with the empty block's it would start at 20,
+    // where that margin does.
+    try testing.expectEqual(40, rects[4].y);
+    try testing.expectEqual(40, rects[1].h);
+    try testing.expectEqual(80, rects[5].y);
 }
 
 fn declareContained(ui: *Ui) void {

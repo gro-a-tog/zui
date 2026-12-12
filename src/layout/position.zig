@@ -581,9 +581,10 @@ pub fn run(
         moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
     } else {
         try gather(scratch, tape, 0);
-        size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{});
+        size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
         moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
         for (scratch.outs.items) |n| try placeOut(Error, scratch, tape, n, space, context, leafSize);
+        try hideCutAway(scratch, tape);
     }
     try keepStickies(scratch, tape);
 
@@ -592,6 +593,7 @@ pub fn run(
     const kept = &tape.layout_scratch.?.block.hidden;
     kept.clearRetainingCapacity();
     if (tape.rare_layouts.items.len != 0) try kept.appendSlice(tape.layout_scratch.?.gpa, scratch.hidden.items);
+    if (tape.paragraphScratch()) |paragraphs| try paragraphs.hideCutAtomics(tape, tape.layout_scratch.?.gpa, kept);
     return size;
 }
 
@@ -832,9 +834,23 @@ fn Part(
     return struct {
         context: Context,
         nodes: []const u32,
+        /// Whether the part's first element stands at its static position
+        /// across, and down.
+        is_static: [2]bool = .{ false, false },
 
         fn size(part: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
             return leafSize(part.context, @fromBackingInt(part.nodes[@backingInt(node)]), width);
+        }
+
+        /// What a paragraph of the part takes of `shift`, how far the float
+        /// or the atomic inline around it stands from its device pixel on
+        /// its line: along an axis where the part's element stands at its
+        /// static position, it stands where it would in flow, which is
+        /// that far from the pixel its rectangle is on (CSS 2.2 sections
+        /// 10.3.7 and 10.6.4). Along an axis with an inset it stands from
+        /// its containing block's edge.
+        pub fn shiftOf(part: @This(), shift: LineCache.Corner) LineCache.Corner {
+            return .{ .x = if (part.is_static[0]) shift.x else 0, .y = if (part.is_static[1]) shift.y else 0 };
         }
 
         pub fn baseline(part: @This(), node: Tape.Node, width: f32) ?layout.Baselines {
@@ -854,8 +870,9 @@ fn Part(
 }
 
 /// Lays out the part that `gather` made last in `space`, and copies each
-/// rectangle back to the tape moved by `by`. Returns the part's size with
-/// the margins of its first element.
+/// rectangle back to the tape moved by `by`. `is_static` says whether the
+/// part's first element stands at its static position across, and down.
+/// Returns the part's size with the margins of its first element.
 fn layOutPart(
     comptime Error: type,
     scratch: *Scratch,
@@ -864,10 +881,11 @@ fn layOutPart(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
     by: Point,
+    is_static: [2]bool,
 ) Error!geometry.Size {
     const part = &scratch.part;
     const Leaf = Part(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items };
+    const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items, .is_static = is_static };
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
     // The part's texts keep their payloads, which index the tape's texts,
@@ -1014,7 +1032,10 @@ fn placeOut(
     const layout_scratch = tape.layout_scratch.?;
     layout_scratch.padding_basis = cb.w;
     defer layout_scratch.padding_basis = null;
-    _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{});
+    const across_static = left == null and right == null;
+    const down_static = top == null and bottom == null;
+    const is_static: [2]bool = .{ across_static, down_static };
+    _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{}, is_static);
     // A width that shrinks to fit is the content's, bounded by the room the
     // insets leave but never narrower than the content's least width (CSS
     // 2.2 section 10.3.7). Only a box the room cut short asks for that.
@@ -1023,15 +1044,15 @@ fn placeOut(
         if (cut < declared_width.fit.max and scratch.part.nodes.items(.rect)[0].w >= cut) {
             const least = try leastWidthOfPart(Error, scratch, tape, room, context, leafSize);
             root.width = .{ .fit = .{ .min = across.sizing.fit.min, .max = @min(declared_width.fit.max, @max(cut, least)) } };
-            _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{});
+            _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{}, is_static);
         }
     }
 
     const placed = scratch.part.nodes.items(.rect)[0];
-    var static = staticPosition(scratch, tape, n, parent, content, .{
+    var static = (if (across_static or down_static) lineStatic(tape, n, space.scale) else null) orelse staticPosition(scratch, tape, n, parent, content, .{
         .w = placed.w + (margin_left orelse 0) + (margin_right orelse 0),
         .h = placed.h + (margin_top orelse 0) + (margin_bottom orelse 0),
-    }, left == null and right == null, top == null and bottom == null);
+    }, across_static, down_static);
     if (top == null and bottom == null and Tape.generatedOf(nodes, n) == .marker) static.y = markerTop(scratch, tape, context, n, parent, margin_top orelse 0) orelse static.y;
     const is_wide = declared_width == .fixed or declared_width == .percent or declared_width.isIntrinsic();
     const is_high = declared_height == .fixed or declared_height == .percent or declared_height.isIntrinsic();
@@ -1071,7 +1092,7 @@ fn placeAnchored(
     const unbounded = std.math.inf(f32);
     const width = if (root.width == .fit) unbounded else bounds.w;
     const height = if (root.height == .fit) unbounded else bounds.h;
-    _ = try layOutPart(Error, scratch, tape, .{ .width = width, .height = height, .scale = space.scale }, context, leafSize, .{});
+    _ = try layOutPart(Error, scratch, tape, .{ .width = width, .height = height, .scale = space.scale }, context, leafSize, .{}, .{ false, false });
     const placed = scratch.part.nodes.items(.rect)[0];
     const target = rects[anchorOf(tape, n, anchored)];
     const at = anchor.placeSpaced(target, .{ .w = placed.w, .h = placed.h }, anchored, bounds, spacingOf(scratch, tape, n, bounds));
@@ -1110,6 +1131,65 @@ pub fn spacingOf(scratch: *const Scratch, tape: *const Tape, n: u32, bounds: Rec
 pub fn anchorOf(tape: *const Tape, n: u32, anchored: style.Anchor) u32 {
     const to = @backingInt(anchored.to);
     return if (to < n) to else boxParent(tape, n);
+}
+
+/// The static position of element `n`, out of flow among the runs of a
+/// paragraph, in the view's coordinates: where the paragraph's lines would
+/// have put it, as `inline_layout.Scratch.staticOf` finds it. Null for an
+/// element that no paragraph holds among its runs, and where the lines say
+/// nothing of it.
+fn lineStatic(tape: *const Tape, n: u32, scale: f32) ?Point {
+    const paragraphs = tape.paragraphScratch() orelse return null;
+    if (paragraphs.declared.items.len == 0) return null;
+    const standing = paragraphs.standingOf(tape, n) orelse return null;
+    const display = rareLayoutOf(tape, n).display;
+    // A box of zui's default `display` among a paragraph's runs is an
+    // inline box there, as one in flow is, unless it is a grid container,
+    // which is no inline box under any `display` but an atomic one.
+    const is_grid = display == .flex and std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) != null;
+    const is_inline = (display == .flex and !is_grid) or display == .@"inline" or display.isAtomicInline();
+    const at = paragraphs.staticOf(standing, !is_inline) orelse return null;
+    const node = paragraphs.declared.items[standing.paragraph].node;
+    const nodes = tape.nodes.slice();
+    const content = inside(nodes.items(.rect)[node], nodes.items(.layout)[node].padding);
+    return .{ .x = content.x + at.x / scale, .y = content.y + at.y / scale };
+}
+
+/// Whether the clamp of a block hides element `n`, out of flow: its
+/// containing block is an inline box that the clamp left on no line, or a
+/// paragraph that it left no line (css-overflow-4 §5). An element whose
+/// containing block is before the clamp's last line shows, wherever its
+/// own place among the lines is.
+fn isCutAway(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) bool {
+    const paragraphs = tape.paragraphScratch() orelse return false;
+    if (paragraphs.declared.items.len == 0) return false;
+    const around = containerAround(scratch, tape, n, position) orelse return false;
+    if (paragraphs.paragraphOfNode(around)) |p| return paragraphs.isCutWhole(p);
+    const standing = paragraphs.standingOf(tape, around) orelse return false;
+    return paragraphs.isCut(standing);
+}
+
+/// Hides each element out of flow that the clamp of a block cut away, as
+/// `isCutAway` finds, once all of them are placed and the paragraphs
+/// inside them have their lines. A pass of its own after the placing, as
+/// `keepStickies` is: the test in `placeOut` cost each box of the
+/// benchmark's absolute boxes about 29 instructions on a tape with no
+/// paragraph, where this costs the tape two tests.
+fn hideCutAway(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
+    const paragraphs = tape.paragraphScratch() orelse return;
+    if (paragraphs.declared.items.len == 0) return;
+    const ends = tape.nodes.items(.end);
+    for (scratch.outs.items) |n| {
+        // One inside an element that a clamp hid is hidden with it.
+        if (scratch.isHidden(ends, n)) continue;
+        if (isCutAway(scratch, tape, n, scratch.recordOf(n).?.position)) try hide(scratch, tape, n);
+    }
+}
+
+/// Hides element `n` and what is inside it, as `findHidden` hides an
+/// element whose `display` is `none`.
+fn hide(scratch: *Scratch, tape: *const Tape, n: u32) Allocator.Error!void {
+    return inline_layout.hide(&scratch.hidden, scratch.gpa, tape.nodes.items(.end), n);
 }
 
 /// Whether element `n` is a box with no children and no flexbox or grid
@@ -1160,7 +1240,7 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, nodes: std.MultiArrayList(Tap
     // A box its insets place along both axes reads no static position, and
     // the call alone cost each such box about forty instructions.
     const static: Point = if (across_static or down_static)
-        staticPosition(scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
+        lineStatic(tape, n, space.scale) orelse staticPosition(scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
     else
         .{ .x = content.x, .y = content.y };
     const is_wide = own.width == .fixed or own.width == .percent or own.width.isIntrinsic();
@@ -2039,10 +2119,19 @@ const Planner = struct {
     /// of its run.
     fn flowAroundFloats(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
         const tape = planner.tape;
-        if (isParagraphBox(tape, n)) return planner.inlineContent(n, alpha);
-        if (!isBlockContainer(tape, n)) return planner.items(n, alpha);
         const scratch = planner.scratch;
         const mark = scratch.floats.items.len;
+        if (isParagraphBox(tape, n)) {
+            // A paragraph that the walk enters by itself, as a float, an
+            // atomic inline or the root of a stacking context is one, has
+            // no block around it whose step 4 set its floats aside.
+            try planner.paragraphFloats(n);
+            var f = mark;
+            while (f < scratch.floats.items.len) : (f += 1) try planner.whole(scratch.floats.items[f], alpha);
+            scratch.floats.shrinkRetainingCapacity(mark);
+            return planner.inlineContent(n, alpha);
+        }
+        if (!isBlockContainer(tape, n)) return planner.items(n, alpha);
         try planner.blockBackgrounds(n, alpha);
         // The floats this walk set aside, each of which may set aside more
         // and paint them before it returns.
