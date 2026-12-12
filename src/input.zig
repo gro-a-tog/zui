@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const desktop = @import("desktop.zig");
 const geometry = @import("geometry.zig");
 const Tape = @import("Tape.zig");
 const keystroke = @import("input/keystroke.zig");
@@ -191,7 +192,13 @@ pub const Event = union(enum) {
 
     pub const Paste = struct {
         selection: Selection,
+        /// The text, or for another kind of `content`, its bytes: those of
+        /// a picture's file, or for files, each path followed by a NUL, as
+        /// `desktop.Paths` holds them.
         text: []const u8,
+        /// What the bytes are. A platform reports another kind than text
+        /// only for a paste that asked for it.
+        content: desktop.Content = .text,
     };
 };
 

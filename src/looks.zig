@@ -65,8 +65,10 @@ pub fn refresh(core: *Core, ref: Pointer.Ref) void {
     if (!target.flags.hasAny(.looks)) return;
     // A text field's caret and selection show with its focus, which paint
     // left at rest as it left the field's own look. A field's box always
-    // has a focus look.
-    if (target.key_context == field.context) field.showFocus(core, ref.element);
+    // has a focus look and a key context, of a field of one line or of
+    // several, and `showFocus` does nothing for an element that is no
+    // field.
+    if (target.key_context != .none) field.showFocus(core, ref.element);
     // Inlined by force, as `std/hash/cityhash.zig` inlines its mixing:
     // LLVM stopped inlining it on its own when code elsewhere grew, and
     // each hover then cost the call.

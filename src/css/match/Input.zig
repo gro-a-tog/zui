@@ -142,7 +142,7 @@ pub fn noteFocus(input: *Input, core: *const Core, cause: Cause) void {
 
 fn isField(core: *const Core, ref: Pointer.Ref) bool {
     const at = Pointer.locate(core, ref) orelse return false;
-    return core.views.items(.tape)[at.view].targets.items[at.target].key_context == field.context;
+    return field.isContext(core.views.items(.tape)[at.view].targets.items[at.target].key_context);
 }
 
 const testing = std.testing;
