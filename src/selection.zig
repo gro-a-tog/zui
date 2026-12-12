@@ -241,6 +241,32 @@ pub const State = struct {
     }
 };
 
+/// The window's selection, made on its first use. The window leaves it
+/// undefined until then and keeps one bit that says it is made: a field
+/// that a window sets when it opens changes the code LLVM makes for the
+/// function that opens it, and the frames of the benchmark's gradients
+/// scene, inlined into the same function, came out about 200 instructions
+/// dearer for it (.audit/probes/text-select/README.md).
+fn made(core: *Core) *State {
+    if (!core.after_paint.is_selection_made) {
+        core.selection = .empty;
+        core.after_paint.is_selection_made = true;
+    }
+    return &core.selection;
+}
+
+/// The window's selection, or null in a window that never used one.
+fn stateOf(core: *Core) ?*State {
+    return if (core.after_paint.is_selection_made) &core.selection else null;
+}
+
+/// Frees what the window's selection keeps.
+pub fn deinit(core: *Core) void {
+    const state = stateOf(core) orelse return;
+    state.deinit(core.gpa);
+    core.after_paint.is_selection_made = false;
+}
+
 /// Has the next frame take the gestures that wait.
 fn ask(core: *Core) void {
     core.after_paint.has_selection = true;
@@ -252,7 +278,7 @@ fn ask(core: *Core) void {
 /// where it was set down to `at`. Otherwise it starts at `at`: empty for a
 /// first press, the word there for a second, and the paragraph for a third.
 pub fn press(core: *Core, at: Point, is_extending: bool) Allocator.Error!void {
-    const state = &core.selection;
+    const state = made(core);
     const now: i64 = @intCast(core.now.nanoseconds);
     const multi_click = core.pointer.multi_click;
     var count: u32 = 1;
@@ -280,7 +306,7 @@ pub fn press(core: *Core, at: Point, is_extending: bool) Allocator.Error!void {
 
 /// The pointer moved to `to` with the button that selects down.
 pub fn drag(core: *Core, to: Point) void {
-    const state = &core.selection;
+    const state = stateOf(core) orelse return;
     // A press after a drag counts from one, as a click after a drag does.
     if (state.last_press) |last| {
         const distance = core.pointer.multi_click.distance;
@@ -293,22 +319,24 @@ pub fn drag(core: *Core, to: Point) void {
 /// The button that selects went up, or the press was taken away. It waits
 /// with the press when no frame was asked for that one.
 pub fn release(core: *Core) void {
-    core.selection.push(.release);
+    const state = stateOf(core) orelse return;
+    state.push(.release);
     if (core.after_paint.has_selection) core.is_stale = true;
 }
 
 /// Puts the selected text on the clipboard, in the frame that follows, and
 /// returns whether a selection is there to copy.
 pub fn copy(core: *Core) bool {
-    if (!core.selection.isActive()) return false;
-    core.selection.push(.{ .copy = .clipboard });
+    const state = stateOf(core) orelse return false;
+    if (!state.isActive()) return false;
+    state.push(.{ .copy = .clipboard });
     ask(core);
     return true;
 }
 
 /// Selects nothing.
 pub fn clear(core: *Core) void {
-    const state = &core.selection;
+    const state = stateOf(core) orelse return;
     if (state.anchor == null) return;
     state.anchor = null;
     state.unit = .grapheme;
@@ -317,10 +345,17 @@ pub fn clear(core: *Core) void {
     ask(core);
 }
 
+/// The text the last gesture that ended selected, or nothing, for a
+/// reader that asks for no word of a change.
+pub fn textOf(core: *Core) []const u8 {
+    const state = stateOf(core) orelse return "";
+    return state.text.items;
+}
+
 /// The text the last gesture that ended selected, or nothing. The body of
 /// view `view` runs again when it changes.
 pub fn read(core: *Core, view: Tape.Key) Allocator.Error![]const u8 {
-    const state = &core.selection;
+    const state = made(core);
     if (std.mem.findScalar(Tape.Key, state.readers.items, view) == null) try state.readers.append(core.gpa, view);
     return state.text.items;
 }
@@ -329,7 +364,7 @@ pub fn read(core: *Core, view: Tape.Key) Allocator.Error![]const u8 {
 /// the body of `view` declares it in each of its renders.
 pub fn declare(core: *Core, view: u32, key: Tape.Key, value: UserSelect) Allocator.Error!void {
     const views = core.views.slice();
-    try core.selection.declared.put(core.gpa, key, .{
+    try made(core).declared.put(core.gpa, key, .{
         .value = value,
         .view = view,
         .view_key = views.items(.key)[view],
@@ -339,7 +374,8 @@ pub fn declare(core: *Core, view: u32, key: Tape.Key, value: UserSelect) Allocat
 
 /// The rows of list `list` whose text a copy waits for, or null.
 pub fn rowsWanted(core: *Core, list: Tape.Key) ?Rows {
-    const wanted = core.selection.wanted orelse return null;
+    const state = stateOf(core) orelse return null;
+    const wanted = state.wanted orelse return null;
     if (wanted.list != list) return null;
     return wanted.rows;
 }
@@ -347,7 +383,7 @@ pub fn rowsWanted(core: *Core, list: Tape.Key) ?Rows {
 /// Gives `bytes` as the text of row `row` of list `list`, which the copy
 /// that waits takes when `row` is the next row it lacks.
 pub fn provide(core: *Core, list: Tape.Key, row: u32, bytes: []const u8) Allocator.Error!void {
-    const state = &core.selection;
+    const state = stateOf(core) orelse return;
     const wanted = state.wanted orelse return;
     if (wanted.list != list or row < wanted.rows.first or row >= wanted.rows.end) return;
     try state.provided.ensureUnusedCapacity(core.gpa, bytes.len + 1);
@@ -1244,7 +1280,7 @@ fn taken(w: *Harness.Driver, target: input.Selection) ![]const u8 {
 
 /// The quads the highlight draws: the records of the selection's segment.
 fn highlighted(w: *Harness.Driver) []const scene.Record {
-    const state = &w.window.core.selection;
+    const state = stateOf(&w.window.core) orelse return &.{};
     if (state.segment == no_segment) return &.{};
     return w.window.core.scene.segments.items[state.segment].records.items;
 }

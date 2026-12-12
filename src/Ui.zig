@@ -2050,7 +2050,7 @@ pub fn styleUserSelect(ui: *Ui, value: text_selection.UserSelect) void {
 /// runs again when it changes. The bytes are good while the body runs.
 pub fn selectedText(ui: *Ui) []const u8 {
     if (ui.err != null) return "";
-    if (ui.mode != .render) return ui.core.selection.text.items;
+    if (ui.mode != .render) return text_selection.textOf(ui.core);
     return text_selection.read(ui.core, ui.core.views.items(.key)[ui.current]) catch |err| {
         ui.err = err;
         return "";
