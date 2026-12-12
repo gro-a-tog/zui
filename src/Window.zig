@@ -28,6 +28,7 @@ const element_state = @import("element_state.zig");
 const scrollbar = @import("scrollbar.zig");
 const text_selection = @import("selection.zig");
 const autoscroll = @import("autoscroll.zig");
+const view_transition = @import("view_transition.zig");
 const geometry = @import("geometry.zig");
 const hud = @import("hud/root.zig");
 const image = @import("image.zig");
@@ -159,6 +160,10 @@ modifiers: input.Mods = .{},
 /// Where a body asked the focus to go, which it goes once the event pass
 /// that ran the body ends.
 focus_request: ?focus.Request = null,
+/// The window's view transition, from the first `Ui.startViewTransition`
+/// on, which `view_transition.zig` moves. Null in a window that starts
+/// none, which pays nothing for it.
+transition: ?*view_transition.Transition = null,
 /// A move of the focus that the bodies which asked to hear of it have not
 /// heard of yet.
 focus_change: ?focus.Change = null,
@@ -377,6 +382,7 @@ pub fn deinit(core: *Self) void {
         if (retired) |header| header.free(gpa);
     }
     if (core.styles) |styles| styles.destroy(gpa);
+    if (core.transition) |transition| transition.destroy(gpa);
     core.views.deinit(gpa);
     core.free_views.deinit(gpa);
     core.by_key.deinit(gpa);
@@ -740,7 +746,13 @@ pub const AfterPaint = bitpack struct(u8) {
     /// `selection` is made. While it is, each frame looks here for what
     /// to do after paint and finds nothing.
     is_selection_made: bool = false,
-    unused: u4 = 0,
+    /// A view transition is under way, which `view_transition.afterPaint`
+    /// marks the named elements for.
+    has_transition: bool = false,
+    /// A view asked to hear of the motions of an element, which
+    /// `animation.keepTelling` asks a frame for while any is under way.
+    has_hearing: bool = false,
+    unused: u2 = 0,
 };
 
 /// The end of `update`'s paint for a window that asks for more, as
@@ -754,6 +766,13 @@ noinline fn finishPaint(core: *Self, system: anytype, stages: anytype) @TypeOf(s
     if (core.views.items(.dirty)[root].render) {
         try core.paintAgain(system, stages);
         if (core.after_paint.has_rects) _ = element_rect.check(core);
+    }
+    if (core.after_paint.has_hearing) try animation.keepTelling(core);
+    if (core.after_paint.has_transition) {
+        // The marks of a transition are painted in the frame that puts
+        // them, so that no frame shows an element and its picture both.
+        if (try view_transition.afterPaint(core)) try core.paint(system);
+        try view_transition.attach(core);
     }
     if (core.after_paint.has_bars) try scrollbar.place(core);
     if (core.after_paint.has_selection) try text_selection.finish(core, system);

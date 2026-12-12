@@ -28,8 +28,10 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const Io = std.Io;
+const animation = @import("animation.zig");
 const event_pass = @import("event_pass.zig");
 const Tape = @import("Tape.zig");
+const view_transition = @import("view_transition.zig");
 const Core = @import("Window.zig");
 
 /// When a timer comes due.
@@ -73,6 +75,21 @@ pub const Fired = struct {
 };
 
 const frame_deadline: Io.Timestamp = .{ .nanoseconds = std.math.maxInt(i96) };
+
+/// The `view` of a timer that no view declared: one of the window's own,
+/// which no render sweeps and no view takes with it.
+const own = std.math.maxInt(u32);
+
+/// Asks that the window's own work `id` run at the next frame the platform
+/// takes, with no view and no body: `view_transition.timer_id` for the
+/// step of a view transition, and `animation.timer_id` for the telling of
+/// motions. Asked again before that frame, it changes nothing. The work
+/// must not ask from inside itself, since `runFrame` runs until no frame
+/// timer is left: it asks after the paint of the frame it caused.
+pub fn declareOwn(core: *Core, id: Tape.Id) Allocator.Error!void {
+    if (find(core, own, id) != null) return;
+    try core.timers.push(core.gpa, .{ .deadline = frame_deadline, .period = .zero, .view = own, .id = id, .seen = 0, .kind = .frame });
+}
 
 /// Declares timer `id` of view `index`, whose body is rendering. A timer the
 /// view has already keeps its deadline. A new one comes due `delay` after
@@ -168,7 +185,15 @@ pub fn hasFrame(core: *Core) bool {
 }
 
 fn fire(core: *Core, due: Timer) Allocator.Error!void {
+    if (due.view == own) return fireOwn(core, due.id);
     try event_pass.run(core, due.view, .{ .timer = .{ .view = due.view, .id = due.id } });
+}
+
+/// Runs the window's own work `id`. Out of line, as `sweep` is, so that a
+/// timer of a view fires as it did.
+noinline fn fireOwn(core: *Core, id: Tape.Id) Allocator.Error!void {
+    if (id == view_transition.timer_id) return view_transition.step(core);
+    return animation.tell(core);
 }
 
 /// The first deadline of a repeating timer after `now`, a whole number of

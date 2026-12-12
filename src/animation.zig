@@ -69,10 +69,12 @@ const scene = @import("scene.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
+const timer = @import("timer.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
 const visibility = @import("visibility.zig");
 const Core = @import("Window.zig");
+const event_pass = @import("event_pass.zig");
 const Color = geometry.Color;
 const Mat4 = space.Mat4;
 const css = motion.css;
@@ -367,10 +369,17 @@ pub const Table = struct {
     /// is made at the take-in that finds its motion, and goes at the first
     /// take-in that finds none.
     stored: std.array_hash_map.Auto(Stored.Key, *Stored) = .empty,
+    /// What the views that asked to hear of an element's motions are told,
+    /// or null in a window where no view asked.
+    hearing: ?*Hearing = null,
 
     pub const empty: Table = .{};
 
     pub fn deinit(table: *Table, gpa: Allocator) void {
+        if (table.hearing) |hearing| {
+            hearing.deinit(gpa);
+            gpa.destroy(hearing);
+        }
         for (table.stored.values()) |stored| gpa.destroy(stored);
         table.stored.deinit(gpa);
         table.entries.deinit(gpa);
@@ -514,6 +523,7 @@ pub noinline fn takeDeclared(core: *Core, everything: bool) Allocator.Error!void
         previous = row;
         if (row < views.len) try takeInView(core, row);
     }
+    if (table.hearing) |hearing| if (table.declared.items.len != 0 and hearing.listeners.count() != 0) try timer.declareOwn(core, timer_id);
     table.declared.clearRetainingCapacity();
     table.before.clearRetainingCapacity();
     if (table.stored.count() != 0) pruneStored(table, gpa);
@@ -2300,6 +2310,336 @@ pub fn isRunning(table: *const Table) bool {
     return table.running != 0;
 }
 
+/// What a transition or an animation of an element did, which a view that
+/// asked with `Ui.motionEvent` hears in an event pass: the
+/// `transitionstart`, `transitionend` and `transitioncancel` of
+/// css-transitions-1 §6, and the `animationstart`, `animationend` and
+/// `animationcancel` of css-animations-1 §4. A tagged union says which
+/// motion it was, as `Term` in std/process/Child.zig says how a child ended.
+pub const Event = struct {
+    /// The element whose motion it is.
+    element: Tape.Key,
+    kind: Kind,
+    motion: Motion,
+    /// How long the motion had moved, its delay left out. At its start that
+    /// is nothing, or what a negative delay skipped. At its end it is all
+    /// its time, and at a cancel as far as the last frame showed it.
+    elapsed: Io.Duration,
+
+    pub const Kind = enum {
+        /// Its delay is over, and it moves.
+        start,
+        /// It came to its end.
+        end,
+        /// It stopped before its end: its element declares it no longer,
+        /// changed again on the way, or is gone.
+        cancel,
+    };
+
+    pub const Motion = union(enum) {
+        /// A transition of this property.
+        transition: Property,
+        /// An animation through the keyframes of this name, which the
+        /// window keeps until the event pass ends.
+        animation: []const u8,
+    };
+};
+
+/// What a window keeps for the views that asked to hear of an element's
+/// motions: who asked, what each of those motions did at the last frame,
+/// and the events on their way. Only a window where a view asked has one,
+/// so that no other pays for it.
+pub const Hearing = struct {
+    /// Who asked, by the key of the element asked about, as
+    /// `element_rect.Store` keeps its reads.
+    listeners: std.array_hash_map.Auto(Tape.Key, Listener) = .empty,
+    /// The motions under way at the last `tell`.
+    heard: std.array_hash_map.Auto(Key, Heard) = .empty,
+    /// The events of the `tell` under way and the names of their
+    /// animations, kept for their capacity.
+    queued: std.ArrayList(Queued) = .empty,
+    names: std.ArrayList(u8) = .empty,
+    /// How many times `tell` ran, which tells the motions it found from
+    /// those that are gone.
+    turn: u32 = 0,
+    /// Whether a motion was under way at the last `keepTelling`, so that
+    /// the frame after the last one ends tells of its end.
+    was_moving: bool = false,
+
+    /// One element that a body asked about.
+    pub const Listener = struct {
+        /// The view whose body asked, and that view's key, which tells it
+        /// from a view that took the same row since.
+        view: u32,
+        view_key: Tape.Key,
+        /// The view's `renders` when its body last asked.
+        renders: u32,
+    };
+
+    /// What `tell` knew of one motion at the last frame.
+    const Heard = struct {
+        /// What tells it from the motion that follows it under the same
+        /// key: of a transition when it starts to move, and of an animation
+        /// the hash of its name.
+        id: u64,
+        /// Of a transition, when it ends on the window's clock.
+        ends: Io.Timestamp,
+        length: Io.Duration,
+        /// How long it had moved at the last frame.
+        ran: Io.Duration,
+        skipped: Io.Duration,
+        /// Whether its start was told.
+        is_started: bool,
+        /// The `turn` that last found it.
+        turn: u32,
+        /// An animation's name, which the window's allocator owns, since
+        /// the sheet that held it may be gone when the animation is.
+        name: []u8,
+    };
+
+    const Queued = struct {
+        key: Key,
+        kind: Event.Kind,
+        elapsed: Io.Duration,
+        /// Where its animation's name starts in `names`, and its length.
+        name: u32,
+        name_len: u32,
+    };
+
+    fn deinit(hearing: *Hearing, gpa: Allocator) void {
+        for (hearing.heard.values()) |known| gpa.free(known.name);
+        hearing.listeners.deinit(gpa);
+        hearing.heard.deinit(gpa);
+        hearing.queued.deinit(gpa);
+        hearing.names.deinit(gpa);
+        hearing.* = undefined;
+    }
+
+    fn queue(hearing: *Hearing, gpa: Allocator, key: Key, name: []const u8, kind: Event.Kind, elapsed: Io.Duration) Allocator.Error!void {
+        const start = hearing.names.items.len;
+        try hearing.names.appendSlice(gpa, name);
+        try hearing.queued.append(gpa, .{ .key = key, .kind = kind, .elapsed = elapsed, .name = @intCast(start), .name_len = @intCast(name.len) });
+    }
+
+    /// Keeps `live` as the motion of `key`, in place of one it kept before,
+    /// whose name the caller freed. With `tells`, queues its start when it
+    /// moves already.
+    fn know(hearing: *Hearing, gpa: Allocator, key: Key, live: Live, tells: bool) Allocator.Error!void {
+        try hearing.heard.ensureUnusedCapacity(gpa, 1);
+        if (tells and live.is_moving) try hearing.queue(gpa, key, live.name, .start, live.skipped);
+        const name = try gpa.dupe(u8, live.name);
+        hearing.heard.putAssumeCapacity(key, .{
+            .id = live.id,
+            .ends = live.ends,
+            .length = live.length,
+            .ran = live.ran,
+            .skipped = live.skipped,
+            .is_started = live.is_moving,
+            .turn = hearing.turn,
+            .name = name,
+        });
+    }
+
+    /// Queues what `known` came to: its end, after its start when a frame
+    /// came too late to tell that, or its cancel.
+    fn finish(hearing: *Hearing, gpa: Allocator, key: Key, known: Heard, has_ended: bool) Allocator.Error!void {
+        if (has_ended and !known.is_started) try hearing.queue(gpa, key, known.name, .start, known.skipped);
+        try hearing.queue(gpa, key, known.name, if (has_ended) .end else .cancel, if (has_ended) known.length else known.ran);
+    }
+};
+
+/// A motion that has not ended, as `tell` reads it from its entry.
+const Live = struct {
+    id: u64,
+    /// Whether its delay is over.
+    is_moving: bool,
+    ends: Io.Timestamp,
+    length: Io.Duration,
+    ran: Io.Duration,
+    /// What a negative delay skipped of it. A reversed transition, whose
+    /// delay css-transitions-1 §3 shortens, reports the delay as declared,
+    /// and a transition of the transform, which keeps no delay, reports
+    /// nothing.
+    skipped: Io.Duration,
+    name: []const u8,
+};
+
+/// The motion of `entry` at `now`, or null when it rests or has ended.
+fn liveOf(entry: *const Entry, now: Io.Timestamp) ?Live {
+    const run: css.Run, const delay: Io.Duration = switch (entry.value) {
+        .transform => |*transform| .{ (transform.running orelse return null).run, .zero },
+        .property => |*moving| .{ (moving.running orelse return null).run, moving.delay },
+        .keyframes => |*keyframed| {
+            const timing = keyframed.timing;
+            const elapsed = keyframed.elapsed(now);
+            const phase = timing.phaseOf(elapsed);
+            if (phase == .after) return null;
+            const active = timing.activeSeconds();
+            const length: Io.Duration = if (std.math.isInf(active)) .max else .fromNanoseconds(std.math.lossyCast(i96, @round(active * std.time.ns_per_s)));
+            return .{
+                .id = keyframed.name,
+                .is_moving = phase == .active,
+                .ends = .zero,
+                .length = length,
+                .ran = within(elapsed.nanoseconds - timing.delay.nanoseconds, length),
+                .skipped = within(-timing.delay.nanoseconds, length),
+                .name = keyframed.keyframes.name,
+            };
+        },
+    };
+    if (run.isDone(now)) return null;
+    const moved = run.start.durationTo(now);
+    return .{
+        .id = @truncate(@as(u96, @bitCast(run.start.nanoseconds))),
+        .is_moving = moved.nanoseconds >= 0,
+        .ends = run.start.addDuration(run.duration),
+        .length = run.duration,
+        .ran = within(moved.nanoseconds, run.duration),
+        .skipped = within(-delay.nanoseconds, run.duration),
+        .name = "",
+    };
+}
+
+/// `nanoseconds` as a duration from nothing to `whole`.
+fn within(nanoseconds: i96, whole: Io.Duration) Io.Duration {
+    return .fromNanoseconds(std.math.clamp(nanoseconds, 0, @max(whole.nanoseconds, 0)));
+}
+
+/// Notes that the body of the view at row `index`, which renders, asks to
+/// hear of the motions of the element whose key is `element`. The note
+/// stays while each render of the view asks again, and `tell` forgets one
+/// that the last render of its view did not make, as `element_rect.check`
+/// forgets a read. A motion under way when a body first asks is told from
+/// where it is: its end or its cancel, and its start when that is to come.
+pub fn listen(core: *Core, element: Tape.Key, index: u32) Allocator.Error!void {
+    const table = &core.scene.animations;
+    const gpa = core.gpa;
+    const hearing = table.hearing orelse made: {
+        const made = try gpa.create(Hearing);
+        made.* = .{};
+        table.hearing = made;
+        break :made made;
+    };
+    const views = core.views.slice();
+    const found = try hearing.listeners.getOrPut(gpa, element);
+    found.value_ptr.* = .{ .view = index, .view_key = views.items(.key)[index], .renders = views.items(.renders)[index] };
+    if (found.found_existing) return;
+    core.after_paint.has_hearing = true;
+    for (table.entries.keys(), table.entries.values()) |key, *entry| {
+        if (key.element != element or hearing.heard.contains(key)) continue;
+        try hearing.know(gpa, key, liveOf(entry, table.now) orelse continue, false);
+    }
+}
+
+/// The window's own frame timer that runs `tell`.
+pub const timer_id: Tape.Id = .named("motion events");
+
+/// After the paint of each frame of a window where a view asked to hear of
+/// motions: asks for the frame timer that runs `tell` while a motion is
+/// under way, and once more after the last one ended, which tells of its
+/// end. `takeDeclared` asks for it when the elements declare other motions.
+/// A window whose listeners are all gone stops asking.
+pub fn keepTelling(core: *Core) Allocator.Error!void {
+    const table = &core.scene.animations;
+    const hearing = table.hearing orelse return;
+    if (hearing.listeners.count() == 0 and hearing.heard.count() == 0) {
+        core.after_paint.has_hearing = false;
+        return;
+    }
+    const is_moving = table.running != 0;
+    if (is_moving or hearing.was_moving) try timer.declareOwn(core, timer_id);
+    hearing.was_moving = is_moving;
+}
+
+/// Tells the views that asked what the motions of their elements did since
+/// the last frame: runs the view of each start, end and cancel once, in an
+/// event pass where `Ui.motionEvent` returns it, and marks it to render. A
+/// motion that an element stopped declaring was cancelled, unless its time
+/// was up. A motion that came and went between two frames is never told.
+/// It runs as a frame timer of the window's own, which `keepTelling` and
+/// `takeDeclared` ask for. Out of line, as `drop` is.
+pub noinline fn tell(core: *Core) Allocator.Error!void {
+    const table = &core.scene.animations;
+    const hearing = table.hearing orelse return;
+    const gpa = core.gpa;
+    const now = table.now;
+    forget(core, hearing);
+    hearing.turn +%= 1;
+    hearing.queued.clearRetainingCapacity();
+    hearing.names.clearRetainingCapacity();
+    if (hearing.listeners.count() != 0) for (table.entries.keys(), table.entries.values()) |key, *entry| {
+        if (!hearing.listeners.contains(key.element)) continue;
+        const live = liveOf(entry, now);
+        if (hearing.heard.getPtr(key)) |known| {
+            if (live) |found| if (found.id == known.id) {
+                known.turn = hearing.turn;
+                known.ends = found.ends;
+                known.length = found.length;
+                known.ran = found.ran;
+                if (!known.is_started and found.is_moving) {
+                    known.is_started = true;
+                    try hearing.queue(gpa, key, known.name, .start, known.skipped);
+                }
+                continue;
+            };
+            // The motion it knew is over. An animation that its element
+            // still declares ended, and a transition did when its time is
+            // up.
+            const has_ended = switch (entry.value) {
+                .keyframes => |*keyframed| live == null and keyframed.name == known.id,
+                .transform, .property => known.ends.nanoseconds <= now.nanoseconds,
+            };
+            try hearing.finish(gpa, key, known.*, has_ended);
+            gpa.free(known.name);
+            known.name = &.{};
+            if (live == null) {
+                _ = hearing.heard.swapRemove(key);
+                continue;
+            }
+        }
+        try hearing.know(gpa, key, live orelse continue, true);
+    };
+    var at = hearing.heard.count();
+    while (at != 0) {
+        at -= 1;
+        const known = hearing.heard.values()[at];
+        if (known.turn == hearing.turn) continue;
+        const key = hearing.heard.keys()[at];
+        if (hearing.listeners.contains(key.element)) {
+            try hearing.finish(gpa, key, known, key.animation == 0 and known.ends.nanoseconds <= now.nanoseconds);
+        }
+        gpa.free(known.name);
+        hearing.heard.swapRemoveAt(at);
+    }
+    for (hearing.queued.items) |queued| {
+        const listener = hearing.listeners.get(queued.key.element) orelse continue;
+        const event: Event = .{
+            .element = queued.key.element,
+            .kind = queued.kind,
+            .motion = if (queued.key.animation == 0)
+                .{ .transition = queued.key.property }
+            else
+                .{ .animation = hearing.names.items[queued.name..][0..queued.name_len] },
+            .elapsed = queued.elapsed,
+        };
+        try event_pass.run(core, listener.view, .{ .motion = &event });
+    }
+}
+
+/// Forgets the listeners of views that are gone and those that the last
+/// render of their view did not make.
+fn forget(core: *const Core, hearing: *Hearing) void {
+    const views = core.views.slice();
+    var at = hearing.listeners.count();
+    while (at != 0) {
+        at -= 1;
+        const listener = hearing.listeners.values()[at];
+        const is_mounted = listener.view < views.len and views.items(.key)[listener.view] == listener.view_key and core.by_key.get(listener.view_key) == listener.view;
+        if (is_mounted and listener.renders == views.items(.renders)[listener.view]) continue;
+        hearing.listeners.swapRemoveAt(at);
+    }
+}
+
 /// Marks view `row` and every view around it to lay out again, with no
 /// size kept, as a sheet that restyles a view marks it, and runs no body.
 fn relayout(core: *Core, row: u32) void {
@@ -2323,7 +2663,7 @@ fn relayout(core: *Core, row: u32) void {
 }
 
 /// Marks view `row` to paint again with no layout.
-fn repaint(core: *Core, row: u32) Allocator.Error!void {
+pub fn repaint(core: *Core, row: u32) Allocator.Error!void {
     const marks = &core.views.items(.dirty)[row];
     if (marks.paint) return;
     try core.repaint.ensureUnusedCapacity(core.gpa, 1);
@@ -2331,9 +2671,138 @@ fn repaint(core: *Core, row: u32) Allocator.Error!void {
     marks.paint = true;
 }
 
+/// What the animations of a pseudo-element of a view transition give it
+/// at one time: the properties that `view_transition.zig` moves a picture
+/// or a group by. A pseudo-element is no element of a tape, so no column
+/// holds these.
+pub const PseudoValues = struct {
+    opacity: f32 = 1,
+    /// How far it moves from where it lies, in logical pixels, from
+    /// `translate` and the translations of `transform`.
+    translate: geometry.Point = .{},
+    /// How much it grows about its center, from `scale` and the scales of
+    /// `transform`.
+    scale: geometry.Point = .{ .x = 1, .y = 1 },
+    /// Its size, where a keyframe sets one in pixels.
+    width: ?f32 = null,
+    height: ?f32 = null,
+};
+
+/// What the animations from `list` on give a pseudo-element `elapsed`
+/// after its transition started, over `base`, what it has with none. A
+/// percentage in a translation is of `size`, the pseudo-element's box. A
+/// later animation of the list goes over an earlier one, as
+/// css-animations-1 §animation-name orders them.
+pub fn samplePseudo(list: ?*const style.Animation, elapsed: Io.Duration, base: PseudoValues, size: geometry.Size) PseudoValues {
+    var values = base;
+    var at: ?*const style.Animation = list;
+    while (at) |item| : (at = item.next) {
+        const progress = css.sample(.{
+            .duration = item.duration,
+            .delay = item.delay,
+            .count = item.iterations,
+            .direction = item.direction,
+            .fill = item.fill,
+        }, elapsed) orelse continue;
+        values.opacity = pseudoNumbers(1, item, progress, .{values.opacity}, size, pseudoOpacity)[0];
+        const moved = pseudoNumbers(4, item, progress, .{ 0, 0, 1, 1 }, size, pseudoTransform);
+        const shifted = pseudoNumbers(2, item, progress, .{ 0, 0 }, size, pseudoTranslate);
+        const grown = pseudoNumbers(2, item, progress, .{ 1, 1 }, size, pseudoScale);
+        values.translate.x += moved[0] + shifted[0];
+        values.translate.y += moved[1] + shifted[1];
+        values.scale.x *= moved[2] * grown[0];
+        values.scale.y *= moved[3] * grown[1];
+        const sized = pseudoNumbers(2, item, progress, .{ values.width orelse size.w, values.height orelse size.h }, size, pseudoSize);
+        if (item.keyframes.properties().contains(.width)) values.width = sized[0];
+        if (item.keyframes.properties().contains(.height)) values.height = sized[1];
+    }
+    return values;
+}
+
+/// Whether every animation from `list` on has ended `elapsed` after its
+/// transition started. One that repeats for ever never has.
+pub fn isPseudoDone(list: ?*const style.Animation, elapsed: Io.Duration) bool {
+    var at: ?*const style.Animation = list;
+    while (at) |item| : (at = item.next) {
+        const iterations: css.Iterations = .{ .duration = item.duration, .delay = item.delay, .count = item.iterations, .direction = item.direction, .fill = item.fill };
+        if (iterations.phaseOf(elapsed) != .after) return false;
+    }
+    return true;
+}
+
+fn pseudoOpacity(frame: *const style.Keyframe, _: geometry.Size) ?[1]f32 {
+    return .{frame.opacity orelse return null};
+}
+
+fn pseudoTransform(frame: *const style.Keyframe, size: geometry.Size) ?[4]f32 {
+    const transforms = frame.transform orelse return null;
+    return .{
+        transforms.translate.x + transforms.translate_fraction.x * size.w,
+        transforms.translate.y + transforms.translate_fraction.y * size.h,
+        transforms.scale.x,
+        transforms.scale.y,
+    };
+}
+
+fn pseudoTranslate(frame: *const style.Keyframe, size: geometry.Size) ?[2]f32 {
+    const vector = (frame.translate orelse return null).vector(size);
+    return .{ vector.x, vector.y };
+}
+
+fn pseudoScale(frame: *const style.Keyframe, _: geometry.Size) ?[2]f32 {
+    const scale = frame.scale orelse return null;
+    return .{ scale.x, scale.y };
+}
+
+fn pseudoSize(frame: *const style.Keyframe, size: geometry.Size) ?[2]f32 {
+    if (frame.width == null and frame.height == null) return null;
+    return .{ pseudoLength(frame.width, size.w), pseudoLength(frame.height, size.h) };
+}
+
+fn pseudoLength(sizing: ?style.Sizing, whole: f32) f32 {
+    return switch (sizing orelse return whole) {
+        .fixed => |length| length,
+        .percent => |fraction| whole * fraction,
+        else => whole,
+    };
+}
+
+/// The `n` numbers that `valueOf` takes from the keyframes of `item` at
+/// `progress` through its iteration, between the two keyframes that set
+/// them on either side, with `base` at 0 and at 1 where no keyframe sets
+/// them there, as `keyframeValue` takes an element's.
+fn pseudoNumbers(comptime n: usize, item: *const style.Animation, progress: f32, base: [n]f32, size: geometry.Size, comptime valueOf: fn (*const style.Keyframe, geometry.Size) ?[n]f32) [n]f32 {
+    var stops: [max_stops]css.Stop = undefined;
+    var values: [max_stops][n]f32 = undefined;
+    var len: usize = 0;
+    for (item.keyframes.frames) |*frame| {
+        const value = valueOf(frame, size) orelse continue;
+        if (len == 0 and frame.offset > 0) {
+            stops[0] = .{ .offset = 0, .easing = item.easing };
+            values[0] = base;
+            len = 1;
+        }
+        if (len == max_stops - 1) break;
+        stops[len] = .{ .offset = frame.offset, .easing = frame.easing orelse item.easing };
+        values[len] = value;
+        len += 1;
+    }
+    if (len == 0) return base;
+    if (stops[len - 1].offset < 1) {
+        stops[len] = .{ .offset = 1, .easing = item.easing };
+        values[len] = base;
+        len += 1;
+    }
+    if (len == 1) return values[0];
+    const interval = css.between(stops[0..len], progress);
+    var result: [n]f32 = undefined;
+    for (&result, values[interval.first], values[interval.second]) |*out, from, to| out.* = from + (to - from) * interval.fraction;
+    return result;
+}
+
 /// Gives element `node` of `tape` a decor when it has none, so that its
 /// shadow and its opacity can move.
-fn ensureDecor(tape: *Tape, gpa: Allocator, node: u32) Allocator.Error!void {
+pub fn ensureDecor(tape: *Tape, gpa: Allocator, node: u32) Allocator.Error!void {
     if (tape.decorOf(node) != null) return;
     try tape.decors.ensureUnusedCapacity(gpa, 1);
     const at = std.sort.lowerBound(Tape.Decor, tape.decors.items, node, orderDecor);
@@ -5186,4 +5655,204 @@ test "keyframes of offset-rotate turn the plane through the angles between them"
     try harness.advance(.zero);
     try harness.advance(.fromMilliseconds(250));
     try expectNear(try sheetedPlane(path ++ "offset-rotate: 20deg; }"), try swatchPlane(driver));
+}
+
+/// A swatch styled by the window's sheet, open or closed as `on` says,
+/// whose view asks to hear of its motions when `listens` says, and keeps
+/// what it hears.
+const Hearer = struct {
+    pub const Props = struct { on: *const bool, log: *Log, listens: bool = true };
+
+    pub const Log = struct {
+        /// How many times the body ran in an event pass.
+        passes: u32 = 0,
+        told: [8]Told = undefined,
+        /// How many events it heard.
+        len: usize = 0,
+    };
+
+    pub const Told = struct {
+        kind: Event.Kind,
+        /// The property of a transition, or null for an animation.
+        property: ?Property = null,
+        /// The first bytes of an animation's name.
+        name: [8]u8 = @splat(0),
+        milliseconds: i64,
+    };
+
+    pub fn render(_: *Hearer, ui: *Ui, props: Props) !void {
+        const log = props.log;
+        if (ui.mode == .event) log.passes += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const swatch = ui.open(.{ .id = .named("swatch"), .classes = &.{.named("swatch")}, .states = .init(.{ .open = props.on.* }) });
+        ui.close(swatch);
+        if (!props.listens) return;
+        const event = ui.motionEvent(swatch) orelse return;
+        var told: Told = .{ .kind = event.kind, .milliseconds = @intCast(@divFloor(event.elapsed.nanoseconds + std.time.ns_per_ms / 2, std.time.ns_per_ms)) };
+        switch (event.motion) {
+            .transition => |property| told.property = property,
+            .animation => |name| @memcpy(told.name[0..@min(name.len, told.name.len)], name[0..@min(name.len, told.name.len)]),
+        }
+        // One more than it has room for is counted, and a test then fails
+        // on the count.
+        if (log.len < log.told.len) log.told[log.len] = told;
+        log.len += 1;
+    }
+};
+
+/// Moves the clock of `window` on by `milliseconds` and takes a frame, as
+/// an app does.
+fn turnHearer(window: *TestWindow, now: *Io.Timestamp, milliseconds: i64) !void {
+    now.* = now.addDuration(.fromMilliseconds(milliseconds));
+    try window.runTimers(now.*);
+    try window.runFrameTimers();
+    try window.frame();
+}
+
+fn expectTold(log: *const Hearer.Log, at: usize, kind: Event.Kind, property: ?Property, name: []const u8, milliseconds: i64) !void {
+    try testing.expect(at < log.len and at < log.told.len);
+    const told = log.told[at];
+    try testing.expectEqual(kind, told.kind);
+    try testing.expectEqual(property, told.property);
+    try testing.expectEqualStrings(name, std.mem.sliceTo(&told.name, 0));
+    try testing.expectEqual(milliseconds, told.milliseconds);
+}
+
+const hearer_transition =
+    \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: background-color 1s linear 0.25s; }
+    \\.swatch:open { background-color: #0000ff; }
+;
+
+test "a view that asked hears the start and the end of its element's transition once each, with the property and the time, and one that did not ask is never run" {
+    var on = false;
+    var log: Hearer.Log = .{};
+    var window: TestWindow = try .init(testing.allocator, testing.io, Hearer, .{ .on = &on, .log = &log }, .{ .sheet = hearer_transition });
+    defer window.deinit();
+    var now: Io.Timestamp = .zero;
+    try turnHearer(&window, &now, 0);
+    on = true;
+    window.invalidate();
+    try turnHearer(&window, &now, 0);
+    // In its delay it has not started.
+    try turnHearer(&window, &now, 125);
+    try testing.expectEqual(0, log.len);
+    try turnHearer(&window, &now, 125);
+    try testing.expectEqual(1, log.len);
+    try expectTold(&log, 0, .start, .background, "", 0);
+    try turnHearer(&window, &now, 500);
+    try testing.expectEqual(1, log.len);
+    try turnHearer(&window, &now, 500);
+    try testing.expectEqual(2, log.len);
+    try expectTold(&log, 1, .end, .background, "", 1000);
+    try turnHearer(&window, &now, 125);
+    try turnHearer(&window, &now, 125);
+    try testing.expectEqual(2, log.len);
+    try testing.expectEqual(2, log.passes);
+    try testing.expect(!window.hasFrameTimers());
+
+    var deaf_on = false;
+    var deaf_log: Hearer.Log = .{};
+    var deaf: TestWindow = try .init(testing.allocator, testing.io, Hearer, .{ .on = &deaf_on, .log = &deaf_log, .listens = false }, .{ .sheet = hearer_transition });
+    defer deaf.deinit();
+    now = .zero;
+    try turnHearer(&deaf, &now, 0);
+    deaf_on = true;
+    deaf.invalidate();
+    for (0..12) |_| try turnHearer(&deaf, &now, 125);
+    try testing.expectEqual(0, deaf_log.passes);
+    try testing.expectEqual(null, deaf.core.scene.animations.hearing);
+}
+
+test "a transition that turns back on its way is cancelled, and the one that takes it back starts and ends" {
+    var on = false;
+    var log: Hearer.Log = .{};
+    var window: TestWindow = try .init(testing.allocator, testing.io, Hearer, .{ .on = &on, .log = &log }, .{ .sheet = hearer_transition });
+    defer window.deinit();
+    var now: Io.Timestamp = .zero;
+    try turnHearer(&window, &now, 0);
+    on = true;
+    window.invalidate();
+    try turnHearer(&window, &now, 0);
+    try turnHearer(&window, &now, 500);
+    try expectTold(&log, 0, .start, .background, "", 0);
+    // The frame at 750 shows it a half of its way, and turns it back.
+    on = false;
+    window.invalidate();
+    try turnHearer(&window, &now, 250);
+    try testing.expectEqual(1, log.len);
+    try turnHearer(&window, &now, 125);
+    try testing.expectEqual(2, log.len);
+    try expectTold(&log, 1, .cancel, .background, "", 500);
+    // The way back waits its delay, and takes the half of a second that
+    // the way out had run.
+    try turnHearer(&window, &now, 125);
+    try testing.expectEqual(3, log.len);
+    try expectTold(&log, 2, .start, .background, "", 0);
+    try turnHearer(&window, &now, 500);
+    try testing.expectEqual(4, log.len);
+    try expectTold(&log, 3, .end, .background, "", 500);
+    try testing.expectEqual(4, log.passes);
+}
+
+test "a view hears an animation start, be cancelled when its element stops declaring it, and end, with its name" {
+    var on = false;
+    var log: Hearer.Log = .{};
+    var window: TestWindow = try .init(testing.allocator, testing.io, Hearer, .{ .on = &on, .log = &log }, .{ .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; }
+        \\.swatch:open { animation: pulse 1s linear; }
+        \\@keyframes pulse { to { opacity: 0; } }
+    });
+    defer window.deinit();
+    var now: Io.Timestamp = .zero;
+    try turnHearer(&window, &now, 0);
+    on = true;
+    window.invalidate();
+    try turnHearer(&window, &now, 0);
+    try turnHearer(&window, &now, 125);
+    try testing.expectEqual(1, log.len);
+    try expectTold(&log, 0, .start, null, "pulse", 0);
+    // The frame at 500 shows it a half of its way, and drops it.
+    on = false;
+    window.invalidate();
+    try turnHearer(&window, &now, 375);
+    try testing.expectEqual(1, log.len);
+    try turnHearer(&window, &now, 125);
+    try testing.expectEqual(2, log.len);
+    try expectTold(&log, 1, .cancel, null, "pulse", 500);
+    on = true;
+    window.invalidate();
+    try turnHearer(&window, &now, 0);
+    try turnHearer(&window, &now, 125);
+    try expectTold(&log, 2, .start, null, "pulse", 0);
+    try turnHearer(&window, &now, 1000);
+    try testing.expectEqual(4, log.len);
+    try expectTold(&log, 3, .end, null, "pulse", 1000);
+    try testing.expectEqual(4, log.passes);
+}
+
+test "a frame in the middle of a transition that a view listens to allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var on = false;
+    var log: Hearer.Log = .{};
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Hearer, .{ .on = &on, .log = &log }, .{ .sheet = hearer_transition });
+    defer window.deinit();
+    var now: Io.Timestamp = .zero;
+    try turnHearer(&window, &now, 0);
+    for (0..3) |turn| {
+        on = !on;
+        window.invalidate();
+        try turnHearer(&window, &now, 0);
+        for (0..12) |frame_index| {
+            const before = failing;
+            try turnHearer(&window, &now, 125);
+            // The frames from 500 to 1000 tell nothing.
+            if (turn == 2 and frame_index >= 3 and frame_index < 8) {
+                try testing.expectEqual(before.allocations, failing.allocations);
+                try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+            }
+        }
+    }
+    try testing.expectEqual(6, log.len);
+    try testing.expectEqual(6, log.passes);
 }

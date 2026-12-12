@@ -125,6 +125,11 @@ pub const Pass = extern struct {
         /// bit 2 is set, and taken as it is when bit 3 says it is the
         /// first.
         fold = 23,
+        /// A picture of a view transition (`scene.Picture`): the source
+        /// stretched over the rectangle of the pass, faded by `b[1]` of
+        /// 65535, and added to what is behind it, read from the third
+        /// layer, when `b[0]` is 1.
+        picture = 24,
     };
 
     /// No shape in `b[1]`.
@@ -489,7 +494,13 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     // over, as `keep` says. A group inside another has no
                     // such place, and draws with no effect.
                     const home, const is_own = if (rect.isEmpty()) .{ rect, false } else shelves.place(rect);
-                    if (rect.isEmpty() or (!is_own and parent != none)) {
+                    const group = &drawn.effects.items[item.segment].groups.items[mark.?.index];
+                    // A picture has no step that draws into the layer of
+                    // the group around it, so its own rectangle in the
+                    // other layer serves it inside a group too. Its
+                    // records drawn with no effect would show the old
+                    // state of a view transition over the new one.
+                    if (rect.isEmpty() or (!is_own and parent != none and group.picture == null)) {
                         ignored += 1;
                         break :open;
                     }
@@ -499,7 +510,9 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     hasher.update(std.mem.asBytes(&record.rect));
                     hasher.update(std.mem.asBytes(&drawn.scale));
                     hashItem(&hasher, drawn, item);
-                    const group = &drawn.effects.items[item.segment].groups.items[mark.?.index];
+                    // A picture moves with no record changed, so a group
+                    // around it draws again when it does.
+                    if (group.picture) |shown| for (hashers[0..depth]) |*around| around.update(std.mem.asBytes(shown));
                     var draw: Draw = .{
                         .open_item = @intCast(item_index),
                         .open_record = index,
@@ -578,7 +591,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     const open_item = items[draw.open_item];
                     const record_at = drawn.segments.items[open_item.segment].records.items[draw.open_record];
                     const group = &drawn.effects.items[open_item.segment].groups.items[record_at.groupOf().?.index];
-                    try planSteps(gpa, out, drawn, group, drawn.placements.items[open_item.placement], shapes_base, &shelves, draw_index);
+                    try planSteps(gpa, out, drawn, group, drawn.placements.items[open_item.placement], size, shapes_base, &shelves, draw_index);
                 },
             }
             if (depth != 0 and skipping == 0) run_start = index + 1;
@@ -903,12 +916,45 @@ fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *c
     try appendPass(gpa, out, pass, .{ .what = .pass, .from = result, .to = into, .keeps = true, .rect = target });
 }
 
+/// Plans the composite of a group that shows as a picture: the part of
+/// its texture that `draw` holds, stretched over the part of `shown.to`
+/// that shows it, faded, and added to what is behind it for
+/// `Picture.Blend.add`, which reads a copy of that from the third layer as
+/// a blend mode does.
+fn appendPicture(gpa: Allocator, out: *Plan, shown: *const scene.Picture, scale: f32, size: [2]u32, draw: Draw, around: ?Draw, at: Layer, into: ?Layer) Allocator.Error!void {
+    if (shown.from.w <= 0 or shown.from.h <= 0 or shown.to.w <= 0 or shown.to.h <= 0) return;
+    // The texture holds the part of `from` inside the window, and that
+    // part shows over the same share of `to`.
+    const held = logical(draw.rect, scale);
+    const sx = shown.to.w / shown.from.w;
+    const sy = shown.to.h / shown.from.h;
+    var to: geometry.Rect = .{
+        .x = shown.to.x + (held.x - shown.from.x) * sx,
+        .y = shown.to.y + (held.y - shown.from.y) * sy,
+        .w = held.w * sx,
+        .h = held.h * sy,
+    };
+    var covered = scene.PixelRect.of(to, scale, size);
+    if (around) |outer| {
+        covered = shifted(covered.intersect(outer.rect), outer);
+        const shift = shiftOf(around);
+        to.x += shift[0] / scale;
+        to.y += shift[1] / scale;
+    }
+    if (covered.isEmpty()) return;
+    if (shown.blend == .add) try out.steps.append(gpa, .{ .what = .copy_behind, .to = into, .rect = covered });
+    var pass: Pass = .{ .rect = to, .a = texels(draw.home, 0), .kind = .picture };
+    pass.b[0] = @backingInt(shown.blend);
+    pass.b[1] = @round(std.math.clamp(shown.opacity, 0, 1) * 65535);
+    try appendPass(gpa, out, pass, .{ .what = .pass, .from = at, .to = into, .keeps = true, .composites = true, .rect = covered });
+}
+
 /// Plans what follows the records of draw `index`, which drew at its home
 /// in its layer of records: its filters, the pass that cuts it to its clip
 /// path and multiplies it by its mask, which drew at its home in the third
 /// layer, and its composite with its blend mode into the target or into the
 /// texture of the group around it.
-fn planSteps(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *const scene.Group, placement: scene.Placement, shapes_base: u32, shelves: *Shelves, index: u32) Allocator.Error!void {
+fn planSteps(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *const scene.Group, placement: scene.Placement, size: [2]u32, shapes_base: u32, shelves: *Shelves, index: u32) Allocator.Error!void {
     const scale = drawn.scale;
     var draw = out.draws.items[index];
     const home = draw.home;
@@ -932,6 +978,12 @@ fn planSteps(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *cons
     draw.first_composite = @intCast(out.steps.items.len);
     const into: ?Layer = if (around) |outer| outer.records else null;
     const target = if (around) |outer| shifted(draw.rect, outer) else draw.rect;
+    if (group.picture) |shown| {
+        try appendPicture(gpa, out, shown, scale, size, draw, around, at, into);
+        draw.end_composite = @intCast(out.steps.items.len);
+        out.draws.items[index] = draw;
+        return;
+    }
     if (group.blend != .normal) try out.steps.append(gpa, .{ .what = .copy_behind, .to = into, .rect = target });
     var pass: Pass = .{ .rect = logical(target, scale), .a = texels(home, 0), .kind = .composite };
     pass.b[0] = @backingInt(group.blend);

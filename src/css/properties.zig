@@ -434,6 +434,124 @@ pub const mapped = [_]Mapping{
     .{ .property = "z-index", .target = .box, .fields = &.{"z_index"} },
 };
 
+/// The properties that name an element for a view transition
+/// (css-view-transitions-1 §view-transition-name, and `view-transition-class`
+/// and `view-transition-group` of level 2). zui maps none of them to a
+/// field: a transition reads them from the rules that match an element when
+/// it starts (`view_transition/names.zig`), so an element pays for none.
+pub const Transition = enum {
+    name,
+    class,
+    group,
+
+    /// Which of them `name` is, or null for any other property.
+    pub fn of(name: Name) ?Transition {
+        return switch (name) {
+            transition_name => .name,
+            transition_class => .class,
+            transition_group => .group,
+            else => null,
+        };
+    }
+
+    /// Whether `value` is one the property takes. A CSS-wide keyword is,
+    /// and gives the initial value, since none of the three inherits.
+    pub fn isValid(which: Transition, value: []const tokenizer.Token, source: []const u8) bool {
+        return switch (which) {
+            .name, .group => TransitionName.parse(value, source) != null,
+            .class => classes: {
+                var it: TransitionClasses = .init(value, source);
+                while (it.next()) |_| {}
+                break :classes it.is_valid;
+            },
+        };
+    }
+};
+
+const transition_name: Name = @fromBackingInt(@as(u16, indexOf("view-transition-name")));
+const transition_class: Name = @fromBackingInt(@as(u16, indexOf("view-transition-class")));
+const transition_group: Name = @fromBackingInt(@as(u16, indexOf("view-transition-group")));
+
+/// What `view-transition-name` gives an element.
+pub const TransitionName = union(enum) {
+    /// The element takes part in a transition only inside the picture of
+    /// an element around it.
+    none,
+    /// A name that no other element has, from the element itself. `auto`
+    /// gives it too, since an element of zui has no `id` attribute for
+    /// `auto` to prefer.
+    match_element,
+    /// The name as the sheet writes it, which `tokenizer.eqlName` compares
+    /// with another.
+    named: []const u8,
+
+    /// The one name `value` holds, or null when it holds none.
+    pub fn parse(value: []const tokenizer.Token, source: []const u8) ?TransitionName {
+        var found: ?TransitionName = null;
+        for (value) |token| {
+            if (token.tag == .whitespace) continue;
+            if (token.tag != .ident or found != null) return null;
+            const raw = token.loc.slice(source);
+            found = if (tokenizer.eqlKeyword(raw, "none") or isWide(raw))
+                .none
+            else if (tokenizer.eqlKeyword(raw, "match-element") or tokenizer.eqlKeyword(raw, "auto"))
+                .match_element
+            else
+                .{ .named = raw };
+        }
+        return found;
+    }
+};
+
+/// The names `view-transition-class` gives an element, one at a time, as
+/// `std.mem.TokenIterator` gives the tokens of a buffer. `none` and a
+/// CSS-wide keyword give no name.
+pub const TransitionClasses = struct {
+    value: []const tokenizer.Token,
+    source: []const u8,
+    index: usize = 0,
+    /// Whether every token read so far is one the property takes. False
+    /// after `next` returned null at a token that is no name, and for an
+    /// empty value.
+    is_valid: bool = false,
+
+    pub fn init(value: []const tokenizer.Token, source: []const u8) TransitionClasses {
+        return .{ .value = value, .source = source };
+    }
+
+    /// The next name as the sheet writes it, or null after the last.
+    pub fn next(it: *TransitionClasses) ?[]const u8 {
+        while (it.index < it.value.len) {
+            const token = it.value[it.index];
+            it.index += 1;
+            if (token.tag == .whitespace) continue;
+            if (token.tag != .ident) {
+                it.is_valid = false;
+                it.index = it.value.len;
+                return null;
+            }
+            const raw = token.loc.slice(it.source);
+            if (tokenizer.eqlKeyword(raw, "none") or isWide(raw)) {
+                // Either stands alone.
+                it.is_valid = it.value.len == 1;
+                it.index = it.value.len;
+                return null;
+            }
+            it.is_valid = true;
+            return raw;
+        }
+        return null;
+    }
+};
+
+/// Whether `raw` is a CSS-wide keyword (css-cascade-5 §defaulting-keywords).
+fn isWide(raw: []const u8) bool {
+    for ([_][]const u8{ "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
+        if (tokenizer.eqlKeyword(raw, keyword)) return true;
+    }
+    return false;
+}
+
 /// The mapping of a property, or null when zui does not map it yet.
 pub fn mapping(name: Name) ?*const Mapping {
     const property = name.text() orelse return null;
@@ -497,4 +615,32 @@ test "every mapped property is a CSS property, and the lists split them" {
     for (names[1..], names[0 .. names.len - 1]) |name, before| {
         try std.testing.expectEqual(.gt, std.mem.order(u8, name, before));
     }
+}
+
+test Transition {
+    const Sheet = @import("Sheet.zig");
+    var sheet = try Sheet.parse(std.testing.allocator, "a { view-transition-name: card; view-transition-name: none; view-transition-name: match-element; view-transition-name: a b; view-transition-class: row odd; view-transition-class: none; view-transition-class: 1px; view-transition-group: nearest; color: red }", null);
+    defer sheet.deinit(std.testing.allocator);
+    const d = sheet.declarations;
+    try std.testing.expectEqual(.name, Transition.of(d[0].property).?);
+    try std.testing.expectEqual(.class, Transition.of(d[4].property).?);
+    try std.testing.expectEqual(.group, Transition.of(d[7].property).?);
+    try std.testing.expectEqual(null, Transition.of(d[8].property));
+    const valueOf = struct {
+        fn valueOf(s: *const Sheet, declaration: Sheet.Declaration) []const tokenizer.Token {
+            return s.tokens[declaration.value.start..declaration.value.end];
+        }
+    }.valueOf;
+    try std.testing.expectEqualStrings("card", TransitionName.parse(valueOf(&sheet, d[0]), sheet.source).?.named);
+    try std.testing.expectEqual(.none, TransitionName.parse(valueOf(&sheet, d[1]), sheet.source).?);
+    try std.testing.expectEqual(.match_element, TransitionName.parse(valueOf(&sheet, d[2]), sheet.source).?);
+    try std.testing.expectEqual(null, TransitionName.parse(valueOf(&sheet, d[3]), sheet.source));
+    var classes: TransitionClasses = .init(valueOf(&sheet, d[4]), sheet.source);
+    try std.testing.expectEqualStrings("row", classes.next().?);
+    try std.testing.expectEqualStrings("odd", classes.next().?);
+    try std.testing.expectEqual(null, classes.next());
+    try std.testing.expect(classes.is_valid);
+    try std.testing.expect(Transition.isValid(.class, valueOf(&sheet, d[5]), sheet.source));
+    try std.testing.expect(!Transition.isValid(.class, valueOf(&sheet, d[6]), sheet.source));
+    try std.testing.expect(Transition.isValid(.group, valueOf(&sheet, d[7]), sheet.source));
 }

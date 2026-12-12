@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* A click changes the page inside a view transition with the timing the
+   user agent gives it, a quarter of a second, held a second after the
+   click. The transition is over, its pictures are gone, and the page
+   shows its new state.
+
+   WebKitGTK 2.54 cannot play the transition for the reference: its web
+   process crashes at document.startViewTransition, as
+   .audit/probes/view-transitions/webkit.sh shows. So this page's own
+   elements are the tree of pseudo-elements that css-view-transitions-1 §7
+   lays over the page at that time, written out by hand with the styles
+   the user agent gives them, and WebKit draws those. zui reads the sheet
+   below, takes the click, and plays the transition. */
+.page { width: 400px; height: 300px; padding: 20px; }
+.card { width: 60px; height: 60px; background-color: #ff0000; view-transition-name: card; }
+.page.on .card { width: 120px; margin-left: 200px; margin-top: 100px; background-color: #0000ff; }
+</style>
+<style>
+.ref { position: relative; width: 400px; height: 300px; }
+.ref div { position: absolute; }
+.ref .shown-card { left: 220px; top: 120px; width: 120px; height: 60px; background: #0000ff; }
+</style>
+<meta name="input" content="click 380 280; wait 0; wait 0; wait 1000">
+<div class="ref">
+  <div class="shown-card"></div>
+</div>

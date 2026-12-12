@@ -591,6 +591,93 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
     return built;
 }
 
+/// A rule that applies to a pseudo-element of a view transition, with the
+/// ranks of its declarations, as `view_transition/Rules.zig` finds it.
+pub const PseudoRule = struct {
+    /// The style rule, as an index into the sheet's `rules`.
+    rule: u32,
+    ranks: Rules.Ranks,
+};
+
+/// The winners among the declarations of motion that the rules `applying`
+/// hold, each taken by its rank, as `resolve` takes an element's.
+pub fn pseudoWinners(motions: *const Motions, applying: []const PseudoRule) Winners {
+    var winners: Winners = @splat(none);
+    var ranks: [longhand_count]Rules.Rank = undefined;
+    for (applying) |found| {
+        const run = motions.runs[found.rule];
+        for (motions.reads[run.start..run.end], run.start..) |read, r| {
+            var rank = if (read.important) found.ranks.important else found.ranks.normal;
+            rank.order = @intCast(@min(read.declaration, std.math.maxInt(u22)));
+            var longhands = read.sets.iterator();
+            while (longhands.next()) |longhand| {
+                const at = @backingInt(longhand);
+                if (winners[at] != none and rank.isBelow(ranks[at])) continue;
+                winners[at] = @intCast(r);
+                ranks[at] = rank;
+            }
+        }
+    }
+    return winners;
+}
+
+/// What a pseudo-element of a view transition hands the ones inside it,
+/// which inherit their duration, their delay and their fill mode from it
+/// (css-view-transitions-1 §ua-styles).
+pub const PseudoTiming = struct {
+    durations: []const Item = &.{.{ .time = .zero }},
+    delays: []const Item = &.{.{ .time = .zero }},
+    fills: []const Item = &.{.{ .fill = .none }},
+};
+
+/// The animations of a pseudo-element of a view transition, written into
+/// `arena`: those that `winners` name, or the one of `agent`, the
+/// keyframes the specification's own sheet gives it, when no rule names
+/// any. Each takes its duration, delay and fill mode from the winners, or
+/// from `inherited` where no rule sets them. `handed` receives what the
+/// pseudo-element hands down in turn. `motions` is null for a window with
+/// no sheet, whose winners are all `none`.
+pub fn pseudoAnimations(motions: ?*const Motions, arena: Allocator, winners: Winners, agent: ?*const style.Keyframes, inherited: PseudoTiming, handed: *PseudoTiming) Allocator.Error!?*const style.Animation {
+    const names = pseudoList(motions, winners, .animation_name, &.{});
+    const durations = pseudoList(motions, winners, .animation_duration, inherited.durations);
+    const easings = pseudoList(motions, winners, .animation_timing_function, &.{.{ .easing = .ease }});
+    const delays = pseudoList(motions, winners, .animation_delay, inherited.delays);
+    const counts = pseudoList(motions, winners, .animation_iteration_count, &.{.{ .count = 1 }});
+    const directions = pseudoList(motions, winners, .animation_direction, &.{.{ .direction = .normal }});
+    const fills = pseudoList(motions, winners, .animation_fill_mode, inherited.fills);
+    handed.* = .{ .durations = durations, .delays = delays, .fills = fills };
+    const is_named = winners[@backingInt(Longhand.animation_name)] != none;
+    var first: ?*style.Animation = null;
+    var last: ?*style.Animation = null;
+    for (0..if (is_named) names.len else @intFromBool(agent != null)) |i| {
+        // `none`, or a name that no `@keyframes` rule has, animates
+        // nothing and keeps its place in the lists, as in `build`.
+        const keyframes: *const style.Keyframes = if (is_named) &motions.?.keyframes[names[i].keyframes orelse continue] else agent.?;
+        const duration = durations[i % durations.len].time;
+        const item = try arena.create(style.Animation);
+        item.* = .{
+            .keyframes = try timedKeyframes(arena, keyframes, duration),
+            .duration = duration,
+            .easing = timed(easings[i % easings.len].easing, duration),
+            .delay = delays[i % delays.len].time,
+            .iterations = counts[i % counts.len].count,
+            .direction = directions[i % directions.len].direction,
+            .fill = fills[i % fills.len].fill,
+        };
+        if (last) |previous| previous.next = item else first = item;
+        last = item;
+    }
+    return first;
+}
+
+/// The list of `longhand` that the winners give, or `fallback`.
+fn pseudoList(motions: ?*const Motions, winners: Winners, longhand: Longhand, fallback: []const Item) []const Item {
+    const winner = winners[@backingInt(longhand)];
+    if (winner == none) return fallback;
+    const range = motions.?.reads[winner].lists.get(longhand);
+    return motions.?.items[range.start..range.end];
+}
+
 /// The items of a transition that move custom properties: each that names
 /// one, and each `all`, with the timing of `list` and the behavior of
 /// `behaviors` at its index.

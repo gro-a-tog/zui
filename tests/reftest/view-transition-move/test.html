@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* A click changes the page inside a view transition, held 500
+   milliseconds into the second it takes. The card is named, so its group
+   is half way from its old box to its new one: 90 by 60 at 120 and 70.
+   The old picture is as wide as the group and square, as the old card
+   was, the new one is as wide and half as high, and each shows at half
+   its opacity, added to the other inside the pair, which isolates. The
+   bar has no name and is in the root's pictures, which cross-fade in
+   place.
+
+   WebKitGTK 2.54 cannot play the transition for the reference: its web
+   process crashes at document.startViewTransition, as
+   .audit/probes/view-transitions/webkit.sh shows. So this page's own
+   elements are the tree of pseudo-elements that css-view-transitions-1 §7
+   lays over the page at that time, written out by hand with the styles
+   the user agent gives them, and WebKit draws those. zui reads the sheet
+   below, takes the click, and plays the transition. */
+.page { width: 400px; height: 300px; padding: 20px; }
+.card { width: 60px; height: 60px; background-color: #ff0000; view-transition-name: card; }
+.bar { width: 360px; height: 20px; margin-top: 180px; background-color: #008000; }
+.page.on .card { width: 120px; margin-left: 200px; margin-top: 100px; background-color: #0000ff; }
+.page.on .bar { margin-top: 80px; }
+::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: 1s; animation-timing-function: linear; }
+</style>
+<style>
+.ref { position: relative; width: 400px; height: 300px; }
+.ref div { position: absolute; }
+.ref .shown-bar { left: 20px; top: 260px; width: 360px; height: 20px; background: #008000; }
+.ref .shown-pair { left: 120px; top: 70px; width: 90px; height: 60px; isolation: isolate; }
+.ref .shown-old { width: 90px; height: 90px; background: #ff0000; opacity: 0.5; mix-blend-mode: plus-lighter; }
+.ref .shown-new { width: 90px; height: 45px; background: #0000ff; opacity: 0.5; mix-blend-mode: plus-lighter; }
+</style>
+<meta name="input" content="click 380 280; wait 0; wait 0; wait 500">
+<div class="ref">
+  <div class="shown-bar"></div>
+  <div class="shown-pair"><div class="shown-old"></div><div class="shown-new"></div></div>
+</div>

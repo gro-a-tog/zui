@@ -348,6 +348,66 @@ pub fn Pseudo(comptime Kind: type) type {
     };
 }
 
+/// What the argument of `::view-transition-group()` and of the three
+/// pseudo-elements inside it selects (css-view-transitions-1
+/// §named-view-transition-pseudo, and the classes of level 2): one name or
+/// every name, and the classes that the `view-transition-class` of the
+/// named element must all hold.
+pub const TransitionArgument = struct {
+    /// The name as written, or empty for `*` and for classes alone, which
+    /// select every name.
+    name: []const u8,
+    /// What follows the name: each class with its `.` before it.
+    classes: []const u8,
+
+    /// The argument that the bytes between the parentheses hold, or null
+    /// when they hold none.
+    pub fn parse(argument: []const u8) ?TransitionArgument {
+        const written = std.mem.trim(u8, argument, " \t\n\r\x0c");
+        if (written.len == 0) return null;
+        var end: usize = 0;
+        while (end < written.len and written[end] != '.') : (end += 1) {
+            if (written[end] == '\\') end += 1;
+            if (end < written.len and std.ascii.isWhitespace(written[end])) return null;
+        }
+        end = @min(end, written.len);
+        const name = written[0..end];
+        const classes = written[end..];
+        if (name.len == 0 and classes.len == 0) return null;
+        if (std.mem.endsWith(u8, classes, ".") or std.mem.find(u8, classes, "..") != null) return null;
+        return .{ .name = if (std.mem.eql(u8, name, "*")) "" else name, .classes = classes };
+    }
+
+    /// The classes, each as written.
+    pub fn classIterator(argument: TransitionArgument) std.mem.TokenIterator(u8, .scalar) {
+        return std.mem.tokenizeScalar(u8, argument.classes, '.');
+    }
+
+    /// The specificity of the pseudo-element with this argument: a type
+    /// selector's for a name and none for every name, and a class
+    /// selector's for each class.
+    pub fn specificity(argument: TransitionArgument) Specificity {
+        return .{ .b = @intCast(std.mem.count(u8, argument.classes, ".")), .c = @intFromBool(argument.name.len != 0) };
+    }
+};
+
+test TransitionArgument {
+    try std.testing.expectEqualStrings("card", TransitionArgument.parse(" card ").?.name);
+    try std.testing.expectEqualStrings("", TransitionArgument.parse("*").?.name);
+    try std.testing.expectEqual(Specificity{}, TransitionArgument.parse("*").?.specificity());
+    const classed = TransitionArgument.parse("card.row.odd").?;
+    try std.testing.expectEqualStrings("card", classed.name);
+    var classes = classed.classIterator();
+    try std.testing.expectEqualStrings("row", classes.next().?);
+    try std.testing.expectEqualStrings("odd", classes.next().?);
+    try std.testing.expectEqual(null, classes.next());
+    try std.testing.expectEqual(Specificity{ .b = 2, .c = 1 }, classed.specificity());
+    try std.testing.expectEqualStrings("", TransitionArgument.parse(".row").?.name);
+    try std.testing.expectEqual(null, TransitionArgument.parse(""));
+    try std.testing.expectEqual(null, TransitionArgument.parse("a b"));
+    try std.testing.expectEqual(null, TransitionArgument.parse("a."));
+}
+
 /// Where the parts go: a slice that receives them while it has room, and
 /// the count of parts there would be. The parse counts with an empty slice
 /// first and writes into one of that length after.

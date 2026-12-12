@@ -2004,14 +2004,19 @@ const Builder = struct {
             }
             return .{ .skip = if (css_values.hasVar(value, b.sheet.source)) .context else .value };
         };
+        const value = b.sheet.tokens[d.value.start..d.value.end];
+        // A view transition reads these from the sheet when it starts, so
+        // the cascade applies none, as it applies no `color-scheme`.
+        if (properties.Transition.of(d.property)) |which| {
+            return .{ .skip = if (which.isValid(value, b.sheet.source)) .custom else .value };
+        }
         const mapping = properties.mapping(d.property) orelse {
             // `user-select` maps to no field, so it is looked for here,
             // where a declaration that maps to one never comes.
             if (!isUserSelect(d)) return .{ .skip = .property };
-            const is_valid = user_select.valueOf(b.sheet.tokens[d.value.start..d.value.end], b.sheet.source) != null;
+            const is_valid = user_select.valueOf(value, b.sheet.source) != null;
             return .{ .skip = if (is_valid) .custom else .value };
         };
-        const value = b.sheet.tokens[d.value.start..d.value.end];
         if (value.len == 1 and value[0].tag == .ident) {
             const word = value[0].loc.slice(b.sheet.source);
             if (Style.Value.keyword(word)) |keyword| return .{ .keyword = keyword };
