@@ -9,6 +9,12 @@
 //! picture in one of four formats or files, which the clipboard of a
 //! platform reads and offers by their MIME types.
 //!
+//! It serves the app itself as well, with or without a window: it gives a
+//! program one instance that later launches hand their links to, shows its
+//! notifications and says what a person did with one, and keeps its
+//! secrets. A body or the app asks with a `Request`, and what the desktop
+//! answers reaches the app as an `Event`.
+//!
 //! A backend may declare `Desktop`, which `App` makes once in `init`, as it
 //! makes what the renderers of its windows share. A backend that declares
 //! none gets `Null`, which says nothing and answers every dialog as failed,
@@ -166,17 +172,130 @@ pub const Filter = struct {
     };
 };
 
-/// What a body asks of the desktop.
+/// Why a service of the desktop did not do what a program asked.
+pub const ServiceError = error{
+    /// No session bus is named, or none answers.
+    NoSessionBus,
+    /// Nothing on the session bus serves the request: no portal for a
+    /// notification, no secret service for a secret.
+    ServiceUnknown,
+    /// The service answered with an error, or with what zui cannot read.
+    Refused,
+    /// The person closed the prompt that the service showed, as the one
+    /// that unlocks a keyring.
+    Dismissed,
+};
+
+/// How a program was started: what makes it one instance, and what it was
+/// asked to open. Its strings are the caller's, as those of `FileDialog`.
+pub const Launch = struct {
+    /// The application id, a reversed domain name such as
+    /// `dev.zui.Background`, which is also the name of the program's
+    /// desktop file and the name it owns on the session bus.
+    id: []const u8,
+    /// The arguments after the program's name: links and paths of files.
+    arguments: []const []const u8 = &.{},
+};
+
+/// A message the desktop shows a person outside the program's windows.
+pub const Notification = struct {
+    /// What names it to the program. A notification shown under the id of
+    /// one that is still up replaces it.
+    id: []const u8,
+    title: []const u8,
+    body: []const u8 = "",
+    /// The name of an icon of the desktop's theme, or empty for none.
+    icon: []const u8 = "",
+    priority: Priority = .normal,
+    /// The action a click on the notification itself takes.
+    default_action: []const u8 = "default",
+    buttons: []const Button = &.{},
+
+    pub const Priority = enum { low, normal, high, urgent };
+
+    pub const Button = struct {
+        /// What a person reads on it.
+        label: []const u8,
+        /// What `Acted.action` says when it is pressed. A name that starts
+        /// with `app.` never comes back: a portal takes such a one for an
+        /// action the program exports.
+        action: []const u8,
+    };
+};
+
+/// A secret the desktop keeps between runs, as libsecret's
+/// `secret_password_store` takes one.
+pub const Secret = struct {
+    /// What a person reads beside it in the keyring's manager.
+    label: []const u8,
+    /// What finds it again. A secret stored with the attributes of one
+    /// that is kept replaces it.
+    attributes: []const Attribute,
+    bytes: []const u8,
+
+    pub const Attribute = struct {
+        name: []const u8,
+        value: []const u8,
+    };
+};
+
+/// What a body or the app asks of the desktop.
 pub const Request = union(enum) {
     file: FileDialog,
     /// A link to open in the program the user picked for it, such as
     /// `https://ziglang.org/`.
     link: []const u8,
+    /// To end the app's `run`.
+    quit,
+    /// To be the one instance of the program, which `Event.activate` or
+    /// `Event.handed_over` answers.
+    claim: Launch,
+    /// To show a notification. Only a failure answers.
+    notify: Notification,
+    /// To take down the notification with this id. Nothing answers.
+    withdraw: []const u8,
+    /// To keep a secret, to read back the one with these attributes, and
+    /// to forget it. `Event.secret` answers each.
+    store: Secret,
+    lookup: []const Secret.Attribute,
+    delete: []const Secret.Attribute,
 
-    /// A copy of `request` whose strings and lists `arena` holds.
-    pub fn clone(request: Request, arena: Allocator) Allocator.Error!Request {
+    /// A copy of `request` whose strings and lists `arena` holds. `secret`
+    /// is set to the copy of a secret's bytes, which the caller wipes
+    /// before it frees the arena, and to an empty slice otherwise.
+    pub fn clone(request: Request, arena: Allocator, secret: *[]u8) Allocator.Error!Request {
+        secret.* = &.{};
         switch (request) {
+            .quit => return .quit,
             .link => |uri| return .{ .link = try arena.dupe(u8, uri) },
+            .withdraw => |id| return .{ .withdraw = try arena.dupe(u8, id) },
+            .claim => |launch| {
+                const arguments = try arena.alloc([]const u8, launch.arguments.len);
+                for (arguments, launch.arguments) |*to, from| to.* = try arena.dupe(u8, from);
+                return .{ .claim = .{ .id = try arena.dupe(u8, launch.id), .arguments = arguments } };
+            },
+            .notify => |notification| {
+                var copy = notification;
+                copy.id = try arena.dupe(u8, notification.id);
+                copy.title = try arena.dupe(u8, notification.title);
+                copy.body = try arena.dupe(u8, notification.body);
+                copy.icon = try arena.dupe(u8, notification.icon);
+                copy.default_action = try arena.dupe(u8, notification.default_action);
+                const buttons = try arena.alloc(Notification.Button, notification.buttons.len);
+                for (buttons, notification.buttons) |*to, from| {
+                    to.* = .{ .label = try arena.dupe(u8, from.label), .action = try arena.dupe(u8, from.action) };
+                }
+                copy.buttons = buttons;
+                return .{ .notify = copy };
+            },
+            .store => |kept| {
+                const attributes = try cloneAttributes(arena, kept.attributes);
+                const label = try arena.dupe(u8, kept.label);
+                secret.* = try arena.dupe(u8, kept.bytes);
+                return .{ .store = .{ .label = label, .attributes = attributes, .bytes = secret.* } };
+            },
+            .lookup => |attributes| return .{ .lookup = try cloneAttributes(arena, attributes) },
+            .delete => |attributes| return .{ .delete = try cloneAttributes(arena, attributes) },
             .file => |dialog| {
                 var copy = dialog;
                 copy.title = try arena.dupe(u8, dialog.title);
@@ -197,15 +316,168 @@ pub const Request = union(enum) {
             },
         }
     }
+
+    fn cloneAttributes(arena: Allocator, attributes: []const Secret.Attribute) Allocator.Error![]const Secret.Attribute {
+        const copy = try arena.alloc(Secret.Attribute, attributes.len);
+        for (copy, attributes) |*to, from| {
+            to.* = .{ .name = try arena.dupe(u8, from.name), .value = try arena.dupe(u8, from.value) };
+        }
+        return copy;
+    }
 };
 
 /// A request, with the body that asked it.
 pub const Asked = struct {
-    /// The key of the view whose body asked, which hears the answer.
+    /// The key of the view whose body asked, which hears the answer of a
+    /// dialog. A request the app made names no view.
     view: Tape.Key,
-    /// What the body named the request, which `Ui.fileChosen` takes.
+    /// What the asker named the request, which `Ui.fileChosen` takes and
+    /// which `SecretAnswered.id` gives back.
     id: Tape.Id,
     request: Request,
+};
+
+/// What the desktop tells the app, with or without a window open. It owns
+/// its strings, which `deinit` frees.
+pub const Event = union(enum) {
+    /// The program was started, or started again while it ran. A program
+    /// that claimed its name opens or raises its window here.
+    activate: Activation,
+    /// This launch found another instance of the program, which took its
+    /// arguments. The app's `run` ends.
+    handed_over,
+    /// A person acted on a notification.
+    notification: Acted,
+    notification_failed: NotificationFailed,
+    secret: SecretAnswered,
+
+    /// Frees what the event holds, a secret's bytes wiped first.
+    pub fn deinit(event: *Event, gpa: Allocator) void {
+        switch (event.*) {
+            .handed_over => {},
+            .activate => |activation| gpa.free(activation.buffer),
+            .notification => |acted| gpa.free(acted.buffer),
+            .notification_failed => |failed| gpa.free(failed.id),
+            .secret => |answered| switch (answered.result) {
+                .found => |bytes| {
+                    std.crypto.secureZero(u8, bytes);
+                    gpa.free(bytes);
+                },
+                .stored, .missing, .deleted, .failed => {},
+            },
+        }
+        event.* = undefined;
+    }
+};
+
+/// What a launch asks the running program to show.
+pub const Activation = struct {
+    /// The links and files to open, as URIs, in `buffer`. A launch with
+    /// no argument has none, and asks only to see the program.
+    uris: Paths,
+    /// The token that raises a window, as `xdg_activation_v1` takes one,
+    /// or empty.
+    token: []const u8,
+    /// Why the program could not take its name, when it could not. It
+    /// then runs as if alone, and hears of no later launch.
+    err: ?ServiceError = null,
+    buffer: []u8,
+
+    /// The activation of `arguments` as a launch gives them: a link stays
+    /// as it is, and a path becomes a `file` URI, made absolute against
+    /// `working_directory` when it is relative.
+    pub fn init(gpa: Allocator, arguments: []const []const u8, working_directory: []const u8, token: []const u8, err: ?ServiceError) Allocator.Error!Activation {
+        var writer: std.Io.Writer.Allocating = .init(gpa);
+        defer writer.deinit();
+        const w = &writer.writer;
+        (write: {
+            for (arguments) |argument| {
+                writeUri(w, working_directory, argument) catch |e| break :write e;
+                w.writeByte(0) catch |e| break :write e;
+            }
+            w.writeAll(token) catch |e| break :write e;
+        }) catch return error.OutOfMemory;
+        const buffer = try writer.toOwnedSlice();
+        const uris_len = buffer.len - token.len;
+        return .{ .uris = .{ .bytes = buffer[0..uris_len] }, .token = buffer[uris_len..], .err = err, .buffer = buffer };
+    }
+
+    /// The activation of URIs that are already one buffer, each followed
+    /// by a NUL.
+    pub fn initUris(gpa: Allocator, uris: []const u8, token: []const u8) Allocator.Error!Activation {
+        const buffer = try std.mem.concat(gpa, u8, &.{ uris, token });
+        return .{ .uris = .{ .bytes = buffer[0..uris.len] }, .token = buffer[uris.len..], .buffer = buffer };
+    }
+};
+
+/// Whether `text` starts with the scheme of a URI and a colon, as RFC
+/// 3986 writes one.
+fn hasScheme(text: []const u8) bool {
+    if (text.len == 0 or !std.ascii.isAlphabetic(text[0])) return false;
+    for (text[1..]) |byte| switch (byte) {
+        ':' => return true,
+        'a'...'z', 'A'...'Z', '0'...'9', '+', '-', '.' => {},
+        else => return false,
+    };
+    return false;
+}
+
+/// Writes `argument` as a URI: itself when it has a scheme, and otherwise
+/// the `file` URI of the path it is, under `working_directory` when the
+/// path is relative.
+pub fn writeUri(w: *std.Io.Writer, working_directory: []const u8, argument: []const u8) std.Io.Writer.Error!void {
+    if (hasScheme(argument)) return w.writeAll(argument);
+    try w.writeAll("file://");
+    if (!std.mem.startsWith(u8, argument, "/")) {
+        try (std.Uri.Component{ .raw = working_directory }).formatPath(w);
+        if (!std.mem.endsWith(u8, working_directory, "/")) try w.writeByte('/');
+    }
+    try (std.Uri.Component{ .raw = argument }).formatPath(w);
+}
+
+/// What a person did with a notification.
+pub const Acted = struct {
+    /// The notification's id.
+    id: []const u8,
+    /// Its default action for a click on it, or the action of the button
+    /// that was pressed.
+    action: []const u8,
+    /// The token that raises a window, or empty.
+    token: []const u8,
+    buffer: []u8,
+
+    pub fn init(gpa: Allocator, id: []const u8, action: []const u8, token: []const u8) Allocator.Error!Acted {
+        const buffer = try std.mem.concat(gpa, u8, &.{ id, action, token });
+        return .{
+            .id = buffer[0..id.len],
+            .action = buffer[id.len..][0..action.len],
+            .token = buffer[id.len + action.len ..],
+            .buffer = buffer,
+        };
+    }
+};
+
+/// A notification the desktop did not show.
+pub const NotificationFailed = struct {
+    id: []u8,
+    err: ServiceError,
+};
+
+/// The answer to a request about a secret.
+pub const SecretAnswered = struct {
+    /// What the asker named the request.
+    id: Tape.Id,
+    result: Result,
+
+    pub const Result = union(enum) {
+        stored,
+        /// The secret's bytes, which `Event.deinit` wipes and frees.
+        found: []u8,
+        /// No secret has the attributes.
+        missing,
+        deleted,
+        failed: ServiceError,
+    };
 };
 
 /// How a dialog ended, as `std.process.Child.Term` (std/process/Child.zig)
@@ -275,12 +547,16 @@ pub const wake_token: input.Wake.Token = @fromBackingInt(0x6465736b746f70);
 pub const Exchange = struct {
     arena: std.heap.ArenaAllocator.State = .init,
     asked: std.ArrayList(Asked) = .empty,
+    /// The copies of the secrets among `asked`, which `clear` wipes.
+    secrets: std.ArrayList([]u8) = .empty,
     /// The answer that `Ui.fileChosen` reads, during its event pass.
     answer: ?*const Answered = null,
 
     pub const empty: Exchange = .{};
 
     pub fn deinit(exchange: *Exchange, gpa: Allocator) void {
+        for (exchange.secrets.items) |secret| std.crypto.secureZero(u8, secret);
+        exchange.secrets.deinit(gpa);
         exchange.arena.promote(gpa).deinit();
         exchange.asked.deinit(gpa);
         exchange.* = undefined;
@@ -291,14 +567,19 @@ pub const Exchange = struct {
         try exchange.asked.ensureUnusedCapacity(gpa, 1);
         var arena = exchange.arena.promote(gpa);
         defer exchange.arena = arena.state;
+        if (asked.request == .store) try exchange.secrets.ensureUnusedCapacity(gpa, 1);
         var copy = asked;
-        copy.request = try asked.request.clone(arena.allocator());
+        var secret: []u8 = undefined;
+        copy.request = try asked.request.clone(arena.allocator(), &secret);
+        if (asked.request == .store) exchange.secrets.appendAssumeCapacity(secret);
         exchange.asked.appendAssumeCapacity(copy);
     }
 
     /// Forgets the requests, and keeps the memory they took.
     pub fn clear(exchange: *Exchange, gpa: Allocator) void {
         if (exchange.asked.items.len == 0) return;
+        for (exchange.secrets.items) |secret| std.crypto.secureZero(u8, secret);
+        exchange.secrets.clearRetainingCapacity();
         exchange.asked.clearRetainingCapacity();
         var arena = exchange.arena.promote(gpa);
         _ = arena.reset(.retain_capacity);
@@ -326,6 +607,9 @@ pub fn windowIdentifier(window: anytype) []const u8 {
 ///     init(gpa: Allocator, io: std.Io) !Desktop
 ///     deinit(desktop: *Desktop) void
 ///     open(desktop: *Desktop, wake: *input.Wake) Allocator.Error!Window
+///     attach(desktop: *Desktop, wake: *input.Wake) void
+///     request(desktop: *Desktop, asked: *const Asked) Allocator.Error!void
+///     takeEvent(desktop: *Desktop) ?Event
 ///     Window, with:
 ///         close(window: *Window) void
 ///         takePreferences(window: *Window) ?Preferences
@@ -341,12 +625,21 @@ pub fn windowIdentifier(window: anytype) []const u8 {
 /// keeps the answer of a dialog for `takeAnswer`, which hands the oldest
 /// over. A link has no answer.
 ///
+/// `request` takes what concerns the app and no one window: a claim, a
+/// notification, a withdrawal and the three requests about a secret. It
+/// copies the request and returns at once, and the desktop keeps what
+/// answers it, and what a person or a later launch does unasked, for
+/// `takeEvent`, which hands the oldest over. An app calls `attach` once,
+/// before its first `request`, with the wake that wakes its loop when no
+/// window is open. An app that never does costs the desktop nothing.
+///
 /// A desktop that hears from a thread of its own posts `wake_token` to
-/// `wake` when it has preferences or an answer for the window, which wakes
-/// the app's loop, and the loop takes them before it runs the views that
-/// workers woke. A window keeps one address from `open` to `close`.
+/// `wake` when it has preferences or an answer for the window, or an event
+/// for the app, which wakes the app's loop, and the loop takes them before
+/// it runs the views that workers woke. A window keeps one address from
+/// `open` to `close`.
 pub fn check(comptime Desktop: type) void {
-    inline for (.{ "init", "deinit", "open", "Window" }) |name| {
+    inline for (.{ "init", "deinit", "open", "attach", "request", "takeEvent", "Window" }) |name| {
         if (!@hasDecl(Desktop, name)) @compileError(@typeName(Desktop) ++ " is not a desktop: it has no `" ++ name ++ "`");
     }
     inline for (.{ "close", "takePreferences", "ask", "takeAnswer" }) |name| {
@@ -362,23 +655,67 @@ pub fn Of(comptime Backend: type) type {
     return Backend.Desktop;
 }
 
+/// The event that answers `asked`, a request of the app, when no service
+/// can be reached for the reason `err`, or null for a request that
+/// nothing answers. A claim that fails still activates the program, which
+/// then runs alone. `working_directory` is what a relative path among a
+/// launch's arguments stands under.
+pub fn fail(gpa: Allocator, asked: *const Asked, working_directory: []const u8, err: ServiceError) Allocator.Error!?Event {
+    return switch (asked.request) {
+        .file, .link, .quit, .withdraw => null,
+        .claim => |launch| .{ .activate = try .init(gpa, launch.arguments, working_directory, "", err) },
+        .notify => |notification| .{ .notification_failed = .{ .id = try gpa.dupe(u8, notification.id), .err = err } },
+        .store, .lookup, .delete => .{ .secret = .{ .id = asked.id, .result = .{ .failed = err } } },
+    };
+}
+
 /// The desktop of a backend that has none. It says no preferences, so a
 /// window keeps zui's defaults and whatever the app chose, opens no link,
-/// and answers every dialog as failed, once the loop wakes.
+/// and answers every dialog as failed, once the loop wakes. It shows no
+/// notification and keeps no secret, which it says in an event with
+/// `error.NoSessionBus`, and a program that claims its name is activated
+/// with that error and runs alone.
 pub const Null = struct {
     gpa: Allocator,
     io: std.Io,
+    /// The app's wake, once the app attached.
+    wake: ?*input.Wake = null,
+    /// The events the app has not taken, oldest first.
+    events: std.ArrayList(Event) = .empty,
 
     pub fn init(gpa: Allocator, io: std.Io) error{}!Null {
         return .{ .gpa = gpa, .io = io };
     }
 
     pub fn deinit(desktop: *Null) void {
+        for (desktop.events.items) |*event| event.deinit(desktop.gpa);
+        desktop.events.deinit(desktop.gpa);
         desktop.* = undefined;
     }
 
     pub fn open(desktop: *Null, wake: *input.Wake) Allocator.Error!Window {
         return .{ .gpa = desktop.gpa, .io = desktop.io, .wake = wake };
+    }
+
+    pub fn attach(desktop: *Null, wake: *input.Wake) void {
+        desktop.wake = wake;
+    }
+
+    pub fn request(desktop: *Null, asked: *const Asked) Allocator.Error!void {
+        try desktop.events.ensureUnusedCapacity(desktop.gpa, 1);
+        var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const working_directory = if (asked.request == .claim)
+            path_buffer[0 .. std.process.currentPath(desktop.io, &path_buffer) catch 0]
+        else
+            "";
+        const event = try fail(desktop.gpa, asked, working_directory, error.NoSessionBus) orelse return;
+        desktop.events.appendAssumeCapacity(event);
+        desktop.wake.?.post(desktop.io, wake_token);
+    }
+
+    pub fn takeEvent(desktop: *Null) ?Event {
+        if (desktop.events.items.len == 0) return null;
+        return desktop.events.orderedRemove(0);
     }
 
     pub const Window = struct {
@@ -402,11 +739,12 @@ pub const Null = struct {
         pub fn ask(window: *Window, asked: *const Asked, parent: []const u8) Allocator.Error!void {
             _ = parent;
             switch (asked.request) {
-                .link => {},
                 .file => {
                     try window.answers.append(window.gpa, .init(asked, .failed));
                     window.wake.post(window.io, wake_token);
                 },
+                // Nothing answers a link, and the app takes the rest.
+                else => {},
             }
         }
 
@@ -450,6 +788,77 @@ test Null {
     try testing.expectEqual(Tape.Id.named("open"), answered.id);
     try testing.expectEqual(view, answered.view);
     try testing.expectEqual(null, window.takeAnswer());
+}
+
+test "a desktop with no service answers each request of the app with an event that says so" {
+    const Counted = struct {
+        wake: input.Wake = .init(notify),
+        posts: u32 = 0,
+
+        fn notify(wake: *input.Wake, _: std.Io) void {
+            const counted: *@This() = @fieldParentPtr("wake", wake);
+            counted.posts += 1;
+        }
+    };
+    var counted: Counted = .{};
+    var desktop: Null = try .init(testing.allocator, testing.io);
+    defer desktop.deinit();
+    desktop.attach(&counted.wake);
+    try testing.expectEqual(null, desktop.takeEvent());
+    const none: Tape.Key = @fromBackingInt(0);
+
+    try desktop.request(&.{ .view = none, .id = .none, .request = .{ .claim = .{ .id = "dev.zui.Test", .arguments = &.{ "matrix:r/room:example.org", "/tmp/a b.txt" } } } });
+    var activated = desktop.takeEvent().?;
+    defer activated.deinit(testing.allocator);
+    try testing.expectEqual(error.NoSessionBus, activated.activate.err.?);
+    try testing.expectEqualStrings("matrix:r/room:example.org\x00file:///tmp/a%20b.txt\x00", activated.activate.uris.bytes);
+    try testing.expectEqualStrings("", activated.activate.token);
+
+    try desktop.request(&.{ .view = none, .id = .none, .request = .{ .notify = .{ .id = "message", .title = "A message" } } });
+    var unshown = desktop.takeEvent().?;
+    defer unshown.deinit(testing.allocator);
+    try testing.expectEqualStrings("message", unshown.notification_failed.id);
+    try testing.expectEqual(error.NoSessionBus, unshown.notification_failed.err);
+
+    try desktop.request(&.{ .view = none, .id = .none, .request = .{ .withdraw = "message" } });
+    try testing.expectEqual(null, desktop.takeEvent());
+
+    const attributes = [_]Secret.Attribute{.{ .name = "account", .value = "@me:example.org" }};
+    try desktop.request(&.{ .view = none, .id = .named("token"), .request = .{ .lookup = &attributes } });
+    var unread = desktop.takeEvent().?;
+    defer unread.deinit(testing.allocator);
+    try testing.expectEqual(Tape.Id.named("token"), unread.secret.id);
+    try testing.expectEqual(error.NoSessionBus, unread.secret.result.failed);
+    // The wake that the first event posted was still pending for the rest.
+    try testing.expectEqual(1, counted.posts);
+}
+
+test writeUri {
+    var buffer: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buffer);
+    try writeUri(&w, "/home/me", "matrix:r/room:example.org");
+    try w.writeByte(' ');
+    try writeUri(&w, "/home/me", "notes/a b.txt");
+    try w.writeByte(' ');
+    try writeUri(&w, "/home/me", "/tmp/c");
+    try w.writeByte(' ');
+    try writeUri(&w, "/", "1:b");
+    try testing.expectEqualStrings("matrix:r/room:example.org file:///home/me/notes/a%20b.txt file:///tmp/c file:///1:b", w.buffered());
+}
+
+test "a stored secret's copy is wiped when the exchange is cleared" {
+    var exchange: Exchange = .empty;
+    defer exchange.deinit(testing.allocator);
+    const attributes = [_]Secret.Attribute{.{ .name = "account", .value = "@me:example.org" }};
+    var bytes: [6]u8 = "made-up".*[0..6].*;
+    try exchange.ask(testing.allocator, .{ .view = @fromBackingInt(1), .id = .named("token"), .request = .{ .store = .{ .label = "A token", .attributes = &attributes, .bytes = &bytes } } });
+    bytes[0] = 'X';
+    const kept = exchange.asked.items[0].request.store;
+    try testing.expectEqualStrings("made-u", kept.bytes);
+    try testing.expectEqualStrings("@me:example.org", kept.attributes[0].value);
+    const copy = exchange.secrets.items[0];
+    exchange.clear(testing.allocator);
+    try testing.expectEqualSlices(u8, &@as([6]u8, @splat(0)), copy);
 }
 
 test "a request keeps its strings once the body's are gone, and a cleared exchange keeps its memory" {

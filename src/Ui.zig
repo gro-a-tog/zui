@@ -2494,6 +2494,44 @@ pub fn openLink(ui: *Ui, uri: []const u8) void {
     ui.askDesktop(.none, .{ .link = uri });
 }
 
+/// Ends the app's `run` after this event, in an event pass, as `App.quit`
+/// does outside a body. The windows stay open until the app's `deinit`.
+pub fn quit(ui: *Ui) void {
+    ui.askDesktop(.none, .quit);
+}
+
+/// Asks the desktop to show `notification`, in an event pass, in place of
+/// the one that is up under the same id. What a person does with it reaches
+/// the app as `desktop.Event.notification`, with or without a window open,
+/// and so does a failure to show it.
+pub fn notify(ui: *Ui, notification: desktop.Notification) void {
+    ui.askDesktop(.none, .{ .notify = notification });
+}
+
+/// Asks the desktop to take down the notification shown under `id`.
+pub fn withdrawNotification(ui: *Ui, id: []const u8) void {
+    ui.askDesktop(.none, .{ .withdraw = id });
+}
+
+/// Asks the desktop to keep `secret` between runs, in an event pass. The
+/// call returns at once, and the app hears how it went in
+/// `desktop.Event.secret` under `id`. The bytes are copied, and the copy is
+/// wiped once the desktop has them.
+pub fn storeSecret(ui: *Ui, id: Tape.Id, secret: desktop.Secret) void {
+    ui.askDesktop(id, .{ .store = secret });
+}
+
+/// Asks the desktop for the secret stored with `attributes`, which reaches
+/// the app in `desktop.Event.secret` under `id`.
+pub fn lookupSecret(ui: *Ui, id: Tape.Id, attributes: []const desktop.Secret.Attribute) void {
+    ui.askDesktop(id, .{ .lookup = attributes });
+}
+
+/// Asks the desktop to forget the secret stored with `attributes`.
+pub fn deleteSecret(ui: *Ui, id: Tape.Id, attributes: []const desktop.Secret.Attribute) void {
+    ui.askDesktop(id, .{ .delete = attributes });
+}
+
 fn askDesktop(ui: *Ui, id: Tape.Id, request: desktop.Request) void {
     if (ui.mode != .event or ui.err != null) return;
     const core = ui.core;

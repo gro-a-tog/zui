@@ -83,6 +83,16 @@
 //! one function that lays records over it for one draw, as its frame drew
 //! it, since what lay over the frame came off after it.
 //!
+//! An app ends its run with its last window, unless it says that it stays:
+//! then the run goes on with no window open until `quit`. With no window
+//! the loop sleeps in the platform as before and does nothing between
+//! events. What the desktop tells the app itself, a launch of the program,
+//! what a person did with a notification, the answer about a secret, is a
+//! `desktop.Event`, which `takeEvent` hands over and `runWith` hands to the
+//! program's handler. The desktop wakes the loop for one through a wake
+//! queue of the app's own, whose notify calls the platform's `wake`, and
+//! which the app gives the desktop with the first request it makes. An app that makes none takes no event and drains no queue.
+//!
 //! An inspector that `App.inspect` starts over a window shows its panel in
 //! a second window of the platform's while its picking is on, an ordinary
 //! window of the app whose root view is the panel. Its keys F12 and
@@ -104,6 +114,7 @@ const Theme = @import("theme.zig").Theme;
 const windowing = @import("windowing.zig");
 const Core = @import("Window.zig");
 const Session = @import("inspect/Session.zig");
+const Tape = @import("Tape.zig");
 const FilterElement = @import("style/paint.zig").FilterElement;
 const hang = @import("debug/hang.zig");
 
@@ -167,6 +178,38 @@ pub fn App(comptime Backend: type) type {
         /// the platform then sleeps for what is left until the first
         /// deadline by that time.
         now: ?Io.Timestamp = null,
+        /// Whether `run` goes on while no window is open, until `quit`. A
+        /// program sets it before `run`, or whenever it likes.
+        is_staying: bool = false,
+        /// Whether `quit` ended the run.
+        is_quitting: bool = false,
+        /// Whether a claim of the program's name waits for its answer,
+        /// which keeps `run` going before the program has a window.
+        is_claiming: bool = false,
+        /// Whether the desktop has the wake of `inbox`, which it gets with
+        /// the app's first request. The app's address holds from then on.
+        is_served: bool = false,
+        /// Where the desktop posts a wake when it has an event for the app,
+        /// so that the loop wakes with no window open.
+        inbox: Inbox = .{},
+
+        /// The app's wake queue beside the platform it wakes, so that the
+        /// queue's notify finds the platform from the queue.
+        const Inbox = struct {
+            queue: input.Wake = .init(notify),
+            /// The app's platform, from the first request on.
+            platform: ?*Backend.Platform = null,
+
+            /// Makes the platform's `wait` return, from the desktop's
+            /// thread. A platform that declares no `wake` hears of an
+            /// event when its `wait` next returns.
+            fn notify(queue: *input.Wake, io: Io) void {
+                _ = io;
+                if (comptime !std.meta.hasFn(Backend.Platform, "wake")) return;
+                const inbox: *Inbox = @fieldParentPtr("queue", queue);
+                inbox.platform.?.wake();
+            }
+        };
 
         pub const Options = Backend.Platform.Options;
         const RendererContext = Core.Window(Backend).RendererContext;
@@ -354,6 +397,15 @@ pub fn App(comptime Backend: type) type {
                 if (shell.closing == .open) shell.closing = .asked;
             }
 
+            /// Asks the compositor to raise the window and give it the
+            /// keyboard, with the token that a `desktop.Activation` or a
+            /// `desktop.Acted` brought. An empty token does nothing, and
+            /// neither does a platform whose window declares no `activate`.
+            pub fn activate(window: *Window, token: []const u8) void {
+                if (comptime !std.meta.hasFn(Backend.Platform.Window, "activate")) return;
+                if (token.len != 0) window.platform.activate(token);
+            }
+
             /// Makes the platform's `wait` return, from the worker's thread.
             /// `platform` holds from `openWindow` on, so reading it here
             /// races with nothing.
@@ -427,13 +479,19 @@ pub fn App(comptime Backend: type) type {
             /// Hands the platform what the window's bodies asked of it since
             /// the last call: text to put on a selection and pastes to fetch.
             /// Tells the input method where the caret is when that changed.
-            fn flush(window: *Window) Allocator.Error!void {
+            /// What they asked of the desktop goes to the window's side of
+            /// it, a dialog or a link, or to `app`.
+            fn flush(window: *Window, app: *Self) Allocator.Error!void {
                 const asked = &window.content.core.text_input;
                 try asked.handOver(window.platform);
                 const exchange = &window.content.core.exchange;
                 if (exchange.asked.items.len != 0) {
                     const parent = desktop.windowIdentifier(window.platform);
-                    for (exchange.asked.items) |*request| try window.desktop.ask(request, parent);
+                    for (exchange.asked.items) |*each| switch (each.request) {
+                        .file, .link => try window.desktop.ask(each, parent),
+                        .quit => app.quit(),
+                        .claim, .notify, .withdraw, .store, .lookup, .delete => try app.request(each),
+                    };
                     exchange.clear(window.content.core.gpa);
                 }
                 if (window.content.core.pointer.takeDragOut()) |out| try backend.startDrag(window.platform, out.offer, out.bytes);
@@ -624,14 +682,97 @@ pub fn App(comptime Backend: type) type {
             app.gpa.destroy(window);
         }
 
-        /// Runs the app until its last window closes. A request to close a
-        /// window closes it, unless its root view keeps it open.
+        /// Runs the app until its last window closes, or, for an app that
+        /// stays, until `quit`. A request to close a window closes it,
+        /// unless its root view keeps it open. The events the desktop has
+        /// for the app are freed unread: a program that reads them runs
+        /// with `runWith`.
         ///
         /// An app with nothing marked and no event does not wake. An error
         /// from the platform, from a view or from a renderer ends the run,
         /// and the windows stay open for `deinit`.
         pub fn run(app: *Self) !void {
-            while (app.windows.items.len != 0) try app.poll(.none);
+            const Unread = struct {
+                fn handle(_: @This(), _: *Self, _: *const desktop.Event) error{}!void {}
+            };
+            return app.runWith(Unread{});
+        }
+
+        /// Runs the app as `run` does, and hands each event the desktop has
+        /// for it to `handler.handle(app, &event)`, on the loop's thread
+        /// and between two turns of it, as `dbus.Connection.waitReply`
+        /// hands its handler the messages it does not wait for. The event
+        /// is freed when the handler returns, so a handler copies what it
+        /// keeps. It may open and close windows, ask the desktop, and
+        /// `quit`. An error from it ends the run.
+        pub fn runWith(app: *Self, handler: anytype) !void {
+            while (app.isRunning()) {
+                try app.poll(.none);
+                while (app.takeEvent()) |taken| {
+                    var event = taken;
+                    defer event.deinit(app.gpa);
+                    try handler.handle(app, &event);
+                }
+            }
+        }
+
+        /// Whether `run` goes on: nothing quit the app, and it has a
+        /// window, stays without one, or waits to hear whether it is the
+        /// program's first instance.
+        pub fn isRunning(app: *const Self) bool {
+            if (app.is_quitting) return false;
+            return app.windows.items.len != 0 or app.is_staying or app.is_claiming;
+        }
+
+        /// Ends `run` after the turn of the loop that is under way, from
+        /// the loop's thread. The windows stay open for `deinit`.
+        pub fn quit(app: *Self) void {
+            app.is_quitting = true;
+        }
+
+        /// Asks the desktop for something that concerns the app and no one
+        /// window, as `desktop.Request` lists: `.claim`, `.notify`,
+        /// `.withdraw`, `.store`, `.lookup` and `.delete`, and `.quit`,
+        /// which is `quit`. It copies `request` and returns at once. The
+        /// event that answers a request about a secret carries `id`. A
+        /// dialog and a link are a body's to ask, with `Ui.chooseFile` and
+        /// `Ui.openLink`. From the first call on, the app keeps its
+        /// address.
+        pub fn ask(app: *Self, id: Tape.Id, asked: desktop.Request) Allocator.Error!void {
+            switch (asked) {
+                .file, .link => unreachable,
+                .quit => app.quit(),
+                .claim, .notify, .withdraw, .store, .lookup, .delete => try app.request(&.{ .view = @fromBackingInt(0), .id = id, .request = asked }),
+            }
+        }
+
+        /// Hands the desktop a request of the app, and first, once, the
+        /// wake that wakes the loop for its events.
+        fn request(app: *Self, asked: *const desktop.Asked) Allocator.Error!void {
+            if (!app.is_served) {
+                app.inbox.platform = &app.platform;
+                app.desktop.attach(&app.inbox.queue);
+                app.is_served = true;
+            }
+            try app.desktop.request(asked);
+            if (asked.request == .claim) app.is_claiming = true;
+        }
+
+        /// The oldest event the desktop has for the app, or null. The
+        /// caller frees it with `deinit`. A caller with a loop of its own
+        /// takes them after each `poll`.
+        pub fn takeEvent(app: *Self) ?desktop.Event {
+            if (!app.is_served) return null;
+            const event = app.desktop.takeEvent() orelse return null;
+            switch (event) {
+                .activate => app.is_claiming = false,
+                .handed_over => {
+                    app.is_claiming = false;
+                    app.is_quitting = true;
+                },
+                .notification, .notification_failed, .secret => {},
+            }
+            return event;
         }
 
         /// One turn of the loop, for a caller that has a loop of its own:
@@ -656,6 +797,12 @@ pub fn App(comptime Backend: type) type {
             app.waits.end();
             app.hang.busy();
             app.stats.wakeups += 1;
+            if (app.is_served) {
+                // Emptied before the events are taken, so that a post for
+                // a later one wakes the loop again.
+                var tokens: [input.Wake.capacity]input.Wake.Token = undefined;
+                _ = app.inbox.queue.drain(app.io, &tokens);
+            }
             app.syncDisplays();
             try app.runTimers();
             for (envelopes[0..count]) |envelope| try app.deliver(envelope);
@@ -669,7 +816,7 @@ pub fn App(comptime Backend: type) type {
         /// windows that bodies closed, and runs the close requests that
         /// bodies made. Returns whether a window closed.
         fn flushAll(app: *Self) !bool {
-            for (app.windows.items) |window| try window.flush();
+            for (app.windows.items) |window| try window.flush(app);
             var closed = false;
             var i = app.windows.items.len;
             while (i != 0) {
@@ -824,7 +971,6 @@ pub fn App(comptime Backend: type) type {
 const testing = std.testing;
 const accessibility = @import("accessibility.zig");
 const Scene = @import("scene.zig").Scene;
-const Tape = @import("Tape.zig");
 const Ui = @import("Ui.zig");
 
 /// A platform that reports what a test wrote ahead of time. Each `wait`
@@ -844,6 +990,9 @@ const Script = struct {
     /// The timeout of the last `wait`.
     timeout: Io.Timeout = .none,
     known: windowing.Displays = .{},
+    /// How many times the app asked `wait` to return for an event of its
+    /// own, which names no window.
+    wake_requests: u32 = 0,
 
     pub const Options = struct {
         wakes: []const []const input.Envelope = &.{},
@@ -1006,6 +1155,10 @@ const Script = struct {
         window.* = .{ .number = @fromBackingInt(platform.opened), .logical_size = options.size, .options = options };
         platform.opened += 1;
         return window;
+    }
+
+    pub fn wake(platform: *Script) void {
+        platform.wake_requests += 1;
     }
 
     pub fn closeWindow(platform: *Script, window: *Window) void {
@@ -2725,13 +2878,48 @@ test "a warm frame of a window with zui's title bar allocates nothing" {
 const ScriptedDesktop = struct {
     gpa: Allocator,
     io: Io,
+    /// The app's wake, once the app attached.
+    wake: ?*input.Wake = null,
+    /// Every request the app made, oldest first. The arena holds their
+    /// strings.
+    arena: std.heap.ArenaAllocator,
+    asked: std.ArrayList(desktop.Asked) = .empty,
+    /// The events the app has not taken, oldest first.
+    events: std.ArrayList(desktop.Event) = .empty,
 
     pub fn init(gpa: Allocator, io: Io) error{}!ScriptedDesktop {
-        return .{ .gpa = gpa, .io = io };
+        return .{ .gpa = gpa, .io = io, .arena = .init(gpa) };
     }
 
     pub fn deinit(scripted: *ScriptedDesktop) void {
+        for (scripted.events.items) |*event| event.deinit(scripted.gpa);
+        scripted.events.deinit(scripted.gpa);
+        scripted.asked.deinit(scripted.gpa);
+        scripted.arena.deinit();
         scripted.* = undefined;
+    }
+
+    pub fn attach(scripted: *ScriptedDesktop, wake_queue: *input.Wake) void {
+        scripted.wake = wake_queue;
+    }
+
+    pub fn request(scripted: *ScriptedDesktop, asked: *const desktop.Asked) Allocator.Error!void {
+        var copy = asked.*;
+        var secret: []u8 = undefined;
+        copy.request = try asked.request.clone(scripted.arena.allocator(), &secret);
+        try scripted.asked.append(scripted.gpa, copy);
+    }
+
+    pub fn takeEvent(scripted: *ScriptedDesktop) ?desktop.Event {
+        if (scripted.events.items.len == 0) return null;
+        return scripted.events.orderedRemove(0);
+    }
+
+    /// Tells the app `event`, as a desktop's thread does, which wakes the
+    /// loop.
+    fn tell(scripted: *ScriptedDesktop, event: desktop.Event) !void {
+        try scripted.events.append(scripted.gpa, event);
+        scripted.wake.?.post(scripted.io, desktop.wake_token);
     }
 
     pub fn open(scripted: *ScriptedDesktop, wake_queue: *input.Wake) Allocator.Error!Window {
@@ -2768,7 +2956,8 @@ const ScriptedDesktop = struct {
 
         pub fn ask(window: *Window, asked: *const desktop.Asked, parent: []const u8) Allocator.Error!void {
             var copy = asked.*;
-            copy.request = try asked.request.clone(window.arena.allocator());
+            var secret: []u8 = undefined;
+            copy.request = try asked.request.clone(window.arena.allocator(), &secret);
             try window.asked.append(window.gpa, copy);
             try window.parents.append(window.gpa, try window.arena.allocator().dupe(u8, parent));
         }
@@ -2909,6 +3098,210 @@ test "a link goes to the desktop and nothing answers it" {
     try testing.expectEqual(1, asked.len);
     try testing.expectEqualStrings("https://ziglang.org/", asked[0].request.link);
     try testing.expectEqual(0, log.woken);
+}
+
+/// A view with a row of buttons, each of which asks one thing of the app's
+/// desktop, and the last of which quits.
+const Asker = struct {
+    pub const Props = struct {};
+
+    const attributes = [_]desktop.Secret.Attribute{.{ .name = "account", .value = "@me:example.org" }};
+    const names = [_]Tape.Id{ .named("notify"), .named("withdraw"), .named("store"), .named("lookup"), .named("delete"), .named("quit") };
+
+    pub fn render(_: *Asker, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(page);
+        for (names, 0..) |name, index| {
+            const button = ui.open(.{ .id = name, .width = .{ .fixed = 50 }, .height = .{ .fixed = 40 }, .clickable = true });
+            ui.close(button);
+            if (!ui.wasClicked(button)) continue;
+            switch (index) {
+                0 => ui.notify(.{ .id = "message", .title = "A message", .body = "from a body", .buttons = &.{.{ .label = "Open", .action = "open" }} }),
+                1 => ui.withdrawNotification("message"),
+                2 => ui.storeSecret(.named("token"), .{ .label = "A token", .attributes = &attributes, .bytes = "made-up" }),
+                3 => ui.lookupSecret(.named("read"), &attributes),
+                4 => ui.deleteSecret(.named("forget"), &attributes),
+                else => ui.quit(),
+            }
+        }
+    }
+
+    /// A click on the button numbered `index`.
+    fn press(index: f32) [2]input.Envelope {
+        return click(0, 25 + 50 * index, 20);
+    }
+};
+
+/// What a program hands `runWith`: it counts the events, opens a window
+/// when the program is activated with none open, and quits on the action
+/// `quit` of a notification.
+const Handler = struct {
+    log: *Probe.Log,
+    activations: u32 = 0,
+    handed_over: u32 = 0,
+    acted: u32 = 0,
+    uris: [128]u8 = undefined,
+    uris_len: usize = 0,
+    /// How many windows were open at each event.
+    open_at: [4]usize = undefined,
+    events: usize = 0,
+
+    fn handle(handler: *Handler, app: *DesktoppedApp, event: *const desktop.Event) !void {
+        handler.open_at[handler.events] = app.windows.items.len;
+        handler.events += 1;
+        switch (event.*) {
+            .activate => |activation| {
+                handler.activations += 1;
+                handler.uris_len = activation.uris.bytes.len;
+                @memcpy(handler.uris[0..handler.uris_len], activation.uris.bytes);
+                if (app.windows.items.len == 0) _ = try app.openWindow(Probe, .{ .log = handler.log }, .{});
+            },
+            .handed_over => handler.handed_over += 1,
+            .notification => |acted| {
+                handler.acted += 1;
+                if (std.mem.eql(u8, acted.action, "quit")) app.quit();
+            },
+            .notification_failed, .secret => {},
+        }
+    }
+};
+
+test "run ends with the last window of an app that does not stay, and goes on past it for one that does, until quit" {
+    var log: Probe.Log = .{};
+    const wakes: []const []const input.Envelope = &.{ &.{closeRequested(0)}, &.{}, &.{}, &.{} };
+    {
+        var app: DesktoppedApp = try .init(testing.allocator, testing.io, .{ .wakes = wakes });
+        defer app.deinit();
+        _ = try app.openWindow(Probe, .{ .log = &log }, .{});
+        try app.run();
+        try testing.expectEqual(3, app.platform.wakes.len);
+    }
+    var app: DesktoppedApp = try .init(testing.allocator, testing.io, .{ .wakes = wakes });
+    defer app.deinit();
+    app.is_staying = true;
+    _ = try app.openWindow(Probe, .{ .log = &log }, .{});
+    try app.ask(.none, .{ .notify = .{ .id = "message", .title = "A message" } });
+    try testing.expectEqualStrings("A message", app.desktop.asked.items[0].request.notify.title);
+
+    // The window closes in the first turn. The second and the third run
+    // with no window, and the event that comes in the third quits.
+    var handler: Handler = .{ .log = &log };
+    try app.poll(.none);
+    try testing.expectEqual(0, app.windows.items.len);
+    try testing.expect(app.isRunning());
+    try app.poll(.none);
+    try testing.expectEqual(null, app.takeEvent());
+    try testing.expect(app.isRunning());
+    try app.desktop.tell(.{ .notification = try .init(testing.allocator, "message", "quit", "token-1") });
+    try app.runWith(&handler);
+    try testing.expectEqual(1, handler.acted);
+    try testing.expectEqualSlices(usize, &.{0}, handler.open_at[0..handler.events]);
+    try testing.expect(!app.isRunning());
+    try testing.expectEqual(1, app.platform.wakes.len);
+    // No turn with no window drew or ran anything.
+    try testing.expectEqual(0, app.stats.frames);
+    try testing.expectEqual(3, app.stats.wakeups);
+}
+
+test "an event of the desktop wakes the platform with no window open, each time one comes" {
+    var app: DesktoppedApp = try .init(testing.allocator, testing.io, .{ .wakes = &.{ &.{}, &.{} } });
+    defer app.deinit();
+    app.is_staying = true;
+    // An app that asked nothing takes no event.
+    try testing.expectEqual(null, app.takeEvent());
+    try testing.expectEqual(null, app.desktop.wake);
+    try app.ask(.named("read"), .{ .lookup = &Asker.attributes });
+    try testing.expectEqual(Tape.Id.named("read"), app.desktop.asked.items[0].id);
+    try testing.expectEqual(0, app.platform.wake_requests);
+
+    for (1..3) |turn| {
+        try app.desktop.tell(.{ .secret = .{ .id = .named("read"), .result = .missing } });
+        try testing.expectEqual(turn, app.platform.wake_requests);
+        try app.poll(.none);
+        var event = app.takeEvent().?;
+        defer event.deinit(testing.allocator);
+        try testing.expectEqual(.missing, std.meta.activeTag(event.secret.result));
+        try testing.expectEqual(null, app.takeEvent());
+    }
+}
+
+test "an app that claims its name runs with no window until it is activated, and opens its window then" {
+    var log: Probe.Log = .{};
+    var app: DesktoppedApp = try .init(testing.allocator, testing.io, .{ .wakes = &.{ &.{}, &.{closeRequested(0)}, &.{} } });
+    defer app.deinit();
+    try testing.expect(!app.isRunning());
+    try app.ask(.none, .{ .claim = .{ .id = "dev.zui.Test", .arguments = &.{"matrix:r/room:example.org"} } });
+    try testing.expectEqualStrings("matrix:r/room:example.org", app.desktop.asked.items[0].request.claim.arguments[0]);
+    try testing.expect(app.isRunning());
+    try app.desktop.tell(.{ .activate = try .init(testing.allocator, &.{"matrix:r/room:example.org"}, "/", "token-2", null) });
+
+    var handler: Handler = .{ .log = &log };
+    try app.runWith(&handler);
+    try testing.expectEqual(1, handler.activations);
+    try testing.expectEqualStrings("matrix:r/room:example.org\x00", handler.uris[0..handler.uris_len]);
+    // The window the activation opened closed in the second turn.
+    try testing.expectEqual(1, app.platform.wakes.len);
+    try testing.expectEqualSlices(input.WindowId, &.{windowId(0)}, app.platform.closed[0..app.platform.closed_len]);
+}
+
+test "a launch that another instance took over ends the run" {
+    var log: Probe.Log = .{};
+    var app: DesktoppedApp = try .init(testing.allocator, testing.io, .{ .wakes = &.{ &.{}, &.{} } });
+    defer app.deinit();
+    app.is_staying = true;
+    try app.ask(.none, .{ .claim = .{ .id = "dev.zui.Test" } });
+    try app.desktop.tell(.handed_over);
+    var handler: Handler = .{ .log = &log };
+    try app.runWith(&handler);
+    try testing.expectEqual(1, handler.handed_over);
+    try testing.expectEqual(0, handler.activations);
+    try testing.expectEqual(1, app.platform.wakes.len);
+}
+
+test "what a body asks of the app's desktop reaches it once, and a body quits the app with its window open" {
+    var app: DesktoppedApp = try .init(testing.allocator, testing.io, .{
+        .wakes = &.{ &.{resized(0, 300, 40)}, &(Asker.press(0) ++ Asker.press(1) ++ Asker.press(2)), &(Asker.press(3) ++ Asker.press(4)), &Asker.press(5), &.{} },
+    });
+    defer app.deinit();
+    const window = try app.openWindow(Asker, .{}, .{ .size = .{ .w = 300, .h = 40 } });
+    try app.run();
+    try testing.expectEqual(1, app.platform.wakes.len);
+    try testing.expectEqual(1, app.windows.items.len);
+
+    const asked = app.desktop.asked.items;
+    try testing.expectEqual(5, asked.len);
+    try testing.expectEqualStrings("from a body", asked[0].request.notify.body);
+    try testing.expectEqualStrings("open", asked[0].request.notify.buttons[0].action);
+    try testing.expectEqualStrings("default", asked[0].request.notify.default_action);
+    try testing.expectEqualStrings("message", asked[1].request.withdraw);
+    try testing.expectEqualStrings("made-up", asked[2].request.store.bytes);
+    try testing.expectEqual(Tape.Id.named("token"), asked[2].id);
+    try testing.expectEqualStrings("account", asked[3].request.lookup[0].name);
+    try testing.expectEqual(Tape.Id.named("read"), asked[3].id);
+    try testing.expectEqualStrings("@me:example.org", asked[4].request.delete[0].value);
+    // The window handed everything over, and kept no copy of the secret.
+    try testing.expectEqual(0, window.content.core.exchange.asked.items.len);
+    try testing.expectEqual(0, window.content.core.exchange.secrets.items.len);
+    // No window's desktop heard of any of it.
+    try testing.expectEqual(0, window.desktop.asked.items.len);
+}
+
+test "a backend with no desktop activates a program that claims its name, alone, and says that it keeps no secret" {
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    try app.ask(.none, .{ .claim = .{ .id = "dev.zui.Test", .arguments = &.{"matrix:r/room:example.org"} } });
+    try app.ask(.named("token"), .{ .store = .{ .label = "A token", .attributes = &Asker.attributes, .bytes = "made-up" } });
+    // The wake for the first event was still pending when the second came.
+    try testing.expectEqual(1, app.platform.wake_requests);
+    var activated = app.takeEvent().?;
+    defer activated.deinit(testing.allocator);
+    try testing.expectEqual(error.NoSessionBus, activated.activate.err.?);
+    try testing.expectEqualStrings("matrix:r/room:example.org\x00", activated.activate.uris.bytes);
+    try testing.expect(!app.is_claiming);
+    var answered = app.takeEvent().?;
+    defer answered.deinit(testing.allocator);
+    try testing.expectEqual(error.NoSessionBus, answered.secret.result.failed);
+    try testing.expectEqual(null, app.takeEvent());
 }
 
 test "a backend with no desktop answers a dialog as failed" {

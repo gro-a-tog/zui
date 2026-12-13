@@ -25,10 +25,23 @@
 //! lock. The task wakes a window's loop by posting `zui.desktop.wake_token`
 //! to its wake queue.
 //!
+//! The task serves the app itself as well, as `zui.desktop.check` says, on
+//! the same connection: a request of the app travels in the windows'
+//! outbox under the window number 0, and what answers it, and what a
+//! person or a later launch of the program does unasked, waits as a
+//! `zui.desktop.Event` for the app's loop. `application.zig` makes the
+//! program one instance that later launches hand their links to,
+//! `notifications.zig` shows its notifications, and `secrets.zig` keeps
+//! its secrets. The calls of a claim and of a secret the task makes one
+//! after another and waits for each reply, while it handles every other
+//! message that arrives as it always does. An app that asks for none of
+//! it adds no call, no match rule and no wake.
+//!
 //! The environment says where the session bus is, in
 //! `DBUS_SESSION_BUS_ADDRESS`, which the task reads from
 //! `/proc/self/environ`, since a program reads no environment through
-//! `std.Io`.
+//! `std.Io`, and the token the program was started with, in
+//! `XDG_ACTIVATION_TOKEN`.
 
 const Desktop = @This();
 
@@ -46,7 +59,10 @@ const desktop = zui.desktop;
 const input = zui.input;
 const Preferences = zui.css.query.Preferences;
 
+const application = @import("application.zig");
+const notifications = @import("notifications.zig");
 const requests = @import("requests.zig");
+const secrets = @import("secrets.zig");
 const settings = @import("settings.zig");
 
 shared: *Shared,
@@ -89,6 +105,48 @@ const Shared = struct {
     /// seen.
     signal: Signal,
     task: ?Io.Future(Io.Cancelable!void) = null,
+    /// The wake of the app's loop, once the app attached.
+    app_wake: ?*input.Wake = null,
+    /// The events the app has not taken, oldest first.
+    events: std.ArrayList(desktop.Event) = .empty,
+    /// How many events `events` holds, read without the lock.
+    event_count: std.atomic.Value(u32) = .init(0),
+
+    /// Keeps `event` for the app and wakes its loop. The caller holds the
+    /// lock.
+    fn tellLocked(shared: *Shared, event: desktop.Event) void {
+        var owned = event;
+        shared.events.append(shared.gpa, owned) catch {
+            log.warn("an event of the desktop is lost: out of memory", .{});
+            return owned.deinit(shared.gpa);
+        };
+        _ = shared.event_count.fetchAdd(1, .release);
+        if (shared.app_wake) |wake| wake.post(shared.io, desktop.wake_token);
+    }
+
+    fn tell(shared: *Shared, event: desktop.Event) void {
+        shared.lock.lockUncancelable(shared.io);
+        defer shared.lock.unlock(shared.io);
+        shared.tellLocked(event);
+    }
+
+    /// Answers `asked`, a request of the app, as failed for the reason
+    /// `err`. The caller holds the lock.
+    fn failAppLocked(shared: *Shared, asked: *const desktop.Asked, err: desktop.ServiceError) void {
+        var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+        const working_directory = buffer[0 .. std.process.currentPath(shared.io, &buffer) catch 0];
+        const event = desktop.fail(shared.gpa, asked, working_directory, err) catch {
+            log.warn("an event of the desktop is lost: out of memory", .{});
+            return;
+        };
+        if (event) |failed| shared.tellLocked(failed);
+    }
+
+    fn failApp(shared: *Shared, asked: *const desktop.Asked, err: desktop.ServiceError) void {
+        shared.lock.lockUncancelable(shared.io);
+        defer shared.lock.unlock(shared.io);
+        shared.failAppLocked(asked, err);
+    }
 
     /// The open window numbered `number`. The caller holds the lock.
     fn windowNumbered(shared: *const Shared, number: u32) ?*Inner {
@@ -135,12 +193,20 @@ const Shared = struct {
         defer shared.lock.unlock(shared.io);
         shared.is_gone = true;
         for (shared.outbox.items) |*outgoing| {
-            if (outgoing.asked.request == .file) shared.deliverLocked(outgoing.window, .init(&outgoing.asked, .failed));
-            outgoing.arena.deinit();
+            if (outgoing.window == app_number) {
+                shared.failAppLocked(&outgoing.asked, error.NoSessionBus);
+            } else if (outgoing.asked.request == .file) {
+                shared.deliverLocked(outgoing.window, .init(&outgoing.asked, .failed));
+            }
+            outgoing.deinit();
         }
         shared.outbox.clearRetainingCapacity();
     }
 };
+
+/// The number that names the app in an `Outgoing`, where a window's
+/// number names a window. The windows count from 1.
+const app_number = 0;
 
 /// A request on its way from a window to the task, with an arena that holds
 /// its strings.
@@ -149,6 +215,31 @@ const Outgoing = struct {
     asked: desktop.Asked,
     parent: []const u8,
     arena: std.heap.ArenaAllocator,
+    /// The copy of a secret's bytes among the request's strings.
+    secret: []u8,
+    /// Whether the task keeps a copy of this value past the pass that
+    /// took it, to wait for a prompt, so that the pass frees nothing.
+    is_kept: bool = false,
+
+    /// Copies `asked` for the task.
+    fn init(gpa: Allocator, window: u32, asked: *const desktop.Asked, parent: []const u8) Allocator.Error!Outgoing {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        errdefer arena.deinit();
+        const parent_copy = try arena.allocator().dupe(u8, parent);
+        var copy = asked.*;
+        var secret: []u8 = undefined;
+        // The secret's bytes are the last thing it copies, so no failure
+        // leaves them behind.
+        copy.request = try asked.request.clone(arena.allocator(), &secret);
+        return .{ .window = window, .asked = copy, .parent = parent_copy, .arena = arena, .secret = secret };
+    }
+
+    /// Frees the request, a secret's bytes wiped first.
+    fn deinit(outgoing: *Outgoing) void {
+        std.crypto.secureZero(u8, outgoing.secret);
+        outgoing.arena.deinit();
+        outgoing.* = undefined;
+    }
 };
 
 /// What the desktop keeps of one window from `open` to `close`, at one
@@ -209,19 +300,16 @@ pub const Window = struct {
     pub fn ask(window: *Window, asked: *const desktop.Asked, parent: []const u8) Allocator.Error!void {
         const inner = window.inner;
         const shared = inner.shared;
-        var arena: std.heap.ArenaAllocator = .init(shared.gpa);
-        errdefer arena.deinit();
-        var copy = asked.*;
-        copy.request = try asked.request.clone(arena.allocator());
-        const outgoing: Outgoing = .{ .window = inner.number, .asked = copy, .parent = try arena.allocator().dupe(u8, parent), .arena = arena };
+        var outgoing: Outgoing = try .init(shared.gpa, inner.number, asked, parent);
         {
             shared.lock.lockUncancelable(shared.io);
             defer shared.lock.unlock(shared.io);
             if (!shared.is_gone) {
+                errdefer outgoing.deinit();
                 try shared.outbox.append(shared.gpa, outgoing);
             } else {
                 if (asked.request == .file) shared.deliverLocked(inner.number, .init(asked, .failed));
-                arena.deinit();
+                outgoing.deinit();
                 return;
             }
         }
@@ -269,8 +357,10 @@ pub fn deinit(the_desktop: *Desktop) void {
     const gpa = shared.gpa;
     std.debug.assert(shared.windows.items.len == 0);
     if (shared.task) |*task| task.cancel(shared.io) catch {};
-    for (shared.outbox.items) |*outgoing| outgoing.arena.deinit();
+    for (shared.outbox.items) |*outgoing| outgoing.deinit();
     shared.outbox.deinit(gpa);
+    for (shared.events.items) |*event| event.deinit(gpa);
+    shared.events.deinit(gpa);
     shared.windows.deinit(gpa);
     shared.closed.deinit(gpa);
     shared.signal.deinit();
@@ -294,6 +384,46 @@ pub fn open(the_desktop: *Desktop, wake: *input.Wake) Allocator.Error!Window {
     shared.next_number += 1;
     shared.windows.appendAssumeCapacity(inner);
     return .{ .inner = inner };
+}
+
+/// Gives the desktop the wake of the app's loop, which it posts to when it
+/// has an event for the app.
+pub fn attach(the_desktop: *Desktop, wake: *input.Wake) void {
+    const shared = the_desktop.shared;
+    shared.lock.lockUncancelable(shared.io);
+    defer shared.lock.unlock(shared.io);
+    shared.app_wake = wake;
+}
+
+/// Copies `asked`, a request of the app, for the task. Once the task has
+/// stopped, the request fails at once, in an event that says no session
+/// bus answers.
+pub fn request(the_desktop: *Desktop, asked: *const desktop.Asked) Allocator.Error!void {
+    const shared = the_desktop.shared;
+    var outgoing: Outgoing = try .init(shared.gpa, app_number, asked, "");
+    {
+        shared.lock.lockUncancelable(shared.io);
+        defer shared.lock.unlock(shared.io);
+        if (!shared.is_gone) {
+            errdefer outgoing.deinit();
+            try shared.outbox.append(shared.gpa, outgoing);
+        } else {
+            shared.failAppLocked(asked, error.NoSessionBus);
+            outgoing.deinit();
+            return;
+        }
+    }
+    shared.signal.set();
+}
+
+/// The oldest event the app has not taken, or null.
+pub fn takeEvent(the_desktop: *Desktop) ?desktop.Event {
+    const shared = the_desktop.shared;
+    if (shared.event_count.load(.acquire) == 0) return null;
+    shared.lock.lockUncancelable(shared.io);
+    defer shared.lock.unlock(shared.io);
+    _ = shared.event_count.fetchSub(1, .release);
+    return shared.events.orderedRemove(0);
 }
 
 /// A descriptor that a window makes readable to wake the task, which a
@@ -359,25 +489,42 @@ fn serve(shared: *Shared) !void {
             return;
         },
     };
-    var serving: Serving = .{ .shared = shared, .session = session };
+    var serving: Serving = .{
+        .shared = shared,
+        .session = session,
+        .activation_token = environment.activation_token,
+        .secrets = .{ .gpa = gpa, .io = shared.io },
+    };
     defer serving.deinit();
     try serving.session.hello();
     try serving.start();
-    while (true) try serving.waitOnce();
+    while (true) {
+        try serving.waitOnce();
+        // A round trip returns with its reply and leaves in the buffer
+        // what the bus sent behind it, which no read of the socket would
+        // find again, so the task handles that before it waits. A prompt
+        // that ended goes on with its request, by round trips of its own.
+        while (true) {
+            while (try serving.session.next()) |message| try serving.onMessage(&message);
+            if (!try serving.resumePrompted()) break;
+        }
+    }
 }
 
 /// What the environment says to the desktop.
 const Environment = struct {
     session_bus_address: ?[]const u8 = null,
+    /// The token of xdg-activation that whatever started the program gave
+    /// it, or empty.
+    activation_token: []const u8 = "",
     /// The environment as the process started with it, which the address
     /// points into.
     bytes: ?[]u8 = null,
 
     fn read(gpa: Allocator, shared: *const Shared) !Environment {
-        if (shared.session_bus_address) |address| return .{ .session_bus_address = address };
         const file = Io.Dir.openFileAbsolute(shared.io, "/proc/self/environ", .{}) catch |err| {
             log.info("cannot read the environment: {t}", .{err});
-            return .{};
+            return .{ .session_bus_address = shared.session_bus_address };
         };
         defer file.close(shared.io);
         var reader = file.readerStreaming(shared.io, &.{});
@@ -387,7 +534,10 @@ const Environment = struct {
         while (entries.next()) |entry| {
             const key = "DBUS_SESSION_BUS_ADDRESS=";
             if (std.mem.startsWith(u8, entry, key)) environment.session_bus_address = entry[key.len..];
+            const token_key = "XDG_ACTIVATION_TOKEN=";
+            if (std.mem.startsWith(u8, entry, token_key)) environment.activation_token = entry[token_key.len..];
         }
+        if (shared.session_bus_address) |address| environment.session_bus_address = address;
         return environment;
     }
 
@@ -413,6 +563,78 @@ const Serving = struct {
     closed: std.ArrayList(u32) = .empty,
     /// The number of the next request's handle token.
     next_token: u32 = 1,
+    /// The token the program was started with, which goes with the launch
+    /// it claims its name for.
+    activation_token: []const u8,
+    /// The path of the object that answers `org.freedesktop.Application`
+    /// for the program, allocated, once the program owns its name.
+    application_path: ?[]u8 = null,
+    /// The notifications whose calls the portal has not answered.
+    notified: std.ArrayList(Notified) = .empty,
+    /// Whether the bus routes `ActionInvoked` and a prompt's `Completed`
+    /// to this connection, which the first notification and the first
+    /// prompt ask for.
+    is_hearing_actions: bool = false,
+    is_hearing_prompts: bool = false,
+    /// The session with the secret service, which the first request about
+    /// a secret opens.
+    secrets: secrets.Client,
+    /// The requests about a secret that wait for a person to answer the
+    /// service's prompt.
+    prompted: std.ArrayList(Prompted) = .empty,
+
+    /// A notification on its way to the portal.
+    const Notified = struct {
+        serial: u32,
+        /// Its id, allocated.
+        id: []u8,
+    };
+
+    /// A request about a secret that waits for a prompt.
+    const Prompted = struct {
+        outgoing: Outgoing,
+        /// The prompt's path, allocated.
+        path: []u8,
+        after: secrets.Outcome.After,
+        /// How the prompt ended, once `Completed` said so.
+        end: ?End = null,
+        /// How many times the request ran so far.
+        runs: u8,
+
+        const End = enum { completed, dismissed };
+    };
+
+    /// How many times a request about a secret runs before the task gives
+    /// it up: once, and once more after each of two unlocks.
+    const max_runs = 3;
+
+    /// What `onMessage` may fail with, which is also what a handler of
+    /// `waitReply` may.
+    const MessageError = Connection.WriteError || dbus.Decoder.Error;
+
+    /// Hands the messages that arrive while the task waits for a reply to
+    /// `onMessage`, which makes no call that waits.
+    const Forward = struct {
+        serving: *Serving,
+
+        pub const Error = MessageError;
+
+        pub fn handle(forward: Forward, _: *Connection, message: *const Message) Error!void {
+            return forward.serving.onMessage(message);
+        }
+    };
+
+    /// The connection, as `secrets.Client.run` asks for it.
+    pub fn connection(serving: *Serving) *Connection {
+        return &serving.session;
+    }
+
+    /// Sends the call that was begun and waits for its reply, which
+    /// points into the connection's buffer until the next call.
+    pub fn roundTrip(serving: *Serving, serial: u32) (Connection.ReadError || MessageError)!Message {
+        try serving.session.send();
+        return serving.session.waitReply(serial, Forward{ .serving = serving });
+    }
 
     /// A call the portal has not ended.
     const Pending = struct {
@@ -440,9 +662,20 @@ const Serving = struct {
             gpa.free(pending.path);
         }
         serving.pending.deinit(gpa);
-        for (serving.taken.items) |*outgoing| outgoing.arena.deinit();
+        for (serving.taken.items) |*outgoing| outgoing.deinit();
         serving.taken.deinit(gpa);
         serving.closed.deinit(gpa);
+        // A request that waited for a prompt has no answer left to come.
+        for (serving.prompted.items) |*prompted| {
+            shared.tell(.{ .secret = .{ .id = prompted.outgoing.asked.id, .result = .{ .failed = error.NoSessionBus } } });
+            gpa.free(prompted.path);
+            prompted.outgoing.deinit();
+        }
+        serving.prompted.deinit(gpa);
+        for (serving.notified.items) |notified| gpa.free(notified.id);
+        serving.notified.deinit(gpa);
+        if (serving.application_path) |path| gpa.free(path);
+        serving.secrets.deinit();
         serving.session.deinit();
     }
 
@@ -497,9 +730,13 @@ const Serving = struct {
         };
     }
 
-    fn onMessage(serving: *Serving, message: *const Message) !void {
+    fn onMessage(serving: *Serving, message: *const Message) MessageError!void {
         switch (message.kind) {
-            .method_call => try Connection.Refuse.handle(.{}, &serving.session, message),
+            .method_call => {
+                const path = serving.application_path orelse return Connection.Refuse.handle(.{}, &serving.session, message);
+                if (!std.mem.eql(u8, path, message.path.?)) return Connection.Refuse.handle(.{}, &serving.session, message);
+                try serving.onLaunch(message);
+            },
             .method_return, .@"error" => try serving.onReply(message),
             .signal => {
                 if (message.isSignal(settings.interface, "SettingChanged") and std.mem.eql(u8, message.signature, "ssv")) {
@@ -512,6 +749,24 @@ const Serving = struct {
                     if (is_read) serving.publish(preferences);
                 } else if (message.isSignal(requests.request_interface, "Response") and std.mem.eql(u8, message.signature, "ua{sv}")) {
                     try serving.onResponse(message);
+                } else if (message.isSignal(notifications.interface, "ActionInvoked") and std.mem.eql(u8, message.signature, "ssav")) {
+                    const acted = notifications.readAction(serving.shared.gpa, message) catch |err| switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        error.EndOfMessage, error.InvalidValue => {
+                            log.info("the portal's word of a notification cannot be read: {t}", .{err});
+                            return;
+                        },
+                    };
+                    serving.shared.tell(.{ .notification = acted });
+                } else if (message.isSignal(secrets.prompt_interface, "Completed") and std.mem.eql(u8, message.signature, "bv")) {
+                    const is_dismissed = secrets.readCompleted(message) catch return;
+                    // The request goes on after this message, since going
+                    // on makes calls that wait.
+                    for (serving.prompted.items) |*prompted| {
+                        if (prompted.end == null and std.mem.eql(u8, prompted.path, message.path.?)) {
+                            prompted.end = if (is_dismissed) .dismissed else .completed;
+                        }
+                    }
                 }
             },
             _ => {},
@@ -526,8 +781,38 @@ const Serving = struct {
         serving.shared.publish(preferences);
     }
 
-    fn onReply(serving: *Serving, message: *const Message) !void {
+    /// Answers a call to the program's `org.freedesktop.Application`: a
+    /// launch becomes an event of the app before the caller hears that it
+    /// was taken.
+    fn onLaunch(serving: *Serving, call: *const Message) MessageError!void {
+        const session = &serving.session;
+        const is_activate = call.isCall(application.interface, "Activate") and std.mem.eql(u8, call.signature, "a{sv}");
+        const is_open = call.isCall(application.interface, "Open") and std.mem.eql(u8, call.signature, "asa{sv}");
+        if (is_activate or is_open) {
+            const activation = application.readLaunch(serving.shared.gpa, call) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.EndOfMessage, error.InvalidValue => return session.sendError(call, "org.freedesktop.DBus.Error.InvalidArgs", "the launch cannot be read"),
+            };
+            serving.shared.tell(.{ .activate = activation });
+        } else if (!call.isCall(application.interface, "ActivateAction")) {
+            // zui has no desktop actions, so `ActivateAction` does nothing.
+            return Connection.Refuse.handle(.{}, session, call);
+        }
+        if (call.flags.no_reply_expected) return;
+        try session.beginReply(call, "");
+        try session.send();
+    }
+
+    fn onReply(serving: *Serving, message: *const Message) MessageError!void {
         const serial = message.reply_serial.?;
+        for (serving.notified.items, 0..) |notified, i| {
+            if (notified.serial != serial) continue;
+            _ = serving.notified.orderedRemove(i);
+            if (requests.errorOf(message)) |err| {
+                serving.shared.tell(.{ .notification_failed = .{ .id = notified.id, .err = err } });
+            } else serving.shared.gpa.free(notified.id);
+            return;
+        }
         if (serial == serving.read_serial) {
             serving.read_serial = null;
             if (message.kind == .@"error") {
@@ -569,7 +854,7 @@ const Serving = struct {
         try serving.session.send();
     }
 
-    fn onResponse(serving: *Serving, message: *const Message) !void {
+    fn onResponse(serving: *Serving, message: *const Message) MessageError!void {
         const index = for (serving.pending.items, 0..) |pending, i| {
             if (std.mem.eql(u8, pending.path, message.path.?)) break i;
         } else return;
@@ -613,11 +898,24 @@ const Serving = struct {
             shared.closed.clearRetainingCapacity();
         }
         defer {
-            for (serving.taken.items) |*outgoing| outgoing.arena.deinit();
+            for (serving.taken.items) |*outgoing| {
+                if (!outgoing.is_kept) outgoing.deinit();
+            }
             serving.taken.clearRetainingCapacity();
         }
         const session = &serving.session;
-        for (serving.taken.items) |*outgoing| {
+        for (serving.taken.items, 0..) |*outgoing, index| {
+            if (outgoing.window == app_number) {
+                outgoing.is_kept = serving.serveApp(outgoing) catch |err| {
+                    // The bus is gone, and with it the answer to this
+                    // request and to each one after it.
+                    for (serving.taken.items[index..]) |*unserved| {
+                        if (unserved.window == app_number) shared.failApp(&unserved.asked, error.NoSessionBus);
+                    }
+                    return err;
+                };
+                continue;
+            }
             if (std.mem.findScalar(u32, serving.closed.items, outgoing.window) != null) continue;
             var token_buffer: [requests.max_token_len]u8 = undefined;
             const token = requests.tokenOf(&token_buffer, serving.next_token);
@@ -659,6 +957,181 @@ const Serving = struct {
             }
             serving.end(index, .failed);
         }
+    }
+
+    /// Does what `outgoing`, a request of the app, asks. Returns whether
+    /// the task keeps `outgoing`, as it does for a request about a secret
+    /// that waits for a prompt.
+    fn serveApp(serving: *Serving, outgoing: *Outgoing) !bool {
+        switch (outgoing.asked.request) {
+            .file, .link, .quit => unreachable,
+            .claim => |*launch| try serving.claim(launch),
+            .notify => |*notification| try serving.notify(notification),
+            .withdraw => |id| {
+                try notifications.writeRemove(&serving.session, id);
+                try serving.session.send();
+            },
+            .store, .lookup, .delete => return serving.serveSecret(outgoing, 0),
+        }
+        return false;
+    }
+
+    /// Asks the bus for the program's name. As its first owner the task
+    /// answers `org.freedesktop.Application` from now on and activates the
+    /// program with its own arguments. When another instance owns the
+    /// name, the task hands it the arguments and says so.
+    fn claim(serving: *Serving, launch: *const desktop.Launch) !void {
+        const shared = serving.shared;
+        const gpa = shared.gpa;
+        const session = &serving.session;
+        var directory_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+        const working_directory = directory_buffer[0 .. std.process.currentPath(shared.io, &directory_buffer) catch 0];
+        var own: desktop.Activation = try .init(gpa, launch.arguments, working_directory, serving.activation_token, null);
+        errdefer gpa.free(own.buffer);
+        if (!application.isId(launch.id)) {
+            log.info("'{s}' is no application id, so the program runs alone", .{launch.id});
+            own.err = error.Refused;
+            return shared.tell(.{ .activate = own });
+        }
+
+        const serial = try session.beginCall(Connection.bus_name, Connection.bus_path, Connection.bus_interface, "RequestName", "su");
+        try session.out.writeString(launch.id);
+        try session.out.writeInt(u32, application.do_not_queue);
+        const reply = try serving.roundTrip(serial);
+        const owner: application.Owner = owner: {
+            if (reply.kind != .method_return or !std.mem.eql(u8, reply.signature, "u")) break :owner .in_queue;
+            var body = reply.decoder();
+            break :owner @fromBackingInt(body.readInt(u32) catch break :owner .in_queue);
+        };
+        switch (owner) {
+            .primary, .already => {
+                if (serving.application_path == null) {
+                    var path_buffer: [application.max_path_len]u8 = undefined;
+                    serving.application_path = try gpa.dupe(u8, application.pathOf(&path_buffer, launch.id));
+                }
+                shared.tell(.{ .activate = own });
+            },
+            .exists => {
+                const call = try application.writeLaunch(session, launch.id, own.uris.bytes, own.token);
+                const answer = try serving.roundTrip(call);
+                if (requests.errorOf(&answer) == null) {
+                    gpa.free(own.buffer);
+                    return shared.tell(.handed_over);
+                }
+                log.info("the program's other instance took no launch: {s}", .{answer.error_name orelse ""});
+                own.err = error.Refused;
+                shared.tell(.{ .activate = own });
+            },
+            .in_queue, _ => {
+                own.err = error.Refused;
+                shared.tell(.{ .activate = own });
+            },
+        }
+    }
+
+    /// Asks the bus to route to this connection what `rule` matches, and
+    /// waits until it has taken the rule.
+    fn listen(serving: *Serving, rule: []const u8) !void {
+        const session = &serving.session;
+        const serial = try session.beginCall(Connection.bus_name, Connection.bus_path, Connection.bus_interface, "AddMatch", "s");
+        try session.out.writeString(rule);
+        _ = try serving.roundTrip(serial);
+    }
+
+    /// Sends the call that shows `notification`. Its reply says whether a
+    /// portal took it, which `onReply` reads.
+    fn notify(serving: *Serving, notification: *const desktop.Notification) !void {
+        const gpa = serving.shared.gpa;
+        if (!serving.is_hearing_actions) {
+            try serving.listen(notifications.action_rule);
+            serving.is_hearing_actions = true;
+        }
+        try serving.notified.ensureUnusedCapacity(gpa, 1);
+        const id = try gpa.dupe(u8, notification.id);
+        errdefer gpa.free(id);
+        const serial = try notifications.writeAdd(&serving.session, notification);
+        try serving.session.send();
+        serving.notified.appendAssumeCapacity(.{ .serial = serial, .id = id });
+    }
+
+    /// Runs the request about a secret in `outgoing`, which ran `ran`
+    /// times before, until the service answers it or shows a prompt.
+    /// Returns whether the request waits for a prompt, and the task keeps
+    /// a copy of `outgoing` for it.
+    fn serveSecret(serving: *Serving, outgoing: *Outgoing, ran: u8) !bool {
+        const shared = serving.shared;
+        const gpa = shared.gpa;
+        const id = outgoing.asked.id;
+        var runs = ran;
+        while (true) {
+            runs += 1;
+            switch (try serving.secrets.run(serving, &outgoing.asked.request)) {
+                .done => |result| {
+                    shared.tell(.{ .secret = .{ .id = id, .result = result } });
+                    return false;
+                },
+                .again => if (runs < max_runs) continue,
+                .prompt => |prompt| if (runs < max_runs) {
+                    {
+                        errdefer gpa.free(prompt.path);
+                        if (!serving.is_hearing_prompts) {
+                            try serving.listen(secrets.completed_rule);
+                            serving.is_hearing_prompts = true;
+                        }
+                        // Kept before the prompt shows, since its end may
+                        // arrive before the reply to showing it.
+                        try serving.prompted.append(gpa, .{ .outgoing = outgoing.*, .path = prompt.path, .after = prompt.after, .runs = runs });
+                    }
+                    const shown = serving.secrets.showPrompt(serving, prompt.path) catch |err| {
+                        _ = serving.prompted.pop();
+                        gpa.free(prompt.path);
+                        return err;
+                    };
+                    const err = shown orelse return true;
+                    _ = serving.prompted.pop();
+                    gpa.free(prompt.path);
+                    shared.tell(.{ .secret = .{ .id = id, .result = .{ .failed = err } } });
+                    return false;
+                } else gpa.free(prompt.path),
+            }
+            // The service unlocked and asked again, over and over.
+            shared.tell(.{ .secret = .{ .id = id, .result = .{ .failed = error.Refused } } });
+            return false;
+        }
+    }
+
+    /// Goes on with each request whose prompt has ended: a prompt the
+    /// person dismissed fails it, one that stored or deleted the secret
+    /// answers it, and one that unlocked a keyring runs it again. Returns
+    /// whether a prompt had ended.
+    fn resumePrompted(serving: *Serving) !bool {
+        const shared = serving.shared;
+        var has_resumed = false;
+        var index: usize = 0;
+        while (index < serving.prompted.items.len) {
+            const ended = serving.prompted.items[index].end orelse {
+                index += 1;
+                continue;
+            };
+            has_resumed = true;
+            var prompted = serving.prompted.orderedRemove(index);
+            shared.gpa.free(prompted.path);
+            var is_kept = false;
+            defer if (!is_kept) prompted.outgoing.deinit();
+            const id = prompted.outgoing.asked.id;
+            switch (ended) {
+                .dismissed => shared.tell(.{ .secret = .{ .id = id, .result = .{ .failed = error.Dismissed } } }),
+                .completed => switch (prompted.after) {
+                    .stored => shared.tell(.{ .secret = .{ .id = id, .result = .stored } }),
+                    .deleted => shared.tell(.{ .secret = .{ .id = id, .result = .deleted } }),
+                    .retry => is_kept = serving.serveSecret(&prompted.outgoing, prompted.runs) catch |err| {
+                        shared.failApp(&prompted.outgoing.asked, error.NoSessionBus);
+                        return err;
+                    },
+                },
+            }
+        }
+        return has_resumed;
     }
 };
 
