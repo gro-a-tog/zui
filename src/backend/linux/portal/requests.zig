@@ -136,6 +136,9 @@ pub fn writeCall(connection: *Connection, request: *const desktop.Request, paren
             out.endArray(options);
             return serial;
         },
+        // What the app asks has calls of its own, in `application.zig`,
+        // `notifications.zig` and `secrets.zig`.
+        .quit, .claim, .notify, .withdraw, .store, .lookup, .delete => unreachable,
     }
 }
 
@@ -173,6 +176,19 @@ fn writeFilter(out: *Encoder, filter: *const desktop.Filter) Allocator.Error!voi
         }
     }
     out.endArray(patterns);
+}
+
+/// Why `reply` is no answer, or null when it is a method return. An error
+/// that says nothing serves the name, the object or the method reads as
+/// `ServiceUnknown`: a portal that has no backend for an interface leaves
+/// the interface out.
+pub fn errorOf(reply: *const dbus.Message) ?desktop.ServiceError {
+    if (reply.kind != .@"error") return null;
+    const name = reply.error_name orelse return error.Refused;
+    inline for (.{ "ServiceUnknown", "NameHasNoOwner", "UnknownMethod", "UnknownInterface", "UnknownObject" }) |absent| {
+        if (std.mem.eql(u8, name, "org.freedesktop.DBus.Error." ++ absent)) return error.ServiceUnknown;
+    }
+    return error.Refused;
 }
 
 pub const ResponseError = Decoder.Error || Allocator.Error;
@@ -234,6 +250,18 @@ fn appendPath(w: *std.Io.Writer, text: []const u8) (std.Io.Writer.Error || error
 }
 
 const testing = std.testing;
+
+test errorOf {
+    var reply: dbus.Message = .{ .kind = .method_return, .flags = .{}, .serial = 2, .reply_serial = 1, .endian = .little, .body = "" };
+    try testing.expectEqual(null, errorOf(&reply));
+    reply.kind = .@"error";
+    reply.error_name = "org.freedesktop.DBus.Error.ServiceUnknown";
+    try testing.expectEqual(error.ServiceUnknown, errorOf(&reply).?);
+    reply.error_name = "org.freedesktop.DBus.Error.UnknownMethod";
+    try testing.expectEqual(error.ServiceUnknown, errorOf(&reply).?);
+    reply.error_name = "org.freedesktop.portal.Error.NotAllowed";
+    try testing.expectEqual(error.Refused, errorOf(&reply).?);
+}
 
 test "a request's path drops the colon of the sender's name and turns its dots into underscores" {
     var buffer: [max_path_len]u8 = undefined;

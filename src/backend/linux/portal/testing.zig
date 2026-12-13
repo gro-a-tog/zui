@@ -13,9 +13,15 @@
 //! - `FileChooser.OpenFile` and `SaveFile` with the path of a request, then
 //!   `Request.Response` from that path with the answer it holds,
 //! - `OpenURI.OpenURI` the same way, with an answer of success,
+//! - `Notification.AddNotification` and `RemoveNotification`, of which it
+//!   logs what a person would see, unless `has_notifications` is unset,
+//!   as for a portal whose desktop shows none,
 //!
 //! and, on the interface `control_interface`, the calls that a test or a
-//! person with `dbus-send` makes to change what it holds: `SetColorScheme`,
+//! person with `dbus-send` makes to change what it holds: `InvokeAction`
+//! with two `s`, the id of a notification and an action, which sends
+//! `Notification.ActionInvoked` to the program that showed it, as a click
+//! on it does, with an activation token; `SetColorScheme`,
 //! `SetContrast` and `SetReducedMotion` with a `u`, `SetAccentColor`
 //! with three `d`, and `SetTextScale` with a `d`, each of which sends
 //! `Settings.SettingChanged`;
@@ -31,8 +37,12 @@ const dbus = @import("dbus");
 const Connection = dbus.Connection;
 const Message = dbus.Message;
 
+const notifications = @import("notifications.zig");
 const requests = @import("requests.zig");
 const settings = @import("settings.zig");
+
+/// The fake Secret Service, which keeps secrets in memory.
+pub const Secrets = @import("FakeSecrets.zig");
 
 /// The interface of the calls that change what the fake portal holds.
 pub const control_interface = "dev.zui.FakePortal";
@@ -55,6 +65,12 @@ pub const Portal = struct {
     /// cancelled, and the URIs a success gives.
     answer_code: u32 = 0,
     answer_uris: std.ArrayList([]u8) = .empty,
+    /// Whether it answers `org.freedesktop.portal.Notification`.
+    has_notifications: bool = true,
+    /// The notifications that are up, oldest first.
+    shown: std.ArrayList(Shown) = .empty,
+    /// The number in the next activation token.
+    next_token: u32 = 1,
     /// Guards `log`, which a test reads while `serve` writes it.
     lock: Io.Mutex = .init,
     /// A line for each call it answered.
@@ -63,6 +79,14 @@ pub const Portal = struct {
     /// `prefix`.
     out: ?*Io.Writer = null,
     prefix: []const u8 = "",
+
+    /// A notification that is up.
+    const Shown = struct {
+        /// Its id, allocated.
+        id: []u8,
+        /// The unique name of the program that showed it, allocated.
+        sender: []u8,
+    };
 
     pub const ConnectError = error{NameTaken} || Connection.ConnectError || Connection.CallError;
 
@@ -88,6 +112,11 @@ pub const Portal = struct {
     pub fn deinit(portal: *Portal) void {
         for (portal.answer_uris.items) |uri| portal.gpa.free(uri);
         portal.answer_uris.deinit(portal.gpa);
+        for (portal.shown.items) |shown| {
+            portal.gpa.free(shown.id);
+            portal.gpa.free(shown.sender);
+        }
+        portal.shown.deinit(portal.gpa);
         portal.log.deinit(portal.gpa);
         portal.connection.deinit();
         portal.* = undefined;
@@ -185,6 +214,53 @@ pub const Portal = struct {
             const token = try readToken(&body);
             try portal.respond(call, token, 0, false);
             try portal.note("OpenURI {s} parent='{s}'", .{ uri, parent });
+        } else if (portal.has_notifications and call.isCall(notifications.interface, "AddNotification")) {
+            try portal.addNotification(call);
+        } else if (portal.has_notifications and call.isCall(notifications.interface, "RemoveNotification")) {
+            var body = call.decoder();
+            const id = try body.readString();
+            const index = portal.shownAt(id, call.sender.?);
+            if (index) |at| {
+                const shown = portal.shown.orderedRemove(at);
+                portal.gpa.free(shown.id);
+                portal.gpa.free(shown.sender);
+            }
+            if (!call.flags.no_reply_expected) try portal.replyEmpty(call);
+            try portal.note("RemoveNotification {s}{s}", .{ id, if (index == null) " unknown" else "" });
+        } else if (call.isCall(control_interface, "InvokeAction")) {
+            var body = call.decoder();
+            const id = try body.readString();
+            const action = try body.readString();
+            const sender = for (portal.shown.items) |shown| {
+                if (std.mem.eql(u8, shown.id, id)) break shown.sender;
+            } else return connection.sendError(call, "org.freedesktop.portal.Error.NotFound", "no such notification is up");
+            var token_buffer: [32]u8 = undefined;
+            const token = try std.mem.print(&token_buffer, "fake-token-{d}", .{portal.next_token});
+            portal.next_token += 1;
+            // To the program alone, as the portal sends it.
+            _ = try connection.begin(.{
+                .kind = .signal,
+                .serial = undefined,
+                .destination = sender,
+                .path = requests.portal_path,
+                .interface = notifications.interface,
+                .member = "ActionInvoked",
+                .signature = "ssav",
+            });
+            try connection.out.writeString(id);
+            try connection.out.writeString(action);
+            const parameters = try connection.out.beginArray(.variant);
+            try connection.out.beginVariant("a{sv}");
+            const data = try connection.out.beginArray(.dict_entry_begin);
+            try connection.out.beginStruct();
+            try connection.out.writeString("activation-token");
+            try connection.out.beginVariant("s");
+            try connection.out.writeString(token);
+            connection.out.endArray(data);
+            connection.out.endArray(parameters);
+            try connection.send();
+            try portal.note("ActionInvoked {s} {s} {s}", .{ id, action, token });
+            try portal.replyEmpty(call);
         } else if (call.isCall(control_interface, "SetColorScheme")) {
             portal.color_scheme = try readUint(call);
             try portal.replyEmpty(call);
@@ -229,6 +305,68 @@ pub const Portal = struct {
         } else {
             try Connection.Refuse.handle(.{}, connection, call);
         }
+    }
+
+    /// The place in `shown` of the notification `id` of `sender`.
+    fn shownAt(portal: *const Portal, id: []const u8, sender: []const u8) ?usize {
+        for (portal.shown.items, 0..) |shown, index| {
+            if (std.mem.eql(u8, shown.id, id) and std.mem.eql(u8, shown.sender, sender)) return index;
+        }
+        return null;
+    }
+
+    /// Takes a notification, and logs what a person would see of it and
+    /// whether it replaces one that is up.
+    fn addNotification(portal: *Portal, call: *const Message) !void {
+        const gpa = portal.gpa;
+        var body = call.decoder();
+        const id = try body.readString();
+        var details: Io.Writer.Allocating = .init(gpa);
+        defer details.deinit();
+        const entries = try body.beginArray(.dict_entry_begin);
+        while (body.hasNext(entries)) {
+            try body.beginStruct();
+            const key = try body.readString();
+            const contents = try body.readVariant();
+            if (std.mem.eql(u8, contents, "s")) {
+                try details.writer.print(" {s}='{s}'", .{ key, try body.readString() });
+            } else if (std.mem.eql(u8, key, "icon") and std.mem.eql(u8, contents, "(sv)")) {
+                try body.beginStruct();
+                const kind = try body.readString();
+                const held = try body.readVariant();
+                if (!std.mem.eql(u8, kind, "themed") or !std.mem.eql(u8, held, "as")) return error.InvalidValue;
+                const names = try body.beginArray(.string);
+                while (body.hasNext(names)) try details.writer.print(" icon={s}", .{try body.readString()});
+                try body.endArray(names);
+            } else if (std.mem.eql(u8, key, "buttons") and std.mem.eql(u8, contents, "aa{sv}")) {
+                try details.writer.writeAll(" buttons=");
+                const buttons = try body.beginArray(.array);
+                while (body.hasNext(buttons)) {
+                    const fields = try body.beginArray(.dict_entry_begin);
+                    while (body.hasNext(fields)) {
+                        try body.beginStruct();
+                        const field = try body.readString();
+                        if (!std.mem.eql(u8, try body.readVariant(), "s")) return error.InvalidValue;
+                        const value = try body.readString();
+                        try details.writer.print("{s}{s}", .{ value, if (std.mem.eql(u8, field, "label")) ":" else "," });
+                    }
+                    try body.endArray(fields);
+                }
+                try body.endArray(buttons);
+            } else {
+                try body.skip(contents);
+            }
+        }
+        try body.endArray(entries);
+        const is_replacing = portal.shownAt(id, call.sender.?) != null;
+        if (!is_replacing) {
+            try portal.shown.ensureUnusedCapacity(gpa, 1);
+            const id_copy = try gpa.dupe(u8, id);
+            errdefer gpa.free(id_copy);
+            portal.shown.appendAssumeCapacity(.{ .id = id_copy, .sender = try gpa.dupe(u8, call.sender.?) });
+        }
+        if (!call.flags.no_reply_expected) try portal.replyEmpty(call);
+        try portal.note("AddNotification {s}{s}{s}", .{ id, if (is_replacing) " replaced" else "", details.written() });
     }
 
     /// Writes the appearance namespace's keys, an `a{sv}`.
@@ -423,6 +561,15 @@ pub const Control = struct {
         const list = try control.connection.out.beginArray(.string);
         for (uris) |uri| try control.connection.out.writeString(uri);
         control.connection.out.endArray(list);
+        try control.finish(serial);
+    }
+
+    /// Acts on the notification `id` as a person does: `action` is its
+    /// default action, or that of one of its buttons.
+    pub fn invokeAction(control: *Control, id: []const u8, action: []const u8) !void {
+        const serial = try control.call("InvokeAction", "ss");
+        try control.connection.out.writeString(id);
+        try control.connection.out.writeString(action);
         try control.finish(serial);
     }
 

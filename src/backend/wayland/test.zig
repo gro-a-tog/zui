@@ -263,3 +263,21 @@ test "events that do not fit stay for the next wait" {
         try testing.expectEqual(window.id(), envelopes[0].window);
     }
 }
+
+fn wakePlatformSoon(platform: *Platform) void {
+    milliseconds(20).sleep(testing.io) catch {};
+    platform.wake();
+}
+
+test "a wake of the platform from another thread ends a wait with no window open" {
+    var platform = try connect();
+    defer platform.deinit();
+
+    const thread = try std.Thread.spawn(.{}, wakePlatformSoon, .{&platform});
+    defer thread.join();
+    var envelopes: [4]input.Envelope = undefined;
+    const start = Io.Clock.awake.now(testing.io);
+    // A wait that returns no event before its timeout was woken.
+    while (try platform.wait(milliseconds(5000), &envelopes) != 0) {}
+    try testing.expect(start.untilNow(testing.io, .awake).toMilliseconds() < 2000);
+}

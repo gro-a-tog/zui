@@ -116,6 +116,12 @@ pub fn beginArray(decoder: *Decoder, element: signature.Code) Error!Array {
     return .{ .end = decoder.pos + len };
 }
 
+/// Reads an array of bytes, `ay`, whole. It points into the message.
+pub fn readBytes(decoder: *Decoder) Error![]const u8 {
+    const array = try decoder.beginArray(.byte);
+    return decoder.take(array.end - decoder.pos);
+}
+
 /// Whether `array` has another element to read.
 pub fn hasNext(decoder: *const Decoder, array: Array) bool {
     return decoder.pos < array.end;
@@ -265,4 +271,13 @@ test "skip moves past a value of any type" {
     try decoder.skip("a{sv}");
     try testing.expectEqual(42, try decoder.readByte());
     try testing.expect(decoder.isDone());
+}
+
+test "an array of bytes comes out whole, and one that runs past the end does not" {
+    var decoder: Decoder = .init(&.{ 9, 0, 0, 0, 3, 0, 0, 0, 'a', 'b', 'c', 7 }, .little);
+    try std.testing.expectEqual(9, try decoder.readByte());
+    try std.testing.expectEqualStrings("abc", try decoder.readBytes());
+    try std.testing.expectEqual(7, try decoder.readByte());
+    var short: Decoder = .init(&.{ 4, 0, 0, 0, 'a', 'b', 'c' }, .little);
+    try std.testing.expectError(error.EndOfMessage, short.readBytes());
 }

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=zui Background
+Comment=A zui example that goes on when its window closes and opens links of its own scheme
+Exec=example-background %u
+Icon=dialog-information
+Terminal=false
+Categories=Utility;
+StartupNotify=true
+StartupWMClass=dev.zui.background
+MimeType=x-scheme-handler/zui-background;

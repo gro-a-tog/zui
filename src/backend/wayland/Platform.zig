@@ -78,6 +78,12 @@ pub fn wait(platform: *Platform, timeout: Io.Timeout, out: []input.Envelope) Wai
     return platform.connection.wait(timeout, out);
 }
 
+/// Makes `wait` return, with or without a window open. Any thread may
+/// call this.
+pub fn wake(platform: *Platform) void {
+    platform.connection.wake.set();
+}
+
 comptime {
     zui.backend.checkPlatform(Platform);
 }
