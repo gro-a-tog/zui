@@ -164,6 +164,14 @@ fn printEnvelope(out: *Io.Writer, envelope: input.Envelope) Io.Writer.Error!void
             scroll.position.x,
             scroll.position.y,
         }),
+        .scroll_from => |scroll| try out.print("scroll {d},{d} at {d},{d} from {t}{s}", .{
+            scroll.delta.x,
+            scroll.delta.y,
+            scroll.position.x,
+            scroll.position.y,
+            scroll.source,
+            if (scroll.has_ended) " ended" else "",
+        }),
         .key => |key| {
             try out.writeAll("key ");
             const mods = key.keystroke.mods;

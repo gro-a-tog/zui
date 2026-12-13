@@ -32,6 +32,7 @@ const desktop = @import("desktop.zig");
 const edit = @import("edit.zig");
 const element_rect = @import("element_rect.zig");
 const element_state = @import("element_state.zig");
+const scrolling = @import("scroll.zig");
 const scrollbar = @import("scrollbar.zig");
 const text_selection = @import("selection.zig");
 const field = @import("field.zig");
@@ -2262,8 +2263,27 @@ pub fn scrollOffset(ui: *Ui, node: Node) geometry.Point {
 /// `offset` of its content shows at its top-left corner, as far as the
 /// content reaches. The next frame shows it. In an event pass it moves the
 /// container that the view rendered last, and the render that follows
-/// keeps the offset.
+/// keeps the offset. A container whose sheet gives it `scroll-behavior:
+/// smooth` glides there, as `scrollToWith` says.
 pub fn scrollTo(ui: *Ui, node: Node, offset: geometry.Point) void {
+    ui.scrollToWith(node, offset, .{});
+}
+
+/// What `scrollToWith` and `scrollToRowWith` take, as `ScrollOptions` is
+/// in CSSOM View.
+pub const ScrollOptions = struct {
+    /// Whether the container glides to the offset or is there at once. By
+    /// default its sheet's `scroll-behavior` says. A person who asked for
+    /// less motion sees no glide.
+    behavior: scrolling.Behavior = .auto,
+};
+
+/// As `scrollTo`, with the choice of how the container goes there. A glide
+/// runs no body: the frames after this one move the container, and a body
+/// that asks for the same offset each time it renders keeps the glide it
+/// started. A container that snaps rests on the snap position nearest to
+/// the offset.
+pub fn scrollToWith(ui: *Ui, node: Node, offset: geometry.Point, options: ScrollOptions) void {
     if (ui.err != null) return;
     const located = ui.locateClip(node) orelse return;
     switch (ui.mode) {
@@ -2274,21 +2294,34 @@ pub fn scrollTo(ui: *Ui, node: Node, offset: geometry.Point) void {
             // from the window does. Before layout has measured the content,
             // any offset but the one it has moves it.
             const next = if (clip.content.w > 0 or clip.content.h > 0) clip.clamp(offset) else offset;
+            if (options.behavior != .auto or !ui.core.scrolling.isPlain()) {
+                @branchHint(.unlikely);
+                if (scrolling.glidesInRender(ui.core, clip.key, options.behavior)) return scrolling.glideFromRender(ui.core, ui.current, clip.key, clip.offset, next);
+                scrolling.forgetKey(ui.core, clip.key);
+            }
             if (clip.scrollbar != .none and !std.meta.eql(next, clip.offset)) scrollbar.show(ui.core, ui.current, located.clip);
             clip.offset = offset;
             if (clip.list) |list| if (list.row_height == 0) measured_list.scrollTo(ui.core, clip.key, offset.y);
         },
-        .event => _ = ui.core.scrollTo(ui.current, located.clip, offset),
+        .event => _ = scrolling.to(ui.core, ui.current, located.clip, offset, options.behavior),
     }
 }
 
 /// Scrolls `list` the least distance that shows row `row` whole. The next
 /// frame shows it, and when the row was not declared, the list's view runs
 /// to declare the rows around it. Before a frame has measured the list, the
-/// row goes to its top.
+/// row goes to its top. A list whose sheet gives it `scroll-behavior:
+/// smooth` glides there, as `scrollToRowWith` says.
 pub fn scrollToRow(ui: *Ui, list: List, row: usize) void {
+    ui.scrollToRowWith(list, row, .{});
+}
+
+/// As `scrollToRow`, with the choice of how the list goes there. A list
+/// of rows of different heights glides at most its own height: it starts
+/// that far from a row farther off.
+pub fn scrollToRowWith(ui: *Ui, list: List, row: usize, options: ScrollOptions) void {
     if (ui.err != null) return;
-    if (list.row_height == 0) return measured_list.revealRow(ui.core, list.key, row);
+    if (list.row_height == 0) return measured_list.revealRow(ui.core, list.key, row, options.behavior);
     const located = ui.locateClip(list.node) orelse return;
     const clip = located.tape.clips.items[located.clip];
     const rows = clip.list orelse return;
@@ -2297,7 +2330,7 @@ pub fn scrollToRow(ui: *Ui, list: List, row: usize) void {
     // The padding before the first row and after the last shows with it.
     if (row == 0) top = clip.rect.y;
     if (row + 1 >= rows.count and clip.content.h > 0) bottom = clip.rect.y + clip.content.h;
-    ui.scrollTo(list.node, clip.reveal(.{ .x = clip.rect.x + clip.offset.x, .y = top, .h = bottom - top }));
+    ui.scrollToWith(list.node, clip.reveal(.{ .x = clip.rect.x + clip.offset.x, .y = top, .h = bottom - top }), options);
 }
 
 const Located = struct { tape: *Tape, clip: u32 };

@@ -218,7 +218,7 @@ fn deliveryOf(event: input.Event) ?Runs.Delivery {
     return switch (event) {
         .pointer_button => .click,
         .pointer_move, .pointer_leave => .pointer,
-        .scroll => .scroll,
+        .scroll, .scroll_from => .scroll,
         .key => .key,
         .text, .commit => .text,
         .focus => .focus,

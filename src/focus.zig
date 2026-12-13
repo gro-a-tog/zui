@@ -45,6 +45,7 @@ const accessibility = @import("accessibility.zig");
 const event_pass = @import("event_pass.zig");
 const hit = @import("hit.zig");
 const position = @import("layout/position.zig");
+const scroll = @import("scroll.zig");
 const input = @import("input.zig");
 const Keyboard = @import("Keyboard.zig");
 const looks = @import("looks.zig");
@@ -230,7 +231,8 @@ pub fn firstInside(core: *const Core, index: u32, node: u32) ?Ref {
 
 /// Scrolls each scroll container around the element at `at`, from the
 /// innermost out, the least distance that shows the element whole, as far
-/// as each container can move. A virtual list that moves this way past the
+/// as each container can move. A container whose sheet gives it
+/// `scroll-behavior: smooth` glides there. A virtual list that moves this way past the
 /// rows it declared runs its view, which declares the rows around the
 /// element.
 fn reveal(core: *Core, at: hit.Hit) void {
@@ -249,8 +251,8 @@ fn reveal(core: *Core, at: hit.Hit) void {
         var clip = tape.clipAround(node);
         while (clip != Tape.Clip.none) : (clip = tape.clips.items[clip].parent) {
             const entry = tape.clips.items[clip];
-            if (entry.scroll != .none) _ = core.scrollTo(index, clip, entry.reveal(rect));
-            const placed = tape.clips.items[clip].placed(core.scene.scale);
+            // A container that glides there is seen where it comes to rest.
+            const placed = if (entry.scroll != .none) scroll.to(core, index, clip, entry.reveal(rect), .auto) else entry.placed(core.scene.scale);
             rect.x -= placed.x;
             rect.y -= placed.y;
         }

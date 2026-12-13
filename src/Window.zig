@@ -25,6 +25,7 @@ const classes = @import("css/classes.zig");
 const desktop = @import("desktop.zig");
 const element_rect = @import("element_rect.zig");
 const element_state = @import("element_state.zig");
+const scroll = @import("scroll.zig");
 const scrollbar = @import("scrollbar.zig");
 const text_selection = @import("selection.zig");
 const autoscroll = @import("autoscroll.zig");
@@ -185,6 +186,9 @@ element_rects: element_rect.Store = .empty,
 scrollbars: scrollbar.Store = .empty,
 /// Where an autoscroll under a drag stands.
 autoscrolling: autoscroll.State = .{},
+/// The scroll containers that move by themselves, and what a sheet asks of
+/// scrolling.
+scrolling: scroll.Store = .empty,
 /// What `update` does once paint has placed every view, beyond the frame
 /// it always makes.
 after_paint: AfterPaint = .{},
@@ -412,6 +416,7 @@ pub fn deinit(core: *Self) void {
     core.element_rects.deinit(gpa);
     text_selection.deinit(core);
     core.scrollbars.deinit(gpa);
+    core.scrolling.deinit(gpa);
     core.timers.deinit(gpa);
     core.text_input.deinit(gpa);
     core.accessible.deinit(gpa);
@@ -752,7 +757,11 @@ pub const AfterPaint = bitpack struct(u8) {
     /// A view asked to hear of the motions of an element, which
     /// `animation.keepTelling` asks a frame for while any is under way.
     has_hearing: bool = false,
-    unused: u2 = 0,
+    /// A sheet makes a scroll container snap, which `scroll.resnap` keeps
+    /// on a snap position after a layout and after a scroll that told
+    /// nothing of itself.
+    has_snaps: bool = false,
+    unused: u1 = 0,
 };
 
 /// The end of `update`'s paint for a window that asks for more, as
@@ -774,6 +783,7 @@ noinline fn finishPaint(core: *Self, system: anytype, stages: anytype) @TypeOf(s
         if (try view_transition.afterPaint(core)) try core.paint(system);
         try view_transition.attach(core);
     }
+    if (core.after_paint.has_snaps) scroll.resnap(core, core.stats.layouts != 0);
     if (core.after_paint.has_bars) try scrollbar.place(core);
     if (core.after_paint.has_selection) try text_selection.finish(core, system);
 }
@@ -2323,11 +2333,16 @@ pub fn Window(comptime Backend: type) type {
                 },
                 .pointer_leave => {
                     if (core.scene.has_scroller) try scrollbar.leave(core) else try Pointer.leave(core);
+                    // Fingers that scrolled when the pointer left lift
+                    // where the window does not hear it.
+                    if (scroll.isPanning(core)) scroll.endPan(core);
                     try tooltip.follow(core, event);
                 },
                 .pointer_button => |button| {
                     core.keyboard.is_pointer_hidden = false;
                     if (button.pressed) {
+                        // A press stops a flick that coasts.
+                        if (scroll.isMoving(core)) scroll.pressed(core);
                         if (core.overlays.open.items.len == 0 or !try Layer.pressOutside(core, button.position)) {
                             if (!core.scene.has_scroller or !scrollbar.press(core, button.position, button.button)) try Pointer.press(core, button.position, button.button);
                         }
@@ -2336,7 +2351,15 @@ pub fn Window(comptime Backend: type) type {
                     }
                     try tooltip.follow(core, event);
                 },
-                .scroll => |scroll| try Pointer.scroll(core, scroll.position, scroll.delta),
+                // A scroll that tells no more than how far goes straight
+                // to the pointer, and pays for no test of what a scroll may
+                // tell: a test here cost a frame of the benchmark's scroll
+                // scenes 45 instructions, as `bench/compare.py` counted
+                // them. A motion it interrupts and a container it leaves
+                // between two snap positions find out by themselves, at the
+                // next frame.
+                .scroll => |scrolled| try Pointer.scroll(core, scrolled.position, scrolled.delta),
+                .scroll_from => |scrolled| try scroll.hear(core, scrolled),
                 .key => |key| if (key.pressed) {
                     try Keyboard.keyDown(core, key.keystroke, key.repeat);
                     try tooltip.follow(core, event);
@@ -2446,6 +2469,10 @@ pub fn Window(comptime Backend: type) type {
         pub fn runFrameTimers(window: *@This()) !void {
             try timer.runFrame(&window.core);
             try animation.step(&window.core);
+            if (scroll.isMoving(&window.core)) {
+                @branchHint(.unlikely);
+                scroll.step(&window.core);
+            }
             if (window.core.styles) |styles| try styles.stepCustomMotions(&window.core);
             if (window.core.scene.images.playing.items.len != 0) {
                 @branchHint(.unlikely);
@@ -2491,11 +2518,11 @@ pub fn Window(comptime Backend: type) type {
         }
 
         /// Whether a view waits for the next frame, or a transition is
-        /// under way, a scrollbar fades or a drag may autoscroll, and moves
-        /// at it.
+        /// under way, a scrollbar fades, a drag may autoscroll or a scroll
+        /// container moves by itself, and moves at it.
         pub fn hasFrameTimers(window: *@This()) bool {
             const moves_customs = if (window.core.styles) |styles| styles.isMovingCustoms(window.core.scene.animations.now) else false;
-            return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations) or moves_customs or scrollbar.isFading(&window.core) or autoscroll.isPending(&window.core);
+            return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations) or moves_customs or scrollbar.isFading(&window.core) or autoscroll.isPending(&window.core) or scroll.isMoving(&window.core);
         }
 
         /// Whether the next `frame` may have anything to draw, or anything

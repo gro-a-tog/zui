@@ -903,6 +903,10 @@ pub const Feature = enum {
     text_shadows,
     /// A rule sets `scrollbar-color`, which inherits.
     scrollbar_colors,
+    /// A rule sets a property of scrolling, which the window keeps for a
+    /// scroll to read: `scroll-behavior`, `overscroll-behavior`, or one of
+    /// css-scroll-snap-1.
+    scrolling,
     /// A rule sets `text-overflow`, which no element hands down.
     text_overflow,
     /// A rule sets `text-wrap-mode` with `!important`, which ranks over the
@@ -923,6 +927,9 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .firsts => !rules.index.typographic.isEmpty(),
         .text_shadows => rules.sets.contains(.text_shadow),
         .scrollbar_colors => rules.sets.contains(.scrollbar_color),
+        .scrolling => inline for (@typeInfo(Style.Scrolling).@"struct".field_names) |name| {
+            if (rules.sets.contains(@field(Style.Property, name))) break true;
+        } else false,
         .text_overflow => rules.sets.contains(.text_overflow),
         .important_wrap_mode => rules.sets.contains(.text_wrap_mode) and for (rules.applications) |application| {
             if (application.property == .text_wrap_mode and application.is_important) break true;

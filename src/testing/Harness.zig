@@ -390,6 +390,7 @@ pub const Driver = struct {
                 .pointer_move => |at| driver.pointer = at,
                 .pointer_button => |pressed| driver.pointer = pressed.position,
                 .scroll => |scroll_event| driver.pointer = scroll_event.position,
+                .scroll_from => |scroll_event| driver.pointer = scroll_event.position,
                 else => {},
             }
             try driver.window.dispatch(event);

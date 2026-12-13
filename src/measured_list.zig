@@ -40,6 +40,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const geometry = @import("geometry.zig");
+const scroll = @import("scroll.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const Ui = @import("Ui.zig");
@@ -115,6 +116,9 @@ pub const Reveal = struct {
     /// distance to scroll: to put it at the top, at the bottom, or the
     /// least that shows it whole.
     side: enum { above, below, near } = .near,
+    /// Whether the list glides to the row or is there at once, as
+    /// `Ui.ScrollOptions` says.
+    behavior: scroll.Behavior = .auto,
 };
 
 /// The most rows a list counts as showing, so that rows of no height make
@@ -637,6 +641,8 @@ fn settle(core: *Core, index: u32, at: u32) void {
     } else if (anchor_top) |top| {
         offset = top + state.anchor.within;
     }
+    // Where a list that glides to the row it was asked to show rests.
+    var glide_to: ?f32 = null;
     if (revealed) |rect| {
         var shown = clip.*;
         shown.offset.y = switch (state.reveal.?.side) {
@@ -645,6 +651,13 @@ fn settle(core: *Core, index: u32, at: u32) void {
             .near => offset,
         };
         offset = shown.reveal(.{ .x = clip.rect.x + clip.offset.x, .y = rect.y, .h = rect.h }).y;
+        if (scroll.glides(core, clip.key, state.reveal.?.behavior)) {
+            // It glides from where it is, or from its own height away when
+            // the row is farther off than that, so that the rows it passes
+            // are those the body declared around the row.
+            glide_to = std.math.clamp(offset, 0, limit);
+            offset = std.math.clamp(clip.offset.y, glide_to.? - clip.rect.h, glide_to.? + clip.rect.h);
+        }
         state.reveal = null;
     } else if (state.reveal) |wanted| if (wanted.row < count) {
         // The rows the body declared fall short of the row: it declares
@@ -656,10 +669,16 @@ fn settle(core: *Core, index: u32, at: u32) void {
     state.limit = limit;
     // A scroll checks what the rows declared cover, and so does an offset
     // that stays.
+    const stood = clip.offset.y;
     if (offset == clip.offset.y or !core.scrollTo(index, at, .{ .x = clip.offset.x, .y = offset })) {
         if (!list.covers(clip.offset.y, clip.rect.h)) core.invalidate(index);
+    } else if (scroll.isMoving(core)) {
+        // A list that coasts or glides goes on from where its rows now
+        // stand.
+        scroll.shift(core, clip.key, .{ .y = clip.offset.y - stood });
     }
     state.anchored_at = clip.offset.y;
+    if (glide_to) |y| _ = scroll.to(core, index, at, .{ .x = clip.offset.x, .y = y }, .smooth);
 }
 
 /// Settles every measured list of view `index` that paint just measured,
@@ -726,10 +745,11 @@ pub fn replaceRows(core: *Core, key: Tape.Key, start: usize, length: usize, coun
 }
 
 /// Asks the next paint of the measured list `key` to scroll row `row` whole
-/// into view, the least distance. `Ui.scrollToRow` calls this.
-pub fn revealRow(core: *Core, key: Tape.Key, row: usize) void {
+/// into view, the least distance, in a glide or at once as `behavior` and
+/// the list's sheet say. `Ui.scrollToRowWith` calls this.
+pub fn revealRow(core: *Core, key: Tape.Key, row: usize, behavior: scroll.Behavior) void {
     const state = core.lists.states.getPtr(key) orelse return;
-    state.reveal = .{ .row = @intCast(row) };
+    state.reveal = .{ .row = @intCast(row), .behavior = behavior };
     core.invalidate(state.view);
 }
 

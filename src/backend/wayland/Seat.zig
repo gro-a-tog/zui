@@ -53,7 +53,7 @@ pointer_serial: u32 = 0,
 /// one, from the connection's manager, when the compositor offers it.
 cursor_shape: ?*wp.CursorShapeDeviceV1 = null,
 /// What the pointer scrolled since its last frame.
-scroll: geometry.Point = .{},
+scroll: Scrolled = .{},
 /// The pointer was hidden on a compositor with no cursor shape manager,
 /// which leaves it no image until the seat gives it one from the cursor
 /// theme, which it loads then, on a surface of its own.
@@ -75,6 +75,17 @@ repeat_delay: Io.Duration = .fromMilliseconds(600),
 repeat_interval: ?Io.Duration = .fromMilliseconds(40),
 /// The held key that repeats.
 repeating: ?Repeating = null,
+
+/// What the events of one frame of the pointer say of a scroll, which the
+/// frame's end reports as one event.
+const Scrolled = struct {
+    delta: geometry.Point = .{},
+    notches: geometry.Point = .{},
+    /// What scrolled, or null from a compositor that did not say.
+    source: ?input.Event.Scroll.Source = null,
+    has_ended: bool = false,
+    time: ?u32 = null,
+};
 
 const Repeating = struct {
     /// The Linux input event code of the key.
@@ -282,16 +293,43 @@ fn onPointer(seat: *Seat, event: wl.Pointer.Event) void {
         // or the right.
         .axis => |axis| {
             if (axis.axis == .horizontal_scroll) {
-                seat.scroll.x += pixels(axis.value);
+                seat.scroll.delta.x += pixels(axis.value);
             } else {
-                seat.scroll.y += pixels(axis.value);
+                seat.scroll.delta.y += pixels(axis.value);
             }
+            seat.scroll.time = axis.time;
             // A compositor that sends no frames sends each axis alone.
             const has_frames = if (seat.pointer) |pointer| hasFrames(pointer) else false;
             if (!has_frames) seat.pushScroll();
         },
         .frame => seat.pushScroll(),
-        .axis_source, .axis_stop, .axis_discrete, .axis_value120, .axis_relative_direction => {},
+        .axis_source => |source| seat.scroll.source = switch (source.axis_source) {
+            .wheel, .wheel_tilt => .wheel,
+            .finger => .finger,
+            .continuous => .continuous,
+            _ => null,
+        },
+        // The fingers lifted, or the device said its scroll ended. The
+        // compositor says so for each axis that moved, and the window
+        // hears it once.
+        .axis_stop => |stop| {
+            seat.scroll.has_ended = true;
+            seat.scroll.time = stop.time;
+        },
+        // A wheel's notches, whole from a compositor before version 8 of
+        // the seat and in 120ths from one since, which sends the first to
+        // no client that hears the second.
+        .axis_discrete => |discrete| {
+            const notches: f32 = @floatFromInt(discrete.discrete);
+            if (discrete.axis == .horizontal_scroll) seat.scroll.notches.x += notches else seat.scroll.notches.y += notches;
+        },
+        .axis_value120 => |turned| {
+            const notches = @as(f32, @floatFromInt(turned.value120)) / 120;
+            if (turned.axis == .horizontal_scroll) seat.scroll.notches.x += notches else seat.scroll.notches.y += notches;
+        },
+        // Which way the fingers moved for a delta, which the delta already
+        // follows as the person set it.
+        .axis_relative_direction => {},
     }
 }
 
@@ -381,13 +419,27 @@ fn pixels(fixed: wl.Fixed) f32 {
     return @floatCast(fixed.toDouble());
 }
 
-/// Reports what the pointer scrolled on both axes as one event.
+/// Reports what the pointer scrolled on both axes as one event, with what
+/// the frame said of its source, and that it ended when the frame said so.
 fn pushScroll(seat: *Seat) void {
-    const delta = seat.scroll;
+    const scrolled = seat.scroll;
     seat.scroll = .{};
-    if (delta.x == 0 and delta.y == 0) return;
+    if (scrolled.delta.x == 0 and scrolled.delta.y == 0 and !scrolled.has_ended) return;
     const window = seat.pointer_focus orelse return;
-    seat.connection.push(window, .{ .scroll = .{ .position = seat.pointer_position, .delta = delta } });
+    // A compositor that names no source tells no more than how far. One
+    // that only says a scroll ended speaks of a device with no notch.
+    const source = scrolled.source orelse if (scrolled.has_ended) .continuous else {
+        seat.connection.push(window, .{ .scroll = .{ .position = seat.pointer_position, .delta = scrolled.delta } });
+        return;
+    };
+    seat.connection.push(window, .{ .scroll_from = .{
+        .position = seat.pointer_position,
+        .delta = scrolled.delta,
+        .source = source,
+        .has_ended = scrolled.has_ended,
+        .time = scrolled.time,
+        .notches = scrolled.notches,
+    } });
 }
 
 /// A key is a Linux input event code, such as `KEY_A`. A surface is null
@@ -550,6 +602,48 @@ test "a scroll on both axes in one frame is one event" {
     var envelopes: [1]input.Envelope = undefined;
     try std.testing.expectEqual(1, try platform.wait(display_test.milliseconds(1000), &envelopes));
     try std.testing.expectEqual(.pointer_leave, std.meta.activeTag(envelopes[0].event));
+}
+
+test "a scroll says what it came from, its notches, and that the fingers lifted" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "scroll source" });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+
+    const seat = &platform.connection.seat;
+    const pointer = seat.pointer orelse return error.SkipZigTest;
+    if (!hasFrames(pointer)) return error.SkipZigTest;
+
+    onPointer(seat, .{ .enter = .{ .serial = 0, .surface = window.wl_surface, .surface_x = .fromInt(10), .surface_y = .fromInt(20) } });
+    // Fingers scroll, and lift in a frame that scrolls nothing.
+    onPointer(seat, .{ .axis_source = .{ .axis_source = .finger } });
+    onPointer(seat, .{ .axis = .{ .time = 700, .axis = .vertical_scroll, .value = .fromInt(4) } });
+    onPointer(seat, .frame);
+    onPointer(seat, .{ .axis_source = .{ .axis_source = .finger } });
+    onPointer(seat, .{ .axis_stop = .{ .time = 716, .axis = .vertical_scroll } });
+    onPointer(seat, .{ .axis_stop = .{ .time = 716, .axis = .horizontal_scroll } });
+    onPointer(seat, .frame);
+    // A wheel turns a notch and a half.
+    onPointer(seat, .{ .axis_source = .{ .axis_source = .wheel } });
+    onPointer(seat, .{ .axis_value120 = .{ .axis = .vertical_scroll, .value120 = 180 } });
+    onPointer(seat, .{ .axis = .{ .time = 900, .axis = .vertical_scroll, .value = .fromInt(22) } });
+    onPointer(seat, .frame);
+    // A compositor that names no source.
+    onPointer(seat, .{ .axis = .{ .time = 950, .axis = .vertical_scroll, .value = .fromInt(1) } });
+    onPointer(seat, .frame);
+
+    _ = try display_test.expectEvent(&platform, window, .pointer_move);
+    const moved = try display_test.expectEvent(&platform, window, .scroll_from);
+    try std.testing.expectEqual(input.Event.Scroll{ .position = .{ .x = 10, .y = 20 }, .delta = .{ .y = 4 }, .source = .finger, .time = 700 }, moved);
+    const lifted = try display_test.expectEvent(&platform, window, .scroll_from);
+    try std.testing.expectEqual(input.Event.Scroll{ .position = .{ .x = 10, .y = 20 }, .source = .finger, .has_ended = true, .time = 716 }, lifted);
+    const turned = try display_test.expectEvent(&platform, window, .scroll_from);
+    try std.testing.expectEqual(input.Event.Scroll{ .position = .{ .x = 10, .y = 20 }, .delta = .{ .y = 22 }, .source = .wheel, .time = 900, .notches = .{ .y = 1.5 } }, turned);
+    // No source, and no more than how far.
+    const plain = try display_test.expectEvent(&platform, window, .scroll);
+    try std.testing.expectEqual(geometry.Point{ .x = 10, .y = 20 }, plain.position);
+    try std.testing.expectEqual(geometry.Point{ .y = 1 }, plain.delta);
 }
 
 test "a shape reaches the compositor when the pointer enters, and at once while it is there" {

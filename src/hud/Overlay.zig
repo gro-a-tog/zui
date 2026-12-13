@@ -208,7 +208,7 @@ pub fn notePresented(overlay: *Overlay, presented: input.Presented) void {
 /// Whether `event` is one a person makes, whose answer the overlay times.
 pub fn isInput(event: input.Event) bool {
     return switch (event) {
-        .pointer_move, .pointer_button, .pointer_leave, .scroll, .key, .modifiers, .text, .commit, .preedit, .paste, .drag_over, .drag_leave, .drop => true,
+        .pointer_move, .pointer_button, .pointer_leave, .scroll, .scroll_from, .key, .modifiers, .text, .commit, .preedit, .paste, .drag_over, .drag_leave, .drop => true,
         // A change of layout is the platform's report, as the focus is, and
         // it comes also when the window takes the keyboard.
         .resize, .focus, .frame_ready, .close_requested, .state, .displays, .presented, .keyboard_layout => false,
