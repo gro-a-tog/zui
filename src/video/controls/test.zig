@@ -638,6 +638,40 @@ test "ten seconds of playing run the controls' body once a second and the body a
     try testing.expectEqual(1, log.beside);
 }
 
+test "a video that takes longer than `Options.glide_under` steps its seek bar once a second, with the time" {
+    const player = try Player.createMade(testing.allocator, testing.io, .{ .width = 40, .height = 20, .count = 500 });
+    defer player.destroy();
+    var log: Log = .{};
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const options: controls.Options = .{ .glide_under = .fromSeconds(20) };
+    const driver = try harness.openWindow(Stage, .{ .player = player, .log = &log, .options = &options }, .{ .size = window_size });
+    const on = try rectOf(driver, seek_track);
+
+    try driver.click(play);
+    try harness.advance(.zero);
+    for (0..12) |_| try harness.advance(.fromMilliseconds(40));
+    // Half way through the first second the bar is where the last body
+    // put it, at the start.
+    try testing.expectApproxEqAbs(0.48, seconds(player), 0.001);
+    try testing.expectApproxEqAbs(0, (try rectOf(driver, seek_fill)).w, 0.5);
+    for (0..14) |_| try harness.advance(.fromMilliseconds(40));
+    try driver.expectText("0:01");
+    try testing.expectApproxEqAbs(on.w / 20, (try rectOf(driver, seek_fill)).w, 0.5);
+    for (0..12) |_| try harness.advance(.fromMilliseconds(40));
+    try testing.expectApproxEqAbs(on.w / 20, (try rectOf(driver, seek_fill)).w, 0.5);
+
+    // At twice the rate the video plays through in ten seconds, which is
+    // less, and the bar runs with it.
+    player.setRate(2);
+    driver.window.invalidate();
+    try driver.settle();
+    try harness.advance(.zero);
+    const from: f32 = @floatCast(seconds(player));
+    for (0..5) |_| try harness.advance(.fromMilliseconds(40));
+    try testing.expectApproxEqAbs(on.w * (from + 0.4) / 20, (try rectOf(driver, seek_fill)).w, 1.5);
+}
+
 test "a playing player's frames allocate nothing, the turns of the seconds among them, once the window has drawn each time it shows" {
     const player = try Player.createMade(testing.allocator, testing.io, .{ .width = 40, .height = 20, .count = 500 });
     defer player.destroy();

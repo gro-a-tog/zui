@@ -159,6 +159,12 @@ pub const Options = struct {
     rates: []const f32 = &default_rates,
     /// How far the left and right arrows seek.
     seek_step: Io.Duration = .fromSeconds(5),
+    /// A video that plays through in less than this moves its seek bar
+    /// between the seconds, by an animation that draws a frame for each
+    /// frame of the screen. One that takes longer steps its bar once a
+    /// second, with the time, which on a wide bar is a pixel or two, and
+    /// draws no frame for it but the video's own.
+    glide_under: Io.Duration = .fromSeconds(600),
     /// How much of the whole volume the up and down arrows change.
     volume_step: f32 = 0.1,
     /// How `Ui.videoPlayer` fits the picture into its box.
@@ -383,8 +389,9 @@ pub fn playButton(ui: *Ui, player: *Player) void {
 /// Declares the seek bar of `player`: `.video-seek`, a slider over the
 /// file's length, filled up to the place the video is at. A click and a
 /// drag seek, and each step of a drag shows the picture of its place.
-/// While the video plays the fill runs with it and no body runs. A video
-/// whose file says no length has a disabled bar.
+/// While a video shorter than `Options.glide_under` plays, the fill runs
+/// with it and no body runs. A video whose file says no length has a
+/// disabled bar.
 pub fn seekBar(ui: *Ui, player: *Player, options: Options) void {
     const whole = player.duration();
     const length: f32 = if (whole) |duration| secondsOf(duration) else 0;
@@ -394,7 +401,8 @@ pub fn seekBar(ui: *Ui, player: *Player, options: Options) void {
     // The key the slider is about to get, as `slider.declare` finds it.
     const parent_key = if (core.open.items.len > ui.base) core.open.items[core.open.items.len - 1].key else ui.key;
     const is_dragging = core.pointer.isDragging(Tape.hashKey(parent_key, ids.seek, 0));
-    const runs = player.state == .playing and rate > 0 and length > place and !is_dragging;
+    const runs = player.state == .playing and rate > 0 and length > place and !is_dragging and
+        length / rate < secondsOf(options.glide_under);
 
     var text_buffer: [48]u8 = undefined;
     var text: Io.Writer = .fixed(&text_buffer);
@@ -416,9 +424,10 @@ pub fn seekBar(ui: *Ui, player: *Player, options: Options) void {
     if (result.changed) |seconds| player.seek(.fromNanoseconds(@intFromFloat(@as(f64, seconds) * std.time.ns_per_s)));
 }
 
-/// The least the time waits before its body runs again, so that a video
-/// whose clock stands though it counts as playing, as one that waits for
-/// its first picture does, runs the body a few times a second at most.
+/// The least the time waits before its body runs again when no clock says
+/// when the next second comes, so that a video whose clock stands though
+/// it counts as playing, as one that waits for its first picture does,
+/// runs the body a few times a second at most.
 const least_tick: Io.Duration = .fromMilliseconds(100);
 
 /// When the video, which is at `place`, reaches its next whole second, on
@@ -428,13 +437,18 @@ fn nextSecond(ui: *const Ui, player: *const Player, place: Io.Duration) ?Io.Time
     if (!(rate > 0)) return null;
     const now = ui.now();
     const next: Io.Duration = .fromNanoseconds((@divFloor(place.nanoseconds, std.time.ns_per_s) + 1) * std.time.ns_per_s);
-    // A clock that runs and awaits no command says when. One that has yet
-    // to start, or to take a seek or a rate, will run from about now.
-    const said = if (player.wanted_place == null and player.wanted_rate == null) player.clock.timeOf(next) else null;
-    const due = said orelse due: {
-        const left: f64 = @floatFromInt(next.nanoseconds - place.nanoseconds);
-        break :due now.addDuration(.fromNanoseconds(@intFromFloat(@ceil(left / rate))));
-    };
+    // A clock that runs and awaits no command says when, however soon: the
+    // sound sets the clock anew as it plays, and a body that came a few
+    // milliseconds early by that waits those few and no longer.
+    if (player.wanted_place == null and player.wanted_rate == null) {
+        if (player.clock.timeOf(next)) |said| {
+            if (said.nanoseconds > now.nanoseconds) return said;
+        }
+    }
+    // One that has yet to start, or to take a seek or a rate, will run
+    // from about now.
+    const left: f64 = @floatFromInt(next.nanoseconds - place.nanoseconds);
+    const due = now.addDuration(.fromNanoseconds(@intFromFloat(@ceil(left / rate))));
     const soonest = now.addDuration(least_tick);
     return if (due.nanoseconds < soonest.nanoseconds) soonest else due;
 }
