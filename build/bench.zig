@@ -106,8 +106,12 @@ fn addWindows(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step)
 }
 
 /// The step that fails when a scene of the benchmark costs more
-/// instructions per frame than `bench/baseline.zon` allows, and with
-/// `-Dupdate` writes the counts there instead. `-Dgains` writes each
+/// instructions per frame than its baseline allows, and with `-Dupdate`
+/// writes the counts there instead. The baseline is `bench/baseline.zon`,
+/// and `bench/baseline-video.zon` in a build with `-Dvideo`: FFmpeg needs
+/// libc, and in a program that links libc std takes libc's ways for what
+/// it otherwise does itself, which counts more instructions in most scenes
+/// though none shows a video (`.audit/probes/video/README.md`). `-Dgains` writes each
 /// scene's lower count, the baseline's or the run's, so that recording a
 /// gain writes in no cost that crept in under the tolerance beside it. The program measures every
 /// scene each time, so its run never comes from the cache, and it holds
@@ -117,20 +121,23 @@ fn addWindows(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step)
 /// holds nothing under `bench/`. So the baseline is a file argument, which
 /// only the program reads, when the step runs.
 fn addCheck(b: *std.Build, exe: *std.Build.Step.Compile) void {
-    const update = b.option(bool, "update", "Make bench-check write the instructions per frame it measured to bench/baseline.zon") orelse false;
-    const gains = b.option(bool, "gains", "Make bench-check write to bench/baseline.zon each scene's lower count, its own or the one it measured") orelse false;
+    // `build/video.zig` puts the bindings of FFmpeg among the package's
+    // modules only with `-Dvideo`.
+    const baseline = if (b.package.modules.get("ffmpeg") != null) "bench/baseline-video.zon" else "bench/baseline.zon";
+    const update = b.option(bool, "update", "Make bench-check write the instructions per frame it measured to its baseline, bench/baseline.zon or with -Dvideo bench/baseline-video.zon") orelse false;
+    const gains = b.option(bool, "gains", "Make bench-check write to its baseline each scene's lower count, its own or the one it measured") orelse false;
     const run = b.addRunArtifact(exe);
     run.addArg("check");
-    run.addFileArg(b.path("bench/baseline.zon"));
+    run.addFileArg(b.path(baseline));
     run.stdio = .inherit;
-    const step = b.step("bench-check", "Fail when a scene of the benchmark costs more instructions per frame than bench/baseline.zon allows");
+    const step = b.step("bench-check", "Fail when a scene of the benchmark costs more instructions per frame than bench/baseline.zon allows, or with -Dvideo bench/baseline-video.zon");
     if (update or gains) {
         // The way std's build writes a generated file back into the source
         // tree, as `std/Build/Step/UpdateSourceFiles.zig` describes.
         const measured = run.addOutputFileArg("baseline.zon");
         run.addArg(if (update) "all" else "gains");
         const write = b.addUpdateSourceFiles();
-        write.addCopyFileToSource(measured, "bench/baseline.zon");
+        write.addCopyFileToSource(measured, baseline);
         step.dependOn(&write.step);
     } else {
         step.dependOn(&run.step);

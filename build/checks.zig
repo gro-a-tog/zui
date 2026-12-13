@@ -11,6 +11,12 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // the repository publishes. Their test makes a repository of its own.
     lint_step.dependOn(&script(b, ".githooks/test.sh").step);
 
+    // Every lane and the lander run the same commands, each in a checkout
+    // of its own, so each stops and finds its processes by their ids. The
+    // test of the scripts that see to it makes a repository and a lane.
+    lint_step.dependOn(&script(b, ".audit/swarm/test.sh").step);
+    lint_step.dependOn(&script(b, "lint/checks/no-pattern-kill.sh").step);
+
     // A build step is something a person can run, so the verification map
     // says how to prove each one.
     const steps_in_map = script(b, "lint/checks/steps-in-map.sh");
