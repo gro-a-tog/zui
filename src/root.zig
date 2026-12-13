@@ -52,6 +52,7 @@ pub const paragraph = @import("layout/inline.zig");
 pub const path = @import("path.zig");
 pub const position = @import("layout/position.zig");
 pub const scene = @import("scene.zig");
+pub const scroll = @import("scroll.zig");
 pub const scrollbar = @import("scrollbar.zig");
 pub const selection = @import("selection.zig");
 pub const software = @import("software/root.zig");

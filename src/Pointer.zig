@@ -63,6 +63,7 @@ const input = @import("input.zig");
 const style = @import("style.zig");
 const view = @import("view.zig");
 const looks = @import("looks.zig");
+const scrolling = @import("scroll.zig");
 const selection = @import("selection.zig");
 const Tape = @import("Tape.zig");
 const Core = @import("Window.zig");
@@ -572,8 +573,10 @@ fn pressText(core: *Core, at: Point) Allocator.Error!void {
 /// that takes it, from the one on top that asks for scrolling out to the
 /// window. A scroll container takes an axis it can still move along in the
 /// direction of the scroll, and moves its children by all of it, as far as
-/// they reach. An element that is `scrollable` takes whatever is left, in
-/// an event pass, and nothing past it takes anything.
+/// they reach. A container that cannot move along an axis passes it on,
+/// unless its `overscroll-behavior` keeps it (css-overscroll-behavior-1
+/// §3). An element that is `scrollable` takes whatever is left, in an
+/// event pass, and nothing past it takes anything.
 pub fn scroll(core: *Core, at: Point, delta: Point) Allocator.Error!void {
     try place(core, at);
     const top = hit.find(core, at, .{ .scrollable = true, .scrolls = true }) orelse return;
@@ -603,7 +606,63 @@ pub fn scroll(core: *Core, at: Point, delta: Point) Allocator.Error!void {
             break;
         }
         if (rest.x == 0 and rest.y == 0) break;
+        // What is left is what a container at its end could not take. The
+        // question comes here, after the scroll that moved its container
+        // has left the walk, so that such a scroll pays nothing for it.
+        if (flags.scrolls) {
+            const kept = scrolling.keptBy(core, each);
+            if (kept.x) rest.x = 0;
+            if (kept.y) rest.y = 0;
+        }
     }
+    const target = reader orelse return;
+    if (rest.x == 0 and rest.y == 0) return;
+    try event_pass.run(core, target.view, .{ .scroll = .{ .target = hit.keyOf(core, target), .delta = rest } });
+}
+
+/// As `scroll`, for a scroll that tells what scrolled. `chain` hears which
+/// container took each axis. When `chain` is a probe, the walk scrolls
+/// nothing and tells no body: it only finds where a scroll that way would
+/// go. The walk is written out a second time, since one that `scroll`
+/// shared cost a frame of the benchmark's scroll scenes ten instructions
+/// in `Window.dispatch`, as `bench/compare.py` counted them.
+pub fn scrollChained(core: *Core, at: Point, delta: Point, chain: *scrolling.Chain) Allocator.Error!void {
+    const is_probe = chain.is_probe;
+    if (!is_probe) try place(core, at);
+    const top = hit.find(core, at, .{ .scrollable = true, .scrolls = true }) orelse return;
+    var rest = delta;
+    var reader: ?hit.Hit = null;
+    var ancestors: hit.Ancestors = .init(core, top);
+    while (ancestors.next()) |each| {
+        const tape = &core.views.items(.tape)[each.view];
+        const flags = tape.targets.items[each.target].flags;
+        if (flags.scrolls) {
+            const clip = tape.clipOf(tape.targets.items[each.target].node).?;
+            const entry = tape.clips.items[clip];
+            var offset = entry.offset;
+            if (rest.x != 0) {
+                if (entry.clamp(.{ .x = offset.x + rest.x, .y = offset.y }).x != offset.x) {
+                    offset.x += rest.x;
+                    rest.x = 0;
+                    chain.x = .{ .view = each.view, .clip = clip };
+                } else if (scrolling.contains(core, entry.key).x) rest.x = 0;
+            }
+            if (rest.y != 0) {
+                if (entry.clamp(.{ .x = offset.x, .y = offset.y + rest.y }).y != offset.y) {
+                    offset.y += rest.y;
+                    rest.y = 0;
+                    chain.y = .{ .view = each.view, .clip = clip };
+                } else if (scrolling.contains(core, entry.key).y) rest.y = 0;
+            }
+            if (!is_probe) _ = core.scrollTo(each.view, clip, offset);
+        }
+        if (flags.scrollable) {
+            reader = each;
+            break;
+        }
+        if (rest.x == 0 and rest.y == 0) break;
+    }
+    if (is_probe) return;
     const target = reader orelse return;
     if (rest.x == 0 and rest.y == 0) return;
     try event_pass.run(core, target.view, .{ .scroll = .{ .target = hit.keyOf(core, target), .delta = rest } });

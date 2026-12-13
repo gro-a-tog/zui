@@ -110,6 +110,10 @@ pub fn deinit(holes: *Holes, gpa: Allocator) void {
 /// Whether a value of kind `tag` may be built by `fill`: one that holds no
 /// pointer, or the images of layers.
 pub fn isFillable(comptime tag: std.meta.Tag(Style.Value)) bool {
+    // A switch over every kind of value asks this of each within one
+    // function, whose quota of 1,000 ran out once the kinds of scrolling
+    // joined them.
+    @setEvalBranchQuota(10_000);
     return tag == .images or !holdsPointer(@FieldType(Style.Value, @tagName(tag)));
 }
 
