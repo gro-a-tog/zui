@@ -17,13 +17,15 @@
 //!   the place a `read` returned and when that sound reaches the speaker,
 //!   on `Io.Clock.awake`.
 //!
-//! Two threads of PipeWire's run while an output lives. The loop's thread
-//! speaks to the daemon. The data thread calls `process` once for each
-//! cycle of the graph while the output plays: it reads the source into
-//! the stream's buffer, fills what the source did not give with silence,
-//! and says when the first of it is heard, which is now plus what the
-//! stream holds and the graph's delay. An output that is silent asks for
-//! nothing, and both threads sleep.
+//! Three threads of PipeWire's live while an output lives. The loop's
+//! thread speaks to the daemon. The data thread calls `process` once for
+//! each cycle of the graph while the output plays: it reads the source
+//! into the stream's buffer, fills what the source did not give with
+//! silence, and says when the first of it is heard, which is now plus
+//! what the stream holds and the graph's delay. The third is the thread
+//! of the module that asks the system for the data thread's priority,
+//! and sleeps once it has. An output that is silent asks for nothing,
+//! and all three sleep.
 //!
 //! An output is made with `create` and freed with `destroy`, as
 //! `std.heap.ArenaAllocator` and `std.Thread.Pool` name what allocates
