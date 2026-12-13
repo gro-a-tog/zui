@@ -105,6 +105,11 @@ On 2026-12-13 the owner decided three things about video and started the next wa
 - A benchmark built with `-Dvideo` links libc and is held to a baseline of its own, `bench/baseline-video.zon`.
 - A program lives past its last window, quits, takes a link, shows notifications and keeps secrets (lane app-life, `.audit/swarm/app-life.md`), and a flick coasts, a scroll glides and a scroller snaps (lane kinetic-scroll, `.audit/swarm/kinetic-scroll.md`).
 
+Later that day those three lanes landed, the owner watched `examples/video.zig` play a file with its sound, and decided three more things about the player:
+- A video at another rate than its file's plays its sound, at the pitch the sound has (lane sound-rate, `.audit/swarm/sound-rate.md`). The stretch is FFmpeg's filter `atempo`, which `gro/ffmpeg` already builds. The lander wrapped it as `Tempo` in `gro/zig-ffmpeg` and pushed it as `2478d0b` on the owner's word.
+- The video player is stylable. zui gains the controls of a player, which a program declares in one call: play and pause, a seek bar with the time, volume and mute, and speed. Each part is an element a sheet selects, with a plain default look, over a slider that any program can use (lane video-controls, `.audit/swarm/video-controls.md`). The owner chose this over leaving the controls to each program.
+- Lane video-sound's patch of translate-c goes onto the fork. The lander pushed it to `gro/translate-c` as `bf82460` with a test. zui's pin stays at `3e64aa2` until the other fault of PipeWire's headers has a patch, as `.audit/patches/translate-c.md` says.
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |
