@@ -1,0 +1,36 @@
+/* The second sheet of examples/player.zig, which looks nothing like the
+   first with no Zig changed: the picture stands in a black frame, and the
+   controls float over its foot as a pale pill that shows while the video
+   is paused, while the pointer is over the player and while the focus is
+   in it, and fades out otherwise by a transition that runs no app code.
+   The time stands first, the seek bar is a thick square bar with a needle
+   for a thumb, and the buttons are dark rounds. */
+
+.page { box-sizing: border-box; padding: 40px; background-color: #000000; }
+
+.video-player { position: relative; width: 100%; height: 100%; background-color: #000000; }
+.video-picture { width: 100%; height: 100%; }
+.video-controls { position: absolute; right: 28px; bottom: 22px; left: 28px; display: flex; flex-direction: row; align-items: center; gap: 14px; box-sizing: border-box; height: 60px; padding: 0 12px; border-radius: 30px; background-color: rgba(246, 240, 228, 0.94); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5); color: #2a2620; font-size: 16px; opacity: 0; transition: opacity 250ms ease-out; }
+.video-player:hover .video-controls, .video-player:focus-within .video-controls, .video-controls:state(paused), .video-controls:state(ended) { opacity: 1; }
+
+.video-play, .video-mute { display: flex; flex-direction: row; flex-shrink: 0; align-items: center; justify-content: center; box-sizing: border-box; width: 40px; height: 40px; border: 3px solid transparent; border-radius: 20px; background-color: #2a2620; color: #f6f0e4; font-size: 22px; cursor: pointer; }
+.video-play:hover, .video-mute:hover { background-color: #4a4338; }
+.video-play:active, .video-mute:active { background-color: #000000; }
+.video-play:focus-visible, .video-mute:focus-visible, .video-speed:focus-visible { border-color: #c2410c; }
+.video-mute:disabled { background-color: #b8b0a0; cursor: default; }
+.video-controls:state(muted) .video-mute { background-color: #c2410c; }
+.video-speed { display: flex; flex-direction: row; flex-shrink: 0; align-items: center; justify-content: center; box-sizing: border-box; min-width: 58px; height: 32px; border: 3px solid #2a2620; border-radius: 6px; font-size: 14px; cursor: pointer; }
+.video-speed:hover { background-color: #e4dccb; }
+
+.video-time { order: -1; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; margin-left: 10px; color: #6b6355; }
+.video-place { color: #2a2620; }
+
+.slider { display: flex; flex-direction: row; align-items: center; box-sizing: border-box; height: 34px; border: 3px solid transparent; cursor: pointer; }
+.slider:focus-visible { border-color: #c2410c; }
+.slider-track { align-items: center; width: 100%; height: 12px; background-color: #cfc6b3; }
+.slider-fill { height: 100%; background-color: #2a2620; }
+.slider-thumb { flex-shrink: 0; width: 4px; height: 26px; margin: -7px -2px; background-color: #c2410c; }
+.slider:state(dragging) .slider-thumb { background-color: #2a2620; }
+.slider:disabled .slider-fill, .slider:disabled .slider-thumb { background-color: #b8b0a0; }
+.video-seek { flex: 1 1 0; min-width: 60px; }
+.video-volume { flex-shrink: 0; width: 70px; }
