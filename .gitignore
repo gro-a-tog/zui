@@ -4,3 +4,4 @@ zig-out/
 target/
 .verify/
 /tests/wpt/upstream/
+__pycache__/
