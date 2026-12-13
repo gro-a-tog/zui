@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Upright sliders under zui's own look. A plain element has no custom
+   state for `:state(vertical)` to read, so the page says with a class
+   what zui's look says with the state, and the reference turns its track
+   by hand as zui turns a slider's. */
+@layer zui {
+  .slider { display: flex; flex-direction: row; align-items: center; justify-content: center; box-sizing: border-box; width: 160px; height: 22px; padding: 0 7px; border: 2px solid transparent; border-radius: 6px; cursor: pointer; }
+  .slider:state(vertical) { width: 22px; height: 160px; padding: 7px 0; }
+  .slider:focus-visible { border-color: #2563eb; }
+  .slider:disabled { cursor: default; }
+  .slider-track { align-items: center; width: 100%; height: 4px; border-radius: 2px; background-color: #d4d4d8; }
+  .slider:state(vertical) .slider-track { width: 4px; height: 100%; }
+  .slider-fill { height: 100%; border-radius: 2px; background-color: #2563eb; }
+  .slider:state(vertical) .slider-fill { width: 100%; }
+  .slider:disabled .slider-fill { background-color: #a1a1aa; }
+  .slider-thumb { box-sizing: border-box; flex-shrink: 0; width: 14px; height: 14px; margin: -5px -7px; border: 1px solid #a1a1aa; border-radius: 7px; background-color: #ffffff; }
+  .slider:state(vertical) .slider-thumb { margin: -7px -5px; }
+  .slider-thumb:hover { border-color: #52525b; }
+  .slider:state(dragging) .slider-thumb { border-color: #2563eb; }
+  .slider:disabled .slider-thumb { background-color: #f4f4f5; }
+}
+.page { flex-direction: row; padding: 20px; gap: 30px; }
+.upright { width: 22px; height: 160px; padding: 7px 0; }
+.upright .slider-track { width: 4px; height: 100%; }
+.upright .slider-fill { width: 100%; }
+.upright .slider-thumb { margin: -7px -5px; }
+</style>
+<div class="page">
+  <div class="slider upright"><div class="slider-track" style="flex-direction: column-reverse"><div class="slider-fill" style="height: 0%"></div><div class="slider-thumb"></div></div></div>
+  <div class="slider upright"><div class="slider-track" style="flex-direction: column-reverse"><div class="slider-fill" style="height: 50%"></div><div class="slider-thumb"></div></div></div>
+  <div class="slider upright"><div class="slider-track" style="flex-direction: column-reverse"><div class="slider-fill" style="height: 100%"></div><div class="slider-thumb"></div></div></div>
+</div>
