@@ -24,6 +24,15 @@
 //! `--software` decodes on the processor also where the GPU could,
 //! `--play` starts playing at once, and `--loop` starts looping.
 //!
+//! `--sound` plays the file's sound through PipeWire, and the pictures
+//! then follow the sound. The window gains a second row of buttons that
+//! mute the sound and make it quieter or louder, the line says how loud
+//! the sound is, or why nothing plays it, and each run of the body also
+//! logs which picture shows. When the window closes the example logs how
+//! often the output found less sound than it asked for. Without the flag
+//! the example decodes no sound and reaches no sound daemon, so that
+//! nothing plays where nobody asked for it.
+//!
 //! Run it from the repository's root, since it names its sample by the
 //! path from there.
 
@@ -41,6 +50,7 @@ pub fn main(init: std.process.Init) !void {
     var decodes_on_gpu = true;
     var plays = false;
     var loops = false;
+    var sounds = false;
     for (args[1..]) |arg| {
         if (std.mem.eql(u8, arg, "--software")) {
             decodes_on_gpu = false;
@@ -48,8 +58,10 @@ pub fn main(init: std.process.Init) !void {
             plays = true;
         } else if (std.mem.eql(u8, arg, "--loop")) {
             loops = true;
+        } else if (std.mem.eql(u8, arg, "--sound")) {
+            sounds = true;
         } else if (std.mem.startsWith(u8, arg, "--") or path != null) {
-            std.process.fatal("usage: {s} [--software] [--play] [--loop] [file]", .{args[0]});
+            std.process.fatal("usage: {s} [--software] [--play] [--loop] [--sound] [file]", .{args[0]});
         } else {
             path = arg;
         }
@@ -59,8 +71,27 @@ pub fn main(init: std.process.Init) !void {
     // After the player, whose decoder works on the device of the app's
     // renderer.
     defer app.deinit();
-    const player = try open(init.gpa, init.io, path, decodes_on_gpu);
+    const player = try open(init.gpa, init.io, path, decodes_on_gpu, sounds);
     defer player.destroy();
+    defer if (player.sound) |sound| {
+        const stats = player.stats;
+        std.log.info("sound: {d} reads found too little, {d} moments never read, {s}", .{
+            sound.starved,
+            sound.dropped,
+            if (player.soundFailed() == null) "an output played it" else "nothing played it",
+        });
+        std.log.info("sound: the output took {d} us to make; the pictures waited {d} us for the sound over {d} starts; {d} words moved the clock by {d} us in all and {d} us at most; {d} pictures showed {d} us after their time in all and {d} us at most", .{
+            stats.opening.toMicroseconds(),
+            stats.held.toMicroseconds(),
+            stats.flows,
+            stats.words,
+            stats.moved.toMicroseconds(),
+            stats.moved_max.toMicroseconds(),
+            stats.shown,
+            stats.late.toMicroseconds(),
+            stats.late_max.toMicroseconds(),
+        });
+    };
     if (loops) player.setLooping(true);
     if (plays) player.play();
     defer std.log.info("{d} wakeups, {d} events, {d} frames, {d} bodies rendered, {d} bodies in event passes, {d} layouts; {d} pictures shown, {d} dropped, {d} stalls", .{
@@ -74,16 +105,21 @@ pub fn main(init: std.process.Init) !void {
         player.stats.dropped,
         player.stats.stalls,
     });
-    _ = try app.openWindow(Screen, .{ .player = player, .wakeups = &app.stats.wakeups }, .{ .title = "zui video", .size = .{ .w = 680, .h = 480 } });
+    _ = try app.openWindow(Screen, .{ .player = player, .wakeups = &app.stats.wakeups }, .{ .title = "zui video", .size = .{ .w = 680, .h = if (player.sound != null) 528 else 480 } });
     try app.run();
 }
 
-fn open(gpa: std.mem.Allocator, io: std.Io, path: ?[]const u8, decodes_on_gpu: bool) !*Player {
+fn open(gpa: std.mem.Allocator, io: std.Io, path: ?[]const u8, decodes_on_gpu: bool, sounds: bool) !*Player {
     if (!zui.video.has_files) {
         if (path != null) std.process.fatal("this build has no -Dvideo, so it plays no file", .{});
+        if (sounds) std.process.fatal("this build has no -Dvideo, so it plays no sound", .{});
         return Player.createMade(gpa, io, .{ .width = 320, .height = 180, .count = 250 });
     }
-    return Player.openPath(gpa, io, .cwd(), path orelse sample, .{ .decodes_on_gpu = decodes_on_gpu });
+    return Player.openPath(gpa, io, .cwd(), path orelse sample, .{
+        .decodes_on_gpu = decodes_on_gpu,
+        .sound = if (sounds) .{} else null,
+        .label = .{ .app_id = "dev.zui.video" },
+    });
 }
 
 const page: Color = .rgb(0x14161a);
@@ -109,7 +145,9 @@ const Screen = struct {
     pub fn render(self: *Screen, ui: *zui.Ui, props: Props) !void {
         const player = props.player;
         self.runs += 1;
-        if (ui.wasWoken()) self.said = "ended";
+        // The player wakes its view at the end, and when its sound finds
+        // no output.
+        if (ui.wasWoken()) self.said = if (player.state == .ended) "ended" else "lost its sound";
 
         const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(20), .gap = 12, .background = page });
         defer ui.close(root);
@@ -147,13 +185,42 @@ const Screen = struct {
                 self.said = "changed looping";
             }
         }
+        if (player.sound != null) {
+            const row = ui.open(.{ .direction = .row, .gap = 8 });
+            defer ui.close(row);
+            if (button(ui, "mute", if (player.isMuted()) "Unmute" else "Mute")) {
+                player.setMuted(!player.isMuted());
+                self.said = if (player.isMuted()) "muted" else "unmuted";
+            }
+            if (button(ui, "quieter", "Quieter")) {
+                player.setVolume(player.volume() - 0.25);
+                self.said = "made quieter";
+            }
+            if (button(ui, "louder", "Louder")) {
+                player.setVolume(player.volume() + 0.25);
+                self.said = "made louder";
+            }
+        }
         if (player.failed()) |err| {
             ui.print("the video failed: {t}", .{err}, .{ .color = ink, .size = 14 });
             return;
         }
         const place = player.position().toMilliseconds();
         std.log.info("body {d}: {s} at {d} ms, after {d} wakeups", .{ self.runs, self.said, place, props.wakeups.* });
-        ui.print("{s} at {d} ms, body {d}", .{ self.said, place, self.runs }, .{ .color = ink, .size = 14 });
+        if (player.sound == null) {
+            ui.print("{s} at {d} ms, body {d}", .{ self.said, place, self.runs }, .{ .color = ink, .size = 14 });
+            return;
+        }
+        const shown: i64 = if (player.showing()) |picture| picture.time.toMilliseconds() else -1;
+        const percent: u32 = @intFromFloat(@round(player.volume() * 100));
+        if (player.soundFailed()) |err| {
+            std.log.info("sound {d}: the picture of {d} ms shows, and nothing plays the sound: {t}", .{ self.runs, shown, err });
+            ui.print("{s} at {d} ms, body {d}, no sound: {t}", .{ self.said, place, self.runs, err }, .{ .color = ink, .size = 14 });
+            return;
+        }
+        const loudness: []const u8 = if (player.isMuted()) "muted at" else "sound at";
+        std.log.info("sound {d}: the picture of {d} ms shows, {s} {d}%", .{ self.runs, shown, loudness, percent });
+        ui.print("{s} at {d} ms, body {d}, {s} {d}%", .{ self.said, place, self.runs, loudness, percent }, .{ .color = ink, .size = 14 });
     }
 };
 

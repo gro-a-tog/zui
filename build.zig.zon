@@ -59,8 +59,8 @@
         // decode what `zui.video` plays. Only `-Dvideo` fetches them, so a
         // program that plays no video fetches and links nothing of FFmpeg.
         .ffmpeg = .{
-            .url = "git+https://github.com/gro-a-tog/zig-ffmpeg#595eaa26e6ae9d67d19caabc79ae85cb8f0a7cef",
-            .hash = "zig_ffmpeg-0.1.0-ewpkJVv6AQDNPPUCBQuaqKRoQGvEGcs3IsKOFkFrnxSM",
+            .url = "git+https://github.com/gro-a-tog/zig-ffmpeg#9f26e09cbb7d9aedd5e383f9d69b965c3140db60",
+            .hash = "zig_ffmpeg-0.1.0-ewpkJaMRAgDPs0no7OfhL7Kka2CO8yvDXZJptwRl6tH-",
             .lazy = true,
         },
     },

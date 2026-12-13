@@ -21,15 +21,15 @@
 //!
 //! A picture that the GPU decoded is in an image of this device already,
 //! which FFmpeg's decoder made and wrote: the renderer hands its device to
-//! the player (`ffi.Decoding.gpu`), and the decoder works on queues of
-//! other families than the renderer's. `place` makes a view of each plane
-//! of that image the first time a picture is in it, and the frame samples
-//! the image where it is. No byte of the picture is copied. The frame's
-//! submission waits for the decoder by the image's semaphore and signals
-//! it, so that the decoder, which may read the image again as a reference
-//! for later pictures, waits for the frame in turn. The player keeps the
-//! picture from being decoded over until the GPU has finished the frame
-//! (`Player.hold`).
+//! the player (`ffi.Decoding.gpu`) with the lock it holds on its queue,
+//! which FFmpeg takes for each submission of its own. `place` makes a view
+//! of each plane of that image the first time a picture is in it, and the
+//! frame samples the image where it is. No byte of the picture is copied.
+//! The frame's submission waits for the decoder by the image's semaphore
+//! and signals it, so that the decoder, which may read the image again as
+//! a reference for later pictures, waits for the frame in turn. The player
+//! keeps the picture from being decoded over until the GPU has finished
+//! the frame (`Player.hold`).
 //!
 //! Only a build with `-Dvideo` compiles any of this, since only it has the
 //! shaders. Without, `is_enabled` is false and each function returns at
@@ -232,6 +232,9 @@ pub const Options = struct {
     device: vk.Device,
     sampler: vk.Sampler,
     target_format: vk.Format,
+    /// The lock the renderer holds while it submits to the device's queue,
+    /// which a decoder on the device takes too. It outlives every player.
+    queue_lock: *std.Io.Mutex,
 };
 
 /// Finds each video record that an item of `drawn` draws, and lists in
@@ -249,7 +252,7 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
     video.placed += 1;
     if (!video.has_looked) {
         video.has_looked = true;
-        if (device.decoding) |*decoding| video.gpu = decoding.gpu(options.instance, device);
+        if (device.decoding) |*decoding| video.gpu = decoding.gpu(options.instance, device, options.queue_lock);
     }
     if (video.pipeline == null) video.pipeline = try .init(device, .{
         .vertex = &vertex_shader,

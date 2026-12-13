@@ -43,8 +43,8 @@ fn openSample(name: []const u8, file_options: File.Options) !*Player {
     return Player.openPath(testing.allocator, testing.io, dir, name, file_options);
 }
 
-test "an MP4, an MKV and a WebM each decode to their hundred pictures in order" {
-    for ([_][]const u8{ "clip.mp4", "clip.mkv", "clip.webm" }) |name| {
+test "an MP4, an MKV, a WebM and an MKV of HEVC each decode to their hundred pictures in order" {
+    for ([_][]const u8{ "clip.mp4", "clip.mkv", "clip.webm", "hevc.mkv" }) |name| {
         var dir = try Io.Dir.cwd().openDir(testing.io, samples_dir, .{});
         defer dir.close(testing.io);
         var file = try File.openPath(testing.allocator, testing.io, dir, name, .{});
@@ -157,6 +157,19 @@ fn readSound(sound: *Sound, heard: *std.ArrayList(f32), first: *?Io.Duration) !v
     }
 }
 
+/// How often the samples' tone rises through zero between `from` and `to`
+/// seconds of the file: 440 times a second in the first second, and 110
+/// more in each second after it, as `examples/video/make.sh` makes it.
+fn tonesBetween(from: f64, to: f64) f64 {
+    var rises: f64 = 0;
+    for (0..4) |second| {
+        const start: f64 = @floatFromInt(second);
+        const span = @min(to, start + 1) - @max(from, start);
+        if (span > 0) rises += span * (440 + 110 * start);
+    }
+    return rises;
+}
+
 /// How often the left channel of `samples` rises through zero.
 fn risesOf(samples: []const f32, channels: usize) usize {
     var rises: usize = 0;
@@ -167,11 +180,11 @@ fn risesOf(samples: []const f32, channels: usize) usize {
     return rises;
 }
 
-test "a file's sound comes out as its tone, resampled, in order and as far as its pictures" {
+test "a file's sound comes out as its tones, resampled, in order and as far as its pictures" {
     const io = testing.io;
     const gpa = testing.allocator;
     const format: Sound.Format = .{ .sample_rate = 44_100, .channel_count = 2 };
-    for ([_][]const u8{ "clip.mp4", "clip.mkv", "clip.webm" }) |name| {
+    for ([_][]const u8{ "clip.mp4", "clip.mkv", "clip.webm", "hevc.mkv" }) |name| {
         var dir = try Io.Dir.cwd().openDir(io, samples_dir, .{});
         defer dir.close(io);
         var file = try File.openPath(gpa, io, dir, name, .{ .sound = format });
@@ -199,9 +212,12 @@ test "a file's sound comes out as its tone, resampled, in order and as far as it
         try testing.expectApproxEqAbs(0.0, @as(f64, @floatFromInt(first.?.toMilliseconds())), 30);
         const moments = heard.items.len / format.channel_count;
         const seconds = @as(f64, @floatFromInt(moments)) / @as(f64, @floatFromInt(format.sample_rate));
-        // The file's tone of 440 Hz, the same in both channels.
+        // The tone of each second of the file, the same in both channels.
+        // A codec smears the step from one tone to the next over a wave
+        // or two.
         const rises: f64 = @floatFromInt(risesOf(heard.items, format.channel_count));
-        try testing.expectApproxEqAbs(440.0 * seconds, rises, 3);
+        const starts = @as(f64, @floatFromInt(first.?.nanoseconds)) / std.time.ns_per_s;
+        try testing.expectApproxEqAbs(tonesBetween(starts, starts + seconds), rises, 6);
         var loudest: f32 = 0;
         for (0..moments) |moment| {
             try testing.expectEqual(heard.items[moment * 2], heard.items[moment * 2 + 1]);
@@ -223,8 +239,21 @@ test "a file's sound comes out as its tone, resampled, in order and as far as it
         try testing.expect(late >= 0 and late <= 30 * std.time.ns_per_ms);
         const rest = @as(f64, @floatFromInt(heard.items.len / format.channel_count)) / @as(f64, @floatFromInt(format.sample_rate));
         try testing.expectApproxEqAbs(1.0, rest, 0.06);
+        // The tone of the fourth second.
+        try testing.expectApproxEqAbs(770.0 * rest, @as(f64, @floatFromInt(risesOf(heard.items, format.channel_count))), 6);
         try testing.expectEqual(0, sound.dropped);
     }
+}
+
+test "a file's sound is titled with the file's name unless its label says a title" {
+    const named = try openSample("clip.mkv", .{ .sound = .{}, .label = .{ .app_id = "dev.zui.test" } });
+    defer named.destroy();
+    try testing.expectEqualStrings("clip.mkv", named.sound.?.label.title.?);
+    try testing.expectEqualStrings("dev.zui.test", named.sound.?.label.app_id.?);
+    const titled = try openSample("clip.mkv", .{ .sound = .{}, .label = .{ .title = "A film" } });
+    defer titled.destroy();
+    try testing.expectEqualStrings("A film", titled.sound.?.label.title.?);
+    try testing.expectEqual(null, titled.sound.?.label.app_id);
 }
 
 test "a player opened with no sound format decodes no sound" {
