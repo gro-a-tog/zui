@@ -26,12 +26,20 @@
 //! player's `Sound`, and the player plays it: the first time the sound
 //! flows it makes an output, PipeWire's in a build with `-Dvideo` on
 //! Linux, and tells it of each change. Sound flows while the player plays
-//! at the file's own rate and shows the picture of its place. The output
-//! says when what it took is heard, and the player's clock follows that,
-//! so the pictures follow the sound. When the flow starts, the pictures
-//! wait for the output's first word of it, `hold_limit` at most. With no
-//! output to be had the video plays in silence by the window's clock, and
-//! `soundFailed` says why.
+//! at a rate at which sound plays and shows the picture of its place. The
+//! output says when what it took is heard, and the player's clock follows
+//! that, so the pictures follow the sound. When the flow starts, the
+//! pictures wait for the output's first word of it, `hold_limit` at most.
+//! With no output to be had the video plays in silence by the window's
+//! clock, and `soundFailed` says why.
+//!
+//! At another rate than the file's the decoding task stretches the sound
+//! on its way to the `Sound`, so that it keeps its pitch, from a quarter
+//! of the file's rate to four times it. Sound that was decoded before the
+//! rate changed plays out as it is. So while sound flows the clock runs
+//! at the rate of the sound at the speaker, which each word of the output
+//! names, and takes the rate the app set at the moment the sound does
+//! (`.audit/probes/sound-rate/README.md`).
 //!
 //! The allocator must be threadsafe, since the decoding task allocates the
 //! bytes of a slot, as `image.Store.load` asks for its loads.
@@ -65,6 +73,9 @@ info: Info,
 // What follows is the window thread's alone.
 
 clock: Clock = .{},
+/// The rate the app set. The clock runs at it, except while sound that
+/// was stretched for another rate still plays.
+pace: f32 = 1,
 state: State = .paused,
 is_looping: bool = false,
 /// The window's clock at the last `sync`.
@@ -100,6 +111,12 @@ flow: Flow = .stopped,
 /// When the pictures stop waiting for the output's first word of the
 /// sound, while `flow` is `held`.
 hold_until: Io.Timestamp = .zero,
+/// A word of the output that names another rate than the clock's, whose
+/// time has yet to come. The sound until then is at the clock's rate, so
+/// the clock takes the word's place and rate at its time, not before.
+turn: ?Sound.Heard = null,
+/// When the output last said what it heard.
+heard_at: Io.Timestamp = .zero,
 /// Why nothing plays the sound, when no output could be made or the one
 /// made was lost.
 sound_failure: ?SoundError = null,
@@ -145,6 +162,12 @@ failure: ?anyerror = null,
 decoded: u64 = 0,
 /// The window's queue of wakes, which the task posts to.
 wake: ?*Wake = null,
+/// The rate the task has the file stretch its sound for: the rate the app
+/// set where sound plays at it, and the file's own otherwise.
+stretch: f32 = 1,
+/// Whether an output takes the sound. The task then keeps sound ready
+/// that the file stretches, also while no picture is wanted of it.
+is_heard: bool = false,
 
 /// How many pictures wait decoded at most. A queue this short holds a
 /// tenth of a second of a file, which covers a frame that came late, and
@@ -166,6 +189,11 @@ pub const lag_limit: Io.Duration = .fromMilliseconds(250);
 /// the pictures go on by the window's clock, and step to the sound once
 /// the output speaks.
 pub const hold_limit: Io.Duration = .fromMilliseconds(200);
+
+/// How long the decoding task waits at most before it has a file bring
+/// its sound up to `File.sound_ahead` again, while the file stretches its
+/// sound, an output takes it, and the task waits for room for a picture.
+pub const top_up_period: Io.Duration = .fromMilliseconds(50);
 
 /// Whether zui was built with `-Dvideo`, and a player can decode a file.
 pub const has_files = options.enabled;
@@ -197,8 +225,8 @@ pub const SoundError = error{
 
 /// How a player's sound is, between it and its output.
 pub const Flow = enum {
-    /// No sound flows: the player is paused, plays at another rate than
-    /// the file's, or waits for the picture of a place it sought.
+    /// No sound flows: the player is paused, plays at a rate at which no
+    /// sound plays, or waits for the picture of a place it sought.
     stopped,
     /// Sound flows, and the pictures wait for the output's first word of
     /// it.
@@ -236,6 +264,12 @@ const NoFile = struct {
         unreachable;
     }
     pub fn seek(_: *NoFile, _: Io.Duration) error{}!void {
+        unreachable;
+    }
+    pub fn setRate(_: *NoFile, _: f32) void {
+        unreachable;
+    }
+    pub fn topUp(_: *NoFile, _: Allocator) error{}!bool {
         unreachable;
     }
     pub fn deinit(_: *NoFile, _: Allocator) void {
@@ -427,6 +461,13 @@ pub const Stats = struct {
     words: u64 = 0,
     moved: Io.Duration = .zero,
     moved_max: Io.Duration = .zero,
+    /// Times the clock took another rate from the sound, at the place
+    /// where the sound turned to it, and how far the clock was from that
+    /// place when the sound reached it, added up without its direction,
+    /// and the furthest.
+    turns: u64 = 0,
+    turned: Io.Duration = .zero,
+    turned_max: Io.Duration = .zero,
 };
 
 /// Where a window keeps a player.
@@ -577,8 +618,28 @@ pub fn seek(player: *Player, place: Io.Duration) void {
 /// Plays `seconds` of the file in each second: 1 as the file says, 2
 /// twice as fast, and 0 holds the picture while the player counts as
 /// playing.
+///
+/// The sound plays with the pictures, at the pitch it has, from a quarter
+/// of the file's rate to four times it, `Sound.min_rate` to
+/// `Sound.max_rate`. Under a quarter and over four the video plays in
+/// silence, and so at zero.
+///
+/// `rate` says the new rate at once. Sound that is already decoded plays
+/// out at the rate it was decoded for, some tenths of a second, so that
+/// the ear meets no gap and no jump, and the pictures change their rate
+/// at the moment the sound does.
 pub fn setRate(player: *Player, seconds: f32) void {
-    player.wanted_rate = @max(seconds, 0);
+    const wanted: f32 = @max(seconds, 0);
+    player.wanted_rate = wanted;
+    if (player.sound == null) return;
+    {
+        player.mutex.lockUncancelable(player.io);
+        defer player.mutex.unlock(player.io);
+        player.stretch = if (Sound.isPlayable(wanted)) wanted else 1;
+    }
+    // The task ends the stretch of the old rate now, so that the ring has
+    // the last of its sound before the output comes to it.
+    player.room.signal(player.io);
 }
 
 /// Whether the video starts again when it reaches the end, and the view
@@ -637,9 +698,9 @@ pub fn duration(player: *const Player) ?Io.Duration {
     return player.info.duration;
 }
 
-/// The rate it plays at.
+/// The rate it plays at, as `setRate` set it.
 pub fn rate(player: *const Player) f32 {
-    return player.wanted_rate orelse player.clock.rate;
+    return player.wanted_rate orelse player.pace;
 }
 
 /// Why the video stopped before its end, when its source failed.
@@ -737,26 +798,32 @@ pub fn isActive(player: *const Player) bool {
 /// `now` on the window's clock, and the sound's output with it. A player
 /// whose sound an output plays then puts the clock where the output said
 /// the sound is, so the sound is the master and the pictures follow it.
-/// Sound flows only while the player plays at the file's own rate and
-/// shows the picture of its place.
+/// Sound flows only while the player plays at a rate at which sound plays
+/// and shows the picture of its place.
 pub fn sync(player: *Player, now: Io.Timestamp) void {
     player.now = now;
+    var is_heard = false;
+    defer player.shareFlow(is_heard);
     if (player.wanted_place) |place| {
         player.clock.set(place, now);
         player.wanted_place = null;
     }
     if (player.wanted_rate) |wanted| {
-        player.clock.setRate(wanted, now);
+        player.pace = wanted;
         player.wanted_rate = null;
     }
     const plays = player.state == .playing;
-    const sound = player.sound orelse return player.run(plays, now);
-    const is_wanted = plays and !player.awaits_picture and player.clock.rate == 1;
+    const sound = player.sound orelse {
+        player.keepPace(now);
+        return player.run(plays, now);
+    };
+    const is_wanted = plays and !player.awaits_picture and Sound.isPlayable(player.pace);
     if (!has_output) {
         // An output of the app's reads the sound.
         player.run(plays, now);
-        const heard = sound.sync(player.io, is_wanted) orelse return;
-        if (is_wanted) player.clock.follow(heard.place, heard.at, now);
+        const heard = sound.sync(player.io, is_wanted);
+        if (is_wanted) player.hear(heard, now) else player.keepPace(now);
+        is_heard = is_wanted;
         return;
     }
     if (player.output) |output| {
@@ -772,8 +839,15 @@ pub fn sync(player: *Player, now: Io.Timestamp) void {
         // to play or to seek.
         .ending => if (is_wanted) player.startFlow(sound, now) else if (player.state != .ended) player.stopFlow(sound),
     }
+    is_heard = switch (player.flow) {
+        .held, .flowing, .ending => true,
+        .stopped, .unheard => false,
+    };
     switch (player.flow) {
-        .stopped, .unheard, .ending => player.run(plays, now),
+        .stopped, .unheard, .ending => {
+            player.keepPace(now);
+            player.run(plays, now);
+        },
         .held => {
             const heard = sound.sync(player.io, true);
             if (heard == null and now.nanoseconds < player.hold_until.nanoseconds) {
@@ -783,19 +857,94 @@ pub fn sync(player: *Player, now: Io.Timestamp) void {
             player.flow = .flowing;
             player.stats.held.nanoseconds += hold_limit.nanoseconds - now.durationTo(player.hold_until).nanoseconds;
             player.clock.start(now);
-            if (heard) |word| player.clock.follow(word.place, word.at, now);
+            player.heard_at = now;
+            // The first word says where the sound is and how fast it
+            // goes: sound decoded before the rate last changed comes
+            // first.
+            if (heard) |word| player.clock.turn(word.place, word.at, word.rate, now);
         },
         .flowing => {
             player.clock.start(now);
-            const heard = sound.sync(player.io, true) orelse return;
-            const before = player.clock.placeAt(now);
-            player.clock.follow(heard.place, heard.at, now);
-            const moved: Io.Duration = .fromNanoseconds(@intCast(@abs(player.clock.placeAt(now).nanoseconds - before.nanoseconds)));
+            player.hear(sound.sync(player.io, true), now);
+        },
+    }
+}
+
+/// Tells the decoding task whether an output takes the sound, when that
+/// changed.
+fn shareFlow(player: *Player, is_heard: bool) void {
+    // Only this thread writes it, so it reads it without the lock.
+    if (player.is_heard == is_heard) return;
+    const io = player.io;
+    {
+        player.mutex.lockUncancelable(io);
+        defer player.mutex.unlock(io);
+        player.is_heard = is_heard;
+    }
+    if (is_heard) player.room.signal(io);
+}
+
+/// Has the clock run at the rate the app set from `now` on. While no
+/// sound flows, nothing says another.
+fn keepPace(player: *Player, now: Io.Timestamp) void {
+    player.turn = null;
+    if (player.clock.rate != player.pace) player.clock.setRate(player.pace, now);
+}
+
+/// Brings the clock to what the output said of the sound it played, if it
+/// said anything since the last call, while sound flows.
+///
+/// A word at the clock's rate puts the clock where the sound is. A word at
+/// another rate is the sound's turn to that rate, and the clock takes its
+/// place and its rate when its time has come. When the output says nothing
+/// for `hold_limit` while the app wants another rate than the clock's, the
+/// file's sound has ended or failed, and the clock takes the app's rate.
+fn hear(player: *Player, heard: ?Sound.Heard, now: Io.Timestamp) void {
+    if (heard) |word| {
+        player.heard_at = now;
+        if (word.rate != player.clock.rate) {
+            // The first word of a rate names where its sound starts.
+            if (player.turn == null or player.turn.?.rate != word.rate) player.turn = word;
+        } else if (player.turn == null) {
+            const moved = player.moveClock(word, now);
             player.stats.words += 1;
             player.stats.moved.nanoseconds += moved.nanoseconds;
             if (moved.nanoseconds > player.stats.moved_max.nanoseconds) player.stats.moved_max = moved;
-        },
+        }
     }
+    if (player.turn) |turn| {
+        if (now.nanoseconds < turn.at.nanoseconds) return;
+        player.turn = null;
+        // How far the clock was from the sound when the sound turned. It
+        // has run at the old rate since, which is no fault of either.
+        const before = player.clock.placeAt(turn.at);
+        const moved: Io.Duration = .fromNanoseconds(@intCast(@abs(turn.place.nanoseconds - before.nanoseconds)));
+        player.clock.turn(turn.place, turn.at, turn.rate, now);
+        player.stats.turns += 1;
+        player.stats.turned.nanoseconds += moved.nanoseconds;
+        if (moved.nanoseconds > player.stats.turned_max.nanoseconds) player.stats.turned_max = moved;
+        return;
+    }
+    if (player.clock.rate != player.pace and player.heard_at.durationTo(now).nanoseconds >= hold_limit.nanoseconds) {
+        player.clock.setRate(player.pace, now);
+    }
+}
+
+/// Puts the clock where `word` says the sound is at `now`, at the word's
+/// rate, and returns how far that moved it.
+fn moveClock(player: *Player, word: Sound.Heard, now: Io.Timestamp) Io.Duration {
+    const before = player.clock.placeAt(now);
+    player.clock.turn(word.place, word.at, word.rate, now);
+    return .fromNanoseconds(@intCast(@abs(player.clock.placeAt(now).nanoseconds - before.nanoseconds)));
+}
+
+/// When the clock next takes another rate, when that is known: at the
+/// time of a turn, or when the output has said nothing for `hold_limit`
+/// while the app wants another rate than the clock's.
+fn turnDue(player: *const Player) ?Io.Timestamp {
+    if (player.turn) |turn| return turn.at;
+    if (player.clock.rate != player.pace) return player.heard_at.addDuration(hold_limit);
+    return null;
 }
 
 /// Has the clock run or stand at `now`.
@@ -822,8 +971,10 @@ fn startFlow(player: *Player, sound: *Sound, now: Io.Timestamp) void {
         break :made output;
     };
     const waker: ?Sound.Waker = if (player.wake) |wake| .{ .wake = wake, .token = Table.token } else null;
+    // Should the output say nothing, the pictures go at the app's rate.
+    player.keepPace(now);
     // Sound that does not follow what the output took last, after a seek
-    // or a while at another rate, leaves nothing of the old in the output.
+    // or a while in silence, leaves nothing of the old in the output.
     if (!sound.startAt(player.io, player.clock.placeAt(now), waker)) output.flush();
     output.set(.playing);
     player.flow = .held;
@@ -837,6 +988,7 @@ fn stopFlow(player: *Player, sound: *Sound) void {
     _ = sound.sync(player.io, false);
     if (player.output) |output| output.set(.silent);
     player.flow = .stopped;
+    player.turn = null;
 }
 
 /// Closes an output whose daemon went away, and plays on in silence.
@@ -940,7 +1092,13 @@ pub fn nextDue(player: *Player, now: Io.Timestamp) ?Io.Timestamp {
         player.is_starved = true;
         return null;
     };
-    const due = player.clock.timeOf(place) orelse return null;
+    // A clock that is about to take another rate is asked again then.
+    const turns = player.turnDue();
+    const shows = player.clock.timeOf(place);
+    const due = if (shows != null and turns != null)
+        (if (turns.?.nanoseconds < shows.?.nanoseconds) turns.? else shows.?)
+    else
+        shows orelse turns orelse return null;
     return if (due.nanoseconds > now.nanoseconds) due else null;
 }
 
@@ -1017,10 +1175,27 @@ fn decode(player: *Player) Io.Cancelable!void {
     // sought, and is dropped.
     var skip_to: Io.Duration = .zero;
     var stamp: u64 = 0;
+    // The rate the source stretches its sound for.
+    var stretch: f32 = 1;
+    // Whether the source may have sound left that it stretches as its
+    // `Sound` empties.
+    var has_sound_left = false;
     while (true) {
         try player.mutex.lock(io);
-        while (player.sought == null and (player.is_drained or player.queue_count == queue_len or player.freeSlot() == null)) {
-            player.room.wait(io, &player.mutex) catch |err| {
+        var tops_up = false;
+        while (player.sought == null and player.stretch == stretch and (player.is_drained or player.queue_count == queue_len or player.freeSlot() == null)) {
+            if (has_sound_left and player.is_heard) {
+                player.room.waitTimeout(io, &player.mutex, .{ .duration = .{ .raw = top_up_period, .clock = .awake } }) catch |err| switch (err) {
+                    error.Timeout => {
+                        tops_up = true;
+                        break;
+                    },
+                    error.Canceled => {
+                        player.mutex.unlock(io);
+                        return error.Canceled;
+                    },
+                };
+            } else player.room.wait(io, &player.mutex) catch |err| {
                 player.mutex.unlock(io);
                 return err;
             };
@@ -1042,6 +1217,25 @@ fn decode(player: *Player) Io.Cancelable!void {
                 .file => |*file| file.seek(place) catch |err| return player.fail(null, err),
             }
             skip_to = place;
+            has_sound_left = stretch != 1;
+            continue;
+        }
+        if (player.stretch != stretch) {
+            stretch = player.stretch;
+            player.mutex.unlock(io);
+            switch (player.source) {
+                .made => {},
+                .file => |*file| file.setRate(stretch),
+            }
+            has_sound_left = stretch != 1;
+            continue;
+        }
+        if (tops_up) {
+            player.mutex.unlock(io);
+            has_sound_left = switch (player.source) {
+                .made => false,
+                .file => |*file| file.topUp(gpa) catch |err| return player.fail(null, err),
+            };
             continue;
         }
         const index = player.freeSlot().?;
@@ -1056,6 +1250,7 @@ fn decode(player: *Player) Io.Cancelable!void {
             .made => |*made| made.next(gpa, &slot.picture, player.target.format),
             .file => |*file| file.next(gpa, &slot.picture, player.target),
         } catch |err| return player.fail(index, err);
+        has_sound_left = stretch != 1;
 
         var wakes = false;
         {
@@ -1458,19 +1653,291 @@ test "a player gives its output sound while it plays, none while it is paused, a
     _ = player.step(at(550));
     try testing.expectEqual(1015, player.position().toMilliseconds());
 
-    // At another rate than the file's the sound stops, and at the file's
-    // rate again it starts where the pictures have gone to.
-    player.setRate(2);
+    // At a rate at which no sound plays the sound stops and the pictures
+    // go by the window's clock, and at the file's rate again the sound
+    // starts where the pictures have gone to.
+    player.setRate(8);
     player.waitQueued(queue_len);
     try testing.expect(player.nextDue(at(560)) != null);
     try testing.expectEqual(.silent, output.mode);
     try testing.expectEqual(0, sound.read(io, &out).moments);
+    try testing.expectEqual(1025, player.position().toMilliseconds());
     player.setRate(1);
     _ = player.nextDue(at(600));
     try testing.expectEqual(.playing, output.mode);
     try testing.expectEqual(2, output.flushes);
     taken = sound.read(io, &out);
-    try testing.expectEqual(1105, taken.place.toMilliseconds());
+    try testing.expectEqual(1345, taken.place.toMilliseconds());
+}
+
+/// Half a second of a one-channel sound at 1000 moments a second that was
+/// stretched to play at the rate `stretch`, each sample the place in the
+/// file, in milliseconds, that its moment stands for.
+fn stretchedPlaces(from: f32, stretch: f32) [500]f32 {
+    var samples: [500]f32 = undefined;
+    for (&samples, 0..) |*sample, moment| sample.* = from + @as(f32, @floatFromInt(moment)) * stretch;
+    return samples;
+}
+
+test "a player's sound flows at twice and at half the file's rate, and its clock follows the sound at that rate" {
+    const io = testing.io;
+    for ([_]f32{ 2, 0.5 }) |pace| {
+        const player = try createMade(testing.allocator, io, .{ .width = 4, .height = 2, .count = 50 });
+        defer player.destroy();
+        const sound = try Sound.create(testing.allocator, .{ .sample_rate = 1000, .channel_count = 1 }, .{});
+        defer sound.destroy(testing.allocator);
+        player.sound = sound;
+        player.setRate(pace);
+        try testing.expectEqual(pace, player.rate());
+        player.begin(.{});
+        player.play();
+        player.waitQueued(1);
+        try testing.expect(player.step(at(0)));
+        _ = player.nextDue(at(0));
+        const output = player.output.?;
+        try testing.expectEqual(.playing, output.mode);
+        try testing.expectEqual(.held, player.flow);
+
+        // The decoder wrote half a second of sound, stretched for the
+        // rate. The output took a tenth of a second of it, which stands
+        // for a tenth of a second of the file times the rate, and says
+        // that the speaker plays its start at 60 ms.
+        sound.writeStretched(io, .zero, pace, &stretchedPlaces(0, pace));
+        var out: [100]f32 = undefined;
+        var taken = sound.read(io, &out);
+        try testing.expectEqual(100, taken.moments);
+        try testing.expectEqual(Io.Duration.zero, taken.place);
+        try testing.expectEqual(50 * pace, out[50]);
+        sound.noteHeard(io, taken.serial, taken.place, at(60));
+
+        // At 100 ms the sound has played for 40 ms, and the file is that
+        // times the rate on. So is the picture.
+        player.waitQueued(queue_len);
+        _ = player.step(at(100));
+        try testing.expectEqual(.flowing, player.flow);
+        try testing.expectEqual(pace, player.clock.rate);
+        try testing.expectEqual(@as(i64, @intFromFloat(40 * pace)), player.position().toMilliseconds());
+        try testing.expectEqual(@as(i64, if (pace == 2) 80 else 0), player.showing().?.time.toMilliseconds());
+
+        // The next read starts at the place in the file where the first
+        // ended, and a word of it moves the clock at the rate too.
+        taken = sound.read(io, &out);
+        try testing.expectEqual(@as(i64, @intFromFloat(100 * pace)), taken.place.toMilliseconds());
+        try testing.expectEqual(100 * pace, out[0]);
+        sound.noteHeard(io, taken.serial, taken.place, at(165));
+        player.waitQueued(queue_len);
+        _ = player.step(at(170));
+        try testing.expectEqual(@as(i64, @intFromFloat(105 * pace)), player.position().toMilliseconds());
+        try testing.expectEqual(0, output.flushes);
+        try testing.expectEqual(0, player.stats.turns);
+    }
+}
+
+test "a rate set while a player plays is heard and seen once the sound decoded before it has played" {
+    const io = testing.io;
+    const player = try createMade(testing.allocator, io, .{ .width = 4, .height = 2, .count = 50 });
+    defer player.destroy();
+    const sound = try Sound.create(testing.allocator, .{ .sample_rate = 1000, .channel_count = 1 }, .{});
+    defer sound.destroy(testing.allocator);
+    player.sound = sound;
+    player.begin(.{});
+    player.play();
+    player.waitQueued(1);
+    try testing.expect(player.step(at(0)));
+    _ = player.nextDue(at(0));
+    const output = player.output.?;
+    // A fifth of a second of sound is decoded at the file's own rate.
+    sound.write(io, .zero, places(0)[0..200]);
+    var out: [150]f32 = undefined;
+    var taken = sound.read(io, out[0..100]);
+    sound.noteHeard(io, taken.serial, taken.place, at(10));
+    _ = player.step(at(20));
+    try testing.expectEqual(10, player.position().toMilliseconds());
+
+    // The app sets twice the rate. The player says so at once, the output
+    // plays on, and the clock keeps the rate of the sound at the speaker.
+    player.setRate(2);
+    try testing.expectEqual(2, player.rate());
+    _ = player.step(at(40));
+    try testing.expectEqual(.playing, output.mode);
+    try testing.expectEqual(1, player.clock.rate);
+    try testing.expectEqual(30, player.position().toMilliseconds());
+
+    // The decoder stretches what it decodes from then on, which follows
+    // the plain sound in the file. The output takes the rest of the plain
+    // sound and the first of the stretched in one read, and says when the
+    // start of what it took is heard: 100 ms of the file at 110 ms.
+    sound.writeStretched(io, .fromMilliseconds(200), 2, &stretchedPlaces(200, 2));
+    taken = sound.read(io, &out);
+    try testing.expectEqual(150, taken.moments);
+    try testing.expectEqual(100, taken.place.toMilliseconds());
+    try testing.expectEqualSlices(f32, &.{ 199, 200, 202 }, out[99..102]);
+    sound.noteHeard(io, taken.serial, taken.place, at(110));
+
+    // So the stretched sound starts at 210 ms. Until then the clock runs
+    // at the file's rate, with the sound.
+    player.waitQueued(queue_len);
+    _ = player.step(at(120));
+    try testing.expectEqual(1, player.clock.rate);
+    try testing.expectEqual(110, player.position().toMilliseconds());
+    player.waitQueued(queue_len);
+    _ = player.step(at(200));
+    try testing.expectEqual(190, player.position().toMilliseconds());
+    try testing.expectEqual(0, player.stats.turns);
+    // A frame is due at the turn, whatever picture is due after it.
+    try testing.expect(player.nextDue(at(200)).?.nanoseconds <= at(210).nanoseconds);
+
+    // From 210 ms on it runs twice as fast, from the place where the
+    // stretched sound starts: 200 ms of the file.
+    player.waitQueued(queue_len);
+    _ = player.step(at(220));
+    try testing.expectEqual(2, player.clock.rate);
+    try testing.expectEqual(220, player.position().toMilliseconds());
+    try testing.expectEqual(1, player.stats.turns);
+    try testing.expectEqual(Io.Duration.zero, player.stats.turned_max);
+
+    // A word of the stretched sound moves the clock as before.
+    taken = sound.read(io, out[0..100]);
+    try testing.expectEqual(300, taken.place.toMilliseconds());
+    sound.noteHeard(io, taken.serial, taken.place, at(260));
+    player.waitQueued(queue_len);
+    _ = player.step(at(270));
+    try testing.expectEqual(320, player.position().toMilliseconds());
+    // Nothing of the sound was dropped, and the output never stopped.
+    try testing.expectEqual(0, output.flushes);
+    try testing.expectEqual(.playing, output.mode);
+    try testing.expectEqual(0, sound.dropped);
+}
+
+test "a seek at another rate gives the output the sound of the place sought, stretched, and the clock goes on at the rate" {
+    const io = testing.io;
+    const player = try createMade(testing.allocator, io, .{ .width = 4, .height = 2, .count = 50 });
+    defer player.destroy();
+    const sound = try Sound.create(testing.allocator, .{ .sample_rate = 1000, .channel_count = 1 }, .{});
+    defer sound.destroy(testing.allocator);
+    player.sound = sound;
+    player.setRate(2);
+    player.begin(.{});
+    player.play();
+    player.waitQueued(1);
+    try testing.expect(player.step(at(0)));
+    _ = player.nextDue(at(0));
+    const output = player.output.?;
+    sound.writeStretched(io, .zero, 2, &stretchedPlaces(0, 2));
+    var out: [50]f32 = undefined;
+    var taken = sound.read(io, &out);
+    sound.noteHeard(io, taken.serial, taken.place, at(10));
+    _ = player.step(at(20));
+    try testing.expectEqual(20, player.position().toMilliseconds());
+
+    // The seek stops the sound until the picture of the place shows.
+    player.seek(.fromMilliseconds(1000));
+    try testing.expectEqual(0, sound.read(io, &out).moments);
+    try testing.expectEqual(null, player.nextDue(at(30)));
+    try testing.expectEqual(.silent, output.mode);
+    try testing.expectEqual(1000, player.position().toMilliseconds());
+    // The decoder starts at the key frame before the place, and the sound
+    // from before the place is left out: 10 ms of the file, which are 5
+    // moments at twice the rate.
+    sound.writeStretched(io, .fromMilliseconds(990), 2, &stretchedPlaces(990, 2));
+    player.waitQueued(1);
+    try testing.expect(player.step(at(40)));
+    try testing.expectEqual(1000, player.showing().?.time.toMilliseconds());
+    // The sound flows again from where the clock is by then, which went
+    // on at twice the rate while the picture was sought, and the output
+    // drops what it held of the place left.
+    _ = player.nextDue(at(40));
+    try testing.expectEqual(.playing, output.mode);
+    try testing.expectEqual(1, output.flushes);
+    taken = sound.read(io, &out);
+    try testing.expectEqual(1020, taken.place.toMilliseconds());
+    try testing.expectEqual(1020, out[0]);
+    sound.noteHeard(io, taken.serial, taken.place, at(45));
+    _ = player.step(at(50));
+    try testing.expectEqual(2, player.clock.rate);
+    try testing.expectEqual(1030, player.position().toMilliseconds());
+}
+
+test "a player is silent under a quarter of the file's rate and over four times it, and plays its sound at both" {
+    const io = testing.io;
+    try testing.expect(Sound.isPlayable(0.25) and Sound.isPlayable(1) and Sound.isPlayable(4));
+    try testing.expect(!Sound.isPlayable(0.2) and !Sound.isPlayable(4.5) and !Sound.isPlayable(0));
+    const player = try createMade(testing.allocator, io, .{ .width = 4, .height = 2, .count = 50 });
+    defer player.destroy();
+    const sound = try Sound.create(testing.allocator, .{ .sample_rate = 1000, .channel_count = 1 }, .{});
+    defer sound.destroy(testing.allocator);
+    player.sound = sound;
+    player.begin(.{});
+    player.play();
+    player.waitQueued(1);
+    try testing.expect(player.step(at(0)));
+    var now: i64 = 0;
+    for ([_]struct { rate: f32, sounds: bool }{
+        .{ .rate = 4, .sounds = true },
+        .{ .rate = 4.5, .sounds = false },
+        .{ .rate = 0.25, .sounds = true },
+        .{ .rate = 0.2, .sounds = false },
+        .{ .rate = 1, .sounds = true },
+        .{ .rate = 0, .sounds = false },
+    }) |case| {
+        errdefer std.debug.print("at a rate of {d}\n", .{case.rate});
+        player.setRate(case.rate);
+        now += 10;
+        _ = player.nextDue(at(now));
+        try testing.expectEqual(case.rate, player.rate());
+        try testing.expectEqual(case.sounds, player.output.?.mode == .playing);
+        try testing.expectEqual(case.sounds, player.flow == .held);
+        // In silence the clock takes the rate at once, and the pictures
+        // go by the window's clock.
+        if (!case.sounds) try testing.expectEqual(case.rate, player.clock.rate);
+        sound.writeStretched(io, player.position(), if (case.sounds) case.rate else 1, &.{ 1, 1, 1, 1 });
+        var out: [2]f32 = undefined;
+        try testing.expectEqual(@as(usize, if (case.sounds) 2 else 0), sound.read(io, &out).moments);
+    }
+    // At a rate of zero the picture holds.
+    const held = player.position();
+    _ = player.step(at(now + 500));
+    try testing.expectEqual(held, player.position());
+}
+
+test "a clock whose sound says nothing more takes the rate the app set" {
+    const io = testing.io;
+    const player = try createMade(testing.allocator, io, .{ .width = 4, .height = 2, .count = 50 });
+    defer player.destroy();
+    const sound = try Sound.create(testing.allocator, .{ .sample_rate = 1000, .channel_count = 1 }, .{});
+    defer sound.destroy(testing.allocator);
+    player.sound = sound;
+    player.begin(.{});
+    player.play();
+    player.waitQueued(1);
+    try testing.expect(player.step(at(0)));
+    _ = player.nextDue(at(0));
+    // The file's sound is a tenth of a second long, and the output has it.
+    sound.write(io, .zero, places(0)[0..100]);
+    sound.finish(io);
+    var out: [100]f32 = undefined;
+    const taken = sound.read(io, &out);
+    sound.noteHeard(io, taken.serial, taken.place, at(10));
+    _ = player.step(at(20));
+    try testing.expectEqual(.flowing, player.flow);
+
+    // No sound follows that could say the new rate. The clock waits for
+    // it as long as the pictures wait for a first word, and no longer.
+    player.setRate(2);
+    player.waitQueued(queue_len);
+    _ = player.step(at(100));
+    try testing.expectEqual(1, player.clock.rate);
+    try testing.expectEqual(90, player.position().toMilliseconds());
+    // A frame is due by then, though no picture were.
+    try testing.expect(player.nextDue(at(100)).?.nanoseconds <= at(220).nanoseconds);
+    try testing.expectEqual(at(220), player.turnDue().?);
+    player.waitQueued(queue_len);
+    _ = player.step(at(220));
+    try testing.expectEqual(2, player.clock.rate);
+    try testing.expectEqual(210, player.position().toMilliseconds());
+    player.waitQueued(queue_len);
+    _ = player.step(at(240));
+    try testing.expectEqual(250, player.position().toMilliseconds());
 }
 
 test "at its end a player lets the last of its sound out, and played again it starts the sound anew" {

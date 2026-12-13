@@ -28,6 +28,27 @@
 //! decoded, resampled to the format asked for, and written to the
 //! player's `Sound`. A file opened without decodes no sound.
 //!
+//! A player that plays faster or slower than the file says has the sound
+//! stretched to last as long as its pictures, at the pitch it has:
+//! `setRate` names the rate, and the resampled sound then goes through a
+//! `Stretch` on its way to the `Sound`. The file then keeps `sound_ahead`
+//! of playing in the `Sound` and no more, so that a rate set next is
+//! heard soon:
+//!
+//! - A stretch holds some of its sound back, and at a faster rate an
+//!   output takes the sound beside a picture in less time, so the file
+//!   reads on past the picture it decoded while the `Sound` holds less.
+//!   The packets of pictures it passes wait in `ahead`, and `next` takes
+//!   them from there.
+//! - A file may keep a second of sound in one piece, which at a quarter
+//!   of the rate plays for four, so the sound decoded waits in `waiting`
+//!   while the `Sound` holds enough, and is stretched as the `Sound`
+//!   empties. `topUp` does both, and the decoding task calls it between
+//!   the pictures too.
+//!
+//! At the file's own rate it makes no stretch, reads no packet ahead, and
+//! writes each sound as it decodes it.
+//!
 //! The file is read through `std.Io`, by an `Io.File.Reader` that FFmpeg
 //! reads and seeks through, so the reads are the decoding task's and take
 //! part in its cancelation.
@@ -43,6 +64,7 @@ const ffmpeg = @import("ffmpeg");
 const Player = @import("Player.zig");
 const QueueLock = @import("ffi/QueueLock.zig");
 const Sound = @import("Sound.zig");
+const Stretch = @import("Stretch.zig");
 const File = @This();
 
 const log = std.log.scoped(.video);
@@ -80,6 +102,15 @@ scaler: ffmpeg.Scaler = .init(.{}),
 is_shared: bool = false,
 /// Whether the file has no packet left and the decoder was told.
 is_ended: bool = false,
+/// Whether the file has no packet left to read. The decoder is told once
+/// it has had the packets of `ahead`.
+has_read_all: bool = false,
+/// The packets of pictures that the file read past for the sound after
+/// them, the oldest at `ahead_start`, each in a packet of its own. Made
+/// the first time the file reads ahead, and kept.
+ahead: []ffmpeg.Packet = &.{},
+ahead_start: usize = 0,
+ahead_count: usize = 0,
 /// Whether `next` said once that a picture came out of the GPU's decoder
 /// or out of the software one.
 has_reported: bool = false,
@@ -102,6 +133,30 @@ sound_start: ?Io.Duration = null,
 sound_moments: u64 = 0,
 /// Whether a fault in the sound was reported, which is done once.
 has_sound_fault: bool = false,
+/// The seconds of the file that play in each second, which the sound is
+/// stretched for. At 1 it is written as it is.
+rate: f32 = 1,
+/// What stretches the sound decoded since the rate last changed or the
+/// file last moved, at another rate than the file's own.
+stretch: ?Stretch = null,
+/// The samples of one read of the stretch. Made with the first stretch,
+/// and kept.
+stretched: []f32 = &.{},
+/// The place sought last. Sound from before it is left out before it is
+/// stretched, so that a stretch starts at the place.
+sound_from: Io.Duration = .zero,
+/// Sound that was decoded at another rate than the file's own and that
+/// the stretch has not had, from the sample `waiting_start` on. It grows
+/// to what the file keeps in one piece, and stays.
+waiting: std.ArrayList(f32) = .empty,
+waiting_start: usize = 0,
+/// The place in the file of the first sound that went into `waiting`
+/// since it was last empty, and how many moments the stretch has had of
+/// it since.
+waiting_origin: Io.Duration = .zero,
+waiting_gone: u64 = 0,
+/// Whether the player's `Sound` was told that the file has no more.
+is_sound_ended: bool = false,
 
 pub const Options = struct {
     /// Whether the GPU decodes the file when the renderer has a device to
@@ -228,6 +283,32 @@ pub const Gpu = struct {
 const usage_sampled = 0x4;
 const create_mutable_format = 0x8;
 
+/// How much sound the file keeps in the player's `Sound` while it has
+/// more, as the time it plays for, while its sound is stretched. An output
+/// reads a cycle of its graph ahead of the speaker, and the daemon's own
+/// queue on top of that, which is some hundredths of a second together,
+/// and the decoding task tops the sound up each `Player.top_up_period`. A rate
+/// set while this plays is heard once it has played.
+pub const sound_ahead: Io.Duration = .fromMilliseconds(200);
+
+/// How much sound waits to be stretched at most. More than that goes to
+/// the player's `Sound` whatever it holds, which then drops its oldest as
+/// it does at the file's own rate: nothing reads it, or the file keeps
+/// its sound further from its pictures than a `Sound` is long.
+const waiting_limit: Io.Duration = .fromSeconds(2);
+
+/// How many moments of the sound that waits a stretch gets at a time.
+const feed_len = 1024;
+
+/// How many packets of pictures wait at most while the file reads ahead
+/// for sound: two seconds of a file of 60 pictures a second. A file whose
+/// sound lies further behind its pictures than that plays with gaps in
+/// its sound at a rate of four.
+const ahead_len = 128;
+
+/// How many moments of sound one read of a stretch takes.
+const stretched_len = 4096;
+
 pub const OpenError = ffmpeg.Error || Allocator.Error || Io.File.OpenError || error{NoVideo};
 
 const Opened = struct {
@@ -294,6 +375,11 @@ pub fn deinit(file: *File, gpa: Allocator) void {
     if (file.sound_frame) |*frame| frame.deinit();
     if (file.sound_decoder) |*decoder| decoder.deinit();
     file.resampler.deinit();
+    if (file.stretch) |*stretch| stretch.deinit();
+    gpa.free(file.stretched);
+    file.waiting.deinit(gpa);
+    for (file.ahead) |*packet| packet.deinit();
+    gpa.free(file.ahead);
     gpa.free(file.converted);
     if (file.sound) |sound| sound.destroy(gpa);
     file.demuxer.deinit();
@@ -386,6 +472,12 @@ pub fn seek(file: *File, place: Io.Duration) ffmpeg.Error!void {
     try file.demuxer.seek(place, .{});
     file.decoder.?.flush();
     file.is_ended = false;
+    file.has_read_all = false;
+    // The packets read ahead are of the place the file left.
+    while (file.ahead_count != 0) : (file.ahead_count -= 1) {
+        file.ahead[file.ahead_start].clear();
+        file.ahead_start = (file.ahead_start + 1) % file.ahead.len;
+    }
     const sound = file.sound orelse return;
     file.sound_decoder.?.flush();
     // What the resampler held back is sound of the place the file left.
@@ -394,7 +486,129 @@ pub fn seek(file: *File, place: Io.Duration) ffmpeg.Error!void {
     file.resampler = .init(.{ .sample_rate = kept.sample_rate, .channel_count = kept.channel_count });
     file.sound_start = null;
     file.sound_moments = 0;
+    // And so is what the stretch held back. The next sound starts one
+    // anew.
+    if (file.stretch) |*stretch| stretch.deinit();
+    file.stretch = null;
+    file.waiting.clearRetainingCapacity();
+    file.waiting_start = 0;
+    file.is_sound_ended = false;
+    file.sound_from = place;
     sound.reset(file.io, place);
+}
+
+/// Stretches the sound that goes to the player's `Sound` from here on to
+/// play at `rate` seconds of the file in each second, a rate that
+/// `Sound.isPlayable` allows, or writes it as it is at a rate of 1. The
+/// sound that went there until now keeps the rate it was stretched for:
+/// what the stretch held back of it goes there now, as the last of that
+/// rate. The decoding task calls this.
+pub fn setRate(file: *File, rate: f32) void {
+    if (rate == file.rate) return;
+    file.endStretch();
+    file.rate = rate;
+    const sound = file.sound orelse return;
+    if (rate == 1 and file.waiting_start < file.waiting.items.len) {
+        sound.write(file.io, file.waitingPlace(sound), file.waiting.items[file.waiting_start..]);
+        file.waiting.clearRetainingCapacity();
+        file.waiting_start = 0;
+    }
+    file.endSound(sound);
+}
+
+/// Ends the stretch, if there is one: writes what it held back to the
+/// player's sound, and frees it. A fault leaves a gap in the sound.
+fn endStretch(file: *File) void {
+    const sound = file.sound orelse return;
+    if (file.stretch == null) return;
+    const finished = if (file.stretch.?.finish()) file.pour(sound) else |err| err;
+    finished catch |err| file.reportSoundFault(err);
+    file.stretch.?.deinit();
+    file.stretch = null;
+}
+
+/// Writes what the stretch has ready to `sound`, each read at the place
+/// the stretch counts for it.
+fn pour(file: *File, sound: *Sound) ffmpeg.Error!void {
+    const stretch = &file.stretch.?;
+    while (true) {
+        const place = stretch.place();
+        const moments = try stretch.read(file.stretched);
+        if (moments == 0) return;
+        sound.writeStretched(file.io, place, stretch.rate, file.stretched[0 .. moments * sound.format.channel_count]);
+    }
+}
+
+/// The place in the file of the first sound that waits.
+fn waitingPlace(file: *const File, sound: *const Sound) Io.Duration {
+    return .fromNanoseconds(file.waiting_origin.nanoseconds + Sound.spanOf(file.waiting_gone, 1, sound.format.sample_rate).nanoseconds);
+}
+
+/// Stretches the sound that waits and writes it to `sound`, until `sound`
+/// holds `sound_ahead` of playing and no more waits than `waiting_limit`.
+fn feed(file: *File, gpa: Allocator, sound: *Sound) NextError!void {
+    const channels: usize = sound.format.channel_count;
+    const sample_rate = sound.format.sample_rate;
+    const wanted = Sound.momentsIn(sound_ahead, 1, sample_rate, true);
+    const limit = Sound.momentsIn(waiting_limit, 1, sample_rate, true) * channels;
+    while (file.waiting_start < file.waiting.items.len) {
+        const left = file.waiting.items.len - file.waiting_start;
+        if (left <= limit and sound.bufferedLen(file.io) >= wanted) return;
+        const samples = file.waiting.items[file.waiting_start..][0..@min(left, feed_len * channels)];
+        if (file.stretch == null) {
+            if (file.stretched.len == 0) file.stretched = try gpa.alloc(f32, stretched_len * channels);
+            file.stretch = try .init(.{ .format = sound.format, .rate = file.rate, .origin = file.waitingPlace(sound) });
+        }
+        // Counted first: sound that a stretch fails on leaves a gap, and
+        // the sound after it starts a stretch at its own place.
+        file.waiting_start += samples.len;
+        file.waiting_gone += samples.len / channels;
+        try file.stretch.?.write(samples);
+        try file.pour(sound);
+    }
+    file.waiting.clearRetainingCapacity();
+    file.waiting_start = 0;
+    file.endSound(sound);
+}
+
+/// Tells `sound` that the file has no more, once that is so: the file has
+/// no packet left and no sound waits.
+fn endSound(file: *File, sound: *Sound) void {
+    if (!file.has_read_all or file.is_sound_ended or file.waiting_start < file.waiting.items.len) return;
+    file.endStretch();
+    sound.finish(file.io);
+    file.is_sound_ended = true;
+}
+
+/// Brings the player's `Sound` to `sound_ahead` of playing while the
+/// sound is stretched, from what waits and then from the file, and
+/// returns whether the file has sound left that the `Sound` has not had.
+/// `next` does this for each picture. The decoding task calls it while it
+/// waits for room for a picture, each `Player.top_up_period`, so that an
+/// output does not run dry between two pictures or after the last. A
+/// fault in the sound leaves a gap in it.
+pub fn topUp(file: *File, gpa: Allocator) NextError!bool {
+    const sound = file.sound orelse return false;
+    if (file.rate == 1) return false;
+    file.feed(gpa, sound) catch |err| try file.dropStretch(err);
+    try file.readAhead(gpa, sound);
+    return !file.is_sound_ended;
+}
+
+/// Reports a fault in the sound, unless it is one of memory, and drops a
+/// stretch, which after a fault is in no state to go on. The next sound
+/// starts one anew, at its own place.
+fn dropStretch(file: *File, err: NextError) Allocator.Error!void {
+    if (err == error.OutOfMemory) return error.OutOfMemory;
+    file.reportSoundFault(err);
+    if (file.stretch) |*stretch| stretch.deinit();
+    file.stretch = null;
+}
+
+fn reportSoundFault(file: *File, err: anyerror) void {
+    if (file.has_sound_fault) return;
+    file.has_sound_fault = true;
+    log.warn("a video's sound has a gap: {t}", .{err});
 }
 
 pub const NextError = ffmpeg.Error || Allocator.Error;
@@ -407,25 +621,32 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
     const packet = &file.packet.?;
     while (!try decoder.receive(frame)) {
         if (file.is_ended) return false;
-        while (true) {
-            if (!try file.demuxer.readPacket(packet)) {
-                try decoder.sendEnd();
-                if (file.sound) |sound| {
-                    try file.decodeSound(gpa, null);
-                    sound.finish(file.io);
-                }
-                file.is_ended = true;
-                break;
-            }
-            defer packet.clear();
-            if (packet.streamIndex() != file.stream) {
-                if (file.sound != null and packet.streamIndex() == file.sound_stream) try file.decodeSound(gpa, packet);
-                continue;
-            }
+        if (file.ahead_count != 0) {
+            // A packet that was read past for the sound after it.
+            const waiting = &file.ahead[file.ahead_start];
+            file.ahead_start = (file.ahead_start + 1) % file.ahead.len;
+            file.ahead_count -= 1;
+            defer waiting.clear();
+            try decoder.send(waiting);
+            continue;
+        }
+        if (file.has_read_all) {
+            try decoder.sendEnd();
+            file.is_ended = true;
+            continue;
+        }
+        if (!try file.demuxer.readPacket(packet)) {
+            try file.endPackets(gpa);
+            continue;
+        }
+        defer packet.clear();
+        if (packet.streamIndex() == file.stream) {
             try decoder.send(packet);
-            break;
+        } else if (file.sound != null and packet.streamIndex() == file.sound_stream) {
+            try file.decodeSound(gpa, packet);
         }
     }
+    _ = try file.topUp(gpa);
     if (!file.has_reported) {
         file.has_reported = true;
         log.info("{s} decodes on {s}: {d}x{d} {t}", .{ decoder.name(), if (frame.isHardware()) "the GPU" else "the processor", frame.width(), frame.height(), frame.pixelFormat() });
@@ -460,19 +681,52 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
     return true;
 }
 
+/// Says that the file has no packet left: decodes what the sound's
+/// decoder held back, and says that the sound has ended once none waits.
+/// The pictures' decoder is told once it has had the packets read ahead.
+fn endPackets(file: *File, gpa: Allocator) Allocator.Error!void {
+    const sound = file.sound orelse {
+        file.has_read_all = true;
+        return;
+    };
+    try file.decodeSound(gpa, null);
+    file.has_read_all = true;
+    file.endSound(sound);
+}
+
+/// Reads on in the file while `sound` holds less than `sound_ahead` of
+/// playing and no sound waits, until `ahead` is full. Sound it comes to
+/// is decoded, and packets of pictures wait in `ahead`.
+fn readAhead(file: *File, gpa: Allocator, sound: *Sound) NextError!void {
+    const wanted = Sound.momentsIn(sound_ahead, 1, sound.format.sample_rate, true);
+    while (!file.has_read_all and file.waiting.items.len == 0 and sound.bufferedLen(file.io) < wanted) {
+        if (file.ahead.len == 0) {
+            const packets = try gpa.alloc(ffmpeg.Packet, ahead_len);
+            errdefer gpa.free(packets);
+            var made: usize = 0;
+            errdefer for (packets[0..made]) |*packet| packet.deinit();
+            while (made < packets.len) : (made += 1) packets[made] = try .init();
+            file.ahead = packets;
+        }
+        if (file.ahead_count == file.ahead.len) return;
+        const packet = &file.ahead[(file.ahead_start + file.ahead_count) % file.ahead.len];
+        if (!try file.demuxer.readPacket(packet)) return file.endPackets(gpa);
+        if (packet.streamIndex() == file.stream) {
+            file.ahead_count += 1;
+            continue;
+        }
+        defer packet.clear();
+        if (packet.streamIndex() == file.sound_stream) try file.decodeSound(gpa, packet);
+    }
+}
+
 /// Decodes `packet` of the sound's stream, or what the decoder holds back
 /// at the end of the file when `packet` is null, and writes it to the
-/// player's sound in the format its output takes. A fault in the sound
-/// leaves a gap in it and the pictures go on.
+/// player's sound in the format its output takes, stretched at another
+/// rate than the file's own. A fault in the sound leaves a gap in it and
+/// the pictures go on.
 fn decodeSound(file: *File, gpa: Allocator, packet: ?*const ffmpeg.Packet) Allocator.Error!void {
-    file.writeSound(gpa, packet) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => {
-            if (file.has_sound_fault) return;
-            file.has_sound_fault = true;
-            log.warn("a video's sound has a gap: {t}", .{err});
-        },
-    };
+    file.writeSound(gpa, packet) catch |err| try file.dropStretch(err);
 }
 
 fn writeSound(file: *File, gpa: Allocator, packet: ?*const ffmpeg.Packet) NextError!void {
@@ -485,21 +739,40 @@ fn writeSound(file: *File, gpa: Allocator, packet: ?*const ffmpeg.Packet) NextEr
         const bound = file.resampler.outputBound(frame) * channels;
         if (file.converted.len < bound) file.converted = try gpa.realloc(file.converted, bound);
         const moments = try file.resampler.convert(frame, file.converted);
-        file.putSound(sound, frame.time, moments);
+        try file.putSound(gpa, sound, frame.time, moments);
     }
     if (packet != null or file.converted.len == 0) return;
     while (true) {
         const moments = try file.resampler.drain(file.converted);
         if (moments == 0) return;
-        file.putSound(sound, null, moments);
+        try file.putSound(gpa, sound, null, moments);
     }
 }
 
-fn putSound(file: *File, sound: *Sound, time: ?Io.Duration, moments: usize) void {
+/// Writes the first `moments` of `converted` to `sound` at the file's own
+/// rate. At another they wait for the stretch, which gets as much of them
+/// now as `sound` has room for.
+fn putSound(file: *File, gpa: Allocator, sound: *Sound, time: ?Io.Duration, moments: usize) NextError!void {
+    const channels = sound.format.channel_count;
     if (file.sound_start == null) file.sound_start = time orelse .zero;
-    const place: Io.Duration = .fromNanoseconds(file.sound_start.?.nanoseconds + sound.durationOf(file.sound_moments).nanoseconds);
-    sound.write(file.io, place, file.converted[0 .. moments * sound.format.channel_count]);
+    var place: Io.Duration = .fromNanoseconds(file.sound_start.?.nanoseconds + sound.durationOf(file.sound_moments).nanoseconds);
     file.sound_moments += moments;
+    var samples = file.converted[0 .. moments * channels];
+    if (file.rate == 1) return sound.write(file.io, place, samples);
+    if (place.nanoseconds < file.sound_from.nanoseconds) {
+        // Rounded up, as `Sound.write` leaves out what is before the
+        // place sought.
+        const early = Sound.momentsIn(.fromNanoseconds(file.sound_from.nanoseconds - place.nanoseconds), 1, sound.format.sample_rate, true);
+        if (early >= moments) return;
+        samples = samples[early * channels ..];
+        place = .fromNanoseconds(place.nanoseconds + sound.durationOf(early).nanoseconds);
+    }
+    if (file.waiting.items.len == 0) {
+        file.waiting_origin = place;
+        file.waiting_gone = 0;
+    }
+    try file.waiting.appendSlice(gpa, samples);
+    try file.feed(gpa, sound);
 }
 
 /// The image `frame` is in, when the GPU decoded it into one that a

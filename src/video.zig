@@ -70,4 +70,5 @@ test {
     _ = element;
     _ = @import("video/test.zig");
     if (has_files) _ = @import("video/file_test.zig");
+    if (has_files) _ = @import("video/Stretch.zig");
 }

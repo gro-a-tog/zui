@@ -16,9 +16,20 @@
 //! An output reads on a thread of its own, the one its library calls it
 //! on, and must not wait there. `read` takes a lock that the decoding
 //! task holds only while it copies samples, and returns what there is: no
-//! samples while the player is paused, plays at another rate than the
-//! file's, or has decoded no further. The output fills the rest with
+//! samples while the player is paused, plays at a rate at which no sound
+//! plays, or has decoded no further. The output fills the rest with
 //! silence.
+//!
+//! A moment of the ring lasts one moment of the output. At the file's own
+//! rate it stands for one moment of the file. A player that plays faster
+//! or slower has its sound stretched on its way here (`Stretch.zig`), and
+//! a moment of that stands for as much of the file as the rate says: two
+//! moments at twice the rate. The ring keeps its sound in runs, each the
+//! moments written at one rate with the place in the file of its first,
+//! so that every moment has its place whatever was written before it.
+//! Sound stretched for one rate and still in the ring when the rate
+//! changes plays out as it is, and what an output says it heard carries
+//! the rate of that sound, which the player's clock then takes.
 //!
 //! The player's volume is a gain that `read` multiplies each sample by,
 //! so it is the same whatever the output is, and the system's mixer keeps
@@ -53,9 +64,21 @@ mutex: Io.Mutex = .init,
 samples: []f32,
 start: usize = 0,
 len: usize = 0,
-/// The place in the file of the first moment in the ring.
+/// The runs of the sound in the ring, the oldest at `run_start`. An empty
+/// ring has none.
+runs: [max_runs]Run = undefined,
+run_start: u8 = 0,
+run_count: u8 = 0,
+/// The place in the file of the first moment in the ring, and with an
+/// empty ring the place after the last moment read.
 place: Io.Duration = .zero,
-/// The place sought, before which no sound is kept.
+/// The rate of the first moment the last read took.
+read_rate: f32 = 1,
+/// Where what the last read took went from one run into another, when it
+/// did.
+read_turn: ?Turn = null,
+/// The place sought, or the place the flow last started at when that is
+/// further on, before which no sound is kept.
 from: Io.Duration = .zero,
 /// Changes with each `reset`, so that word of sound read before a seek
 /// moves no clock after it.
@@ -103,11 +126,77 @@ pub const Label = struct {
     remote: ?[]const u8 = null,
 };
 
-/// The sound of `place` reached the speaker at `at`.
+/// The sound of `place` reached the speaker at `at`, and the sound from
+/// there on stands for `rate` seconds of the file in each second.
 pub const Heard = struct {
     place: Io.Duration,
     at: Io.Timestamp,
+    rate: f32 = 1,
 };
+
+/// A stretch of the ring's sound that was written at one rate.
+const Run = struct {
+    /// The place in the file of the first moment written to it.
+    origin: Io.Duration,
+    /// The seconds of the file that each second of it stands for.
+    rate: f32,
+    /// How many of its moments have left the ring, read or dropped.
+    gone: u64 = 0,
+    /// How many of its moments wait in the ring.
+    waiting: usize = 0,
+
+    /// The place in the file of its first moment in the ring.
+    fn place(run: *const Run, sample_rate: u32) Io.Duration {
+        return .fromNanoseconds(run.origin.nanoseconds + spanOf(run.gone, run.rate, sample_rate).nanoseconds);
+    }
+};
+
+/// The start of a run inside what a read took.
+const Turn = struct {
+    /// How many moments the read took before it.
+    after: usize,
+    place: Io.Duration,
+    rate: f32,
+};
+
+/// How many runs the ring keeps apart: one more than the changes of the
+/// rate that its two seconds can hold. When a program changes the rate
+/// more often than that, the oldest run goes as the oldest sound of a
+/// full ring goes.
+const max_runs = 8;
+
+/// The slowest and the fastest at which a video's sound plays, in seconds
+/// of the file for each second. Outside them a video plays in silence.
+/// They are what two filters of `Stretch.zig` in a row cover without
+/// skipping sound.
+pub const min_rate: f32 = 0.25;
+pub const max_rate: f32 = 4;
+
+/// Whether a video's sound plays at `rate`.
+pub fn isPlayable(rate: f32) bool {
+    return rate >= min_rate and rate <= max_rate;
+}
+
+/// How much of a file `moments` of sound stand for that were stretched
+/// to play at `rate`, at `sample_rate` moments a second. To the
+/// nanosecond, rounded down, for the rate of one.
+pub fn spanOf(moments: u64, rate: f32, sample_rate: u32) Io.Duration {
+    if (rate == 1) return .fromNanoseconds(@divFloor(@as(i96, moments) * std.time.ns_per_s, sample_rate));
+    const seconds = @as(f64, @floatFromInt(moments)) * rate / @as(f64, @floatFromInt(sample_rate));
+    return .fromNanoseconds(@intFromFloat(@round(seconds * std.time.ns_per_s)));
+}
+
+/// How many moments of sound stretched to play at `rate` stand for `span`
+/// of a file, rounded down, or up with `rounds_up`.
+pub fn momentsIn(span: Io.Duration, rate: f32, sample_rate: u32, rounds_up: bool) usize {
+    if (rate == 1) {
+        const scaled = span.nanoseconds * sample_rate;
+        return @intCast(@divFloor(if (rounds_up) scaled + std.time.ns_per_s - 1 else scaled, std.time.ns_per_s));
+    }
+    const nanoseconds: i64 = @intCast(span.nanoseconds);
+    const moments = @as(f64, @floatFromInt(nanoseconds)) * @as(f64, @floatFromInt(sample_rate)) / (@as(f64, rate) * std.time.ns_per_s);
+    return @intFromFloat(if (rounds_up) @ceil(moments) else @floor(moments));
+}
 
 /// What an output's first word of the sound it plays wakes: the window
 /// of the player, whose pictures wait for that word.
@@ -157,40 +246,60 @@ pub fn destroy(sound: *Sound, gpa: Allocator) void {
     gpa.destroy(sound);
 }
 
+/// How many moments wait for a reader. Threadsafe.
+pub fn bufferedLen(sound: *Sound, io: Io) usize {
+    sound.mutex.lockUncancelable(io);
+    defer sound.mutex.unlock(io);
+    return sound.len / sound.format.channel_count;
+}
+
 /// How long `moments` of the sound last.
 pub fn durationOf(sound: *const Sound, moments: usize) Io.Duration {
     return .fromNanoseconds(@divFloor(@as(i96, @intCast(moments)) * std.time.ns_per_s, sound.format.sample_rate));
 }
 
-/// Appends `samples`, whole moments that start at `starts` in the file.
-/// The decoding task calls this. Moments before the place sought are left
-/// out, and when the ring is full the oldest go.
+/// Appends `samples`, whole moments of the file's sound at its own rate
+/// that start at `starts` in the file. The decoding task calls this.
+/// Moments before the place sought are left out, and when the ring is
+/// full the oldest go.
 pub fn write(sound: *Sound, io: Io, starts: Io.Duration, samples: []const f32) void {
+    sound.writeStretched(io, starts, 1, samples);
+}
+
+/// Appends `samples`, whole moments that were stretched to play at `rate`
+/// and start at `starts` in the file, as `write` appends plain sound. Each
+/// moment stands for `rate` moments of the file. Sound at the rate of the
+/// sound written last goes on with it, whatever `starts` says, and sound
+/// at another rate starts at `starts`.
+pub fn writeStretched(sound: *Sound, io: Io, starts: Io.Duration, rate: f32, samples: []const f32) void {
     const channels = sound.format.channel_count;
+    const sample_rate = sound.format.sample_rate;
     var rest = samples;
     var first = starts;
     if (first.nanoseconds < sound.from.nanoseconds) {
         // Rounded up, so that the first moment kept is at the place or
         // within a moment after it.
-        const early: usize = @intCast(@divFloor((sound.from.nanoseconds - first.nanoseconds) * sound.format.sample_rate + std.time.ns_per_s - 1, std.time.ns_per_s));
+        const early = momentsIn(.fromNanoseconds(sound.from.nanoseconds - first.nanoseconds), rate, sample_rate, true);
         if (early * channels >= rest.len) return;
         rest = rest[early * channels ..];
-        first = .fromNanoseconds(first.nanoseconds + sound.durationOf(early).nanoseconds);
+        first = .fromNanoseconds(first.nanoseconds + spanOf(early, rate, sample_rate).nanoseconds);
     }
     if (rest.len > sound.samples.len) {
         const over = (rest.len - sound.samples.len) / channels;
         rest = rest[over * channels ..];
-        first = .fromNanoseconds(first.nanoseconds + sound.durationOf(over).nanoseconds);
+        first = .fromNanoseconds(first.nanoseconds + spanOf(over, rate, sample_rate).nanoseconds);
     }
     sound.mutex.lockUncancelable(io);
     defer sound.mutex.unlock(io);
-    if (sound.len == 0) sound.place = first;
+    if (sound.len == 0) {
+        sound.run_count = 0;
+        sound.place = first;
+    }
+    if (sound.run_count == 0 or sound.lastRun().rate != rate) sound.startRun(first, rate);
     const room = sound.samples.len - sound.len;
     if (rest.len > room) {
         const over = (rest.len - room) / channels;
-        sound.start = (sound.start + over * channels) % sound.samples.len;
-        sound.len -= over * channels;
-        sound.place = .fromNanoseconds(sound.place.nanoseconds + sound.durationOf(over).nanoseconds);
+        sound.dropOldest(over);
         sound.dropped += over;
         sound.is_broken = true;
     }
@@ -199,29 +308,98 @@ pub fn write(sound: *Sound, io: Io, starts: Io.Duration, samples: []const f32) v
     @memcpy(sound.samples[end..][0..head], rest[0..head]);
     @memcpy(sound.samples[0 .. rest.len - head], rest[head..]);
     sound.len += rest.len;
+    sound.lastRun().waiting += rest.len / channels;
+}
+
+fn firstRun(sound: *Sound) *Run {
+    return &sound.runs[sound.run_start];
+}
+
+fn lastRun(sound: *Sound) *Run {
+    return &sound.runs[(sound.run_start + sound.run_count - 1) % max_runs];
+}
+
+/// Starts a run at `origin` after the last. With no room for one more, the
+/// oldest run goes, and its sound with it.
+fn startRun(sound: *Sound, origin: Io.Duration, rate: f32) void {
+    if (sound.run_count == max_runs) {
+        const gone = sound.firstRun().waiting;
+        sound.dropOldest(gone);
+        sound.dropped += gone;
+        sound.is_broken = true;
+    }
+    sound.runs[(sound.run_start + sound.run_count) % max_runs] = .{ .origin = origin, .rate = rate };
+    sound.run_count += 1;
+}
+
+fn popRun(sound: *Sound) void {
+    sound.run_start = (sound.run_start + 1) % max_runs;
+    sound.run_count -= 1;
+}
+
+/// Takes the oldest `moments` out of the ring, which holds as many, and
+/// the runs they emptied with them, but for the last run, which the next
+/// write may go on with.
+fn dropOldest(sound: *Sound, moments: usize) void {
+    const channels = sound.format.channel_count;
+    var left = moments;
+    while (true) {
+        const run = sound.firstRun();
+        const gone = @min(left, run.waiting);
+        run.gone += gone;
+        run.waiting -= gone;
+        left -= gone;
+        if (run.waiting != 0 or sound.run_count == 1) break;
+        sound.popRun();
+    }
+    std.lang.assert(left == 0);
+    sound.start = (sound.start + moments * channels) % sound.samples.len;
+    sound.len -= moments * channels;
+    sound.place = sound.firstRun().place(sound.format.sample_rate);
 }
 
 /// Takes the oldest moments into `into`, as many as it has room for and
 /// the ring holds, and none while the sound does not flow. An output's
-/// thread calls this.
+/// thread calls this, and then `noteHeard` for what it took, before it
+/// reads again.
 pub fn read(sound: *Sound, io: Io, into: []f32) Taken {
     const channels = sound.format.channel_count;
+    const sample_rate = sound.format.sample_rate;
     sound.mutex.lockUncancelable(io);
     defer sound.mutex.unlock(io);
-    const taken: Taken = .{ .moments = 0, .place = sound.place, .serial = sound.serial };
+    var taken: Taken = .{ .moments = 0, .place = sound.place, .serial = sound.serial };
     if (!sound.is_flowing) return taken;
-    const asked = into.len - into.len % channels;
-    const count = @min(asked, sound.len);
-    if (count < asked and !sound.is_ended) sound.starved += 1;
-    const head = @min(count, sound.samples.len - sound.start);
-    @memcpy(into[0..head], sound.samples[sound.start..][0..head]);
-    @memcpy(into[head..count], sound.samples[0 .. count - head]);
-    sound.start = (sound.start + count) % sound.samples.len;
-    sound.len -= count;
-    const moments = count / channels;
-    if (sound.gain != 1 or sound.gain_read != 1) sound.applyGain(into[0..count]);
-    sound.place = .fromNanoseconds(sound.place.nanoseconds + sound.durationOf(moments).nanoseconds);
-    return .{ .moments = moments, .place = taken.place, .serial = taken.serial };
+    const asked = into.len / channels;
+    sound.read_turn = null;
+    while (taken.moments < asked and sound.run_count != 0) {
+        const run = sound.firstRun();
+        if (run.waiting == 0) break;
+        const moments = @min(asked - taken.moments, run.waiting);
+        const count = moments * channels;
+        const out = into[taken.moments * channels ..][0..count];
+        const head = @min(count, sound.samples.len - sound.start);
+        @memcpy(out[0..head], sound.samples[sound.start..][0..head]);
+        @memcpy(out[head..], sound.samples[0 .. count - head]);
+        sound.start = (sound.start + count) % sound.samples.len;
+        sound.len -= count;
+        if (taken.moments == 0) {
+            taken.place = run.place(sample_rate);
+            sound.read_rate = run.rate;
+        } else {
+            sound.read_turn = .{ .after = taken.moments, .place = run.place(sample_rate), .rate = run.rate };
+        }
+        run.gone += moments;
+        run.waiting -= moments;
+        taken.moments += moments;
+        sound.place = run.place(sample_rate);
+        if (run.waiting == 0) {
+            sound.popRun();
+            if (sound.run_count != 0) sound.place = sound.firstRun().place(sample_rate);
+        }
+    }
+    if (taken.moments < asked and !sound.is_ended) sound.starved += 1;
+    if (sound.gain != 1 or sound.gain_read != 1) sound.applyGain(into[0 .. taken.moments * channels]);
+    return taken;
 }
 
 /// Multiplies `samples`, which `read` just took, by the gain, and by what
@@ -259,14 +437,23 @@ pub fn setGain(sound: *Sound, io: Io, gain: f32) void {
     sound.gain = gain;
 }
 
-/// An output says that the sound of `place`, which a `read` with `serial`
-/// returned, reaches the speaker at `at`. Threadsafe.
+/// An output says that the sound of `place`, which its last `read`
+/// returned with `serial`, reaches the speaker at `at`. Threadsafe.
+///
+/// Where that read went from sound of one rate into sound of another,
+/// what the player hears of it is the start of the later sound: its
+/// place, and the time that follows from `at` and the moments before it.
+/// The sound up to that time is at the rate the player knows, so the
+/// player has its clock turn there.
 pub fn noteHeard(sound: *Sound, io: Io, serial: u32, place: Io.Duration, at: Io.Timestamp) void {
     const waker = waker: {
         sound.mutex.lockUncancelable(io);
         defer sound.mutex.unlock(io);
         if (serial != sound.serial) return;
-        sound.heard = .{ .place = place, .at = at };
+        sound.heard = if (sound.read_turn) |turn|
+            .{ .place = turn.place, .at = at.addDuration(sound.durationOf(turn.after)), .rate = turn.rate }
+        else
+            .{ .place = place, .at = at, .rate = sound.read_rate };
         defer sound.waker = null;
         break :waker sound.waker;
     };
@@ -274,26 +461,36 @@ pub fn noteHeard(sound: *Sound, io: Io, serial: u32, place: Io.Duration, at: Io.
 }
 
 /// Starts the flow at `place`: drops the sound from before it, which the
-/// ring kept while nothing read it, and forgets what was heard before.
+/// ring kept while nothing read it, leaves out what is written of before
+/// it from now on, and forgets what was heard before.
 /// The first word of an output from then on wakes `waker`. Returns
 /// whether the next sound read follows the last read before it, so that
 /// what an output still holds of that goes with it. The player calls this
 /// on the window's thread when its sound starts to flow.
 pub fn startAt(sound: *Sound, io: Io, place: Io.Duration, waker: ?Waker) bool {
-    const channels = sound.format.channel_count;
     sound.mutex.lockUncancelable(io);
     defer sound.mutex.unlock(io);
-    if (place.nanoseconds > sound.place.nanoseconds) {
+    while (sound.len != 0) {
+        const run = sound.firstRun();
+        const ahead = place.nanoseconds - run.place(sound.format.sample_rate).nanoseconds;
+        if (ahead <= 0) break;
         // Rounded down, so that the first moment kept is at the place or
         // within a moment before it.
-        const early: usize = @intCast(@divFloor((place.nanoseconds - sound.place.nanoseconds) * sound.format.sample_rate, std.time.ns_per_s));
-        const gone = @min(early, sound.len / channels);
-        sound.start = (sound.start + gone * channels) % sound.samples.len;
-        sound.len -= gone * channels;
-        sound.place = .fromNanoseconds(sound.place.nanoseconds + sound.durationOf(gone).nanoseconds);
-        if (gone != 0) sound.is_broken = true;
+        const early = momentsIn(.fromNanoseconds(ahead), run.rate, sound.format.sample_rate, false);
+        const gone = @min(early, run.waiting);
+        if (gone != 0) {
+            sound.dropOldest(gone);
+            sound.is_broken = true;
+        }
+        // A run that ends before the place goes whole, and the next is
+        // looked at.
+        if (gone < early and sound.firstRun() != run) continue;
+        break;
     }
     defer sound.is_broken = false;
+    // Sound of before the place that waited to be stretched while nothing
+    // read the ring comes after this, and is as old.
+    if (place.nanoseconds > sound.from.nanoseconds) sound.from = place;
     sound.is_flowing = true;
     // Word of a read from before, which may never have been heard, is no
     // word of this flow.
@@ -312,6 +509,8 @@ pub fn reset(sound: *Sound, io: Io, place: Io.Duration) void {
     defer sound.mutex.unlock(io);
     sound.start = 0;
     sound.len = 0;
+    sound.run_count = 0;
+    sound.read_turn = null;
     sound.place = place;
     sound.from = place;
     sound.serial +%= 1;
@@ -457,4 +656,140 @@ test "a read that finds less sound than was asked for is counted while the sound
     _ = sound.sync(io, true);
     try testing.expectEqual(0, sound.read(io, &out).moments);
     try testing.expectEqual(2, sound.starved);
+}
+
+test "sound stretched for a rate comes out with the place in the file that each moment stands for" {
+    const io = testing.io;
+    const sound = try create(testing.allocator, .{ .sample_rate = 1000, .channel_count = 2 }, .{});
+    defer sound.destroy(testing.allocator);
+    _ = sound.sync(io, true);
+    // Three moments at twice the rate stand for 6 ms of the file.
+    sound.writeStretched(io, .fromMilliseconds(100), 2, &.{ 1, -1, 2, -2, 3, -3 });
+    var out: [4]f32 = undefined;
+    const first = sound.read(io, &out);
+    try testing.expectEqual(2, first.moments);
+    try testing.expectEqual(Io.Duration.fromMilliseconds(100), first.place);
+    sound.noteHeard(io, first.serial, first.place, stamp(30));
+    try testing.expectEqual(Heard{ .place = .fromMilliseconds(100), .at = stamp(30), .rate = 2 }, sound.sync(io, true).?);
+    // More at the same rate goes on with it, wherever it says it starts.
+    sound.writeStretched(io, .fromMilliseconds(999), 2, &.{ 4, -4 });
+    const second = sound.read(io, &out);
+    try testing.expectEqual(2, second.moments);
+    try testing.expectEqual(Io.Duration.fromMilliseconds(104), second.place);
+    try testing.expectEqualSlices(f32, &.{ 3, -3, 4, -4 }, &out);
+    // At half the rate four moments stand for 2 ms.
+    sound.writeStretched(io, .fromMilliseconds(108), 0.5, &.{ 5, -5, 6, -6, 7, -7, 8, -8, 9, -9 });
+    try testing.expectEqual(Io.Duration.fromMilliseconds(108), sound.read(io, &out).place);
+    try testing.expectEqual(Io.Duration.fromMilliseconds(109), sound.read(io, &out).place);
+    const last = sound.read(io, &out);
+    try testing.expectEqual(1, last.moments);
+    try testing.expectEqual(Io.Duration.fromMilliseconds(110), last.place);
+    try testing.expectEqual(Io.Duration.fromMicroseconds(110_500), sound.read(io, &out).place);
+}
+
+test "a read that goes from sound of one rate into sound of another is heard as the start of the later sound" {
+    const io = testing.io;
+    const sound = try create(testing.allocator, .{ .sample_rate = 1000, .channel_count = 1 }, .{});
+    defer sound.destroy(testing.allocator);
+    _ = sound.sync(io, true);
+    // Plain sound of 100 ms to 103 ms, then sound of 103 ms on that was
+    // stretched to play twice as fast, then plain sound again.
+    sound.write(io, .fromMilliseconds(100), &.{ 0, 1, 2 });
+    sound.writeStretched(io, .fromMilliseconds(103), 2, &.{ 3, 5, 7, 9 });
+    sound.write(io, .fromMilliseconds(111), &.{ 11, 12 });
+    try testing.expectEqual(0, sound.dropped);
+    var out: [5]f32 = undefined;
+
+    // A read inside one run is heard where the output says.
+    var taken = sound.read(io, out[0..2]);
+    try testing.expectEqual(Io.Duration.fromMilliseconds(100), taken.place);
+    sound.noteHeard(io, taken.serial, taken.place, stamp(20));
+    try testing.expectEqual(Heard{ .place = .fromMilliseconds(100), .at = stamp(20), .rate = 1 }, sound.sync(io, true).?);
+
+    // This one takes the last plain moment and three stretched ones. Its
+    // first moment is heard at 22 ms, so the stretched sound starts a
+    // moment later.
+    taken = sound.read(io, out[0..4]);
+    try testing.expectEqual(4, taken.moments);
+    try testing.expectEqual(Io.Duration.fromMilliseconds(102), taken.place);
+    try testing.expectEqualSlices(f32, &.{ 2, 3, 5, 7 }, out[0..4]);
+    sound.noteHeard(io, taken.serial, taken.place, stamp(22));
+    try testing.expectEqual(Heard{ .place = .fromMilliseconds(103), .at = stamp(23), .rate = 2 }, sound.sync(io, true).?);
+
+    // And this one the last stretched moment and the plain ones after.
+    taken = sound.read(io, &out);
+    try testing.expectEqual(3, taken.moments);
+    try testing.expectEqual(Io.Duration.fromMilliseconds(109), taken.place);
+    sound.noteHeard(io, taken.serial, taken.place, stamp(26));
+    try testing.expectEqual(Heard{ .place = .fromMilliseconds(111), .at = stamp(27), .rate = 1 }, sound.sync(io, true).?);
+    try testing.expectEqual(Io.Duration.fromMilliseconds(113), sound.read(io, &out).place);
+}
+
+test "a start of the flow and a seek count the sound they leave out by the rate it was stretched for" {
+    const io = testing.io;
+    const sound = try create(testing.allocator, .{ .sample_rate = 1000, .channel_count = 1 }, .{});
+    defer sound.destroy(testing.allocator);
+    // Plain sound of 0 to 4 ms, and then sound of 4 to 20 ms at four times
+    // the rate.
+    sound.write(io, .zero, &.{ 0, 1, 2, 3 });
+    sound.writeStretched(io, .fromMilliseconds(4), 4, &.{ 4, 8, 12, 16 });
+    var out: [8]f32 = undefined;
+    // A flow from 12 ms drops the plain sound and two stretched moments.
+    try testing.expect(!sound.startAt(io, .fromMilliseconds(12), null));
+    const taken = sound.read(io, &out);
+    try testing.expectEqual(2, taken.moments);
+    try testing.expectEqual(Io.Duration.fromMilliseconds(12), taken.place);
+    try testing.expectEqualSlices(f32, &.{ 12, 16 }, out[0..2]);
+
+    // After a seek to 50 ms, of sound from 44 ms on at a quarter of the
+    // rate, the first 24 moments are from before the place.
+    sound.reset(io, .fromMilliseconds(50));
+    var slow: [32]f32 = undefined;
+    for (&slow, 0..) |*sample, moment| sample.* = 44 + @as(f32, @floatFromInt(moment)) / 4;
+    sound.writeStretched(io, .fromMilliseconds(44), 0.25, &slow);
+    try testing.expect(!sound.startAt(io, .fromMilliseconds(50), null));
+    const after = sound.read(io, &out);
+    try testing.expectEqual(8, after.moments);
+    try testing.expectEqual(Io.Duration.fromMilliseconds(50), after.place);
+    try testing.expectEqual(50, out[0]);
+}
+
+test "a ring that is full, or holds more runs than it keeps apart, drops its oldest sound run by run" {
+    const io = testing.io;
+    const sound = try create(testing.allocator, .{ .sample_rate = 8, .channel_count = 1 }, .{});
+    defer sound.destroy(testing.allocator);
+    // Two seconds of eight moments each.
+    try testing.expectEqual(16, sound.samples.len);
+    _ = sound.sync(io, true);
+    var twelve: [12]f32 = undefined;
+    for (&twelve, 0..) |*sample, moment| sample.* = @floatFromInt(moment);
+    sound.write(io, .zero, &twelve);
+    // Eight moments at twice the rate, where four have room: the oldest
+    // four of the plain sound go, half a second of the file.
+    sound.writeStretched(io, .fromMilliseconds(1500), 2, &.{ 20, 21, 22, 23, 24, 25, 26, 27 });
+    try testing.expectEqual(4, sound.dropped);
+    var out: [16]f32 = undefined;
+    var taken = sound.read(io, out[0..8]);
+    try testing.expectEqual(Io.Duration.fromMilliseconds(500), taken.place);
+    try testing.expectEqualSlices(f32, &.{ 4, 5, 6, 7, 8, 9, 10, 11 }, out[0..8]);
+    // Sixteen more push the whole first run of the stretched sound out.
+    var sixteen: [16]f32 = undefined;
+    for (&sixteen, 0..) |*sample, moment| sample.* = @floatFromInt(40 + moment);
+    sound.write(io, .fromMilliseconds(3500), &sixteen);
+    try testing.expectEqual(12, sound.dropped);
+    taken = sound.read(io, &out);
+    try testing.expectEqual(16, taken.moments);
+    try testing.expectEqual(Io.Duration.fromMilliseconds(3500), taken.place);
+    try testing.expectEqual(40, out[0]);
+
+    // A ninth run takes the place of the first.
+    for (0..max_runs + 1) |run| {
+        const rate: f32 = if (run % 2 == 0) 2 else 1;
+        sound.writeStretched(io, .fromSeconds(@intCast(10 + run)), rate, &.{@floatFromInt(run)});
+    }
+    try testing.expectEqual(13, sound.dropped);
+    taken = sound.read(io, &out);
+    try testing.expectEqual(max_runs, taken.moments);
+    try testing.expectEqual(Io.Duration.fromSeconds(11), taken.place);
+    try testing.expectEqual(1, out[0]);
 }

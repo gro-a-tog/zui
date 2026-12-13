@@ -157,6 +157,13 @@ fn readSound(sound: *Sound, heard: *std.ArrayList(f32), first: *?Io.Duration) !v
     }
 }
 
+/// How many moments of `format` an output takes at `rate` while a picture
+/// of the samples shows, which is for a twenty-fifth of a second of the
+/// file.
+fn momentsBeside(format: Sound.Format, rate: f64) usize {
+    return @intFromFloat(@round(@as(f64, @floatFromInt(format.sample_rate)) / 25 / rate));
+}
+
 /// How often the samples' tone rises through zero between `from` and `to`
 /// seconds of the file: 440 times a second in the first second, and 110
 /// more in each second after it, as `examples/video/make.sh` makes it.
@@ -297,4 +304,285 @@ test "a player of a file gives its output the sound of the place it plays, and f
     try testing.expectEqual(480, after.moments);
     const late = after.place.nanoseconds - 2000 * std.time.ns_per_ms;
     try testing.expect(late >= 0 and late <= 30 * std.time.ns_per_ms);
+}
+
+/// Reads what `sound` holds onto the end of `heard`, `limit` moments at
+/// most, and checks that each read starts at the place in the file that
+/// the sound read before it reached, when all of it was stretched to play
+/// at `rate`.
+fn readStretched(sound: *Sound, heard: *std.ArrayList(f32), first: *?Io.Duration, rate: f64, limit: ?usize) !void {
+    const channels = sound.format.channel_count;
+    const sample_rate: f64 = @floatFromInt(sound.format.sample_rate);
+    var out: [4096]f32 = undefined;
+    var left = limit orelse std.math.maxInt(usize);
+    while (left != 0) {
+        const taken = sound.read(testing.io, out[0 .. @min(left, out.len / channels) * channels]);
+        left -= taken.moments;
+        if (taken.moments == 0) return;
+        if (first.* == null) first.* = taken.place;
+        const moments: f64 = @floatFromInt(heard.items.len / channels);
+        const expected = @as(f64, @floatFromInt(first.*.?.nanoseconds)) + moments * rate / sample_rate * std.time.ns_per_s;
+        try testing.expectApproxEqAbs(expected, @as(f64, @floatFromInt(taken.place.nanoseconds)), 1000);
+        try heard.appendSlice(testing.allocator, out[0 .. taken.moments * channels]);
+    }
+}
+
+test "a file's sound at another rate comes out as its tones at their own pitch, each for its second divided by the rate" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    const format: Sound.Format = .{ .sample_rate = 44_100, .channel_count = 2 };
+    const sample_rate: f64 = @floatFromInt(format.sample_rate);
+    for ([_][]const u8{ "clip.mp4", "clip.webm" }) |name| {
+        for ([_]f32{ 2, 0.5, 4, 0.25 }) |rate| {
+            errdefer std.debug.print("{s} at a rate of {d}\n", .{ name, rate });
+            var dir = try Io.Dir.cwd().openDir(io, samples_dir, .{});
+            defer dir.close(io);
+            var file = try File.openPath(gpa, io, dir, name, .{ .sound = format });
+            defer file.deinit(gpa);
+            const sound = file.sound.?;
+            _ = sound.sync(io, true);
+            file.setRate(rate);
+            try file.begin(gpa, .{});
+
+            var picture: Player.Picture = .{};
+            defer picture.deinit(gpa);
+            var heard: std.ArrayList(f32) = .empty;
+            defer heard.deinit(gpa);
+            var first: ?Io.Duration = null;
+            const ahead = Sound.momentsIn(File.sound_ahead, 1, format.sample_rate, true);
+            while (try file.next(gpa, &picture, .{})) {
+                // With each picture the sound has a fifth of a second to
+                // play, though the filter holds some back, and not much
+                // more, though the file keeps a second of sound in one
+                // piece. The last of the file has no more.
+                const held = sound.bufferedLen(io);
+                errdefer std.debug.print("{d} moments beside the picture of {d} ms\n", .{ held, picture.time.toMilliseconds() });
+                if (!file.has_read_all) try testing.expect(held >= ahead);
+                if (!file.is_sound_ended) try testing.expect(held <= ahead * 2);
+                // An output takes the sound beside the picture.
+                try readStretched(sound, &heard, &first, rate, momentsBeside(format, rate));
+            }
+            // What waits after the last picture comes as the sound empties.
+            while (try file.topUp(gpa)) try readStretched(sound, &heard, &first, rate, null);
+            try readStretched(sound, &heard, &first, rate, null);
+            try testing.expectEqual(0, sound.dropped);
+            try testing.expectApproxEqAbs(0.0, @as(f64, @floatFromInt(first.?.toMilliseconds())), 30);
+
+            // Four seconds of the file, in four seconds divided by the
+            // rate. The filter gives the last of a sound as it is, so the
+            // whole is off by some hundredths of a second.
+            const moments = heard.items.len / format.channel_count;
+            const seconds = @as(f64, @floatFromInt(moments)) / sample_rate;
+            const starts = @as(f64, @floatFromInt(first.?.nanoseconds)) / std.time.ns_per_s;
+            try testing.expectApproxEqAbs(4.0 - starts, seconds * rate, 0.08);
+
+            // The tone of each second of the file, at its own pitch: as
+            // many waves in a second of the output as in a second of the
+            // file, from a tenth of the file's second in to nine tenths.
+            for (0..4) |second| {
+                const from = (@as(f64, @floatFromInt(second)) + 0.1 - starts) / rate;
+                const to = (@as(f64, @floatFromInt(second)) + 0.9 - starts) / rate;
+                const start: usize = @intFromFloat(from * sample_rate);
+                const end: usize = @min(moments, @as(usize, @intFromFloat(to * sample_rate)));
+                const rises: f64 = @floatFromInt(risesOf(heard.items[start * format.channel_count .. end * format.channel_count], format.channel_count));
+                const pitch = 440 + 110 * @as(f64, @floatFromInt(second));
+                errdefer std.debug.print("second {d}: {d} rises in {d} s\n", .{ second, rises, to - from });
+                try testing.expectApproxEqAbs(pitch * (to - from), rises, 3);
+            }
+            var loudest: f32 = 0;
+            for (0..moments) |moment| {
+                try testing.expectApproxEqAbs(heard.items[moment * 2], heard.items[moment * 2 + 1], 1e-4);
+                loudest = @max(loudest, @abs(heard.items[moment * 2]));
+            }
+            try testing.expect(loudest > 0.05);
+        }
+    }
+}
+
+test "a seek in a file at another rate starts its sound anew at the place sought" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    const format: Sound.Format = .{ .sample_rate = 44_100, .channel_count = 2 };
+    for ([_]f32{ 2, 0.5 }) |rate| {
+        errdefer std.debug.print("at a rate of {d}\n", .{rate});
+        var dir = try Io.Dir.cwd().openDir(io, samples_dir, .{});
+        defer dir.close(io);
+        var file = try File.openPath(gpa, io, dir, "clip.mkv", .{ .sound = format });
+        defer file.deinit(gpa);
+        const sound = file.sound.?;
+        _ = sound.sync(io, true);
+        file.setRate(rate);
+        try file.begin(gpa, .{});
+        var picture: Player.Picture = .{};
+        defer picture.deinit(gpa);
+        // Some pictures of the first second, whose sound the filter holds
+        // a part of.
+        for (0..10) |_| try testing.expect(try file.next(gpa, &picture, .{}));
+        try testing.expect(file.stretch != null);
+
+        try file.seek(.fromMilliseconds(3000));
+        try testing.expectEqual(null, file.stretch);
+        sound.reset(io, .fromMilliseconds(3000));
+        _ = sound.sync(io, true);
+        var heard: std.ArrayList(f32) = .empty;
+        defer heard.deinit(gpa);
+        var first: ?Io.Duration = null;
+        while (try file.next(gpa, &picture, .{})) try readStretched(sound, &heard, &first, rate, momentsBeside(format, rate));
+        while (try file.topUp(gpa)) try readStretched(sound, &heard, &first, rate, null);
+        try readStretched(sound, &heard, &first, rate, null);
+        const late = first.?.nanoseconds - 3000 * std.time.ns_per_ms;
+        try testing.expect(late >= 0 and late <= 30 * std.time.ns_per_ms);
+        // The fourth second and nothing of the first: its tone alone, for
+        // a second divided by the rate.
+        const rest = @as(f64, @floatFromInt(heard.items.len / format.channel_count)) / @as(f64, @floatFromInt(format.sample_rate));
+        try testing.expectApproxEqAbs(1.0, rest * rate, 0.08);
+        try testing.expectApproxEqAbs(770.0 * rest, @as(f64, @floatFromInt(risesOf(heard.items, format.channel_count))), 8);
+        try testing.expectEqual(0, sound.dropped);
+    }
+}
+
+test "a file whose rate changes ends the stretched sound where the sound of the new rate starts, with no step between them" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    const format: Sound.Format = .{ .sample_rate = 44_100, .channel_count = 2 };
+    const sample_rate: f64 = @floatFromInt(format.sample_rate);
+    var dir = try Io.Dir.cwd().openDir(io, samples_dir, .{});
+    defer dir.close(io);
+    var file = try File.openPath(gpa, io, dir, "clip.mkv", .{ .sound = format });
+    defer file.deinit(gpa);
+    const sound = file.sound.?;
+    _ = sound.sync(io, true);
+    try file.begin(gpa, .{});
+    var picture: Player.Picture = .{};
+    defer picture.deinit(gpa);
+    var heard: std.ArrayList(f32) = .empty;
+    defer heard.deinit(gpa);
+
+    // Each part of the file at a rate of its own. A part's sound starts
+    // at the place where the part before it ended.
+    var ends: f64 = 0;
+    var last: f32 = 0;
+    var step: f32 = 0;
+    const rates = [_]f32{ 1, 2, 0.5, 4, 0.25 };
+    for (rates, 0..) |rate, part| {
+        errdefer std.debug.print("part {d} at a rate of {d}\n", .{ part, rate });
+        var of_part: std.ArrayList(f32) = .empty;
+        defer of_part.deinit(gpa);
+        var first: ?Io.Duration = null;
+        for (0..12) |_| {
+            try testing.expect(try file.next(gpa, &picture, .{}));
+            try readStretched(sound, &of_part, &first, rate, momentsBeside(format, rate));
+        }
+        // The next rate ends the stretch, which gives all it held back
+        // at once, as the last of this part. The sound decoded that it
+        // has not had waits for the stretch of the next rate.
+        if (part + 1 < rates.len) {
+            file.setRate(rates[part + 1]);
+            try testing.expectEqual(null, file.stretch);
+            try readStretched(sound, &of_part, &first, rate, null);
+        }
+        const starts = @as(f64, @floatFromInt(first.?.nanoseconds)) / std.time.ns_per_s;
+        if (part != 0) {
+            // The filter gives the last of its sound as it is, not
+            // stretched, so the place counted from what came out is off
+            // by some milliseconds at the end of a stretch, the more the
+            // further the rate is from one.
+            try testing.expectApproxEqAbs(ends, starts, 0.04);
+            // The tone goes on in its wave: no sample is further from the
+            // one before it than the tone ever steps.
+            try testing.expect(@abs(of_part.items[0] - last) <= step * 1.5);
+        }
+        for (0..of_part.items.len / 2 - 1) |moment| step = @max(step, @abs(of_part.items[moment * 2 + 2] - of_part.items[moment * 2]));
+        try heard.appendSlice(gpa, of_part.items);
+        ends = starts + @as(f64, @floatFromInt(of_part.items.len / 2)) * rate / sample_rate;
+        last = of_part.items[of_part.items.len - 2];
+    }
+    // At the file's own rate again the sound that waited for the stretch
+    // goes on as it is, after the last of the stretch, to the file's end.
+    file.setRate(1);
+    try testing.expectEqual(null, file.stretch);
+    try testing.expectEqual(0, file.waiting.items.len);
+    var out: [4096]f32 = undefined;
+    var has_more = true;
+    while (true) {
+        const taken = sound.read(io, &out);
+        try heard.appendSlice(gpa, out[0 .. taken.moments * 2]);
+        if (taken.moments != 0) continue;
+        if (!has_more) break;
+        has_more = try file.next(gpa, &picture, .{});
+    }
+    try testing.expectEqual(0, sound.dropped);
+    // The file went by at one rate and another, and its last tone is
+    // heard at the end: here in the tenth of a second before the last,
+    // since a codec's last sound trails off.
+    const tenth = format.sample_rate / 10 * 2;
+    try testing.expectApproxEqAbs(77.0, @as(f64, @floatFromInt(risesOf(heard.items[heard.items.len - 2 * tenth ..][0..tenth], 2))), 2);
+    // And none inside the whole.
+    for (0..heard.items.len / 2 - 1) |moment| {
+        try testing.expect(@abs(heard.items[moment * 2 + 2] - heard.items[moment * 2]) <= step * 1.5);
+    }
+}
+
+/// What an output does with `player`'s sound for `spans` hundredths of a
+/// second of the window's clock from `from` on: it takes a hundredth of a
+/// second of sound, says that the speaker plays it 20 ms later, and the
+/// window shows a frame. Returns the time it came to.
+fn playFor(player: *Player, from: i64, spans: usize) !i64 {
+    const io = testing.io;
+    const sound = player.sound.?;
+    var out: [960]f32 = undefined;
+    var now = from;
+    for (0..spans) |_| {
+        player.waitQueued(Player.queue_len);
+        _ = player.step(at(now));
+        const taken = sound.read(io, &out);
+        if (taken.moments != 0) sound.noteHeard(io, taken.serial, taken.place, at(now + 20));
+        now += 10;
+    }
+    return now;
+}
+
+test "a player of a file plays its sound at the rate set, and at a rate set while it plays once the sound before it is out" {
+    const player = try openSample("clip.mkv", .{ .sound = .{} });
+    defer player.destroy();
+    const sound = player.sound.?;
+    player.setRate(2);
+    player.begin(.{});
+    player.play();
+    player.waitQueued(Player.queue_len);
+    try testing.expect(player.step(at(0)));
+    _ = player.nextDue(at(0));
+
+    // Half a second at twice the rate is a second of the file.
+    var now = try playFor(player, 0, 50);
+    try testing.expectEqual(2, player.clock.rate);
+    try testing.expectApproxEqAbs(1000.0, @as(f64, @floatFromInt(player.position().toMilliseconds())), 60);
+    try testing.expectEqual(0, player.stats.turns);
+    const starved = sound.starved;
+
+    // At half the rate the sound that was decoded for twice the rate
+    // plays out first, and then the clock turns with the sound.
+    player.setRate(0.5);
+    const before = player.position().toMilliseconds();
+    now = try playFor(player, now, 60);
+    try testing.expectEqual(0.5, player.clock.rate);
+    try testing.expectEqual(1, player.stats.turns);
+    // The filter gives the last of the sound it ends as it is.
+    try testing.expect(player.stats.turned_max.toMilliseconds() <= 20);
+    // Six tenths of a second went by: some at twice the rate and the rest
+    // at half of it, so the file went on by more than three tenths of a
+    // second and by less than twelve.
+    const went = player.position().toMilliseconds() - before;
+    try testing.expect(went > 300 and went < 1200);
+
+    // And back at the file's own rate, where no filter runs.
+    player.setRate(1);
+    now = try playFor(player, now, 60);
+    try testing.expectEqual(1, player.clock.rate);
+    try testing.expectEqual(2, player.stats.turns);
+    try testing.expectEqual(null, player.source.file.stretch);
+    // The output never ran dry, and nothing of the sound was left out.
+    try testing.expectEqual(starved, sound.starved);
+    try testing.expectEqual(0, sound.dropped);
+    try testing.expectEqual(0, player.stats.stalls);
 }
