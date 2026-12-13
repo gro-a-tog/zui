@@ -110,6 +110,8 @@ Later that day those three lanes landed, the owner watched `examples/video.zig` 
 - The video player is stylable. zui gains the controls of a player, which a program declares in one call: play and pause, a seek bar with the time, volume and mute, and speed. Each part is an element a sheet selects, with a plain default look, over a slider that any program can use (lane video-controls, `.audit/swarm/video-controls.md`). The owner chose this over leaving the controls to each program.
 - Lane video-sound's patch of translate-c goes onto the fork. The lander pushed it to `gro/translate-c` as `bf82460` with a test. zui's pin stays at `3e64aa2` until the other fault of PipeWire's headers has a patch, as `.audit/patches/translate-c.md` says.
 
+The same day the owner said the player eventually needs HDR tone mapping, and no lane is started for it. A phone records HDR by default, in HLG or PQ with BT.2020 colors, so videos sent in a room will be HDR. Today `Player.Color` of `src/video/Player.zig` holds a matrix and a range and no transfer curve, and `Frame` of `gro/zig-ffmpeg` reads none from a file, so a player cannot tell an HDR file from another. The work is a field of the bindings for the curve and the primaries, the curve undone and the light mapped to the screen's range where the video is drawn, in the Vulkan shader and in the software renderer, and a sample with a reference picture to hold it to. Against libmpv, which the owner weighed that day, zui's player still lacks subtitles and deinterlacing too.
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |
