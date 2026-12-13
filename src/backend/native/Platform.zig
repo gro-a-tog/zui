@@ -78,6 +78,12 @@ pub fn closeWindow(platform: *Platform, window: *Window) void {
     platform.wayland.closeWindow(window);
 }
 
+/// Makes `wait` return, with or without a window open. Any thread may
+/// call this.
+pub fn wake(platform: *Platform) void {
+    platform.wayland.wake();
+}
+
 /// Blocks until an event arrives, a window is woken, or `timeout` passes.
 /// Writes the events to `out`, oldest first, and returns how many.
 ///

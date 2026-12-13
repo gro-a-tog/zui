@@ -337,9 +337,16 @@ pub const Asked = struct {
     request: Request,
 };
 
-/// What the desktop tells the app, with or without a window open. It owns
-/// its strings, which `deinit` frees.
+/// What reaches the app itself, with or without a window open: what the
+/// desktop tells it, a timer of its own that came due, and a wake a
+/// worker posted for it. It owns its strings, which `deinit` frees.
 pub const Event = union(enum) {
+    /// The timer that `App.runAfter` started under this id came due.
+    timer: Tape.Id,
+    /// A worker posted the invalidator that `App.invalidator` made for
+    /// this id. The id is `.none` when more wakes were posted at once than
+    /// the queue holds, and the program then looks at all its workers.
+    woken: Tape.Id,
     /// The program was started, or started again while it ran. A program
     /// that claimed its name opens or raises its window here.
     activate: Activation,
@@ -354,7 +361,7 @@ pub const Event = union(enum) {
     /// Frees what the event holds, a secret's bytes wiped first.
     pub fn deinit(event: *Event, gpa: Allocator) void {
         switch (event.*) {
-            .handed_over => {},
+            .timer, .woken, .handed_over => {},
             .activate => |activation| gpa.free(activation.buffer),
             .notification => |acted| gpa.free(acted.buffer),
             .notification_failed => |failed| gpa.free(failed.id),

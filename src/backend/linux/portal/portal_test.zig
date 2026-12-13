@@ -357,7 +357,7 @@ const Program = struct {
     }
 };
 
-test "a second launch hands its links to the first and is told to end, and the first gets its own arguments the same way" {
+test "a second launch hands its links to the first and is told to end, and the first gets its own arguments as an activation too" {
     var bus: dbus.testing.Bus = try .start(io, .abstract);
     defer bus.stop(io);
     var first: Program = undefined;

@@ -468,6 +468,11 @@ test "the two ends of an exchange derive one key, whatever the length a public k
     try testing.expect(!std.mem.eql(u8, &ours.public_key, &theirs.public_key));
     const key = try ours.sharedKey(&theirs.public_key);
     try testing.expectEqualSlices(u8, &key, &try theirs.sharedKey(&ours.public_key));
+    // The key that Python's `pow`, `hmac` and `hashlib` give for the two
+    // exponents: 2 to both, modulo the prime, padded to 128 bytes, then
+    // HKDF with SHA-256, a salt of 32 zero bytes and no info.
+    try testing.expectEqualSlices(u8, &.{ 0xbb, 0x2e, 0x48, 0xa9, 0x6e, 0x3e, 0xb4, 0xed, 0x76, 0x60, 0xcf, 0x90, 0x66, 0x6b, 0x25, 0x04 }, &key);
+    try testing.expectEqualSlices(u8, &.{ 0x4a, 0xc4, 0x03, 0xc2, 0x7b, 0x82, 0xce, 0x57 }, theirs.public_key[0..8]);
     // A service may strip a public key's leading zeros or pad it further.
     const padded = [_]u8{ 0, 0 } ++ theirs.public_key;
     try testing.expectEqualSlices(u8, &key, &try ours.sharedKey(&padded));

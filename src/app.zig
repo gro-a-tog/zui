@@ -91,7 +91,12 @@
 //! `desktop.Event`, which `takeEvent` hands over and `runWith` hands to the
 //! program's handler. The desktop wakes the loop for one through a wake
 //! queue of the app's own, whose notify calls the platform's `wake`, and
-//! which the app gives the desktop with the first request it makes. An app that makes none takes no event and drains no queue.
+//! which the app gives the desktop with the first request it makes. A
+//! timer of the app's own, which `runAfter` starts, and a wake that a
+//! worker posts through `invalidator` reach the handler as events too, so
+//! that a program with no window can still act later and hear from its
+//! threads. An app that asks for none of these takes no event and drains
+//! no queue.
 //!
 //! An inspector that `App.inspect` starts over a window shows its panel in
 //! a second window of the platform's while its picking is on, an ordinary
@@ -190,14 +195,30 @@ pub fn App(comptime Backend: type) type {
         /// the app's first request. The app's address holds from then on.
         is_served: bool = false,
         /// Where the desktop posts a wake when it has an event for the app,
-        /// so that the loop wakes with no window open.
+        /// and a worker one for the app itself, so that the loop wakes
+        /// with no window open.
         inbox: Inbox = .{},
+        /// The app's own timers that are not yet due, in the order they
+        /// were started. A program has a handful, so the first deadline is
+        /// found by reading them all.
+        timers: std.ArrayList(Timer) = .empty,
+        /// The ids that workers woke the app for and no caller has taken.
+        woken: std.ArrayList(Tape.Id) = .empty,
+
+        /// A timer of the app itself, which no view declares and no window
+        /// keeps.
+        const Timer = struct {
+            id: Tape.Id,
+            deadline: Io.Timestamp,
+        };
 
         /// The app's wake queue beside the platform it wakes, so that the
         /// queue's notify finds the platform from the queue.
         const Inbox = struct {
             queue: input.Wake = .init(notify),
-            /// The app's platform, from the first request on.
+            /// The app's platform, from the first request or the first
+            /// invalidator on. Null says that nothing posts to the queue,
+            /// and the loop then leaves it alone.
             platform: ?*Backend.Platform = null,
 
             /// Makes the platform's `wait` return, from the desktop's
@@ -401,9 +422,9 @@ pub fn App(comptime Backend: type) type {
             /// keyboard, with the token that a `desktop.Activation` or a
             /// `desktop.Acted` brought. An empty token does nothing, and
             /// neither does a platform whose window declares no `activate`.
-            pub fn activate(window: *Window, token: []const u8) void {
+            pub fn activate(window: *Window, token: []const u8) Allocator.Error!void {
                 if (comptime !std.meta.hasFn(Backend.Platform.Window, "activate")) return;
-                if (token.len != 0) window.platform.activate(token);
+                if (token.len != 0) try window.platform.activate(token);
             }
 
             /// Makes the platform's `wait` return, from the worker's thread.
@@ -557,6 +578,8 @@ pub fn App(comptime Backend: type) type {
                 app.closeWindow(app.windows.items[app.windows.items.len - 1]);
             }
             app.windows.deinit(app.gpa);
+            app.timers.deinit(app.gpa);
+            app.woken.deinit(app.gpa);
             app.desktop.deinit();
             if (ProviderContext != void) app.providers.deinit();
             if (RendererContext != void) app.renderers.deinit();
@@ -758,10 +781,55 @@ pub fn App(comptime Backend: type) type {
             if (asked.request == .claim) app.is_claiming = true;
         }
 
-        /// The oldest event the desktop has for the app, or null. The
+        /// Asks for the event `.timer` with `id` once `delay` has passed,
+        /// whether or not a window is open then, as `Ui.runAfter` asks for
+        /// a view to run. A timer the app already has under `id` takes the
+        /// new delay. The timer comes due once.
+        pub fn runAfter(app: *Self, id: Tape.Id, delay: Io.Duration) Allocator.Error!void {
+            const now = app.now orelse Io.Clock.awake.now(app.io);
+            const deadline = now.addDuration(delay);
+            for (app.timers.items) |*timer| {
+                if (timer.id != id) continue;
+                timer.deadline = deadline;
+                return;
+            }
+            try app.timers.append(app.gpa, .{ .id = id, .deadline = deadline });
+        }
+
+        /// Drops the timer that `runAfter` started under `id`, if it has
+        /// not come due.
+        pub fn cancelTimer(app: *Self, id: Tape.Id) void {
+            for (app.timers.items, 0..) |timer, index| {
+                if (timer.id != id) continue;
+                _ = app.timers.orderedRemove(index);
+                return;
+            }
+        }
+
+        /// A handle that a worker posts from any thread to bring the event
+        /// `.woken` with `id` to the app's handler, with or without a
+        /// window open, as `Ui.invalidator` gives one for a view. Posts
+        /// that the loop has not yet taken count once. The app keeps its
+        /// address from the first call on, and outlives every post.
+        pub fn invalidator(app: *Self, id: Tape.Id) input.Invalidator {
+            app.inbox.platform = &app.platform;
+            return .{ .wake = &app.inbox.queue, .token = @fromBackingInt(@backingInt(id)) };
+        }
+
+        /// The oldest event for the app, or null: a wake a worker posted,
+        /// then a timer that is due, then what the desktop told it. The
         /// caller frees it with `deinit`. A caller with a loop of its own
         /// takes them after each `poll`.
         pub fn takeEvent(app: *Self) ?desktop.Event {
+            if (app.woken.items.len != 0) return .{ .woken = app.woken.orderedRemove(0) };
+            if (app.timers.items.len != 0) {
+                const now = app.now orelse Io.Clock.awake.now(app.io);
+                for (app.timers.items, 0..) |timer, index| {
+                    if (timer.deadline.nanoseconds > now.nanoseconds) continue;
+                    _ = app.timers.orderedRemove(index);
+                    return .{ .timer = timer.id };
+                }
+            }
             if (!app.is_served) return null;
             const event = app.desktop.takeEvent() orelse return null;
             switch (event) {
@@ -770,9 +838,30 @@ pub fn App(comptime Backend: type) type {
                     app.is_claiming = false;
                     app.is_quitting = true;
                 },
-                .notification, .notification_failed, .secret => {},
+                .timer, .woken, .notification, .notification_failed, .secret => {},
             }
             return event;
+        }
+
+        /// Empties the app's wake queue and keeps the id of each wake a
+        /// worker posted. The queue is emptied before the events are
+        /// taken, so that a post for a later one wakes the loop again.
+        fn drainInbox(app: *Self) Allocator.Error!void {
+            var tokens: [input.Wake.capacity]input.Wake.Token = undefined;
+            switch (app.inbox.queue.drain(app.io, &tokens)) {
+                .tokens => |posted| for (posted) |token| {
+                    // The desktop's wake names no id: its events wait in
+                    // the desktop.
+                    if (token == desktop.wake_token) continue;
+                    try app.keepWoken(@fromBackingInt(@backingInt(token)));
+                },
+                .everything => try app.keepWoken(.none),
+            }
+        }
+
+        fn keepWoken(app: *Self, id: Tape.Id) Allocator.Error!void {
+            if (std.mem.findScalar(Tape.Id, app.woken.items, id) != null) return;
+            try app.woken.append(app.gpa, id);
         }
 
         /// One turn of the loop, for a caller that has a loop of its own:
@@ -797,12 +886,7 @@ pub fn App(comptime Backend: type) type {
             app.waits.end();
             app.hang.busy();
             app.stats.wakeups += 1;
-            if (app.is_served) {
-                // Emptied before the events are taken, so that a post for
-                // a later one wakes the loop again.
-                var tokens: [input.Wake.capacity]input.Wake.Token = undefined;
-                _ = app.inbox.queue.drain(app.io, &tokens);
-            }
+            if (app.inbox.platform != null) try app.drainInbox();
             app.syncDisplays();
             try app.runTimers();
             for (envelopes[0..count]) |envelope| try app.deliver(envelope);
@@ -938,10 +1022,13 @@ pub fn App(comptime Backend: type) type {
             }
         }
 
-        /// `timeout`, or the first deadline of a window's timers when that
-        /// comes sooner.
+        /// `timeout`, or the first deadline of a window's timers or of the
+        /// app's own when that comes sooner.
         fn untilTimer(app: *const Self, timeout: Io.Timeout) Io.Timeout {
             var first: ?Io.Timestamp = null;
+            for (app.timers.items) |own| {
+                if (first == null or own.deadline.nanoseconds < first.?.nanoseconds) first = own.deadline;
+            }
             for (app.windows.items) |window| {
                 if (window.inspector) |session| if (session.nextDeadline()) |deadline| {
                     if (first == null or deadline.nanoseconds < first.?.nanoseconds) first = deadline;
@@ -3145,6 +3232,10 @@ const Handler = struct {
     /// How many windows were open at each event.
     open_at: [4]usize = undefined,
     events: usize = 0,
+    timers: [4]Tape.Id = undefined,
+    timers_len: usize = 0,
+    woken: [4]Tape.Id = undefined,
+    woken_len: usize = 0,
 
     fn handle(handler: *Handler, app: *DesktoppedApp, event: *const desktop.Event) !void {
         handler.open_at[handler.events] = app.windows.items.len;
@@ -3160,6 +3251,15 @@ const Handler = struct {
             .notification => |acted| {
                 handler.acted += 1;
                 if (std.mem.eql(u8, acted.action, "quit")) app.quit();
+            },
+            .timer => |id| {
+                handler.timers[handler.timers_len] = id;
+                handler.timers_len += 1;
+            },
+            .woken => |id| {
+                handler.woken[handler.woken_len] = id;
+                handler.woken_len += 1;
+                if (id == Tape.Id.named("quit")) app.quit();
             },
             .notification_failed, .secret => {},
         }
@@ -3223,6 +3323,70 @@ test "an event of the desktop wakes the platform with no window open, each time 
         try testing.expectEqual(.missing, std.meta.activeTag(event.secret.result));
         try testing.expectEqual(null, app.takeEvent());
     }
+}
+
+test "a timer of the app comes due with no window open, and the loop sleeps until it and no longer" {
+    var app: DesktoppedApp = try .init(testing.allocator, testing.io, .{ .wakes = &.{ &.{}, &.{}, &.{} } });
+    defer app.deinit();
+    app.is_staying = true;
+    const start: Io.Timestamp = .{ .nanoseconds = 1_000_000_000 };
+    app.now = start;
+    try app.runAfter(.named("remind"), .fromMilliseconds(500));
+    try app.runAfter(.named("later"), .fromSeconds(60));
+    try app.runAfter(.named("never"), .fromMilliseconds(100));
+    app.cancelTimer(.named("never"));
+    // A timer started again under its id takes the new delay.
+    try app.runAfter(.named("later"), .fromSeconds(2));
+
+    try app.poll(.none);
+    const first: Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(500), .clock = .awake } };
+    try testing.expectEqual(first, app.platform.timeout);
+    try testing.expectEqual(null, app.takeEvent());
+
+    app.now = start.addDuration(.fromMilliseconds(500));
+    try testing.expectEqual(desktop.Event{ .timer = .named("remind") }, app.takeEvent().?);
+    try testing.expectEqual(null, app.takeEvent());
+    try app.poll(.none);
+    const second: Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(1500), .clock = .awake } };
+    try testing.expectEqual(second, app.platform.timeout);
+
+    app.now = start.addDuration(.fromSeconds(2));
+    try testing.expectEqual(desktop.Event{ .timer = .named("later") }, app.takeEvent().?);
+    // With no timer left the loop sleeps until an event.
+    try app.poll(.none);
+    try testing.expectEqual(.none, std.meta.activeTag(app.platform.timeout));
+    // Nothing asked the desktop for anything.
+    try testing.expectEqual(null, app.desktop.wake);
+    try testing.expectEqual(0, app.stats.frames);
+}
+
+test "a worker's post wakes the platform with no window open and reaches the handler once, with its id" {
+    var log: Probe.Log = .{};
+    var app: DesktoppedApp = try .init(testing.allocator, testing.io, .{ .wakes = &.{ &.{}, &.{} } });
+    defer app.deinit();
+    app.is_staying = true;
+    const synced = app.invalidator(.named("synced"));
+    const done = app.invalidator(.named("quit"));
+    try testing.expectEqual(0, app.platform.wake_requests);
+    const worker = try std.Thread.spawn(.{}, input.Invalidator.post, .{ synced, testing.io });
+    worker.join();
+    try testing.expectEqual(1, app.platform.wake_requests);
+    // A second post before the loop takes the first asks for the same wake.
+    synced.post(testing.io);
+    try testing.expectEqual(1, app.platform.wake_requests);
+
+    try app.poll(.none);
+    try testing.expectEqual(desktop.Event{ .woken = .named("synced") }, app.takeEvent().?);
+    try testing.expectEqual(null, app.takeEvent());
+
+    synced.post(testing.io);
+    done.post(testing.io);
+    var handler: Handler = .{ .log = &log };
+    try app.runWith(&handler);
+    try testing.expectEqualSlices(Tape.Id, &.{ .named("synced"), .named("quit") }, handler.woken[0..handler.woken_len]);
+    try testing.expect(!app.isRunning());
+    try testing.expectEqual(0, app.platform.wakes.len);
+    try testing.expectEqual(null, app.desktop.wake);
 }
 
 test "an app that claims its name runs with no window until it is activated, and opens its window then" {
