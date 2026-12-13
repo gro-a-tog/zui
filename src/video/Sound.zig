@@ -89,6 +89,11 @@ is_flowing: bool = false,
 /// What an output said last of the sound it played, until the player
 /// takes it.
 heard: ?Heard = null,
+/// The rate of the sound that the output's last word was of.
+heard_rate: f32 = 1,
+/// Whether `heard` is the first word of sound at its rate, which says
+/// where and when the sound turned to that rate.
+is_heard_turn: bool = false,
 /// Moments that were written and never read.
 dropped: u64 = 0,
 /// Reads that found less sound than the output asked for while the sound
@@ -246,13 +251,6 @@ pub fn destroy(sound: *Sound, gpa: Allocator) void {
     gpa.destroy(sound);
 }
 
-/// How many moments wait for a reader. Threadsafe.
-pub fn bufferedLen(sound: *Sound, io: Io) usize {
-    sound.mutex.lockUncancelable(io);
-    defer sound.mutex.unlock(io);
-    return sound.len / sound.format.channel_count;
-}
-
 /// How long `moments` of the sound last.
 pub fn durationOf(sound: *const Sound, moments: usize) Io.Duration {
     return .fromNanoseconds(@divFloor(@as(i96, @intCast(moments)) * std.time.ns_per_s, sound.format.sample_rate));
@@ -358,6 +356,45 @@ fn dropOldest(sound: *Sound, moments: usize) void {
     sound.place = sound.firstRun().place(sound.format.sample_rate);
 }
 
+/// Takes the newest sound back out of the ring and appends it to `into`,
+/// when it is sound at the file's own rate: all of its last run but what
+/// leaves `keep` of playing in the ring. Returns the place in the file of
+/// the first moment it took, or null when it took none. The sound is then
+/// no longer ended, since what was taken is yet to come.
+///
+/// The decoding task calls this when its file starts to stretch the
+/// sound, so that the sound it decoded ahead plays at the new rate, and
+/// not for as long as the file keeps its sound ahead of its pictures.
+pub fn takeBack(sound: *Sound, gpa: Allocator, io: Io, keep: Io.Duration, into: *std.ArrayList(f32)) Allocator.Error!?Io.Duration {
+    const channels = sound.format.channel_count;
+    const sample_rate = sound.format.sample_rate;
+    // Before the lock, which an output's thread waits for.
+    try into.ensureUnusedCapacity(gpa, sound.samples.len);
+    sound.mutex.lockUncancelable(io);
+    defer sound.mutex.unlock(io);
+    if (sound.run_count == 0) return null;
+    const run = sound.lastRun();
+    if (run.rate != 1) return null;
+    const held = sound.len / channels;
+    const kept = momentsIn(keep, 1, sample_rate, true);
+    if (held <= kept) return null;
+    const moments = @min(held - kept, run.waiting);
+    if (moments == 0) return null;
+    const count = moments * channels;
+    const from = (sound.start + sound.len - count) % sound.samples.len;
+    const head = @min(count, sound.samples.len - from);
+    into.appendSliceAssumeCapacity(sound.samples[from..][0..head]);
+    into.appendSliceAssumeCapacity(sound.samples[0 .. count - head]);
+    sound.len -= count;
+    run.waiting -= moments;
+    const place: Io.Duration = .fromNanoseconds(run.origin.nanoseconds + spanOf(run.gone + run.waiting, 1, sample_rate).nanoseconds);
+    // A run that is left with nothing goes, but for the only one, which
+    // the next write may go on with.
+    if (run.waiting == 0 and sound.run_count > 1) sound.run_count -= 1;
+    sound.is_ended = false;
+    return place;
+}
+
 /// Takes the oldest moments into `into`, as many as it has room for and
 /// the ring holds, and none while the sound does not flow. An output's
 /// thread calls this, and then `noteHeard` for what it took, before it
@@ -450,10 +487,19 @@ pub fn noteHeard(sound: *Sound, io: Io, serial: u32, place: Io.Duration, at: Io.
         sound.mutex.lockUncancelable(io);
         defer sound.mutex.unlock(io);
         if (serial != sound.serial) return;
-        sound.heard = if (sound.read_turn) |turn|
+        const word: Heard = if (sound.read_turn) |turn|
             .{ .place = turn.place, .at = at.addDuration(sound.durationOf(turn.after)), .rate = turn.rate }
         else
             .{ .place = place, .at = at, .rate = sound.read_rate };
+        const turns = word.rate != sound.heard_rate;
+        sound.heard_rate = word.rate;
+        // A later word of the same rate says nothing that the word of
+        // the turn does not, and the player must know when the sound
+        // turned, so that word stays until the player has taken it.
+        if (turns or !sound.is_heard_turn or sound.heard == null) {
+            sound.heard = word;
+            sound.is_heard_turn = turns;
+        }
         defer sound.waker = null;
         break :waker sound.waker;
     };
@@ -528,7 +574,10 @@ pub fn sync(sound: *Sound, io: Io, is_flowing: bool) ?Heard {
     sound.mutex.lockUncancelable(io);
     defer sound.mutex.unlock(io);
     sound.is_flowing = is_flowing;
-    defer sound.heard = null;
+    defer {
+        sound.heard = null;
+        sound.is_heard_turn = false;
+    }
     return sound.heard;
 }
 
@@ -723,6 +772,86 @@ test "a read that goes from sound of one rate into sound of another is heard as 
     sound.noteHeard(io, taken.serial, taken.place, stamp(26));
     try testing.expectEqual(Heard{ .place = .fromMilliseconds(111), .at = stamp(27), .rate = 1 }, sound.sync(io, true).?);
     try testing.expectEqual(Io.Duration.fromMilliseconds(113), sound.read(io, &out).place);
+}
+
+test "the newest plain sound comes back out of the ring with its place, and what an output takes next stays" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    const sound = try create(gpa, .{ .sample_rate = 1000, .channel_count = 2 }, .{});
+    defer sound.destroy(gpa);
+    _ = sound.sync(io, true);
+    var back: std.ArrayList(f32) = .empty;
+    defer back.deinit(gpa);
+    // Nothing waits, so nothing comes back.
+    try testing.expectEqual(null, try sound.takeBack(gpa, io, .fromMilliseconds(2), &back));
+    // Six moments from 100 ms on, of which an output has taken one.
+    sound.write(io, .fromMilliseconds(100), &.{ 0.5, -0.5, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5 });
+    sound.finish(io);
+    var out: [2]f32 = undefined;
+    _ = sound.read(io, &out);
+    // All but two of the five that wait come back, and the first of them
+    // is the sound of 103 ms.
+    try testing.expectEqual(Io.Duration.fromMilliseconds(103), (try sound.takeBack(gpa, io, .fromMilliseconds(2), &back)).?);
+    try testing.expectEqualSlices(f32, &.{ 3, -3, 4, -4, 5, -5 }, back.items);
+    try testing.expectEqual(Io.Duration.fromMilliseconds(2), sound.waiting(io));
+    try testing.expect(!sound.is_ended);
+    // No more than that comes back a second time.
+    try testing.expectEqual(null, try sound.takeBack(gpa, io, .fromMilliseconds(2), &back));
+    // Stretched, it goes on where the plain sound ends, and the output
+    // reads the two in their order.
+    sound.writeStretched(io, .fromMilliseconds(103), 2, &.{ 3, -3, 5, -5 });
+    var all: [8]f32 = undefined;
+    const taken = sound.read(io, &all);
+    try testing.expectEqual(4, taken.moments);
+    try testing.expectEqual(Io.Duration.fromMilliseconds(101), taken.place);
+    try testing.expectEqualSlices(f32, &.{ 1, -1, 2, -2, 3, -3, 5, -5 }, &all);
+    sound.noteHeard(io, taken.serial, taken.place, stamp(50));
+    try testing.expectEqual(Heard{ .place = .fromMilliseconds(103), .at = stamp(52), .rate = 2 }, sound.sync(io, true).?);
+    // Stretched sound stays where it is: what it was made from is gone.
+    sound.writeStretched(io, .fromMilliseconds(107), 2, &.{ 7, -7, 9, -9, 11, -11 });
+    try testing.expectEqual(null, try sound.takeBack(gpa, io, .zero, &back));
+
+    // A ring that wraps gives its sound back in order.
+    const small = try create(gpa, .{ .sample_rate = 4, .channel_count = 1 }, .{});
+    defer small.destroy(gpa);
+    try testing.expectEqual(8, small.samples.len);
+    _ = small.sync(io, true);
+    small.write(io, .zero, &.{ 0, 1, 2, 3, 4, 5 });
+    var six: [6]f32 = undefined;
+    _ = small.read(io, &six);
+    small.write(io, .fromMilliseconds(1500), &.{ 6, 7, 8, 9, 10 });
+    back.clearRetainingCapacity();
+    try testing.expectEqual(Io.Duration.fromMilliseconds(1750), (try small.takeBack(gpa, io, .fromMilliseconds(250), &back)).?);
+    try testing.expectEqualSlices(f32, &.{ 7, 8, 9, 10 }, back.items);
+}
+
+test "word of where the sound turned to another rate stays until the player takes it" {
+    const io = testing.io;
+    const sound = try create(testing.allocator, .{ .sample_rate = 1000, .channel_count = 1 }, .{});
+    defer sound.destroy(testing.allocator);
+    _ = sound.sync(io, true);
+    sound.write(io, .fromMilliseconds(100), &.{ 0, 1, 2 });
+    sound.writeStretched(io, .fromMilliseconds(103), 2, &.{ 3, 5, 7, 9, 11, 13 });
+    var out: [3]f32 = undefined;
+    var taken = sound.read(io, &out);
+    sound.noteHeard(io, taken.serial, taken.place, stamp(20));
+    try testing.expectEqual(1, sound.sync(io, true).?.rate);
+    // The output reads twice before the player looks again. The first
+    // read is the start of the stretched sound, and its word is the one
+    // the player gets.
+    taken = sound.read(io, &out);
+    sound.noteHeard(io, taken.serial, taken.place, stamp(23));
+    taken = sound.read(io, &out);
+    try testing.expectEqual(Io.Duration.fromMilliseconds(109), taken.place);
+    sound.noteHeard(io, taken.serial, taken.place, stamp(26));
+    try testing.expectEqual(Heard{ .place = .fromMilliseconds(103), .at = stamp(23), .rate = 2 }, sound.sync(io, true).?);
+    // After that, the last word is the one it gets, as at one rate.
+    sound.writeStretched(io, .fromMilliseconds(115), 2, &.{ 15, 17, 19, 21 });
+    taken = sound.read(io, out[0..2]);
+    sound.noteHeard(io, taken.serial, taken.place, stamp(29));
+    taken = sound.read(io, out[0..2]);
+    sound.noteHeard(io, taken.serial, taken.place, stamp(31));
+    try testing.expectEqual(Heard{ .place = .fromMilliseconds(119), .at = stamp(31), .rate = 2 }, sound.sync(io, true).?);
 }
 
 test "a start of the flow and a seek count the sound they leave out by the rate it was stretched for" {

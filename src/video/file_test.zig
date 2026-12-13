@@ -341,7 +341,7 @@ test "a file's sound at another rate comes out as its tones at their own pitch, 
             defer file.deinit(gpa);
             const sound = file.sound.?;
             _ = sound.sync(io, true);
-            file.setRate(rate);
+            try file.setRate(gpa, rate);
             try file.begin(gpa, .{});
 
             var picture: Player.Picture = .{};
@@ -349,14 +349,14 @@ test "a file's sound at another rate comes out as its tones at their own pitch, 
             var heard: std.ArrayList(f32) = .empty;
             defer heard.deinit(gpa);
             var first: ?Io.Duration = null;
-            const ahead = Sound.momentsIn(File.sound_ahead, 1, format.sample_rate, true);
+            const ahead = File.sound_ahead.nanoseconds;
             while (try file.next(gpa, &picture, .{})) {
                 // With each picture the sound has a fifth of a second to
                 // play, though the filter holds some back, and not much
                 // more, though the file keeps a second of sound in one
                 // piece. The last of the file has no more.
-                const held = sound.bufferedLen(io);
-                errdefer std.debug.print("{d} moments beside the picture of {d} ms\n", .{ held, picture.time.toMilliseconds() });
+                const held = sound.waiting(io).nanoseconds;
+                errdefer std.debug.print("{d} ns of sound beside the picture of {d} ms\n", .{ held, picture.time.toMilliseconds() });
                 if (!file.has_read_all) try testing.expect(held >= ahead);
                 if (!file.is_sound_ended) try testing.expect(held <= ahead * 2);
                 // An output takes the sound beside the picture.
@@ -411,7 +411,7 @@ test "a seek in a file at another rate starts its sound anew at the place sought
         defer file.deinit(gpa);
         const sound = file.sound.?;
         _ = sound.sync(io, true);
-        file.setRate(rate);
+        try file.setRate(gpa, rate);
         try file.begin(gpa, .{});
         var picture: Player.Picture = .{};
         defer picture.deinit(gpa);
@@ -477,8 +477,15 @@ test "a file whose rate changes ends the stretched sound where the sound of the 
         // at once, as the last of this part. The sound decoded that it
         // has not had waits for the stretch of the next rate.
         if (part + 1 < rates.len) {
-            file.setRate(rates[part + 1]);
+            try file.setRate(gpa, rates[part + 1]);
             try testing.expectEqual(null, file.stretch);
+            // Of the sound decoded ahead at the file's own rate, the
+            // output keeps a fifth of a second, and the rest waits for
+            // the stretch.
+            if (rate == 1) {
+                try testing.expect(sound.waiting(io).nanoseconds <= File.sound_ahead.nanoseconds + std.time.ns_per_ms);
+                try testing.expect(file.waiting.items.len != 0);
+            }
             try readStretched(sound, &of_part, &first, rate, null);
         }
         const starts = @as(f64, @floatFromInt(first.?.nanoseconds)) / std.time.ns_per_s;
@@ -499,7 +506,7 @@ test "a file whose rate changes ends the stretched sound where the sound of the 
     }
     // At the file's own rate again the sound that waited for the stretch
     // goes on as it is, after the last of the stretch, to the file's end.
-    file.setRate(1);
+    try file.setRate(gpa, 1);
     try testing.expectEqual(null, file.stretch);
     try testing.expectEqual(0, file.waiting.items.len);
     var out: [4096]f32 = undefined;

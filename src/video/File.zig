@@ -500,14 +500,30 @@ pub fn seek(file: *File, place: Io.Duration) ffmpeg.Error!void {
 /// Stretches the sound that goes to the player's `Sound` from here on to
 /// play at `rate` seconds of the file in each second, a rate that
 /// `Sound.isPlayable` allows, or writes it as it is at a rate of 1. The
-/// sound that went there until now keeps the rate it was stretched for:
-/// what the stretch held back of it goes there now, as the last of that
-/// rate. The decoding task calls this.
-pub fn setRate(file: *File, rate: f32) void {
+/// decoding task calls this.
+///
+/// The sound that went there stretched keeps its rate: what the stretch
+/// held back of it goes there now, as the last of that rate, and that is
+/// `sound_ahead` of playing and what the filter held. Of sound that went
+/// there as it is, at the file's own rate, the file takes back all but
+/// `sound_ahead`, and stretches it with what it decodes next: a file may
+/// keep its sound a second ahead of its pictures, and a rate set would be
+/// heard that much later.
+pub fn setRate(file: *File, gpa: Allocator, rate: f32) Allocator.Error!void {
     if (rate == file.rate) return;
     file.endStretch();
+    const sound = file.sound orelse {
+        file.rate = rate;
+        return;
+    };
+    if (file.rate == 1) {
+        if (try sound.takeBack(gpa, file.io, sound_ahead, &file.waiting)) |place| {
+            file.waiting_origin = place;
+            file.waiting_gone = 0;
+            file.is_sound_ended = false;
+        }
+    }
     file.rate = rate;
-    const sound = file.sound orelse return;
     if (rate == 1 and file.waiting_start < file.waiting.items.len) {
         sound.write(file.io, file.waitingPlace(sound), file.waiting.items[file.waiting_start..]);
         file.waiting.clearRetainingCapacity();
@@ -548,12 +564,10 @@ fn waitingPlace(file: *const File, sound: *const Sound) Io.Duration {
 /// holds `sound_ahead` of playing and no more waits than `waiting_limit`.
 fn feed(file: *File, gpa: Allocator, sound: *Sound) NextError!void {
     const channels: usize = sound.format.channel_count;
-    const sample_rate = sound.format.sample_rate;
-    const wanted = Sound.momentsIn(sound_ahead, 1, sample_rate, true);
-    const limit = Sound.momentsIn(waiting_limit, 1, sample_rate, true) * channels;
+    const limit = Sound.momentsIn(waiting_limit, 1, sound.format.sample_rate, true) * channels;
     while (file.waiting_start < file.waiting.items.len) {
         const left = file.waiting.items.len - file.waiting_start;
-        if (left <= limit and sound.bufferedLen(file.io) >= wanted) return;
+        if (left <= limit and sound.waiting(file.io).nanoseconds >= sound_ahead.nanoseconds) return;
         const samples = file.waiting.items[file.waiting_start..][0..@min(left, feed_len * channels)];
         if (file.stretch == null) {
             if (file.stretched.len == 0) file.stretched = try gpa.alloc(f32, stretched_len * channels);
@@ -649,7 +663,9 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
     _ = try file.topUp(gpa);
     if (!file.has_reported) {
         file.has_reported = true;
-        log.info("{s} decodes on {s}: {d}x{d} {t}", .{ decoder.name(), if (frame.isHardware()) "the GPU" else "the processor", frame.width(), frame.height(), frame.pixelFormat() });
+        // The thread is the decoding task's, for a probe that reads what
+        // the task costs.
+        log.info("{s} decodes on {s}: {d}x{d} {t}, on thread {d}", .{ decoder.name(), if (frame.isHardware()) "the GPU" else "the processor", frame.width(), frame.height(), frame.pixelFormat(), std.Thread.getCurrentId() });
     }
     picture.time = frame.time orelse .zero;
     picture.width = frame.width();
@@ -698,8 +714,7 @@ fn endPackets(file: *File, gpa: Allocator) Allocator.Error!void {
 /// playing and no sound waits, until `ahead` is full. Sound it comes to
 /// is decoded, and packets of pictures wait in `ahead`.
 fn readAhead(file: *File, gpa: Allocator, sound: *Sound) NextError!void {
-    const wanted = Sound.momentsIn(sound_ahead, 1, sound.format.sample_rate, true);
-    while (!file.has_read_all and file.waiting.items.len == 0 and sound.bufferedLen(file.io) < wanted) {
+    while (!file.has_read_all and file.waiting.items.len == 0 and sound.waiting(file.io).nanoseconds < sound_ahead.nanoseconds) {
         if (file.ahead.len == 0) {
             const packets = try gpa.alloc(ffmpeg.Packet, ahead_len);
             errdefer gpa.free(packets);

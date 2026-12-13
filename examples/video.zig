@@ -2,8 +2,10 @@
 //! line, or `examples/video/clip.mp4`, in a box of 640 by 360 that the
 //! picture fits into whole, with a row of buttons under it that play and
 //! pause it, move it a second back or on, move it to 2.5 seconds, play it
-//! at twice the speed, and loop it. A line under the buttons says what the
-//! player was told last and where it then was.
+//! at another speed, and loop it. The speed button steps from the file's
+//! own rate to twice, a half, four times and a quarter of it, and reads
+//! the rate a click sets. A line under the buttons says what the player
+//! was told last, where it then was, and its rate.
 //!
 //! The buttons are the example's own boxes: zui draws no controls for a
 //! video. The line changes when a button is clicked and when the video
@@ -22,15 +24,18 @@
 //! processor decodes it.
 //!
 //! `--software` decodes on the processor also where the GPU could,
-//! `--play` starts playing at once, and `--loop` starts looping.
+//! `--play` starts playing at once, `--loop` starts looping, and
+//! `--rate=2` starts at twice the file's rate, or at the rate it names.
 //!
 //! `--sound` plays the file's sound through PipeWire, and the pictures
 //! then follow the sound. The window gains a second row of buttons that
 //! mute the sound and make it quieter or louder, the line says how loud
 //! the sound is, or why nothing plays it, and each run of the body also
-//! logs which picture shows. When the window closes the example logs how
-//! often the output found less sound than it asked for. Without the flag
-//! the example decodes no sound and reaches no sound daemon, so that
+//! logs which picture shows and the rate. The sound plays at each rate
+//! of the speed button, at the pitch it has. When the window closes the
+//! example logs how often the output found less sound than it asked for,
+//! and how often the clock took another rate from the sound. Without the
+//! flag the example decodes no sound and reaches no sound daemon, so that
 //! nothing plays where nobody asked for it.
 //!
 //! Run it from the repository's root, since it names its sample by the
@@ -51,6 +56,7 @@ pub fn main(init: std.process.Init) !void {
     var plays = false;
     var loops = false;
     var sounds = false;
+    var rate: f32 = 1;
     for (args[1..]) |arg| {
         if (std.mem.eql(u8, arg, "--software")) {
             decodes_on_gpu = false;
@@ -60,8 +66,10 @@ pub fn main(init: std.process.Init) !void {
             loops = true;
         } else if (std.mem.eql(u8, arg, "--sound")) {
             sounds = true;
+        } else if (std.mem.cutPrefix(u8, arg, "--rate=")) |number| {
+            rate = std.fmt.parseFloat(f32, number) catch std.process.fatal("{s} names no rate", .{arg});
         } else if (std.mem.startsWith(u8, arg, "--") or path != null) {
-            std.process.fatal("usage: {s} [--software] [--play] [--loop] [--sound] [file]", .{args[0]});
+            std.process.fatal("usage: {s} [--software] [--play] [--loop] [--sound] [--rate=number] [file]", .{args[0]});
         } else {
             path = arg;
         }
@@ -91,7 +99,13 @@ pub fn main(init: std.process.Init) !void {
             stats.late.toMicroseconds(),
             stats.late_max.toMicroseconds(),
         });
+        std.log.info("sound: the clock took another rate from the sound {d} times, and was {d} us from the sound's place then in all and {d} us at most", .{
+            stats.turns,
+            stats.turned.toMicroseconds(),
+            stats.turned_max.toMicroseconds(),
+        });
     };
+    if (rate != 1) player.setRate(rate);
     if (loops) player.setLooping(true);
     if (plays) player.play();
     defer std.log.info("{d} wakeups, {d} events, {d} frames, {d} bodies rendered, {d} bodies in event passes, {d} layouts; {d} pictures shown, {d} dropped, {d} stalls", .{
@@ -142,6 +156,25 @@ const Screen = struct {
 
     const second: std.Io.Duration = .fromSeconds(1);
 
+    /// The rates the speed button steps through, and what the button
+    /// reads before the click that sets each.
+    const speeds = [_]struct { rate: f32, label: []const u8 }{
+        .{ .rate = 1, .label = "Once" },
+        .{ .rate = 2, .label = "Twice" },
+        .{ .rate = 0.5, .label = "Half" },
+        .{ .rate = 4, .label = "Four times" },
+        .{ .rate = 0.25, .label = "A quarter" },
+    };
+
+    /// The speed after the one of `rate`, and the first after the last or
+    /// after a rate that is none of them.
+    fn speedAfter(rate: f32) usize {
+        for (speeds, 0..) |speed, index| {
+            if (speed.rate == rate) return (index + 1) % speeds.len;
+        }
+        return 0;
+    }
+
     pub fn render(self: *Screen, ui: *zui.Ui, props: Props) !void {
         const player = props.player;
         self.runs += 1;
@@ -176,8 +209,9 @@ const Screen = struct {
                 player.seek(.fromMilliseconds(2500));
                 self.said = "sought";
             }
-            if (button(ui, "speed", if (player.rate() == 1) "Twice" else "Once")) {
-                player.setRate(if (player.rate() == 1) 2 else 1);
+            const next = speeds[speedAfter(player.rate())];
+            if (button(ui, "speed", next.label)) {
+                player.setRate(next.rate);
                 self.said = "changed speed";
             }
             if (button(ui, "loop", if (player.is_looping) "No loop" else "Loop")) {
@@ -207,20 +241,21 @@ const Screen = struct {
         }
         const place = player.position().toMilliseconds();
         std.log.info("body {d}: {s} at {d} ms, after {d} wakeups", .{ self.runs, self.said, place, props.wakeups.* });
+        const rate = player.rate();
         if (player.sound == null) {
-            ui.print("{s} at {d} ms, body {d}", .{ self.said, place, self.runs }, .{ .color = ink, .size = 14 });
+            ui.print("{s} at {d} ms, body {d}, rate {d}", .{ self.said, place, self.runs, rate }, .{ .color = ink, .size = 14 });
             return;
         }
         const shown: i64 = if (player.showing()) |picture| picture.time.toMilliseconds() else -1;
         const percent: u32 = @intFromFloat(@round(player.volume() * 100));
         if (player.soundFailed()) |err| {
-            std.log.info("sound {d}: the picture of {d} ms shows, and nothing plays the sound: {t}", .{ self.runs, shown, err });
-            ui.print("{s} at {d} ms, body {d}, no sound: {t}", .{ self.said, place, self.runs, err }, .{ .color = ink, .size = 14 });
+            std.log.info("sound {d}: the picture of {d} ms shows, and nothing plays the sound: {t}, at a rate of {d}", .{ self.runs, shown, err, rate });
+            ui.print("{s} at {d} ms, body {d}, no sound: {t}, rate {d}", .{ self.said, place, self.runs, err, rate }, .{ .color = ink, .size = 14 });
             return;
         }
         const loudness: []const u8 = if (player.isMuted()) "muted at" else "sound at";
-        std.log.info("sound {d}: the picture of {d} ms shows, {s} {d}%", .{ self.runs, shown, loudness, percent });
-        ui.print("{s} at {d} ms, body {d}, {s} {d}%", .{ self.said, place, self.runs, loudness, percent }, .{ .color = ink, .size = 14 });
+        std.log.info("sound {d}: the picture of {d} ms shows, {s} {d}%, at a rate of {d}", .{ self.runs, shown, loudness, percent, rate });
+        ui.print("{s} at {d} ms, body {d}, {s} {d}%, rate {d}", .{ self.said, place, self.runs, loudness, percent, rate }, .{ .color = ink, .size = 14 });
     }
 };
 

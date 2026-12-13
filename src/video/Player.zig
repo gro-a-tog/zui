@@ -266,7 +266,7 @@ const NoFile = struct {
     pub fn seek(_: *NoFile, _: Io.Duration) error{}!void {
         unreachable;
     }
-    pub fn setRate(_: *NoFile, _: f32) void {
+    pub fn setRate(_: *NoFile, _: Allocator, _: f32) error{}!void {
         unreachable;
     }
     pub fn topUp(_: *NoFile, _: Allocator) error{}!bool {
@@ -1225,7 +1225,7 @@ fn decode(player: *Player) Io.Cancelable!void {
             player.mutex.unlock(io);
             switch (player.source) {
                 .made => {},
-                .file => |*file| file.setRate(stretch),
+                .file => |*file| file.setRate(gpa, stretch) catch |err| return player.fail(null, err),
             }
             has_sound_left = stretch != 1;
             continue;
