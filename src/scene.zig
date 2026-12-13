@@ -763,12 +763,12 @@ pub const Record = extern struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Record) == 48);
-    std.debug.assert(@offsetOf(Record, "a") == 16);
-    std.debug.assert(@offsetOf(Record, "color") == 32);
-    std.debug.assert(@offsetOf(Record, "kind") == 40);
-    std.debug.assert(@offsetOf(Record, "page") == 42);
-    std.debug.assert(@offsetOf(Record, "end_color") == 44);
+    std.lang.assert(@sizeOf(Record) == 48);
+    std.lang.assert(@offsetOf(Record, "a") == 16);
+    std.lang.assert(@offsetOf(Record, "color") == 32);
+    std.lang.assert(@offsetOf(Record, "kind") == 40);
+    std.lang.assert(@offsetOf(Record, "page") == 42);
+    std.lang.assert(@offsetOf(Record, "end_color") == 44);
 }
 
 /// The radii `radii`, top-left, top-right, bottom-right and bottom-left, of

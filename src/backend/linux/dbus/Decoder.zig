@@ -64,7 +64,7 @@ pub fn readBoolean(decoder: *Decoder) Error!bool {
 
 /// Reads an integer of 16, 32 or 64 bits from its natural boundary.
 pub fn readInt(decoder: *Decoder, comptime T: type) Error!T {
-    comptime std.debug.assert(@sizeOf(T) == 2 or @sizeOf(T) == 4 or @sizeOf(T) == 8);
+    comptime std.lang.assert(@sizeOf(T) == 2 or @sizeOf(T) == 4 or @sizeOf(T) == 8);
     try decoder.alignTo(@sizeOf(T));
     return std.mem.readInt(T, (try decoder.take(@sizeOf(T)))[0..@sizeOf(T)], decoder.endian);
 }
@@ -114,6 +114,12 @@ pub fn beginArray(decoder: *Decoder, element: signature.Code) Error!Array {
     try decoder.alignTo(element.alignment());
     if (len > decoder.bytes.len - decoder.pos) return error.EndOfMessage;
     return .{ .end = decoder.pos + len };
+}
+
+/// Reads an array of bytes, `ay`, whole. It points into the message.
+pub fn readBytes(decoder: *Decoder) Error![]const u8 {
+    const array = try decoder.beginArray(.byte);
+    return decoder.take(array.end - decoder.pos);
 }
 
 /// Whether `array` has another element to read.
@@ -265,4 +271,13 @@ test "skip moves past a value of any type" {
     try decoder.skip("a{sv}");
     try testing.expectEqual(42, try decoder.readByte());
     try testing.expect(decoder.isDone());
+}
+
+test "an array of bytes comes out whole, and one that runs past the end does not" {
+    var decoder: Decoder = .init(&.{ 9, 0, 0, 0, 3, 0, 0, 0, 'a', 'b', 'c', 7 }, .little);
+    try std.testing.expectEqual(9, try decoder.readByte());
+    try std.testing.expectEqualStrings("abc", try decoder.readBytes());
+    try std.testing.expectEqual(7, try decoder.readByte());
+    var short: Decoder = .init(&.{ 4, 0, 0, 0, 'a', 'b', 'c' }, .little);
+    try std.testing.expectError(error.EndOfMessage, short.readBytes());
 }

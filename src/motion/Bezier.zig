@@ -9,7 +9,7 @@
 //! declared on the type, so that `.ease_out` reads as a value of it.
 
 const std = @import("std");
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const Bezier = @This();
 
 /// The x of the first control point, from 0 to 1.

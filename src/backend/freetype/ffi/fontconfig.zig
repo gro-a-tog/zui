@@ -189,7 +189,7 @@ pub const FontSet = struct {
     /// The font at `index`. It lives as long as the configuration it was
     /// sorted from.
     pub fn pattern(set: FontSet, index: usize) Pattern {
-        std.debug.assert(index < set.len());
+        std.lang.assert(index < set.len());
         return .{ .handle = set.handle.fonts[index].? };
     }
 };

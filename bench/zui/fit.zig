@@ -170,6 +170,14 @@ pub fn Platform(comptime Inner: type, comptime design: geometry.Size) type {
                     .position = .{ .x = scroll.position.x / by, .y = scroll.position.y / by },
                     .delta = .{ .x = scroll.delta.x / by, .y = scroll.delta.y / by },
                 } },
+                .scroll_from => |scroll| .{ .scroll_from = .{
+                    .position = .{ .x = scroll.position.x / by, .y = scroll.position.y / by },
+                    .delta = .{ .x = scroll.delta.x / by, .y = scroll.delta.y / by },
+                    .source = scroll.source,
+                    .has_ended = scroll.has_ended,
+                    .time = scroll.time,
+                    .notches = scroll.notches,
+                } },
                 else => event,
             };
         }

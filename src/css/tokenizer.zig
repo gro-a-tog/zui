@@ -123,7 +123,7 @@ pub const Tokenizer = struct {
     has_unicode_ranges: bool = false,
 
     pub fn init(buffer: [:0]const u8) Tokenizer {
-        std.debug.assert(buffer.len <= std.math.maxInt(u32));
+        std.lang.assert(buffer.len <= std.math.maxInt(u32));
         // Skip the UTF-8 BOM if present, as the specification's decoding does.
         return .{
             .buffer = buffer,

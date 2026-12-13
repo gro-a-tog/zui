@@ -100,7 +100,7 @@ pub fn attach(table: *Table, gpa: Allocator, store: *image.Store, player: *Playe
 /// Takes `player` out of the table. Its records draw nothing from then on.
 pub fn detach(table: *Table, player: *Player) void {
     const attachment = player.attachment orelse return;
-    std.debug.assert(attachment.table == table);
+    std.lang.assert(attachment.table == table);
     table.entries.items[attachment.index].player = null;
     player.attachment = null;
 }

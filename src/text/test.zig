@@ -783,7 +783,7 @@ const UploadCounter = struct {
         for (drawn.uploads.items) |upload| {
             const len = @as(usize, upload.rect.w) * upload.rect.h;
             // Every upload names texels that are there to copy.
-            std.debug.assert(upload.start + len <= drawn.upload_bytes.items.len);
+            std.lang.assert(upload.start + len <= drawn.upload_bytes.items.len);
             renderer.texels += len;
         }
         renderer.draws += 1;

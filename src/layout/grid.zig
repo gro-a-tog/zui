@@ -55,7 +55,7 @@
 //! each call. std has no layout code.
 
 const std = @import("std");
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const Allocator = std.mem.Allocator;
 
 const inf = std.math.inf(f32);

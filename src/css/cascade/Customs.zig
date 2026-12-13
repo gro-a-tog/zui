@@ -546,7 +546,7 @@ pub fn setLive(customs: *Customs, slot: Slot, typed: registered.Typed, stamp: u3
 /// first.
 pub fn moveLive(customs: *Customs, slot: Slot, typed: registered.Typed, stamp: u32) void {
     const live = &customs.live.items[@backingInt(slot)];
-    std.debug.assert(customs.isLiveFor(slot, typed));
+    std.lang.assert(customs.isLiveFor(slot, typed));
     if (live.stamp != stamp) {
         live.stamp = stamp;
         live.current = (live.current + 1) % live.count;
@@ -654,7 +654,7 @@ fn addRegion(customs: *Customs, gpa: Allocator, sheet_source: []const u8, typed:
         if (token.tag == .eof) break;
         try customs.tokens.append(gpa, token);
     }
-    std.debug.assert(customs.places.items.len == 0 or customs.places.getLast().end < start);
+    std.lang.assert(customs.places.items.len == 0 or customs.places.getLast().end < start);
     customs.places.appendAssumeCapacity(.{ .at = start, .end = end, .slot = slot, .region = region });
     return .{ .at = start, .run = .{ .start = first, .end = @intCast(customs.tokens.items.len) }, .typed = typed };
 }

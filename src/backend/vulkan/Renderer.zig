@@ -95,7 +95,7 @@ const Renderer = @This();
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const zui = @import("zui");
 const geometry = zui.geometry;
 const scene = zui.scene;

@@ -95,6 +95,7 @@ const svg2tvg = @import("svg2tvg");
 const css_values = @import("values.zig");
 const pictures = @import("../image.zig");
 const scrollbar = @import("../scrollbar.zig");
+const scrolling = @import("../scroll.zig");
 const TextShadow = @import("../scene/text_shadow.zig").Shadow;
 const fonts = @import("fonts.zig");
 const text_wrap = style.text_wrap;
@@ -720,6 +721,27 @@ pub const Longhands = struct {
     scrollbar_width: ?scrollbar.Width = null,
     scrollbar_color: ?scrollbar.Colors = null,
     scrollbar_gutter: ?scrollbar.Gutter = null,
+    /// How a scroll container scrolls and where it rests: css-overflow-3's
+    /// `scroll-behavior`, css-overscroll-behavior-1's `overscroll-behavior`
+    /// by axis, and css-scroll-snap-1's `scroll-snap-type` (§3.1),
+    /// `scroll-snap-align` (§5.1), `scroll-snap-stop` (§5.3) and the sides
+    /// of `scroll-padding` (§4.2) and `scroll-margin` (§5.2). No field of
+    /// the box holds them, since most elements never set one: the cascade
+    /// gives them to the window, where a scroll reads them (`scroll.zig`).
+    scroll_behavior: ?scrolling.Behavior = null,
+    overscroll_behavior_x: ?scrolling.Overscroll = null,
+    overscroll_behavior_y: ?scrolling.Overscroll = null,
+    scroll_snap_type: ?scrolling.SnapType = null,
+    scroll_snap_align: ?scrolling.SnapAlign = null,
+    scroll_snap_stop: ?scrolling.snap.Stop = null,
+    scroll_padding_top: ?style.Mixed(style.Length) = null,
+    scroll_padding_right: ?style.Mixed(style.Length) = null,
+    scroll_padding_bottom: ?style.Mixed(style.Length) = null,
+    scroll_padding_left: ?style.Mixed(style.Length) = null,
+    scroll_margin_top: ?f32 = null,
+    scroll_margin_right: ?f32 = null,
+    scroll_margin_bottom: ?f32 = null,
+    scroll_margin_left: ?f32 = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
@@ -744,6 +766,13 @@ pub const Longhands = struct {
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
     pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter };
+    /// The longhands of scrolling, which the cascade gives the window and
+    /// no class composes.
+    pub const of_scrolling = [_]Name{
+        .scroll_behavior,   .overscroll_behavior_x, .overscroll_behavior_y, .scroll_snap_type,      .scroll_snap_align,
+        .scroll_snap_stop,  .scroll_padding_top,    .scroll_padding_right,  .scroll_padding_bottom, .scroll_padding_left,
+        .scroll_margin_top, .scroll_margin_right,   .scroll_margin_bottom,  .scroll_margin_left,
+    };
 
     /// The lists of a background past its images, which a class composes
     /// only with an image.
@@ -2116,6 +2145,8 @@ const Builder = struct {
             setLonghand(entry, .scrollbar_color, values.scrollbarColor() orelse return false, values.declaration);
         } else if (eql(u8, property, "scrollbar-gutter")) {
             setLonghand(entry, .scrollbar_gutter, values.scrollbarGutter() orelse return false, values.declaration);
+        } else if (applyScrolling(entry, property, values)) |done| {
+            return done;
         } else if (eql(u8, property, "font")) {
             // Last, so that no other property compares its name with it.
             return applyFontShorthand(entry, values);
@@ -2412,6 +2443,83 @@ const Builder = struct {
             // `auto`, the element's own place, reads as `normal`.
             setLonghand(entry, .offset_position, if (values.isKeyword("normal") or values.isKeyword("auto")) null else values.position() orelse return false, at);
         } else return null;
+        return values.isEnd();
+    }
+
+    /// Reads a property of scrolling into the longhands: css-overflow-3's
+    /// `scroll-behavior`, css-overscroll-behavior-1's `overscroll-behavior`
+    /// and its axes, and css-scroll-snap-1's `scroll-snap-type`,
+    /// `scroll-snap-align`, `scroll-snap-stop`, `scroll-padding` and
+    /// `scroll-margin` with their sides. A flow-relative side reads as the
+    /// physical side it names where text runs from left to right and lines
+    /// from top to bottom. Returns null when `property` is none of them,
+    /// and false when zui cannot read the value.
+    fn applyScrolling(entry: *Entry, property: []const u8, values: *Values) ?bool {
+        const at = values.declaration;
+        const name = std.meta.stringToEnum(Scrolling, property) orelse return null;
+        const overscroll = [_]struct { []const u8, scrolling.Overscroll }{ .{ "auto", .auto }, .{ "contain", .contain }, .{ "none", .none } };
+        switch (name) {
+            .@"scroll-behavior" => setLonghand(entry, .scroll_behavior, values.keyword(scrolling.Behavior, &.{
+                .{ "auto", .auto }, .{ "smooth", .smooth },
+            }) orelse return false, at),
+            .@"overscroll-behavior" => {
+                const x = values.keyword(scrolling.Overscroll, &overscroll) orelse return false;
+                const y = values.maybeKeyword(scrolling.Overscroll, &overscroll) orelse x;
+                setLonghand(entry, .overscroll_behavior_x, x, at);
+                setLonghand(entry, .overscroll_behavior_y, y, at);
+            },
+            .@"overscroll-behavior-x", .@"overscroll-behavior-inline" => setLonghand(entry, .overscroll_behavior_x, values.keyword(scrolling.Overscroll, &overscroll) orelse return false, at),
+            .@"overscroll-behavior-y", .@"overscroll-behavior-block" => setLonghand(entry, .overscroll_behavior_y, values.keyword(scrolling.Overscroll, &overscroll) orelse return false, at),
+            .@"scroll-snap-type" => setLonghand(entry, .scroll_snap_type, values.scrollSnapType() orelse return false, at),
+            .@"scroll-snap-align" => setLonghand(entry, .scroll_snap_align, values.scrollSnapAlign() orelse return false, at),
+            .@"scroll-snap-stop" => setLonghand(entry, .scroll_snap_stop, values.keyword(scrolling.snap.Stop, &.{
+                .{ "normal", .normal }, .{ "always", .always },
+            }) orelse return false, at),
+            .@"scroll-padding" => {
+                const sides = values.scrollPaddings() orelse return false;
+                setLonghand(entry, .scroll_padding_top, sides[0], at);
+                setLonghand(entry, .scroll_padding_right, sides[1], at);
+                setLonghand(entry, .scroll_padding_bottom, sides[2], at);
+                setLonghand(entry, .scroll_padding_left, sides[3], at);
+            },
+            .@"scroll-padding-block", .@"scroll-padding-inline" => {
+                const start = values.scrollPadding() orelse return false;
+                const end = if (values.isEnd()) start else values.scrollPadding() orelse return false;
+                if (name == .@"scroll-padding-block") {
+                    setLonghand(entry, .scroll_padding_top, start, at);
+                    setLonghand(entry, .scroll_padding_bottom, end, at);
+                } else {
+                    setLonghand(entry, .scroll_padding_left, start, at);
+                    setLonghand(entry, .scroll_padding_right, end, at);
+                }
+            },
+            .@"scroll-padding-top", .@"scroll-padding-block-start" => setLonghand(entry, .scroll_padding_top, values.scrollPadding() orelse return false, at),
+            .@"scroll-padding-right", .@"scroll-padding-inline-end" => setLonghand(entry, .scroll_padding_right, values.scrollPadding() orelse return false, at),
+            .@"scroll-padding-bottom", .@"scroll-padding-block-end" => setLonghand(entry, .scroll_padding_bottom, values.scrollPadding() orelse return false, at),
+            .@"scroll-padding-left", .@"scroll-padding-inline-start" => setLonghand(entry, .scroll_padding_left, values.scrollPadding() orelse return false, at),
+            .@"scroll-margin" => {
+                const sides = values.scrollMargins() orelse return false;
+                setLonghand(entry, .scroll_margin_top, sides[0], at);
+                setLonghand(entry, .scroll_margin_right, sides[1], at);
+                setLonghand(entry, .scroll_margin_bottom, sides[2], at);
+                setLonghand(entry, .scroll_margin_left, sides[3], at);
+            },
+            .@"scroll-margin-block", .@"scroll-margin-inline" => {
+                const start = values.signedLength() orelse return false;
+                const end = if (values.isEnd()) start else values.signedLength() orelse return false;
+                if (name == .@"scroll-margin-block") {
+                    setLonghand(entry, .scroll_margin_top, start, at);
+                    setLonghand(entry, .scroll_margin_bottom, end, at);
+                } else {
+                    setLonghand(entry, .scroll_margin_left, start, at);
+                    setLonghand(entry, .scroll_margin_right, end, at);
+                }
+            },
+            .@"scroll-margin-top", .@"scroll-margin-block-start" => setLonghand(entry, .scroll_margin_top, values.signedLength() orelse return false, at),
+            .@"scroll-margin-right", .@"scroll-margin-inline-end" => setLonghand(entry, .scroll_margin_right, values.signedLength() orelse return false, at),
+            .@"scroll-margin-bottom", .@"scroll-margin-block-end" => setLonghand(entry, .scroll_margin_bottom, values.signedLength() orelse return false, at),
+            .@"scroll-margin-left", .@"scroll-margin-inline-start" => setLonghand(entry, .scroll_margin_left, values.signedLength() orelse return false, at),
+        }
         return values.isEnd();
     }
 
@@ -3134,7 +3242,7 @@ const Builder = struct {
         b.composeImages(entry);
         // No field of the box holds a decoration, so the cascade composes
         // it, as `Ui.decorateText` declares one.
-        for (Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion ++ Longhands.of_records) |name| switch (name) {
+        for (Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion ++ Longhands.of_records ++ Longhands.of_scrolling) |name| switch (name) {
             inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
         };
         // Nor a text's shadows.
@@ -3489,6 +3597,7 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (std.mem.eql(u8, property, "scrollbar-width")) return &.{.scrollbar_width};
     if (std.mem.eql(u8, property, "scrollbar-color")) return &.{.scrollbar_color};
     if (std.mem.eql(u8, property, "scrollbar-gutter")) return &.{.scrollbar_gutter};
+    if (std.meta.stringToEnum(Scrolling, property)) |name| return name.longhands();
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
     return switch (layout) {
         .display => &.{.display},
@@ -3626,6 +3735,69 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "text-decoration-skip-ink", &[_]Longhands.Name{.text_decoration_skip_ink} },
     .{ "text-shadow", &[_]Longhands.Name{.text_shadow} },
 });
+
+/// The properties of scrolling, by their names in CSS, shorthands and
+/// flow-relative sides among them, as `Layout` names those of layout.
+const Scrolling = enum {
+    @"scroll-behavior",
+    @"overscroll-behavior",
+    @"overscroll-behavior-x",
+    @"overscroll-behavior-y",
+    @"overscroll-behavior-inline",
+    @"overscroll-behavior-block",
+    @"scroll-snap-type",
+    @"scroll-snap-align",
+    @"scroll-snap-stop",
+    @"scroll-padding",
+    @"scroll-padding-top",
+    @"scroll-padding-right",
+    @"scroll-padding-bottom",
+    @"scroll-padding-left",
+    @"scroll-padding-block",
+    @"scroll-padding-block-start",
+    @"scroll-padding-block-end",
+    @"scroll-padding-inline",
+    @"scroll-padding-inline-start",
+    @"scroll-padding-inline-end",
+    @"scroll-margin",
+    @"scroll-margin-top",
+    @"scroll-margin-right",
+    @"scroll-margin-bottom",
+    @"scroll-margin-left",
+    @"scroll-margin-block",
+    @"scroll-margin-block-start",
+    @"scroll-margin-block-end",
+    @"scroll-margin-inline",
+    @"scroll-margin-inline-start",
+    @"scroll-margin-inline-end",
+
+    /// The longhands the property sets, as `longhandsOf` reads them.
+    fn longhands(name: Scrolling) []const Longhands.Name {
+        return switch (name) {
+            .@"scroll-behavior" => &.{.scroll_behavior},
+            .@"overscroll-behavior" => &.{ .overscroll_behavior_x, .overscroll_behavior_y },
+            .@"overscroll-behavior-x", .@"overscroll-behavior-inline" => &.{.overscroll_behavior_x},
+            .@"overscroll-behavior-y", .@"overscroll-behavior-block" => &.{.overscroll_behavior_y},
+            .@"scroll-snap-type" => &.{.scroll_snap_type},
+            .@"scroll-snap-align" => &.{.scroll_snap_align},
+            .@"scroll-snap-stop" => &.{.scroll_snap_stop},
+            .@"scroll-padding" => &.{ .scroll_padding_top, .scroll_padding_right, .scroll_padding_bottom, .scroll_padding_left },
+            .@"scroll-padding-block" => &.{ .scroll_padding_top, .scroll_padding_bottom },
+            .@"scroll-padding-inline" => &.{ .scroll_padding_left, .scroll_padding_right },
+            .@"scroll-padding-top", .@"scroll-padding-block-start" => &.{.scroll_padding_top},
+            .@"scroll-padding-right", .@"scroll-padding-inline-end" => &.{.scroll_padding_right},
+            .@"scroll-padding-bottom", .@"scroll-padding-block-end" => &.{.scroll_padding_bottom},
+            .@"scroll-padding-left", .@"scroll-padding-inline-start" => &.{.scroll_padding_left},
+            .@"scroll-margin" => &.{ .scroll_margin_top, .scroll_margin_right, .scroll_margin_bottom, .scroll_margin_left },
+            .@"scroll-margin-block" => &.{ .scroll_margin_top, .scroll_margin_bottom },
+            .@"scroll-margin-inline" => &.{ .scroll_margin_left, .scroll_margin_right },
+            .@"scroll-margin-top", .@"scroll-margin-block-start" => &.{.scroll_margin_top},
+            .@"scroll-margin-right", .@"scroll-margin-inline-end" => &.{.scroll_margin_right},
+            .@"scroll-margin-bottom", .@"scroll-margin-block-end" => &.{.scroll_margin_bottom},
+            .@"scroll-margin-left", .@"scroll-margin-inline-start" => &.{.scroll_margin_left},
+        };
+    }
+};
 
 /// The longhands that the individual transforms and the motion path set,
 /// as `longhandsOf` reads them.
@@ -4600,6 +4772,55 @@ const Values = struct {
         const thumb = v.color() orelse return null;
         const track = v.color() orelse return null;
         return .{ .thumb = thumb, .track = track };
+    }
+
+    /// A value of `scroll-snap-type`: `none`, or an axis with `mandatory`
+    /// or `proximity` after it or neither, which is `proximity`
+    /// (css-scroll-snap-1 §3.1). `block` is the vertical axis and `inline`
+    /// the horizontal one, as zui lays text out.
+    fn scrollSnapType(v: *Values) ?scrolling.SnapType {
+        if (v.isKeyword("none")) return .{};
+        const axis = v.keyword(scrolling.SnapType.Axis, &.{
+            .{ "x", .x }, .{ "y", .y }, .{ "block", .y }, .{ "inline", .x }, .{ "both", .both },
+        }) orelse return null;
+        const strictness = v.maybeKeyword(scrolling.snap.Strictness, &.{ .{ "mandatory", .mandatory }, .{ "proximity", .proximity } }) orelse .proximity;
+        return .{ .axis = axis, .strictness = strictness };
+    }
+
+    /// A value of `scroll-snap-align`: one or two of `none`, `start`,
+    /// `end` and `center`, the first for the vertical axis and the second
+    /// for the horizontal one, which takes the first where it is left out
+    /// (css-scroll-snap-1 §5.1).
+    fn scrollSnapAlign(v: *Values) ?scrolling.SnapAlign {
+        const names = [_]struct { []const u8, scrolling.snap.Align }{ .{ "none", .none }, .{ "start", .start }, .{ "end", .end }, .{ "center", .center } };
+        const block = v.keyword(scrolling.snap.Align, &names) orelse return null;
+        const in_line = v.maybeKeyword(scrolling.snap.Align, &names) orelse block;
+        return .{ .x = in_line, .y = block };
+    }
+
+    /// A side of `scroll-padding`: `auto`, or a length or a percentage
+    /// that is not negative, or a calculation of both (css-scroll-snap-1
+    /// §4.2).
+    fn scrollPadding(v: *Values) ?style.Mixed(style.Length) {
+        if (v.isKeyword("auto")) return .{ .length = .auto };
+        return v.mixed(style.Length, .non_negative);
+    }
+
+    /// One to four sides of `scroll-padding`, spread over the four sides
+    /// as `margins` spreads them.
+    fn scrollPaddings(v: *Values) ?[4]style.Mixed(style.Length) {
+        var found: [4]style.Mixed(style.Length) = undefined;
+        var len: usize = 0;
+        while (len < 4 and !v.isEnd()) : (len += 1) found[len] = v.scrollPadding() orelse return null;
+        return if (len == 0) null else fourSides(style.Mixed(style.Length), found[0..len]);
+    }
+
+    /// One to four sides of `scroll-margin`, each a length of either sign.
+    fn scrollMargins(v: *Values) ?[4]f32 {
+        var found: [4]f32 = undefined;
+        var len: usize = 0;
+        while (len < 4 and !v.isEnd()) : (len += 1) found[len] = v.signedLength() orelse return null;
+        return if (len == 0) null else fourSides(f32, found[0..len]);
     }
 
     /// A value of `scrollbar-gutter`: `auto`, or `stable` with
@@ -7149,7 +7370,7 @@ test "a sheet compiled in the compiler equals the same styles written in Zig" {
     try std.testing.expectEqual(0, app.unmapped.len);
     // Known in the compiler, so a constant in the binary.
     const card = comptime app.class("card");
-    comptime std.debug.assert(card.box.gap.? == 4);
+    comptime std.lang.assert(card.box.gap.? == 4);
 }
 
 test "a box built from a class equals the box written out" {
@@ -7572,7 +7793,7 @@ test "a class keeps its @media rules as conditions, with a constant folded for e
     try expectSome(geometry.Edges, .all(4), card.pick(narrow_dark).box.padding);
     try expectSome(Color, .rgb(0x000000), card.pick(narrow_dark).box.background);
     // Each outcome is a constant the compiler folded.
-    comptime std.debug.assert(card.outcomes[1].box.padding.?.top == 8);
+    comptime std.lang.assert(card.outcomes[1].box.padding.?.top == 8);
     // A class defined only under a condition is queried as well.
     const note = comptime styles.queried("note");
     try std.testing.expectEqual(null, note.pick(wide).box.gap);

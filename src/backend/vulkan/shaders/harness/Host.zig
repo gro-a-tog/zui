@@ -22,7 +22,7 @@ const Host = @This();
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const vk = @import("vulkan_c");
 const zui = @import("zui");
 const AtlasFormat = zui.scene.AtlasFormat;

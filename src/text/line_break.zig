@@ -7,7 +7,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const table = @import("line_break/table.zig");
 const grapheme = @import("../edit/grapheme.zig");
 const utf8 = @import("../edit/utf8.zig");

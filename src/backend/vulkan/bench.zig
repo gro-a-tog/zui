@@ -68,7 +68,7 @@ const Counter = struct {
     fn read(counter: Counter) std.posix.ReadError!u64 {
         var count: u64 = undefined;
         const n = try std.posix.read(counter.fd, std.mem.asBytes(&count));
-        std.debug.assert(n == @sizeOf(u64));
+        std.lang.assert(n == @sizeOf(u64));
         return count;
     }
 };

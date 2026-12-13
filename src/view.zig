@@ -93,7 +93,7 @@ pub fn Instance(comptime V: type) type {
 
         /// The view's state. `header` must start an instance of this type.
         pub fn stateOf(header: *align(max_align) Header) *V {
-            std.debug.assert(owns(header));
+            std.lang.assert(owns(header));
             const self: *Self = @fieldParentPtr("header", header);
             return &self.state;
         }

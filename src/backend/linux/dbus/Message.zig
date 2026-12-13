@@ -231,8 +231,8 @@ pub const Header = struct {
 /// Starts a message in `encoder`, which must be empty: writes its header,
 /// with room for the length of the body, which the caller writes next.
 pub fn writeHeader(encoder: *Encoder, header: Header) std.mem.Allocator.Error!void {
-    std.debug.assert(encoder.bytes.items.len == 0);
-    std.debug.assert(header.serial != 0);
+    std.lang.assert(encoder.bytes.items.len == 0);
+    std.lang.assert(header.serial != 0);
     try encoder.writeByte('l');
     try encoder.writeByte(@backingInt(header.kind));
     try encoder.writeByte(@bitCast(header.flags));

@@ -19,7 +19,7 @@
 const Window = @This();
 
 const std = @import("std");
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -498,6 +498,21 @@ fn onActivationToken(window: *Window, event: xdg.ActivationTokenV1.Event) void {
             window.activation_token = null;
         },
     }
+}
+
+/// Asks the compositor to raise the window and give it the keyboard, with
+/// a token that something else was given for it: the launcher that started
+/// the program, or the desktop when a person acted on a notification.
+/// `requestAttention` asks with a token of the window's own, which a
+/// compositor answers only by marking the window. A compositor without
+/// xdg-activation does nothing.
+pub fn activate(window: *Window, token: []const u8) Allocator.Error!void {
+    const activation = window.connection.activation orelse return;
+    const gpa = window.connection.gpa;
+    // The protocol takes a string that ends in a zero byte.
+    const terminated = try gpa.dupeSentinel(u8, token, 0);
+    defer gpa.free(terminated);
+    activation.activate(terminated, window.wl_surface);
 }
 
 /// The edge as xdg-shell numbers it.
@@ -1042,6 +1057,21 @@ test "a request for attention takes a token from xdg-activation and activates th
     try std.testing.expectEqual(waiting, window.activation_token);
     // The compositor answers with `done`, and the window hands the token
     // to `activate` and lets it go.
+    try display_test.roundtrip(&platform);
+    try display_test.roundtrip(&platform);
+    try std.testing.expectEqual(null, window.activation_token);
+}
+
+test "a token from elsewhere goes to xdg-activation where the compositor has it, and the connection holds either way" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "activate" });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+    try window.activate("a-token-the-compositor-never-gave");
+    // A compositor answers the round trip after the request, so a token
+    // it never gave was no protocol error. One without xdg-activation
+    // was sent nothing.
     try display_test.roundtrip(&platform);
     try display_test.roundtrip(&platform);
     try std.testing.expectEqual(null, window.activation_token);

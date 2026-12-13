@@ -46,6 +46,7 @@ const hit = @import("hit.zig");
 const input = @import("input.zig");
 const Layer = @import("overlay/Layer.zig");
 const Pointer = @import("Pointer.zig");
+const scroll = @import("scroll.zig");
 const selection = @import("selection.zig");
 const Tape = @import("Tape.zig");
 const Core = @import("Window.zig");
@@ -330,6 +331,11 @@ fn perform(core: *Core, binding: *const input.Binding, keystroke: input.Keystrok
             const target = core.views.items(.tape)[at.view].targets.items[at.target];
             if (!target.flags.clickable) break :done false;
             try event_pass.run(core, at.view, .{ .click = core.focused.?.element });
+            break :done true;
+        },
+        // A page key with nothing to scroll does nothing, as in a browser.
+        input.actions.scroll_page_up, input.actions.scroll_page_down => done: {
+            _ = scroll.pageFocused(core, if (binding.action == input.actions.scroll_page_up) .up else .down);
             break :done true;
         },
         else => false,

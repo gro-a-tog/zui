@@ -55,6 +55,7 @@ const text_shadow = @import("../../scene/text_shadow.zig");
 const fonts = @import("../fonts.zig");
 const Rules = @import("Rules.zig");
 const scrollbar = @import("../../scrollbar.zig");
+const scroll = @import("../../scroll.zig");
 pub const Spacing = @import("Spacing.zig");
 pub const Wrapping = @import("Wrapping.zig");
 const text_wrap = style.text_wrap;
@@ -305,6 +306,9 @@ pub const Layers = struct {
     /// The scrollbars of a scroll container, which few elements set, out
     /// of line again, as `more_layers` is.
     scrollbars: ?*const Scrollbars = null,
+    /// How a scroll container scrolls and where it rests, out of line as
+    /// `scrollbars` is.
+    scrolling: ?*const Scrolling = null,
     /// The rare group of the rarer longhands, which a group holds as the
     /// style holds this one.
     more_layers: ?*const MoreLayers = null,
@@ -402,14 +406,22 @@ pub const Scrollbars = struct {
     scrollbar_gutter: scrollbar.Gutter = .auto,
 };
 
+/// How a scroll container scrolls and where it rests: css-overflow-3's
+/// `scroll-behavior`, css-overscroll-behavior-1's `overscroll-behavior`,
+/// and the properties of css-scroll-snap-1. Only a scroll reads them, in
+/// the window (`scroll.zig`), so the group stays behind a pointer of
+/// `Layers`, as `Scrollbars` does, and an element that sets none of them
+/// pays nothing for them.
+pub const Scrolling = scroll.Properties;
+
 /// The rare groups, by the names of their fields.
-pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, scrollbars, placement, table, text_spacing, text_wrap };
+pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, scrollbars, scrolling, placement, table, text_spacing, text_wrap };
 
 /// The rare group that holds the pointer to the group `name`, or null
 /// where the style holds it.
 fn parentOf(comptime name: Rare) ?Rare {
     return switch (name) {
-        .more_layers, .scrollbars => .layers,
+        .more_layers, .scrollbars, .scrolling => .layers,
         .text_wrap => .text_spacing,
         else => null,
     };
@@ -687,6 +699,20 @@ pub const Property = enum(u8) {
     scrollbar_width,
     scrollbar_color,
     scrollbar_gutter,
+    scroll_behavior,
+    overscroll_behavior_x,
+    overscroll_behavior_y,
+    scroll_snap_type,
+    scroll_snap_align,
+    scroll_snap_stop,
+    scroll_padding_top,
+    scroll_padding_right,
+    scroll_padding_bottom,
+    scroll_padding_left,
+    scroll_margin_top,
+    scroll_margin_right,
+    scroll_margin_bottom,
+    scroll_margin_left,
     // The parts of a field that a longhand sets on its own, one side of
     // the padding or of a border's widths, after the fields. A part
     // cascades on its own, and goes over its field only where it ranks
@@ -801,24 +827,24 @@ comptime {
         .border_top_width, .border_right_width, .border_bottom_width, .border_left_width,
         .radius_top_left,  .radius_top_right,   .radius_bottom_right, .radius_bottom_left,
     };
-    for (parts, Property.count - parts.len..) |part, index| std.debug.assert(@backingInt(part) == index);
+    for (parts, Property.count - parts.len..) |part, index| std.lang.assert(@backingInt(part) == index);
     for (std.enums.values(Property)) |property| {
         if (property.whole()) |whole| {
-            std.debug.assert(@backingInt(whole) < @backingInt(property));
+            std.lang.assert(@backingInt(whole) < @backingInt(property));
             continue;
         }
         var holders: usize = if (@hasField(Style, @tagName(property))) 1 else 0;
         for (std.enums.values(Rare)) |name| {
             if (@hasField(Group(name), @tagName(property))) holders += 1;
         }
-        std.debug.assert(holders == 1);
+        std.lang.assert(holders == 1);
     }
     for (@typeInfo(Style).@"struct".field_names) |field| {
-        std.debug.assert(@hasField(Property, field) or @hasField(Rare, field) or std.mem.eql(u8, field, "lengths"));
+        std.lang.assert(@hasField(Property, field) or @hasField(Rare, field) or std.mem.eql(u8, field, "lengths"));
     }
     for (std.enums.values(Rare)) |name| {
-        if (parentOf(name)) |parent| std.debug.assert(parentOf(parent) == null);
-        for (@typeInfo(Group(name)).@"struct".field_names) |field| std.debug.assert(@hasField(Property, field) or @hasField(Rare, field));
+        if (parentOf(name)) |parent| std.lang.assert(parentOf(parent) == null);
+        for (@typeInfo(Group(name)).@"struct".field_names) |field| std.lang.assert(@hasField(Property, field) or @hasField(Rare, field));
     }
 }
 
@@ -1152,6 +1178,11 @@ pub const Value = union(enum) {
     scrollbar_width: scrollbar.Width,
     scrollbar_colors: ?scrollbar.Colors,
     scrollbar_gutter: scrollbar.Gutter,
+    scroll_behavior: scroll.Behavior,
+    overscroll: scroll.Overscroll,
+    snap_type: scroll.SnapType,
+    snap_align: scroll.SnapAlign,
+    snap_stop: scroll.snap.Stop,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -1269,7 +1300,9 @@ pub const Value = union(enum) {
             .{ Padding, .padding },                                  .{ Ratio, .ratio },
             .{ scrollbar.Width, .scrollbar_width },                  .{ ?scrollbar.Colors, .scrollbar_colors },
             .{ scrollbar.Gutter, .scrollbar_gutter },                .{ ?style.text_spacing.TextBox.Trim, .text_box_trim },
-            .{ ?style.text_spacing.TextBox.Edge, .text_box_edge },
+            .{ ?style.text_spacing.TextBox.Edge, .text_box_edge },   .{ scroll.Behavior, .scroll_behavior },
+            .{ scroll.Overscroll, .overscroll },                     .{ scroll.SnapType, .snap_type },
+            .{ scroll.SnapAlign, .snap_align },                      .{ scroll.snap.Stop, .snap_stop },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];

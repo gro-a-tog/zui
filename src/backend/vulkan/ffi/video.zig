@@ -15,7 +15,7 @@
 //! device objects takes the device on each call.
 
 const std = @import("std");
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const zui = @import("zui");
 const c = @import("vulkan_c");
 const vk = @import("vk.zig");

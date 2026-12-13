@@ -551,7 +551,7 @@ test "classes built at compile time equal the same ones built at run time" {
 test "classes compose over a box, and the result is known at compile time" {
     const classes: Classes = comptime .init(.light);
     const button = comptime classes.button.with(classes.danger).with(.{ .padding = .all(4) });
-    comptime std.debug.assert(button.background.r == Theme.light.danger.rest.r);
+    comptime std.lang.assert(button.background.r == Theme.light.danger.rest.r);
     try std.testing.expectEqual(Theme.light.danger.rest, button.background);
     try std.testing.expectEqual(Theme.light.danger.hover, button.hover.background.?);
     try std.testing.expectEqual(geometry.Edges.all(4), button.padding);

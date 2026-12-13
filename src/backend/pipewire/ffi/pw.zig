@@ -20,7 +20,7 @@
 
 const std = @import("std");
 const Io = std.Io;
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const c = @import("pipewire_c");
 
 pub const Error = error{

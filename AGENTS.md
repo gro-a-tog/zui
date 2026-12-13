@@ -27,6 +27,7 @@ Remembered Zig is stale here:
 - `@intFromEnum` is `@backingInt`, and `@enumFromInt(i)` is
   `@fromBackingInt(@intCast(i))`.
 - Mixed operators need parentheses: `(x & mask) + 1`, `(a or b) and c`.
+- `std.debug.assert` is `std.lang.assert`.
 - `@typeInfo` gives parallel slices such as `field_names` and
   `field_types`, and `@Type` is `@Struct`, `@Enum`, `@Int` and their kin.
 - `{}` prints fields and never calls `format`. Write `{f}` for `format`,

@@ -194,7 +194,7 @@ fn write(moving: *MovingLayers, gpa: Allocator, index: u32, layers: []const Back
         const place = std.sort.lowerBound(Owner, moving.owners.items, at, orderOwner);
         moving.owners.insertAssumeCapacity(place, .{ .at = at, .pair = index, .list = next });
     }
-    std.debug.assert(@intFromPtr(list.layers.ptr) == @intFromPtr(list.room.ptr));
+    std.lang.assert(@intFromPtr(list.layers.ptr) == @intFromPtr(list.room.ptr));
     pair.current = next;
     return list.layers;
 }

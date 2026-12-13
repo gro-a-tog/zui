@@ -78,7 +78,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const float = @import("float.zig");
 const geometry = @import("../geometry.zig");
 const bidi = @import("../text/bidi.zig");

@@ -69,7 +69,7 @@ fn insert(context: *Context, entry: Tape.Id) void {
     var at: usize = 0;
     while (at < held.len and @backingInt(held[at]) < @backingInt(entry)) at += 1;
     if (at < held.len and held[at] == entry) return;
-    std.debug.assert(context.len < capacity);
+    std.lang.assert(context.len < capacity);
     var i: usize = context.len;
     while (i > at) : (i -= 1) context.ids[i] = context.ids[i - 1];
     context.ids[at] = entry;

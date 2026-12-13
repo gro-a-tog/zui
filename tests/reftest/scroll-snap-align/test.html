@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Three lists that must snap, each with a head that no row aligns past:
+   from its first layout a list rests on the position nearest to its top
+   (css-scroll-snap-1 section 5.1). */
+.page { flex-direction: row; padding: 20px; gap: 20px; }
+.list { width: 100px; height: 200px; overflow-y: scroll; scrollbar-width: none; background-color: #e5e7eb; scroll-snap-type: y mandatory; }
+.head { width: 100px; height: 70px; background-color: #1e3a8a; }
+.end .head { height: 150px; }
+.row { width: 100px; height: 80px; }
+.start .row { scroll-snap-align: start; }
+.center .row { scroll-snap-align: center; }
+.end .row { scroll-snap-align: end; }
+.c0 { background-color: #93c5fd; }
+.c1 { background-color: #86efac; }
+.c2 { background-color: #fde68a; }
+.c3 { background-color: #fca5a5; }
+.c4 { background-color: #c4b5fd; }
+.c5 { background-color: #fdba74; }
+</style>
+<div class="page">
+  <div class="list start"><div class="head"></div><div class="row c0"></div><div class="row c1"></div><div class="row c2"></div><div class="row c3"></div><div class="row c4"></div><div class="row c5"></div></div>
+  <div class="list center"><div class="head"></div><div class="row c0"></div><div class="row c1"></div><div class="row c2"></div><div class="row c3"></div><div class="row c4"></div><div class="row c5"></div></div>
+  <div class="list end"><div class="head"></div><div class="row c0"></div><div class="row c1"></div><div class="row c2"></div><div class="row c3"></div><div class="row c4"></div><div class="row c5"></div></div>
+</div>

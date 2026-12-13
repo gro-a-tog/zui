@@ -298,7 +298,7 @@ pub noinline fn cast(target: *scene.Scene, gpa: Allocator, tape: *Tape, segment:
         drawn = if (drawn) |inside| hull(inside, reach) else reach;
         try declared.drawn.append(gpa, .{ .text = n, .first = start, .end = at, .color = shadow.color });
     }
-    std.debug.assert(at == first + room);
+    std.lang.assert(at == first + room);
     run.first_record += room;
     run.end_record += room;
     return .{ .rect = drawn.?, .room = room };

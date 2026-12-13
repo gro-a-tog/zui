@@ -1,7 +1,8 @@
 //! The build of zui's desktop on Linux: the module `portal`, which speaks
-//! the XDG desktop portal over zui's D-Bus client, its tests, the fake
-//! portal that a proof serves on a private bus, and the demo window that
-//! follows it. `build/native.zig` calls `add` and imports `module` into the
+//! the XDG desktop portal, `org.freedesktop.Application` and the Secret
+//! Service over zui's D-Bus client, its tests, the fake portal and secret
+//! service that a proof serves on a private bus, and the demo window that
+//! follows the portal. `build/native.zig` calls `add` and imports `module` into the
 //! native backend.
 
 const std = @import("std");
@@ -29,7 +30,9 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     // Each test names the bus it starts. A test that reads the environment
     // finds a session bus that nothing serves, never the desktop's.
     tests.setVariable(bus_run, "DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/zui-verify-no-bus");
-    b.step("test-portal", "Run the tests of the desktop portal that start a bus with dbus-daemon and serve a fake portal on it").dependOn(&bus_run.step);
+    // What a launcher gives a program it starts, which a launch hands on.
+    tests.setVariable(bus_run, "XDG_ACTIVATION_TOKEN", "zui-test-token");
+    b.step("test-portal", "Run the tests of the desktop's services that start a bus with dbus-daemon and serve a fake portal and a fake secret service on it").dependOn(&bus_run.step);
 
     const fake = b.addExecutable(.{
         .name = "portal-fake",

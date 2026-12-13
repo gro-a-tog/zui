@@ -107,6 +107,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .firsts => ".p::first-line { color: #ff0000 }",
         .text_shadows => ".a { text-shadow: 1px 1px #000000 }",
         .scrollbar_colors => ".a { scrollbar-color: #ff0000 #0000ff }",
+        .scrolling => ".a { scroll-snap-align: start }",
         .text_overflow => ".a { overflow: hidden; text-overflow: ellipsis }",
         .important_wrap_mode => ".a { white-space: nowrap !important }",
     };
@@ -131,6 +132,7 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         .firsts => if (tape.paragraphScratch()) |paragraphs| paragraphs.firsts.items.len != 0 else false,
         .text_shadows => if (tape.text_shadows) |shadows| shadows.entries.items.len != 0 else false,
         .scrollbar_colors => window.core.scrollbars.styled.count() != 0,
+        .scrolling => window.core.scrolling.styled.count() != 0,
         // The paragraph inside takes no `text-overflow` from the box.
         .text_overflow => tape.texts.items[0].spacing == .none or tape.spacings.?.get(tape.texts.items[0].spacing).wrapping.overflow == .unset,
         // The box hands its texts a mode marked important.

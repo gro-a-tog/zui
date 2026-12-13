@@ -389,7 +389,7 @@ pub fn needsRedraw(renderer: *Renderer) bool {
 /// again with whatever it laid over the scene for the draw on the CPU laid
 /// over it again, since it took that off after the draw.
 pub fn redraw(renderer: *Renderer, drawn: *const Scene) !void {
-    std.debug.assert(drawn == renderer.stand_in.?.last.?);
+    std.lang.assert(drawn == renderer.stand_in.?.last.?);
     return renderer.takeOver(drawn);
 }
 

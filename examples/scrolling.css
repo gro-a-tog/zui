@@ -1,0 +1,15 @@
+/* How the scrollers of examples/scrolling.zig scroll. The body lays them
+   out and paints them, and this sheet says only how they move. */
+
+/* A scroll the program asks for glides, as the two buttons under the list
+   ask: one leaves the choice to this rule, the other refuses it. */
+.feed { scroll-behavior: smooth }
+
+/* The strip rests with a card at its left edge, 16 pixels inside it, and
+   never between two cards. */
+.strip { scroll-snap-type: x mandatory; scroll-padding-left: 16px; scroll-behavior: smooth }
+.card { scroll-snap-align: start }
+
+/* A scroll that reaches the end of this list stays in it. The list beside
+   it has no such rule, and passes the scroll on to the page around both. */
+.kept { overscroll-behavior: contain }

@@ -137,10 +137,10 @@ pub const Pass = extern struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Pass) == @sizeOf(scene.Record));
-    std.debug.assert(@offsetOf(Pass, "kind") == @offsetOf(scene.Record, "kind"));
-    std.debug.assert(@offsetOf(Pass, "flags") == @offsetOf(scene.Record, "padding"));
-    std.debug.assert(@offsetOf(Pass, "b") == @offsetOf(scene.Record, "b"));
+    std.lang.assert(@sizeOf(Pass) == @sizeOf(scene.Record));
+    std.lang.assert(@offsetOf(Pass, "kind") == @offsetOf(scene.Record, "kind"));
+    std.lang.assert(@offsetOf(Pass, "flags") == @offsetOf(scene.Record, "padding"));
+    std.lang.assert(@offsetOf(Pass, "b") == @offsetOf(scene.Record, "b"));
 }
 
 /// One step of a group: a pass from one layer into another or into the

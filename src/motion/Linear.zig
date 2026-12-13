@@ -11,7 +11,7 @@
 //! owner keeps, with the math done by methods that read the slice.
 
 const std = @import("std");
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const Linear = @This();
 
 /// The control points, by their `input` in order, none of which is missing

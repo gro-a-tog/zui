@@ -1,8 +1,11 @@
-//! The desktop against a fake portal on a real bus, which each test starts
-//! with `dbus.testing.Bus`: the settings read at start and followed when
-//! they change, a file chosen and one cancelled, a link opened, and a
-//! desktop with no portal at all. The build runs these with
-//! `zig build test-portal`, since they need `dbus-daemon`.
+//! The desktop against a fake portal and a fake secret service on a real
+//! bus, which each test starts with `dbus.testing.Bus`: the settings read
+//! at start and followed when they change, a file chosen and one
+//! cancelled, a link opened, a second launch that hands its link to the
+//! first, a notification shown, replaced, withdrawn and acted on, a secret
+//! stored, read back, and deleted, and a desktop with none of the
+//! services. The build runs these with `zig build test-portal`, since they
+//! need `dbus-daemon`.
 
 const std = @import("std");
 const testing = std.testing;
@@ -322,4 +325,343 @@ test "with no session bus at all a dialog fails, a link goes nowhere, and the wi
     try testing.expectEqual(.failed, std.meta.activeTag(failed.answer));
     try testing.expectEqual(null, window.takeAnswer());
     try testing.expectEqual(null, window.takePreferences());
+}
+
+/// Polls until the desktop has an event for the app, for five seconds at
+/// most.
+fn awaitEvent(desktop: *Desktop) !zui.desktop.Event {
+    for (0..1000) |_| {
+        if (desktop.takeEvent()) |event| return event;
+        try io.sleep(.fromMilliseconds(5), .awake);
+    }
+    return error.TimedOut;
+}
+
+/// Hands `desktop` a request of the app, as `App.ask` does.
+fn ask(desktop: *Desktop, id: zui.Tape.Id, request: zui.desktop.Request) !void {
+    try desktop.request(&.{ .view = @fromBackingInt(0), .id = id, .request = request });
+}
+
+/// A desktop of a program of its own, with the wake of its app's loop.
+const Program = struct {
+    woken: Woken = .{},
+    desktop: Desktop,
+
+    fn start(program: *Program, address: []const u8) !void {
+        program.* = .{ .desktop = try .initWith(gpa, io, .{ .session_bus_address = address }) };
+        program.desktop.attach(&program.woken.wake);
+    }
+
+    fn stop(program: *Program) void {
+        program.desktop.deinit();
+    }
+};
+
+test "a second launch hands its links to the first and is told to end, and the first gets its own arguments as an activation too" {
+    var bus: dbus.testing.Bus = try .start(io, .abstract);
+    defer bus.stop(io);
+    var first: Program = undefined;
+    try first.start(bus.address());
+    defer first.stop();
+    try ask(&first.desktop, .none, .{ .claim = .{ .id = "dev.zui.Test", .arguments = &.{"matrix:r/first:example.org"} } });
+    var own = try awaitEvent(&first.desktop);
+    defer own.deinit(gpa);
+    try testing.expectEqual(null, own.activate.err);
+    try testing.expectEqualStrings("matrix:r/first:example.org\x00", own.activate.uris.bytes);
+    // The token the build started the test with.
+    try testing.expectEqualStrings("zui-test-token", own.activate.token);
+    try testing.expect(first.woken.posts.load(.monotonic) >= 1);
+
+    var second: Program = undefined;
+    try second.start(bus.address());
+    defer second.stop();
+    try ask(&second.desktop, .none, .{ .claim = .{ .id = "dev.zui.Test", .arguments = &.{ "matrix:r/room:example.org", "notes/a b.txt" } } });
+    var ended = try awaitEvent(&second.desktop);
+    defer ended.deinit(gpa);
+    try testing.expectEqual(.handed_over, std.meta.activeTag(ended));
+    var handed = try awaitEvent(&first.desktop);
+    defer handed.deinit(gpa);
+    try testing.expectEqual(null, handed.activate.err);
+    try testing.expectEqual(2, handed.activate.uris.count());
+    var uris = handed.activate.uris.iterator();
+    try testing.expectEqualStrings("matrix:r/room:example.org", uris.next().?);
+    const file = uris.next().?;
+    try testing.expectStringStartsWith(file, "file:///");
+    try testing.expectStringEndsWith(file, "/notes/a%20b.txt");
+    try testing.expectEqualStrings("zui-test-token", handed.activate.token);
+
+    // A launch with no argument asks only to see the program.
+    var third: Program = undefined;
+    try third.start(bus.address());
+    defer third.stop();
+    try ask(&third.desktop, .none, .{ .claim = .{ .id = "dev.zui.Test" } });
+    var ended_too = try awaitEvent(&third.desktop);
+    defer ended_too.deinit(gpa);
+    try testing.expectEqual(.handed_over, std.meta.activeTag(ended_too));
+    var shown = try awaitEvent(&first.desktop);
+    defer shown.deinit(gpa);
+    try testing.expectEqual(0, shown.activate.uris.count());
+    try testing.expectEqual(null, first.desktop.takeEvent());
+}
+
+test "a program whose name is no application id runs alone, and says why" {
+    var bus: dbus.testing.Bus = try .start(io, .abstract);
+    defer bus.stop(io);
+    var program: Program = undefined;
+    try program.start(bus.address());
+    defer program.stop();
+    try ask(&program.desktop, .none, .{ .claim = .{ .id = "background", .arguments = &.{"matrix:r/room:example.org"} } });
+    var alone = try awaitEvent(&program.desktop);
+    defer alone.deinit(gpa);
+    try testing.expectEqual(error.Refused, alone.activate.err.?);
+    try testing.expectEqualStrings("matrix:r/room:example.org\x00", alone.activate.uris.bytes);
+}
+
+test "a notification is shown, replaced under its id and withdrawn, and what a person does with it reaches the app with a token" {
+    var fixture: Fixture = undefined;
+    try fixture.start(Plain{});
+    defer fixture.stop();
+    var program: Program = undefined;
+    try program.start(fixture.bus.address());
+    defer program.stop();
+
+    try ask(&program.desktop, .none, .{ .notify = .{
+        .id = "message",
+        .title = "A message",
+        .body = "from a room",
+        .icon = "mail-unread",
+        .priority = .high,
+        .buttons = &.{ .{ .label = "Open", .action = "open" }, .{ .label = "Mark read", .action = "read" } },
+    } });
+    try awaitLogged(&fixture, "AddNotification message ");
+    const shown = try fixture.line("AddNotification message ");
+    defer gpa.free(shown);
+    try testing.expectEqualStrings("AddNotification message title='A message' body='from a room' icon=mail-unread priority='high' default-action='default' buttons=Open:open,Mark read:read,", shown);
+
+    try ask(&program.desktop, .none, .{ .notify = .{ .id = "message", .title = "Two messages" } });
+    try awaitLogged(&fixture, "AddNotification message replaced");
+    const replaced = try fixture.line("AddNotification message replaced");
+    defer gpa.free(replaced);
+    try testing.expectEqualStrings("AddNotification message replaced title='Two messages' priority='normal' default-action='default'", replaced);
+
+    try fixture.control.invokeAction("message", "open");
+    var pressed = try awaitEvent(&program.desktop);
+    defer pressed.deinit(gpa);
+    try testing.expectEqualStrings("message", pressed.notification.id);
+    try testing.expectEqualStrings("open", pressed.notification.action);
+    try testing.expectEqualStrings("fake-token-1", pressed.notification.token);
+    try testing.expect(program.woken.posts.load(.monotonic) >= 1);
+    try fixture.control.invokeAction("message", "default");
+    var clicked = try awaitEvent(&program.desktop);
+    defer clicked.deinit(gpa);
+    try testing.expectEqualStrings("default", clicked.notification.action);
+    try testing.expectEqualStrings("fake-token-2", clicked.notification.token);
+
+    try ask(&program.desktop, .none, .{ .withdraw = "message" });
+    try awaitLogged(&fixture, "RemoveNotification message");
+    try testing.expect(!try fixture.hasLogged("RemoveNotification message unknown"));
+    // Nothing failed, so nothing more reached the app.
+    try testing.expectEqual(null, program.desktop.takeEvent());
+}
+
+/// A bus, a fake secret service that serves on it from a task of its own,
+/// and a connection that controls the fake.
+const Keyring = struct {
+    bus: dbus.testing.Bus,
+    fake: portal.testing.Secrets,
+    serving: std.Io.Future(@typeInfo(@TypeOf(portal.testing.Secrets.serve)).@"fn".return_type.?),
+    control: portal.testing.Secrets.Control,
+
+    fn start(keyring: *Keyring) !void {
+        keyring.bus = try .start(io, .abstract);
+        errdefer keyring.bus.stop(io);
+        keyring.fake = try .connect(gpa, io, keyring.bus.address());
+        errdefer keyring.fake.deinit();
+        keyring.serving = try io.concurrent(portal.testing.Secrets.serve, .{&keyring.fake});
+        keyring.control = try .connect(gpa, io, keyring.bus.address());
+    }
+
+    fn stop(keyring: *Keyring) void {
+        keyring.control.quit() catch {};
+        keyring.serving.await(io) catch {};
+        keyring.control.deinit();
+        keyring.fake.deinit();
+        keyring.bus.stop(io);
+    }
+
+    /// Whether the fake logged `needle` anywhere.
+    fn hasLogged(keyring: *Keyring, needle: []const u8) !bool {
+        const logged = try keyring.fake.logged(gpa);
+        defer gpa.free(logged);
+        return std.mem.find(u8, logged, needle) != null;
+    }
+};
+
+const account = [_]zui.desktop.Secret.Attribute{ .{ .name = "service", .value = "matrix" }, .{ .name = "account", .value = "@me:example.org" } };
+
+/// Asks `desktop` for the secret of `account` and returns the answer's
+/// event.
+fn lookup(desktop: *Desktop) !zui.desktop.Event {
+    try ask(desktop, .named("read"), .{ .lookup = &account });
+    const event = try awaitEvent(desktop);
+    try testing.expectEqual(zui.Tape.Id.named("read"), event.secret.id);
+    return event;
+}
+
+test "a secret is stored, read back by a second connection, replaced, and deleted, and its bytes reach no log" {
+    var keyring: Keyring = undefined;
+    try keyring.start();
+    defer keyring.stop();
+    var writer: Program = undefined;
+    try writer.start(keyring.bus.address());
+    defer writer.stop();
+
+    try ask(&writer.desktop, .named("token"), .{ .store = .{ .label = "Matrix token of @me:example.org", .attributes = &account, .bytes = "made-up-secret-one" } });
+    var stored = try awaitEvent(&writer.desktop);
+    defer stored.deinit(gpa);
+    try testing.expectEqual(zui.Tape.Id.named("token"), stored.secret.id);
+    try testing.expectEqual(.stored, std.meta.activeTag(stored.secret.result));
+    try testing.expect(try keyring.hasLogged("CreateItem 2 label='Matrix token of @me:example.org' attributes=2 bytes=18\n"));
+
+    // A later run of the program is another connection, with a session
+    // and a key of its own.
+    var reader: Program = undefined;
+    try reader.start(keyring.bus.address());
+    defer reader.stop();
+    var found = try lookup(&reader.desktop);
+    defer found.deinit(gpa);
+    try testing.expectEqualStrings("made-up-secret-one", found.secret.result.found);
+
+    try ask(&writer.desktop, .named("token"), .{ .store = .{ .label = "Matrix token of @me:example.org", .attributes = &account, .bytes = "made-up-secret-two, longer than a block" } });
+    var stored_again = try awaitEvent(&writer.desktop);
+    defer stored_again.deinit(gpa);
+    try testing.expectEqual(.stored, std.meta.activeTag(stored_again.secret.result));
+    try testing.expect(try keyring.hasLogged("bytes=39 replaced\n"));
+    var replaced = try lookup(&reader.desktop);
+    defer replaced.deinit(gpa);
+    try testing.expectEqualStrings("made-up-secret-two, longer than a block", replaced.secret.result.found);
+
+    try ask(&writer.desktop, .named("other"), .{ .lookup = &.{.{ .name = "account", .value = "@you:example.org" }} });
+    var other = try awaitEvent(&writer.desktop);
+    defer other.deinit(gpa);
+    try testing.expectEqual(.missing, std.meta.activeTag(other.secret.result));
+
+    try ask(&writer.desktop, .named("forget"), .{ .delete = &account });
+    var deleted = try awaitEvent(&writer.desktop);
+    defer deleted.deinit(gpa);
+    try testing.expectEqual(zui.Tape.Id.named("forget"), deleted.secret.id);
+    try testing.expectEqual(.deleted, std.meta.activeTag(deleted.secret.result));
+    var gone = try lookup(&reader.desktop);
+    defer gone.deinit(gpa);
+    try testing.expectEqual(.missing, std.meta.activeTag(gone.secret.result));
+    try ask(&writer.desktop, .named("forget"), .{ .delete = &account });
+    var deleted_again = try awaitEvent(&writer.desktop);
+    defer deleted_again.deinit(gpa);
+    try testing.expectEqual(.missing, std.meta.activeTag(deleted_again.secret.result));
+
+    // Each program opened one session, encrypted.
+    const logged = try keyring.fake.logged(gpa);
+    defer gpa.free(logged);
+    try testing.expectEqual(2, std.mem.count(u8, logged, "OpenSession dh-ietf1024-sha256-aes128-cbc-pkcs7\n"));
+    try testing.expectEqual(null, std.mem.find(u8, logged, "made-up"));
+}
+
+test "a locked keyring is unlocked through its prompt, and a prompt the person dismisses fails the request" {
+    var keyring: Keyring = undefined;
+    try keyring.start();
+    defer keyring.stop();
+    var program: Program = undefined;
+    try program.start(keyring.bus.address());
+    defer program.stop();
+
+    try keyring.control.lock();
+    try ask(&program.desktop, .named("token"), .{ .store = .{ .label = "A token", .attributes = &account, .bytes = "made-up-secret-one" } });
+    var stored = try awaitEvent(&program.desktop);
+    defer stored.deinit(gpa);
+    try testing.expectEqual(.stored, std.meta.activeTag(stored.secret.result));
+    try testing.expect(try keyring.hasLogged("CreateItem locked\nUnlock prompt\nPrompt completed\nCreateItem "));
+
+    try keyring.control.lock();
+    var unlocked = try lookup(&program.desktop);
+    defer unlocked.deinit(gpa);
+    try testing.expectEqualStrings("made-up-secret-one", unlocked.secret.result.found);
+
+    try keyring.control.lock();
+    try keyring.control.setDismisses(true);
+    var dismissed = try lookup(&program.desktop);
+    defer dismissed.deinit(gpa);
+    try testing.expectEqual(error.Dismissed, dismissed.secret.result.failed);
+    try testing.expect(try keyring.hasLogged("Prompt dismissed\n"));
+    try testing.expectEqual(null, program.desktop.takeEvent());
+}
+
+test "on a bus with no portal and no secret service a notification and a secret fail with an error that says so, and the program still owns its name" {
+    var bus: dbus.testing.Bus = try .start(io, .abstract);
+    defer bus.stop(io);
+    var program: Program = undefined;
+    try program.start(bus.address());
+    defer program.stop();
+
+    try ask(&program.desktop, .none, .{ .notify = .{ .id = "message", .title = "A message" } });
+    var unshown = try awaitEvent(&program.desktop);
+    defer unshown.deinit(gpa);
+    try testing.expectEqualStrings("message", unshown.notification_failed.id);
+    try testing.expectEqual(error.ServiceUnknown, unshown.notification_failed.err);
+
+    try ask(&program.desktop, .named("token"), .{ .store = .{ .label = "A token", .attributes = &account, .bytes = "made-up-secret-one" } });
+    var unkept = try awaitEvent(&program.desktop);
+    defer unkept.deinit(gpa);
+    try testing.expectEqual(error.ServiceUnknown, unkept.secret.result.failed);
+    var unread = try lookup(&program.desktop);
+    defer unread.deinit(gpa);
+    try testing.expectEqual(error.ServiceUnknown, unread.secret.result.failed);
+
+    try ask(&program.desktop, .none, .{ .withdraw = "message" });
+    try ask(&program.desktop, .none, .{ .claim = .{ .id = "dev.zui.Test" } });
+    var own = try awaitEvent(&program.desktop);
+    defer own.deinit(gpa);
+    try testing.expectEqual(null, own.activate.err);
+}
+
+const NoNotifications = struct {
+    fn apply(_: NoNotifications, fake: *portal.testing.Portal) void {
+        fake.has_notifications = false;
+    }
+};
+
+test "a portal that shows no notifications fails one with an error that says so" {
+    var fixture: Fixture = undefined;
+    try fixture.start(NoNotifications{});
+    defer fixture.stop();
+    var program: Program = undefined;
+    try program.start(fixture.bus.address());
+    defer program.stop();
+    try ask(&program.desktop, .none, .{ .notify = .{ .id = "message", .title = "A message" } });
+    var unshown = try awaitEvent(&program.desktop);
+    defer unshown.deinit(gpa);
+    try testing.expectEqual(error.ServiceUnknown, unshown.notification_failed.err);
+}
+
+test "with no session bus at all a program that claims its name runs alone, and a notification and a secret fail with an error that says so" {
+    // The build gives this test a session bus address that nothing serves.
+    var desktop: Desktop = try .init(gpa, io);
+    defer desktop.deinit();
+    var woken: Woken = .{};
+    desktop.attach(&woken.wake);
+    try ask(&desktop, .none, .{ .claim = .{ .id = "dev.zui.Test", .arguments = &.{"matrix:r/room:example.org"} } });
+    var alone = try awaitEvent(&desktop);
+    defer alone.deinit(gpa);
+    try testing.expectEqual(error.NoSessionBus, alone.activate.err.?);
+    try testing.expectEqualStrings("matrix:r/room:example.org\x00", alone.activate.uris.bytes);
+
+    try ask(&desktop, .none, .{ .notify = .{ .id = "message", .title = "A message" } });
+    var unshown = try awaitEvent(&desktop);
+    defer unshown.deinit(gpa);
+    try testing.expectEqual(error.NoSessionBus, unshown.notification_failed.err);
+    try ask(&desktop, .named("token"), .{ .store = .{ .label = "A token", .attributes = &account, .bytes = "made-up-secret-one" } });
+    var unkept = try awaitEvent(&desktop);
+    defer unkept.deinit(gpa);
+    try testing.expectEqual(error.NoSessionBus, unkept.secret.result.failed);
+    try ask(&desktop, .none, .{ .withdraw = "message" });
+    try testing.expect(woken.posts.load(.monotonic) >= 1);
 }

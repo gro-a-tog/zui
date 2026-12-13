@@ -100,7 +100,7 @@ pub const Family = enum(u32) {
 
         /// Adds one entry, a generic family.
         pub fn addGeneric(builder: *Builder, kind: Family) void {
-            std.debug.assert(@backingInt(kind) <= @backingInt(Family.mono));
+            std.lang.assert(@backingInt(kind) <= @backingInt(Family.mono));
             builder.hasher.update(&.{ 1, @intCast(@backingInt(kind)) });
             if (builder.fallback == null) builder.fallback = kind;
             if (builder.len == 0) builder.first = kind;

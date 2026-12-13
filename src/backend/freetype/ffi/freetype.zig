@@ -151,7 +151,7 @@ pub const Face = struct {
 
     /// The size of one set of bitmaps, in sixty-fourths of a pixel.
     pub fn strikeSize(face: Face, strike: u32) u32 {
-        std.debug.assert(strike < face.strikeCount());
+        std.lang.assert(strike < face.strikeCount());
         return std.math.cast(u32, face.handle.available_sizes[strike].y_ppem) orelse 0;
     }
 
@@ -183,7 +183,7 @@ pub const Face = struct {
 
     /// Chooses one of the sizes the face carries bitmaps for.
     pub fn selectStrike(face: Face, strike: u32) SizeError!void {
-        std.debug.assert(strike < face.strikeCount());
+        std.lang.assert(strike < face.strikeCount());
         return switch (c.FT_Select_Size(face.handle, @intCast(strike))) {
             c.FT_Err_Ok => {},
             c.FT_Err_Out_Of_Memory => error.OutOfMemory,
@@ -353,7 +353,7 @@ pub const Bitmap = struct {
 
     /// The bytes of row `y`, counted from the top.
     pub fn row(bitmap: Bitmap, y: usize) []const u8 {
-        std.debug.assert(y < bitmap.height);
+        std.lang.assert(y < bitmap.height);
         return bitmap.bytes[y * bitmap.stride ..][0..bitmap.stride];
     }
 };

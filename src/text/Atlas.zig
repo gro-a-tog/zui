@@ -35,7 +35,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const scene = @import("../scene.zig");
 const text = @import("../text.zig");
 const icon = @import("../icon.zig");

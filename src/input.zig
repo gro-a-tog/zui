@@ -96,8 +96,13 @@ pub const Event = union(enum) {
     pointer_button: struct { position: geometry.Point, button: Button, pressed: bool },
     /// The pointer left the window.
     pointer_leave,
-    /// A wheel or a touchpad scrolled by `delta` logical pixels.
+    /// A wheel or a touchpad scrolled by `delta` logical pixels, from a
+    /// platform that tells no more of it.
     scroll: struct { position: geometry.Point, delta: geometry.Point },
+    /// A scroll whose platform tells what scrolled, or the fingers that
+    /// scrolled lifted. It is an event of its own, and no field of
+    /// `scroll`, so that a window pays nothing to tell the two apart.
+    scroll_from: Scroll,
     key: struct { keystroke: Keystroke, pressed: bool, repeat: bool },
     /// The modifier keys held now, after a change. A platform reports them
     /// when the window takes the keyboard's focus and after each press or
@@ -151,6 +156,40 @@ pub const Event = union(enum) {
     drop: Drop,
 
     pub const Button = enum { left, middle, right };
+
+    /// A scroll of the pointer's device, from a platform that tells what
+    /// scrolled. A caller names what differs from a scroll that moved and
+    /// says no more, as with `std.Io.File.OpenFlags` in std/Io/File.zig.
+    pub const Scroll = struct {
+        position: geometry.Point,
+        /// How far it scrolled, in logical pixels, positive toward the
+        /// bottom and the right. Zero in an event that only ends a scroll.
+        delta: geometry.Point = .{},
+        source: Source,
+        /// Whether the scroll ended here: the fingers lifted, or the
+        /// device said it stopped. A wheel's scroll never ends. A window
+        /// lets a scroll of fingers that ended while they moved coast.
+        has_ended: bool = false,
+        /// When the device reported it, in milliseconds on a clock of the
+        /// platform's own, which wraps. Null from a platform that does not
+        /// say, whose window reads its own clock for the scroll's speed.
+        time: ?u32 = null,
+        /// How many notches a wheel turned, a fraction for a wheel of
+        /// high resolution, and zero for every other source and for a
+        /// platform that does not say.
+        notches: geometry.Point = .{},
+
+        /// What scrolled, as `wl_pointer.axis_source` tells them apart.
+        pub const Source = enum {
+            /// A wheel that turns in notches, or one that tilts.
+            wheel,
+            /// Fingers on a touchpad, which lift at the scroll's end.
+            finger,
+            /// A device that scrolls with no notch and no lift, such as a
+            /// button held while the pointer moves.
+            continuous,
+        };
+    };
 
     /// What a drag that the system runs carries, the best kind first.
     pub const Offer = enum {
@@ -294,11 +333,15 @@ pub const actions = struct {
     /// Copies what is selected and deletes it.
     pub const cut: Action = .named("zui.cut");
     pub const paste: Action = .named("zui.paste");
+    /// Scrolls by a page the container around the focused element, or
+    /// else the one under the pointer.
+    pub const scroll_page_up: Action = .named("zui.scroll_page_up");
+    pub const scroll_page_down: Action = .named("zui.scroll_page_down");
 
     /// zui's own actions as the list of a window's actions names them. An
     /// app that has actions of its own appends them:
     /// `actions.known ++ Known.list(.{ GoToLine, "doc.save" })`.
-    pub const known = Known.list(.{ "zui.dismiss", "zui.activate", "zui.focus_next", "zui.focus_prev", "zui.copy", "zui.cut", "zui.paste" });
+    pub const known = Known.list(.{ "zui.dismiss", "zui.activate", "zui.focus_next", "zui.focus_prev", "zui.copy", "zui.cut", "zui.paste", "zui.scroll_page_up", "zui.scroll_page_down" });
 };
 
 /// An action as the list of a window's actions names it: what a command
@@ -539,6 +582,8 @@ pub const default_keymap = keymap(.{
     .{ "space", actions.activate },
     .{ "ctrl+c", actions.copy },
     .{ "ctrl+v", actions.paste },
+    .{ "page_up", actions.scroll_page_up },
+    .{ "page_down", actions.scroll_page_down },
 });
 
 /// What keystrokes come to under a keymap, from the focus path.
@@ -692,7 +737,7 @@ test default_keymap {
     try std.testing.expectEqual(actions.activate, matchOne(&default_keymap, .{ .key = .space }, none));
     try std.testing.expectEqual(actions.copy, matchOne(&default_keymap, .{ .key = .char('c'), .mods = .{ .ctrl = true } }, none));
     try std.testing.expectEqual(actions.paste, matchOne(&default_keymap, .{ .key = .char('v'), .mods = .{ .ctrl = true } }, none));
-    try std.testing.expectEqual(6, default_keymap.len);
+    try std.testing.expectEqual(8, default_keymap.len);
 }
 
 test "match needs the key and exactly its modifiers, whatever the locks" {

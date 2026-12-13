@@ -49,7 +49,7 @@ const Renderer = @This();
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const backend = @import("../backend.zig");
 const trace = @import("../trace.zig");
 const video = @import("video.zig");

@@ -26,7 +26,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const Io = std.Io;
 const animation = @import("animation.zig");
 const event_pass = @import("event_pass.zig");

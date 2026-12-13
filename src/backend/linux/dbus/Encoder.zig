@@ -14,7 +14,7 @@ const Encoder = @This();
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 
 const names = @import("names.zig");
 const signature = @import("signature.zig");
@@ -119,6 +119,13 @@ pub fn endArray(encoder: *Encoder, array: Array) void {
     std.mem.writeInt(u32, encoder.bytes.items[array.length_at..][0..4], @intCast(len), .little);
 }
 
+/// Writes an array of bytes, `ay`, whole.
+pub fn writeBytes(encoder: *Encoder, bytes: []const u8) Allocator.Error!void {
+    const array = try encoder.beginArray(.byte);
+    try encoder.bytes.appendSlice(encoder.gpa, bytes);
+    encoder.endArray(array);
+}
+
 /// Opens a struct or a dict entry, which starts on 8 whatever it holds. It
 /// needs no closing call, since nothing follows its last field.
 pub fn beginStruct(encoder: *Encoder) Allocator.Error!void {
@@ -191,4 +198,12 @@ test "a boolean takes four bytes and a struct starts on eight" {
         7, 0, 0, 0, 0,    0,    0, 0,
         1, 0, 0, 0, 0xfe, 0xff,
     }, encoder.bytes.items);
+}
+
+test "an array of bytes is its length and the bytes" {
+    var encoder: Encoder = .init(std.testing.allocator);
+    defer encoder.deinit();
+    try encoder.writeByte(9);
+    try encoder.writeBytes("abc");
+    try std.testing.expectEqualSlices(u8, &.{ 9, 0, 0, 0, 3, 0, 0, 0, 'a', 'b', 'c' }, encoder.bytes.items);
 }

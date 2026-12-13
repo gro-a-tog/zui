@@ -88,7 +88,7 @@ pub const Font = struct {
     /// other axis to its default. Asserts that there are at most eight.
     pub fn setVariations(font: Font, variations: []const Variation) void {
         var settings: [8]c.hb_variation_t = undefined;
-        std.debug.assert(variations.len <= settings.len);
+        std.lang.assert(variations.len <= settings.len);
         for (variations, settings[0..variations.len]) |variation, *setting| {
             setting.* = .{ .tag = std.mem.readInt(u32, &variation.tag, .big), .value = variation.value };
         }
@@ -273,8 +273,8 @@ pub const Buffer = struct {
     /// Shapes as `shape` does, with each of `features` turned on or off
     /// over the font's own.
     pub fn shapeWith(buffer: Buffer, font: Font, line: []const u8, start: usize, end: usize, forced: ?Direction, features: []const Feature) error{OutOfMemory}!void {
-        std.debug.assert(start <= end);
-        std.debug.assert(end <= line.len);
+        std.lang.assert(start <= end);
+        std.lang.assert(end <= line.len);
         c.hb_buffer_clear_contents(buffer.handle);
         c.hb_buffer_add_utf8(buffer.handle, line.ptr, @intCast(line.len), @intCast(start), @intCast(end - start));
         if (forced) |way| c.hb_buffer_set_direction(buffer.handle, switch (way) {

@@ -60,7 +60,7 @@ pub const Scene = enum {
     /// holds `count()` of them. A matrix takes a point of the plane, with
     /// z = 0, to clip space, where dividing by w gives device pixels.
     pub fn fill(scene: Scene, t: f32, matrices: []Mat4) void {
-        std.debug.assert(matrices.len == scene.count());
+        std.lang.assert(matrices.len == scene.count());
         const screen = Mat4.translation(.{ .x = viewport[0] / 2, .y = viewport[1] / 2, .z = 0 }).times(Mat4.perspective(1000));
         const turn = std.math.tau * t;
         switch (scene) {

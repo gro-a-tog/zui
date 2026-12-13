@@ -239,7 +239,7 @@ pub const Error: type = Connection.WriteError;
 /// `asker.ask(number, request)`, with the number of the window whose node
 /// it names, which returns whether it was taken, and the reply says that.
 pub fn answer(app: *Application, connection: *Connection, call: *const Message, asker: anytype) Error!void {
-    std.debug.assert(call.kind == .method_call);
+    std.lang.assert(call.kind == .method_call);
     const path = call.path.?;
     if (std.mem.eql(u8, call.interface orelse "", peer_interface) and std.mem.eql(u8, call.member.?, "Ping")) {
         try connection.beginReply(call, "");
