@@ -14,7 +14,9 @@
 //! - On the GPU, the decoder writes the picture into an image of the
 //!   renderer's device, and `next` moves the decoder's frame, which names
 //!   it, into the player's slot. Nothing is copied. The GPU decodes H.264,
-//!   VP9 and AV1 so, and no HEVC, for the reason `imageSize` gives.
+//!   HEVC, VP9 and AV1 so. FFmpeg submits its own commands from the
+//!   threads that decode, to the renderer's queue among others, and takes
+//!   the renderer's lock on that queue around each (`ffi/QueueLock.zig`).
 //! - In software, FFmpeg decodes into its own planes, and `next` converts
 //!   them once into the slot's bytes, as NV12 for a renderer that samples
 //!   luma and color differences, or as RGBA. That pass is the one time
@@ -39,6 +41,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const ffmpeg = @import("ffmpeg");
 const Player = @import("Player.zig");
+const QueueLock = @import("ffi/QueueLock.zig");
 const Sound = @import("Sound.zig");
 const File = @This();
 
@@ -62,6 +65,9 @@ can_seek: bool,
 /// The renderer's device as FFmpeg holds it, while the decoder may decode
 /// on it.
 device: ?ffmpeg.vulkan.Device = null,
+/// The renderer's lock on its queue as FFmpeg takes it, while `device` is
+/// made. FFmpeg keeps a pointer to it.
+queue_lock: ?QueueLock = null,
 decoder: ?ffmpeg.Decoder = null,
 packet: ?ffmpeg.Packet = null,
 /// The frame the decoder fills.
@@ -106,9 +112,14 @@ pub const Options = struct {
     /// FFmpeg, which starts one for each core.
     thread_count: ?u32 = null,
     /// The format an output of sound takes. Null decodes no sound. With a
-    /// format, a file that has sound gives the player a `Sound`, and the
-    /// player's clock follows what the output says it played.
+    /// format, a file that has sound gives the player a `Sound`, which
+    /// the player plays, and the player's clock follows what the output
+    /// says it played.
     sound: ?Sound.Format = null,
+    /// What the system's mixer shows the sound as. A file opened by its
+    /// path is titled with its name unless this says a title. The strings
+    /// are copied.
+    label: Sound.Label = .{},
 };
 
 /// The decoder's frame of a picture that the GPU decoded, which names the
@@ -133,7 +144,8 @@ pub const Held = struct {
 pub const Image = struct {
     picture: ffmpeg.vulkan.Picture,
     /// The image's size, which is the picture's rounded up to the blocks
-    /// the codec works in. The picture is its top-left part.
+    /// the codec works in: 1088 rows for a picture of 1080 in H.264. The
+    /// picture is its top-left part.
     width: u32,
     height: u32,
 
@@ -197,12 +209,14 @@ pub const Gpu = struct {
     extensions: [max_extensions][*:0]const u8 = undefined,
     extension_count: usize = 0,
     /// The queue families FFmpeg may use, in the order it looks through
-    /// them: one it submits its own work to, which no other thread of the
-    /// program submits to, the one that decodes, and the renderer's,
-    /// which FFmpeg submits nothing to and which makes its images the
-    /// renderer's to read.
+    /// them: the renderer's, which FFmpeg submits its own work to and
+    /// which makes its images the renderer's to read, and the one that
+    /// decodes.
     families: [max_families]ffmpeg.vulkan.QueueFamily = undefined,
     family_count: usize = 0,
+    /// The renderer's lock on its queue, which FFmpeg takes around each
+    /// of its submissions. It outlives the player.
+    queue_lock: *Io.Mutex,
 
     pub const max_extensions = 8;
     pub const max_families = 4;
@@ -230,7 +244,9 @@ pub fn openPath(gpa: Allocator, io: Io, dir: Io.Dir, sub_path: []const u8, optio
     opened.file = try dir.openFile(io, sub_path, .{});
     errdefer opened.file.close(io);
     opened.reader = opened.file.reader(io, &opened.buffer);
-    var file = try open(gpa, io, .fromFile(&opened.reader), options);
+    var titled = options;
+    if (titled.label.title == null) titled.label.title = Io.Dir.path.basename(sub_path);
+    var file = try open(gpa, io, .fromFile(&opened.reader), titled);
     file.opened = opened;
     return file;
 }
@@ -247,12 +263,15 @@ fn open(gpa: Allocator, io: Io, source: ffmpeg.Source, options: Options) OpenErr
     const index = demuxer.bestStream(.video) orelse return error.NoVideo;
     const stream = demuxer.stream(index);
     const sound_stream = demuxer.bestStream(.audio);
-    const sound: ?*Sound = if (options.sound) |format| if (sound_stream != null) try Sound.create(gpa, format) else null else null;
+    const sound: ?*Sound = if (options.sound) |format| if (sound_stream != null) try Sound.create(gpa, format, options.label) else null else null;
+    // The label's strings are the caller's, and the sound has its copies.
+    var kept = options;
+    kept.label = .{};
     return .{
         .io = io,
         .demuxer = demuxer,
         .opened = null,
-        .options = options,
+        .options = kept,
         .stream = index,
         .codec = stream.codec,
         .video = stream.media.video,
@@ -305,6 +324,12 @@ pub fn acceleration(file: *const File) ?ffmpeg.Decoder.Acceleration {
     return if (file.decoder) |decoder| decoder.acceleration else null;
 }
 
+/// How often FFmpeg took the renderer's lock on its queue to submit work
+/// of its own, or zero for a file that decodes on no device. Threadsafe.
+pub fn submissions(file: *File) u64 {
+    return if (file.queue_lock) |*lock| lock.count() else 0;
+}
+
 pub const BeginError = ffmpeg.Error || Allocator.Error;
 
 /// Opens the decoder, for a renderer that draws from `target`. A device
@@ -314,13 +339,14 @@ pub const BeginError = ffmpeg.Error || Allocator.Error;
 /// the old had none, or the other way about. The caller then seeks to
 /// where it was.
 pub fn begin(file: *File, gpa: Allocator, target: Player.Target) BeginError!void {
-    const shares = target.gpu != null and file.options.decodes_on_gpu and ffmpeg.vulkan.enabled and
-        imageSize(file.codec, file.video.width, file.video.height) != null;
+    const shares = target.gpu != null and file.options.decodes_on_gpu and ffmpeg.vulkan.enabled;
     if (file.decoder != null and shares == file.is_shared) return;
     if (file.decoder) |*decoder| decoder.deinit();
     file.decoder = null;
     if (shares and file.device == null) {
         const gpu = &target.gpu.?;
+        // The file is in its player by now, and stays where it is.
+        file.queue_lock = .{ .mutex = gpu.queue_lock, .io = file.io };
         file.device = ffmpeg.vulkan.Device.init(gpa, .{
             .instance = gpu.instance,
             .physical_device = gpu.physical_device,
@@ -328,6 +354,7 @@ pub fn begin(file: *File, gpa: Allocator, target: Player.Target) BeginError!void
             .get_instance_proc_addr = gpu.get_instance_proc_addr,
             .device_extensions = gpu.extensions[0..gpu.extension_count],
             .queue_families = gpu.families[0..gpu.family_count],
+            .queue_lock = file.queue_lock.?.shared(),
         }) catch |err| device: {
             log.warn("FFmpeg cannot decode on the renderer's device, and decodes in software: {t}", .{err});
             break :device null;
@@ -383,7 +410,10 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
         while (true) {
             if (!try file.demuxer.readPacket(packet)) {
                 try decoder.sendEnd();
-                if (file.sound != null) try file.decodeSound(gpa, null);
+                if (file.sound) |sound| {
+                    try file.decodeSound(gpa, null);
+                    sound.finish(file.io);
+                }
                 file.is_ended = true;
                 break;
             }
@@ -405,7 +435,7 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
     picture.height = frame.height();
     picture.color = colorOf(frame);
     picture.held.image = null;
-    if (target.gpu != null) if (file.imageOf(frame)) |image| {
+    if (target.gpu != null) if (imageOf(frame)) |image| {
         // The slot takes the decoder's frame, and the decoder the frame
         // the slot held, which its next `receive` empties.
         if (picture.held.frame == null) picture.held.frame = try .init();
@@ -475,32 +505,11 @@ fn putSound(file: *File, sound: *Sound, time: ?Io.Duration, moments: usize) void
 /// The image `frame` is in, when the GPU decoded it into one that a
 /// renderer can sample: eight bits a sample, luma and color differences
 /// as two planes of one image.
-fn imageOf(file: *const File, frame: *const ffmpeg.Frame) ?Image {
+fn imageOf(frame: *const ffmpeg.Frame) ?Image {
     const picture = frame.vulkan() orelse return null;
     if (picture.software_format != .nv12 or picture.image_count != 1 or picture.layer_count != 1) return null;
     if ((picture.usage & usage_sampled) == 0 or (picture.create_flags & create_mutable_format) == 0) return null;
-    const size = imageSize(file.codec, picture.width, picture.height) orelse return null;
-    return .{ .picture = picture, .width = size[0], .height = size[1] };
-}
-
-/// The size of the image a GPU decoder of `codec` writes a picture of
-/// `width` by `height` into, or null for a codec whose image the size of
-/// its picture does not give.
-///
-/// The bindings say the size of the picture and not of its image
-/// (`.audit/patches/zig-ffmpeg.md`), and a renderer that samples the image
-/// must know what part of it the picture is. H.264 codes whole macroblocks
-/// of 16 samples, and VP9 and AV1 give FFmpeg the picture's own size,
-/// which it makes even. HEVC codes whole blocks of a size that only its
-/// stream says, so the GPU decodes no HEVC until the bindings say the
-/// image's size.
-fn imageSize(codec: ffmpeg.Codec, width: u32, height: u32) ?[2]u32 {
-    const block: u32 = switch (codec) {
-        .h264 => 16,
-        .vp9, .av1 => 2,
-        else => return null,
-    };
-    return .{ std.mem.alignForward(u32, width, block), std.mem.alignForward(u32, height, block) };
+    return .{ .picture = picture, .width = picture.image_width, .height = picture.image_height };
 }
 
 /// How the luma and the color differences of `frame` turn into colors. A

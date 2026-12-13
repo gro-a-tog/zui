@@ -871,6 +871,7 @@ fn placeVideos(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
         .device = renderer.device,
         .sampler = renderer.sampler,
         .target_format = renderer.target.format(),
+        .queue_lock = &renderer.context.queue_lock,
     }, &frame.video, drawn);
     const contexts = &frame.snapshot.contexts;
     try contexts.ensureUnusedCapacity(renderer.gpa, frame.video.draws.items.len);

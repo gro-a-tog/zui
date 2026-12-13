@@ -266,6 +266,50 @@ test "a WebM's VP9 decodes on the GPU where the device decodes VP9, and draws as
     try expectSameAsSoftware("clip.webm");
 }
 
+test "HEVC decodes on the GPU where the device decodes HEVC, and draws as the software decoder's" {
+    try expectSameAsSoftware("hevc.mkv");
+}
+
+test "a decoder on the GPU submits its work under the renderer's lock on its queue" {
+    const io = testing.io;
+    var renderer: Renderer = try .init(gpa, io, try test_context.get(), .headless, .{ 640, 180 });
+    defer renderer.deinit();
+    if (renderer.device.decoding == null) return error.SkipZigTest;
+
+    const samples = try Io.Dir.cwd().openDir(io, "examples/video", .{});
+    defer samples.close(io);
+    const player = try Player.openPath(gpa, io, samples, "clip.mp4", .{});
+    defer player.destroy();
+    const players: [2]?*Player = .{ player, null };
+    var window: zui.testing.Window = try .init(gpa, io, Pair, .{ .players = &players }, .{ .size = .{ .w = 640, .h = 180 }, .background = paper });
+    defer window.deinit();
+    try window.frame();
+    try renderer.draw(&window.core.scene);
+    // The queue is full, and the decoder sleeps.
+    player.waitQueued(Player.queue_len);
+    try testing.expectEqual(.vulkan, player.source.file.acceleration().?);
+    const file = &player.source.file;
+    const before = file.submissions();
+    // FFmpeg was told of one family that computes and copies, which is
+    // the renderer's, and submitted the layout of its images there.
+    try testing.expect(before > 0);
+
+    // A seek has the decoder decode again. While the renderer's lock is
+    // held, as the renderer holds it to submit a frame, FFmpeg waits at
+    // its first submission.
+    const lock = &renderer.context.queue_lock;
+    lock.lockUncancelable(io);
+    player.seek(.fromMilliseconds(2500));
+    io.sleep(.fromMilliseconds(200), .awake) catch {};
+    // Written only under the lock, which is held here.
+    const meanwhile = file.queue_lock.?.taken;
+    lock.unlock(io);
+    try testing.expectEqual(before, meanwhile);
+    player.waitQueued(1);
+    try testing.expect(file.submissions() > before);
+    try renderer.waitIdle();
+}
+
 /// Plays the sample `sub_path` twice side by side, decoded on the GPU and
 /// on the processor, and compares the two halves of each frame.
 fn expectSameAsSoftware(sub_path: []const u8) !void {
@@ -274,6 +318,7 @@ fn expectSameAsSoftware(sub_path: []const u8) !void {
     defer renderer.deinit();
     const decoding = renderer.device.decoding orelse return error.SkipZigTest;
     if (std.mem.endsWith(u8, sub_path, ".webm") and !decoding.decodes_vp9) return error.SkipZigTest;
+    if (std.mem.startsWith(u8, sub_path, "hevc") and !decoding.has("VK_KHR_video_decode_h265")) return error.SkipZigTest;
 
     const samples = try Io.Dir.cwd().openDir(io, "examples/video", .{});
     defer samples.close(io);

@@ -13,12 +13,16 @@
 //! and nothing else, and a renderer draws the picture from where the
 //! decoder left it. The one thing a view hears is the end of the file.
 //!
-//! zui plays no sound. A file opened with `Player.File.Options.sound` has
-//! its sound decoded and resampled into the player's `Sound`, which an
-//! output reads on its own thread, and the player's clock then follows
-//! what the output says it played, so that the pictures follow the sound.
-//! `Sound` says what an output through PipeWire and one through ALSA would
-//! each take.
+//! A file opened with `Player.File.Options.sound` has its sound decoded
+//! and resampled into the player's `Sound`, and the player plays it
+//! through PipeWire (`src/backend/pipewire/`): an output reads the sound
+//! on PipeWire's thread, and the player's clock follows what the output
+//! says the speaker played, so that the pictures follow the sound. The
+//! player has a volume and a mute, `setVolume` and `setMuted`. Where no
+//! PipeWire answers, the video plays in silence by the window's clock and
+//! `Player.soundFailed` says why. A build with `-Dvideo-sound=false`, or
+//! for another system than Linux, links no PipeWire and plays no sound,
+//! and an app may then read the `Sound` as an output does.
 //!
 //! Files are decoded by FFmpeg, through its Zig bindings, which only a
 //! build with `-Dvideo` fetches and links (`build/video.zig`). In a build

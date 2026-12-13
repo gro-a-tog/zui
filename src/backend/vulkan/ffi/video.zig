@@ -271,18 +271,17 @@ pub const Pipeline = struct {
 /// What a device is made with so that FFmpeg decodes on it, beside what
 /// the renderer needs of it.
 ///
-/// FFmpeg submits its own commands from the thread that decodes, to a
-/// compute queue and to the queue that decodes. A queue takes one thread
-/// at a time, and FFmpeg's lock on a queue is its own, which the bindings
-/// do not let a program share (`.audit/patches/zig-ffmpeg.md`). So FFmpeg
-/// gets queues of families other than the renderer's, and a device whose
-/// only compute family is the renderer's decodes in software.
+/// FFmpeg submits its own commands from the threads that decode: the
+/// decoding to the queue that decodes, and the layout of each image it
+/// makes and a copy of a picture into memory to a compute queue. A queue
+/// takes one thread at a time. FFmpeg takes the renderer's queue for its
+/// compute work, under the lock the renderer holds for each of its own
+/// submissions (`Decoding.gpu`), so a device needs no compute family
+/// beside the renderer's, which an Intel GPU has not.
 pub const Decoding = struct {
-    /// A family with compute queues that is not the renderer's.
-    compute_family: u32,
-    /// The family that decodes.
+    /// The family that decodes, which may be the renderer's.
     decode_family: u32,
-    /// The renderer's family.
+    /// The renderer's family, whose one queue FFmpeg also submits to.
     graphics_family: u32,
     extensions: [max_extensions][*:0]const u8,
     extension_count: u32,
@@ -293,7 +292,7 @@ pub const Decoding = struct {
     pub const max_extensions = 8;
     /// The queue families a device with decoding has queues of beside the
     /// renderer's.
-    pub const max_families = 2;
+    pub const max_families = 1;
 
     /// The two extensions decoding needs, and one for each codec, which a
     /// device may lack.
@@ -316,8 +315,7 @@ pub const Decoding = struct {
     };
 
     /// What `physical` can be made with for decoding, or null when the
-    /// build plays no files, the device decodes nothing, or it has no
-    /// compute queue apart from the family `graphics_family`.
+    /// build plays no files or the device decodes nothing.
     pub fn find(physical: c.VkPhysicalDevice, graphics_family: u32) ?Decoding {
         if (!is_enabled) return null;
         var offered: [512]c.VkExtensionProperties = undefined;
@@ -327,7 +325,6 @@ pub const Decoding = struct {
             else => return null,
         }
         var decoding: Decoding = .{
-            .compute_family = undefined,
             .decode_family = undefined,
             .graphics_family = graphics_family,
             .extensions = undefined,
@@ -360,17 +357,14 @@ pub const Decoding = struct {
         var families: [32]c.VkQueueFamilyProperties = undefined;
         var family_count: u32 = families.len;
         c.vkGetPhysicalDeviceQueueFamilyProperties(physical, &family_count, &families);
-        var compute: ?u32 = null;
-        var decode: ?u32 = null;
+        // FFmpeg asks the renderer's family for compute and for copies.
+        if (graphics_family >= family_count or (families[graphics_family].queueFlags & c.VK_QUEUE_COMPUTE_BIT) == 0) return null;
         for (families[0..family_count], 0..) |family, index| {
-            if (index == graphics_family or family.queueCount == 0) continue;
-            if (decode == null and (family.queueFlags & c.VK_QUEUE_VIDEO_DECODE_BIT_KHR) != 0) decode = @intCast(index);
-            if (compute == null and (family.queueFlags & c.VK_QUEUE_COMPUTE_BIT) != 0) compute = @intCast(index);
+            if (family.queueCount == 0 or (family.queueFlags & c.VK_QUEUE_VIDEO_DECODE_BIT_KHR) == 0) continue;
+            decoding.decode_family = @intCast(index);
+            return decoding;
         }
-        decoding.compute_family = compute orelse return null;
-        decoding.decode_family = decode orelse return null;
-        if (decoding.compute_family == decoding.decode_family) return null;
-        return decoding;
+        return null;
     }
 
     fn isOffered(offered: []const c.VkExtensionProperties, name: [*:0]const u8) bool {
@@ -381,8 +375,8 @@ pub const Decoding = struct {
     }
 
     /// Adds to what a device is created with: the extensions, one queue
-    /// of each of the two families, and the features, which it chains
-    /// after `features13`.
+    /// of the family that decodes when that is not the renderer's, and the
+    /// features, which it chains after `features13`.
     pub fn addTo(
         decoding: *const Decoding,
         extensions: [][*c]const u8,
@@ -397,10 +391,10 @@ pub const Decoding = struct {
             extensions[extension_count.*] = name;
             extension_count.* += 1;
         }
-        for ([_]u32{ decoding.compute_family, decoding.decode_family }) |family| {
+        if (decoding.decode_family != decoding.graphics_family) {
             queues[queue_count.*] = .{
                 .sType = c.VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-                .queueFamilyIndex = family,
+                .queueFamilyIndex = decoding.decode_family,
                 .queueCount = 1,
                 .pQueuePriorities = priority,
             };
@@ -422,25 +416,41 @@ pub const Decoding = struct {
         }
     }
 
+    /// Whether the device is made with `extension`, such as
+    /// `VK_KHR_video_decode_h265`, and so decodes that codec.
+    pub fn has(decoding: *const Decoding, extension: [*:0]const u8) bool {
+        for (decoding.extensions[0..decoding.extension_count]) |name| {
+            if (std.mem.orderZ(u8, name, extension) == .eq) return true;
+        }
+        return false;
+    }
+
     /// The device as FFmpeg takes one that another program made.
-    pub fn gpu(decoding: *const Decoding, instance: vk.Instance, device: vk.Device) Gpu {
+    /// `queue_lock` is the lock the renderer holds while it submits to
+    /// its queue, which FFmpeg then takes around each submission of its
+    /// own, and which outlives every player.
+    pub fn gpu(decoding: *const Decoding, instance: vk.Instance, device: vk.Device, queue_lock: *std.Io.Mutex) Gpu {
         comptime assert(max_extensions == Gpu.max_extensions);
         var shared: Gpu = .{
             .instance = @fromBackingInt(@intFromPtr(instance.handle)),
             .physical_device = @fromBackingInt(@intFromPtr(device.physical)),
             .logical_device = @fromBackingInt(@intFromPtr(device.handle)),
             .get_instance_proc_addr = @ptrCast(&c.vkGetInstanceProcAddr),
+            .queue_lock = queue_lock,
         };
         @memcpy(shared.extensions[0..decoding.extension_count], decoding.extensions[0..decoding.extension_count]);
         shared.extension_count = decoding.extension_count;
-        // A compute queue also copies, which FFmpeg asks a family for by
-        // the name of transfer.
-        shared.families[0] = .{ .index = decoding.compute_family, .count = 1, .flags = .{ .compute = true, .transfer = true } };
-        shared.families[1] = .{ .index = decoding.decode_family, .count = 1, .flags = .{ .video_decode = true } };
-        // FFmpeg asks for no graphics queue while it decodes, and an image
-        // it makes is shared among the families it was told of.
-        shared.families[2] = .{ .index = decoding.graphics_family, .count = 1, .flags = .{ .graphics = true } };
-        shared.family_count = 3;
+        // The renderer's queue also computes and copies, which FFmpeg asks
+        // a family for by the name of transfer, and an image FFmpeg makes
+        // is shared among the families it was told of, so the renderer
+        // reads it.
+        const decodes_here = decoding.decode_family == decoding.graphics_family;
+        shared.families[0] = .{ .index = decoding.graphics_family, .count = 1, .flags = .{ .graphics = true, .compute = true, .transfer = true, .video_decode = decodes_here } };
+        shared.family_count = 1;
+        if (!decodes_here) {
+            shared.families[1] = .{ .index = decoding.decode_family, .count = 1, .flags = .{ .video_decode = true } };
+            shared.family_count = 2;
+        }
         return shared;
     }
 };
