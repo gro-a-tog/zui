@@ -1062,15 +1062,16 @@ test "a request for attention takes a token from xdg-activation and activates th
     try std.testing.expectEqual(null, window.activation_token);
 }
 
-test "a token from elsewhere activates the window, and a compositor takes one it never gave without ending the connection" {
+test "a token from elsewhere goes to xdg-activation where the compositor has it, and the connection holds either way" {
     var platform = try display_test.connect();
     defer platform.deinit();
     const window = try platform.openWindow(.{ .title = "activate" });
     defer platform.closeWindow(window);
     _ = try display_test.expectEvent(&platform, window, .resize);
     try window.activate("a-token-the-compositor-never-gave");
-    // The request reached the compositor, which answers the round trip
-    // after it, so the token was no protocol error.
+    // A compositor answers the round trip after the request, so a token
+    // it never gave was no protocol error. One without xdg-activation
+    // was sent nothing.
     try display_test.roundtrip(&platform);
     try display_test.roundtrip(&platform);
     try std.testing.expectEqual(null, window.activation_token);
