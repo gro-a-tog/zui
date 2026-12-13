@@ -1553,6 +1553,34 @@ pub fn video(ui: *Ui, player: *videos.Player, box: style.Box, look: videos.Look)
     };
 }
 
+/// Declares the picture of `player` with its controls: a button that
+/// plays and pauses, a seek bar, the time, a button that mutes, a volume,
+/// and a button that steps through rates, as `video.controls` describes
+/// them. `box` sizes the slot they stand in, and a sheet styles each part
+/// by its class, `.video-player` around `.video-picture` and
+/// `.video-controls` among them, and puts the controls under the picture
+/// or over it.
+///
+/// The picture and the controls are a view of their own, `box` is its
+/// slot, and it holds no state: the player is the model. A click, a key
+/// of `video.controls.keymap` or the turn of a second of the video runs
+/// that view's body and the bodies on the way to it, and no other. A
+/// playing video moves its seek bar with no body at all. The body that
+/// calls this runs again for nothing of it, and commands the player
+/// through the player itself, as with `video`.
+pub fn videoPlayer(ui: *Ui, player: *videos.Player, box: style.Box, options: videos.controls.Options) void {
+    videos.controls.declarePlayer(ui, player, box, options);
+}
+
+/// Declares the controls of `player` with no picture, for a program that
+/// declares the picture with `video` where it likes: `.video-controls`
+/// and its parts, in a slot that `box` sizes, as a view of their own as
+/// `videoPlayer` says. They take the keys of `video.controls.keymap`
+/// while one of their parts has the focus.
+pub fn videoControls(ui: *Ui, player: *videos.Player, box: style.Box, options: videos.controls.Options) void {
+    videos.controls.declare(ui, player, box, options);
+}
+
 fn appendVideo(ui: *Ui, player: *videos.Player, box: style.Box, look: videos.Look) Allocator.Error!void {
     const core = ui.core;
     const width, const height = player.size();
