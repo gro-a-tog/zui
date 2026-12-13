@@ -112,6 +112,8 @@ Later that day those three lanes landed, the owner watched `examples/video.zig` 
 
 The same day the owner said the player eventually needs HDR tone mapping, and no lane is started for it. A phone records HDR by default, in HLG or PQ with BT.2020 colors, so videos sent in a room will be HDR. Today `Player.Color` of `src/video/Player.zig` holds a matrix and a range and no transfer curve, and `Frame` of `gro/zig-ffmpeg` reads none from a file, so a player cannot tell an HDR file from another. The work is a field of the bindings for the curve and the primaries, the curve undone and the light mapped to the screen's range where the video is drawn, in the Vulkan shader and in the software renderer, and a sample with a reference picture to hold it to. Against libmpv, which the owner weighed that day, zui's player still lacks subtitles and deinterlacing too.
 
+The owner also said the player might have to become a library of its own in the future. Nothing is decided and nothing moves now. What plays a file already stands almost apart: `Clock.zig`, `File.zig`, `Sound.zig`, `Made.zig` and `Player.zig` of `src/video/` and the output of `src/backend/pipewire/` reach the rest of zui only through `src/input/Wake.zig`, by which a player wakes its window, and through `Table.zig`, which ties a player to a scene. What shows a picture is zui's: `element.zig`, `Table.zig`, `src/backend/vulkan/Video.zig` and `src/software/video.zig`, and the controls of lane video-controls. A lane that works on the player keeps that line, and adds no import of zui to the first group.
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |
