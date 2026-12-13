@@ -14,7 +14,7 @@ const Encoder = @This();
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 
 const names = @import("names.zig");
 const signature = @import("signature.zig");

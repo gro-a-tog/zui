@@ -355,7 +355,7 @@ pub fn initWith(gpa: Allocator, io: Io, options: Options) InitError!Desktop {
 pub fn deinit(the_desktop: *Desktop) void {
     const shared = the_desktop.shared;
     const gpa = shared.gpa;
-    std.debug.assert(shared.windows.items.len == 0);
+    std.lang.assert(shared.windows.items.len == 0);
     if (shared.task) |*task| task.cancel(shared.io) catch {};
     for (shared.outbox.items) |*outgoing| outgoing.deinit();
     shared.outbox.deinit(gpa);

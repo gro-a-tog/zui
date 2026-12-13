@@ -312,7 +312,7 @@ pub fn kindOf(comptime T: type) Payload.Kind {
 /// carried as. Text and files point into the payload, which holds them
 /// until the drag ends.
 pub fn payloadAs(payload: *const Payload, comptime T: type) T {
-    std.debug.assert(payload.kind == kindOf(T));
+    std.lang.assert(payload.kind == kindOf(T));
     const bytes = payload.bytes.items;
     if (T == []const u8) return bytes;
     if (T == Files) return .{ .bytes = bytes };

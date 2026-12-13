@@ -23,7 +23,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const Io = std.Io;
 const accessibility = @import("accessibility.zig");
 const animation = @import("animation.zig");

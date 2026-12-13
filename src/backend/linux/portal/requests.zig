@@ -51,8 +51,8 @@ pub fn tokenOf(buffer: *[max_token_len]u8, number: u32) []const u8 {
 /// unique name such as `:1.42`: its `:` dropped and each `.` turned into
 /// `_`, after `request_prefix`.
 pub fn requestPath(buffer: *[max_path_len]u8, sender: []const u8, token: []const u8) []const u8 {
-    std.debug.assert(sender.len > 1);
-    std.debug.assert(sender[0] == ':');
+    std.lang.assert(sender.len > 1);
+    std.lang.assert(sender[0] == ':');
     var at: usize = 0;
     for ([_][]const u8{ request_prefix, sender[1..], "/", token }) |part| {
         @memcpy(buffer[at..][0..part.len], part);

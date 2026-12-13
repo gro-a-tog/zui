@@ -14,7 +14,7 @@
 const Counter = @This();
 
 const std = @import("std");
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const linux = std.os.linux;
 const posix = std.posix;
 

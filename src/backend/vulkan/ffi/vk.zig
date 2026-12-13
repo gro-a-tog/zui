@@ -13,7 +13,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const c = @import("vulkan_c");
 const zui = @import("zui");
 const video = @import("video.zig");

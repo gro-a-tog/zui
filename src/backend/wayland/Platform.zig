@@ -48,7 +48,7 @@ pub fn openWindow(platform: *Platform, options: zui.backend.WindowOptions) Alloc
 }
 
 pub fn closeWindow(platform: *Platform, window: *Window) void {
-    std.debug.assert(window.connection == platform.connection);
+    std.lang.assert(window.connection == platform.connection);
     window.destroy();
 }
 
@@ -56,12 +56,12 @@ pub fn closeWindow(platform: *Platform, window: *Window) void {
 /// `placement` says. Its first `resize` event says it is placed, and
 /// `position` then says where.
 pub fn openPopup(platform: *Platform, parent: *Window, placement: zui.backend.PopupPlacement) Allocator.Error!*Popup {
-    std.debug.assert(parent.connection == platform.connection);
+    std.lang.assert(parent.connection == platform.connection);
     return .create(parent, placement);
 }
 
 pub fn closePopup(platform: *Platform, popup: *Popup) void {
-    std.debug.assert(popup.connection == platform.connection);
+    std.lang.assert(popup.connection == platform.connection);
     popup.destroy();
 }
 

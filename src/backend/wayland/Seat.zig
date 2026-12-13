@@ -178,7 +178,7 @@ const since = struct {
 comptime {
     // From version 10 the compositor repeats a held key, and reports each
     // repeat with a key state this seat would read as a release.
-    std.debug.assert(wl.Seat.generated_version <= 9);
+    std.lang.assert(wl.Seat.generated_version <= 9);
 }
 
 fn unbind(seat: *Seat) void {

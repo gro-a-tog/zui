@@ -52,7 +52,7 @@ pub fn isId(id: []const u8) bool {
 
 /// The path of the object that answers for the application `id`.
 pub fn pathOf(buffer: *[max_path_len]u8, id: []const u8) []const u8 {
-    std.debug.assert(isId(id));
+    std.lang.assert(isId(id));
     buffer[0] = '/';
     for (buffer[1..][0..id.len], id) |*to, byte| to.* = switch (byte) {
         '.' => '/',

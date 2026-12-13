@@ -78,7 +78,7 @@ pub const Sizing = union(enum) {
     /// sizes with one test of their tags together.
     pub const Kind = std.meta.Tag(Sizing);
     comptime {
-        std.debug.assert(@backingInt(Kind.min_content) == 4 and @backingInt(Kind.max_content) == 5 and @backingInt(Kind.fit_content) == 6);
+        std.lang.assert(@backingInt(Kind.min_content) == 4 and @backingInt(Kind.max_content) == 5 and @backingInt(Kind.fit_content) == 6);
     }
     /// CSS's `fit-content` with no limit of its own.
     pub const fit_content_stretch: Sizing = .{ .fit_content = .{ .px = std.math.inf(f32) } };
@@ -2269,9 +2269,9 @@ test "a class built in a comptime block is a value the compiler knows" {
     const button = comptime (Box{ .clickable = true }).with(.{ .background = .rgb(0x2563eb) }).with(.{ .padding = .all(4) });
     // Each of these is evaluated by the compiler, so this test does not
     // build unless the merges folded into a constant.
-    comptime std.debug.assert(button.clickable);
-    comptime std.debug.assert(button.background.b == 0xeb);
-    comptime std.debug.assert(button.padding.left == 4);
+    comptime std.lang.assert(button.clickable);
+    comptime std.lang.assert(button.background.b == 0xeb);
+    comptime std.lang.assert(button.padding.left == 4);
 }
 
 test "a partial merged over another sets what a box would take from one after the other" {
@@ -2324,8 +2324,8 @@ test "a box points at its grid lines, its insets and its outline, which a partia
     try std.testing.expect(!(Box{ .grid_column = &.{} }).isGrid());
     // A merge of classes known at compile time folds to one constant.
     const folded = comptime (Box{}).with(.{ .inset = &.zero }).with(merge(Box, .{ .grid_row = &.lines(1, 2) }, .{ .outline = &.{ .width = 2 } }));
-    comptime std.debug.assert(folded.inset.?.top.fixed == 0);
-    comptime std.debug.assert(folded.grid_row.?.end.nth.index == 2);
+    comptime std.lang.assert(folded.inset.?.top.fixed == 0);
+    comptime std.lang.assert(folded.grid_row.?.end.nth.index == 2);
 }
 
 test "a disabled box asks for no input and no look, and keeps its shape" {

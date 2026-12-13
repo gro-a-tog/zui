@@ -23,7 +23,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const uucode = @import("uucode");
 const utf8 = @import("../edit/utf8.zig");
 

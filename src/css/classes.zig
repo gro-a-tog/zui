@@ -7370,7 +7370,7 @@ test "a sheet compiled in the compiler equals the same styles written in Zig" {
     try std.testing.expectEqual(0, app.unmapped.len);
     // Known in the compiler, so a constant in the binary.
     const card = comptime app.class("card");
-    comptime std.debug.assert(card.box.gap.? == 4);
+    comptime std.lang.assert(card.box.gap.? == 4);
 }
 
 test "a box built from a class equals the box written out" {
@@ -7793,7 +7793,7 @@ test "a class keeps its @media rules as conditions, with a constant folded for e
     try expectSome(geometry.Edges, .all(4), card.pick(narrow_dark).box.padding);
     try expectSome(Color, .rgb(0x000000), card.pick(narrow_dark).box.background);
     // Each outcome is a constant the compiler folded.
-    comptime std.debug.assert(card.outcomes[1].box.padding.?.top == 8);
+    comptime std.lang.assert(card.outcomes[1].box.padding.?.top == 8);
     // A class defined only under a condition is queried as well.
     const note = comptime styles.queried("note");
     try std.testing.expectEqual(null, note.pick(wide).box.gap);

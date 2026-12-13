@@ -345,7 +345,7 @@ fn Selection(comptime protocol: Protocol) type {
 
         /// The drags of the device, which only the clipboard's has.
         fn drags(selection: *Self) *Drags {
-            comptime std.debug.assert(kind == .clipboard);
+            comptime std.lang.assert(kind == .clipboard);
             const selections: *Selections = @fieldParentPtr("clipboard", selection);
             return &selections.drags;
         }

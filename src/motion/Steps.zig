@@ -5,7 +5,7 @@
 //! declared on the type.
 
 const std = @import("std");
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const Steps = @This();
 
 /// How many intervals the time divides into. At least 1, and at least 2

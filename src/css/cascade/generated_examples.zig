@@ -49,7 +49,7 @@ fn rectOf(core: *const Core, node: u32) geometry.Rect {
     return core.views.items(.tape)[Core.root].nodes.items(.rect)[node];
 }
 
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 
 test "a string in `content` makes a box first and last among the element's children, which shows it (css-content-3 §2)" {
     const root: Element = .{ .box = .{ .direction = .row }, .children = &.{

@@ -25,7 +25,7 @@
 //! siblings in order, which the cursor serves in a step each.
 
 const std = @import("std");
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const Tape = @import("../Tape.zig");
 const view = @import("../view.zig");
 const Core = @import("../Window.zig");

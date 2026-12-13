@@ -827,24 +827,24 @@ comptime {
         .border_top_width, .border_right_width, .border_bottom_width, .border_left_width,
         .radius_top_left,  .radius_top_right,   .radius_bottom_right, .radius_bottom_left,
     };
-    for (parts, Property.count - parts.len..) |part, index| std.debug.assert(@backingInt(part) == index);
+    for (parts, Property.count - parts.len..) |part, index| std.lang.assert(@backingInt(part) == index);
     for (std.enums.values(Property)) |property| {
         if (property.whole()) |whole| {
-            std.debug.assert(@backingInt(whole) < @backingInt(property));
+            std.lang.assert(@backingInt(whole) < @backingInt(property));
             continue;
         }
         var holders: usize = if (@hasField(Style, @tagName(property))) 1 else 0;
         for (std.enums.values(Rare)) |name| {
             if (@hasField(Group(name), @tagName(property))) holders += 1;
         }
-        std.debug.assert(holders == 1);
+        std.lang.assert(holders == 1);
     }
     for (@typeInfo(Style).@"struct".field_names) |field| {
-        std.debug.assert(@hasField(Property, field) or @hasField(Rare, field) or std.mem.eql(u8, field, "lengths"));
+        std.lang.assert(@hasField(Property, field) or @hasField(Rare, field) or std.mem.eql(u8, field, "lengths"));
     }
     for (std.enums.values(Rare)) |name| {
-        if (parentOf(name)) |parent| std.debug.assert(parentOf(parent) == null);
-        for (@typeInfo(Group(name)).@"struct".field_names) |field| std.debug.assert(@hasField(Property, field) or @hasField(Rare, field));
+        if (parentOf(name)) |parent| std.lang.assert(parentOf(parent) == null);
+        for (@typeInfo(Group(name)).@"struct".field_names) |field| std.lang.assert(@hasField(Property, field) or @hasField(Rare, field));
     }
 }
 

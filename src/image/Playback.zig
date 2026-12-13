@@ -17,7 +17,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const assert = std.debug.assert;
+const assert = std.lang.assert;
 const image = @import("../image.zig");
 const Playback = @This();
 

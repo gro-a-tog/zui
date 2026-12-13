@@ -340,7 +340,7 @@ const Parser = struct {
     /// Consumes the next token into the sheet's tokens, and returns its index.
     fn consume(p: *Parser) Error!struct { Token, u32 } {
         const token = try p.peek();
-        std.debug.assert(token.tag != .eof);
+        std.lang.assert(token.tag != .eof);
         p.peeked = null;
         return .{ token, p.storage.tokens.append(token) };
     }

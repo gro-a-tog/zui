@@ -64,7 +64,7 @@ pub fn readBoolean(decoder: *Decoder) Error!bool {
 
 /// Reads an integer of 16, 32 or 64 bits from its natural boundary.
 pub fn readInt(decoder: *Decoder, comptime T: type) Error!T {
-    comptime std.debug.assert(@sizeOf(T) == 2 or @sizeOf(T) == 4 or @sizeOf(T) == 8);
+    comptime std.lang.assert(@sizeOf(T) == 2 or @sizeOf(T) == 4 or @sizeOf(T) == 8);
     try decoder.alignTo(@sizeOf(T));
     return std.mem.readInt(T, (try decoder.take(@sizeOf(T)))[0..@sizeOf(T)], decoder.endian);
 }
