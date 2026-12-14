@@ -49,6 +49,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Ui = @import("../../Ui.zig");
+const Diagnostics = @import("../Diagnostics.zig");
+const Rules = @import("Rules.zig");
 const Look = @This();
 
 /// The rules, as the text of a sheet. It outlives every window that took
@@ -80,9 +82,10 @@ over: []const *const Look = &.{},
 /// each of them at every press of a modifier key.
 pub fn offer(look: *const Look, ui: *Ui) bool {
     const core = ui.core;
-    core.has_looks = true;
-    const styles = core.styles orelse return false;
-    styles.looks.take(core.gpa, look) catch |err| {
+    const taken = &core.component_looks;
+    taken.is_offered = true;
+    if (core.styles == null) return false;
+    taken.take(core.gpa, look) catch |err| {
         if (ui.err == null) ui.err = err;
     };
     return true;
@@ -90,14 +93,42 @@ pub fn offer(look: *const Look, ui: *Ui) bool {
 
 /// The looks a window's sheet holds, in the order their rules stand in
 /// it, and whether a body offered one that the sheet has yet to be read
-/// with.
+/// with. A window keeps it beside its sheet and not in what the cascade
+/// keeps for the sheet, `Styles`, whose fields the compiler orders by
+/// itself: two fields more moved the slots that `Styles` shares styles
+/// through by eight bytes, and each copy of a style in `cascade` then cost
+/// an instruction more, in every window with a sheet
+/// (`.audit/probes/component-looks/README.md`).
 pub const Taken = struct {
     list: std.ArrayList(*const Look) = .empty,
+    /// The text and the errors of the sheet as it was read before a look
+    /// came, which the diagnostics a program was given of it point into,
+    /// kept until the window takes another sheet.
+    retired: std.ArrayList(Diagnostics) = .empty,
     is_wanting: bool = false,
+    /// Whether a body offered a look since the window opened, under a
+    /// sheet or none.
+    is_offered: bool = false,
 
     pub fn deinit(taken: *Taken, gpa: Allocator) void {
         taken.list.deinit(gpa);
+        taken.freeRetired(gpa);
+        taken.retired.deinit(gpa);
         taken.* = undefined;
+    }
+
+    /// Frees what `retired` keeps.
+    pub fn freeRetired(taken: *Taken, gpa: Allocator) void {
+        for (taken.retired.items) |kept| Rules.freeText(gpa, kept);
+        taken.retired.clearRetainingCapacity();
+    }
+
+    /// Forgets the looks, for a window that lost its sheet: the bodies
+    /// offer them again under the next one.
+    pub fn clear(taken: *Taken, gpa: Allocator) void {
+        taken.list.clearRetainingCapacity();
+        taken.freeRetired(gpa);
+        taken.is_wanting = false;
     }
 
     /// Adds `look` after the looks it is written over, unless the list

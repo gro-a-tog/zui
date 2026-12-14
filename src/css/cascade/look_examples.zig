@@ -157,7 +157,7 @@ test "a look comes after the looks it is written over, whichever a body offers f
     var window = try open(&shown, "");
     defer window.deinit();
     const styles = window.core.styles.?;
-    try testing.expectEqualSlices(*const Look, &.{ &meter_look, &gauge_look }, styles.looks.list.items);
+    try testing.expectEqualSlices(*const Look, &.{ &meter_look, &gauge_look }, window.core.component_looks.list.items);
     // The gauge's rule has the specificity of the meter's important one,
     // which ranks with the look's normal ones, and comes later.
     try testing.expectEqual(Edges.all(1), examples.computed(&window, .named("meter")).border_widths);
@@ -167,7 +167,7 @@ test "a look comes after the looks it is written over, whichever a body offers f
     window.invalidate();
     try window.frame();
     try testing.expectEqual(rules_before, styles.rules.sheet.source.ptr);
-    try testing.expectEqual(2, styles.looks.list.items.len);
+    try testing.expectEqual(2, window.core.component_looks.list.items.len);
 }
 
 test "a window whose bodies offer no look holds none, and one that does keeps the program's text where it was" {
@@ -180,7 +180,7 @@ test "a window whose bodies offer no look holds none, and one that does keeps th
     try window.frame();
     const styles = window.core.styles.?;
     try testing.expect(!styles.rules.hasAgentRules());
-    try testing.expectEqual(0, styles.looks.list.items.len);
+    try testing.expectEqual(0, window.core.component_looks.list.items.len);
     try testing.expectEqualStrings(text, styles.rules.sheet.source);
     try testing.expectEqual(1, diagnostics.errors.len);
     const rules_alone = styles.rules.sheet.rules.len;

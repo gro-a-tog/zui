@@ -210,11 +210,13 @@ is_accessible: bool = false,
 accessible: accessibility.Recorder = .empty,
 /// The elements that could show a look at the last `update`.
 lit: Lit = .{},
-/// Whether a body offered the look of a component (`css.Look.offer`), such
-/// as a slider, since the window opened. Such a body declares the fields of
-/// its plain look under no sheet and none of them under one, so `setSheet`
-/// runs every body when the window gains its first sheet or loses its last.
-has_looks: bool = false,
+/// The looks of the components, such as a slider, that bodies offered the
+/// window (`css.Look.offer`), which its sheet is read with, and whether a
+/// body offered one since the window opened. Such a body declares the
+/// fields of its plain look under no sheet and none of them under one, so
+/// `setSheet` runs every body when the window gains its first sheet or
+/// loses its last.
+component_looks: cascade.Look.Taken = .{},
 /// The sheet read at run time that styles the window, and what the cascade
 /// keeps for it, or null for none.
 styles: ?*cascade.Styles = null,
@@ -391,6 +393,7 @@ pub fn deinit(core: *Self) void {
         if (retired) |header| header.free(gpa);
     }
     if (core.styles) |styles| styles.destroy(gpa);
+    core.component_looks.deinit(gpa);
     if (core.transition) |transition| transition.destroy(gpa);
     core.views.deinit(gpa);
     core.free_views.deinit(gpa);

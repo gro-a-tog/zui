@@ -124,7 +124,6 @@ const CustomMotions = @import("CustomMotions.zig");
 const Counters = @import("Counters.zig");
 const Customs = @import("Customs.zig");
 const Generated = @import("Generated.zig");
-const Look = @import("Look.zig");
 const LiveReaders = @import("LiveReaders.zig");
 const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
@@ -259,13 +258,6 @@ moves_customs: bool = false,
 /// The elements whose moving custom properties a frame follows by writing
 /// only what their live values reach.
 live_readers: LiveReaders = .{},
-/// The looks of the components that bodies declared in the window, which
-/// the sheet is read with, and whether a body offered one since.
-looks: Look.Taken = .{},
-/// The text and the errors of the sheet as it was read before a look
-/// came, which the diagnostics a program was given of it point into,
-/// kept until the window takes another sheet.
-retired: std.ArrayList(Diagnostics) = .empty,
 /// Whether a restyle with no body put back what the window's transitions
 /// and animations show to what the elements declared, which the take-in
 /// after it takes in whole, and whether the caller does that take-in, as
@@ -825,9 +817,6 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.afters.deinit(gpa);
     styles.firsts.deinit(gpa);
     styles.rules.deinit(gpa);
-    styles.looks.deinit(gpa);
-    styles.freeRetired(gpa);
-    styles.retired.deinit(gpa);
     gpa.destroy(styles);
 }
 
@@ -852,13 +841,7 @@ pub fn setSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
     try animation.takeDeclared(core, true);
     // A component declares the fields of its plain look where the window
     // has no sheet and none of them where it has one, so its body runs.
-    if (core.has_looks and had_sheet != (core.styles != null)) runAll(core, Core.root);
-}
-
-/// Frees what `retired` keeps.
-fn freeRetired(styles: *Styles, gpa: Allocator) void {
-    for (styles.retired.items) |kept| Rules.freeText(gpa, kept);
-    styles.retired.clearRetainingCapacity();
+    if (core.component_looks.is_offered and had_sheet != (core.styles != null)) runAll(core, Core.root);
 }
 
 /// Reads the sheet again with the looks that bodies offered since it was
@@ -866,7 +849,7 @@ fn freeRetired(styles: *Styles, gpa: Allocator) void {
 /// line, since a window meets a look once. The text and the errors of the
 /// sheet as it was stay for the diagnostics a program holds of them.
 noinline fn takeLooks(styles: *Styles, core: *Core) Allocator.Error!void {
-    try styles.retired.ensureUnusedCapacity(core.gpa, 1);
+    try core.component_looks.retired.ensureUnusedCapacity(core.gpa, 1);
     return replaceSheet(core, styles.rules.written(), null, true);
 }
 
@@ -898,7 +881,7 @@ fn takeInMotions(styles: *Styles, core: *Core) Allocator.Error!void {
 
 /// Styles `core` from `source` as `setSheet` says. With `keeps_text` the
 /// text is the one the window has, read again with its looks, and the
-/// sheet read before stays in `retired`, which has room for it.
+/// sheet read before stays in `Look.Taken.retired`, which has room for it.
 fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, keeps_text: bool) Error!void {
     const gpa = core.gpa;
     const text = source orelse {
@@ -908,6 +891,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
         text_shadows.forgetAll(core);
         styles.destroy(gpa);
         core.styles = null;
+        core.component_looks.clear(gpa);
         // The texts and icons took what the sheet handed down.
         return inherit.restyleAll(core);
     };
@@ -921,7 +905,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
         return made.restyle(core);
     };
     var next: Rules = undefined;
-    try next.initWith(gpa, text, styles.looks.list.items, diagnostics);
+    try next.initWith(gpa, text, core.component_looks.list.items, diagnostics);
     var next_motions = Motions.init(gpa, &next) catch |err| {
         next.deinit(gpa);
         return err;
@@ -985,13 +969,13 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     // below would compare with the new sheet's, item by item.
     styles.forgetLists(core);
     if (keeps_text) {
-        styles.retired.appendAssumeCapacity(styles.rules.deinitKeepingText(gpa));
+        core.component_looks.retired.appendAssumeCapacity(styles.rules.deinitKeepingText(gpa));
     } else {
         styles.rules.deinit(gpa);
-        styles.freeRetired(gpa);
+        core.component_looks.freeRetired(gpa);
     }
     styles.rules = next;
-    styles.looks.is_wanting = false;
+    core.component_looks.is_wanting = false;
     // The index points at the sheet, which moved with the rest.
     styles.rules.index.sheet = &styles.rules.sheet;
     try styles.customs.register(gpa, &styles.rules.sheet);
@@ -1059,7 +1043,7 @@ pub fn forget(styles: *Styles, row: u32) void {
 pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "restyle" });
     defer zone.end();
-    if (styles.looks.is_wanting) return styles.takeLooks(core);
+    if (core.component_looks.is_wanting) return styles.takeLooks(core);
     styles.pass +%= 1;
     styles.customs.flushLive();
     styles.resolver.trim();
