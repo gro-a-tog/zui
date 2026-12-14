@@ -696,6 +696,17 @@ pub fn System(comptime Stack: type) type {
             return true;
         }
 
+        /// Takes back from the stack a face that `addFaceRule` gave, where
+        /// it declares `withdrawFaceRule`, when the condition around its
+        /// `@font-face` stops holding. Returns whether it changed
+        /// something, after which the window forgets the lines it shaped.
+        pub fn withdrawFaceRule(system: *Self, gpa: Allocator, rule: text.FaceRule) !bool {
+            if (comptime !@hasDecl(Stack, "withdrawFaceRule")) return false;
+            if (!try system.stack.withdrawFaceRule(rule)) return false;
+            system.forgetFonts(gpa);
+            return true;
+        }
+
         /// Tells the stack the entries of the list of features `list`,
         /// which is `text.FeatureList.of(entries)`, where it declares
         /// `addFeatures`. Returns whether it learned something, after which

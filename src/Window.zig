@@ -42,7 +42,6 @@ const Layer = @import("overlay/Layer.zig");
 const tooltip = @import("overlay/tooltip.zig");
 const Pointer = @import("Pointer.zig");
 const query = @import("css/query.zig");
-const Sheet = @import("css/Sheet.zig");
 const Runs = @import("inspect/Runs.zig");
 const Session = @import("inspect/Session.zig");
 const css_values = @import("css/values.zig");
@@ -2041,29 +2040,66 @@ fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font) ?css_values.P
 }
 
 /// Tells `system` each family list, `@font-face`, list of features and
-/// name of `@font-feature-values` that `sheet` names, and returns whether
-/// it learned something, after which a window lays out its text again. A
-/// text stack learns them in memory only, so a sheet's fonts fail it no
-/// other way.
-fn tellFonts(system: anytype, gpa: Allocator, sheet: *const Sheet) Allocator.Error!bool {
+/// name of `@font-feature-values` that the sheet of `core` names, and
+/// returns whether it learned something, after which a window lays out its
+/// text again. A text stack learns them in memory only, so a sheet's fonts
+/// fail it no other way.
+///
+/// An `@font-face` inside a group rule is offered only while the rule's
+/// condition holds (css-conditional-3 §2): one inside a `@supports` that
+/// does not hold is never given, and one inside a `@media` is given while
+/// the query holds for the window as it is now and taken back while it
+/// does not. `has_gated` says that the sheet has such a face, so that the
+/// window tells its fonts again when its size, scale or preferences
+/// change.
+fn tellFonts(system: anytype, gpa: Allocator, core: *const Self) Allocator.Error!ToldFonts {
+    const styles = core.styles orelse return .{};
+    const sheet = &styles.rules.sheet;
+    const gates = &styles.rules.gates;
     var found: fonts.Found = .init(gpa);
     defer found.deinit();
     try fonts.find(sheet, &found);
-    var has_learned = false;
+    var told: ToldFonts = .{};
     for (found.lists.items) |list| {
-        if (try system.addFamily(gpa, list.family, list.entries)) has_learned = true;
+        if (try system.addFamily(gpa, list.family, list.entries)) told.has_learned = true;
     }
-    for (found.rules.items) |rule| {
-        if (try system.addFaceRule(gpa, rule)) has_learned = true;
+    // The media gates as the window is now, evaluated here and for the
+    // first gated face alone, since the styles evaluate theirs at a frame.
+    var media_open: []bool = &.{};
+    defer gpa.free(media_open);
+    for (found.rules.items, found.places.items) |rule, place| {
+        var is_offered = try cascade.Rules.isSupported(gpa, sheet, place);
+        var gate = if (gates.of_rule.len == 0) query.Gates.none else gates.of_rule[place];
+        if (is_offered and gate != query.Gates.none) {
+            told.has_gated = true;
+            if (media_open.len == 0) {
+                media_open = try gpa.alloc(bool, gates.gates.len);
+                @memset(media_open, false);
+                _ = gates.evaluateMedia(core.environment(), media_open);
+            }
+            // A container gate asks an element, which a face has none of.
+            while (gate != query.Gates.none) : (gate = gates.gates[gate].parent) {
+                if (gates.gates[gate].kind == .media and !media_open[gate]) is_offered = false;
+            }
+        }
+        const has_changed = if (is_offered) try system.addFaceRule(gpa, rule) else try system.withdrawFaceRule(gpa, rule);
+        if (has_changed) told.has_learned = true;
     }
     for (found.feature_lists.items) |listed| {
-        if (try system.addFeatures(gpa, listed.list, listed.entries)) has_learned = true;
+        if (try system.addFeatures(gpa, listed.list, listed.entries)) told.has_learned = true;
     }
     for (found.feature_values.items) |values| {
-        if (try system.addFeatureValues(gpa, values)) has_learned = true;
+        if (try system.addFeatureValues(gpa, values)) told.has_learned = true;
     }
-    return has_learned;
+    return told;
 }
+
+/// What `tellFonts` found.
+const ToldFonts = struct {
+    has_learned: bool = false,
+    /// Whether a face of the sheet stands inside a `@media` rule.
+    has_gated: bool = false,
+};
 
 /// The size in device pixels of `size` logical pixels at `scale`.
 fn deviceSize(size: geometry.Size, scale: f32) [2]u32 {
@@ -2080,6 +2116,9 @@ pub fn Window(comptime Backend: type) type {
         /// The window's own text system, because one glyph atlas feeds one
         /// renderer.
         text: text.System(Backend.Text),
+        /// Whether the sheet has an `@font-face` inside a `@media` rule,
+        /// whose face comes and goes with the query, as `tellFonts` found.
+        has_gated_fonts: bool = false,
         renderer: Backend.Renderer,
         accessibility: Provider,
         /// The records the renderer copied to memory the GPU reads when it
@@ -2180,9 +2219,10 @@ pub fn Window(comptime Backend: type) type {
             errdefer system.deinit(gpa);
             trace.mark("text-init");
             system.setTextScale(core.preferences.text_scale);
-            if (core.styles) |styles| {
+            var has_gated_fonts = false;
+            if (core.styles != null) {
                 core.font_proportions = proportionsOf(&system, gpa, .{});
-                _ = try tellFonts(&system, gpa, &styles.rules.sheet);
+                has_gated_fonts = (try tellFonts(&system, gpa, &core)).has_gated;
             }
             var provider: Provider = if (AccessibilityContext == void)
                 try .init(gpa, io, options.wake)
@@ -2195,7 +2235,7 @@ pub fn Window(comptime Backend: type) type {
                 try .init(gpa, io, options.surface, size)
             else
                 try .init(gpa, io, contexts.renderer, options.surface, size);
-            return .{ .core = core, .text = system, .renderer = renderer, .accessibility = provider };
+            return .{ .core = core, .text = system, .has_gated_fonts = has_gated_fonts, .renderer = renderer, .accessibility = provider };
         }
 
         pub fn deinit(window: *@This()) void {
@@ -2246,8 +2286,21 @@ pub fn Window(comptime Backend: type) type {
         pub fn setSheet(window: *@This(), source: ?[]const u8, diagnostics: ?*cascade.Diagnostics) cascade.Styles.Error!void {
             if (source != null and window.core.font_proportions == null) window.core.font_proportions = proportionsOf(&window.text, window.core.gpa, .{});
             try window.core.setSheet(source, diagnostics);
-            const styles = window.core.styles orelse return;
-            if (try tellFonts(&window.text, window.core.gpa, &styles.rules.sheet)) window.core.relayoutText();
+            const told = try tellFonts(&window.text, window.core.gpa, &window.core);
+            window.has_gated_fonts = told.has_gated;
+            if (told.has_learned) window.core.relayoutText();
+        }
+
+        /// Offers and takes back the faces of the sheet's `@font-face`
+        /// rules inside `@media`, as the window's new size, scale or
+        /// preferences make their queries hold, and lays out every text
+        /// again with no body when a face came or went. A sheet with no
+        /// such face does nothing here. Running out of memory leaves the
+        /// faces as they were until the next change.
+        fn followFontGates(window: *@This()) void {
+            if (!window.has_gated_fonts) return;
+            const told = tellFonts(&window.text, window.core.gpa, &window.core) catch return;
+            if (told.has_learned) window.core.relayoutText();
         }
 
         /// Gives the window's text a font file the app holds, whose faces a
@@ -2276,6 +2329,7 @@ pub fn Window(comptime Backend: type) type {
         pub fn resize(window: *@This(), size: geometry.Size, scale: f32) !void {
             try window.renderer.resize(deviceSize(size, scale));
             window.core.setViewport(size, scale);
+            window.followFontGates();
         }
 
         /// Chooses preferences over the desktop's, such as a dark color
@@ -2284,6 +2338,7 @@ pub fn Window(comptime Backend: type) type {
         pub fn setPreferences(window: *@This(), choice: query.Preferences.Choice) void {
             window.core.setPreferences(choice);
             window.followTextScale();
+            window.followFontGates();
         }
 
         /// Gives the window the preferences the desktop says the user asked
@@ -2293,6 +2348,7 @@ pub fn Window(comptime Backend: type) type {
         pub fn setDesktopPreferences(window: *@This(), preferences: query.Preferences) void {
             window.core.setDesktopPreferences(preferences);
             window.followTextScale();
+            window.followFontGates();
         }
 
         /// Gives the text system the text scale of the preferences, and
@@ -3331,6 +3387,104 @@ test "a slot whose display is contents and whose view grows gives its parent the
     defer gpa.free(records);
     try testing.expectEqual(Rect{ .x = 45, .y = 5, .w = 200, .h = 90 }, records[1].rect);
     try testing.expectEqual(Rect{ .x = 45, .y = 5, .w = 200, .h = 10 }, records[2].rect);
+}
+
+/// A text system that keeps which faces a sheet's rules offer it, one bit
+/// for each family by its first letter from A, and answers as a stack
+/// does: whether the call changed something.
+const OfferedFaces = struct {
+    offered: u26 = 0,
+
+    fn bitOf(rule: text.FaceRule) u26 {
+        return @as(u26, 1) << @intCast(rule.family[0] - 'A');
+    }
+
+    fn of(comptime letters: []const u8) u26 {
+        comptime var bits: u26 = 0;
+        inline for (letters) |letter| bits |= 1 << (letter - 'A');
+        return bits;
+    }
+
+    pub fn addFaceRule(system: *OfferedFaces, _: Allocator, rule: text.FaceRule) !bool {
+        const before = system.offered;
+        system.offered |= bitOf(rule);
+        return system.offered != before;
+    }
+
+    pub fn withdrawFaceRule(system: *OfferedFaces, _: Allocator, rule: text.FaceRule) !bool {
+        const before = system.offered;
+        system.offered &= ~bitOf(rule);
+        return system.offered != before;
+    }
+
+    pub fn addFamily(_: *OfferedFaces, _: Allocator, _: text.Family, _: []const text.Family.Entry) !bool {
+        return false;
+    }
+
+    pub fn addFeatures(_: *OfferedFaces, _: Allocator, _: text.FeatureList, _: []const text.FeatureList.Entry) !bool {
+        return false;
+    }
+
+    pub fn addFeatureValues(_: *OfferedFaces, _: Allocator, _: text.FeatureValues) !bool {
+        return false;
+    }
+};
+
+test "a face inside @supports or @media is offered only while every condition around it holds" {
+    const gpa = testing.allocator;
+    var core: Self = try .init(gpa, testing.io, Framed, .{}, .{ .size = .{ .w = 800, .h = 600 }, .sheet =
+        \\@font-face { font-family: Always; src: url("a.ttf") }
+        \\@supports (color: blue) { @font-face { font-family: Backed; src: url("a.ttf") } }
+        \\@supports not (color: blue) { @font-face { font-family: Cut; src: url("a.ttf") } }
+        \\@media not all { @font-face { font-family: Dead; src: url("a.ttf") } }
+        \\@media (min-width: 600px) { @font-face { font-family: Enough; src: url("a.ttf") } }
+        \\@media (prefers-color-scheme: dark) { @supports (color: blue) { @font-face { font-family: Faint; src: url("a.ttf") } } }
+        \\@supports not (color: blue) { @media all { @font-face { font-family: Gone; src: url("a.ttf") } } }
+    });
+    defer core.deinit();
+    var system: OfferedFaces = .{};
+
+    var told = try tellFonts(&system, gpa, &core);
+    try testing.expect(told.has_learned and told.has_gated);
+    try testing.expectEqual(OfferedFaces.of("ABE"), system.offered);
+    // The same window again learns nothing.
+    told = try tellFonts(&system, gpa, &core);
+    try testing.expect(!told.has_learned and told.has_gated);
+
+    // A narrower window takes back the face of the width query, and a
+    // dark scheme gives the face of its query, whose @supports holds.
+    core.setViewport(.{ .w = 500, .h = 600 }, 1);
+    told = try tellFonts(&system, gpa, &core);
+    try testing.expect(told.has_learned);
+    try testing.expectEqual(OfferedFaces.of("AB"), system.offered);
+    core.setPreferences(.{ .color_scheme = .dark });
+    told = try tellFonts(&system, gpa, &core);
+    try testing.expect(told.has_learned);
+    try testing.expectEqual(OfferedFaces.of("ABF"), system.offered);
+    core.setViewport(.{ .w = 800, .h = 600 }, 1);
+    told = try tellFonts(&system, gpa, &core);
+    try testing.expectEqual(OfferedFaces.of("ABEF"), system.offered);
+}
+
+test "a window follows the faces inside @media only for a sheet that has one" {
+    const gpa = testing.allocator;
+    var window: TestWindow = try .init(gpa, testing.io, Framed, .{}, .{ .size = .{ .w = 100, .h = 80 }, .sheet =
+        \\@supports (color: blue) { @font-face { font-family: Backed; src: url("a.ttf") } }
+    });
+    defer window.deinit();
+    try testing.expect(!window.has_gated_fonts);
+    try window.setSheet(
+        \\@media (min-width: 600px) { @font-face { font-family: Enough; src: url("a.ttf") } }
+    , null);
+    try testing.expect(window.has_gated_fonts);
+    // A resize of a window with such a face runs no body.
+    try window.frame();
+    window.core.stats = .{};
+    try window.dispatch(.{ .resize = .{ .size = .{ .w = 700, .h = 80 }, .scale = 1 } });
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try window.setSheet(null, null);
+    try testing.expect(!window.has_gated_fonts);
 }
 
 test "a resize lays out what takes its size from the window, and the renderer hears the size in device pixels" {
