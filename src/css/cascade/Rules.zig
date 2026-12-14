@@ -1989,6 +1989,16 @@ const Builder = struct {
         std.mem.sort(Skipped, b.skipped.items, {}, skippedBefore);
     }
 
+    /// Why the cascade applies no `hyphenate-limit-chars` and no
+    /// `hyphenate-character`, which a restyle reads from the sheet for the
+    /// texts of an element (`css/hyphenation.zig`): `custom` for a value
+    /// the property takes and `value` for any other, or null where `d`
+    /// declares neither. Out of line, as few declarations map to no field.
+    noinline fn skipOfHyphenation(b: *const Builder, d: Sheet.Declaration, value: []const Token) ?Skipped.Reason {
+        const which = properties.Hyphenation.of(d.property) orelse return null;
+        return if (hyphenation.isValid(which, value, b.sheet.source)) .custom else .value;
+    }
+
     /// What the declaration `d` of rule `r` does, writing it to `text` as
     /// a class of its own when `css.compile` reads its value.
     fn plan(b: *Builder, r: u32, d: Sheet.Declaration, text: *std.Io.Writer, classes_len: *u32) Allocator.Error!Plan {
@@ -2024,15 +2034,11 @@ const Builder = struct {
         if (properties.Transition.of(d.property)) |which| {
             return .{ .skip = if (which.isValid(value, b.sheet.source)) .custom else .value };
         }
-        // A restyle reads these from the sheet for the texts of an
-        // element (`css/hyphenation.zig`), so the cascade applies neither.
-        if (properties.Hyphenation.of(d.property)) |which| {
-            return .{ .skip = if (hyphenation.isValid(which, value, b.sheet.source)) .custom else .value };
-        }
         const mapping = properties.mapping(d.property) orelse {
             // `user-select` maps to no field, so it is looked for here,
-            // where a declaration that maps to one never comes.
-            if (!isUserSelect(d)) return .{ .skip = .property };
+            // where a declaration that maps to one never comes, and so
+            // are the properties of hyphenation.
+            if (!isUserSelect(d)) return .{ .skip = b.skipOfHyphenation(d, value) orelse .property };
             const is_valid = user_select.valueOf(value, b.sheet.source) != null;
             return .{ .skip = if (is_valid) .custom else .value };
         };
