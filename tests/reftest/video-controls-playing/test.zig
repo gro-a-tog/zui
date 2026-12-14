@@ -27,6 +27,9 @@ fn fixedPlayer(ui: *zui.Ui) *Player {
     player.sound = &sound;
     player.state = .playing;
     player.clock.place = .fromSeconds(7);
+    // The rate the app set, which `Player.rate` says, and the rate the
+    // clock runs at, which follows the sound to it.
+    player.pace = 1.5;
     player.clock.rate = 1.5;
     player.is_muted = true;
     is_made = true;

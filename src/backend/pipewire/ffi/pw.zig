@@ -253,6 +253,14 @@ pub fn Stream(comptime Listener: type) type {
             _ = c.pw_stream_queue_buffer(stream.handle, buffer.handle);
         }
 
+        /// Hands `buffer`, which `dequeue` gave, back with nothing in it,
+        /// and the next `dequeue` gives it again. A buffer that is neither
+        /// queued nor put back is lost to the stream, which may have no
+        /// other. For `process` only.
+        pub fn putBack(stream: Self, buffer: Buffer) void {
+            _ = c.pw_stream_return_buffer(stream.handle, buffer.handle);
+        }
+
         /// How long the next sample written takes to reach the speaker:
         /// what the stream has queued and its converter holds, and the
         /// delay of the graph less what passed since the graph said it, as

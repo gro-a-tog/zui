@@ -87,6 +87,15 @@ pub fn follow(clock: *Clock, place: Io.Duration, heard: Io.Timestamp, now: Io.Ti
     clock.since = now;
 }
 
+/// Puts a running clock where the file's sound is at `now` and has it run
+/// at `rate` from there, when its output said that the sound of `place`
+/// reached the speaker at `heard` and plays at `rate` from then on. A
+/// clock that does not run takes the rate and stays.
+pub fn turn(clock: *Clock, place: Io.Duration, heard: Io.Timestamp, rate: f32, now: Io.Timestamp) void {
+    clock.rate = rate;
+    clock.follow(place, heard, now);
+}
+
 /// `nanoseconds` times `rate`, to the nanosecond for the rate of one.
 fn scaled(nanoseconds: i96, rate: f32) i96 {
     if (rate == 1) return nanoseconds;
@@ -153,4 +162,18 @@ test "a clock follows the sound to where its output heard it" {
     clock.stop(at(50));
     clock.follow(.fromMilliseconds(90), at(80), at(80));
     try testing.expectEqual(Io.Duration.fromMilliseconds(45), clock.placeAt(at(80)));
+}
+
+test "a clock turns to the rate of the sound at the place the sound turned" {
+    var clock: Clock = .{};
+    clock.start(at(0));
+    // The sound of 100 ms reached the speaker at 100 ms and plays twice
+    // as fast from there. The clock hears of it 20 ms later.
+    clock.turn(.fromMilliseconds(100), at(100), 2, at(120));
+    try testing.expectEqual(Io.Duration.fromMilliseconds(140), clock.placeAt(at(120)));
+    try testing.expectEqual(Io.Duration.fromMilliseconds(200), clock.placeAt(at(150)));
+    clock.stop(at(150));
+    clock.turn(.fromMilliseconds(900), at(160), 0.5, at(170));
+    try testing.expectEqual(Io.Duration.fromMilliseconds(200), clock.placeAt(at(170)));
+    try testing.expectEqual(0.5, clock.rate);
 }

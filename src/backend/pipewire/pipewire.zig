@@ -151,8 +151,10 @@ pub fn Output(comptime Source: type) type {
             if (taken.moments < asked and output.is_ending.load(.acquire)) {
                 // The source has no more. As `pw-cat` ends a file: the
                 // last of it is queued, and a buffer with nothing in it
-                // is not.
-                if (taken.moments != 0) stream.queue(buffer, taken.moments);
+                // is not. The stream gets that one back, since it has no
+                // other: kept, it leaves every later cycle without a
+                // buffer, and the output that plays again silent.
+                if (taken.moments != 0) stream.queue(buffer, taken.moments) else stream.putBack(buffer);
                 stream.drain();
                 return;
             }

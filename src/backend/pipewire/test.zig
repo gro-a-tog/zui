@@ -168,3 +168,41 @@ test "an output that ends plays the last of its source, falls silent, and plays 
     try expectWords(io, &tone, 10);
     try testing.expectEqual(1, output.drains.load(.monotonic));
 }
+
+test "an output told to end when its source has nothing left plays again" {
+    const io = testing.io;
+    var tone: Tone = .{ .hertz = 660 };
+    const output = try Output.create(testing.allocator, io, &tone, .{ .remote = try remote(), .title = "a tone of 660 Hz" });
+    defer output.destroy();
+    output.set(.playing);
+    try expectWords(io, &tone, 10);
+
+    // The source runs out before the output hears of the end, as the
+    // sound of a file does, which an output reads ahead of the pictures.
+    {
+        tone.mutex.lockUncancelable(io);
+        defer tone.mutex.unlock(io);
+        tone.left = 0;
+    }
+    sleep(io, 100);
+    output.set(.ending);
+    for (0..500) |_| {
+        if (output.drains.load(.monotonic) != 0) break;
+        sleep(io, 10);
+    }
+    try testing.expect(output.drains.load(.monotonic) != 0);
+    const given = tone.snapshot(io).given;
+
+    // As a player that plays its file again: it stops the flow, drops what
+    // the output held, and starts the flow.
+    {
+        tone.mutex.lockUncancelable(io);
+        defer tone.mutex.unlock(io);
+        tone.left = null;
+    }
+    output.set(.silent);
+    output.flush();
+    output.set(.playing);
+    try expectWords(io, &tone, 10);
+    try testing.expect(tone.snapshot(io).given > given);
+}
