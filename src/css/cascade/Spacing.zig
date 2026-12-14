@@ -144,6 +144,10 @@ pub fn over(spacing: Spacing, inherited: style.TextSpacing) style.TextSpacing {
         .text_transform = spacing.text_transform orelse inherited.text_transform,
         .variant = spacing.variantOver(inherited.variant),
         .wrapping = if (spacing.text_wrap) |group| group.over(inherited.wrapping) else inherited.wrapping,
+        // No property of the cascade sets it: `css/hyphenation.zig` puts
+        // a sheet's over the spacing, and `Styles.spacingOf` an element's
+        // own.
+        .hyphenation = inherited.hyphenation,
         .text_box = spacing.textBoxOver(inherited.text_box),
     };
 }

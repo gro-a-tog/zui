@@ -95,6 +95,7 @@ const Tape = @import("../../Tape.zig");
 const tokenizer = @import("../tokenizer.zig");
 const tree = @import("../tree.zig");
 const color_scheme = @import("../color_scheme.zig");
+const hyphenation = @import("../hyphenation.zig");
 const css_color = @import("../color.zig");
 const logical = @import("../logical.zig");
 const css_values = @import("../values.zig");
@@ -914,6 +915,11 @@ pub const Feature = enum {
     /// `style.text_wrap.Wrapping.isWrapping` ranks them, and which no
     /// element hands down.
     important_wrap_mode,
+    /// A rule sets `hyphens` to `auto`, or declares
+    /// `hyphenate-limit-chars` or `hyphenate-character`, which each
+    /// element then puts into the spacing of its texts with the language
+    /// of its `lang` (`css/hyphenation.zig`).
+    hyphenation,
 };
 
 /// The features `rules` uses, each by its own test.
@@ -934,6 +940,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .important_wrap_mode => rules.sets.contains(.text_wrap_mode) and for (rules.applications) |application| {
             if (application.property == .text_wrap_mode and application.is_important) break true;
         } else false,
+        .hyphenation => hyphenation.isUsedBy(rules),
     });
     return features;
 }
@@ -2016,6 +2023,11 @@ const Builder = struct {
         // the cascade applies none, as it applies no `color-scheme`.
         if (properties.Transition.of(d.property)) |which| {
             return .{ .skip = if (which.isValid(value, b.sheet.source)) .custom else .value };
+        }
+        // A restyle reads these from the sheet for the texts of an
+        // element (`css/hyphenation.zig`), so the cascade applies neither.
+        if (properties.Hyphenation.of(d.property)) |which| {
+            return .{ .skip = if (hyphenation.isValid(which, value, b.sheet.source)) .custom else .value };
         }
         const mapping = properties.mapping(d.property) orelse {
             // `user-select` maps to no field, so it is looked for here,

@@ -15,6 +15,7 @@ const std = @import("std");
 pub fn addImports(b: *std.Build, zui: *std.Build.Module) void {
     const copy = b.createNamespace();
     @import("debug.zig").import(copy, zui);
+    @import("hyphenation.zig").import(copy, zui);
     @import("icons.zig").import(copy, zui);
     @import("image.zig").import(copy, zui);
     @import("tracy.zig").import(copy, zui);

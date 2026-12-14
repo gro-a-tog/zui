@@ -23,6 +23,13 @@ const std = @import("std");
 const line_break = @import("line_break.zig");
 const Wrap = @import("../style.zig").Wrap;
 
+/// The patterns of `hyphens: auto` and what a text holds of them.
+pub const hyphenation = @import("hyphenation.zig");
+/// What a text holds of hyphenation beside its `Wrapping`: the language
+/// whose patterns break its words, and css-text-4's `hyphenate-limit-chars`
+/// and `hyphenate-character`.
+pub const Hyphenation = hyphenation.Hyphenation;
+
 /// css-text-4's `white-space-collapse`.
 pub const Collapse = enum(u3) {
     /// Spaces, tabs and segment breaks stay as the text has them, and a
@@ -120,8 +127,12 @@ pub const Hyphens = enum(u2) {
     none,
     /// A break after a soft hyphen, which shows a hyphen there.
     manual,
-    /// As `manual`: zui holds no hyphenation resource for any language,
-    /// which §5.4 lets a user agent answer by hyphenating no further.
+    /// As `manual`, and a word with no soft hyphen and no hyphen in it
+    /// breaks where the patterns of its language allow, with a hyphen
+    /// shown there too. The language is the `Hyphenation.language` beside
+    /// the wrapping. A text with none, as one whose `lang` the build holds
+    /// no patterns for, breaks as `manual`, which §5.4 lets a user agent
+    /// answer by.
     auto,
 
     /// Whether a line ending at a soft hyphen shows a hyphen.

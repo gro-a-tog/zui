@@ -21,6 +21,7 @@ const Allocator = std.mem.Allocator;
 const Distance = @import("paint.zig").Distance;
 const text = @import("../text.zig");
 const Wrapping = @import("../text/wrapping.zig").Wrapping;
+const Hyphenation = @import("../text/wrapping.zig").Hyphenation;
 
 /// The spacing and the case of a text. Every field at its default is CSS's
 /// initial value, and a text with `none` is laid out and shaped as it is
@@ -47,6 +48,11 @@ pub const TextSpacing = struct {
     variant: text.Variant = .{},
     /// How the text wraps, as a sheet's `white-space` and its kin say.
     wrapping: Wrapping = .none,
+    /// What `hyphens: auto` breaks the text's words by, and the string a
+    /// line shows where a word breaks: the language of the patterns, as
+    /// `text_wrap.hyphenation.Language.of` finds it for a tag, and
+    /// css-text-4's `hyphenate-limit-chars` and `hyphenate-character`.
+    hyphenation: Hyphenation = .none,
     /// Which edges of the block around the text are cut to the text, and
     /// to which of its font's metrics.
     text_box: TextBox = .{},
@@ -249,6 +255,7 @@ pub const Table = struct {
 /// values hash alike and a length compares by its bits.
 const Key = extern struct {
     wrapping: u64,
+    hyphenation: Hyphenation,
     letter_spacing: u32,
     word_px: u32,
     word_percent: u32,
@@ -273,6 +280,7 @@ const Key = extern struct {
         const box = spacing.text_box;
         return .{
             .wrapping = @bitCast(spacing.wrapping),
+            .hyphenation = spacing.hyphenation,
             .letter_spacing = bits(spacing.letter_spacing),
             .word_px = bits(spacing.word_spacing.px),
             .word_percent = bits(spacing.word_spacing.percent),
@@ -310,6 +318,7 @@ const Key = extern struct {
             },
             .variant = key.variant,
             .wrapping = @bitCast(key.wrapping),
+            .hyphenation = key.hyphenation,
             .text_box = .{
                 .trims_start = key.text_box & 1 != 0,
                 .trims_end = key.text_box & 2 != 0,
@@ -345,6 +354,11 @@ test Table {
     try testing.expect(small_caps_id != .none and small_caps_id != id);
     try testing.expectEqual(small_caps, table.get(small_caps_id));
     try testing.expectEqual(TextSpacing.none, table.get(.none));
+    const hyphenated: TextSpacing = .{ .wrapping = .{ .hyphens = .auto }, .hyphenation = .{ .limits = .{ .word = 6 }, .character = .of("=") } };
+    const hyphenated_id = try table.intern(testing.allocator, hyphenated);
+    try testing.expect(hyphenated_id != .none and hyphenated_id != id);
+    try testing.expectEqual(hyphenated, table.get(hyphenated_id));
+    try testing.expect(hyphenated_id != try table.intern(testing.allocator, .{ .wrapping = .{ .hyphens = .auto } }));
     const trimmed: TextSpacing = .{ .text_box = .{ .trims_start = true, .over = .cap, .under = .alphabetic, .start_owner = 7 } };
     const trimmed_id = try table.intern(testing.allocator, trimmed);
     try testing.expect(trimmed_id != .none and trimmed_id != id);

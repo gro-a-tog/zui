@@ -561,6 +561,9 @@ pub const Content = struct {
     /// The stretches of glyphs that the stack drew in a face other than
     /// their run's, which most paragraphs have none of.
     fallbacks: []const Fallback = &.{},
+    /// Whether `breaks` holds one that `is_hyphen` marks, as
+    /// `Shaped.has_patterns` says.
+    has_patterns: bool = false,
 
     fn isRightToLeft(content: Content) bool {
         return content.base_level & 1 == 1;
@@ -1887,32 +1890,49 @@ fn usesEmergency(wrapping: text_wrap.Wrapping, limit: f32) bool {
 }
 
 /// The hyphen that a line shows where it ends at a soft hyphen, as
-/// `hyphens: manual` and `auto` ask. It takes room at the line's end
-/// (css-text-3 §5.4), so a line ends at a soft hyphen only where the
-/// hyphen fits after it too, unless the line has nowhere else to end.
+/// `hyphens: manual` and `auto` ask, or inside a word where the patterns
+/// of its language break it, as `auto` asks. It takes room at the line's
+/// end (css-text-3 §5.4), so a line ends at either only where the hyphen
+/// fits after it too, unless the line has nowhere else to end.
 const Hyphen = struct {
     /// 0 for a paragraph that shows none.
     width: f32 = 0,
     text: []const u8 = "",
     glyphs: []const text.ShapedGlyph = &.{},
+    /// The paragraph's breaks, where one is by the patterns.
+    breaks: []const wrap.Break = &.{},
 
     fn of(lines: *const Lines, content: Content) Hyphen {
         if (!lines.wrapping.hyphens.showsHyphen() or lines.hyphen_width == 0) return .{};
-        return .{ .width = lines.hyphen_width, .text = content.text, .glyphs = content.glyphs };
+        return .{ .width = lines.hyphen_width, .text = content.text, .glyphs = content.glyphs, .breaks = if (content.has_patterns) content.breaks else &.{} };
     }
 
     /// The room the hyphen takes at the end of a line that `b` ends: its
-    /// width where `b` follows a soft hyphen and forces no break, or 0.
+    /// width where `b` follows a soft hyphen or is a break by the
+    /// patterns, and forces no break, or 0.
     fn after(hyphen: Hyphen, b: wrap.Break) f32 {
         if (hyphen.width == 0 or b.mandatory or b.glyph >= hyphen.glyphs.len) return 0;
+        if (b.is_hyphen) return hyphen.width;
         const cluster = hyphen.glyphs[b.glyph].cluster;
         return if (std.mem.endsWith(u8, hyphen.text[0..cluster], soft_hyphen)) hyphen.width else 0;
     }
 
-    /// Ends `line` in the hyphen where a soft hyphen ends it.
+    /// Whether the break that a line ending before glyph `end` ends at is
+    /// one by the patterns.
+    fn isPattern(hyphen: Hyphen, end: u32) bool {
+        const at = std.sort.binarySearch(wrap.Break, hyphen.breaks, end, orderBreak) orelse return false;
+        return hyphen.breaks[at].is_hyphen;
+    }
+
+    fn orderBreak(glyph: u32, b: wrap.Break) std.math.Order {
+        return std.math.order(glyph, b.glyph);
+    }
+
+    /// Ends `line` in the hyphen where a soft hyphen or a break by the
+    /// patterns ends it.
     fn mark(hyphen: Hyphen, line: *Line) void {
-        if (!line.is_soft) return;
-        const width = hyphen.after(.{ .glyph = line.end, .x = 0, .content_end = 0, .mandatory = false });
+        if (!line.is_soft or hyphen.width == 0) return;
+        const width = hyphen.after(.{ .glyph = line.end, .x = 0, .content_end = 0, .mandatory = false, .is_hyphen = hyphen.isPattern(line.end) });
         if (width == 0) return;
         line.has_hyphen = true;
         line.width += width;
@@ -2200,6 +2220,10 @@ pub const Shaped = struct {
     /// too long for a line takes, which a line cut by `Lines.layOut` alone
     /// would take as any other.
     has_emergency: bool = false,
+    /// Whether the patterns of a run's language put a break inside a
+    /// word, as `hyphens: auto` asks, where a line that ends shows a
+    /// hyphen as it does at a soft hyphen.
+    has_patterns: bool = false,
 
     pub const empty: Shaped = .{};
 
@@ -2243,6 +2267,7 @@ pub const Shaped = struct {
             .offsets = shaped.offsets.items,
             .scale = shaped.scale,
             .fallbacks = shaped.fallbacks.items,
+            .has_patterns = shaped.has_patterns,
         };
     }
 };

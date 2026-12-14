@@ -134,6 +134,7 @@ const scrollbar = @import("../../scrollbar.zig");
 const scroll = @import("../../scroll.zig");
 const classes = @import("../classes.zig");
 const color_scheme = @import("../color_scheme.zig");
+const hyphenation = @import("../hyphenation.zig");
 const system_colors = @import("../system_colors.zig");
 const css_color = @import("../color.zig");
 const geometry = @import("../../geometry.zig");
@@ -1898,6 +1899,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // inside the element it applies to, and no element inside inherits
     // that rank, as no element inherits a declaration's importance.
     const marks_mode = features.contains(.important_wrap_mode);
+    const hyphenates = features.contains(.hyphenation);
     const groups = core.restyles.groups.items;
     const sources = core.restyles.sources.items;
     const base = core.handed.items[row].group;
@@ -1935,6 +1937,9 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             next_record += 1;
         }
         var own = attached;
+        // The entries that apply to the element, for a sheet that asks
+        // for hyphenation.
+        var hyphenated: []const u32 = &.{};
         var fresh: Saved = undefined;
         var declared: *const Saved = &fresh;
         const was_saved = last < view.last_saved.items.len and view.last_saved.items[last].node == node;
@@ -2014,6 +2019,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 }
                 own = try ownOf(styles.rare.allocator(), core, element, outer, attached, computed);
                 if (marks_mode) own.spacing = try styles.markImportantMode(shared.applicable.items, own.spacing);
+                if (hyphenates) hyphenated = shared.applicable.items;
                 const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items, &subject);
                 if (moves.sizes) |own_sizes| try view.sizes.append(gpa, .{ .node = node, .sizes = own_sizes });
                 if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list);
@@ -2044,6 +2050,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         const needed = styles.neededFlags(core, tape, element);
         if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
         if ((scopes_overflow or marks_mode) and own.spacing == null) own.spacing = try styles.withoutScoped(core, outer, scopes_overflow, marks_mode);
+        if (hyphenates) own.spacing = try hyphenation.over(styles, core, element, outer, hyphenated, own.spacing);
         groups[node] = outer;
         sources[node] = outer_source;
         if (!std.meta.eql(own, style.Inherited{})) {
@@ -3116,7 +3123,7 @@ noinline fn ownWithText(arena: Allocator, core: *const Core, element: tree.Eleme
         .size = computed.font_size,
         .line_height = computed.line_height,
         .color = computed.color,
-        .spacing = if (group.isSpacing()) try spacingOf(arena, core, element, outer, group, computed.overflow_x) else null,
+        .spacing = if (group.isSpacing()) try spacingOf(arena, core, element, outer, group, computed.overflow_x, attached.spacing) else null,
     };
 }
 
@@ -3164,10 +3171,13 @@ noinline fn markImportantMode(styles: *Styles, applicable: []const u32, spacing:
 /// The spacing that the element `element` of the text group `group`, whose
 /// inline overflow is `overflow_x`, hands down over its parent's group
 /// `outer`, written into `arena`, with the `text-overflow` and the
-/// `line-clamp` that `Style.Wrapping.scope` gives its texts.
-fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, group: *const Style.Spacing, overflow_x: classes.Overflow) Allocator.Error!*const style.TextSpacing {
+/// `line-clamp` that `Style.Wrapping.scope` gives its texts, and with the
+/// hyphenation of `declared`, the spacing the element declared itself,
+/// which no property of the cascade holds.
+fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, group: *const Style.Spacing, overflow_x: classes.Overflow, declared: ?*const style.TextSpacing) Allocator.Error!*const style.TextSpacing {
     const made = try arena.create(style.TextSpacing);
     made.* = group.over(core.groups.spacingOf(core.groups.get(outer).spacing));
+    if (declared) |own| made.hyphenation = own.hyphenation;
     made.wrapping = Style.Wrapping.scope(group.text_wrap, made.wrapping, element.node, overflow_x);
     made.text_box = group.scope(made.text_box, element.node);
     if (group.text_transform != null and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
