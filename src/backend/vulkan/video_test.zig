@@ -112,7 +112,7 @@ test "a video draws on the GPU as the software renderer draws it" {
     const vulkan_pixels = try vulkan.readPixels(gpa);
     defer gpa.free(vulkan_pixels);
     Renderer.unpremultiply(vulkan_pixels);
-    for (shown.players) |player| try testing.expectEqual(.nv12, player.showing().?.format);
+    for (shown.players) |player| try testing.expectEqual(.planes, player.showing().?.format);
 
     var reference: Players = try .init();
     defer reference.deinit();
@@ -347,7 +347,7 @@ fn expectSameAsSoftware(sub_path: []const u8) !void {
         defer gpa.free(pixels);
         Renderer.unpremultiply(pixels);
         try testing.expectEqual(.gpu, on_gpu.showing().?.format);
-        try testing.expectEqual(.nv12, in_memory.showing().?.format);
+        try testing.expectEqual(.planes, in_memory.showing().?.format);
         try testing.expectEqual(in_memory.showing().?.time.nanoseconds, on_gpu.showing().?.time.nanoseconds);
         // The same numbers through the same shader.
         const apart = halvesApart(pixels, 640);
@@ -429,4 +429,188 @@ test "a player destroyed while a frame draws its picture from the GPU is freed o
     try renderer.waitIdle();
     // The testing allocator fails the test for a player that was not
     // freed.
+}
+
+/// What a file of `examples/video/compat.sh` is expected to give the
+/// renderer.
+const Expected = struct {
+    format: Player.Format = .planes,
+    /// The bits of a sample of its planes.
+    depth: u8 = 8,
+    /// The size its picture shows at.
+    size: [2]u32 = .{ 160, 120 },
+    decodes_on_gpu: bool = false,
+};
+
+/// Draws the first picture of `name`, a file of `examples/video/compat.sh`,
+/// in a window of its size, and expects what its pictures hold: the eight
+/// bars of the right half at full strength, white, yellow, cyan, green,
+/// magenta, red, blue and black, and a gray in the left half. A wrong
+/// matrix, range or depth, a plane read as another, and planes that were
+/// copied askew each move a bar by more than the tolerance.
+fn expectBars(name: []const u8, expected: Expected) !void {
+    const io = testing.io;
+    const width, const height = expected.size;
+    var renderer: Renderer = try .init(gpa, io, try test_context.get(), .headless, expected.size);
+    defer renderer.deinit();
+    if (expected.decodes_on_gpu) {
+        const decoding = renderer.device.decoding orelse return error.SkipZigTest;
+        if (!decoding.has("VK_KHR_video_decode_h265")) return error.SkipZigTest;
+    }
+    const files = try Io.Dir.cwd().openDir(io, "examples/video/compat", .{});
+    defer files.close(io);
+    const player = try Player.openPath(gpa, io, files, name, .{ .decodes_on_gpu = expected.decodes_on_gpu });
+    defer player.destroy();
+    try testing.expectEqual(expected.size, player.size());
+
+    const players: [2]?*Player = .{ player, null };
+    var window: zui.testing.Window = try .init(gpa, io, Pair, .{ .players = &players }, .{
+        .size = .{ .w = @floatFromInt(width), .h = @floatFromInt(height) },
+        .background = paper,
+    });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    try renderer.draw(drawn);
+    player.waitQueued(1);
+    try window.runTimers(at(40));
+    try window.runFrameTimers();
+    drawn.damageAll();
+    try renderer.draw(drawn);
+    const pixels = try renderer.readPixels(gpa);
+    defer gpa.free(pixels);
+    Renderer.unpremultiply(pixels);
+    try renderer.waitIdle();
+
+    const picture = player.showing().?;
+    // A device that does not decode the file's depth decodes it in
+    // memory, which another test draws.
+    if (expected.decodes_on_gpu and picture.format != .gpu) return error.SkipZigTest;
+    try testing.expectEqual(expected.format, picture.format);
+    if (picture.format != .rgba) try testing.expectEqual(expected.depth, picture.color.depth);
+
+    const bars = [_][3]u8{ .{ 255, 255, 255 }, .{ 255, 255, 0 }, .{ 0, 255, 255 }, .{ 0, 255, 0 }, .{ 255, 0, 255 }, .{ 255, 0, 0 }, .{ 0, 0, 255 }, .{ 0, 0, 0 } };
+    // The left half is half the stored width, and the bars share the
+    // rest.
+    const half: f32 = @as(f32, @floatFromInt(width)) / 2;
+    for (bars, 0..) |bar, index| {
+        const x: usize = @intFromFloat(half + (@as(f32, @floatFromInt(index)) + 0.5) * half / 8);
+        const pixel = pixels[(height / 2 * width + x) * 4 ..][0..4];
+        errdefer std.debug.print("{s}: bar {d} is {any}, not {any}\n", .{ name, index, pixel[0..3].*, bar });
+        for (bar, pixel[0..3]) |wanted, got| try testing.expect(@max(wanted, got) - @min(wanted, got) <= 8);
+    }
+    // The first picture says zero twice: luma 20, which is a gray of 5
+    // of 255 in the narrow range.
+    const patch = pixels[(height / 4 * width + width / 4) * 4 ..][0..4];
+    for (patch[0..3]) |channel| try testing.expect(channel >= 2 and channel <= 8);
+}
+
+test "a file of 8 bits draws from planes of a byte a sample, whatever its color differences are halved by" {
+    try expectBars("h264.mov", .{});
+    try expectBars("h264-422.mp4", .{});
+    try expectBars("h264-444.mp4", .{});
+    try expectBars("mjpeg.mov", .{});
+    try expectBars("matrix-709.mp4", .{});
+    try expectBars("matrix-2020.mp4", .{});
+    try expectBars("range-full.mp4", .{});
+}
+
+test "a file deeper than 8 bits draws from planes of two bytes a sample" {
+    try expectBars("h264-10.mp4", .{ .depth = 10 });
+    try expectBars("hevc-10.mkv", .{ .depth = 10 });
+    try expectBars("vp9-12.webm", .{ .depth = 12 });
+    try expectBars("h264-422-10.mkv", .{ .depth = 10 });
+    try expectBars("h264-444-10.mkv", .{ .depth = 10 });
+    try expectBars("hdr10.mkv", .{ .depth = 10 });
+}
+
+test "a file of red, green and blue draws from one texture of them" {
+    try expectBars("h264-rgb.mkv", .{ .format = .rgba });
+    // A GIF's palette has none of the bars' colors at full strength.
+    try expectAsSoftware("anim.gif", .{ 160, 120 }, .rgba);
+}
+
+test "a picture of an odd size draws, with each plane copied from where a texel starts" {
+    // The file's pictures were scaled to their size, which moved the
+    // edges of the bars.
+    try expectAsSoftware("size-161x121.webm", .{ 161, 121 }, .planes);
+}
+
+test "a file whose texels are not square draws as wide as it shows" {
+    try expectBars("sar-container.mkv", .{ .size = .{ 320, 120 } });
+    try expectAsSoftware("sar-dvd-wide.mp4", .{ 213, 120 }, .planes);
+}
+
+test "HEVC of 10 bits decodes on the GPU where the device decodes it, and draws from the decoder's image of two bytes a sample" {
+    // The device this was written on decodes no HEVC under 144 rows.
+    try expectBars("hevc-10-wide.mkv", .{ .format = .gpu, .depth = 10, .size = .{ 320, 180 }, .decodes_on_gpu = true });
+}
+
+test "a file's picture draws on the GPU as the software renderer draws it, at the edges of its colors too" {
+    // The software renderer draws the RGBA that FFmpeg's scaler made of
+    // the file's planes, and this renderer's shader turns the planes
+    // itself. Both spread the color differences from where the file has
+    // them, so they agree at every pixel, and a shader that reads them
+    // from the middle of their texels differs at each edge between two
+    // bars.
+    for ([_][]const u8{ "h264.mov", "h264-10.mp4", "mjpeg.mov" }) |name| {
+        try expectAsSoftware(name, .{ 160, 120 }, .planes);
+    }
+}
+
+/// Draws the first picture of `name`, a file of `examples/video/compat.sh`,
+/// in a window of `size` with this renderer, which is given the picture in
+/// `format`, and with the software renderer, and expects the same pixels
+/// of both.
+fn expectAsSoftware(name: []const u8, size: [2]u32, format: Player.Format) !void {
+    const io = testing.io;
+    const files = try Io.Dir.cwd().openDir(io, "examples/video/compat", .{});
+    defer files.close(io);
+    var pictures: [2][]u8 = undefined;
+    var made: usize = 0;
+    defer for (pictures[0..made]) |pixels| gpa.free(pixels);
+    for (0..2) |renderer_index| {
+        const player = try Player.openPath(gpa, io, files, name, .{ .decodes_on_gpu = false });
+        defer player.destroy();
+        try testing.expectEqual(size, player.size());
+        const players: [2]?*Player = .{ player, null };
+        var window: zui.testing.Window = try .init(gpa, io, Pair, .{ .players = &players }, .{
+            .size = .{ .w = @floatFromInt(size[0]), .h = @floatFromInt(size[1]) },
+            .background = paper,
+        });
+        defer window.deinit();
+        try window.frame();
+        const drawn = &window.core.scene;
+        if (renderer_index == 0) {
+            var vulkan: Renderer = try .init(gpa, io, try test_context.get(), .headless, drawn.pixelSize());
+            defer vulkan.deinit();
+            try vulkan.draw(drawn);
+            player.waitQueued(1);
+            try window.runTimers(at(40));
+            try window.runFrameTimers();
+            drawn.damageAll();
+            try vulkan.draw(drawn);
+            pictures[0] = try vulkan.readPixels(gpa);
+            made = 1;
+            Renderer.unpremultiply(pictures[0]);
+            try vulkan.waitIdle();
+            try testing.expectEqual(format, player.showing().?.format);
+        } else {
+            var software: zui.software.Renderer = try .init(gpa, io, .headless, drawn.pixelSize());
+            defer software.deinit();
+            try software.draw(drawn);
+            player.waitQueued(1);
+            try window.runTimers(at(40));
+            try window.runFrameTimers();
+            drawn.damageAll();
+            try software.draw(drawn);
+            pictures[1] = try gpa.dupe(u8, software.pixels());
+            made = 2;
+            try testing.expectEqual(.rgba, player.showing().?.format);
+        }
+    }
+    var largest: u8 = 0;
+    for (pictures[0], pictures[1]) |a, b| largest = @max(largest, @max(a, b) - @min(a, b));
+    errdefer std.debug.print("{s}: the two renderers are {d} apart at most\n", .{ name, largest });
+    try testing.expect(largest <= 6);
 }

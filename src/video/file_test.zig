@@ -76,13 +76,13 @@ test "a file converts to NV12 with the luma its pictures were made with" {
     defer dir.close(testing.io);
     var file = try File.openPath(testing.allocator, testing.io, dir, "clip.mp4", .{});
     defer file.deinit(testing.allocator);
-    const target: Player.Target = .{ .format = .nv12 };
+    const target: Player.Target = .{ .format = .planes };
     try file.begin(testing.allocator, target);
     var picture: Player.Picture = .{};
     defer picture.deinit(testing.allocator);
     for (0..24) |_| try testing.expect(try file.next(testing.allocator, &picture, target));
     // Picture 23: the ones patch is luma 80 and the tens patch luma 60.
-    try testing.expectEqual(.nv12, picture.format);
+    try testing.expectEqual(.planes, picture.format);
     try testing.expectEqual(Player.Color{ .space = .bt601, .is_full_range = false }, picture.color);
     try testing.expectEqual(320 * 180 + 320 * 90, picture.bytes.len);
     try testing.expectApproxEqAbs(80, @as(f32, @floatFromInt(picture.luma()[45 * 320 + 40])), 2);
@@ -592,4 +592,465 @@ test "a player of a file plays its sound at the rate set, and at a rate set whil
     try testing.expectEqual(starved, sound.starved);
     try testing.expectEqual(0, sound.dropped);
     try testing.expectEqual(0, player.stats.stalls);
+}
+
+/// Where the files of `examples/video/compat.sh` are, which hold what
+/// people's files hold beyond the samples.
+const compat_dir = "examples/video/compat";
+
+fn openCompat(name: []const u8, file_options: File.Options) !File {
+    var dir = try Io.Dir.cwd().openDir(testing.io, compat_dir, .{});
+    defer dir.close(testing.io);
+    return File.openPath(testing.allocator, testing.io, dir, name, file_options);
+}
+
+/// The number of a picture in planes of `examples/video/compat.sh`, whose
+/// left half says its ones above its tens in grays of luma 20 and 20 more
+/// for each one.
+fn numberInPlanes(picture: *const Player.Picture) !u32 {
+    try testing.expectEqual(.planes, picture.format);
+    var digits: [2]u32 = undefined;
+    for (&digits, [2]usize{ picture.height / 4, picture.height * 3 / 4 }) |*digit, y| {
+        const index = y * picture.width + picture.width / 4;
+        // A sample of more than 8 bits has them at the top of 16.
+        const luma: f32 = if (picture.sampleLen() == 2)
+            @as(f32, @floatFromInt(std.mem.readInt(u16, picture.luma()[index * 2 ..][0..2], .little))) / 256
+        else
+            @floatFromInt(picture.luma()[index]);
+        digit.* = @intFromFloat(@round((luma - 20) / 20));
+        try testing.expectApproxEqAbs(@as(f32, @floatFromInt(digit.*)) * 20 + 20, luma, 4);
+    }
+    return digits[1] * 10 + digits[0];
+}
+
+test "a file whose texels are not square shows as wide and as high as mpv shows it" {
+    const cases = [_]struct { name: []const u8, stored: [2]u32, shown: [2]u32 }{
+        // A wide DVD, 32:27, grows across, and a narrow one, 8:9, down.
+        .{ .name = "sar-dvd-wide.mp4", .stored = .{ 180, 120 }, .shown = .{ 213, 120 } },
+        .{ .name = "sar-dvd-narrow.mp4", .stored = .{ 180, 120 }, .shown = .{ 180, 135 } },
+        // HDV, 4:3 in the stream, and a shape only the container says.
+        .{ .name = "sar-hdv.mp4", .stored = .{ 240, 180 }, .shown = .{ 320, 180 } },
+        .{ .name = "sar-container.mkv", .stored = .{ 160, 120 }, .shown = .{ 320, 120 } },
+        // The shape is of the stored picture, which then turns.
+        .{ .name = "sar-turned.mp4", .stored = .{ 180, 120 }, .shown = .{ 120, 213 } },
+        .{ .name = "h264.mov", .stored = .{ 160, 120 }, .shown = .{ 160, 120 } },
+    };
+    for (cases) |case| {
+        var dir = try Io.Dir.cwd().openDir(testing.io, compat_dir, .{});
+        defer dir.close(testing.io);
+        const player = try Player.openPath(testing.allocator, testing.io, dir, case.name, .{});
+        defer player.destroy();
+        try testing.expectEqual(case.stored, [2]u32{ player.info.width, player.info.height });
+        try testing.expectEqual(case.shown, player.size());
+    }
+}
+
+test "a file deeper than 8 bits keeps its bits in planes for a renderer that draws them" {
+    const cases = [_]struct { name: []const u8, depth: u8, chroma_shift: [2]u1 }{
+        .{ .name = "h264-10.mp4", .depth = 10, .chroma_shift = .{ 1, 1 } },
+        .{ .name = "hevc-10.mkv", .depth = 10, .chroma_shift = .{ 1, 1 } },
+        .{ .name = "vp9-12.webm", .depth = 12, .chroma_shift = .{ 1, 1 } },
+        .{ .name = "h264-422-10.mkv", .depth = 10, .chroma_shift = .{ 1, 0 } },
+        .{ .name = "h264-444-10.mkv", .depth = 10, .chroma_shift = .{ 0, 0 } },
+        .{ .name = "prores.mov", .depth = 10, .chroma_shift = .{ 1, 0 } },
+    };
+    for (cases) |case| {
+        var file = try openCompat(case.name, .{ .decodes_on_gpu = false });
+        defer file.deinit(testing.allocator);
+        const deep: Player.Target = .{ .format = .planes, .is_deep = true };
+        try file.begin(testing.allocator, deep);
+        var picture: Player.Picture = .{};
+        defer picture.deinit(testing.allocator);
+        var count: u32 = 0;
+        // Whether a sample has a bit under its top eight, which a picture
+        // rounded to 8 bits has not.
+        var has_low_bits = false;
+        while (try file.next(testing.allocator, &picture, deep)) : (count += 1) {
+            try testing.expectEqual(case.depth, picture.color.depth);
+            try testing.expectEqual(2, picture.sampleLen());
+            try testing.expectEqual(case.chroma_shift, picture.chroma_shift);
+            const pairs = picture.chromaSize();
+            try testing.expectEqual([2]u32{ @as(u32, 160) >> case.chroma_shift[0], @as(u32, 120) >> case.chroma_shift[1] }, pairs);
+            try testing.expectEqual((160 * 120 + 2 * @as(usize, pairs[0]) * pairs[1]) * 2, picture.bytes.len);
+            try testing.expectEqual(count, try numberInPlanes(&picture));
+            var at_sample: usize = 0;
+            while (at_sample < picture.bytes.len) : (at_sample += 2) {
+                const sample = std.mem.readInt(u16, picture.bytes[at_sample..][0..2], .little);
+                if (sample & 0x00c0 != 0) has_low_bits = true;
+                // Nothing is under the file's own bits.
+                try testing.expectEqual(0, sample & ((@as(u16, 1) << @intCast(16 - case.depth)) - 1));
+            }
+        }
+        try testing.expectEqual(50, count);
+        try testing.expect(has_low_bits);
+    }
+    // A renderer that draws only bytes gets bytes.
+    var file = try openCompat("h264-10.mp4", .{ .decodes_on_gpu = false });
+    defer file.deinit(testing.allocator);
+    const shallow: Player.Target = .{ .format = .planes };
+    try file.begin(testing.allocator, shallow);
+    var picture: Player.Picture = .{};
+    defer picture.deinit(testing.allocator);
+    try testing.expect(try file.next(testing.allocator, &picture, shallow));
+    try testing.expectEqual(8, picture.color.depth);
+    try testing.expectEqual(1, picture.sampleLen());
+    try testing.expectEqual(160 * 120 + 2 * 80 * 60, picture.bytes.len);
+}
+
+test "a file of red, green and blue reaches a renderer of planes as it is" {
+    for ([_][]const u8{ "h264-rgb.mkv", "anim.gif" }) |name| {
+        var file = try openCompat(name, .{ .decodes_on_gpu = false });
+        defer file.deinit(testing.allocator);
+        const target: Player.Target = .{ .format = .planes, .is_deep = true };
+        try file.begin(testing.allocator, target);
+        var picture: Player.Picture = .{};
+        defer picture.deinit(testing.allocator);
+        try testing.expect(try file.next(testing.allocator, &picture, target));
+        try testing.expectEqual(.rgba, picture.format);
+        try testing.expectEqual(160 * 120 * 4, picture.bytes.len);
+        // The top bar of the right half is white, which red, green and
+        // blue say with no matrix between.
+        const white = picture.bytes[(10 * 160 + 85) * 4 ..][0..4];
+        for (white[0..3]) |channel| try testing.expect(channel >= 250);
+    }
+}
+
+test "a file takes the matrix and the range it names, and mpv's for its size where it names none" {
+    const cases = [_]struct { name: []const u8, space: Player.Color.Space, is_full_range: bool = false }{
+        .{ .name = "matrix-601.mp4", .space = .bt601 },
+        .{ .name = "matrix-709.mp4", .space = .bt709 },
+        .{ .name = "matrix-2020.mp4", .space = .bt2020 },
+        .{ .name = "range-full.mp4", .space = .bt601, .is_full_range = true },
+        .{ .name = "mjpeg.mov", .space = .bt601, .is_full_range = true },
+        // No matrix named: BT.709 from 1280 across or over 576 rows.
+        .{ .name = "unnamed-480.mp4", .space = .bt601 },
+        .{ .name = "unnamed-720.mp4", .space = .bt709 },
+        .{ .name = "unnamed-scope.mp4", .space = .bt709 },
+    };
+    for (cases) |case| {
+        var file = try openCompat(case.name, .{ .decodes_on_gpu = false });
+        defer file.deinit(testing.allocator);
+        const target: Player.Target = .{ .format = .planes };
+        try file.begin(testing.allocator, target);
+        var picture: Player.Picture = .{};
+        defer picture.deinit(testing.allocator);
+        try testing.expect(try file.next(testing.allocator, &picture, target));
+        try testing.expectEqual(case.space, picture.color.space);
+        try testing.expectEqual(case.is_full_range, picture.color.is_full_range);
+        // JPEG has its color differences in the middle of their texels,
+        // and the others level with the left one.
+        try testing.expectEqual(@as(Player.Picture.Siting, if (case.is_full_range and std.mem.eql(u8, case.name, "mjpeg.mov")) .center else .left), picture.siting);
+    }
+}
+
+test "a picture decoded as RGBA has the colors of its matrix, with its color differences where they lie" {
+    // The bars of the right half are white, yellow, cyan, green, magenta,
+    // red, blue and black at full strength, ten texels each, in every
+    // matrix and range the set has.
+    const bars = [_][3]u8{ .{ 255, 255, 255 }, .{ 255, 255, 0 }, .{ 0, 255, 255 }, .{ 0, 255, 0 }, .{ 255, 0, 255 }, .{ 255, 0, 0 }, .{ 0, 0, 255 }, .{ 0, 0, 0 } };
+    for ([_][]const u8{ "matrix-601.mp4", "matrix-709.mp4", "matrix-2020.mp4", "range-full.mp4", "h264-10.mp4", "h264-444.mp4", "vp9-12.webm", "unnamed-480.mp4", "unnamed-720.mp4", "unnamed-scope.mp4" }) |name| {
+        var file = try openCompat(name, .{ .decodes_on_gpu = false });
+        defer file.deinit(testing.allocator);
+        try file.begin(testing.allocator, .{});
+        var picture: Player.Picture = .{};
+        defer picture.deinit(testing.allocator);
+        try testing.expect(try file.next(testing.allocator, &picture, .{}));
+        try testing.expectEqual(.rgba, picture.format);
+        const width: usize = picture.width;
+        for (bars, 0..) |bar, index| {
+            // The middle of a bar, where the color is flat.
+            const x = width / 2 + index * (width / 16) + width / 32;
+            const texel = picture.bytes[(picture.height / 2 * width + x) * 4 ..][0..4];
+            errdefer std.debug.print("{s}: bar {d} is {any}\n", .{ name, index, texel[0..3].* });
+            for (bar, texel[0..3]) |expected, got| try testing.expectApproxEqAbs(@as(f32, @floatFromInt(expected)), @as(f32, @floatFromInt(got)), 6);
+        }
+    }
+}
+
+test "a picture decoded as RGBA takes each texel's color differences from where the file has them" {
+    // H.264 has a pair of color differences level with the left texel of
+    // its two, so a texel of an even column has the pair of its column
+    // unmixed across, at every edge between two bars.
+    for ([_][]const u8{ "h264.mov", "h264-422.mp4" }) |name| {
+        var planes: Player.Picture = .{};
+        defer planes.deinit(testing.allocator);
+        var rgba: Player.Picture = .{};
+        defer rgba.deinit(testing.allocator);
+        for ([2]*Player.Picture{ &planes, &rgba }, [2]Player.Target{ .{ .format = .planes }, .{} }) |picture, target| {
+            var file = try openCompat(name, .{ .decodes_on_gpu = false });
+            defer file.deinit(testing.allocator);
+            try file.begin(testing.allocator, target);
+            try testing.expect(try file.next(testing.allocator, picture, target));
+        }
+        try testing.expectEqual(Player.Picture.Siting.left, planes.siting);
+        const matrix = planes.color.matrix();
+        const pairs = planes.chromaSize();
+        var column: usize = 80;
+        var largest: f32 = 0;
+        while (column < 160) : (column += 2) {
+            // A row in the middle of its pair of rows has the pair's own
+            // color differences where they are halved down too, since the
+            // bars are the same on every row.
+            const row: usize = 60;
+            const luma: f32 = @as(f32, @floatFromInt(planes.luma()[row * 160 + column])) / 255;
+            const pair = planes.chroma()[((row >> planes.chroma_shift[1]) * pairs[0] + column / 2) * 2 ..][0..2];
+            const blue: f32 = @as(f32, @floatFromInt(pair[0])) / 255;
+            const red: f32 = @as(f32, @floatFromInt(pair[1])) / 255;
+            const texel = rgba.bytes[(row * 160 + column) * 4 ..][0..4];
+            for (0..3) |channel| {
+                const sum = matrix.columns[0][channel] * luma + matrix.columns[1][channel] * blue + matrix.columns[2][channel] * red + matrix.offset[channel];
+                const expected = std.math.clamp(sum, 0, 1) * 255;
+                largest = @max(largest, @abs(expected - @as(f32, @floatFromInt(texel[channel]))));
+            }
+        }
+        errdefer std.debug.print("{s}: a texel is {d} from its own color differences\n", .{ name, largest });
+        try testing.expect(largest <= 3);
+    }
+}
+
+test "the streams of a file share its clock: late sound is heard late, and late pictures show late" {
+    const format: Sound.Format = .{};
+    {
+        var file = try openCompat("late-sound.mkv", .{ .sound = format });
+        defer file.deinit(testing.allocator);
+        const sound = file.sound.?;
+        _ = sound.sync(testing.io, true);
+        try file.begin(testing.allocator, .{});
+        var picture: Player.Picture = .{};
+        defer picture.deinit(testing.allocator);
+        var heard: std.ArrayList(f32) = .empty;
+        defer heard.deinit(testing.allocator);
+        var first: ?Io.Duration = null;
+        var first_picture: ?Io.Duration = null;
+        while (try file.next(testing.allocator, &picture, .{})) {
+            if (first_picture == null) first_picture = picture.time;
+            try readSound(sound, &heard, &first);
+        }
+        try testing.expectEqual(Io.Duration.zero, first_picture.?);
+        // The sound starts half a second into the file.
+        try testing.expectApproxEqAbs(500.0, @as(f64, @floatFromInt(first.?.toMilliseconds())), 30);
+    }
+    for ([_][]const u8{ "late-pictures.mkv", "late-pictures.mp4" }) |name| {
+        var file = try openCompat(name, .{ .sound = format });
+        defer file.deinit(testing.allocator);
+        const sound = file.sound.?;
+        _ = sound.sync(testing.io, true);
+        try file.begin(testing.allocator, .{});
+        var picture: Player.Picture = .{};
+        defer picture.deinit(testing.allocator);
+        var heard: std.ArrayList(f32) = .empty;
+        defer heard.deinit(testing.allocator);
+        var first: ?Io.Duration = null;
+        try testing.expect(try file.next(testing.allocator, &picture, .{}));
+        try readSound(sound, &heard, &first);
+        // The first picture shows about half a second after the sound
+        // starts.
+        try testing.expectApproxEqAbs(520.0, @as(f64, @floatFromInt(picture.time.toMilliseconds())), 30);
+        try testing.expectApproxEqAbs(0.0, @as(f64, @floatFromInt(first.?.toMilliseconds())), 30);
+    }
+}
+
+test "a damaged file plays on from the next picture its decoder reads" {
+    for ([_][]const u8{ "damaged.mp4", "damaged.mkv" }) |name| {
+        var file = try openCompat(name, .{ .decodes_on_gpu = false });
+        defer file.deinit(testing.allocator);
+        try file.begin(testing.allocator, .{});
+        var picture: Player.Picture = .{};
+        defer picture.deinit(testing.allocator);
+        var count: u32 = 0;
+        var last: Io.Duration = .zero;
+        while (try file.next(testing.allocator, &picture, .{})) : (count += 1) last = picture.time;
+        // The damage starts in the middle, and pictures follow it.
+        try testing.expect(count >= 30 and count < 50);
+        try testing.expect(last.toMilliseconds() >= 1500);
+    }
+}
+
+test "a file that is no video, is empty or lacks its index fails to open and says so" {
+    for ([_][]const u8{ "not-video.mp4", "empty.mp4", "cut-index.mp4" }) |name| {
+        try testing.expectError(error.InvalidData, openCompat(name, .{}));
+    }
+}
+
+test "a file cut off in its middle plays what it has" {
+    for ([_][]const u8{ "cut.mkv", "cut.mp4", "cut.ts" }) |name| {
+        var file = try openCompat(name, .{ .decodes_on_gpu = false });
+        defer file.deinit(testing.allocator);
+        try file.begin(testing.allocator, .{});
+        var picture: Player.Picture = .{};
+        defer picture.deinit(testing.allocator);
+        var count: u32 = 0;
+        while (try file.next(testing.allocator, &picture, .{})) : (count += 1) {}
+        try testing.expect(count >= 25);
+    }
+}
+
+/// Brings the sound of a file with no picture left up until it ends,
+/// reading it as an output would.
+fn readToEnd(file: *File, heard: *std.ArrayList(f32), first: *?Io.Duration) !void {
+    while (file.topsUp()) {
+        const has_more = try file.topUp(testing.allocator);
+        try readSound(file.sound.?, heard, first);
+        if (!has_more) break;
+    }
+}
+
+test "a file with only sound has no picture and plays its sound" {
+    for ([_][]const u8{ "only-sound.mp3", "only-sound.m4a", "only-sound.opus", "only-sound.flac", "only-sound.wav" }) |name| {
+        // Opened for no sound, it has nothing to play.
+        try testing.expectError(error.NoVideo, openCompat(name, .{}));
+        var file = try openCompat(name, .{ .sound = .{} });
+        defer file.deinit(testing.allocator);
+        const info = file.info();
+        try testing.expectEqual([2]u32{ 0, 0 }, info.shownSize());
+        try testing.expect(info.has_sound);
+        try testing.expectApproxEqAbs(2.0, @as(f64, @floatFromInt(info.duration.?.nanoseconds)) / std.time.ns_per_s, 0.06);
+        const sound = file.sound.?;
+        _ = sound.sync(testing.io, true);
+        try file.begin(testing.allocator, .{});
+        var picture: Player.Picture = .{};
+        defer picture.deinit(testing.allocator);
+        try testing.expect(!try file.next(testing.allocator, &picture, .{}));
+        // It keeps no more than a second ahead of what an output took.
+        try testing.expect(sound.waiting(testing.io).nanoseconds <= File.sound_lead.nanoseconds + 200 * std.time.ns_per_ms);
+        var heard: std.ArrayList(f32) = .empty;
+        defer heard.deinit(testing.allocator);
+        var first: ?Io.Duration = null;
+        try readToEnd(&file, &heard, &first);
+        // Two seconds of two channels: 440 rises in the first second and
+        // 550 in the second.
+        try testing.expectApproxEqAbs(2.0, @as(f64, @floatFromInt(heard.items.len / 2)) / 48_000, 0.06);
+        try testing.expectApproxEqAbs(990.0, @as(f64, @floatFromInt(risesOf(heard.items, 2))), 12);
+    }
+}
+
+test "a song with a cover shows the cover once each time it moves, and plays on" {
+    var file = try openCompat("cover.mp3", .{ .sound = .{} });
+    defer file.deinit(testing.allocator);
+    try testing.expectEqual([2]u32{ 160, 120 }, file.info().shownSize());
+    const sound = file.sound.?;
+    _ = sound.sync(testing.io, true);
+    try file.begin(testing.allocator, .{});
+    var picture: Player.Picture = .{};
+    defer picture.deinit(testing.allocator);
+    try testing.expect(try file.next(testing.allocator, &picture, .{}));
+    try testing.expectEqual(.rgba, picture.format);
+    try testing.expectEqual(160, picture.width);
+    try testing.expectEqual(Io.Duration.zero, picture.time);
+    try testing.expect(!try file.next(testing.allocator, &picture, .{}));
+    var heard: std.ArrayList(f32) = .empty;
+    defer heard.deinit(testing.allocator);
+    var first: ?Io.Duration = null;
+    try readToEnd(&file, &heard, &first);
+    try testing.expectApproxEqAbs(2.0, @as(f64, @floatFromInt(heard.items.len / 2)) / 48_000, 0.06);
+
+    // From a second in, the cover shows from there, with the second
+    // second of the sound.
+    try file.seek(.fromSeconds(1));
+    _ = sound.sync(testing.io, true);
+    try testing.expect(try file.next(testing.allocator, &picture, .{}));
+    try testing.expectEqual(Io.Duration.fromSeconds(1), picture.time);
+    try testing.expect(!try file.next(testing.allocator, &picture, .{}));
+    heard.clearRetainingCapacity();
+    first = null;
+    try readToEnd(&file, &heard, &first);
+    try testing.expectApproxEqAbs(1.0, @as(f64, @floatFromInt(heard.items.len / 2)) / 48_000, 0.06);
+}
+
+test "a player of a file with only sound plays to the file's end with nothing to show" {
+    var dir = try Io.Dir.cwd().openDir(testing.io, compat_dir, .{});
+    defer dir.close(testing.io);
+    const player = try Player.openPath(testing.allocator, testing.io, dir, "only-sound.opus", .{ .sound = .{} });
+    defer player.destroy();
+    try testing.expectEqual([2]u32{ 0, 0 }, player.size());
+    player.play();
+    player.begin(.{});
+    player.waitQueued(1);
+    try testing.expect(!player.step(at(0)));
+    try testing.expectEqual(null, player.showing());
+    // The sound starts to flow at the next frame. The output of a test
+    // says nothing of where the sound is, so the clock waits the hold
+    // out, a fifth of a second, and then runs by itself to the end of the
+    // file, which is the end of its sound.
+    _ = player.step(at(100));
+    _ = player.step(at(400));
+    _ = player.step(at(1400));
+    try testing.expectEqual(.playing, player.state);
+    try testing.expectApproxEqAbs(1000.0, @as(f64, @floatFromInt(player.position().toMilliseconds())), 110);
+    _ = player.step(at(2300));
+    try testing.expectEqual(.playing, player.state);
+    _ = player.step(at(2700));
+    try testing.expectEqual(.ended, player.state);
+    try testing.expectEqual(null, player.failed());
+}
+
+test "a file lists its sound tracks, and its options choose the one that plays" {
+    for ([_][]const u8{ "two-tracks.mkv", "two-tracks.mp4" }) |name| {
+        var dir = try Io.Dir.cwd().openDir(testing.io, compat_dir, .{});
+        defer dir.close(testing.io);
+        const player = try Player.openPath(testing.allocator, testing.io, dir, name, .{ .sound = .{} });
+        defer player.destroy();
+        try testing.expectEqual(2, player.trackCount());
+        const first = player.track(0);
+        const second = player.track(1);
+        try testing.expectEqualStrings("eng", first.language.?);
+        try testing.expectEqualStrings("deu", second.language.?);
+        try testing.expectEqual(48_000, first.sample_rate);
+        try testing.expect(first.channel_count >= 1);
+        try testing.expect(first.codec.len != 0);
+        if (std.mem.endsWith(u8, name, ".mkv")) {
+            try testing.expectEqualStrings("Main", first.title.?);
+            try testing.expectEqualStrings("Kommentar", second.title.?);
+        }
+        // With nothing chosen, the one the file marks plays, and the
+        // first where it marks none above the other.
+        const chosen = player.chosenTrack().?;
+        if (std.mem.endsWith(u8, name, ".mkv")) {
+            try testing.expectEqual(1, chosen);
+            try testing.expect(second.is_default and !first.is_default);
+        } else try testing.expectEqual(0, chosen);
+
+        for (0..2) |wanted| {
+            var file = try openCompat(name, .{ .sound = .{}, .track = wanted });
+            defer file.deinit(testing.allocator);
+            try testing.expectEqual(wanted, file.chosenTrack().?);
+            const sound = file.sound.?;
+            _ = sound.sync(testing.io, true);
+            try file.begin(testing.allocator, .{});
+            var picture: Player.Picture = .{};
+            defer picture.deinit(testing.allocator);
+            var heard: std.ArrayList(f32) = .empty;
+            defer heard.deinit(testing.allocator);
+            var first_heard: ?Io.Duration = null;
+            while (try file.next(testing.allocator, &picture, .{})) try readSound(sound, &heard, &first_heard);
+            try readSound(sound, &heard, &first_heard);
+            // The first track is the tone of the set, 440 and 550 rises
+            // in its two seconds, and the second one an octave higher.
+            const rises: f64 = @floatFromInt(risesOf(heard.items, 2));
+            try testing.expectApproxEqAbs(@as(f64, if (wanted == 0) 990 else 1980), rises, 30);
+        }
+        // A track the file has not plays no sound, as `--aid` of mpv.
+        var file = try openCompat(name, .{ .sound = .{}, .track = 2 });
+        defer file.deinit(testing.allocator);
+        try testing.expectEqual(null, file.sound);
+        try testing.expectEqual(null, file.chosenTrack());
+    }
+}
+
+test "a file whose pictures change their size gives each picture its own" {
+    var file = try openCompat("size-change.ts", .{ .decodes_on_gpu = false });
+    defer file.deinit(testing.allocator);
+    const target: Player.Target = .{ .format = .planes };
+    try file.begin(testing.allocator, target);
+    var picture: Player.Picture = .{};
+    defer picture.deinit(testing.allocator);
+    var small: u32 = 0;
+    var large: u32 = 0;
+    while (try file.next(testing.allocator, &picture, target)) {
+        try testing.expectEqual(@as(usize, picture.width) * picture.height * 3 / 2, picture.bytes.len);
+        if (picture.width == 160 and picture.height == 120) small += 1;
+        if (picture.width == 240 and picture.height == 180) large += 1;
+    }
+    try testing.expect(small >= 20);
+    try testing.expect(large >= 20);
 }

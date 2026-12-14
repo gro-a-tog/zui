@@ -50,6 +50,10 @@ pub const Picture = Player.Picture;
 pub const State = Player.State;
 pub const Target = Player.Target;
 
+/// The colour of a picture under a point of the box it shows in, as the
+/// software renderer draws it, for a program that draws a picture itself.
+pub const Sampler = @import("software/video.zig").Sampler;
+
 /// Whether zui was built with `-Dvideo`, and a player can decode a file.
 pub const has_files = Player.has_files;
 

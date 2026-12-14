@@ -5,11 +5,16 @@
 // green and blue by the matrix of the file's color space and range, and
 // cuts the picture by the rounded corners of its box.
 //
-// The two textures are the planes of an NV12 picture: the ones the
-// renderer uploaded, or the planes of the image a GPU decoder wrote,
-// through a view of each. The color differences are sampled at the luma's
-// position, which puts them a quarter of their texel from where H.264
-// sites them.
+// The two textures are the planes of a picture: the ones the renderer
+// uploaded, or the planes of the image a GPU decoder wrote, through a view
+// of each. A sample is a byte or two bytes, and the matrix is made for
+// either. The color differences are sampled where the picture says they
+// lie among its luma: a quarter of a pair left of the middle of their
+// texels as H.264 sites them, or in the middle as JPEG does.
+//
+// A picture stored as red, green, blue and alpha is one texture, bound as
+// both. The turns are then four more than they are, and its colors are
+// read as they are.
 
 layout(set = 0, binding = 0) uniform sampler2D luma;
 layout(set = 0, binding = 1) uniform sampler2D chroma;
@@ -38,9 +43,18 @@ void main() {
     // left beside the picture.
     vec2 extent = vec2(frame.from_luma.a, frame.from_blue.a);
     vec2 within = stored * extent;
-    float y = texture(luma, min(within, extent - 0.5 / vec2(textureSize(luma, 0)))).r;
-    vec2 differences = texture(chroma, min(within, extent - 0.5 / vec2(textureSize(chroma, 0)))).rg;
-    vec3 rgb = clamp(frame.from_luma.rgb * y + frame.from_blue.rgb * differences.x + frame.from_red.rgb * differences.y + frame.offset.rgb, 0.0, 1.0);
+    vec4 texel = texture(luma, min(within, extent - 0.5 / vec2(textureSize(luma, 0))));
+    vec3 rgb = texel.rgb;
+    float opacity = texel.a;
+    if (frame.turns < 4.0) {
+        // The fourth of from_red and of offset say how far a pair lies
+        // before the middle of its texels, across and down, in pairs.
+        vec2 pairs = vec2(textureSize(chroma, 0));
+        vec2 lies = vec2(frame.from_red.a, frame.offset.a) / pairs;
+        vec2 differences = texture(chroma, min(within + lies, extent - 0.5 / pairs)).rg;
+        rgb = clamp(frame.from_luma.rgb * texel.r + frame.from_blue.rgb * differences.x + frame.from_red.rgb * differences.y + frame.offset.rgb, 0.0, 1.0);
+        opacity = 1.0;
+    }
 
     // The distance to a box with one radius for each corner, as the record
     // shader measures a quad's, and coverage over one device pixel.
@@ -54,6 +68,6 @@ void main() {
         coverage = clamp(0.5 - distance, 0.0, 1.0);
     }
     // The target blends premultiplied colors.
-    float alpha = frame.alpha * coverage;
+    float alpha = frame.alpha * coverage * opacity;
     color = vec4(rgb * alpha, alpha);
 }

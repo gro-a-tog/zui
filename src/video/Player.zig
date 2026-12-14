@@ -272,6 +272,18 @@ const NoFile = struct {
     pub fn topUp(_: *NoFile, _: Allocator) error{}!bool {
         unreachable;
     }
+    pub fn topsUp(_: *const NoFile) bool {
+        unreachable;
+    }
+    pub fn trackCount(_: *const NoFile) usize {
+        unreachable;
+    }
+    pub fn track(_: *const NoFile, _: usize) Player.Track {
+        unreachable;
+    }
+    pub fn chosenTrack(_: *const NoFile) ?usize {
+        unreachable;
+    }
     pub fn deinit(_: *NoFile, _: Allocator) void {
         unreachable;
     }
@@ -286,9 +298,15 @@ pub const Source = union(enum) {
 
 /// What a player knows of its video before it decodes a picture.
 pub const Info = struct {
-    /// The size of a picture as it is decoded, in texels.
+    /// The size of a picture as it is decoded, in texels. Zero for a file
+    /// with only sound, which shows nothing.
     width: u32,
     height: u32,
+    /// The width of one texel over its height, as two whole numbers. A
+    /// wide DVD stores 720 by 480 texels that are each 32:27 as wide as
+    /// high, and shows as 853 by 480.
+    pixel_width: u32 = 1,
+    pixel_height: u32 = 1,
     /// The quarter turns clockwise that show a picture upright, which a
     /// phone's file says.
     turns: u2 = 0,
@@ -298,6 +316,20 @@ pub const Info = struct {
     frame_duration: Io.Duration = .fromMilliseconds(40),
     /// Whether the file has sound.
     has_sound: bool = false,
+
+    /// The size a picture shows at before it is turned, in logical
+    /// pixels: its texels' count, stretched by their shape. The side the
+    /// shape makes longer grows and the other stays, so that no texel is
+    /// lost, as mpv sizes a window.
+    pub fn shownSize(info: Info) [2]u32 {
+        if (info.pixel_width == info.pixel_height or info.pixel_width == 0 or info.pixel_height == 0) return .{ info.width, info.height };
+        if (info.pixel_width > info.pixel_height) return .{ scaled(info.width, info.pixel_width, info.pixel_height), info.height };
+        return .{ info.width, scaled(info.height, info.pixel_height, info.pixel_width) };
+    }
+
+    fn scaled(length: u32, by: u32, over: u32) u32 {
+        return @intCast((@as(u64, length) * by + over / 2) / over);
+    }
 };
 
 pub const State = enum {
@@ -312,10 +344,13 @@ pub const State = enum {
 pub const Format = enum {
     /// Four bytes a texel, red first, with straight alpha, row by row.
     rgba,
-    /// A byte of luma for each texel, row by row, and then a row of blue
-    /// and red difference pairs for every two rows, a pair for every two
-    /// texels.
-    nv12,
+    /// A sample of luma for each texel, row by row, and then rows of
+    /// pairs of samples, the blue difference and the red one. The picture
+    /// says how many pairs it has, `Picture.chromaSize`, and its color
+    /// says how deep a sample is: a byte, or two bytes with the low one
+    /// first and the sample in their top bits. A file of 8 bits and 4:2:0
+    /// decodes to what FFmpeg calls NV12.
+    planes,
     /// In images of the GPU that the decoder wrote, which the picture's
     /// `held` names.
     gpu,
@@ -327,13 +362,24 @@ pub const Color = struct {
     space: Space = .bt709,
     /// Whether luma runs from 0 to 255, and not from 16 to 235.
     is_full_range: bool = false,
+    /// The bits of a sample that hold the picture. Up to 8 a sample is a
+    /// byte, and over 8 it is two bytes with these bits at their top.
+    depth: u8 = 8,
 
     pub const Space = enum { bt601, bt709, bt2020 };
+
+    /// What `matrix` returns: three columns, for luma, the blue
+    /// difference and the red, each with a share of red, green and blue,
+    /// and what is added to their sum.
+    pub const Matrix = struct {
+        columns: [3][3]f32,
+        offset: [3]f32,
+    };
 
     /// The columns of the matrix that turns luma and the two color
     /// differences, each from 0 to 1 as a texture samples them, into red,
     /// green and blue, and the offset added after it.
-    pub fn matrix(color: Color) struct { columns: [3][3]f32, offset: [3]f32 } {
+    pub fn matrix(color: Color) Matrix {
         // The weights of red and blue in luma (ITU-R BT.601, BT.709 and
         // BT.2020).
         const kr: f32, const kb: f32 = switch (color.space) {
@@ -342,12 +388,24 @@ pub const Color = struct {
             .bt2020 => .{ 0.2627, 0.0593 },
         };
         const kg = 1 - kr - kb;
-        // A sample of 8 bits spans 219 steps of luma from 16 and 224 of a
-        // color difference around 128 in the narrow range.
-        const luma_scale: f32 = if (color.is_full_range) 1 else 255.0 / 219.0;
-        const chroma_scale: f32 = if (color.is_full_range) 1 else 255.0 / 224.0;
-        const luma_floor: f32 = if (color.is_full_range) 0 else 16.0 / 255.0;
-        const middle: f32 = 128.0 / 255.0;
+        // What a texture samples as 1, and what a step of 8 bits is in
+        // the sample: a sample of 10 bits in the top of 16 counts 64 for
+        // each of its steps, and 256 for each step of 8 bits.
+        const top: f32 = if (color.depth > 8) 65535 else 255;
+        const unit: f32 = if (color.depth > 8) 256 else 1;
+        // The largest sample of the full range, which is all ones in the
+        // bits the picture has.
+        const depth: u5 = @intCast(@min(color.depth, 16));
+        const full: f32 = if (color.depth > 8)
+            @floatFromInt(((@as(u32, 1) << depth) - 1) << (16 - depth))
+        else
+            255;
+        // The narrow range spans 219 steps of 8 bits of luma from 16 and
+        // 224 of a color difference around 128, at every depth.
+        const luma_scale: f32 = if (color.is_full_range) top / full else top / (219 * unit);
+        const chroma_scale: f32 = if (color.is_full_range) top / full else top / (224 * unit);
+        const luma_floor: f32 = if (color.is_full_range) 0 else 16 * unit / top;
+        const middle: f32 = 128 * unit / top;
         const from_y: [3]f32 = .{ luma_scale, luma_scale, luma_scale };
         const from_cb: [3]f32 = .{ 0, -chroma_scale * 2 * (1 - kb) * kb / kg, chroma_scale * 2 * (1 - kb) };
         const from_cr: [3]f32 = .{ chroma_scale * 2 * (1 - kr), -chroma_scale * 2 * (1 - kr) * kr / kg, 0 };
@@ -360,8 +418,14 @@ pub const Color = struct {
 /// What the renderer of the window that shows a player draws a picture
 /// from.
 pub const Target = struct {
-    /// What a picture decoded in memory is stored as.
+    /// What a picture decoded in memory is stored as. A renderer that
+    /// asks for planes also gets `rgba`, for a picture whose file holds
+    /// red, green and blue.
     format: Format = .rgba,
+    /// Whether the renderer draws planes whose samples are two bytes.
+    /// Without, a file of more than 8 bits loses the bits under them
+    /// before its colors are turned.
+    is_deep: bool = false,
     /// The renderer's device, for a decoder that writes its pictures into
     /// images of that device. Null for a renderer that has none to share.
     gpu: ?File.Gpu = null,
@@ -375,6 +439,12 @@ pub const Picture = struct {
     height: u32 = 0,
     format: Format = .rgba,
     color: Color = .{},
+    /// How many times the width and the height are halved for the pairs
+    /// of color differences of a picture in planes: both once for 4:2:0,
+    /// the width alone for 4:2:2, and neither for 4:4:4.
+    chroma_shift: [2]u1 = .{ 1, 1 },
+    /// Where a pair of color differences lies among its luma.
+    siting: Siting = .left,
     /// Its texels as `format` says, or nothing for one on the GPU.
     bytes: []u8 = &.{},
     /// The memory `bytes` is the start of, which the slot keeps.
@@ -407,21 +477,61 @@ pub const Picture = struct {
         picture.bytes = &.{};
     }
 
-    /// The luma of an `nv12` picture.
-    pub fn luma(picture: *const Picture) []const u8 {
-        return picture.bytes[0 .. @as(usize, picture.width) * picture.height];
+    /// Where the pairs of color differences of a picture lie among its
+    /// luma, where it has fewer of them.
+    pub const Siting = enum {
+        /// Level with the left texel of its two and halfway between the
+        /// rows, as H.264 and its like have it.
+        left,
+        /// In the middle of its texels, as JPEG has it.
+        center,
+        /// On its top left texel, as BT.2020 has it.
+        top_left,
+
+        /// How far a pair lies before the middle of its texels, across
+        /// and down, in pairs.
+        pub fn offset(siting: Siting, chroma_shift: [2]u1) [2]f32 {
+            const across: f32 = if (chroma_shift[0] == 0) 0 else 0.25;
+            const down: f32 = if (chroma_shift[1] == 0) 0 else 0.25;
+            return switch (siting) {
+                .left => .{ across, 0 },
+                .center => .{ 0, 0 },
+                .top_left => .{ across, down },
+            };
+        }
+    };
+
+    /// The bytes of one sample of a picture in planes.
+    pub fn sampleLen(picture: *const Picture) usize {
+        return if (picture.color.depth > 8) 2 else 1;
     }
 
-    /// The color difference pairs of an `nv12` picture, `chromaSize` of
+    /// The bytes of a picture of `width` by `height` in planes, with
+    /// samples of `sample_len` bytes and pairs as `chroma_shift` says.
+    pub fn planesLen(width: u32, height: u32, sample_len: usize, chroma_shift: [2]u1) usize {
+        const pairs_across: usize = (width + chroma_shift[0]) >> chroma_shift[0];
+        const pairs_down: usize = (height + chroma_shift[1]) >> chroma_shift[1];
+        return (@as(usize, width) * height + 2 * pairs_across * pairs_down) * sample_len;
+    }
+
+    /// The luma of a picture in planes.
+    pub fn luma(picture: *const Picture) []const u8 {
+        return picture.bytes[0 .. @as(usize, picture.width) * picture.height * picture.sampleLen()];
+    }
+
+    /// The color difference pairs of a picture in planes, `chromaSize` of
     /// them.
     pub fn chroma(picture: *const Picture) []const u8 {
-        return picture.bytes[@as(usize, picture.width) * picture.height ..];
+        return picture.bytes[@as(usize, picture.width) * picture.height * picture.sampleLen() ..];
     }
 
-    /// How many pairs of color differences an `nv12` picture has across
+    /// How many pairs of color differences a picture in planes has across
     /// and down.
     pub fn chromaSize(picture: *const Picture) [2]u32 {
-        return .{ (picture.width + 1) / 2, (picture.height + 1) / 2 };
+        return .{
+            (picture.width + picture.chroma_shift[0]) >> picture.chroma_shift[0],
+            (picture.height + picture.chroma_shift[1]) >> picture.chroma_shift[1],
+        };
     }
 
     pub fn deinit(picture: *Picture, gpa: Allocator) void {
@@ -574,9 +684,55 @@ fn free(player: *Player) void {
 }
 
 /// The size its picture shows at, in logical pixels: its pictures' size,
-/// turned as the file says.
+/// stretched by the shape of their texels and turned as the file says. A
+/// file with only sound shows nothing, and its size is zero.
 pub fn size(player: *const Player) [2]u32 {
-    return if (player.info.turns % 2 == 1) .{ player.info.height, player.info.width } else .{ player.info.width, player.info.height };
+    const width, const height = player.info.shownSize();
+    return if (player.info.turns % 2 == 1) .{ height, width } else .{ width, height };
+}
+
+/// One sound track of a file. The strings are the file's, and live as
+/// long as the player.
+pub const Track = struct {
+    /// The language as the file names it, which is mostly three letters
+    /// of ISO 639-2 such as "eng".
+    language: ?[]const u8 = null,
+    title: ?[]const u8 = null,
+    /// The name of the codec, such as "aac".
+    codec: []const u8 = "",
+    channel_count: u32 = 0,
+    sample_rate: u32 = 0,
+    /// Whether the file says that this track plays when nothing chooses
+    /// another.
+    is_default: bool = false,
+};
+
+/// How many sound tracks the file has. A player of made-up pictures has
+/// none.
+pub fn trackCount(player: *const Player) usize {
+    return switch (player.source) {
+        .made => 0,
+        .file => |*file| file.trackCount(),
+    };
+}
+
+/// Sound track `index` of the file, counted from zero. Asserts that
+/// `index` is under `trackCount`.
+pub fn track(player: *const Player, index: usize) Track {
+    return switch (player.source) {
+        .made => unreachable,
+        .file => |*file| file.track(index),
+    };
+}
+
+/// The sound track that plays, as `track` counts them, or null for a
+/// file with no sound. `File.Options.track` chooses another when the
+/// file is opened.
+pub fn chosenTrack(player: *const Player) ?usize {
+    return switch (player.source) {
+        .made => null,
+        .file => |*file| file.chosenTrack(),
+    };
 }
 
 /// Plays from where it is, or from the start when it had ended.
@@ -1112,10 +1268,11 @@ pub fn waitQueued(player: *Player, count: usize) void {
 }
 
 /// The place where the video ends, when the picture in `slot` is its last:
-/// the picture's time and the time it shows for. With no picture, the
-/// start.
+/// the picture's time and the time it shows for, or the length of the
+/// file when that is longer. With no picture, which is a file with only
+/// sound, the length of the file.
 fn endOf(player: *const Player, slot: ?u8) Io.Duration {
-    const last = &player.slots[slot orelse return .zero].picture;
+    const last = &player.slots[slot orelse return player.info.duration orelse .zero].picture;
     const end = last.time.nanoseconds + player.info.frame_duration.nanoseconds;
     return .fromNanoseconds(if (player.info.duration) |whole| @max(end, whole.nanoseconds) else end);
 }
@@ -1217,7 +1374,7 @@ fn decode(player: *Player) Io.Cancelable!void {
                 .file => |*file| file.seek(place) catch |err| return player.fail(null, err),
             }
             skip_to = place;
-            has_sound_left = stretch != 1;
+            has_sound_left = player.topsUp();
             continue;
         }
         if (player.stretch != stretch) {
@@ -1227,7 +1384,7 @@ fn decode(player: *Player) Io.Cancelable!void {
                 .made => {},
                 .file => |*file| file.setRate(gpa, stretch) catch |err| return player.fail(null, err),
             }
-            has_sound_left = stretch != 1;
+            has_sound_left = player.topsUp();
             continue;
         }
         if (tops_up) {
@@ -1250,7 +1407,7 @@ fn decode(player: *Player) Io.Cancelable!void {
             .made => |*made| made.next(gpa, &slot.picture, player.target.format),
             .file => |*file| file.next(gpa, &slot.picture, player.target),
         } catch |err| return player.fail(index, err);
-        has_sound_left = stretch != 1;
+        has_sound_left = player.topsUp();
 
         var wakes = false;
         {
@@ -1277,6 +1434,16 @@ fn decode(player: *Player) Io.Cancelable!void {
         player.arrived.broadcast(io);
         if (wakes) if (player.wake) |wake| wake.post(io, Table.token);
     }
+}
+
+/// Whether the source brings its sound up between its pictures, by
+/// `File.topUp`: a file whose sound is stretched, and a file whose sound
+/// has no pictures beside it to decode it by. The decoding task asks.
+fn topsUp(player: *const Player) bool {
+    return switch (player.source) {
+        .made => false,
+        .file => |*file| file.topsUp(),
+    };
 }
 
 /// Ends the decoding task when the source failed with `err` while it
@@ -1431,12 +1598,12 @@ test "a renderer that takes the window over gets pictures in its own format from
     player.waitQueued(queue_len);
     try testing.expectEqual(decoded, player.decoded);
 
-    player.begin(.{ .format = .nv12 });
+    player.begin(.{ .format = .planes });
     // Until the first picture for the new renderer, the old one shows.
     try testing.expectEqual(.rgba, player.showing().?.format);
     player.waitQueued(1);
     try testing.expect(player.step(at(125)));
-    try testing.expectEqual(.nv12, player.showing().?.format);
+    try testing.expectEqual(.planes, player.showing().?.format);
     try testing.expectEqual(Io.Duration.fromMilliseconds(120), player.showing().?.time);
     try testing.expectEqual(.playing, player.state);
     player.waitQueued(1);
