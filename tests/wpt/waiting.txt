@@ -12,9 +12,6 @@ css/css-masking/mask-image/mask-image-inline-sliced-1.html
 # Waits for `-webkit-text-fill-color` of the Compatibility Standard.
 css/css-backgrounds/background-gradient-interpolation-002.html
 
-# Waits for `unicode-range`, by which the first available font skips a face that leaves out U+0020 (css-fonts-4 §4.5).
-css/css-fonts/first-available-font-002.html
-
 # Waits for `text-fit: grow consistent` (css-text-5 §1.1).
 css/css-text/text-fit/writing-mode.html
 
