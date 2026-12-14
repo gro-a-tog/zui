@@ -50,13 +50,23 @@ fn chosen(b: *std.Build) []const []const u8 {
         _ = b.option([]const []const u8, option_name, "The languages whose hyphenation patterns zui embeds, by hyphenz's tags, or `all` (default: en-us and en-gb; empty for none)");
     }
     const given = package.user_input_options.get(option_name) orelse return &default_languages;
-    return switch (given) {
-        // `-Dhyphenation=` gives the empty tag, which names no language.
-        .scalar => |tag| if (tag.len == 0) &.{} else b.graph.arena.dupe([]const u8, &.{tag}) catch @panic("OOM"),
-        .list => |list| list.items,
+    const arena = b.graph.arena;
+    var tags: std.ArrayList([]const u8) = .empty;
+    switch (given) {
+        .scalar => |tag| tags.append(arena, tag) catch @panic("OOM"),
+        .list => |list| tags.appendSlice(arena, list.items) catch @panic("OOM"),
         // `option` has said what is wrong with it.
-        else => &default_languages,
-    };
+        else => return &default_languages,
+    }
+    // `-Dhyphenation=` gives the empty tag, which names no language, and a
+    // project that hands its own option on to zui gives it in a list.
+    var kept: usize = 0;
+    for (tags.items) |tag| {
+        if (tag.len == 0) continue;
+        tags.items[kept] = tag;
+        kept += 1;
+    }
+    return tags.items[0..kept];
 }
 
 /// Returns the module of the option, which every copy of the core shares,
