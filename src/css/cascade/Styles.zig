@@ -902,7 +902,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
         // Even a sheet that matches nothing takes a frame, so that the
         // caller sees one.
         inherit.markLayout(core, Core.root);
-        return made.restyle(core);
+        return made.restyleNow(core);
     };
     var next: Rules = undefined;
     try next.initWith(gpa, text, core.component_looks.list.items, diagnostics);
@@ -987,7 +987,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     styles.seen.reset();
     styles.has_followers = false;
     inherit.markLayout(core, Core.root);
-    try styles.restyle(core);
+    try styles.restyleNow(core);
 }
 
 /// Whether the sheet makes boxes for `::before` and `::after`, which the
@@ -1041,9 +1041,19 @@ pub fn forget(styles: *Styles, row: u32) void {
 /// differently than before, and the views around it, and for paint each
 /// view whose texts took another color alone.
 pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
+    if (core.component_looks.is_wanting) return styles.takeLooks(core);
+    return styles.restyleNow(core);
+}
+
+/// `restyle` from the sheet as the window holds it. A function of its
+/// own, which `restyle` ends in, so that the question `restyle` asks
+/// first leaves the loops here the instructions they had: asked inside
+/// this function, it cost a frame that applies a sheet about nineteen
+/// thousand instructions in what the compiler made of the loops
+/// (`.audit/probes/component-looks/README.md`).
+fn restyleNow(styles: *Styles, core: *Core) Allocator.Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "restyle" });
     defer zone.end();
-    if (core.component_looks.is_wanting) return styles.takeLooks(core);
     styles.pass +%= 1;
     styles.customs.flushLive();
     styles.resolver.trim();
