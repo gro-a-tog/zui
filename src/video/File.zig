@@ -488,8 +488,7 @@ pub fn seek(file: *File, place: Io.Duration) ffmpeg.Error!void {
     file.sound_moments = 0;
     // And so is what the stretch held back. The next sound starts one
     // anew.
-    if (file.stretch) |*stretch| stretch.deinit();
-    file.stretch = null;
+    file.discardStretch();
     file.waiting.clearRetainingCapacity();
     file.waiting_start = 0;
     file.is_sound_ended = false;
@@ -539,7 +538,12 @@ fn endStretch(file: *File) void {
     if (file.stretch == null) return;
     const finished = if (file.stretch.?.finish()) file.pour(sound) else |err| err;
     finished catch |err| file.reportSoundFault(err);
-    file.stretch.?.deinit();
+    file.discardStretch();
+}
+
+/// Frees the stretch, if there is one, with the sound it held back.
+fn discardStretch(file: *File) void {
+    if (file.stretch) |*stretch| stretch.deinit();
     file.stretch = null;
 }
 
@@ -604,19 +608,18 @@ fn endSound(file: *File, sound: *Sound) void {
 pub fn topUp(file: *File, gpa: Allocator) NextError!bool {
     const sound = file.sound orelse return false;
     if (file.rate == 1) return false;
-    file.feed(gpa, sound) catch |err| try file.dropStretch(err);
+    file.feed(gpa, sound) catch |err| try file.failStretch(err);
     try file.readAhead(gpa, sound);
     return !file.is_sound_ended;
 }
 
-/// Reports a fault in the sound, unless it is one of memory, and drops a
-/// stretch, which after a fault is in no state to go on. The next sound
-/// starts one anew, at its own place.
-fn dropStretch(file: *File, err: NextError) Allocator.Error!void {
+/// Reports a fault in the sound, unless it is one of memory, and frees
+/// the stretch, which after a fault is in no state to go on. The next
+/// sound starts one anew, at its own place.
+fn failStretch(file: *File, err: NextError) Allocator.Error!void {
     if (err == error.OutOfMemory) return error.OutOfMemory;
     file.reportSoundFault(err);
-    if (file.stretch) |*stretch| stretch.deinit();
-    file.stretch = null;
+    file.discardStretch();
 }
 
 fn reportSoundFault(file: *File, err: anyerror) void {
@@ -741,7 +744,7 @@ fn readAhead(file: *File, gpa: Allocator, sound: *Sound) NextError!void {
 /// rate than the file's own. A fault in the sound leaves a gap in it and
 /// the pictures go on.
 fn decodeSound(file: *File, gpa: Allocator, packet: ?*const ffmpeg.Packet) Allocator.Error!void {
-    file.writeSound(gpa, packet) catch |err| try file.dropStretch(err);
+    file.writeSound(gpa, packet) catch |err| try file.failStretch(err);
 }
 
 fn writeSound(file: *File, gpa: Allocator, packet: ?*const ffmpeg.Packet) NextError!void {
