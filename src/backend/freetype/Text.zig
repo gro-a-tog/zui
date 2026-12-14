@@ -892,6 +892,24 @@ fn valuesOf(stack: *const Text, family: []const u8, alternate: text.Alternate) ?
     return null;
 }
 
+/// The family that the font of face `id` names itself, whatever family a
+/// rule serves with it: Inter for the typeface the stack carries, the
+/// family its file gives for a file the app handed over, and the one
+/// Fontconfig gives for an installed face. A program that says which face
+/// drew a glyph asks with the glyph's `font`. The name is the stack's and
+/// lasts as long as the face.
+pub fn familyOf(stack: *const Text, id: FontId) []const u8 {
+    const face = &stack.faces.items[@backingInt(id)];
+    switch (face.source) {
+        .bundled => return "Inter",
+        .app => |app| for (stack.files.items[app.file].faces) |described| {
+            if (described.index == app.index) return described.family;
+        },
+        .file => {},
+    }
+    return face.family;
+}
+
 /// Appends to `out` the name of each family a font may name: those of the
 /// installed fonts, of the files the app handed over, and Inter. The names
 /// are the stack's and last until the next call. A family may come more
@@ -4253,6 +4271,9 @@ test "a family of two faces by unicode-range draws each character from the face 
         try testing.expectEqual(face, glyph.font);
         try testing.expect(glyph.glyph != 0);
     }
+    // Each face says the family its file names, not the rule's.
+    try testing.expectEqualStrings("Inter", stack.familyOf(glyphs.items[0].font));
+    try testing.expectEqualStrings("Roboto", stack.familyOf(glyphs.items[1].font));
     for (glyphs.items, 0..) |glyph, index| try testing.expectEqual(index, glyph.cluster);
     // The capitals are Roboto's own glyphs, at Roboto's advances.
     var alone: std.ArrayList(text.ShapedGlyph) = .empty;
