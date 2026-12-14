@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="600x140">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  span { white-space: nowrap; flex-shrink: 0; }
+  svg { flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* A sheet that styles the controls from nothing, and nothing like zui's
+   own look: a pale pill with the time first, by `order`, a thick square
+   seek bar with a needle for a thumb, and dark round buttons. */
+.page { padding: 20px; background-color: #3f3a33; width: 100%; height: 100%; }
+.video-controls { display: flex; flex-direction: row; align-items: center; gap: 14px; box-sizing: border-box; width: 100%; height: 60px; padding: 0 12px; border-radius: 30px; background-color: #f6f0e4; color: #2a2620; font-size: 16px; }
+.video-play, .video-mute { display: flex; flex-direction: row; flex-shrink: 0; align-items: center; justify-content: center; box-sizing: border-box; width: 40px; height: 40px; border: 3px solid transparent; border-radius: 20px; background-color: #2a2620; color: #f6f0e4; font-size: 22px; }
+.video-speed { display: flex; flex-direction: row; flex-shrink: 0; align-items: center; justify-content: center; box-sizing: border-box; width: 58px; height: 32px; border: 3px solid #2a2620; border-radius: 6px; font-size: 14px; }
+.video-time { order: -1; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; width: 90px; margin-left: 10px; color: #6b6355; }
+.video-place { color: #2a2620; }
+.slider { display: flex; flex-direction: row; align-items: center; box-sizing: border-box; height: 34px; border: 3px solid transparent; }
+.slider-track { align-items: center; width: 100%; height: 12px; background-color: #cfc6b3; }
+.slider-fill { height: 100%; background-color: #2a2620; }
+.slider-thumb { flex-shrink: 0; width: 4px; height: 26px; margin: -7px -2px; background-color: #c2410c; }
+.video-seek { flex: 1 1 0; min-width: 60px; }
+.video-volume { flex-shrink: 0; width: 70px; }
+</style>
+<div class="page">
+  <div style="width: 558px">
+    <div class="video-controls">
+      <div class="video-play"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><polygon points="8,5 19,12 8,19"/></svg></div>
+      <div class="slider video-seek"><div class="slider-track" style="flex-direction: row"><div class="slider-fill" style="width: 20%"></div><div class="slider-thumb"></div></div></div>
+      <div class="video-time"><div class="video-place"><span>0:02</span></div><span>/</span><div class="video-length"><span>0:10</span></div></div>
+      <div class="video-mute"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><polygon points="3,9 7,9 12,5 12,19 7,15 3,15"/><rect x="15" y="9.5" width="2" height="5"/><rect x="19" y="7" width="2" height="10"/></svg></div>
+      <div class="slider video-volume"><div class="slider-track" style="flex-direction: row"><div class="slider-fill" style="width: 100%"></div><div class="slider-thumb"></div></div></div>
+      <div class="video-speed"><span>1×</span></div>
+    </div>
+  </div>
+</div>

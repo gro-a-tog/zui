@@ -55,6 +55,7 @@ pub const scene = @import("scene.zig");
 pub const scroll = @import("scroll.zig");
 pub const scrollbar = @import("scrollbar.zig");
 pub const selection = @import("selection.zig");
+pub const slider = @import("slider.zig");
 pub const software = @import("software/root.zig");
 pub const space = @import("space.zig");
 pub const style = @import("style.zig");

@@ -1,0 +1,38 @@
+/* The first sheet of examples/player.zig: the controls are a dark bar
+   under the picture, with a red play button, a thin seek bar with a round
+   thumb, and the volume beside the mute button. The sheet styles every
+   part from nothing: the program gives the window this sheet alone, and
+   not zui's own look before it. */
+
+.page { padding: 24px; background-color: #111318; }
+
+.video-player { display: flex; flex-direction: column; width: 100%; height: 100%; overflow: hidden; border-radius: 10px; background-color: #000000; }
+.video-picture { flex: 1 1 0; width: 100%; min-height: 0; }
+.video-controls { display: flex; flex-direction: row; align-items: center; gap: 10px; box-sizing: border-box; width: 100%; padding: 8px 14px; background-color: #1c1f26; color: #e6e9ef; font-size: 14px; }
+
+.video-play, .video-mute, .video-speed { display: flex; flex-direction: row; flex-shrink: 0; align-items: center; justify-content: center; box-sizing: border-box; min-width: 34px; height: 34px; padding: 0 6px; border: 2px solid transparent; border-radius: 17px; cursor: pointer; transition: background-color 120ms ease-out; }
+.video-play, .video-mute { font-size: 20px; }
+.video-play { background-color: #e5484d; color: #ffffff; }
+.video-play:hover { background-color: #f2676b; }
+.video-play:active { background-color: #c0373c; }
+.video-mute:hover, .video-speed:hover { background-color: #2b303b; }
+.video-mute:active, .video-speed:active { background-color: #3a4150; }
+.video-play:focus-visible, .video-mute:focus-visible, .video-speed:focus-visible { border-color: #ffffff; }
+.video-mute:disabled { color: #5c6370; cursor: default; }
+.video-controls:state(muted) .video-mute { color: #e5484d; }
+.video-speed { min-width: 52px; border-color: #3a4150; font-size: 13px; }
+
+.video-time { display: flex; flex-direction: row; flex-shrink: 0; gap: 5px; color: #9aa3b2; }
+.video-place { color: #e6e9ef; }
+
+.slider { display: flex; flex-direction: row; align-items: center; box-sizing: border-box; height: 24px; padding: 0 7px; border: 2px solid transparent; border-radius: 8px; cursor: pointer; }
+.slider:focus-visible { border-color: #ffffff; }
+.slider:disabled { cursor: default; }
+.slider-track { align-items: center; width: 100%; height: 4px; border-radius: 2px; background-color: #3a4150; }
+.slider-fill { height: 100%; border-radius: 2px; background-color: #e5484d; }
+.slider-thumb { flex-shrink: 0; box-sizing: border-box; width: 14px; height: 14px; margin: -5px -7px; border-radius: 7px; background-color: #ffffff; }
+.slider-thumb:hover { background-color: #ffd7d8; }
+.slider:state(dragging) .slider-thumb { background-color: #e5484d; }
+.slider:disabled .slider-fill, .slider:disabled .slider-thumb { background-color: #5c6370; }
+.video-seek { flex: 1 1 0; min-width: 60px; }
+.video-volume { flex-shrink: 0; width: 90px; }

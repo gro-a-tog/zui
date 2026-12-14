@@ -34,6 +34,7 @@ const element_rect = @import("element_rect.zig");
 const element_state = @import("element_state.zig");
 const scrolling = @import("scroll.zig");
 const scrollbar = @import("scrollbar.zig");
+const sliders = @import("slider.zig");
 const text_selection = @import("selection.zig");
 const field = @import("field.zig");
 const geometry = @import("geometry.zig");
@@ -391,6 +392,30 @@ pub fn textField(ui: *Ui, id: Tape.Id, model: *edit.Field, options: field.Option
 /// own. Typed and pasted text keeps its line breaks, each as one line feed.
 pub fn textArea(ui: *Ui, id: Tape.Id, model: *edit.Field, options: field.AreaOptions) field.Result {
     return field.declareArea(ui, id, model, options);
+}
+
+/// Declares a slider with `id` that shows `options.value` between
+/// `options.min` and `options.max`: a track, the filled part of it up to
+/// the value, and a thumb at the value. The author keeps the value and
+/// hands it to every run of the body. Returns what happened to the slider
+/// in the event this body runs for: a click on the track and a drag of the
+/// thumb put the thumb's middle under the pointer, and the bindings of
+/// `zui.slider.keymap` step the value, by `options.step` or a hundredth of
+/// the way, by ten steps, and to either end.
+///
+/// A sheet styles the slider and its parts by the classes `slider`,
+/// `slider-track`, `slider-fill` and `slider-thumb`, as `slider.zig`
+/// says, and a window with no sheet draws zui's own plain look. The slider
+/// reads in the direction of the elements around it, stands upright with
+/// `options.orientation`, and tells a tool that reads the window its role
+/// and, in its name, its value.
+///
+/// zui keeps nothing for a slider that never moves by itself. With
+/// `options.motion` the fill runs to another value over a time with no
+/// body run, and the slider keeps that animation by its key, so it then
+/// needs a stable `id`.
+pub fn slider(ui: *Ui, id: Tape.Id, options: sliders.Options) sliders.Result {
+    return sliders.declare(ui, id, options);
 }
 
 /// Puts `picture` on `selection`, where other windows and other apps paste
@@ -1526,6 +1551,34 @@ pub fn video(ui: *Ui, player: *videos.Player, box: style.Box, look: videos.Look)
     ui.appendVideo(player, box, look) catch |err| {
         if (ui.err == null) ui.err = err;
     };
+}
+
+/// Declares the picture of `player` with its controls: a button that
+/// plays and pauses, a seek bar, the time, a button that mutes, a volume,
+/// and a button that steps through rates, as `video.controls` describes
+/// them. `box` sizes the slot they stand in, and a sheet styles each part
+/// by its class, `.video-player` around `.video-picture` and
+/// `.video-controls` among them, and puts the controls under the picture
+/// or over it.
+///
+/// The picture and the controls are a view of their own, `box` is its
+/// slot, and it holds no state: the player is the model. A click, a key
+/// of `video.controls.keymap` or the turn of a second of the video runs
+/// that view's body and the bodies on the way to it, and no other. A
+/// playing video moves its seek bar with no body at all. The body that
+/// calls this runs again for nothing of it, and commands the player
+/// through the player itself, as with `video`.
+pub fn videoPlayer(ui: *Ui, player: *videos.Player, box: style.Box, options: videos.controls.Options) void {
+    videos.controls.declarePlayer(ui, player, box, options);
+}
+
+/// Declares the controls of `player` with no picture, for a program that
+/// declares the picture with `video` where it likes: `.video-controls`
+/// and its parts, in a slot that `box` sizes, as a view of their own as
+/// `videoPlayer` says. They take the keys of `video.controls.keymap`
+/// while one of their parts has the focus.
+pub fn videoControls(ui: *Ui, player: *videos.Player, box: style.Box, options: videos.controls.Options) void {
+    videos.controls.declare(ui, player, box, options);
 }
 
 fn appendVideo(ui: *Ui, player: *videos.Player, box: style.Box, look: videos.Look) Allocator.Error!void {

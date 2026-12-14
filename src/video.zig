@@ -41,6 +41,7 @@ pub const Player = @import("video/Player.zig");
 pub const Sound = @import("video/Sound.zig");
 pub const Table = @import("video/Table.zig");
 
+pub const controls = @import("video/controls.zig");
 pub const element = @import("video/element.zig");
 
 pub const Color = Player.Color;
@@ -67,6 +68,7 @@ test {
     _ = Player;
     _ = Sound;
     _ = Table;
+    _ = controls;
     _ = element;
     _ = @import("video/test.zig");
     if (has_files) _ = @import("video/file_test.zig");

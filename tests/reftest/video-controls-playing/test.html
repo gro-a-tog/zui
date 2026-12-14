@@ -1,0 +1,62 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="480x120">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  span { white-space: nowrap; flex-shrink: 0; }
+  svg { flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* zui's own look of the controls on a video that plays at one and a half
+   times its rate, at the seventh of ten seconds, with its sound muted:
+   the button shows what a click does, which is to pause, the speaker is
+   crossed out, and the volume shows none. */
+@layer zui {
+  .slider { display: flex; flex-direction: row; align-items: center; justify-content: center; box-sizing: border-box; width: 160px; height: 22px; padding: 0 7px; border: 2px solid transparent; border-radius: 6px; cursor: pointer; }
+  .slider:state(vertical) { width: 22px; height: 160px; padding: 7px 0; }
+  .slider:focus-visible { border-color: #2563eb; }
+  .slider:disabled { cursor: default; }
+  .slider-track { align-items: center; width: 100%; height: 4px; border-radius: 2px; background-color: #d4d4d8; }
+  .slider:state(vertical) .slider-track { width: 4px; height: 100%; }
+  .slider-fill { height: 100%; border-radius: 2px; background-color: #2563eb; }
+  .slider:state(vertical) .slider-fill { width: 100%; }
+  .slider:disabled .slider-fill { background-color: #a1a1aa; }
+  .slider-thumb { box-sizing: border-box; flex-shrink: 0; width: 14px; height: 14px; margin: -5px -7px; border: 1px solid #a1a1aa; border-radius: 7px; background-color: #ffffff; }
+  .slider:state(vertical) .slider-thumb { margin: -7px -5px; }
+  .slider-thumb:hover { border-color: #52525b; }
+  .slider:state(dragging) .slider-thumb { border-color: #2563eb; }
+  .slider:disabled .slider-thumb { background-color: #f4f4f5; }
+  .video-player { display: flex; flex-direction: column; width: 100%; height: 100%; background-color: #000000; }
+  .video-picture { flex: 1 1 0; width: 100%; min-height: 0; }
+  .video-controls { display: flex; flex-direction: row; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; padding: 4px 10px; background-color: #f4f4f5; color: #18181b; font-size: 13px; }
+  .video-play, .video-mute, .video-speed { display: flex; flex-direction: row; flex-shrink: 0; align-items: center; justify-content: center; box-sizing: border-box; min-width: 28px; height: 28px; padding: 0 4px; border: 2px solid transparent; border-radius: 6px; cursor: pointer; }
+  .video-play, .video-mute { font-size: 18px; }
+  .video-play:hover, .video-mute:hover, .video-speed:hover { background-color: #e4e4e7; }
+  .video-play:active, .video-mute:active, .video-speed:active { background-color: #d4d4d8; }
+  .video-play:focus-visible, .video-mute:focus-visible, .video-speed:focus-visible { border-color: #2563eb; }
+  .video-mute:disabled, .video-speed:disabled { color: #a1a1aa; cursor: default; }
+  .video-seek { flex: 1 1 0; width: auto; min-width: 40px; }
+  .video-time { display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; }
+  .video-volume { flex-shrink: 0; width: 72px; }
+}
+.page { padding: 20px; }
+.video-time { width: 84px; }
+.video-speed { width: 44px; }
+</style>
+<div class="page">
+  <div style="width: 434px">
+    <div class="video-controls">
+      <div class="video-play"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="5" width="4" height="14"/><rect x="13" y="5" width="4" height="14"/></svg></div>
+      <div class="slider video-seek"><div class="slider-track" style="flex-direction: row"><div class="slider-fill" style="width: 70%"></div><div class="slider-thumb"></div></div></div>
+      <div class="video-time"><div class="video-place"><span>0:07</span></div><span>/</span><div class="video-length"><span>0:10</span></div></div>
+      <div class="video-mute"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><polygon points="3,9 7,9 12,5 12,19 7,15 3,15"/><g stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="15.5" y1="9" x2="21" y2="15"/><line x1="21" y1="9" x2="15.5" y2="15"/></g></svg></div>
+      <div class="slider video-volume"><div class="slider-track" style="flex-direction: row"><div class="slider-fill" style="width: 0%"></div><div class="slider-thumb"></div></div></div>
+      <div class="video-speed"><span>1.5×</span></div>
+    </div>
+  </div>
+</div>
