@@ -134,6 +134,20 @@ pub const Face = struct {
         face.* = undefined;
     }
 
+    /// The OpenType font the face reads, as bytes the caller owns: the
+    /// font that FreeType unwrapped from a file that compresses one, as
+    /// WOFF and WOFF2 do, and the file itself for a font it read as it is.
+    /// A face of a font that is no OpenType one has none.
+    pub fn sfnt(face: Face, gpa: std.mem.Allocator) error{ OutOfMemory, UnsupportedFont }![]u8 {
+        // A tag of 0 names the whole font, and no buffer asks its length.
+        var length: c.FT_ULong = 0;
+        if (c.FT_Load_Sfnt_Table(face.handle, 0, 0, null, &length) != c.FT_Err_Ok) return error.UnsupportedFont;
+        const bytes = try gpa.alloc(u8, std.math.cast(usize, length) orelse return error.UnsupportedFont);
+        errdefer gpa.free(bytes);
+        if (c.FT_Load_Sfnt_Table(face.handle, 0, 0, bytes.ptr, &length) != c.FT_Err_Ok) return error.UnsupportedFont;
+        return bytes;
+    }
+
     /// Whether the face has outlines, which render at any size.
     pub fn isScalable(face: Face) bool {
         return (face.handle.face_flags & c.FT_FACE_FLAG_SCALABLE) != 0;

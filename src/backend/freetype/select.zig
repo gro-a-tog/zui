@@ -65,6 +65,14 @@ pub fn best(faces: []const Face, request: Request) ?usize {
     return chosen;
 }
 
+/// Whether two faces serve the same weights, style and widths. The rules
+/// of one family that do, and whose `unicode-range`s differ, are one
+/// composite face to §5.2, which then takes each character from the last
+/// declared of them that has it.
+pub fn isSame(a: Face, b: Face) bool {
+    return std.meta.eql(a, b);
+}
+
 /// Whether `a` serves `request` better than `b`.
 fn isBetter(request: Request, a: Face, b: Face) bool {
     const width_a = widthRank(request.stretch, a.stretch);
@@ -183,6 +191,16 @@ test best {
     try std.testing.expectEqual(1, best(&variable, .{ .weight = 250 }));
     try std.testing.expectEqual(0, best(&variable, .{ .weight = 400 }));
     try std.testing.expectEqual(null, best(&.{}, .{}));
+}
+
+test isSame {
+    const regular: Face = .{};
+    try std.testing.expect(isSame(regular, .{}));
+    try std.testing.expect(isSame(.{ .style = .italic, .weight = .{ 100, 900 } }, .{ .style = .italic, .weight = .{ 100, 900 } }));
+    try std.testing.expect(!isSame(regular, .{ .stretch = .{ 200, 200 } }));
+    try std.testing.expect(!isSame(regular, .{ .weight = .{ 400, 700 } }));
+    try std.testing.expect(!isSame(regular, .{ .style = .italic }));
+    try std.testing.expect(!isSame(.{ .style = .{ .oblique = .{ 10, 14 } } }, .{ .style = .{ .oblique = .{ 10, 16 } } }));
 }
 
 test "the width comes first, and below normal the narrower widths" {
