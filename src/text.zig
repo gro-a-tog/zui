@@ -503,6 +503,11 @@ pub const FaceRule = struct {
     /// (css-fonts-4 §4.5), in any order. Empty for every character, the
     /// descriptor's initial value.
     ranges: []const Range = &.{},
+    /// The features that its descriptor `font-feature-settings` gives
+    /// every run in the face (css-fonts-4 §4.8), under those of each
+    /// property (§7.2), as the list a stack was told the entries of. None
+    /// for `normal`, the descriptor's initial value.
+    features: FeatureList = .none,
 
     /// A run of code points, both ends included, as one item of
     /// `unicode-range` names it.

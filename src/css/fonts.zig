@@ -227,13 +227,11 @@ fn readEntries(arena: ?Allocator, r: *Reader, list: *FamilyList) Allocator.Error
                 if (arena) |kept| try list.entries.append(kept, .{ .name = try kept.dupe(u8, name) });
             },
             .ident => {
-                const start = first.loc.start;
-                var end = first.loc.end;
+                const first_at = r.index - 1;
                 var is_one = true;
                 while (r.peek()) |token| {
                     if (token.tag != .ident) break;
                     r.index += 1;
-                    end = token.loc.end;
                     is_one = false;
                 }
                 const word = r.textOf(first);
@@ -245,16 +243,30 @@ fn readEntries(arena: ?Allocator, r: *Reader, list: *FamilyList) Allocator.Error
                     list.builder.addGeneric(found);
                     if (arena) |kept| try list.entries.append(kept, .{ .generic = found });
                 } else {
-                    // The identifiers of a name with one space between each.
+                    // The identifiers of a name with one space between each,
+                    // each with its escapes decoded (css-syntax-3 §4.3.7),
+                    // so that `font\62` names the family fontb.
                     var name: std.ArrayList(u8) = .empty;
-                    var words = std.mem.tokenizeAny(u8, r.source[start..end], " \t\n\r\x0c");
                     var is_first = true;
-                    while (words.next()) |part| : (is_first = false) {
+                    for (r.tokens[first_at..r.index]) |token| {
+                        if (token.tag != .ident) continue;
                         if (!is_first) list.builder.addNamePart(" ");
-                        list.builder.addNamePart(part);
                         if (arena) |kept| {
                             if (!is_first) try name.append(kept, ' ');
-                            try name.appendSlice(kept, part);
+                        }
+                        is_first = false;
+                        const part = r.textOf(token);
+                        if (std.mem.findScalar(u8, part, '\\') == null) {
+                            list.builder.addNamePart(part);
+                            if (arena) |kept| try name.appendSlice(kept, part);
+                            continue;
+                        }
+                        var code_points: tokenizer.CodePoints = .{ .raw = part };
+                        while (code_points.next()) |code_point| {
+                            var bytes: [4]u8 = undefined;
+                            const len = std.unicode.utf8Encode(code_point, &bytes) catch unreachable;
+                            list.builder.addNamePart(bytes[0..len]);
+                            if (arena) |kept| try name.appendSlice(kept, bytes[0..len]);
                         }
                     }
                     list.builder.endName();
@@ -460,11 +472,27 @@ pub const Kept = struct {
         const into = kept orelse return;
         const copy: text.FeatureList.Entry = switch (entry) {
             .setting => entry,
-            .alternate => |alternate| .{ .alternate = .{ .kind = alternate.kind, .name = try into.arena.dupe(u8, alternate.name) } },
+            .alternate => |alternate| .{ .alternate = .{ .kind = alternate.kind, .name = try decodeName(into.arena, alternate.name) } },
         };
         try into.entries.append(into.arena, copy);
     }
 };
+
+/// A copy in `arena` of the name `raw`, an identifier as the tokenizer
+/// found it, with its escapes decoded (css-syntax-3 §4.3.7), so that
+/// `\41 lTw` is the name `AlTw` that an `@font-feature-values` rule
+/// defines.
+fn decodeName(arena: Allocator, raw: []const u8) Allocator.Error![]const u8 {
+    if (std.mem.findScalar(u8, raw, '\\') == null) return arena.dupe(u8, raw);
+    var name: std.ArrayList(u8) = .empty;
+    var code_points: tokenizer.CodePoints = .{ .raw = raw };
+    while (code_points.next()) |code_point| {
+        var bytes: [4]u8 = undefined;
+        const len = std.unicode.utf8Encode(code_point, &bytes) catch unreachable;
+        try name.appendSlice(arena, bytes[0..len]);
+    }
+    return name.items;
+}
 
 /// Reads `normal` or a list of features: a quoted tag of four characters
 /// from U+20 to U+7E, then `on`, `off` or a whole number that is not
@@ -849,6 +877,11 @@ pub const Found = struct {
     arena: std.heap.ArenaAllocator,
     lists: std.ArrayList(List) = .empty,
     rules: std.ArrayList(text.FaceRule) = .empty,
+    /// For each of `rules`, the place of its `@font-face` among the
+    /// sheet's rules, by which a reader finds the group rules around it:
+    /// a face inside `@supports` or `@media` is offered only while the
+    /// condition holds (css-conditional-3 §2).
+    places: std.ArrayList(u32) = .empty,
     feature_lists: std.ArrayList(Listed) = .empty,
     feature_values: std.ArrayList(text.FeatureValues) = .empty,
 
@@ -886,7 +919,10 @@ pub fn find(sheet: *const Sheet, found: *Found) Allocator.Error!void {
     for (sheet.rules, 0..) |rule, index| {
         if (rule.kind == .at) switch (rule.at) {
             .font_face => {
-                if (try faceOf(arena, sheet, rule)) |face| try found.rules.append(arena, face);
+                if (try faceOf(arena, sheet, rule, &found.feature_lists)) |face| {
+                    try found.rules.append(arena, face);
+                    try found.places.append(arena, @intCast(index));
+                }
                 continue;
             },
             .font_feature_values => {
@@ -998,7 +1034,8 @@ fn findFeatureValues(arena: Allocator, sheet: *const Sheet, index: usize, values
                 else => count == 1,
             };
             if (!allowed) continue;
-            const name = sheet.propertyName(declaration);
+            const raw_name = sheet.propertyName(declaration);
+            const name = if (std.mem.findScalar(u8, raw_name, '\\') == null) raw_name else try decodeName(arena, raw_name);
             for (families.slice()) |entry| switch (entry) {
                 .name => |family| {
                     for (values.items) |*held| {
@@ -1020,7 +1057,7 @@ fn findFeatureValues(arena: Allocator, sheet: *const Sheet, index: usize, values
 /// leaves the face every character. `font-display` decides only how long a
 /// font that loads waits to show, and every source here is present, so it
 /// changes nothing (§4.9).
-fn faceOf(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule) Allocator.Error!?text.FaceRule {
+fn faceOf(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule, lists: *std.ArrayList(Found.Listed)) Allocator.Error!?text.FaceRule {
     var face: text.FaceRule = .{ .family = "", .sources = &.{} };
     var has_family = false;
     for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |declaration| {
@@ -1048,6 +1085,12 @@ fn faceOf(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule) Allocator.Err
             face.stretch = .{ low, high };
         } else if (tokenizer.eqlKeyword(name, "unicode-range")) {
             face.ranges = try readRanges(arena, &r) orelse continue;
+        } else if (tokenizer.eqlKeyword(name, "font-feature-settings")) {
+            // The descriptor reads as the property does (§4.8), and its
+            // list goes to the stack with those the properties name.
+            var probe = r;
+            face.features = readSettings(&probe) orelse continue;
+            try findFeatures(arena, "font-feature-settings", r, lists);
         }
     }
     if (!has_family or face.sources.len == 0) return null;
@@ -1196,6 +1239,15 @@ test readFamilies {
     try testing.expectEqual(text.Family.serif, other.family());
     var broken = readerOf("Inter Serif 12px", &tokens);
     try testing.expect(!readFamilies(&broken, &other));
+    // An escape in a name stands for its character (css-syntax-3 §4.3.7).
+    var escaped = readerOf("font\\62 , \\49nter Serif", &tokens);
+    var decoded: FamilyList = .{};
+    try testing.expect(try readFamiliesInto(arena, &escaped, &decoded));
+    try testing.expectEqualStrings("fontb", decoded.slice()[0].name);
+    try testing.expectEqualStrings("Inter Serif", decoded.slice()[1].name);
+    var plain = readerOf("fontB, inter serif", &tokens);
+    try testing.expect(readFamilies(&plain, &other));
+    try testing.expectEqual(decoded.family(), other.family());
 }
 
 test "a list of families keeps every family a sheet names" {
@@ -1351,6 +1403,63 @@ test find {
     try testing.expectEqualStrings("", rule.sources[1].url.integrity);
     try testing.expectEqual([2]text.Font.Weight{ .light, .bold }, rule.weight);
     try testing.expectEqual(text.FaceRule.Style.italic, rule.style);
+}
+
+test "find reads the font-feature-settings of a face, and tells where the face stands among the rules" {
+    var sheet: Sheet = try .parse(testing.allocator,
+        \\@font-face { font-family: Plain; src: url("Roboto-Subset.ttf") }
+        \\@supports (display: grid) {
+        \\  @font-face { font-family: Set; src: url("Roboto-Subset.ttf"); font-feature-settings: "liga" off, "ss05" }
+        \\  @font-face { font-family: Unread; src: url("Roboto-Subset.ttf"); font-feature-settings: liga }
+        \\}
+    , null);
+    defer sheet.deinit(testing.allocator);
+    var found: Found = .init(testing.allocator);
+    defer found.deinit();
+    try find(&sheet, &found);
+    try testing.expectEqual(3, found.rules.items.len);
+    try testing.expectEqual(text.FeatureList.none, found.rules.items[0].features);
+    // The descriptor reads as the property does, and the stack learns its
+    // list with those the properties name.
+    const set = found.rules.items[1].features;
+    try testing.expect(set != .none);
+    try testing.expectEqual(1, found.feature_lists.items.len);
+    try testing.expectEqual(set, found.feature_lists.items[0].list);
+    const entries = found.feature_lists.items[0].entries;
+    try testing.expectEqual(2, entries.len);
+    try testing.expectEqualStrings("liga", &entries[0].setting.tag);
+    try testing.expectEqual(0, entries[0].setting.value);
+    try testing.expectEqualStrings("ss05", &entries[1].setting.tag);
+    try testing.expectEqual(1, entries[1].setting.value);
+    // A value that does not read leaves the face no features.
+    try testing.expectEqual(text.FeatureList.none, found.rules.items[2].features);
+    // Each place is the rule of the face, and the two inside the group
+    // stand after the rule that holds them and before its end.
+    try testing.expectEqual(3, found.places.items.len);
+    for (found.places.items) |place| try testing.expectEqual(Sheet.AtRule.font_face, sheet.rules[place].at);
+    try testing.expectEqual(0, found.places.items[0]);
+    const group = sheet.rules[1];
+    try testing.expectEqual(Sheet.AtRule.supports, group.at);
+    for (found.places.items[1..]) |place| try testing.expect(place > 1 and place < group.end);
+}
+
+test "an escape in the name of an alternate stands for its character, in a declaration and in @font-feature-values" {
+    var sheet: Sheet = try .parse(testing.allocator,
+        \\@font-feature-values font\62 { @styleset { \41 lTw: 5; altW: 4 } }
+        \\.a { font-variant-alternates: styleset(\41 lTw) }
+    , null);
+    defer sheet.deinit(testing.allocator);
+    var found: Found = .init(testing.allocator);
+    defer found.deinit();
+    try find(&sheet, &found);
+    try testing.expectEqual(1, found.feature_lists.items.len);
+    try testing.expectEqualStrings("AlTw", found.feature_lists.items[0].entries[0].alternate.name);
+    // The names differ by their case, so each keeps its own values.
+    try testing.expectEqual(2, found.feature_values.items.len);
+    try testing.expectEqualStrings("fontb", found.feature_values.items[0].family);
+    try testing.expectEqualStrings("AlTw", found.feature_values.items[0].name);
+    try testing.expectEqualSlices(u32, &.{5}, found.feature_values.items[0].values);
+    try testing.expectEqualStrings("altW", found.feature_values.items[1].name);
 }
 
 test "find reads each form of unicode-range, and a value that does not read leaves the face every character" {
