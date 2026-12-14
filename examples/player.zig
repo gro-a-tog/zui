@@ -11,8 +11,12 @@
 //! lays the controls under the picture as a dark bar, or the file that
 //! `--sheet` names: `examples/player-cinema.css` lays them over the foot of
 //! the picture, where they show while the pointer is over the player or
-//! the focus is in it. No Zig differs between the two. `--plain` gives the
-//! window no sheet, and zui then draws its own plain look.
+//! a key gave a part of it the focus. No Zig differs between the two, and
+//! neither names a sheet of zui's: zui's own look of each part is under
+//! the program's sheet. `--plain` gives the window no sheet, and zui then
+//! draws its own plain look. `--late` gives the window its sheet a second
+//! after it shows, as a program that loads a theme does, and the player
+//! then looks as it does in a window started with the sheet.
 //!
 //! A playing video runs no body for its picture, and the seek bar moves
 //! with it by an animation that runs no body. The body of the controls
@@ -53,6 +57,7 @@ pub fn main(init: std.process.Init) !void {
     var loops = false;
     var steps = false;
     var sounds = false;
+    var is_late = false;
     var index: usize = 1;
     while (index < args.len) : (index += 1) {
         const arg = args[index];
@@ -66,13 +71,15 @@ pub fn main(init: std.process.Init) !void {
             steps = true;
         } else if (std.mem.eql(u8, arg, "--sound")) {
             sounds = true;
+        } else if (std.mem.eql(u8, arg, "--late")) {
+            is_late = true;
         } else if (std.mem.eql(u8, arg, "--plain")) {
             sheet_path = null;
         } else if (std.mem.eql(u8, arg, "--sheet") and index + 1 < args.len) {
             index += 1;
             sheet_path = args[index];
         } else if (std.mem.startsWith(u8, arg, "--") or path != null) {
-            std.process.fatal("usage: {s} [--sheet file.css | --plain] [--software] [--play] [--loop] [--step] [--sound] [file]", .{args[0]});
+            std.process.fatal("usage: {s} [--sheet file.css | --plain] [--late] [--software] [--play] [--loop] [--step] [--sound] [file]", .{args[0]});
         } else {
             path = arg;
         }
@@ -96,6 +103,14 @@ pub fn main(init: std.process.Init) !void {
         player.stats.shown,
     });
     const window = try app.openWindow(Screen, .{ .player = player, .wakeups = &app.stats.wakeups, .steps = steps }, .{ .title = "zui player", .size = .{ .w = 720, .h = 480 }, .keymap = &keymap });
+    if (is_late) {
+        const shown = std.Io.Clock.awake.now(init.io);
+        while (app.windows.items.len != 0 and shown.durationTo(std.Io.Clock.awake.now(init.io)).nanoseconds < std.time.ns_per_s) {
+            try app.poll(.{ .duration = .{ .raw = .fromMilliseconds(50), .clock = .awake } });
+        }
+        if (app.windows.items.len == 0) return;
+        std.log.info("the sheet comes after {d} frames", .{app.stats.frames});
+    }
     if (sheet_path) |name| {
         const source = try std.Io.Dir.cwd().readFileAlloc(init.io, name, init.arena.allocator(), .limited(1 << 20));
         var diagnostics: zui.css.Diagnostics = .{};

@@ -5,13 +5,6 @@ html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
 body { display: flex; flex-direction: column; align-items: flex-start; }
 @layer zui {
   div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
-}
-</style>
-<style id="sheet">
-/* zui's own look of a slider, in the layer it comes in, on sliders that
-   are empty, half full and full. The thumb's middle stands on the end of
-   the fill, and overhangs the track by half its width at either end. */
-@layer zui {
   .slider { display: flex; flex-direction: row; align-items: center; justify-content: center; box-sizing: border-box; width: 160px; height: 22px; padding: 0 7px; border: 2px solid transparent; border-radius: 6px; cursor: pointer; }
   .slider:state(vertical) { width: 22px; height: 160px; padding: 7px 0; }
   .slider:focus-visible { border-color: #2563eb; }
@@ -27,6 +20,12 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
   .slider:state(dragging) .slider-thumb { border-color: #2563eb; }
   .slider:disabled .slider-thumb { background-color: #f4f4f5; }
 }
+</style>
+<style id="sheet">
+/* zui's own look of a slider, which the window takes from the slider
+   itself and the reference from the layer above, on sliders that are
+   empty, half full and full. The thumb's middle stands on the end of the
+   fill, and overhangs the track by half its width at either end. */
 .page { padding: 20px; gap: 16px; }
 </style>
 <div class="page">

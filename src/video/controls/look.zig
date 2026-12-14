@@ -11,7 +11,7 @@ const geometry = @import("../../geometry.zig");
 const style = @import("../../style.zig");
 const Color = geometry.Color;
 
-/// The look as CSS, with no layer around it.
+/// The look as CSS, the text of `controls.look`.
 pub const css = @embedFile("default.css");
 
 const accent: Color = .rgb(0x2563eb);

@@ -1,6 +1,7 @@
 /* zui's own look of a video player's controls, which
-   `zui.video.controls.sheet` wraps in a layer after the look of the
-   sliders in them. `look.zig` draws the same from fields where a window
+   `zui.video.controls.look` gives a window's sheet as rules of the user
+   agent origin, after the look of the sliders in them, which it is
+   written over. `look.zig` draws the same from fields where a window
    has no sheet, and a test holds the two to the same pixels. The controls
    lie under the picture as a bar, and a glyph is as tall as the font size
    of its button. */

@@ -8,11 +8,13 @@
 //! Down step ten times as far, and Home and End go to the ends. The view
 //! keeps each value and hands it back to its slider.
 //!
-//! The sheet is zui's own look of a slider, `zui.slider.sheet`, and after
-//! it `examples/slider.css`, which lays the page out and restyles the
-//! slider with the class `warm`. `--plain` gives the window no sheet, and
-//! zui then draws the same look from fields, and the page from the fields
-//! this file sets.
+//! The sheet is `examples/slider.css`, which lays the page out and
+//! restyles the slider with the class `warm`. zui's own look of a slider
+//! is under it with nothing for the program to name. `--plain` gives the
+//! window no sheet, and zui then draws the same look from fields, and the
+//! page from the fields this file sets. `--late` gives the window its
+//! sheet a second after it shows, as a program that loads a theme does,
+//! and the sliders then look as they do in a window started with it.
 //!
 //! Each change logs the slider and its value, and when the window closes
 //! the example logs how often the app woke, how many frames it drew and
@@ -24,15 +26,18 @@ const Native = @import("native");
 const Color = zui.geometry.Color;
 
 const keymap = zui.input.default_keymap ++ zui.slider.keymap;
-const sheet = zui.slider.sheet ++ @embedFile("slider.css");
+const sheet = @embedFile("slider.css");
 
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     var is_plain = false;
+    var is_late = false;
     for (args[1..]) |arg| {
         if (std.mem.eql(u8, arg, "--plain")) {
             is_plain = true;
-        } else std.process.fatal("usage: {s} [--plain]", .{args[0]});
+        } else if (std.mem.eql(u8, arg, "--late")) {
+            is_late = true;
+        } else std.process.fatal("usage: {s} [--plain | --late]", .{args[0]});
     }
 
     var app: zui.App(Native) = try .init(init.gpa, init.io, .{ .app_id = "dev.zui.slider" });
@@ -44,8 +49,21 @@ pub fn main(init: std.process.Init) !void {
         app.stats.views_rendered,
         app.stats.event_views,
     });
-    const window = try app.openWindow(Sliders, .{ .is_plain = is_plain }, .{ .title = "zui sliders", .size = .{ .w = 520, .h = 420 }, .keymap = &keymap });
-    if (!is_plain) {
+    // The page is fields while the window has no sheet, which the view
+    // reads through a pointer, since a late sheet changes it.
+    var has_sheet = !is_plain and !is_late;
+    const window = try app.openWindow(Sliders, .{ .has_sheet = &has_sheet }, .{ .title = "zui sliders", .size = .{ .w = 520, .h = 420 }, .keymap = &keymap });
+    if (is_late) {
+        const shown = std.Io.Clock.awake.now(init.io);
+        while (app.windows.items.len != 0 and shown.durationTo(std.Io.Clock.awake.now(init.io)).nanoseconds < std.time.ns_per_s) {
+            try app.poll(.{ .duration = .{ .raw = .fromMilliseconds(50), .clock = .awake } });
+        }
+        if (app.windows.items.len == 0) return;
+        has_sheet = true;
+        window.content.invalidate();
+        std.log.info("the sheet comes after {d} frames", .{app.stats.frames});
+    }
+    if (has_sheet) {
         var diagnostics: zui.css.Diagnostics = .{};
         try window.content.setSheet(sheet, &diagnostics);
         for (diagnostics.errors) |dropped| std.log.warn("examples/slider.css:{f}", .{diagnostics.fmt(dropped)});
@@ -63,12 +81,12 @@ const Sliders = struct {
     warm: f32 = 60,
     upright: f32 = 0.5,
 
-    pub const Props = struct { is_plain: bool };
+    pub const Props = struct { has_sheet: *const bool };
 
     pub fn render(self: *Sliders, ui: *zui.Ui, props: Props) !void {
         // With no sheet the page is these fields. With one, the sheet lays
         // it out by the classes.
-        const plain = props.is_plain;
+        const plain = !props.has_sheet.*;
         const page = ui.open(if (plain) .{ .direction = .row, .width = .fill, .height = .fill, .padding = .all(28), .gap = 40, .background = paper } else .{ .classes = &.{.named("page")} });
         defer ui.close(page);
         if (plain) ui.styleText(.{ .size = 15, .color = ink });

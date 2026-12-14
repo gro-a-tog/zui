@@ -5,17 +5,32 @@ html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
 body { display: flex; flex-direction: column; align-items: flex-start; }
 @layer zui {
   div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  .slider { display: flex; flex-direction: row; align-items: center; justify-content: center; box-sizing: border-box; width: 160px; height: 22px; padding: 0 7px; border: 2px solid transparent; border-radius: 6px; cursor: pointer; }
+  .slider:state(vertical) { width: 22px; height: 160px; padding: 7px 0; }
+  .slider:focus-visible { border-color: #2563eb; }
+  .slider:disabled { cursor: default; }
+  .slider-track { align-items: center; width: 100%; height: 4px; border-radius: 2px; background-color: #d4d4d8; }
+  .slider:state(vertical) .slider-track { width: 4px; height: 100%; }
+  .slider-fill { height: 100%; border-radius: 2px; background-color: #2563eb; }
+  .slider:state(vertical) .slider-fill { width: 100%; }
+  .slider:disabled .slider-fill { background-color: #a1a1aa; }
+  .slider-thumb { box-sizing: border-box; flex-shrink: 0; width: 14px; height: 14px; margin: -5px -7px; border: 1px solid #a1a1aa; border-radius: 7px; background-color: #ffffff; }
+  .slider:state(vertical) .slider-thumb { margin: -7px -5px; }
+  .slider-thumb:hover { border-color: #52525b; }
+  .slider:state(dragging) .slider-thumb { border-color: #2563eb; }
+  .slider:disabled .slider-thumb { background-color: #f4f4f5; }
 }
 </style>
 <style id="sheet">
-/* A sheet that styles every part of a slider from nothing: a thick track
+/* A sheet that styles every part of a slider over zui's own look, of
+   which it takes back the slider's padding and border: a thick track
    whose padding keeps the thumb inside it, as HTML's range input does, a
    bordered thumb, a slider whose class turns its track to read right to
    left, and one with a needle for a thumb whose middle is on the value.
    zui makes a track a row itself and leaves its turn to the sheet, so the
    reference's tracks are rows by hand, but for the one the class turns. */
 .page { padding: 20px; gap: 18px; }
-.slider { display: flex; flex-direction: row; align-items: center; width: 240px; height: 30px; }
+.slider { display: flex; flex-direction: row; align-items: center; width: 240px; height: 30px; padding: 0; border: 0; }
 .slider-track { align-items: center; width: 100%; height: 10px; padding-inline-end: 20px; border-radius: 5px; background-color: #1f2937; }
 .slider-fill { height: 100%; border-radius: 5px; background-color: #10b981; }
 .slider-thumb { flex-shrink: 0; box-sizing: border-box; width: 20px; height: 20px; margin: -5px 0; border: 3px solid #065f46; border-radius: 10px; background-color: #ecfdf5; }
