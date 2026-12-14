@@ -457,7 +457,6 @@ fn rankLayers(wide: *Wide, entries: []const Index.Entry, layers: []const u32, ra
         for (entries, ranks) |entry, *slot| {
             slot.normal.layer = Rank.placeOf(layers[entry.rule]);
             slot.important.layer = Rank.importantPlaceOf(layers[entry.rule]);
-            if (slot.normal.band == .agent) slot.important = slot.normal;
         }
         return;
     }
@@ -471,7 +470,22 @@ fn rankLayers(wide: *Wide, entries: []const Index.Entry, layers: []const u32, ra
         const place = layers[entry.rule];
         slot.normal.setKeyAt(Wide.find(wide.normal, wide.normal_len, Wide.keyOf(place, specificity)));
         slot.important.setKeyAt(Wide.find(wide.important, wide.important_len, Wide.keyOf(std.math.maxInt(u32) - place, specificity)));
-        if (slot.normal.band == .agent) slot.important = slot.normal;
+    }
+}
+
+/// Puts the ranks of the entries of the rules from `agent_start` on, which
+/// the looks of components brought, in the band of the user agent origin,
+/// after `rankLayers` gave them their layers. An important declaration of
+/// a look ranks with its normal ones, since no band stands over the
+/// important ones of the program's sheet. A sheet that holds no look never
+/// comes here, as a map that has room never comes to `grow` of
+/// std/hash_map.zig.
+fn rankLooks(entries: []const Index.Entry, agent_start: u32, ranks: []Ranks) void {
+    @branchHint(.cold);
+    for (entries, ranks) |entry, *slot| {
+        if (entry.rule < agent_start) continue;
+        slot.normal.band = .agent;
+        slot.important = slot.normal;
     }
 }
 
@@ -1280,13 +1294,28 @@ fn hasPictures(values: []const Style.Value, contextual: []const Contextual) bool
 }
 
 pub fn deinit(rules: *Rules, gpa: Allocator) void {
-    freeText(gpa, rules.deinitKeepingText(gpa));
+    rules.freeBuilt(gpa);
+    const source = rules.sheet.source;
+    rules.sheet.deinit(gpa);
+    gpa.free(source);
+    rules.* = undefined;
 }
 
 /// Frees what `deinit` frees but the text of the sheet and its errors,
 /// which it returns for a caller that keeps the diagnostics a program was
 /// given of them, and frees them with `freeText`.
 pub fn deinitKeepingText(rules: *Rules, gpa: Allocator) Diagnostics {
+    @branchHint(.cold);
+    rules.freeBuilt(gpa);
+    const kept = rules.sheet.diagnose();
+    rules.sheet.errors = &.{};
+    rules.sheet.deinit(gpa);
+    rules.* = undefined;
+    return kept;
+}
+
+/// Frees what the rules built from the sheet, and leaves the sheet.
+inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
     for (rules.templates.items) |template| gpa.destroy(template);
     rules.templates.deinit(gpa);
     for (rules.painted.items) |layers| gpa.free(layers);
@@ -1320,11 +1349,6 @@ pub fn deinitKeepingText(rules: *Rules, gpa: Allocator) Diagnostics {
     gpa.free(rules.test_nodes);
     rules.gates.deinit(gpa);
     rules.index.deinit(gpa);
-    const kept = rules.sheet.diagnose();
-    rules.sheet.errors = &.{};
-    rules.sheet.deinit(gpa);
-    rules.* = undefined;
-    return kept;
 }
 
 /// Frees the text and the errors that `deinitKeepingText` returned.
@@ -1460,6 +1484,7 @@ pub fn placeLayers(rules: *Rules, media_open: []const bool) bool {
     if (!rules.layer_order.place(open)) return false;
     rules.layer_order.writePlaces(rules.layers);
     rankLayers(&rules.wide, rules.index.entries, rules.layers, rules.ranks);
+    if (rules.hasAgentRules()) rankLooks(rules.index.entries, rules.agent_start, rules.ranks);
     return true;
 }
 
@@ -1883,13 +1908,9 @@ const Builder = struct {
             // `:where(:scope)`, whose specificity is zero.
             const is_scope = rules[entry.rule].kind == .at and rules[entry.rule].at == .scope;
             const specificity = if (is_scope) 0 else packSpecificity(b.specificityOf(entry.rule, entry.selector));
-            // A rule of a look is of the user agent origin, whose
-            // important declarations have no band over the author's, and
-            // rank with its normal ones.
-            const is_agent = entry.rule >= b.agent_start;
             ranks.* = .{
-                .normal = .{ .band = if (is_agent) .agent else .author, .specificity = specificity },
-                .important = .{ .band = if (is_agent) .agent else .important, .specificity = specificity },
+                .normal = .{ .band = .author, .specificity = specificity },
+                .important = .{ .band = .important, .specificity = specificity },
             };
         }
         if (b.layer_order.places.len > Wide.narrow_limit) {
@@ -1900,6 +1921,8 @@ const Builder = struct {
             for (b.ranks, b.wide.specificities) |ranks, *slot| slot.* = ranks.normal.specificity;
         }
         rankLayers(&b.wide, b.index.entries, b.layers, b.ranks);
+        // The rules of a look are of the user agent origin.
+        if (b.agent_start < rules.len) rankLooks(b.index.entries, b.agent_start, b.ranks);
     }
 
     /// The specificity of the complex selector at `part` of rule `rule`,
