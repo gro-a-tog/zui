@@ -994,6 +994,23 @@ fn findFeatures(arena: Allocator, property: []const u8, value: Reader, lists: *s
     try lists.append(arena, .{ .list = list, .entries = entries.items });
 }
 
+/// The list of features that `value` names as `font-feature-settings`
+/// writes one, added to `lists` unless they hold it, or null for a value
+/// that does not read. The descriptor of `@font-face` comes here and not
+/// to `findFeatures`, which `find` calls for every declaration of a sheet
+/// and which stays inline there while it has that one caller.
+fn findSettings(arena: Allocator, value: Reader, lists: *std.ArrayList(Found.Listed)) Allocator.Error!?text.FeatureList {
+    var probe = value;
+    const list = readSettings(&probe) orelse return null;
+    if (list == .none) return list;
+    for (lists.items) |held| if (held.list == list) return list;
+    var entries: std.ArrayList(text.FeatureList.Entry) = .empty;
+    var r = value;
+    _ = try readSettingsKept(.{ .arena = arena, .entries = &entries }, &r);
+    try lists.append(arena, .{ .list = list, .entries = entries.items });
+    return list;
+}
+
 /// Adds to `values` each name that the blocks of the `@font-feature-values`
 /// rule at `index` of `sheet`'s rules give (css-fonts-4 §6.9.1), once for
 /// each family its prelude names. A name that `values` holds for the same
@@ -1088,9 +1105,7 @@ fn faceOf(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule, lists: *std.A
         } else if (tokenizer.eqlKeyword(name, "font-feature-settings")) {
             // The descriptor reads as the property does (§4.8), and its
             // list goes to the stack with those the properties name.
-            var probe = r;
-            face.features = readSettings(&probe) orelse continue;
-            try findFeatures(arena, "font-feature-settings", r, lists);
+            face.features = try findSettings(arena, r, lists) orelse continue;
         }
     }
     if (!has_family or face.sources.len == 0) return null;
