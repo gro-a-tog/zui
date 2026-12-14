@@ -70,6 +70,7 @@ test {
     _ = Clock;
     _ = Made;
     _ = Player;
+    _ = Sampler;
     _ = Sound;
     _ = Table;
     _ = controls;
