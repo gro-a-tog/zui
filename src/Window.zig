@@ -210,6 +210,11 @@ is_accessible: bool = false,
 accessible: accessibility.Recorder = .empty,
 /// The elements that could show a look at the last `update`.
 lit: Lit = .{},
+/// Whether a body offered the look of a component (`css.Look.offer`), such
+/// as a slider, since the window opened. Such a body declares the fields of
+/// its plain look under no sheet and none of them under one, so `setSheet`
+/// runs every body when the window gains its first sheet or loses its last.
+has_looks: bool = false,
 /// The sheet read at run time that styles the window, and what the cascade
 /// keeps for it, or null for none.
 styles: ?*cascade.Styles = null,
@@ -1202,7 +1207,11 @@ pub fn tapeOf(core: *Self, index: u32) *Tape {
 /// Styles the window from `source`, a sheet in CSS, or from no sheet when
 /// it is null, and marks what it restyled for the next frame to lay out and
 /// paint. The window keeps a copy. It restyles every view and runs no body,
-/// so it must not be called from a body that renders.
+/// so it must not be called from a body that renders. In a window that
+/// has declared a component with a look of its own, such as a slider, the
+/// first sheet of a window that had none and the end of its last also
+/// mark every body to run, and the next frame draws the component as a
+/// window started so does (`css.Look`).
 ///
 /// The sheet is read as CSS Syntax Level 3 reads one, since a sheet may be
 /// newer than zui or hold a mistake: a declaration whose property zui does
@@ -1218,7 +1227,8 @@ pub fn setSheet(core: *Self, source: ?[]const u8, diagnostics: ?*cascade.Diagnos
 /// The errors of the window's sheet, each with what it dropped and where,
 /// and the window's copy of the sheet they are in: nothing for a sheet
 /// with no error and for no sheet. They stay until the window takes
-/// another sheet or is closed.
+/// another sheet or is closed. Once a body has declared a component with
+/// a look of its own, the text holds the look after the program's own.
 pub fn sheetDiagnostics(core: *const Self) cascade.Diagnostics {
     const styles = core.styles orelse return .{};
     return styles.rules.sheet.diagnose();
@@ -2239,7 +2249,10 @@ pub fn Window(comptime Backend: type) type {
 
         /// Styles the window from `source`, a sheet in CSS, from the next
         /// frame on, as `Options.sheet` does, or from no sheet when it is
-        /// null. The next frame restyles every view and runs no body. An
+        /// null. The next frame restyles every view and runs no body, but
+        /// in a window that has declared a component with a look of its
+        /// own, when it had no sheet or now has none, as the core's
+        /// `setSheet` says. An
         /// error in the sheet drops what CSS drops for it and fails
         /// nothing, and `diagnostics` is given each one, as the core's
         /// `setSheet` says. Only memory fails.
