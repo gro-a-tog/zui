@@ -357,6 +357,17 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
             frame.draws.shrinkRetainingCapacity(first_draw);
             continue;
         }
+        // A picture in red, green and blue that shows while the player
+        // waits for its first picture for this renderer was decoded for
+        // the renderer this one took the window over from. Copying it
+        // would leave a staging buffer and a texture of four bytes a
+        // texel behind, for the few frames until a picture in planes
+        // comes, so it draws nothing, unless a texture already holds it:
+        // then the file is one of red, green and blue after a seek.
+        if (picture.format == .rgba and player.awaits_picture and video.find(@intCast(index), entry.generation) == null) {
+            frame.draws.shrinkRetainingCapacity(first_draw);
+            continue;
+        }
         const texture = video.textureFor(gpa, device, pipeline, options.sampler, @intCast(index), entry.generation, picture) catch |err| switch (err) {
             error.OutOfMemory => |e| return e,
             else => |e| {

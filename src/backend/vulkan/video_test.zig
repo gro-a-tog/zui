@@ -558,6 +558,50 @@ test "a file's picture draws on the GPU as the software renderer draws it, at th
     }
 }
 
+test "a renderer that takes a window over copies nothing of the picture decoded for the renderer before it" {
+    const io = testing.io;
+    const files = try Io.Dir.cwd().openDir(io, "examples/video/compat", .{});
+    defer files.close(io);
+    const player = try Player.openPath(gpa, io, files, "h264.mov", .{ .decodes_on_gpu = false });
+    defer player.destroy();
+    const players: [2]?*Player = .{ player, null };
+    var window: zui.testing.Window = try .init(gpa, io, Pair, .{ .players = &players }, .{ .size = .{ .w = 160, .h = 120 }, .background = paper });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    {
+        // A window's first frames are the software renderer's.
+        var software: zui.software.Renderer = try .init(gpa, io, .headless, drawn.pixelSize());
+        defer software.deinit();
+        try software.draw(drawn);
+        player.waitQueued(1);
+        try window.runTimers(at(40));
+        try window.runFrameTimers();
+        drawn.damageAll();
+        try software.draw(drawn);
+    }
+    var renderer: Renderer = try .init(gpa, io, try test_context.get(), .headless, drawn.pixelSize());
+    defer renderer.deinit();
+    drawn.damageAll();
+    try renderer.draw(drawn);
+    // The picture that shows is the software renderer's, four bytes a
+    // texel, until the player has decoded one for this renderer.
+    try testing.expectEqual(.rgba, player.showing().?.format);
+    try testing.expectEqual(0, renderer.video.stats.uploads);
+    try testing.expectEqual(0, renderer.video.stats.upload_bytes);
+
+    player.waitQueued(1);
+    try window.runTimers(at(80));
+    try window.runFrameTimers();
+    drawn.damageAll();
+    try renderer.draw(drawn);
+    try testing.expectEqual(.planes, player.showing().?.format);
+    try testing.expectEqual(1, renderer.video.stats.uploads);
+    // Twelve bits a texel.
+    try testing.expectEqual(160 * 120 * 3 / 2, renderer.video.stats.upload_bytes);
+    try renderer.waitIdle();
+}
+
 /// Draws the first picture of `name`, a file of `examples/video/compat.sh`,
 /// in a window of `size` with this renderer, which is given the picture in
 /// `format`, and with the software renderer, and expects the same pixels
