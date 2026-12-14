@@ -19,7 +19,7 @@
 #   av1.mp4 av1.webm vp8.webm h264.mov h264.avi h264.ts h264.flv
 #   mpeg4.avi mpeg2.mpg mjpeg.mov wmv2.wmv prores.mov anim.gif
 #                    a codec in a container
-#   h264-10.mp4 hevc-10.mkv vp9-10.webm av1-10.mp4 vp9-12.webm
+#   h264-10.mp4 hevc-10.mkv hevc-10-wide.mkv vp9-10.webm av1-10.mp4 vp9-12.webm
 #                    10 and 12 bits a sample
 #   h264-422.mp4 h264-444.mp4 h264-422-10.mkv h264-444-10.mkv h264-rgb.mkv
 #                    colour differences for every two samples, for every
@@ -28,9 +28,12 @@
 #                    the range of the samples, named
 #   matrix-601.mp4 matrix-709.mp4 matrix-2020.mp4
 #                    the matrix, named
-#   unnamed-480.mp4 unnamed-720.mp4
-#                    640 by 480 and 1280 by 720 at 10 pictures a second
-#                    that name no matrix and no range
+#   unnamed-480.mp4 unnamed-720.mp4 unnamed-scope.mp4
+#                    640 by 480, 1280 by 720 and 1280 by 536, the size of
+#                    a wide film, at 10 pictures a second, that name no
+#                    matrix and no range. The two of 1280 across were made
+#                    with BT.709, which a player takes for them by their
+#                    size
 #   hdr10.mkv        10 bits with the primaries, the transfer and the
 #                    matrix of HDR10
 #   sar-dvd-wide.mp4 sar-dvd-narrow.mp4 sar-hdv.mp4 sar-container.mkv
@@ -137,6 +140,11 @@ make h264-10.mp4 "$(pictures 160 120 25),format=yuv420p10le[out0]" $x264 -c:a aa
 ffmpeg -loglevel error -y -init_hw_device vulkan=gpu -filter_hw_device gpu \
     -f lavfi -i "$(pictures 160 120 25),format=yuv420p10le[out0]" -f lavfi -i "$tone" -map 0:v -map 1:a -t 2 \
     -vf "format=p010,hwupload" -c:v hevc_vulkan -qp 14 -g 25 -c:a libopus -b:a 48k compat/hevc-10.mkv
+# A picture large enough for a GPU to decode: the one this was made on
+# decodes no HEVC under 144 rows.
+ffmpeg -loglevel error -y -init_hw_device vulkan=gpu -filter_hw_device gpu \
+    -f lavfi -i "$(pictures 320 180 25),format=yuv420p10le[out0]" -f lavfi -i "$tone" -map 0:v -map 1:a -t 2 \
+    -vf "format=p010,hwupload" -c:v hevc_vulkan -qp 14 -g 25 -c:a libopus -b:a 48k compat/hevc-10-wide.mkv
 make vp9-10.webm "$(pictures 160 120 25),format=yuv420p10le[out0]" -c:v libvpx-vp9 -crf 16 -b:v 0 -g 25 -c:a libopus -b:a 48k
 av1 av1-10.mp4 yuv420p10le 10 -c:a aac -b:a 64k -movflags +faststart
 make vp9-12.webm "$(pictures 160 120 25),format=yuv420p12le[out0]" -c:v libvpx-vp9 -crf 16 -b:v 0 -g 25 -c:a libopus -b:a 48k
@@ -158,6 +166,8 @@ make matrix-2020.mp4 "$(pictures 160 120 25),scale=out_color_matrix=bt2020,forma
 make unnamed-480.mp4 "$(pictures 640 480 10),format=yuv420p,setparams=range=unknown:colorspace=unknown[out0]" \
     $x264 -crf 26 -c:a aac -b:a 64k -movflags +faststart
 make unnamed-720.mp4 "$(pictures 1280 720 10),scale=out_color_matrix=bt709,format=yuv420p,setparams=range=unknown:colorspace=unknown[out0]" \
+    $x264 -crf 26 -c:a aac -b:a 64k -movflags +faststart
+make unnamed-scope.mp4 "$(pictures 1280 536 10),scale=out_color_matrix=bt709,format=yuv420p,setparams=range=unknown:colorspace=unknown[out0]" \
     $x264 -crf 26 -c:a aac -b:a 64k -movflags +faststart
 make hdr10.mkv "$(pictures 160 120 25),scale=out_color_matrix=bt2020,format=yuv420p10le,setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084[out0]" \
     $x264 -c:a libopus -b:a 48k
