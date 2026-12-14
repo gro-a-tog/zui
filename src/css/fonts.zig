@@ -1016,7 +1016,8 @@ fn findFeatureValues(arena: Allocator, sheet: *const Sheet, index: usize, values
 
 /// The face an `@font-face` rule offers (css-fonts-4 §4), or null when its
 /// `font-family` or its `src` does not read. A descriptor that does not
-/// read keeps its initial value. `font-display` decides only how long a
+/// read keeps its initial value, as a `unicode-range` that does not read
+/// leaves the face every character. `font-display` decides only how long a
 /// font that loads waits to show, and every source here is present, so it
 /// changes nothing (§4.9).
 fn faceOf(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule) Allocator.Error!?text.FaceRule {
@@ -1045,10 +1046,34 @@ fn faceOf(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule) Allocator.Err
             const low = readStretch(&r) orelse continue;
             const high = if (r.isEnd()) low else readStretch(&r) orelse continue;
             face.stretch = .{ low, high };
+        } else if (tokenizer.eqlKeyword(name, "unicode-range")) {
+            face.ranges = try readRanges(arena, &r) orelse continue;
         }
     }
     if (!has_family or face.sources.len == 0) return null;
     return face;
+}
+
+/// Reads the descriptor `unicode-range` of `@font-face` (css-fonts-4
+/// §4.5): one or more ranges with a comma between each, a single code
+/// point as `U+26`, an interval as `U+0-7F`, or a wildcard range as
+/// `U+4??`, in the order written, kept in `arena`. Null when the value
+/// does not read: no range, a token that is none, no comma between two, or
+/// a range that ends past U+10FFFF or before it starts, which css-syntax-3
+/// §7.1 makes no range at all. The parser has the tokenizer make a
+/// `unicode_range` token only in the value of this descriptor.
+pub fn readRanges(arena: Allocator, r: *Reader) Allocator.Error!?[]const text.FaceRule.Range {
+    var ranges: std.ArrayList(text.FaceRule.Range) = .empty;
+    while (true) {
+        const token = r.next() orelse return null;
+        if (token.tag != .unicode_range) return null;
+        const range = tokenizer.unicodeRange(r.textOf(token));
+        if (range.end > text.FaceRule.Range.max or range.start > range.end) return null;
+        try ranges.append(arena, .{ .first = @intCast(range.start), .last = @intCast(range.end) });
+        if (r.isEnd()) return ranges.items;
+        if (!r.isAtComma()) return null;
+        r.index += 1;
+    }
 }
 
 /// Reads the list of `src` (css-fonts-4 §4.3): each `local()` with the
@@ -1326,6 +1351,41 @@ test find {
     try testing.expectEqualStrings("", rule.sources[1].url.integrity);
     try testing.expectEqual([2]text.Font.Weight{ .light, .bold }, rule.weight);
     try testing.expectEqual(text.FaceRule.Style.italic, rule.style);
+}
+
+test "find reads each form of unicode-range, and a value that does not read leaves the face every character" {
+    const Range = text.FaceRule.Range;
+    var sheet: Sheet = try .parse(testing.allocator,
+        \\@font-face { font-family: A; src: url(a.ttf); unicode-range: U+26 }
+        \\@font-face { font-family: A; src: url(a.ttf); unicode-range: u+0025-00ff, U+4??, U+1F600-1F64F , U+0-10FFFF }
+        \\@font-face { font-family: A; src: url(a.ttf) }
+        \\@font-face { font-family: A; src: url(a.ttf); unicode-range: U+?????? }
+        \\@font-face { font-family: A; src: url(a.ttf); unicode-range: U+110000 }
+        \\@font-face { font-family: A; src: url(a.ttf); unicode-range: U+7F-0 }
+        \\@font-face { font-family: A; src: url(a.ttf); unicode-range: U+26 U+27 }
+        \\@font-face { font-family: A; src: url(a.ttf); unicode-range: U+26, }
+        \\@font-face { font-family: A; src: url(a.ttf); unicode-range: U+1234567 }
+        \\@font-face { font-family: A; src: url(a.ttf); unicode-range: U+4??-4FF }
+        \\@font-face { font-family: A; src: url(a.ttf); unicode-range: latin }
+        \\@font-face { font-family: A; src: url(a.ttf); unicode-range: U+41-5A; unicode-range: nonsense }
+    , null);
+    defer sheet.deinit(testing.allocator);
+    var found: Found = .init(testing.allocator);
+    defer found.deinit();
+    try find(&sheet, &found);
+    const rules = found.rules.items;
+    try testing.expectEqual(12, rules.len);
+    try testing.expectEqualSlices(Range, &.{.{ .first = 0x26, .last = 0x26 }}, rules[0].ranges);
+    try testing.expectEqualSlices(Range, &.{
+        .{ .first = 0x25, .last = 0xFF },
+        .{ .first = 0x400, .last = 0x4FF },
+        .{ .first = 0x1F600, .last = 0x1F64F },
+        .{ .first = 0, .last = 0x10FFFF },
+    }, rules[1].ranges);
+    // No descriptor, and each that does not read, is every character.
+    for (rules[2..11]) |rule| try testing.expectEqual(0, rule.ranges.len);
+    // A later value that does not read is dropped alone.
+    try testing.expectEqualSlices(Range, &.{.{ .first = 0x41, .last = 0x5A }}, rules[11].ranges);
 }
 
 test "find keeps the metadata of a url's integrity(), and drops a source whose metadata it cannot read" {

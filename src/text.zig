@@ -426,6 +426,14 @@ pub fn emojiDefault(code_point: u21) ?Presentation {
     return if (uucode.get(.is_emoji_presentation, code_point)) .emoji else .text;
 }
 
+/// Whether `code_point` shows as emoji where nothing says how it shows:
+/// one whose Emoji_Presentation is true (UTS #51 §1.4.1), with or without
+/// an emoji variation sequence, as a pictograph, a regional indicator or a
+/// skin tone is.
+pub fn isEmojiByDefault(code_point: u21) bool {
+    return uucode.get(.is_emoji_presentation, code_point);
+}
+
 /// How wide a face is, as css-fonts-4's `font-width` gives it, in percent
 /// of the normal width from 50 to 200, with the names CSS gives the nine
 /// it names and Fontconfig's whole numbers for the three that are not
@@ -491,6 +499,60 @@ pub const FaceRule = struct {
     /// The style it serves, as `font-style` gives it.
     style: Style = .normal,
     stretch: [2]Stretch = .{ .normal, .normal },
+    /// The characters it may draw, as `unicode-range` gives them
+    /// (css-fonts-4 §4.5), in any order. Empty for every character, the
+    /// descriptor's initial value.
+    ranges: []const Range = &.{},
+
+    /// A run of code points, both ends included, as one item of
+    /// `unicode-range` names it.
+    pub const Range = struct {
+        first: u21,
+        last: u21,
+
+        /// The last code point of Unicode, past which no range reaches.
+        pub const max = 0x10FFFF;
+
+        /// Sorts `ranges` and joins those that overlap or touch, in
+        /// place, and returns what is left of them, which `holds` reads.
+        /// Ranges that hold every code point come back as none, which
+        /// says the same, and a range that ends before it starts holds
+        /// nothing and goes.
+        pub fn normalize(ranges: []Range) []Range {
+            std.mem.sort(Range, ranges, {}, startsBefore);
+            var len: usize = 0;
+            for (ranges) |range| {
+                if (range.last < range.first) continue;
+                if (len != 0 and range.first <= @as(u32, ranges[len - 1].last) + 1) {
+                    ranges[len - 1].last = @max(ranges[len - 1].last, range.last);
+                } else {
+                    ranges[len] = range;
+                    len += 1;
+                }
+            }
+            if (len == 1 and ranges[0].first == 0 and ranges[0].last >= max) return ranges[0..0];
+            return ranges[0..len];
+        }
+
+        fn startsBefore(_: void, a: Range, b: Range) bool {
+            return a.first < b.first;
+        }
+
+        /// Whether `ranges`, as `normalize` returned them, hold
+        /// `code_point`. No range holds every code point.
+        pub fn holds(ranges: []const Range, code_point: u21) bool {
+            if (ranges.len == 0) return true;
+            return std.sort.binarySearch(Range, ranges, code_point, order) != null;
+        }
+
+        /// Where `code_point` lies against `range`, as
+        /// `std.sort.binarySearch` asks.
+        fn order(code_point: u21, range: Range) std.math.Order {
+            if (code_point < range.first) return .lt;
+            if (code_point > range.last) return .gt;
+            return .eq;
+        }
+    };
 
     /// A style as the descriptor `font-style` gives it (css-fonts-4
     /// §4.6), which tells an italic face from an oblique one, as matching
@@ -776,6 +838,33 @@ test "FaceRule.Url.matches" {
     try std.testing.expect(!(Url{ .name = "a", .integrity = sha256[0 .. sha256.len - 1] }).matches("abc"));
 }
 
+test "FaceRule.Range" {
+    const Range = FaceRule.Range;
+    // No range holds every character.
+    try std.testing.expect(Range.holds(&.{}, 'a'));
+    var ranges = [_]Range{
+        .{ .first = 0x4E00, .last = 0x9FFF },
+        .{ .first = 0x61, .last = 0x7A },
+        .{ .first = 0x41, .last = 0x5A },
+        .{ .first = 0x5B, .last = 0x60 },
+        .{ .first = 0x70, .last = 0x80 },
+        .{ .first = 9, .last = 3 },
+    };
+    // Sorted, with those that touch or overlap joined: A to U+80, and the
+    // ideographs.
+    const sorted = Range.normalize(&ranges);
+    try std.testing.expectEqualSlices(Range, &.{ .{ .first = 0x41, .last = 0x80 }, .{ .first = 0x4E00, .last = 0x9FFF } }, sorted);
+    try std.testing.expect(Range.holds(sorted, 'A'));
+    try std.testing.expect(Range.holds(sorted, 0x80));
+    try std.testing.expect(Range.holds(sorted, 0x4E00));
+    try std.testing.expect(!Range.holds(sorted, ' '));
+    try std.testing.expect(!Range.holds(sorted, 0x81));
+    try std.testing.expect(!Range.holds(sorted, 0x1F600));
+    // Ranges that hold every code point are no range.
+    var whole = [_]Range{ .{ .first = 0x8000, .last = Range.max }, .{ .first = 0, .last = 0x7FFF } };
+    try std.testing.expectEqual(0, Range.normalize(&whole).len);
+}
+
 test "Font.Weight" {
     const Weight = Font.Weight;
     try std.testing.expectEqual(Weight.regular, Weight.of(400));
@@ -836,6 +925,18 @@ test emojiDefault {
     try std.testing.expectEqual(Presentation.emoji, emojiDefault(0x231B).?);
     // A grinning face has no variation sequence: it is emoji alone.
     try std.testing.expectEqual(null, emojiDefault(0x1F600));
+}
+
+test isEmojiByDefault {
+    try std.testing.expect(isEmojiByDefault(0x1F600));
+    // A regional indicator, a skin tone, and an hourglass.
+    try std.testing.expect(isEmojiByDefault(0x1F1E9));
+    try std.testing.expect(isEmojiByDefault(0x1F3FD));
+    try std.testing.expect(isEmojiByDefault(0x231B));
+    // A heavy black heart and a digit show as text until a selector says.
+    try std.testing.expect(!isEmojiByDefault(0x2764));
+    try std.testing.expect(!isEmojiByDefault('1'));
+    try std.testing.expect(!isEmojiByDefault(0x4E2D));
 }
 
 test GlyphKey {
