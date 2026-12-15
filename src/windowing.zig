@@ -283,7 +283,8 @@ pub const Request = union(enum) {
     /// rings nothing, and says so to no one.
     bell,
     /// Gives the window this icon, or the icon of the program's desktop
-    /// file with null. Good for the call.
+    /// file with null. Its bytes hold only for the call, so a platform
+    /// that sends the icon again later keeps a copy.
     icon: ?Icon,
 };
 
