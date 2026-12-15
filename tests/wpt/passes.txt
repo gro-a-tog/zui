@@ -5700,6 +5700,7 @@ css/css-fonts/font-features-across-space-1.html
 css/css-fonts/font-features-across-space-2.html
 css/css-fonts/font-features-across-space-3.html
 css/css-fonts/font-kerning-01.html
+css/css-fonts/font-language-override-01.html
 css/css-fonts/font-language-override-02.html
 css/css-fonts/font-language-override-03.html
 css/css-fonts/font-palette-10.html
