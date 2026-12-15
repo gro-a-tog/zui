@@ -4,8 +4,9 @@
 //! from `org.freedesktop.portal.Settings` with `ReadAll` and follows
 //! `SettingChanged`, shows a dialog with `FileChooser.OpenFile` or
 //! `SaveFile`, opens a link with `OpenURI.OpenURI`, and hears how a dialog
-//! ended in `Request.Response`. `settings.zig` and `requests.zig` say what
-//! each carries.
+//! ended in `Request.Response`. It keeps the session from going idle for a
+//! window with `Inhibit.Inhibit`, until `Request.Close` on its request.
+//! `settings.zig` and `requests.zig` say what each carries.
 //!
 //! One task does every D-Bus call, so a frame never waits on the bus, as
 //! the screen reader's context in `../atspi/Context.zig` does, and it is
@@ -266,7 +267,7 @@ pub const Window = struct {
     inner: *Inner,
 
     /// Stops keeping the window. The task closes the dialogs it asked for
-    /// that are still open.
+    /// that are still open, and ends its inhibition.
     pub fn close(window: *Window) void {
         const inner = window.inner;
         const shared = inner.shared;
@@ -582,6 +583,18 @@ const Serving = struct {
     /// The requests about a secret that wait for a person to answer the
     /// service's prompt.
     prompted: std.ArrayList(Prompted) = .empty,
+    /// The inhibitions that keep the session from going idle, one for each
+    /// window that holds the screen awake.
+    inhibits: std.ArrayList(Inhibit) = .empty,
+
+    /// An inhibition of a window, which holds until `Close` on its path.
+    const Inhibit = struct {
+        window: u32,
+        /// The serial of its call, until its reply arrives.
+        serial: ?u32,
+        /// The path of its request, allocated.
+        path: []u8,
+    };
 
     /// A notification on its way to the portal.
     const Notified = struct {
@@ -674,6 +687,9 @@ const Serving = struct {
         serving.prompted.deinit(gpa);
         for (serving.notified.items) |notified| gpa.free(notified.id);
         serving.notified.deinit(gpa);
+        // The portal ends what the connection inhibited when it closes.
+        for (serving.inhibits.items) |held| gpa.free(held.path);
+        serving.inhibits.deinit(gpa);
         if (serving.application_path) |path| gpa.free(path);
         serving.secrets.deinit();
         serving.session.deinit();
@@ -805,6 +821,7 @@ const Serving = struct {
 
     fn onReply(serving: *Serving, message: *const Message) MessageError!void {
         const serial = message.reply_serial.?;
+        if (try serving.onInhibited(message)) return;
         for (serving.notified.items, 0..) |notified, i| {
             if (notified.serial != serial) continue;
             _ = serving.notified.orderedRemove(i);
@@ -869,6 +886,62 @@ const Serving = struct {
         serving.end(index, answer);
     }
 
+    /// Takes the reply to a call of `Inhibit`, and returns whether `message`
+    /// was one. A portal that refused keeps nothing awake for the window,
+    /// and a portal older than 0.9 names the path of its request.
+    fn onInhibited(serving: *Serving, message: *const Message) MessageError!bool {
+        const gpa = serving.shared.gpa;
+        const index = for (serving.inhibits.items, 0..) |held, i| {
+            if (held.serial == message.reply_serial.?) break i;
+        } else return false;
+        const held = &serving.inhibits.items[index];
+        held.serial = null;
+        if (message.kind == .@"error") {
+            log.info("the portal keeps nothing awake: {s}", .{message.error_name.?});
+            gpa.free(held.path);
+            _ = serving.inhibits.orderedRemove(index);
+            return true;
+        }
+        if (!std.mem.eql(u8, message.signature, "o")) return true;
+        var body = message.decoder();
+        const handle = try body.readObjectPath();
+        if (std.mem.eql(u8, handle, held.path)) return true;
+        const path = try gpa.dupe(u8, handle);
+        gpa.free(held.path);
+        held.path = path;
+        return true;
+    }
+
+    /// Keeps the session from going idle for window `window`, which
+    /// `parent` identifies, with `is_awake`, or lets it go idle again. A
+    /// window holds one inhibition at most.
+    fn holdAwake(serving: *Serving, window: u32, parent: []const u8, is_awake: bool) !void {
+        const gpa = serving.shared.gpa;
+        const session = &serving.session;
+        const held = for (serving.inhibits.items, 0..) |held, i| {
+            if (held.window == window) break i;
+        } else null;
+        if (!is_awake) {
+            const index = held orelse return;
+            const gone = serving.inhibits.orderedRemove(index);
+            defer gpa.free(gone.path);
+            try requests.writeClose(session, gone.path);
+            try session.send();
+            return;
+        }
+        if (held != null) return;
+        var token_buffer: [requests.max_token_len]u8 = undefined;
+        const token = requests.tokenOf(&token_buffer, serving.next_token);
+        serving.next_token +%= 1;
+        var path_buffer: [requests.max_path_len]u8 = undefined;
+        const path = try gpa.dupe(u8, requests.requestPath(&path_buffer, session.uniqueName(), token));
+        errdefer gpa.free(path);
+        try serving.inhibits.ensureUnusedCapacity(gpa, 1);
+        const serial = try requests.writeInhibit(session, parent, token);
+        try session.send();
+        serving.inhibits.appendAssumeCapacity(.{ .window = window, .serial = serial, .path = path });
+    }
+
     /// Ends the call at `index` with `answer`, which a dialog hands to its
     /// window.
     fn end(serving: *Serving, index: usize, answer: desktop.Answer) void {
@@ -917,6 +990,10 @@ const Serving = struct {
                 continue;
             }
             if (std.mem.findScalar(u32, serving.closed.items, outgoing.window) != null) continue;
+            if (outgoing.asked.request == .awake) {
+                try serving.holdAwake(outgoing.window, outgoing.parent, outgoing.asked.request.awake);
+                continue;
+            }
             var token_buffer: [requests.max_token_len]u8 = undefined;
             const token = requests.tokenOf(&token_buffer, serving.next_token);
             serving.next_token +%= 1;
@@ -944,19 +1021,13 @@ const Serving = struct {
                 continue;
             }
             if (pending.is_dialog) {
-                _ = try session.begin(.{
-                    .kind = .method_call,
-                    .flags = .{ .no_reply_expected = true },
-                    .serial = undefined,
-                    .destination = requests.portal_name,
-                    .path = pending.path,
-                    .interface = requests.request_interface,
-                    .member = "Close",
-                });
+                try requests.writeClose(session, pending.path);
                 try session.send();
             }
             serving.end(index, .failed);
         }
+        // Nor a hold of the screen.
+        for (serving.closed.items) |window| try serving.holdAwake(window, "", false);
     }
 
     /// Does what `outgoing`, a request of the app, asks. Returns whether
@@ -964,7 +1035,7 @@ const Serving = struct {
     /// that waits for a prompt.
     fn serveApp(serving: *Serving, outgoing: *Outgoing) !bool {
         switch (outgoing.asked.request) {
-            .file, .link, .quit => unreachable,
+            .file, .link, .quit, .awake => unreachable,
             .claim => |*launch| try serving.claim(launch),
             .notify => |*notification| try serving.notify(notification),
             .withdraw => |id| {

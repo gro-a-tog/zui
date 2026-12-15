@@ -295,6 +295,10 @@ pub fn App(comptime Backend: type) type {
             /// The window this one belongs to, as a tool or a dialog does,
             /// which the compositor keeps it above, or null.
             parent: ?*Window = null,
+            /// The icon the desktop shows where it lists the window, as
+            /// `windowing.Icon` says, or null for the icon of the
+            /// program's desktop file.
+            icon: ?windowing.Icon = null,
         };
 
         /// One open window.
@@ -411,6 +415,29 @@ pub fn App(comptime Backend: type) type {
                 window.content.core.shell.asked.attention = true;
             }
 
+            /// Keeps the screen awake until a `releaseAwake` for this hold,
+            /// as `windowing.holdAwake` does from a body.
+            pub fn holdAwake(window: *Window) void {
+                windowing.holdAwakeOf(&window.content.core);
+            }
+
+            /// Lets go of one hold of `holdAwake`.
+            pub fn releaseAwake(window: *Window) void {
+                windowing.releaseAwakeOf(&window.content.core);
+            }
+
+            /// Rings the desktop's bell for the window.
+            pub fn ringBell(window: *Window) void {
+                window.content.core.shell.asked.bell = true;
+            }
+
+            /// Gives the window `icon`, of which it keeps a copy, or the
+            /// icon of the program's desktop file with null, as
+            /// `windowing.setIcon` does from a body.
+            pub fn setIcon(window: *Window, icon: ?windowing.Icon) Allocator.Error!void {
+                try windowing.setIconOf(&window.content.core, icon);
+            }
+
             /// Asks to close the window as the compositor asks, so that its
             /// root view may keep it open.
             pub fn requestClose(window: *Window) void {
@@ -509,7 +536,7 @@ pub fn App(comptime Backend: type) type {
                 if (exchange.asked.items.len != 0) {
                     const parent = desktop.windowIdentifier(window.platform);
                     for (exchange.asked.items) |*each| switch (each.request) {
-                        .file, .link => try window.desktop.ask(each, parent),
+                        .file, .link, .awake => try window.desktop.ask(each, parent),
                         .quit => app.quit(),
                         .claim, .notify, .withdraw, .store, .lookup, .delete => try app.request(each),
                     };
@@ -540,6 +567,23 @@ pub fn App(comptime Backend: type) type {
                 if (asked.move) try backend.control(platform, .move);
                 if (asked.resize) |edge| try backend.control(platform, .{ .resize = edge });
                 if (asked.menu) |at| try backend.control(platform, .{ .menu = at });
+                if (asked.awake) |is_awake| {
+                    // A platform without the means leaves it to the desktop.
+                    if (backend.keepsAwake(platform)) {
+                        try backend.control(platform, .{ .awake = is_awake });
+                    } else {
+                        const awake: desktop.Asked = .{ .view = @fromBackingInt(0), .id = .none, .request = .{ .awake = is_awake } };
+                        try window.desktop.ask(&awake, desktop.windowIdentifier(platform));
+                    }
+                }
+                if (asked.bell) try backend.control(platform, .bell);
+                if (asked.icon) {
+                    try backend.control(platform, .{ .icon = core.shell.icon.icon() });
+                    core.shell.icon.clearAndFree(core.gpa);
+                    // The icon is state of the surface, which the commit of
+                    // the next frame carries.
+                    window.invalidate();
+                }
             }
         };
 
@@ -611,6 +655,7 @@ pub fn App(comptime Backend: type) type {
                 .maximized = options.maximized,
                 .fullscreen = options.fullscreen,
                 .parent = if (options.parent) |parent| parent.platform.id() else null,
+                .icon = options.icon,
             });
             errdefer app.platform.closeWindow(platform_window);
             window.* = .{ .platform = platform_window, .content = undefined, .desktop = undefined };
@@ -759,11 +804,12 @@ pub fn App(comptime Backend: type) type {
         /// which is `quit`. It copies `request` and returns at once. The
         /// event that answers a request about a secret carries `id`. A
         /// dialog and a link are a body's to ask, with `Ui.chooseFile` and
-        /// `Ui.openLink`. From the first call on, the app keeps its
-        /// address.
+        /// `Ui.openLink`, and keeping the screen awake a window's, with
+        /// `windowing.holdAwake`. From the first call on, the app keeps
+        /// its address.
         pub fn ask(app: *Self, id: Tape.Id, asked: desktop.Request) Allocator.Error!void {
             switch (asked) {
-                .file, .link => unreachable,
+                .file, .link, .awake => unreachable,
                 .quit => app.quit(),
                 .claim, .notify, .withdraw, .store, .lookup, .delete => try app.request(&.{ .view = @fromBackingInt(0), .id = id, .request = asked }),
             }
@@ -1118,6 +1164,12 @@ const Script = struct {
         requests: [16]windowing.Request = undefined,
         requests_len: usize = 0,
         title: [64]u8 = undefined,
+        /// The name of the last icon by name, as `title` keeps the title.
+        /// An icon by picture keeps its size and no pixels.
+        icon_name: [64]u8 = undefined,
+        /// Whether the window keeps the screen awake itself, which a test
+        /// clears to see the request go to the desktop.
+        is_keeping_awake: bool = true,
         /// What `setBackdrop` was handed, oldest first.
         backdrops: [8]Backdrop = undefined,
         backdrops_len: usize = 0,
@@ -1195,10 +1247,22 @@ const Script = struct {
                     @memcpy(window.title[0..text.len], text);
                     kept = .{ .title = window.title[0..text.len] };
                 },
+                // The app frees its copy of the icon once it is handed over.
+                .icon => |given| if (given) |icon| switch (icon) {
+                    .name => |name| {
+                        @memcpy(window.icon_name[0..name.len], name);
+                        kept = .{ .icon = .{ .name = window.icon_name[0..name.len] } };
+                    },
+                    .picture => |picture| kept = .{ .icon = .{ .picture = .{ .width = picture.width, .height = picture.height, .pixels = &.{} } } },
+                },
                 else => {},
             }
             window.requests[window.requests_len] = kept;
             window.requests_len += 1;
+        }
+
+        pub fn keepsAwake(window: *const Window) bool {
+            return window.is_keeping_awake;
         }
 
         /// What `control` was handed since the last call, oldest first.
@@ -2763,6 +2827,96 @@ test "the platform hears what a body asks of its window once, after the event" {
     try testing.expectEqual(2, outside.len);
     try testing.expectEqualStrings("From the app", outside[0].title);
     try testing.expectEqual(false, outside[1].maximized);
+}
+
+/// A root view with three buttons in a row: one holds the screen awake, one
+/// lets a hold go, and one rings the bell and gives the window an icon.
+const Signaller = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Signaller, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const hold = ui.open(.{ .id = .named("hold"), .width = .{ .fixed = 50 }, .height = .{ .fixed = 50 }, .clickable = true });
+        ui.close(hold);
+        if (ui.wasClicked(hold)) windowing.holdAwake(ui);
+        const release = ui.open(.{ .id = .named("release"), .width = .{ .fixed = 50 }, .height = .{ .fixed = 50 }, .clickable = true });
+        ui.close(release);
+        if (ui.wasClicked(release)) windowing.releaseAwake(ui);
+        const ring = ui.open(.{ .id = .named("ring"), .width = .{ .fixed = 50 }, .height = .{ .fixed = 50 }, .clickable = true });
+        ui.close(ring);
+        if (ui.wasClicked(ring)) {
+            windowing.ringBell(ui);
+            windowing.setIcon(ui, .{ .name = "media-playback-start" });
+        }
+    }
+};
+
+test "two holds keep the screen awake through the platform once, the last release lets it go, and a bell and an icon reach it" {
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Signaller, .{}, .{ .icon = .{ .name = "zui-start" } });
+    const platform = window.platform;
+    try testing.expectEqualStrings("zui-start", platform.options.icon.?.name);
+    try wake(&app, &.{resized(0, 400, 300)});
+    try testing.expectEqual(0, platform.takeRequests().len);
+
+    try wake(&app, &pointAndClick(0, 25, 25));
+    try testing.expectEqual(true, (try platform.takeRequest()).awake);
+    // A second hold asks nothing more, and one release of two lets
+    // nothing go.
+    try wake(&app, &pointAndClick(0, 25, 25));
+    try testing.expectEqual(0, platform.takeRequests().len);
+    try wake(&app, &pointAndClick(0, 75, 25));
+    try testing.expectEqual(0, platform.takeRequests().len);
+    try testing.expectEqual(1, window.content.core.shell.awake_holds);
+    try wake(&app, &pointAndClick(0, 75, 25));
+    try testing.expectEqual(false, (try platform.takeRequest()).awake);
+
+    try wake(&app, &pointAndClick(0, 125, 25));
+    const rung = platform.takeRequests();
+    try testing.expectEqual(2, rung.len);
+    try testing.expectEqual(.bell, std.meta.activeTag(rung[0]));
+    try testing.expectEqualStrings("media-playback-start", rung[1].icon.?.name);
+    // The window keeps no copy once the platform has the icon.
+    try testing.expectEqual(.none, window.content.core.shell.icon.kind);
+
+    // The app gives a picture, and then takes the icon away, which leaves
+    // the desktop file's.
+    const pixels: [4 * 4 * 4]u8 = @splat(0x80);
+    try window.setIcon(.{ .picture = .{ .width = 4, .height = 4, .pixels = &pixels } });
+    try wake(&app, &.{});
+    const picture = (try platform.takeRequest()).icon.?.picture;
+    try testing.expectEqual(4, picture.width);
+    try testing.expectEqual(4, picture.height);
+    try window.setIcon(null);
+    try wake(&app, &.{});
+    try testing.expectEqual(null, (try platform.takeRequest()).icon);
+}
+
+test "a window whose platform keeps nothing awake holds the screen awake through the desktop" {
+    var app: DesktoppedApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Signaller, .{}, .{});
+    window.platform.is_keeping_awake = false;
+    const scripted = &window.desktop;
+    try wake(&app, &.{resized(0, 400, 300)});
+
+    window.holdAwake();
+    window.holdAwake();
+    try wake(&app, &.{});
+    try testing.expectEqual(1, scripted.asked.items.len);
+    try testing.expectEqual(true, scripted.asked.items[0].request.awake);
+    // The desktop holds it for the window, which it names.
+    try testing.expectEqualStrings("wayland:script", scripted.parents.items[0]);
+    try testing.expectEqual(0, window.platform.takeRequests().len);
+
+    window.releaseAwake();
+    window.releaseAwake();
+    try wake(&app, &.{});
+    try testing.expectEqual(2, scripted.asked.items.len);
+    try testing.expectEqual(false, scripted.asked.items[1].request.awake);
+    try testing.expectEqual(0, window.platform.takeRequests().len);
 }
 
 fn stateChanged(window: u32, state: windowing.State) input.Envelope {

@@ -12,7 +12,9 @@
 //! rarely.
 //!
 //! A body asks for a change with `setTitle`, `setFullscreen`, `setMaximized`,
-//! `minimize`, `requestAttention`, `startMove`, `startResize` and `showMenu`.
+//! `minimize`, `requestAttention`, `startMove`, `startResize`, `showMenu`,
+//! `ringBell` and `setIcon`, and keeps the screen awake with `holdAwake`
+//! until `releaseAwake`.
 //! The window keeps each request in `Status.asked` until its owner hands it
 //! to the platform after the event, as `TextInput` keeps a copy until the
 //! app flushes it. A request of the same kind made later in the same event
@@ -232,6 +234,26 @@ pub const DisplaySet = struct {
     }
 };
 
+/// What a window shows as its icon where the desktop lists its windows, as
+/// a window switcher or a task bar does. A window with none shows the icon
+/// of the program's desktop file, which the desktop finds by the app id.
+pub const Icon = union(enum) {
+    /// A name of the desktop's icon theme, such as `"media-playback-start"`,
+    /// which the compositor looks up by the XDG icon theme specification.
+    name: []const u8,
+    /// A picture the program holds, which the platform scales to each size
+    /// the compositor asks for.
+    picture: Picture,
+
+    /// Pixels row by row, RGBA8 with straight alpha, as `image.Image` holds
+    /// them, so that a decoded image is a picture as it is.
+    pub const Picture = struct {
+        width: u32,
+        height: u32,
+        pixels: []const u8,
+    };
+};
+
 /// What a body or the app asks of the platform's window. A platform window
 /// that declares `control` takes them one at a time, as `zui.backend.control`
 /// hands them over.
@@ -252,6 +274,17 @@ pub const Request = union(enum) {
     /// Opens the compositor's menu for the window at this point, in logical
     /// pixels of the window.
     menu: geometry.Point,
+    /// Keeps the screen from blanking while the window shows, or lets it
+    /// blank again, as the holds of `holdAwake` ask. A platform that
+    /// declares `keepsAwake` and answers true takes it, and the desktop
+    /// takes it from another, as `zui.backend.keepsAwake` says.
+    awake: bool,
+    /// Rings the desktop's bell for the window. A desktop with no bell
+    /// rings nothing, and says so to no one.
+    bell,
+    /// Gives the window this icon, or the icon of the program's desktop
+    /// file with null. Good for the call.
+    icon: ?Icon,
 };
 
 /// What the requests of bodies have asked since the window's owner last
@@ -266,6 +299,12 @@ pub const Asked = struct {
     move: bool = false,
     resize: ?ResizeEdge = null,
     menu: ?geometry.Point = null,
+    /// Whether the screen is to stay awake, when the count of holds went
+    /// from none to one or from one to none.
+    awake: ?bool = null,
+    bell: bool = false,
+    /// Whether the window's icon changed. `Status.icon` holds it.
+    icon: bool = false,
 
     pub fn isEmpty(asked: Asked) bool {
         return std.meta.eql(asked, .{});
@@ -302,6 +341,76 @@ pub const Status = struct {
     is_resizable: bool = true,
     /// Who draws the title bar while the decorations are client side.
     title_bar: TitleBarOwner = .zui,
+    /// How many holds keep the screen awake, as `holdAwake` counts them.
+    awake_holds: u32 = 0,
+    /// Whether the window holds the screen awake for its videos, one hold
+    /// among `awake_holds`, as `followVideos` takes and lets it go.
+    has_video_hold: bool = false,
+    /// The icon asked for, until the owner hands it to the platform.
+    icon: IconCopy = .{},
+
+    /// Frees the copy of an icon that the owner did not hand over.
+    pub fn deinit(status: *Status, gpa: Allocator) void {
+        status.icon.deinit(gpa);
+        status.* = undefined;
+    }
+};
+
+/// A copy of an `Icon` that a window keeps, its name or its pixels in
+/// bytes of its own, as `accessibility.setWindowName` keeps the title.
+pub const IconCopy = struct {
+    kind: enum { none, name, picture } = .none,
+    width: u32 = 0,
+    height: u32 = 0,
+    bytes: std.ArrayList(u8) = .empty,
+
+    /// Takes a copy of `wanted`, or of no icon.
+    pub fn set(copy: *IconCopy, gpa: Allocator, wanted: ?Icon) Allocator.Error!void {
+        // A copy that fails holds no icon.
+        copy.bytes.clearRetainingCapacity();
+        copy.kind = .none;
+        const given = wanted orelse return;
+        const bytes = switch (given) {
+            .name => |name| name,
+            .picture => |picture| picture.pixels,
+        };
+        try copy.bytes.appendSlice(gpa, bytes);
+        switch (given) {
+            .name => {
+                copy.kind = .name;
+                copy.width = 0;
+                copy.height = 0;
+            },
+            .picture => |picture| {
+                std.lang.assert(picture.pixels.len == @as(usize, picture.width) * picture.height * 4);
+                copy.kind = .picture;
+                copy.width = picture.width;
+                copy.height = picture.height;
+            },
+        }
+    }
+
+    /// The icon the copy holds, whose bytes hold until the next `set` or
+    /// `deinit`.
+    pub fn icon(copy: *const IconCopy) ?Icon {
+        return switch (copy.kind) {
+            .none => null,
+            .name => .{ .name = copy.bytes.items },
+            .picture => .{ .picture = .{ .width = copy.width, .height = copy.height, .pixels = copy.bytes.items } },
+        };
+    }
+
+    /// Frees the bytes, once the platform has its own copy, so that a
+    /// window keeps no picture twice.
+    pub fn clearAndFree(copy: *IconCopy, gpa: Allocator) void {
+        copy.bytes.clearAndFree(gpa);
+        copy.kind = .none;
+    }
+
+    pub fn deinit(copy: *IconCopy, gpa: Allocator) void {
+        copy.bytes.deinit(gpa);
+        copy.* = undefined;
+    }
 };
 
 /// The actions zui delivers to a window's bodies.
@@ -414,6 +523,37 @@ pub fn showMenu(ui: *Ui, at: geometry.Point) void {
     ui.core.shell.asked.menu = at;
 }
 
+/// Keeps the screen from blanking while the window shows, until a
+/// `releaseAwake` for this hold, as a program does while it presents or
+/// plays something that a person watches without touching it. The window
+/// counts the holds: the first one asks the platform, and the holds after
+/// it ask nothing more. Call it inside an input query, as a body changes
+/// any state there. A video that plays holds the screen awake by itself.
+pub fn holdAwake(ui: *Ui) void {
+    holdAwakeOf(ui.core);
+}
+
+/// Lets go of one hold of `holdAwake`. The screen may blank once the last
+/// hold of the window is let go. The window must have a hold.
+pub fn releaseAwake(ui: *Ui) void {
+    releaseAwakeOf(ui.core);
+}
+
+/// Rings the desktop's bell for the window, as a terminal does at a
+/// character it cannot take. A desktop with no bell rings nothing.
+pub fn ringBell(ui: *Ui) void {
+    ui.core.shell.asked.bell = true;
+}
+
+/// Gives the window `icon`, of which it keeps a copy, or the icon of the
+/// program's desktop file with null. The compositor shows it where it lists
+/// the window, and one that cannot keeps the desktop file's.
+pub fn setIcon(ui: *Ui, icon: ?Icon) void {
+    setIconOf(ui.core, icon) catch |err| {
+        if (ui.err == null) ui.err = err;
+    };
+}
+
 /// Notes that the body under way read what the window's status holds, so
 /// that a change of it runs the body again, as `Ui.isWindowFocused` notes
 /// it: on the view, and in the window's summary of what its views watch.
@@ -464,6 +604,45 @@ pub fn setTitleOf(core: *Core, text: []const u8) Allocator.Error!void {
     try accessibility.setWindowName(core, text);
     core.shell.asked.title = true;
     wakeWatchers(core);
+}
+
+/// Adds a hold that keeps the screen awake, as `holdAwake` does from a body.
+/// The first hold asks the platform when the owner next hands over what
+/// was asked. The count of holds goes as `RefCount` in the test of
+/// `std.atomic.Value` (std/atomic.zig) goes, with one thread and no atomic.
+pub fn holdAwakeOf(core: *Core) void {
+    const status = &core.shell;
+    status.awake_holds += 1;
+    if (status.awake_holds == 1) status.asked.awake = true;
+}
+
+/// Lets go of one hold of `holdAwakeOf`. The last one asks the platform to
+/// let the screen blank. A hold and its release in one event leave the
+/// platform as it was, since it lets go of an inhibitor it does not hold
+/// by doing nothing.
+pub fn releaseAwakeOf(core: *Core) void {
+    const status = &core.shell;
+    std.lang.assert(status.awake_holds != 0);
+    status.awake_holds -= 1;
+    if (status.awake_holds == 0) status.asked.awake = false;
+}
+
+/// Holds the screen awake while a video of the window plays, and lets it
+/// go when none does, as the window's table of videos said at its last
+/// `step`. The window calls this after each `step`, which runs only at a
+/// frame of a window that has shown a video.
+pub fn followVideos(core: *Core) void {
+    const is_playing = core.scene.videos.is_playing;
+    if (is_playing == core.shell.has_video_hold) return;
+    core.shell.has_video_hold = is_playing;
+    if (is_playing) holdAwakeOf(core) else releaseAwakeOf(core);
+}
+
+/// Gives the window `icon`, as `setIcon` does from a body. The platform
+/// hears of it when the owner next takes what was asked.
+pub fn setIconOf(core: *Core, icon: ?Icon) Allocator.Error!void {
+    try core.shell.icon.set(core.gpa, icon);
+    core.shell.asked.icon = true;
 }
 
 /// Runs the root's body in an event pass where `wasCloseRequested` is true,

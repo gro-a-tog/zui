@@ -3,8 +3,8 @@
 //! at start and followed when they change, a file chosen and one
 //! cancelled, a link opened, a second launch that hands its link to the
 //! first, a notification shown, replaced, withdrawn and acted on, a secret
-//! stored, read back, and deleted, and a desktop with none of the
-//! services. The build runs these with `zig build test-portal`, since they
+//! stored, read back, and deleted, the screen kept awake and let go, and a
+//! desktop with none of the services. The build runs these with `zig build test-portal`, since they
 //! need `dbus-daemon`.
 
 const std = @import("std");
@@ -292,6 +292,88 @@ test "a link reaches the portal's OpenURI, and nothing answers it" {
     defer gpa.free(opened);
     try testing.expectEqualStrings("OpenURI https://ziglang.org/ parent='wayland:abc'", opened);
     try io.sleep(.fromMilliseconds(50), .awake);
+    try testing.expectEqual(null, window.takeAnswer());
+}
+
+/// Polls until the fake has logged `count` lines that start with `prefix`.
+fn awaitLoggedTimes(fixture: *Fixture, prefix: []const u8, count: usize) !void {
+    for (0..1000) |_| {
+        const logged = try fixture.fake.logged(gpa);
+        defer gpa.free(logged);
+        var found: usize = 0;
+        var lines = std.mem.splitScalar(u8, logged, '\n');
+        while (lines.next()) |each| found += @intFromBool(std.mem.startsWith(u8, each, prefix));
+        if (found >= count) return;
+        try io.sleep(.fromMilliseconds(5), .awake);
+    }
+    return error.TimedOut;
+}
+
+/// The request of a window to keep the screen awake, or to let it blank.
+fn awake(is_awake: bool) zui.desktop.Asked {
+    return .{ .view = @fromBackingInt(0), .id = .none, .request = .{ .awake = is_awake } };
+}
+
+test "a window keeps the screen awake through the portal's Inhibit with the idle flag, once however often it asks, until it lets go or closes" {
+    var fixture: Fixture = undefined;
+    try fixture.start(Plain{});
+    defer fixture.stop();
+    var desktop: Desktop = try .initWith(gpa, io, .{ .session_bus_address = fixture.bus.address() });
+    defer desktop.deinit();
+    var woken: Woken = .{};
+    var window = try desktop.open(&woken.wake);
+    var is_open = true;
+    defer if (is_open) window.close();
+
+    try window.ask(&awake(true), "wayland:abc");
+    try window.ask(&awake(true), "wayland:abc");
+    try awaitLogged(&fixture, "Inhibit");
+    const held = try fixture.line("Inhibit");
+    defer gpa.free(held);
+    try testing.expectEqualStrings("Inhibit parent='wayland:abc' flags=8 reason='Keeping the screen awake' held 1", held);
+    try window.ask(&awake(false), "wayland:abc");
+    try awaitLogged(&fixture, "Close inhibition");
+    const released = try fixture.line("Close inhibition");
+    defer gpa.free(released);
+    try testing.expectEqualStrings("Close inhibition, held 0", released);
+    // The second hold asked for no second inhibition.
+    const logged = try fixture.fake.logged(gpa);
+    defer gpa.free(logged);
+    try testing.expectEqual(1, std.mem.count(u8, logged, "Inhibit parent"));
+    // Nothing answers a hold or its release.
+    try testing.expectEqual(null, window.takeAnswer());
+
+    // Held again, the window's close ends the inhibition.
+    try window.ask(&awake(true), "wayland:abc");
+    try awaitLoggedTimes(&fixture, "Inhibit parent", 2);
+    window.close();
+    is_open = false;
+    try awaitLoggedTimes(&fixture, "Close inhibition", 2);
+}
+
+const NoInhibit = struct {
+    fn apply(_: NoInhibit, fake: *portal.testing.Portal) void {
+        fake.has_inhibit = false;
+    }
+};
+
+test "a portal with no Inhibit keeps nothing awake, answers nothing, and the window's other requests still go" {
+    var fixture: Fixture = undefined;
+    try fixture.start(NoInhibit{});
+    defer fixture.stop();
+    var desktop: Desktop = try .initWith(gpa, io, .{ .session_bus_address = fixture.bus.address() });
+    defer desktop.deinit();
+    var woken: Woken = .{};
+    var window = try desktop.open(&woken.wake);
+    defer window.close();
+    try window.ask(&awake(true), "wayland:abc");
+    try window.ask(&.{ .view = @fromBackingInt(3), .id = .none, .request = .{ .link = "https://ziglang.org/" } }, "wayland:abc");
+    try awaitLogged(&fixture, "OpenURI");
+    try window.ask(&awake(false), "wayland:abc");
+    try window.ask(&.{ .view = @fromBackingInt(3), .id = .none, .request = .{ .link = "https://ziglang.org/learn/" } }, "wayland:abc");
+    try awaitLoggedTimes(&fixture, "OpenURI", 2);
+    try testing.expect(!try fixture.hasLogged("Inhibit"));
+    try testing.expect(!try fixture.hasLogged("Close inhibition"));
     try testing.expectEqual(null, window.takeAnswer());
 }
 

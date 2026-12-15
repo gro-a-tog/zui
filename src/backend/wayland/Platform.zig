@@ -92,6 +92,7 @@ test {
     _ = @import("Backdrop.zig");
     _ = @import("Connection.zig");
     _ = @import("Drags.zig");
+    _ = @import("Icon.zig");
     _ = @import("InputMethod.zig");
     _ = @import("Outputs.zig");
     _ = @import("Popup.zig");
