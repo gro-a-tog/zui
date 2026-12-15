@@ -4,6 +4,13 @@ Roboto-Subset.ttf is Roboto Regular 3.009 cut to printable ASCII less `&` and
     hb-subset Roboto-Regular.ttf --unicodes=20-25,27-3F,41-7E \
       --layout-features='*' --name-IDs='*' -o Roboto-Subset.ttf
 
+Roboto-Subset.woff and Roboto-Subset.woff2 are that file wrapped, the first
+by `.audit/probes/unicode-range/woff.py` and the second by `woff2_compress`
+of google/woff2:
+
+    python3 -I .audit/probes/unicode-range/woff.py Roboto-Subset.ttf Roboto-Subset.woff
+    woff2_compress Roboto-Subset.ttf
+
 Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)
 
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007

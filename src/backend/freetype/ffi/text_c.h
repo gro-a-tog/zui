@@ -7,5 +7,6 @@
 #include FT_STROKER_H
 #include FT_MULTIPLE_MASTERS_H
 #include FT_MODULE_H
+#include FT_TRUETYPE_TABLES_H
 #include <hb.h>
 #include <hb-ot.h>
