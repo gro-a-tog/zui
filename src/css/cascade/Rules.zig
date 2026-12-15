@@ -2530,6 +2530,36 @@ fn containerOf(sheet: *const Sheet, d: Sheet.Declaration) ?Builder.Plan {
     return .{ .container = application };
 }
 
+/// Whether every `@supports` around rule `at` of `sheet` holds, for a rule
+/// that has no entry to ask, as an `@font-face`, which css-conditional-3
+/// §2 lets apply only where its group rules do. A `@media` or a
+/// `@container` around it is a gate, which `Rules.gates` answers for by
+/// `of_rule`. As `findContexts` decides for the style rules.
+pub fn isSupported(gpa: Allocator, sheet: *const Sheet, at: u32) Allocator.Error!bool {
+    var decider: SupportsDecider = .{ .gpa = gpa };
+    var i: u32 = 0;
+    while (i < at) {
+        const rule = sheet.rules[i];
+        // A rule that ends before `at` is not around it, and neither is
+        // anything inside it.
+        if (rule.end <= at) {
+            i = rule.end;
+            continue;
+        }
+        if (rule.kind == .at) switch (rule.at) {
+            .supports => {
+                const holds = query.Gates.decideSupports(sheet, rule.prelude, &decider);
+                if (decider.failure) |failure| return failure;
+                if (!holds) return false;
+            },
+            .media, .container, .layer, .scope, .starting_style => {},
+            else => return false,
+        };
+        i += 1;
+    }
+    return true;
+}
+
 /// Decides for `@supports` whether zui supports a declaration, by reading
 /// it as a class of a sheet of its own, as the values of the rules are
 /// read, and a selector, by parsing it as a rule's.

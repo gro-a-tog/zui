@@ -70,6 +70,10 @@ pub fn System(comptime Stack: type) type {
         /// the desktop's `text-scaling-factor` asks. A window that changes
         /// it with `setTextScale` forgets its lines and lays out again.
         text_scale: f32 = 1,
+        /// Whether the window's sheet has an `@font-face` inside a `@media`
+        /// rule, whose face comes and goes with the query. The window sets
+        /// it when it tells the system a sheet's fonts.
+        has_gated_faces: bool = false,
         /// The size a line's key holds for each pixel of a size before the
         /// text scale: 64 times `text_scale`, so that a line's size takes
         /// one multiplication, as it did before a text scale, which the
@@ -692,6 +696,17 @@ pub fn System(comptime Stack: type) type {
         pub fn addFaceRule(system: *Self, gpa: Allocator, rule: text.FaceRule) !bool {
             if (comptime !@hasDecl(Stack, "addFaceRule")) return false;
             if (!try system.stack.addFaceRule(rule)) return false;
+            system.forgetFonts(gpa);
+            return true;
+        }
+
+        /// Takes back from the stack a face that `addFaceRule` gave, where
+        /// it declares `withdrawFaceRule`, when the condition around its
+        /// `@font-face` stops holding. Returns whether it changed
+        /// something, after which the window forgets the lines it shaped.
+        pub fn withdrawFaceRule(system: *Self, gpa: Allocator, rule: text.FaceRule) !bool {
+            if (comptime !@hasDecl(Stack, "withdrawFaceRule")) return false;
+            if (!try system.stack.withdrawFaceRule(rule)) return false;
             system.forgetFonts(gpa);
             return true;
         }
