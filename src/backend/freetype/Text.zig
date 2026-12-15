@@ -2009,7 +2009,7 @@ const Run = struct {
 /// the run's language, or none. HarfBuzz keeps each tag once, so this
 /// allocates only for a tag it never met.
 fn languageOf(variant: *const text.Variant) harfbuzz.Language {
-    if (variant.overridesLanguage()) return .ofSystem(variant.language_override);
+    if (variant.overridesLanguage()) return .ofSystem(variant.language_override.tag);
     if (variant.language.isNone()) return .none;
     var buffer: [16]u8 = undefined;
     const tag = std.fmt.bufPrint(&buffer, "{f}", .{variant.language}) catch unreachable;
@@ -5083,9 +5083,9 @@ test "font-language-override shapes in the language system it names, over the la
     const family: text.Family = .named("Noto Sans CJK JP");
     _ = try stack.addFamily(family, &.{.{ .name = "Noto Sans CJK JP" }});
     const font = try stack.matchFont(.{ .family = family });
-    try expectGlyphs(&stack, font, "直骨化", .{ .language_override = "KOR ".* }, &cjk_forms.korean);
-    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("ja"), .language_override = "ZHT ".* }, &cjk_forms.traditional_chinese);
-    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-Hant"), .language_override = "ZHH ".* }, &cjk_forms.hong_kong_chinese);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language_override = text.LanguageSystem.of("KOR").? }, &cjk_forms.korean);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("ja"), .language_override = text.LanguageSystem.of("ZHT").? }, &cjk_forms.traditional_chinese);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-Hant"), .language_override = text.LanguageSystem.of("ZHH").? }, &cjk_forms.hong_kong_chinese);
     // A system the face has no forms for leaves its own.
-    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-Hant"), .language_override = "TRK ".* }, &cjk_forms.japanese);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-Hant"), .language_override = text.LanguageSystem.of("TRK").? }, &cjk_forms.japanese);
 }

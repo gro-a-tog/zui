@@ -5,11 +5,11 @@
 //! holds: css-fonts-4's `font-family` (§2.1), `font-style` (§2.3),
 //! `font-width` (§2.4), `font-synthesis` (§2.8), the `font-variant-*`
 //! properties (§6), among them `font-variant-alternates` (§6.8) and
-//! `font-variant-emoji` (§9.3), `font-kerning` (§6.5) and
-//! `font-feature-settings` (§7.1). CSS inherits each, so each is null
-//! where the element takes what the elements around it hand down, as
-//! `caption_side` is in the table's group, and the group is null while all
-//! are.
+//! `font-variant-emoji` (§9.3), `font-kerning` (§6.5),
+//! `font-feature-settings` (§7.1) and `font-language-override`. CSS
+//! inherits each, so each is null where the element takes what the
+//! elements around it hand down, as `caption_side` is in the table's
+//! group, and the group is null while all are.
 //!
 //! css-inline-3's `text-box-edge` (§5.2) is one more of them, and its
 //! `text-box-trim` (§5.3) is here though CSS does not inherit it: `scope`
@@ -62,6 +62,7 @@ font_kerning: ?text.Features.Kerning = null,
 font_synthesis: ?text.Synthesis = null,
 font_variant_alternates: ?fonts.Alternates = null,
 font_variant_emoji: ?text.Features.Emoji = null,
+font_language_override: ?text.LanguageSystem = null,
 text_box_trim: ?text_spacing.TextBox.Trim = null,
 text_box_edge: ?text_spacing.TextBox.Edge = null,
 /// How the texts wrap, or null while the element sets none of it.
@@ -115,6 +116,7 @@ pub fn of(whole: style.TextSpacing) Spacing {
         .font_synthesis = variant.synthesis,
         .font_variant_alternates = .{ .list = variant.alternates, .historical_forms = features.historical_forms },
         .font_variant_emoji = features.emoji,
+        .font_language_override = variant.language_override,
         .text_box_trim = .{ .start = whole.text_box.trims_start, .end = whole.text_box.trims_end },
         .text_box_edge = .{ .over = whole.text_box.over, .under = whole.text_box.under },
     };
@@ -218,6 +220,7 @@ fn variantOver(spacing: Spacing, inherited: text.Variant) text.Variant {
         features.historical_forms = alternates.historical_forms;
     }
     if (spacing.font_variant_emoji) |emoji| features.emoji = emoji;
+    if (spacing.font_language_override) |system| variant.language_override = system;
     return variant;
 }
 
@@ -270,4 +273,12 @@ test "a font's properties go over the variant it inherits, each whole" {
     try std.testing.expectEqual(10, made.oblique);
     try std.testing.expect(own.isSpacing());
     try std.testing.expect(!(Spacing{ .font_family = .serif, .font_style = .{ .italic = true } }).isSpacing());
+    // `font-language-override` sets the language system and leaves the
+    // language, and `normal` takes back the one an element around sets.
+    const turkish: style.TextSpacing = .{ .variant = .{ .language = .of("de"), .language_override = text.LanguageSystem.of("TRK").? } };
+    try std.testing.expectEqual(text.LanguageSystem.of("TRK").?, (Spacing{}).over(turkish).variant.language_override);
+    const reset = (Spacing{ .font_language_override = .normal }).over(turkish).variant;
+    try std.testing.expect(!reset.overridesLanguage());
+    try std.testing.expectEqual(text.Language.of("de"), reset.language);
+    try std.testing.expect((Spacing{ .font_language_override = .normal }).isSpacing());
 }

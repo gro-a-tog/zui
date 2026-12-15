@@ -655,9 +655,9 @@ pub const Longhands = struct {
     /// The rest of a font that no field of the box holds, as `fonts.zig`
     /// reads them: css-fonts-4's `font-style` (§2.3), `font-width` (§2.4),
     /// `font-feature-settings` (§7.1), the `font-variant-*` properties
-    /// (§6), `font-kerning` (§6.5) and `font-synthesis` (§2.8), and
-    /// among the variant properties `font-variant-alternates` (§6.8) and
-    /// `font-variant-emoji` (§9.3).
+    /// (§6), `font-kerning` (§6.5) and `font-synthesis` (§2.8), among
+    /// the variant properties `font-variant-alternates` (§6.8) and
+    /// `font-variant-emoji` (§9.3), and `font-language-override`.
     font_style: ?fonts.Slant = null,
     font_stretch: ?text.Stretch = null,
     font_feature_settings: ?fonts.Settings = null,
@@ -670,6 +670,7 @@ pub const Longhands = struct {
     font_synthesis: ?text.Synthesis = null,
     font_variant_alternates: ?fonts.Alternates = null,
     font_variant_emoji: ?text.Features.Emoji = null,
+    font_language_override: ?text.LanguageSystem = null,
     /// The edges of a text's block, which the cascade keeps with the
     /// spacing: css-inline-3's `text-box-trim` (§5.3) and `text-box-edge`
     /// (§5.2).
@@ -754,10 +755,10 @@ pub const Longhands = struct {
         .letter_spacing,    .word_spacing,            .text_indent,             .tab_size,              .text_transform,
         .font_family,       .font_style,              .font_stretch,            .font_feature_settings, .font_variant_ligatures,
         .font_variant_caps, .font_variant_numeric,    .font_variant_east_asian, .font_variant_position, .font_kerning,
-        .font_synthesis,    .font_variant_alternates, .font_variant_emoji,      .white_space_collapse,  .text_wrap_mode,
-        .text_wrap_style,   .overflow_wrap,           .word_break,              .line_break,            .hyphens,
-        .text_align_last,   .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
-        .text_box_edge,
+        .font_synthesis,    .font_variant_alternates, .font_variant_emoji,      .font_language_override, .white_space_collapse,
+        .text_wrap_mode,    .text_wrap_style,         .overflow_wrap,           .word_break,             .line_break,
+        .hyphens,           .text_align_last,         .text_justify,            .text_overflow,          .line_clamp,
+        .text_box_trim,     .text_box_edge,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2708,6 +2709,8 @@ const Builder = struct {
             setLonghand(entry, .font_variant_alternates, fonts.readAlternates(&r) orelse return false, at);
         } else if (eql(u8, property, "font-variant-emoji")) {
             setLonghand(entry, .font_variant_emoji, fonts.readEmoji(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-language-override")) {
+            setLonghand(entry, .font_language_override, fonts.readLanguageOverride(&r) orelse return false, at);
         } else return null;
         return r.isEnd();
     }
@@ -2729,9 +2732,8 @@ const Builder = struct {
     ///   `font-variant-ligatures`, `font-variant-numeric`,
     ///   `font-variant-position` and `font-variation-settings`.
     ///
-    /// zui reads no `font-language-override`, `font-optical-sizing`,
-    /// `font-size-adjust` or `font-variation-settings`, so it resets every
-    /// other. `font-palette` and `font-synthesis` cascade independently,
+    /// zui reads no `font-optical-sizing`, `font-size-adjust` or
+    /// `font-variation-settings`, so it resets every other. `font-palette` and `font-synthesis` cascade independently,
     /// and it leaves them.
     ///
     /// A system font sets the font whole (§2.1.3): the font of zui's own
@@ -2831,6 +2833,7 @@ const Builder = struct {
         setLonghand(entry, .font_variant_ligatures, .normal, at);
         setLonghand(entry, .font_variant_numeric, .normal, at);
         setLonghand(entry, .font_variant_position, .normal, at);
+        setLonghand(entry, .font_language_override, .normal, at);
     }
 
     /// Reads a property of layout, 3D or overflow, and sets the fields or
@@ -3476,6 +3479,7 @@ const Builder = struct {
         "font-stretch",            "font-width",           "font-variant",            "font-variant-caps",
         "font-variant-ligatures",  "font-variant-numeric", "font-variant-east-asian", "font-variant-position",
         "font-variant-alternates", "font-variant-emoji",   "font-feature-settings",   "font-kerning",
+        "font-language-override",
     };
 };
 
@@ -3821,7 +3825,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-indent", &[_]Longhands.Name{.text_indent} },
     .{ "tab-size", &[_]Longhands.Name{.tab_size} },
     .{ "text-transform", &[_]Longhands.Name{.text_transform} },
-    .{ "font", &[_]Longhands.Name{ .font_family, .font_style, .font_stretch, .font_variant_caps, .font_feature_settings, .font_kerning, .font_variant_alternates, .font_variant_east_asian, .font_variant_emoji, .font_variant_ligatures, .font_variant_numeric, .font_variant_position } },
+    .{ "font", &[_]Longhands.Name{ .font_family, .font_style, .font_stretch, .font_variant_caps, .font_feature_settings, .font_kerning, .font_variant_alternates, .font_variant_east_asian, .font_variant_emoji, .font_variant_ligatures, .font_variant_numeric, .font_variant_position, .font_language_override } },
     .{ "font-family", &[_]Longhands.Name{.font_family} },
     .{ "font-style", &[_]Longhands.Name{.font_style} },
     .{ "font-stretch", &[_]Longhands.Name{.font_stretch} },
@@ -3837,6 +3841,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "font-synthesis", &[_]Longhands.Name{.font_synthesis} },
     .{ "font-variant-alternates", &[_]Longhands.Name{.font_variant_alternates} },
     .{ "font-variant-emoji", &[_]Longhands.Name{.font_variant_emoji} },
+    .{ "font-language-override", &[_]Longhands.Name{.font_language_override} },
     .{ "text-box", &[_]Longhands.Name{ .text_box_trim, .text_box_edge } },
     .{ "text-box-trim", &[_]Longhands.Name{.text_box_trim} },
     .{ "text-box-edge", &[_]Longhands.Name{.text_box_edge} },

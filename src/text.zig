@@ -250,9 +250,8 @@ pub const Variant = extern struct {
     language: Language = .none,
     /// The OpenType language system that css-fonts-4's
     /// `font-language-override` names in place of the one `language`
-    /// gives, as four ASCII bytes padded with spaces, or zero bytes for
-    /// `normal`.
-    language_override: [4]u8 = @splat(0),
+    /// gives, or `normal`.
+    language_override: LanguageSystem = .normal,
     /// Fills the struct out to its size, so that its bytes, which the
     /// window's table keys it by, hold no padding.
     unused: [3]u8 = @splat(0),
@@ -275,7 +274,37 @@ pub const Variant = extern struct {
     /// Whether it names an OpenType language system with
     /// `font-language-override`.
     pub fn overridesLanguage(variant: *const Variant) bool {
-        return @as(u32, @bitCast(variant.language_override)) != 0;
+        return !variant.language_override.isNormal();
+    }
+};
+
+/// An OpenType language system, such as `TRK ` for Turkish, by the tag of
+/// four ASCII bytes that a font's `GSUB` and `GPOS` tables list it under,
+/// as css-fonts-4's `font-language-override` names one: a string of one to
+/// four characters, which it pads with spaces. Its bytes all zero are
+/// `normal`, which names none and leaves the system to the text's
+/// language. It holds its bytes in place, as `std.Io.net.Interface.Name`
+/// in std/Io/net.zig holds its own.
+pub const LanguageSystem = extern struct {
+    tag: [4]u8 = @splat(0),
+
+    pub const normal: LanguageSystem = .{};
+
+    /// The system that `name`, one to four ASCII characters, names, padded
+    /// with spaces to four. Null for a name that is empty, longer, or holds
+    /// a byte past ASCII's printable ones, which css-fonts-4 does not read.
+    pub fn of(name: []const u8) ?LanguageSystem {
+        if (name.len == 0 or name.len > 4) return null;
+        var system: LanguageSystem = .{ .tag = @splat(' ') };
+        for (name, 0..) |byte, i| {
+            if (byte < 0x20 or byte > 0x7e) return null;
+            system.tag[i] = byte;
+        }
+        return system;
+    }
+
+    pub fn isNormal(system: LanguageSystem) bool {
+        return @as(u32, @bitCast(system.tag)) == 0;
     }
 };
 
@@ -1083,10 +1112,23 @@ test Variant {
     try std.testing.expectEqual(4, @sizeOf(Features));
     // No padding, so that a variant's bytes key it.
     try std.testing.expectEqual(32, @sizeOf(Variant));
-    try std.testing.expect(!(Variant{ .language_override = "TRK ".* }).choosesFace());
-    try std.testing.expect((Variant{ .language_override = "TRK ".* }).overridesLanguage());
+    try std.testing.expect(!(Variant{ .language_override = LanguageSystem.of("TRK").? }).choosesFace());
+    try std.testing.expect((Variant{ .language_override = LanguageSystem.of("TRK").? }).overridesLanguage());
+    try std.testing.expect(!Variant.none.overridesLanguage());
     try std.testing.expect((Variant{ .language = .of("ja") }).choosesFace());
     try std.testing.expect(!(Variant{ .language = .of("ja") }).isNone());
+}
+
+test LanguageSystem {
+    try std.testing.expectEqualStrings("TRK ", &LanguageSystem.of("TRK").?.tag);
+    try std.testing.expectEqualStrings("en  ", &LanguageSystem.of("en").?.tag);
+    try std.testing.expectEqualStrings(" en ", &LanguageSystem.of(" en ").?.tag);
+    try std.testing.expectEqualStrings("1 %X", &LanguageSystem.of("1 %X").?.tag);
+    try std.testing.expect(!LanguageSystem.of("    ").?.isNormal());
+    try std.testing.expectEqual(null, LanguageSystem.of(""));
+    try std.testing.expectEqual(null, LanguageSystem.of("ENG  "));
+    try std.testing.expectEqual(null, LanguageSystem.of("x\xc3\xb8x"));
+    try std.testing.expect(LanguageSystem.normal.isNormal());
 }
 
 test Language {

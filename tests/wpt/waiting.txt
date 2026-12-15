@@ -143,10 +143,7 @@ css/css-grid/grid-lanes/baseline/grid-lanes-grid-item-self-baseline-002b.html
 css/css-text/line-breaking/line-breaking-atomic-016.html
 css/css-text/line-breaking/line-breaking-atomic-017.html
 
-# The owner parked the nine below on 2026-12-15, when lane unicode-range began to load fonts in WOFF and WOFF2: until then no rule loaded these tests' WOFF fonts, so each drew its test and its reference alike in a fallback font, which hid the fault. `.audit/probes/unicode-range/README.md` has each in more detail.
-
-# Waits for the property `font-language-override`, which the run lists as skipped.
-css/css-fonts/font-language-override-01.html
+# The owner parked nine tests on 2026-12-15, when lane unicode-range began to load fonts in WOFF and WOFF2: until then no rule loaded these tests' WOFF fonts, so each drew its test and its reference alike in a fallback font, which hid the fault. Those below still wait, and `.audit/probes/unicode-range/README.md` has each in more detail. Lane font-language made `font-language-override-01` pass.
 
 # Waits for a language for `system-ui`: zui reads it as `sans-serif` and takes no `lang`, so the Han character comes from the page's own font on both pages of each pair, which must differ.
 css/css-fonts/system-ui-ja.html

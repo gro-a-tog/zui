@@ -247,6 +247,7 @@ pub const mapped = [_]Mapping{
     // the variant of `style.TextSpacing`.
     .{ .property = "font-feature-settings", .target = .box, .fields = &.{} },
     .{ .property = "font-kerning", .target = .box, .fields = &.{} },
+    .{ .property = "font-language-override", .target = .box, .fields = &.{} },
     .{ .property = "font-size", .target = .inherited, .fields = &.{"size"} },
     .{ .property = "font-stretch", .target = .box, .fields = &.{} },
     .{ .property = "font-style", .target = .box, .fields = &.{} },
