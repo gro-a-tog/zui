@@ -219,8 +219,8 @@ pub const Font = struct {
 /// weight and its slant: css-fonts-4's `font-width` (§2.4), an oblique's
 /// angle (§2.3), `font-synthesis` (§2.8), `font-kerning` (§6.5), the
 /// `font-variant-*` properties (§6), among them `font-variant-alternates`
-/// (§6.8) and `font-variant-emoji` (§9.3), and `font-feature-settings`
-/// (§7.1).
+/// (§6.8) and `font-variant-emoji` (§9.3), `font-feature-settings`
+/// (§7.1) and `font-language-override`, and the language of the text.
 /// Few texts set any of them, so a text holds them in its
 /// `style.TextSpacing`, behind the id it carries, and only a text that
 /// sets one asks the stack for them. Every field at its default is CSS's
@@ -242,9 +242,20 @@ pub const Variant = extern struct {
     /// italic. A text whose font is not `italic` ignores it.
     oblique: i8 = 0,
     synthesis: Synthesis = .{},
+    /// The language of the text, which picks the forms of the characters
+    /// a language writes its own way, such as the Han of Japanese or of
+    /// Chinese, the face of a generic family (css-fonts-4 §2.1.3), and the
+    /// installed fonts a character the list lacks comes from. None for a
+    /// text whose language nothing says.
+    language: Language = .none,
+    /// The OpenType language system that css-fonts-4's
+    /// `font-language-override` names in place of the one `language`
+    /// gives, as four ASCII bytes padded with spaces, or zero bytes for
+    /// `normal`.
+    language_override: [4]u8 = @splat(0),
     /// Fills the struct out to its size, so that its bytes, which the
     /// window's table keys it by, hold no padding.
-    unused: u8 = 0,
+    unused: [3]u8 = @splat(0),
 
     pub const none: Variant = .{};
 
@@ -254,10 +265,173 @@ pub const Variant = extern struct {
     }
 
     /// Whether the face it asks for may differ from the one `Font` alone
-    /// finds: a width other than `normal`, an oblique, or a synthesis it
-    /// turns off.
+    /// finds: a width other than `normal`, an oblique, a synthesis it turns
+    /// off, or a language, which may choose another face for a generic
+    /// family and other installed fonts to fall back on.
     pub fn choosesFace(variant: Variant) bool {
-        return variant.stretch != .normal or variant.oblique != 0 or variant.synthesis != Synthesis{};
+        return variant.stretch != .normal or variant.oblique != 0 or variant.synthesis != Synthesis{} or !variant.language.isNone();
+    }
+
+    /// Whether it names an OpenType language system with
+    /// `font-language-override`.
+    pub fn overridesLanguage(variant: *const Variant) bool {
+        return @as(u32, @bitCast(variant.language_override)) != 0;
+    }
+};
+
+/// A language, as a tag of BCP 47 (RFC 5646) names it, kept as the three
+/// subtags that choosing a face and shaping read: the primary language, the
+/// script and the region. Extended language subtags, variants, extensions
+/// and private use are dropped. It holds its bytes in place, as
+/// `std.Io.net.Interface.Name` in std/Io/net.zig holds its own, so that a
+/// variant keeps one with no allocation and the window's table keys it by
+/// its bytes, and the stack needs to be told of no tag behind it. Modelled
+/// for `of` and `format` on `parse` and `format` of std/SemanticVersion.zig.
+pub const Language = extern struct {
+    /// The primary language subtag in lowercase, such as `ja` or `yue`,
+    /// with zero bytes past it, and all zero bytes for no language.
+    code: [3]u8 = @splat(0),
+    /// The script subtag in title case, such as `Hant`, or zero bytes.
+    script: [4]u8 = @splat(0),
+    /// The region subtag, two capitals such as `HK` or three digits such as
+    /// `419`, with a zero byte past two, or zero bytes.
+    region: [3]u8 = @splat(0),
+
+    pub const none: Language = .{};
+
+    /// The language of `tag`, a tag of BCP 47 in any case, as an HTML `lang`
+    /// attribute gives one, with `-` or `_` between its subtags, or a POSIX
+    /// locale such as `ja_JP.UTF-8`, whose code set and modifier it passes
+    /// over. A tag whose primary subtag is not two or three letters, as
+    /// `C`, `POSIX`, `x-private` or the empty tag, is none.
+    pub fn of(tag: []const u8) Language {
+        const end = std.mem.findAny(u8, tag, ".@") orelse tag.len;
+        var subtags = std.mem.tokenizeAny(u8, tag[0..end], "-_");
+        const primary = subtags.next() orelse return .none;
+        if (primary.len < 2 or primary.len > 3 or !isAlpha(primary)) return .none;
+        var language: Language = .{};
+        for (primary, 0..) |byte, at| language.code[at] = std.ascii.toLower(byte);
+        var at_extension = true;
+        while (subtags.next()) |subtag| : (at_extension = false) {
+            if (subtag.len == 3 and isAlpha(subtag) and at_extension) continue;
+            if (subtag.len == 4 and isAlpha(subtag) and language.script[0] == 0 and language.region[0] == 0) {
+                for (subtag, &language.script, 0..) |byte, *into, at| into.* = if (at == 0) std.ascii.toUpper(byte) else std.ascii.toLower(byte);
+            } else if (language.region[0] == 0 and ((subtag.len == 2 and isAlpha(subtag)) or (subtag.len == 3 and isDigits(subtag)))) {
+                for (subtag, 0..) |byte, at| language.region[at] = std.ascii.toUpper(byte);
+            } else break;
+        }
+        return language;
+    }
+
+    fn isAlpha(bytes: []const u8) bool {
+        for (bytes) |byte| if (!std.ascii.isAlphabetic(byte)) return false;
+        return true;
+    }
+
+    fn isDigits(bytes: []const u8) bool {
+        for (bytes) |byte| if (!std.ascii.isDigit(byte)) return false;
+        return true;
+    }
+
+    pub fn isNone(language: Language) bool {
+        return language.code[0] == 0;
+    }
+
+    /// The primary language subtag, such as `zh`.
+    pub fn codeSlice(language: *const Language) []const u8 {
+        return std.mem.sliceTo(&language.code, 0);
+    }
+
+    /// The script subtag, or nothing.
+    pub fn scriptSlice(language: *const Language) []const u8 {
+        return std.mem.sliceTo(&language.script, 0);
+    }
+
+    /// The region subtag, or nothing.
+    pub fn regionSlice(language: *const Language) []const u8 {
+        return std.mem.sliceTo(&language.region, 0);
+    }
+
+    /// Writes the tag in its canonical case, such as `zh-Hant-HK`, or
+    /// nothing for no language.
+    pub fn format(language: Language, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try w.writeAll(language.codeSlice());
+        if (language.script[0] != 0) try w.print("-{s}", .{language.scriptSlice()});
+        if (language.region[0] != 0) try w.print("-{s}", .{language.regionSlice()});
+    }
+
+    /// The forms of a Han character that the language writes it in.
+    pub const Han = enum(u3) {
+        japanese,
+        korean,
+        simplified_chinese,
+        traditional_chinese,
+        hong_kong_chinese,
+
+        /// The language that asks for these forms and no others.
+        pub fn language(forms: Han) Language {
+            return switch (forms) {
+                .japanese => .of("ja"),
+                .korean => .of("ko"),
+                .simplified_chinese => .of("zh-Hans"),
+                .traditional_chinese => .of("zh-Hant"),
+                .hong_kong_chinese => .of("zh-HK"),
+            };
+        }
+    };
+
+    /// The forms of Han the language asks for, as HarfBuzz maps its tag to
+    /// an OpenType language system: Japanese for `ja`, Korean for `ko`,
+    /// and for Chinese the forms of its script or else of its region,
+    /// Simplified where neither says otherwise, Traditional for `Hant` and
+    /// `TW`, and those of Hong Kong for `HK`, `MO` and Cantonese. Null for
+    /// a language that writes no Han, which says nothing of its forms.
+    pub fn han(language: Language) ?Han {
+        const code = language.codeSlice();
+        if (std.mem.eql(u8, code, "ja")) return .japanese;
+        if (std.mem.eql(u8, code, "ko")) return .korean;
+        const is_cantonese = std.mem.eql(u8, code, "yue");
+        const chinese = [_][]const u8{ "zh", "cmn", "lzh", "wuu", "hak", "nan", "gan", "hsn" };
+        const is_chinese = for (chinese) |name| {
+            if (std.mem.eql(u8, code, name)) break true;
+        } else false;
+        if (!is_chinese and !is_cantonese) return null;
+        const region = language.regionSlice();
+        const is_hong_kong = std.mem.eql(u8, region, "HK") or std.mem.eql(u8, region, "MO");
+        if (std.mem.eql(u8, language.scriptSlice(), "Hans")) return .simplified_chinese;
+        if (std.mem.eql(u8, language.scriptSlice(), "Hant")) return if (is_hong_kong) .hong_kong_chinese else .traditional_chinese;
+        if (is_hong_kong or is_cantonese) return .hong_kong_chinese;
+        if (std.mem.eql(u8, region, "TW")) return .traditional_chinese;
+        return .simplified_chinese;
+    }
+
+    /// Fills `out` with the languages the environment `environ` says its
+    /// user reads, in the order gettext reads them, and returns what it
+    /// filled: each of `LANGUAGE`, a list split by colons, then the first
+    /// of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set, each once and
+    /// none that is no language, such as `C`. A desktop session hands a
+    /// program its locale this way, so a program gives a window its user's
+    /// languages with `Window.setLanguages(Language.listOf(...))`.
+    pub fn listOf(environ: *const std.process.Environ.Map, out: []Language) []Language {
+        var len: usize = 0;
+        if (environ.get("LANGUAGE")) |list| {
+            var tags = std.mem.tokenizeScalar(u8, list, ':');
+            while (tags.next()) |tag| len = addOnce(out, len, .of(tag));
+        }
+        for ([_][]const u8{ "LC_ALL", "LC_MESSAGES", "LANG" }) |name| {
+            const tag = environ.get(name) orelse continue;
+            if (tag.len == 0) continue;
+            len = addOnce(out, len, .of(tag));
+            break;
+        }
+        return out[0..len];
+    }
+
+    fn addOnce(out: []Language, len: usize, language: Language) usize {
+        if (language.isNone() or len == out.len) return len;
+        for (out[0..len]) |held| if (std.meta.eql(held, language)) return len;
+        out[len] = language;
+        return len + 1;
     }
 };
 
@@ -908,7 +1082,67 @@ test Variant {
     try std.testing.expectEqual(Stretch.ultra_expanded, Stretch.of(400));
     try std.testing.expectEqual(4, @sizeOf(Features));
     // No padding, so that a variant's bytes key it.
-    try std.testing.expectEqual(16, @sizeOf(Variant));
+    try std.testing.expectEqual(32, @sizeOf(Variant));
+    try std.testing.expect(!(Variant{ .language_override = "TRK ".* }).choosesFace());
+    try std.testing.expect((Variant{ .language_override = "TRK ".* }).overridesLanguage());
+    try std.testing.expect((Variant{ .language = .of("ja") }).choosesFace());
+    try std.testing.expect(!(Variant{ .language = .of("ja") }).isNone());
+}
+
+test Language {
+    // Each subtag in its canonical case, from any case and either
+    // separator, and a POSIX locale's code set and modifier passed over.
+    try std.testing.expectEqual(Language{ .code = "zh\x00".*, .script = "Hant".*, .region = "HK\x00".* }, Language.of("ZH_hant-hk"));
+    try std.testing.expectEqual(Language{ .code = "ja\x00".*, .region = "JP\x00".* }, Language.of("ja_JP.UTF-8@cjk"));
+    try std.testing.expectEqual(Language{ .code = "es\x00".*, .region = "419".* }, Language.of("es-419"));
+    try std.testing.expectEqual(Language{ .code = "yue".* }, Language.of("yue"));
+    // An extended language subtag goes, and so does all from a variant on.
+    try std.testing.expectEqual(Language{ .code = "zh\x00".*, .region = "CN\x00".* }, Language.of("zh-cmn-CN-x-private"));
+    try std.testing.expectEqual(Language{ .code = "ca\x00".* }, Language.of("ca-valencia-ES"));
+    for ([_][]const u8{ "", "C", "POSIX", "x-klingon", "i-default", "e2-US", "-" }) |tag| {
+        try std.testing.expect(Language.of(tag).isNone());
+    }
+    var buffer: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("zh-Hant-HK", try std.fmt.bufPrint(&buffer, "{f}", .{Language.of("zh-hant-hk")}));
+    try std.testing.expectEqualStrings("sr-Latn", try std.fmt.bufPrint(&buffer, "{f}", .{Language.of("sr_latn")}));
+    try std.testing.expectEqualStrings("", try std.fmt.bufPrint(&buffer, "{f}", .{Language.none}));
+}
+
+test "Language.han follows HarfBuzz's language systems of Han" {
+    const Han = Language.Han;
+    const cases = [_]struct { []const u8, ?Han }{
+        .{ "ja", .japanese },             .{ "ja-JP", .japanese },
+        .{ "ko-KR", .korean },            .{ "zh", .simplified_chinese },
+        .{ "zh-CN", .simplified_chinese }, .{ "zh-Hans-HK", .simplified_chinese },
+        .{ "zh-SG", .simplified_chinese }, .{ "zh-TW", .traditional_chinese },
+        .{ "zh-Hant", .traditional_chinese }, .{ "cmn-Hant", .traditional_chinese },
+        .{ "zh-Hant-HK", .hong_kong_chinese }, .{ "zh-HK", .hong_kong_chinese },
+        .{ "zh-MO", .hong_kong_chinese }, .{ "yue", .hong_kong_chinese },
+        .{ "en", null },                  .{ "und-Hant", null },
+        .{ "", null },
+    };
+    for (cases) |case| {
+        std.testing.expectEqual(case[1], Language.of(case[0]).han()) catch |err| {
+            std.log.err("Language.of(\"{s}\").han()", .{case[0]});
+            return err;
+        };
+    }
+    for (std.enums.values(Han)) |han| try std.testing.expectEqual(han, han.language().han().?);
+}
+
+test "Language.listOf reads the user's languages as gettext does" {
+    var environ: std.process.Environ.Map = .init(std.testing.allocator);
+    defer environ.deinit();
+    var out: [4]Language = undefined;
+    try std.testing.expectEqual(0, Language.listOf(&environ, &out).len);
+    try environ.put("LANG", "C.UTF-8");
+    try std.testing.expectEqual(0, Language.listOf(&environ, &out).len);
+    try environ.put("LANG", "en_US.UTF-8");
+    try environ.put("LC_MESSAGES", "ja_JP.UTF-8");
+    try environ.put("LANGUAGE", "zh_TW:ja:zh_TW:fr");
+    try std.testing.expectEqualSlices(Language, &.{ .of("zh-TW"), .of("ja"), .of("fr"), .of("ja-JP") }, Language.listOf(&environ, &out));
+    // No more than `out` holds.
+    try std.testing.expectEqualSlices(Language, &.{ .of("zh-TW"), .of("ja") }, Language.listOf(&environ, out[0..2]));
 }
 
 test FeatureList {

@@ -1966,6 +1966,7 @@ pub fn shapeWith(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, p
         },
         .options = options,
         .plan = .of(&primary, options.variant),
+        .language = languageOf(options.variant),
     };
     if (run.plan.position != null and !options.variant.synthesis.no_position and !try stack.hasPosition(line, primary, &run)) {
         run.plan.position = null;
@@ -1998,7 +1999,22 @@ const Run = struct {
     /// The share of `size` the run draws at, in percent, which is under
     /// 100 for a superscript or a subscript the stack makes up.
     percent: u8 = 100,
+    /// The language the run is shaped in, as `languageOf` finds it.
+    language: harfbuzz.Language,
 };
+
+/// The language HarfBuzz shapes a run of `variant` in: the OpenType
+/// language system that `font-language-override` names, as Firefox's
+/// gfxHarfBuzzShaper.cpp and Chromium's harfbuzz_shaper.cc give it, or else
+/// the run's language, or none. HarfBuzz keeps each tag once, so this
+/// allocates only for a tag it never met.
+fn languageOf(variant: *const text.Variant) harfbuzz.Language {
+    if (variant.overridesLanguage()) return .ofSystem(variant.language_override);
+    if (variant.language.isNone()) return .none;
+    var buffer: [16]u8 = undefined;
+    const tag = std.fmt.bufPrint(&buffer, "{f}", .{variant.language}) catch unreachable;
+    return .of(tag);
+}
 
 /// How a run shows the capitals and the position its variant asks for in
 /// the face of its font: by the features the face has, or by glyphs the
@@ -2113,11 +2129,11 @@ fn hasPosition(stack: *Text, line: []const u8, face: Face, run: *const Run) Allo
     face.font.setSize(run.size * shape_units);
     const served: Served = .of(stack.faces.items[@backingInt(run.font)]);
     try stack.collectFeatures(run.options, served, run.plan);
-    try stack.buffer.shapeWith(face.font, line, 0, line.len, run.direction, stack.features.items);
+    try stack.buffer.shapeWith(face.font, line, 0, line.len, run.direction, run.language, stack.features.items);
     var plain = run.plan;
     plain.position = null;
     try stack.collectFeatures(run.options, served, plain);
-    try stack.fallback_buffer.shapeWith(face.font, line, 0, line.len, run.direction, stack.features.items);
+    try stack.fallback_buffer.shapeWith(face.font, line, 0, line.len, run.direction, run.language, stack.features.items);
     const shifted = stack.buffer.glyphs();
     const unshifted = stack.fallback_buffer.glyphs();
     if (shifted.len != unshifted.len) return true;
@@ -2220,7 +2236,7 @@ fn shapeRange(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, s
     var served: Served = .of(stack.faces.items[@backingInt(run.font)]);
     try stack.collectFeatures(run.options, served, run.plan);
     primary.font.setSize(size * shape_units);
-    try stack.buffer.shapeWith(primary.font, line, start, end, run.direction, stack.features.items);
+    try stack.buffer.shapeWith(primary.font, line, start, end, run.direction, run.language, stack.features.items);
     const glyphs = stack.buffer.glyphs();
     const positions = stack.buffer.positions();
     const drawn = try stack.scaledFace(owner, percent);
@@ -2281,7 +2297,7 @@ fn shapeRange(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, s
             try stack.collectFeatures(run.options, served, run.plan);
         }
         face.font.setSize(size * shape_units);
-        try stack.fallback_buffer.shapeWith(face.font, line, from, to, run.direction, stack.features.items);
+        try stack.fallback_buffer.shapeWith(face.font, line, from, to, run.direction, run.language, stack.features.items);
         try pen.append(gpa, out, try stack.scaledFace(id, percent), stack.fallback_buffer.glyphs(), stack.fallback_buffer.positions());
         stack.fallback_runs +%= 1;
         first = glyph_end;
@@ -2366,7 +2382,7 @@ noinline fn placeMembers(
             try stack.collectFeatures(run.options, served, run.plan);
         }
         face.font.setSize(size * shape_units);
-        try stack.fallback_buffer.shapeWith(face.font, line, from, to, run.direction, stack.features.items);
+        try stack.fallback_buffer.shapeWith(face.font, line, from, to, run.direction, run.language, stack.features.items);
         try pen.append(gpa, out, try stack.scaledFace(id, percent), stack.fallback_buffer.glyphs(), stack.fallback_buffer.positions());
         stack.fallback_runs +%= 1;
         first = glyph_end;
@@ -5014,3 +5030,62 @@ const Canvas = struct {
         try file.writeStreamingAll(io, canvas.rgb);
     }
 };
+
+/// Noto Sans CJK JP cut to a few characters, with every region's forms of
+/// Han behind `locl`, as `testdata/fonts/OFL.txt` says.
+const cjk: text.File = .{ .name = "NotoSansCJK-Subset.otf", .bytes = @embedFile("testdata/fonts/NotoSansCJK-Subset.otf") };
+
+/// The glyphs of 直, 骨 and 化 in `cjk`, which differ from one region to
+/// another, as `hb-shape --language=<tag> NotoSansCJK-Subset.otf 直骨化`
+/// prints them: the face's own forms are Japanese.
+const cjk_forms = struct {
+    const japanese = [3]u32{ 23, 28, 17 };
+    const korean = [3]u32{ 23, 28, 36 };
+    const simplified_chinese = [3]u32{ 24, 29, 18 };
+    const traditional_chinese = [3]u32{ 24, 30, 19 };
+    const hong_kong_chinese = [3]u32{ 25, 28, 17 };
+};
+
+/// The glyphs of `line` shaped in `font` with `variant`.
+fn expectGlyphs(stack: *Text, font: FontId, line: []const u8, variant: text.Variant, expected: []const u32) !void {
+    const gpa = testing.allocator;
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shapeWith(gpa, line, font, 16, .left_to_right, .{ .variant = &variant }, &glyphs);
+    var found: [8]u32 = undefined;
+    for (glyphs.items, 0..) |glyph, at| found[at] = glyph.glyph;
+    try testing.expectEqualSlices(u32, expected, found[0..glyphs.items.len]);
+}
+
+test "a run's language reaches the shaper, whose locl picks its region's forms of Han" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false, .files = &.{cjk} });
+    defer stack.deinit();
+    const family: text.Family = .named("Noto Sans CJK JP");
+    _ = try stack.addFamily(family, &.{.{ .name = "Noto Sans CJK JP" }});
+    const font = try stack.matchFont(.{ .family = family });
+    try expectGlyphs(&stack, font, "直骨化", .{}, &cjk_forms.japanese);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("ja") }, &cjk_forms.japanese);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("ko-KR") }, &cjk_forms.korean);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-Hans") }, &cjk_forms.simplified_chinese);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-CN") }, &cjk_forms.simplified_chinese);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-Hant") }, &cjk_forms.traditional_chinese);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-TW") }, &cjk_forms.traditional_chinese);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-HK") }, &cjk_forms.hong_kong_chinese);
+    // A language of no region of Han leaves the face's own forms.
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("en") }, &cjk_forms.japanese);
+}
+
+test "font-language-override shapes in the language system it names, over the language" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false, .files = &.{cjk} });
+    defer stack.deinit();
+    const family: text.Family = .named("Noto Sans CJK JP");
+    _ = try stack.addFamily(family, &.{.{ .name = "Noto Sans CJK JP" }});
+    const font = try stack.matchFont(.{ .family = family });
+    try expectGlyphs(&stack, font, "直骨化", .{ .language_override = "KOR ".* }, &cjk_forms.korean);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("ja"), .language_override = "ZHT ".* }, &cjk_forms.traditional_chinese);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-Hant"), .language_override = "ZHH ".* }, &cjk_forms.hong_kong_chinese);
+    // A system the face has no forms for leaves its own.
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-Hant"), .language_override = "TRK ".* }, &cjk_forms.japanese);
+}

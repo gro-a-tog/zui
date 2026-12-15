@@ -197,6 +197,36 @@ pub const Feature = extern struct {
     }
 };
 
+/// A language as HarfBuzz holds one, which chooses the OpenType language
+/// system a font's features are looked up in, as `locl` reads it to pick
+/// the forms a language writes its characters in. HarfBuzz interns each
+/// language once for the life of the process, so two of one tag are one
+/// pointer and making one again allocates nothing.
+pub const Language = struct {
+    handle: c.hb_language_t,
+
+    /// No language, for which shaping takes the one HarfBuzz guesses.
+    pub const none: Language = .{ .handle = null };
+
+    /// The language of `tag`, a tag of BCP 47 such as `zh-Hant-HK`. HarfBuzz
+    /// maps it to a language system as it shapes.
+    pub fn of(code: []const u8) Language {
+        if (code.len == 0) return .none;
+        return .{ .handle = c.hb_language_from_string(code.ptr, @intCast(code.len)) };
+    }
+
+    /// A language that stands for the OpenType language system `system`
+    /// itself, such as `TRK `, as css-fonts-4's `font-language-override`
+    /// names one, by `hb_ot_tag_to_language`.
+    pub fn ofSystem(system: [4]u8) Language {
+        return .{ .handle = c.hb_ot_tag_to_language(std.mem.readInt(u32, &system, .big)) };
+    }
+
+    pub fn isNone(language: Language) bool {
+        return language.handle == null;
+    }
+};
+
 /// The way a line runs.
 pub const Direction = enum {
     left_to_right,
@@ -264,15 +294,16 @@ pub const Buffer = struct {
     /// Shapes `line[start..end]` with `font` at its size, replacing what
     /// the buffer held. The rest of `line` is context, and clusters are
     /// byte offsets into `line`. HarfBuzz guesses the script from the text,
-    /// and the direction too when `forced` is null. Bytes that are not
-    /// UTF-8 shape as the replacement character.
+    /// the direction too when `forced` is null, and the language from the
+    /// process's locale. Bytes that are not UTF-8 shape as the replacement
+    /// character.
     pub fn shape(buffer: Buffer, font: Font, line: []const u8, start: usize, end: usize, forced: ?Direction) error{OutOfMemory}!void {
-        return buffer.shapeWith(font, line, start, end, forced, &.{});
+        return buffer.shapeWith(font, line, start, end, forced, .none, &.{});
     }
 
-    /// Shapes as `shape` does, with each of `features` turned on or off
-    /// over the font's own.
-    pub fn shapeWith(buffer: Buffer, font: Font, line: []const u8, start: usize, end: usize, forced: ?Direction, features: []const Feature) error{OutOfMemory}!void {
+    /// Shapes as `shape` does, in `language` unless it is none, with each of
+    /// `features` turned on or off over the font's own.
+    pub fn shapeWith(buffer: Buffer, font: Font, line: []const u8, start: usize, end: usize, forced: ?Direction, language: Language, features: []const Feature) error{OutOfMemory}!void {
         std.lang.assert(start <= end);
         std.lang.assert(end <= line.len);
         c.hb_buffer_clear_contents(buffer.handle);
@@ -281,6 +312,8 @@ pub const Buffer = struct {
             .left_to_right => c.HB_DIRECTION_LTR,
             .right_to_left => c.HB_DIRECTION_RTL,
         });
+        // Set before the guess, which takes a language only where none is.
+        if (language.handle != null) c.hb_buffer_set_language(buffer.handle, language.handle);
         c.hb_buffer_guess_segment_properties(buffer.handle);
         const settings: [*c]const c.hb_feature_t = if (features.len == 0) null else @ptrCast(features.ptr);
         c.hb_shape(font.handle, buffer.handle, settings, @intCast(features.len));

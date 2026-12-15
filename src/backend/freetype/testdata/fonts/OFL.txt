@@ -13,6 +13,17 @@ of google/woff2:
 
 Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)
 
+NotoSansCJK-Subset.otf is face 0, Noto Sans CJK JP Regular 2.001, of
+NotoSansCJK-Regular.ttc, cut with hb-subset to the characters the tests
+of a text's language show, its layout features and so every region's
+`locl` forms kept:
+
+    hb-subset --face-index=0 --text=" 直骨角化次今令こんにちは한、。，" \
+      --layout-features='*' --no-hinting \
+      --output-file=NotoSansCJK-Subset.otf NotoSansCJK-Regular.ttc
+
+Copyright 2014-2019 Adobe (http://www.adobe.com/)
+
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
 -----
 
