@@ -1468,8 +1468,7 @@ fn buildParagraph(
         u = end;
     }
     try builder.finish(own_gpa);
-    if (shaped.has_emergency) wrap.markEmergency(paragraphs.opportunities.items, shaped.glyphs.items, shaped.breaks.items);
-    if (shaped.has_patterns) shaped.has_patterns = wrap.markHyphenated(paragraphs.opportunities.items, shaped.glyphs.items, shaped.breaks.items);
+    if (!shaped.tailored.isNone()) markBreaks(paragraphs.opportunities.items, shaped);
     if (firsts) |given| typographic.forceLineEnd(shaped, typographic.lineEnd(kept, given));
     shaped.boxes.items[0].end = @intCast(shaped.glyphs.items.len);
     shaped.boxes.items[0].end_x = builder.pen;
@@ -1623,8 +1622,7 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
     const shaped = &paragraphs.kept.items[p].shaped;
     const payloads = tape.nodes.items(.payload);
     const kinds = tape.nodes.items(.kind);
-    shaped.has_emergency = false;
-    shaped.has_patterns = false;
+    shaped.tailored = .none;
     // A line shows a hyphen as the paragraph's anchor says, so a
     // paragraph whose anchor shows none breaks no word by the patterns.
     const anchor = tape.texts.items[declared.anchor].spacing;
@@ -1643,7 +1641,7 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
         const rules = wrapping.rules();
         if (rules != line_break.Rules{}) {
             try line_break.tailor(own_gpa, shaped.text.items, unit.text_start, unit.text_end, rules, &paragraphs.opportunities, 0);
-            if (rules.emergency != .none) shaped.has_emergency = true;
+            if (rules.emergency != .none) shaped.tailored.emergency = true;
         }
         const hyphenation = spacing.Device.hyphenationOf(value);
         if (!shows_hyphen or hyphenation.language == .none or rules.is_nowrap) continue;
@@ -1656,6 +1654,15 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
         words.end = unit.text_end;
     }
     try words.hyphenate(paragraphs, shaped);
+}
+
+/// Marks on the breaks of `shaped` the places among `opportunities` that
+/// the wrapping of its runs marked, as `shaped.tailored` says, and keeps in
+/// it whether any break is one by the patterns. Out of line, as most
+/// paragraphs mark none.
+noinline fn markBreaks(opportunities: []const line_break.Break, shaped: *inline_layout.Shaped) void {
+    if (shaped.tailored.emergency) wrap.markEmergency(opportunities, shaped.glyphs.items, shaped.breaks.items);
+    if (shaped.tailored.patterns) shaped.tailored.patterns = wrap.markHyphenated(opportunities, shaped.glyphs.items, shaped.breaks.items);
 }
 
 /// A stretch of a paragraph's text whose runs break their words by the
@@ -1671,7 +1678,7 @@ const Words = struct {
     /// there are any.
     fn hyphenate(words: Words, paragraphs: *inline_layout.Scratch, shaped: *inline_layout.Shaped) Allocator.Error!void {
         if (words.language == .none or words.end == words.start) return;
-        if (try line_break.hyphenate(paragraphs.gpa, shaped.text.items, words.start, words.end, words.language, words.limits, &paragraphs.opportunities, 0)) shaped.has_patterns = true;
+        if (try line_break.hyphenate(paragraphs.gpa, shaped.text.items, words.start, words.end, words.language, words.limits, &paragraphs.opportunities, 0)) shaped.tailored.patterns = true;
     }
 };
 
@@ -1693,7 +1700,7 @@ noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, parag
     if (wrapping.overflow == .ellipsis or wrapping.clamp.has_ellipsis) {
         kept.marks.ellipsis = try markGlyphs(system, gpa, anchor.font, px, "\u{2026}", "...");
     }
-    if (wrapping.hyphens.showsHyphen() and (kept.shaped.has_patterns or std.mem.find(u8, kept.shaped.text.items, "\u{ad}") != null)) {
+    if (wrapping.hyphens.showsHyphen() and (kept.shaped.tailored.patterns or std.mem.find(u8, kept.shaped.text.items, "\u{ad}") != null)) {
         kept.marks.hyphen = if (value.hyphenation.character.slice()) |string|
             (if (string.len == 0) .fromGlyphs(&.{}) else try markGlyphs(system, gpa, anchor.font, px, string, string))
         else
@@ -1881,7 +1888,7 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     kept.lines.trim = clamped.trim;
     if (anchor_spacing != .none) {
         setStyled(kept, tape.spacings.?.get(anchor_spacing), scale);
-    } else if (kept.shaped.has_emergency) {
+    } else if (kept.shaped.tailored.emergency) {
         // A run inside may still ask for breaks inside a word.
         kept.lines.indent = .{};
         kept.lines.wrapping = .{ .overflow_wrap = .anywhere };
@@ -1941,8 +1948,9 @@ fn placeInside(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, li
 fn setStyled(kept: *inline_layout.Kept, value: style_text_spacing.TextSpacing, scale: f32) void {
     kept.lines.indent = indentOf(value.text_indent, scale);
     var wrapping = value.wrapping;
-    if (kept.shaped.has_emergency and wrapping.rules().emergency == .none) wrapping.overflow_wrap = .anywhere;
+    if (kept.shaped.tailored.emergency and wrapping.rules().emergency == .none) wrapping.overflow_wrap = .anywhere;
     kept.lines.wrapping = wrapping;
+    kept.lines.has_patterns = kept.shaped.tailored.patterns;
     kept.lines.hyphen_width = if (kept.marks.hyphen) |hyphen| hyphen.width else 0;
     kept.lines.ellipsis_width = if (kept.marks.ellipsis) |ellipsis| ellipsis.width else 0;
     kept.lines.is_rare = !kept.lines.indent.isZero() or !wrapping.isNone() or kept.shaped.fallbacks.items.len != 0 or !kept.lines.trim.isNone();

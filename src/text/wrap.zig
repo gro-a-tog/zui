@@ -31,13 +31,23 @@ pub const Break = struct {
     /// Whether a row must end here. The last break of a line is the end of
     /// the text, which is mandatory.
     mandatory: bool,
-    /// Whether a row may end here only when the word around it does not
-    /// fit a row alone, as `line_break.Break.is_emergency` says.
-    is_emergency: bool = false,
-    /// Whether the patterns of the text's language put the break inside a
-    /// word, as `line_break.Break.is_hyphen` says, so that a row that ends
-    /// here shows a hyphen.
-    is_hyphen: bool = false,
+    /// When a row may end here besides where it must. One field and not
+    /// two flags, so that `place` writes a break's two bytes of flags with
+    /// one store, as it did before the patterns.
+    kind: Kind = .soft,
+
+    pub const Kind = enum {
+        /// A soft wrap opportunity, or the end of the text.
+        soft,
+        /// A row may end here only when the word around it does not fit
+        /// a row alone, as `line_break.Break.is_emergency` says.
+        emergency,
+        /// The patterns of the text's language put the break inside a
+        /// word, as `line_break.Break.is_hyphen` says, or a soft hyphen
+        /// stands before it in a text that shows one, so that a row that
+        /// ends here shows a hyphen.
+        hyphen,
+    };
 };
 
 /// A run of glyphs drawn on one baseline.
@@ -147,7 +157,7 @@ pub fn truncate(
 }
 
 /// Ends each row of `cut_rows` but the last that a soft hyphen ends, or a
-/// break that `is_hyphen` marks, in a hyphen `hyphen_width` wide, which
+/// break of the kind `hyphen`, in a hyphen `hyphen_width` wide, which
 /// takes room at its end, as css-text-3 §5.4 shows one where a line breaks
 /// at a soft hyphen or where `hyphens: auto` breaks a word. `bytes`,
 /// `glyphs` and `breaks` are the line's.
@@ -156,7 +166,7 @@ pub fn markHyphens(bytes: []const u8, glyphs: []const text.ShapedGlyph, breaks: 
         if (row.end >= glyphs.len) continue;
         if (!std.mem.endsWith(u8, bytes[0..glyphs[row.end].cluster], soft_hyphen)) {
             const at = std.sort.binarySearch(Break, breaks, row.end, orderGlyph) orelse continue;
-            if (!breaks[at].is_hyphen) continue;
+            if (breaks[at].kind != .hyphen) continue;
         }
         row.hyphen = true;
         row.width += hyphen_width;
@@ -241,13 +251,13 @@ pub fn rows(breaks: []const Break, limit: f32, out: []Row) []Row {
 /// asks, which the line keeps beside its breaks since it shaped them by the
 /// same wrapping.
 pub const Breaking = struct {
-    /// Which breaks that `is_emergency` marks a row may end at, as
+    /// Which breaks of the kind `emergency` a row may end at, as
     /// `overflow-wrap` asks: none, all, or all but where the width is 0,
     /// which is how layout asks for the min-content width.
     emergency: line_break.Emergency = .none,
     /// How rows choose among the breaks, as `text-wrap-style` asks.
     style: wrapping.Style = .auto,
-    /// Whether the line holds a break that `is_hyphen` marks. Such a line
+    /// Whether the line holds a break of the kind `hyphen`. Such a line
     /// has the style `stable` where its wrapping asks for `auto`, which
     /// cuts the same rows, so that `cutRows` tells it from a plain line by
     /// the test it makes of every line.
@@ -263,9 +273,9 @@ pub const Breaking = struct {
 };
 
 /// Cuts a line into rows as `rows` does, as `breaking` asks: at the breaks
-/// that `is_emergency` marks where a word does not fit a row alone and it
+/// of the kind `emergency` where a word does not fit a row alone and it
 /// takes them, and with the breaks chosen as its `style` asks. A row ends
-/// at a break that `is_hyphen` marks only where a hyphen `hyphen_width`
+/// at a break of the kind `hyphen` only where a hyphen `hyphen_width`
 /// wide fits after it, unless the row has nowhere else to end. A line that
 /// asks none of them cuts as `rows` does.
 ///
@@ -304,8 +314,8 @@ fn greedyRows(breaks: []const Break, limit: f32, uses_emergency: bool, hyphen_wi
     var i: usize = 0;
     while (i < breaks.len) : (i += 1) {
         const b = breaks[i];
-        if (b.is_emergency and !uses_emergency) continue;
-        const mark: f32 = if (b.is_hyphen) hyphen_width else 0;
+        if (b.kind == .emergency and !uses_emergency) continue;
+        const mark: f32 = if (b.kind == .hyphen) hyphen_width else 0;
         if (b.content_end + mark - x > limit + tolerance) {
             if (candidate orelse emergency) |at| {
                 // The content after a break by the patterns may fit where
@@ -331,7 +341,7 @@ fn greedyRows(breaks: []const Break, limit: f32, uses_emergency: bool, hyphen_wi
             x = b.x;
             candidate = null;
             emergency = null;
-        } else if (b.is_emergency) {
+        } else if (b.kind == .emergency) {
             emergency = i;
         } else {
             candidate = i;
@@ -371,7 +381,7 @@ fn prettyRows(breaks: []const Break, limit: f32, cut_rows: []Row) []Row {
     if (breaks[start].mandatory) return cut_rows;
     for (breaks[start + 1 ..]) |b| {
         if (b.glyph >= last.end) break;
-        if (!b.mandatory and !b.is_emergency and !b.is_hyphen) return cut_rows;
+        if (!b.mandatory and b.kind == .soft) return cut_rows;
     }
     var at = start;
     const end_break = std.sort.binarySearch(Break, breaks, last.end, orderGlyph) orelse return cut_rows;
@@ -379,7 +389,7 @@ fn prettyRows(breaks: []const Break, limit: f32, cut_rows: []Row) []Row {
         at -= 1;
         const b = breaks[at];
         if (b.glyph <= before.first or b.mandatory) return cut_rows;
-        if (b.is_emergency or b.is_hyphen) continue;
+        if (b.kind != .soft) continue;
         const end = breaks[end_break];
         if (end.content_end - b.x > limit + tolerance) return cut_rows;
         before.* = .{ .first = before.first, .end = b.glyph, .x = before.x, .width = @max(0, b.content_end - before.x) };
@@ -509,7 +519,7 @@ pub fn markEmergency(opportunities: []const line_break.Break, glyphs: []const te
         if (b.mandatory or b.glyph >= glyphs.len) continue;
         const cluster = glyphs[b.glyph].cluster;
         while (next < opportunities.len and opportunities[next].offset < cluster) next += 1;
-        if (next < opportunities.len and opportunities[next].offset == cluster) b.is_emergency = opportunities[next].is_emergency;
+        if (next < opportunities.len and opportunities[next].offset == cluster and opportunities[next].is_emergency) b.kind = .emergency;
     }
 }
 
@@ -525,7 +535,7 @@ pub fn markHyphenated(opportunities: []const line_break.Break, glyphs: []const t
         const cluster = glyphs[b.glyph].cluster;
         while (next < opportunities.len and opportunities[next].offset < cluster) next += 1;
         if (next < opportunities.len and opportunities[next].offset == cluster and opportunities[next].is_hyphen) {
-            b.is_hyphen = true;
+            b.kind = .hyphen;
             has_any = true;
         }
     }
@@ -540,9 +550,9 @@ pub fn markHyphenated(opportunities: []const line_break.Break, glyphs: []const t
 pub fn markSoftHyphens(bytes: []const u8, glyphs: []const text.ShapedGlyph, breaks: []Break) bool {
     var has_any = false;
     for (breaks) |*b| {
-        if (b.mandatory or b.is_emergency or b.glyph >= glyphs.len) continue;
+        if (b.mandatory or b.kind == .emergency or b.glyph >= glyphs.len) continue;
         if (!std.mem.endsWith(u8, bytes[0..glyphs[b.glyph].cluster], soft_hyphen)) continue;
-        b.is_hyphen = true;
+        b.kind = .hyphen;
         has_any = true;
     }
     return has_any;
@@ -596,7 +606,7 @@ test cutRows {
     // "aaa bbbbbb" with glyphs 8 wide: a row may start at "bbbbbb", and
     // between its letters where it fits no row alone.
     var breaks = comptime testBreaks(8, &.{ .{ 4, 1 }, .{ 5, 0 }, .{ 6, 0 }, .{ 7, 0 }, .{ 8, 0 }, .{ 9, 0 } }, 10);
-    for (breaks[1..6]) |*b| b.is_emergency = true;
+    for (breaks[1..6]) |*b| b.kind = .emergency;
     var buffer: [10]Row = undefined;
     // The word fits a row of six alone, so it takes no break inside it.
     try std.testing.expectEqualSlices(Row, &.{
@@ -615,8 +625,8 @@ test "a row ends at a break by the patterns where its hyphen fits" {
     // "aaa bbbbbb" with glyphs 8 wide: a row may start at "bbbbbb", and the
     // patterns break the word as "bb-bb-bb".
     var breaks = comptime testBreaks(8, &.{ .{ 4, 1 }, .{ 6, 0 }, .{ 8, 0 } }, 10);
-    breaks[1].is_hyphen = true;
-    breaks[2].is_hyphen = true;
+    breaks[1].kind = .hyphen;
+    breaks[2].kind = .hyphen;
     const breaking = (Breaking{}).withPatterns();
     var buffer: [4]Row = undefined;
     // Eight glyphs hold "aaa bbbb", but not the hyphen after it, so the
@@ -650,7 +660,7 @@ test "a row ends at a break by the patterns where its hyphen fits" {
     try std.testing.expectEqual(24, narrowest[1].width);
     // A plain line cuts as ever, whatever the hyphen's width.
     var plain = breaks;
-    for (&plain) |*b| b.is_hyphen = false;
+    for (&plain) |*b| b.kind = .soft;
     try std.testing.expectEqualSlices(Row, &.{
         .{ .first = 0, .end = 8, .x = 0, .width = 64 },
         .{ .first = 8, .end = 10, .x = 64, .width = 16 },
@@ -666,7 +676,7 @@ test markHyphenated {
     for (&glyphs, 0..) |*glyph, index| glyph.cluster = @intCast(index);
     var breaks = comptime testBreaks(8, &.{ .{ 4, 1 }, .{ 6, 0 } }, 10);
     try std.testing.expect(markHyphenated(&opportunities, &glyphs, &breaks));
-    try std.testing.expectEqualSlices(bool, &.{ false, true, false }, &.{ breaks[0].is_hyphen, breaks[1].is_hyphen, breaks[2].is_hyphen });
+    try std.testing.expectEqualSlices(Break.Kind, &.{ .soft, .hyphen, .soft }, &.{ breaks[0].kind, breaks[1].kind, breaks[2].kind });
     try std.testing.expect(!markHyphenated(opportunities[0..1], &glyphs, breaks[0..1]));
 }
 
@@ -678,9 +688,9 @@ test markSoftHyphens {
     for (&glyphs, [_]u32{ 0, 1, 2, 4, 5, 6, 7, 8 }) |*glyph, cluster| glyph.cluster = cluster;
     var breaks = comptime testBreaks(8, &.{ .{ 3, 0 }, .{ 6, 1 } }, 8);
     try std.testing.expect(markSoftHyphens(bytes, &glyphs, &breaks));
-    try std.testing.expectEqualSlices(bool, &.{ true, false, false }, &.{ breaks[0].is_hyphen, breaks[1].is_hyphen, breaks[2].is_hyphen });
+    try std.testing.expectEqualSlices(Break.Kind, &.{ .hyphen, .soft, .soft }, &.{ breaks[0].kind, breaks[1].kind, breaks[2].kind });
     // A break that `overflow-wrap` makes after a soft hyphen stays one.
-    breaks[0] = .{ .glyph = 3, .x = 24, .content_end = 24, .mandatory = false, .is_emergency = true };
+    breaks[0] = .{ .glyph = 3, .x = 24, .content_end = 24, .mandatory = false, .kind = .emergency };
     try std.testing.expect(!markSoftHyphens(bytes, &glyphs, &breaks));
 }
 
