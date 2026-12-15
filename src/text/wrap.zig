@@ -147,8 +147,11 @@ pub const Ellipsis = struct {
 
     /// Where a row shows an ellipsis in place of the glyphs it leaves out,
     /// in the order the row reads, so that the start of a row that reads
-    /// right to left is at its right.
-    pub const Place = enum(u8) {
+    /// right to left is at its right. Two bits, as `std.lang.SymbolVisibility`
+    /// is, so that `Cut` compares in one masked comparison of its flags, as
+    /// it did when the ellipsis was a bool: as a byte, the comparison of a
+    /// line's rule took six more instructions on the path of every text.
+    pub const Place = enum(u2) {
         none,
         /// After the start of the row, as css-overflow-3's `ellipsis` puts
         /// it at a line's end edge.
