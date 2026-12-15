@@ -37,6 +37,10 @@ pub fn import(b: *std.Build, zui: *std.Build.Module) void {
         .optimize = zui.optimize orelse .debug,
         .languages = languages,
     }) catch return;
+    // hyphenz builds the program that compiles the patterns in the safe
+    // mode, and Zig's own code generator builds it, as it builds every
+    // program of the safe mode (build/wpt.zig says why).
+    hyphenz.artifact("hyphenz-compile").use_llvm = false;
     zui.addImport("hyphenz", hyphenz.module("hyphenz"));
 }
 
