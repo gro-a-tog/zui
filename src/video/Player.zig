@@ -2227,10 +2227,13 @@ test "a player whose sound daemon goes away plays on in silence, and tries the s
     sound.noteHeard(io, taken.serial, taken.place, at(10));
     _ = player.step(at(20));
     try testing.expectEqual(.flowing, player.flow);
+    // A step that found no picture queued has the decoder wake the window
+    // when it queues the next, which it has done once the queue is full.
+    // What the decoder posted for its pictures is not the sound's.
+    player.waitQueued(queue_len);
     _ = drained(&queue, &tokens);
 
     player.output.?.is_lost = true;
-    player.waitQueued(queue_len);
     try testing.expect(player.step(at(50)));
     try testing.expectEqual(null, player.output);
     try testing.expectEqual(error.ConnectionLost, player.soundFailed().?);
