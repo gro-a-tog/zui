@@ -1046,6 +1046,55 @@ test "the last row kept ends in an ellipsis when rows were dropped" {
     for (all) |row| try std.testing.expectEqual(.none, row.ellipsis);
 }
 
+test "a row keeps its end, or its start and its end, around the ellipsis" {
+    const gpa = std.testing.allocator;
+    var buffer: [4]Row = undefined;
+    const start: Cut = .{ .wrap = false, .ellipsis = .start };
+    const middle: Cut = .{ .wrap = false, .ellipsis = .middle };
+
+    // Nine glyphs from the end leave room for the ellipsis in ten, and the
+    // row keeps its first and its last glyph.
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 14, .x = 0, .width = 80, .ellipsis = .start, .kept = .{ .after = 9 } },
+    }, try testTruncate(gpa, "aaaa bbbb cccc", 80, start, &buffer));
+    // The blank after the ellipsis is left out, whether it fits or not.
+    for ([_]f32{ 40, 44, 48 }) |limit| {
+        try std.testing.expectEqualSlices(Row, &.{
+            .{ .first = 0, .end = 14, .x = 0, .width = 40, .ellipsis = .start, .kept = .{ .after = 4 } },
+        }, try testTruncate(gpa, "aaaa bbbb cccc", limit, start, &buffer));
+    }
+    // With no room for a glyph the ellipsis stands alone.
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 4, .x = 0, .width = 8, .ellipsis = .start },
+    }, try testTruncate(gpa, "aaaa", 4, start, &buffer));
+
+    // The middle gives each side half the room: three and three of ten.
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 10, .x = 0, .width = 56, .ellipsis = .middle, .kept = .{ .before = 3, .after = 3 } },
+    }, try testTruncate(gpa, "abcdefghij", 56, middle, &buffer));
+    // A half that holds no whole glyph leaves its rest to the end.
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 10, .x = 0, .width = 48, .ellipsis = .middle, .kept = .{ .before = 2, .after = 3 } },
+    }, try testTruncate(gpa, "abcdefghij", 52, middle, &buffer));
+    // The blanks beside the ellipsis are left out on both sides.
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 14, .x = 0, .width = 72, .ellipsis = .middle, .kept = .{ .before = 4, .after = 4 } },
+    }, try testTruncate(gpa, "aaaa bbbb cccc", 80, middle, &buffer));
+
+    // A row that fits is left alone on every side.
+    for ([_]Cut{ start, middle }) |cut| {
+        try std.testing.expectEqualSlices(Row, &.{
+            .{ .first = 0, .end = 4, .x = 0, .width = 32 },
+        }, try testTruncate(gpa, "aaaa", 32, cut, &buffer));
+    }
+
+    // Rows past the most kept are dropped from the end, and the last kept
+    // ends in an ellipsis at its end, since what was dropped follows it.
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 4, .x = 0, .width = 40, .ellipsis = .end },
+    }, try testTruncate(gpa, "aaaa bbbb", 40, .{ .max_rows = 1, .ellipsis = .middle }, &buffer));
+}
+
 test "a cluster is kept whole or not at all" {
     // "ae" with a mark that shapes onto the "e", then "b". The mark is in
     // the "e"'s cluster and reaches past it. The "e" alone would fit before
@@ -1060,4 +1109,15 @@ test "a cluster is kept whole or not at all" {
     try std.testing.expectEqualSlices(Row, &.{
         .{ .first = 0, .end = 1, .x = 0, .width = 16, .ellipsis = .end },
     }, truncate("ae\u{301}b", &glyphs, &row, 28, .{ .wrap = false, .ellipsis = .end }, 8));
+
+    // So at the start and in the middle: "b" alone after the ellipsis,
+    // and "a" and "b" around it.
+    row[0] = .{ .first = 0, .end = 4, .x = 0, .width = 32 };
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 4, .x = 0, .width = 16, .ellipsis = .start, .kept = .{ .after = 1 } },
+    }, truncate("ae\u{301}b", &glyphs, &row, 28, .{ .wrap = false, .ellipsis = .start }, 8));
+    row[0] = .{ .first = 0, .end = 4, .x = 0, .width = 32 };
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 4, .x = 0, .width = 24, .ellipsis = .middle, .kept = .{ .before = 1, .after = 1 } },
+    }, truncate("ae\u{301}b", &glyphs, &row, 28, .{ .wrap = false, .ellipsis = .middle }, 8));
 }

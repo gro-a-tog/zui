@@ -1425,6 +1425,46 @@ test "a paragraph that reads right to left wraps on its logical text, and each r
     try expectLefts(&.{ 16, 8, 0, 16 }, out.items);
 }
 
+test "an ellipsis at the start or in the middle stands where the row reads it, in either direction" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+    const start: wrap.Cut = .{ .wrap = false, .ellipsis = .start };
+    const middle: wrap.Cut = .{ .wrap = false, .ellipsis = .middle };
+
+    // Ten letters 8 wide in 56. The glyphs come first, in the order of the
+    // text, and then the ellipsis: "…efghij", and "abc…hij".
+    const latin = try system.line(gpa, .none, "abcdefghij", .{}, 16, null, .{});
+    try system.shapeEllipsis(gpa, latin);
+    try std.testing.expectEqual(geometry.Size{ .w = 56, .h = 16 }, system.measure(latin, 56, start));
+    try system.emit(gpa, latin, .{ .color = red, .width = 56, .cut = start }, &target, &out);
+    try expectLefts(&.{ 8, 16, 24, 32, 40, 48, 0 }, out.items);
+    out.clearRetainingCapacity();
+    try system.emit(gpa, latin, .{ .color = red, .width = 56, .cut = middle }, &target, &out);
+    try expectLefts(&.{ 0, 8, 16, 32, 40, 48, 24 }, out.items);
+
+    // Six Hebrew letters in 40. The start of a row that reads right to
+    // left is at its right, so the end it keeps stands at the left with
+    // the ellipsis right of it, and in the middle the start it keeps
+    // stands right of the ellipsis.
+    const hebrew = try system.line(gpa, .none, "\u{5d0}\u{5d1}\u{5d2}\u{5d3}\u{5d4}\u{5d5}", .{}, 16, null, rtl);
+    try system.shapeEllipsis(gpa, hebrew);
+    out.clearRetainingCapacity();
+    try system.emit(gpa, hebrew, .{ .color = red, .width = 40, .cut = start }, &target, &out);
+    try expectLefts(&.{ 24, 16, 8, 0, 32 }, out.items);
+    out.clearRetainingCapacity();
+    try system.emit(gpa, hebrew, .{ .color = red, .width = 40, .cut = middle }, &target, &out);
+    try expectLefts(&.{ 32, 24, 8, 0, 16 }, out.items);
+    // At its end, as before, the ellipsis stands at the left.
+    out.clearRetainingCapacity();
+    try system.emit(gpa, hebrew, .{ .color = red, .width = 40, .cut = .{ .wrap = false, .ellipsis = .end } }, &target, &out);
+    try expectLefts(&.{ 32, 24, 16, 8, 0 }, out.items);
+}
+
 test "a number in right-to-left text keeps its digits in order" {
     const gpa = std.testing.allocator;
     var system: TestSystem = try .init(gpa, std.testing.io, .{});
