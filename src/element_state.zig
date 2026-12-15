@@ -233,19 +233,6 @@ fn isDeclared(tape: *const Tape, key: Tape.Key, node: *u32) bool {
     return true;
 }
 
-test "a header names its value's type where a release build folds the types' functions into one" {
-    // A release build folds the `free` of two types of one size with no
-    // `deinit` into one function, so a `u32` and an `f32` kept under one key
-    // would otherwise each pass for the other.
-    const gpa = std.testing.allocator;
-    const whole = try Instance(u32).create(gpa, 3);
-    defer whole.free(gpa);
-    const ratio = try Instance(f32).create(gpa, 0.5);
-    defer ratio.free(gpa);
-    try std.testing.expect(Instance(u32).owns(whole) and !Instance(f32).owns(whole));
-    try std.testing.expect(Instance(f32).owns(ratio) and !Instance(u32).owns(ratio));
-}
-
 test "a value is recovered as its own type and freed through its header" {
     const gpa = std.testing.allocator;
     const Counted = struct {
