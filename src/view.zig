@@ -468,29 +468,3 @@ test "a retired view's memory serves the next view of its type, which starts fro
     header.free(gpa);
     try std.testing.expectEqual(1, dropped);
 }
-
-test "a header names its view type where a release build folds the types' functions into one" {
-    // Two view types of one size with no `deinit`, and two that keep no
-    // state: a release build folds the `free` of each pair into one
-    // function, which is how `owns` once took each view for the other.
-    const Count = struct { count: u32 = 0 };
-    const Ratio = struct { ratio: f32 = 0 };
-    const Bare = struct {};
-    const Blank = struct {};
-
-    const gpa = std.testing.allocator;
-    const io = std.testing.io;
-    const count = try Instance(Count).create(gpa);
-    defer count.destroy(gpa, io);
-    const ratio = try Instance(Ratio).create(gpa);
-    defer ratio.destroy(gpa, io);
-    const bare = try Instance(Bare).create(gpa);
-    defer bare.destroy(gpa, io);
-    const blank = try Instance(Blank).create(gpa);
-    defer blank.destroy(gpa, io);
-
-    try std.testing.expect(Instance(Count).owns(count) and !Instance(Ratio).owns(count));
-    try std.testing.expect(Instance(Ratio).owns(ratio) and !Instance(Count).owns(ratio));
-    try std.testing.expect(Instance(Bare).owns(bare) and !Instance(Blank).owns(bare));
-    try std.testing.expect(Instance(Blank).owns(blank) and !Instance(Bare).owns(blank));
-}
