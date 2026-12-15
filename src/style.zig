@@ -78,7 +78,9 @@ pub const Sizing = union(enum) {
     /// sizes with one test of their tags together.
     pub const Kind = std.meta.Tag(Sizing);
     comptime {
-        std.lang.assert(@backingInt(Kind.min_content) == 4 and @backingInt(Kind.max_content) == 5 and @backingInt(Kind.fit_content) == 6);
+        std.lang.assert(@backingInt(Kind.min_content) == 4);
+        std.lang.assert(@backingInt(Kind.max_content) == 5);
+        std.lang.assert(@backingInt(Kind.fit_content) == 6);
     }
     /// CSS's `fit-content` with no limit of its own.
     pub const fit_content_stretch: Sizing = .{ .fit_content = .{ .px = std.math.inf(f32) } };

@@ -36,10 +36,14 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(&@import("build/tests.zig").run(b, type_tag_tests).step);
 
-    // The linters are a package of their own, in lint/, and run as a child
-    // build. This build never compiles their build scripts, so a linter that
-    // lags Zig master fails `zig build lint` and nothing else.
-    const lint = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "lint", "--" });
+    // The linter is a package of its own, in lint/, and runs as a child
+    // build. This build never compiles its build script, so a linter that
+    // lags Zig master fails `zig build lint` and nothing else. The child
+    // prints its errors in the minimal style of `lib/compiler/Maker.zig`,
+    // which leaves out the command that failed: zlinter's names every Zig
+    // file of the repository, about 30 KB on one line, and buried the
+    // findings above it, past the last 40 lines that capture.sh prints.
+    const lint = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "lint", "--error-style", "minimal", "--" });
     lint.setCwd(b.path("lint"));
     lint.addPassthruArgs();
     lint.has_side_effects = true;

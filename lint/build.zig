@@ -1,11 +1,11 @@
-//! Builds the linters and runs them over zui, one directory up: zlinter
-//! with tako's rules, and ziglint with the rules of its that std follows.
+//! Builds zlinter and runs it over zui, one directory up, with the rules
+//! of its that std follows and the project's own rules in `rules/`.
 //!
-//! The linters are a package of their own so that zui's build never
-//! compiles their build scripts: a dependency listed in zui's
-//! `build.zig.zon` has its `build` function compiled into every `zig build`,
-//! in zui and in every project that depends on zui. Here a linter that lags
-//! a newer Zig fails `zig build lint` and nothing else.
+//! The linter is a package of its own so that zui's build never compiles
+//! its build script: a dependency listed in zui's `build.zig.zon` has its
+//! `build` function compiled into every `zig build`, in zui and in every
+//! project that depends on zui. Here a linter that lags a newer Zig fails
+//! `zig build lint` and nothing else.
 //!
 //! A built-in rule is in the set when std's own code follows it. README.md
 //! in this directory has the numbers for each rule, on and off.
@@ -24,11 +24,27 @@ const unlinted: []const []const u8 = &.{
     "bench/gpui",
 };
 
+/// The project's own rules, each in `rules/<name>.zig` with its tests. The
+/// first three come from tako's lint package. The others were ziglint's,
+/// whose number README.md gives beside each.
+const own_rules = [_][]const u8{
+    "no_name_prefix",
+    "no_c_outside_ffi",
+    "no_unapproved_vtable",
+    "no_duplicate_import",
+    "split_compound_assert",
+    "this_alias",
+    "no_redundant_catch",
+    "prefer_write_all",
+    "specific_testing_assertion",
+    "no_instance_decl_access",
+};
+
 pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Test the project's own rules");
     const zlinter_dependency = b.dependency("zlinter", .{});
     const zlinter_module = zlinter_dependency.module("zlinter");
-    for ([_][]const u8{ "no_name_prefix", "no_c_outside_ffi", "no_unapproved_vtable" }) |name| {
+    for (own_rules) |name| {
         const rule_tests = b.addTest(.{
             .name = name,
             .root_module = b.createModule(.{
@@ -90,11 +106,18 @@ pub fn build(b: *std.Build) void {
         .c_modules = &[_][]const u8{ "c", "vulkan_c", "wayland_c", "xkb_c", "text_c" },
     });
     builder.addRule(.{ .custom = .{ .name = "no_unapproved_vtable", .path = "rules/no_unapproved_vtable.zig" } }, .{});
+    builder.addRule(.{ .custom = .{ .name = "no_duplicate_import", .path = "rules/no_duplicate_import.zig" } }, .{});
+    builder.addRule(.{ .custom = .{ .name = "split_compound_assert", .path = "rules/split_compound_assert.zig" } }, .{});
+    builder.addRule(.{ .custom = .{ .name = "this_alias", .path = "rules/this_alias.zig" } }, .{});
+    builder.addRule(.{ .custom = .{ .name = "no_redundant_catch", .path = "rules/no_redundant_catch.zig" } }, .{});
+    builder.addRule(.{ .custom = .{ .name = "prefer_write_all", .path = "rules/prefer_write_all.zig" } }, .{});
+    builder.addRule(.{ .custom = .{ .name = "specific_testing_assertion", .path = "rules/specific_testing_assertion.zig" } }, .{});
+    builder.addRule(.{ .custom = .{ .name = "no_instance_decl_access", .path = "rules/no_instance_decl_access.zig" } }, .{});
 
-    // Both linters read every Zig file in the repository that git does not
+    // The linter reads every Zig file in the repository that git does not
     // ignore, tracked or not. A new directory is linted without anyone
     // adding it to a list, and a directory git ignores, such as the evidence
-    // of a proof run, never is. `ziglint.sh` asks git the same question.
+    // of a proof run, never is.
     const root = std.mem.trimEnd(u8, b.run(&.{ "git", "rev-parse", "--show-toplevel" }), "\n");
     const listed = b.run(&.{ "git", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "--", "*.zig" });
     var files = std.mem.tokenizeScalar(u8, listed, '\n');
@@ -113,21 +136,8 @@ pub fn build(b: *std.Build) void {
     // A rule that fails its own tests has no business judging the code.
     run_linter.dependOn(test_step);
 
-    // ziglint reads `.ziglint.zon` in zui's root, which turns off the rules
-    // std does not follow. It cannot exclude a path, so `ziglint.sh` hands
-    // it the files.
-    const ziglint = b.dependency("ziglint", .{ .optimize = .ReleaseFast }).artifact("ziglint");
-    const run_ziglint = b.addSystemCommand(&.{"sh"});
-    run_ziglint.addFileArg(b.path("ziglint.sh"));
-    run_ziglint.addArtifactArg(ziglint);
-    run_ziglint.addArgs(unlinted);
-    run_ziglint.setCwd(b.path(".."));
-    run_ziglint.has_side_effects = true;
-    run_ziglint.expectExitCode(0);
-
     const lint_step = b.step("lint", "Lint zui, after testing the project's own rules");
     lint_step.dependOn(run_linter);
-    lint_step.dependOn(&run_ziglint.step);
 }
 
 /// Whether `path` names something inside `directory`.

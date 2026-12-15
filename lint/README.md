@@ -1,27 +1,24 @@
 # Lint
 
-`zig build lint`, run from the repository root, builds two linters and runs
-them over zui: [zlinter](https://github.com/gro-a-tog/zlinter)
-with the rules tako uses, and
-[ziglint](https://github.com/gro-a-tog/ziglint), our port of
-baskingspot's linter to Zig master, with the rules of its that std follows.
-zlinter first runs the tests of the project's own rules, which live in
-`rules/`.
+`zig build lint`, run from the repository root, builds
+[zlinter](https://github.com/gro-a-tog/zlinter) and runs it over zui
+with the built-in rules that std follows and the project's own rules, which
+live in `rules/`. It first runs the tests of the project's own rules.
 
 | Command | What it does |
 |---|---|
-| `zig build lint` | Tests the project's rules, then runs both linters. |
+| `zig build lint` | Tests the project's rules, then runs the linter. |
 | `cd lint && zig build test` | Tests the project's rules only. |
-| `ziglint --explain Z016` | Prints the note of one ziglint rule. |
+| `cd lint && zig build lint -- --rule this_alias` | Runs one rule. `--include <path>` lints a path of your choice in place of zui's files, and `--format json` prints JSON. |
 
-## Why the linters are a package of their own
+## Why the linter is a package of its own
 
 A dependency listed in zui's `build.zig.zon` has its `build` function
 compiled into every `zig build`, in zui and in every project that depends on
 zui. A linter whose build script lagged a newer Zig would then stop
 `zig build` and `zig build test`. Here zui's `build.zig` only starts a child
 `zig build` in this directory, so such a linter fails `zig build lint` and
-nothing else. `build.zig.zon` pins both by commit.
+nothing else. `build.zig.zon` pins it by commit.
 
 ## Answering a finding
 
@@ -29,58 +26,89 @@ Fix the code when the rule is right. When it is wrong for one line, say so
 on the line above, with the reason after the dash:
 
     // zlinter-disable-next-line function_naming - returns `?type`, which is a value and not a type
-    // ziglint-ignore: Z016 - the two conditions fail for the same reason
 
 ## The project's rules
 
-These come from tako's lint package, so that a fix to a rule can travel
-between the two. `no_c_outside_ffi` differs in its messages alone: tako's
-name the GTK helpers of its desktop client, and zui's name an FFI directory.
+The first three come from tako's lint package, so that a fix to a rule can
+travel between the two. `no_c_outside_ffi` differs in its messages alone:
+tako's name the GTK helpers of its desktop client, and zui's name an FFI
+directory. The others were rules of
+[ziglint](https://github.com/gro-a-tog/ziglint), our port of
+baskingspot's linter to Zig master, which `zig build lint` ran beside
+zlinter until lane test-time moved them here, so that one linter reads each
+file once. Each file's tests include ziglint's own tests of the rule.
 
-| Rule | Flags |
-|---|---|
-| `no_name_prefix` | A function or container-level declaration whose first word is `zig` or `zui`. `extern` and `export` declarations keep their C names. |
-| `no_c_outside_ffi` | `@ptrCast`, `@alignCast`, `@constCast`, `anyopaque`, `[*c]T`, and `@import("c")`. A directory that holds bindings to C turns the rule off in its own `zlinter.zon`. zui has none yet, so nothing is exempt. |
-| `no_unapproved_vtable` | A struct declared as `VTable`, and a struct field named `vtable`. An approved interface carries the disable comment with its reason. |
+| Rule | Was | Flags |
+|---|---|---|
+| `no_name_prefix` | | A function or container-level declaration whose first word is `zig` or `zui`. `extern` and `export` declarations keep their C names. |
+| `no_c_outside_ffi` | | `@ptrCast`, `@alignCast`, `@constCast`, `anyopaque`, `[*c]T`, and `@import("c")`. A directory that holds bindings to C turns the rule off in its own `zlinter.zon`. |
+| `no_unapproved_vtable` | | A struct declared as `VTable`, and a struct field named `vtable`. An approved interface carries the disable comment with its reason. |
+| `no_duplicate_import` | Z007 | A declaration whose value is an `@import` of a path that an earlier declaration of the file imports. |
+| `split_compound_assert` | Z016 | `assert(a and b)` with std's assert, as `std.lang.assert`, as `std.debug.assert`, or by a name the file gives either. ziglint knew only `std.debug.assert`, which std has since renamed, so it passed four such asserts in zui. |
+| `this_alias` | Z019, Z021, Z022 | `const X = @This();` in a struct that has a name; at the top of a file with fields, an alias that is neither the file's name nor `Self`; and in a struct with no name, an alias that is not `Self`. |
+| `no_redundant_catch` | Z025 | `x catch \|err\| return err`, which is `try x`. |
+| `prefer_write_all` | Z034 | `print` of a format with no placeholders and no arguments on a `std.Io.Writer`, which is `writeAll`. |
+| `specific_testing_assertion` | Z036 | `std.testing.expect` of `std.mem.eql`, `startsWith` or `endsWith`, of `std.meta.eql`, or of `std.math.approxEqAbs` or `approxEqRel`, which std's testing has an assertion for that prints what differs. |
+| `no_instance_decl_access` | Z027 | A constant, or a function that takes no value of its type first, reached through a value of the type. Zig master refuses both itself, with "no field named" and "no field or member function named", so the rule finds only code that no build analyses. |
+
+ziglint's Z003, Z005, Z009 and Z014 have a built-in rule of zlinter that
+does the same: a file that does not parse is zlinter's `syntax_error`, a
+function that returns a type is `function_naming`'s, a file with fields is
+`file_naming`'s, and an error set is `declaration_naming`'s.
+
+`.audit/probes/test-time/lint-parity.sh` builds ziglint at the commit zui
+last pinned and sets each of these rules beside it, on std and on a case of
+each rule that the script writes. On the std of Zig
+`0.18.0-dev.1829+2d368e17e`, all 557 files, both find the same places for
+every rule but one: Z005 and `function_naming` 3, Z007 and
+`no_duplicate_import` 1, Z019, Z021 and Z022 and `this_alias` 41, Z025 and
+`no_redundant_catch` 2, Z034 and `prefer_write_all` 3, Z036 and
+`specific_testing_assertion` 14, and Z003, Z009, Z014 and Z027 none.
+`split_compound_assert` finds ziglint's 20 and 13 more, each a real
+`assert(a and b)`: under `comptime`, in a method of a struct that a generic
+function returns, and in a prong of a switch, where ziglint's walk of the
+tree did not reach. On the cases, both find each case. On zui, ziglint
+found nothing, and the new rules found the four compound asserts, which
+lane test-time split.
 
 ## Which rules are on
 
-A built-in rule of either linter is on when std itself follows it. Where the
-places a rule applies to can be counted, std breaks it in under 5% of them.
-Where they cannot, std breaks it less than once in 10,000 lines. A rule whose
-limit is a free number stays off, because any limit can be tuned until std
-passes. Where both linters check the same thing, zlinter's rule runs and
-ziglint's is off: naming (Z001, Z006), unused declarations (Z013) and
-deprecated names (Z011).
+A built-in rule is on when std itself follows it. Where the places a rule
+applies to can be counted, std breaks it in under 5% of them. Where they
+cannot, std breaks it less than once in 10,000 lines. A rule whose limit is
+a free number stays off, because any limit can be tuned until std passes.
 
 ## ziglint's rules, and the evidence
 
-Each rule ran over the std of Zig `0.18.0-dev.1279+81de6a1c6`, without the
-directories that copy a foreign format (`c`, `os`, `posix`, `Target`, the
-ELF, Mach-O, COFF, DWARF, PDB, Wasm and SPIR-V files, `valgrind`,
-`zig/llvm`, `zig/system`, `zig/c_translation`): 397 files, 327,883 lines,
-so the bar is 33 findings. `.ziglint.zon` in the repository root turns the
-others off.
+This is the evidence that chose which of ziglint's rules zui kept, and so
+which moved into `rules/`. Each rule ran over the std of Zig
+`0.18.0-dev.1279+81de6a1c6`, without the directories that copy a foreign
+format (`c`, `os`, `posix`, `Target`, the ELF, Mach-O, COFF, DWARF, PDB,
+Wasm and SPIR-V files, `valgrind`, `zig/llvm`, `zig/system`,
+`zig/c_translation`): 397 files, 327,883 lines, so the bar is 33 findings.
+Where ziglint and zlinter checked the same thing, zlinter's rule ran and
+ziglint's was off: naming (Z001, Z006), unused declarations (Z013) and
+deprecated names (Z011).
 
-### On
+### Kept
 
-| Rule | Findings in std |
-|---|---|
-| Z003 Parse error | 0 |
-| Z005 Type function names should be PascalCase | 3 |
-| Z007 Duplicate import | 2 |
-| Z009 Files with top-level fields should be PascalCase | 0 |
-| Z014 Error set names should be PascalCase | 0 |
-| Z016 Split compound assert | 22 |
-| Z019 `@This()` in named struct | 13 |
-| Z021 File-struct `@This()` alias | 8 |
-| Z022 `@This()` alias in anonymous struct should be Self | 19 |
-| Z025 Redundant catch returning error | 2 |
-| Z027 Access declaration through type instead of instance | 0 |
-| Z034 Use writeAll for literal prints on Io.Writer | 3 |
-| Z036 Use specific std.testing assertions | 28 |
+| Rule | Findings in std | Now |
+|---|---|---|
+| Z003 Parse error | 0 | `syntax_error` |
+| Z005 Type function names should be PascalCase | 3 | `function_naming` |
+| Z007 Duplicate import | 2 | `no_duplicate_import` |
+| Z009 Files with top-level fields should be PascalCase | 0 | `file_naming` |
+| Z014 Error set names should be PascalCase | 0 | `declaration_naming` |
+| Z016 Split compound assert | 22 | `split_compound_assert` |
+| Z019 `@This()` in named struct | 13 | `this_alias` |
+| Z021 File-struct `@This()` alias | 8 | `this_alias` |
+| Z022 `@This()` alias in anonymous struct should be Self | 19 | `this_alias` |
+| Z025 Redundant catch returning error | 2 | `no_redundant_catch` |
+| Z027 Access declaration through type instead of instance | 0 | `no_instance_decl_access` |
+| Z034 Use writeAll for literal prints on Io.Writer | 3 | `prefer_write_all` |
+| Z036 Use specific std.testing assertions | 28 | `specific_testing_assertion` |
 
-### Off
+### Left out
 
 | Rule | Findings in std |
 |---|---|
