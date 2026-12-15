@@ -8,10 +8,13 @@
 //! is one integer whose bits, from the top, hold its origin and importance,
 //! its layer, the specificity of the selector that matched, and its order
 //! of appearance, so that the declaration with the larger rank wins. Every
-//! rule of the sheet is of the author origin. An element's own fields, the
-//! Zig form of a style attribute, rank between the normal and the important
-//! declarations of the author origin (§style-attr), and zui's defaults are
-//! the user agent origin under all of them (§cascading-origins). Layers
+//! rule of the program's sheet is of the author origin. An element's own
+//! fields, the Zig form of a style attribute, rank between the normal and
+//! the important declarations of the author origin (§style-attr). The
+//! user agent origin is under all of them (§cascading-origins): zui's
+//! defaults, and over those the rules of the looks of the window's
+//! components (`Look`), which `initWith` reads after the program's text
+//! and `agent_start` tells from it. Layers
 //! sort by their first appearance, a layer's sublayers before the layer's
 //! own declarations, which come before the next layer, and declarations in
 //! no layer last (§layer-ordering). An important declaration takes the
@@ -83,6 +86,7 @@ const grid = @import("../../layout/grid.zig");
 const check = @import("../match/check.zig");
 const Core = @import("../../Window.zig");
 const Index = @import("../match/Index.zig");
+const Look = @import("Look.zig");
 const MovingLayers = @import("MovingLayers.zig");
 const scope = @import("../match/scope.zig");
 const properties = @import("../properties.zig");
@@ -110,6 +114,13 @@ const Rules = @This();
 /// declaration it does not know (CSS Syntax Level 3, section 8.1). Empty,
 /// and nothing allocated, for a sheet with none.
 sheet: Sheet,
+/// How long the program's own text is at the start of `sheet.source`.
+/// What closes it and the looks of the window's components follow it.
+written_len: usize = 0,
+/// The first rule of the sheet that a look of a component brought. The
+/// rules from it on are of the user agent origin, and those before it of
+/// the author's. As many as the sheet has rules where it holds no look.
+agent_start: u32 = 0,
 index: Index,
 /// For each entry of `index`, the ranks its declarations take, with their
 /// order still to add.
@@ -311,7 +322,8 @@ pub const Rank = bitpack struct(u64) {
     /// The origin and importance, and the element-attached declarations
     /// between them, as §cascade-sort orders them.
     pub const Band = enum(u2) {
-        /// zui's defaults.
+        /// zui's defaults, and over them the declarations of the looks
+        /// of the window's components (`Look`), normal and important.
         agent,
         /// Normal declarations of the sheet.
         author,
@@ -461,14 +473,30 @@ fn rankLayers(wide: *Wide, entries: []const Index.Entry, layers: []const u32, ra
     }
 }
 
+/// Puts the ranks of the entries of the rules from `agent_start` on, which
+/// the looks of components brought, in the band of the user agent origin,
+/// after `rankLayers` gave them their layers. An important declaration of
+/// a look ranks with its normal ones, since no band stands over the
+/// important ones of the program's sheet. A sheet that holds no look never
+/// comes here, as a map that has room never comes to `grow` of
+/// std/hash_map.zig.
+fn rankLooks(entries: []const Index.Entry, agent_start: u32, ranks: []Ranks) void {
+    @branchHint(.cold);
+    for (entries, ranks) |entry, *slot| {
+        if (entry.rule < agent_start) continue;
+        slot.normal.band = .agent;
+        slot.important = slot.normal;
+    }
+}
+
 /// The place of the layer of a declaration of rank `rank`, of either
 /// importance, in the layer order: the larger, the later.
 pub fn layerOf(rules: *const Rules, rank: Rank) u32 {
     if (!rules.wide.isActive()) return rank.normalLayer();
     return switch (rank.band) {
-        .author => @intCast(rules.wide.normal[rank.keyAt()] >> 24),
+        .agent, .author => @intCast(rules.wide.normal[rank.keyAt()] >> 24),
         .important => std.math.maxInt(u32) - @as(u32, @intCast(rules.wide.important[rank.keyAt()] >> 24)),
-        .agent, .attached => 0,
+        .attached => 0,
     };
 }
 
@@ -702,13 +730,29 @@ pub const Skipped = struct {
 /// rest applies, and `diagnostics` is given the errors of `sheet` and the
 /// copy of the source they are in, which stay while `rules` does.
 pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Allocator.Error!void {
+    return rules.initWith(gpa, source, &.{}, diagnostics);
+}
+
+/// `init` for a window whose components gave it `looks`: reads `source`
+/// and after it the text of each look, in order, as one sheet, whose rules
+/// from the first of a look on are of the user agent origin, so that each
+/// loses to every rule of `source` (css-cascade-5 §cascading-origins). No
+/// token, rule or declaration of `source` moves for them.
+pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []const *const Look, diagnostics: ?*Diagnostics) Allocator.Error!void {
     var copy = try gpa.dupeSentinel(u8, source, 0);
     errdefer gpa.free(copy);
+    var agent_offset: usize = std.math.maxInt(usize);
+    var is_closed = false;
+    if (looks.len != 0) agent_offset = try appendLooks(gpa, &copy, looks, &is_closed);
     var sheet = try Sheet.parseRecovering(gpa, copy);
     errdefer sheet.deinit(gpa);
-    if (sheet.isCutOff()) try close(gpa, &copy, &sheet);
+    if (is_closed) {
+        try keepWrittenErrors(gpa, source, &sheet);
+    } else if (sheet.isCutOff()) try close(gpa, &copy, &sheet);
     rules.* = .{
         .sheet = sheet,
+        .written_len = source.len,
+        .agent_start = firstRuleFrom(&sheet, agent_offset),
         .index = undefined,
         .ranks = &.{},
         .runs = &.{},
@@ -724,7 +768,7 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     };
     errdefer rules.index.deinit(gpa);
 
-    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .index = &rules.index, .gates = .{ .gpa = gpa } };
+    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .index = &rules.index, .agent_start = rules.agent_start, .gates = .{ .gpa = gpa } };
     defer builder.deinitScratch();
     errdefer builder.deinitOutput();
     try builder.findContexts();
@@ -795,6 +839,65 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.has_rare_cascade = rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size;
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
+}
+
+/// Puts after `source` what closes it where its end cut something off, as
+/// `close` does, and then the text of each of `looks`, each on lines of
+/// its own. Returns where the first look starts, and sets `is_closed`
+/// when the end of `source` cut something off.
+fn appendLooks(gpa: Allocator, source: *[:0]u8, looks: []const *const Look, is_closed: *bool) Allocator.Error!usize {
+    @branchHint(.cold);
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    try text.appendSlice(gpa, source.*);
+    try imports.appendClosing(gpa, &text, source.*);
+    is_closed.* = text.items.len != source.len;
+    try text.append(gpa, '\n');
+    const start = text.items.len;
+    for (looks) |look| {
+        try text.appendSlice(gpa, look.css);
+        try text.append(gpa, '\n');
+    }
+    const whole = try gpa.dupeSentinel(u8, text.items, 0);
+    gpa.free(source.*);
+    source.* = whole;
+    return start;
+}
+
+/// Gives `sheet`, read from `source` with what closes it and the looks
+/// after it, the errors of `source` as it was written, as `close` keeps
+/// them: the text after it moves none of their places.
+fn keepWrittenErrors(gpa: Allocator, source: []const u8, sheet: *Sheet) Allocator.Error!void {
+    @branchHint(.cold);
+    const text = try gpa.dupeSentinel(u8, source, 0);
+    defer gpa.free(text);
+    var alone = try Sheet.parseRecovering(gpa, text);
+    std.mem.swap([]const Diagnostics.Error, &alone.errors, &sheet.errors);
+    alone.deinit(gpa);
+}
+
+/// The first rule of `sheet` written at byte `offset` of its text or
+/// after it, or as many as it has rules when there is none. A rule comes
+/// before every rule written after its start, so every rule from that one
+/// on is written there too.
+fn firstRuleFrom(sheet: *const Sheet, offset: usize) u32 {
+    if (offset == std.math.maxInt(usize)) return @intCast(sheet.rules.len);
+    for (sheet.rules, 0..) |rule, r| {
+        const token = if (rule.kind == .at) rule.name else rule.prelude.start;
+        if (token < sheet.tokens.len and sheet.tokens[token].loc.start >= offset) return @intCast(r);
+    }
+    return @intCast(sheet.rules.len);
+}
+
+/// Whether the sheet holds a rule of the user agent origin, which a look
+/// of a component brought.
+pub fn hasAgentRules(rules: *const Rules) bool {
+    return rules.agent_start < rules.sheet.rules.len;
+}
+
+/// The program's own text, as it gave it.
+pub fn written(rules: *const Rules) []const u8 {
+    return rules.sheet.source[0..rules.written_len];
 }
 
 /// Reads `sheet`, whose end cut something off, again with the text that
@@ -1191,6 +1294,28 @@ fn hasPictures(values: []const Style.Value, contextual: []const Contextual) bool
 }
 
 pub fn deinit(rules: *Rules, gpa: Allocator) void {
+    rules.freeBuilt(gpa);
+    const source = rules.sheet.source;
+    rules.sheet.deinit(gpa);
+    gpa.free(source);
+    rules.* = undefined;
+}
+
+/// Frees what `deinit` frees but the text of the sheet and its errors,
+/// which it returns for a caller that keeps the diagnostics a program was
+/// given of them, and frees them with `freeText`.
+pub fn deinitKeepingText(rules: *Rules, gpa: Allocator) Diagnostics {
+    @branchHint(.cold);
+    rules.freeBuilt(gpa);
+    const kept = rules.sheet.diagnose();
+    rules.sheet.errors = &.{};
+    rules.sheet.deinit(gpa);
+    rules.* = undefined;
+    return kept;
+}
+
+/// Frees what the rules built from the sheet, and leaves the sheet.
+inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
     for (rules.templates.items) |template| gpa.destroy(template);
     rules.templates.deinit(gpa);
     for (rules.painted.items) |layers| gpa.free(layers);
@@ -1224,10 +1349,12 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     gpa.free(rules.test_nodes);
     rules.gates.deinit(gpa);
     rules.index.deinit(gpa);
-    const source = rules.sheet.source;
-    rules.sheet.deinit(gpa);
-    gpa.free(source);
-    rules.* = undefined;
+}
+
+/// Frees the text and the errors that `deinitKeepingText` returned.
+pub fn freeText(gpa: Allocator, kept: Diagnostics) void {
+    gpa.free(kept.errors);
+    gpa.free(kept.source);
 }
 
 /// The template `template`, kept while the rules stand: the one kept
@@ -1357,6 +1484,7 @@ pub fn placeLayers(rules: *Rules, media_open: []const bool) bool {
     if (!rules.layer_order.place(open)) return false;
     rules.layer_order.writePlaces(rules.layers);
     rankLayers(&rules.wide, rules.index.entries, rules.layers, rules.ranks);
+    if (rules.hasAgentRules()) rankLooks(rules.index.entries, rules.agent_start, rules.ranks);
     return true;
 }
 
@@ -1516,6 +1644,8 @@ const Builder = struct {
     gpa: Allocator,
     sheet: *const Sheet,
     index: *const Index,
+    /// The first rule of the user agent origin, as `Rules.agent_start`.
+    agent_start: u32,
     /// For each rule, whether it applies, the layer it is in, and its
     /// layer's place.
     is_live: []bool = &.{},
@@ -1791,6 +1921,8 @@ const Builder = struct {
             for (b.ranks, b.wide.specificities) |ranks, *slot| slot.* = ranks.normal.specificity;
         }
         rankLayers(&b.wide, b.index.entries, b.layers, b.ranks);
+        // The rules of a look are of the user agent origin.
+        if (b.agent_start < rules.len) rankLooks(b.index.entries, b.agent_start, b.ranks);
     }
 
     /// The specificity of the complex selector at `part` of rule `rule`,

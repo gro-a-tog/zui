@@ -17,9 +17,10 @@
 //! sheet's: with a `padding-inline-end` on the track of the thumb's width
 //! the thumb stays inside the track, as that of HTML's range input does,
 //! and with a negative `margin-inline` of half its width its middle is on
-//! the value. `sheet` is zui's own plain look as CSS in a layer, which a
-//! program puts before its own sheet, and a window with no sheet draws the
-//! same look from fields.
+//! the value. `look` is zui's own plain look, rules of the user agent
+//! origin that a window's sheet holds once a body declared a slider, under
+//! every rule of the program's, and a window with no sheet draws the same
+//! look from fields.
 //!
 //! A slider reads in the direction of the elements around it: it reverses
 //! its track where they declared `Ui.styleDirection` right to left, and a
@@ -51,7 +52,8 @@ const bidi = @import("text/bidi.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const input = @import("input.zig");
-const look = @import("slider/look.zig");
+const Look = @import("css/cascade/Look.zig");
+const plain = @import("slider/look.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const Ui = @import("Ui.zig");
@@ -102,12 +104,16 @@ pub const page_steps = 10;
 /// that names no step.
 pub const default_steps = 100;
 
-/// zui's own look of a slider as CSS, every rule in the layer `zui`. A
-/// program puts it before its own sheet, and any rule of its own then
-/// beats it, whatever its selector, since a rule outside a layer beats
-/// every rule inside one (css-cascade-5 §layer-ordering). A sheet without
-/// it styles the parts from nothing.
-pub const sheet = "@layer zui {\n" ++ look.css ++ "}\n";
+/// zui's own look of a slider: rules of the user agent origin, which every
+/// rule of a program's sheet wins over, whatever its selector and its
+/// layer, and which `revert` rolls back to (css-cascade-5
+/// §cascading-origins). `declare` offers it, so a program names it nowhere,
+/// and a sheet styles the parts from it.
+pub const look: Look = .{ .css = plain.css };
+
+/// Nothing. A program once put this text, the look in a layer, before its
+/// own sheet, and one that still does gets the look once, from `look`.
+pub const sheet = "";
 
 /// The classes of the parts, which a sheet's selectors name.
 pub const classes = struct {
@@ -241,7 +247,7 @@ const Run = struct {
 
 /// Declares a slider with `id` as `Ui.slider` says.
 pub fn declare(ui: *Ui, id: Tape.Id, options: Options) Result {
-    const is_plain = ui.core.styles == null;
+    const is_plain = !look.offer(ui);
     const is_vertical = options.orientation == .vertical;
 
     // The key the slider is about to get, which says whether its thumb is
@@ -257,7 +263,7 @@ pub fn declare(ui: *Ui, id: Tape.Id, options: Options) Result {
     if (is_vertical) class_list.appendAssumeCapacity(states.vertical);
     if (is_dragging) class_list.appendAssumeCapacity(states.dragging);
 
-    var root_box: style.Box = if (is_plain) look.root(is_vertical, options.length) else .{};
+    var root_box: style.Box = if (is_plain) plain.root(is_vertical, options.length) else .{};
     root_box.id = id;
     root_box.classes = class_list.items;
     root_box.states = .init(.{ .disabled = options.disabled });
@@ -282,7 +288,7 @@ pub fn declare(ui: *Ui, id: Tape.Id, options: Options) Result {
     const range = options.max - options.min;
     const share: f32 = if (range > 0) std.math.clamp((options.value - options.min) / range, 0, 1) else 0;
 
-    var track_box: style.Box = if (is_plain) look.track(is_vertical) else .{};
+    var track_box: style.Box = if (is_plain) plain.track(is_vertical) else .{};
     track_box.id = ids.track;
     track_box.classes = &.{classes.track};
     // A track is a row whatever the sheet says, since the thumb stands at
@@ -292,7 +298,7 @@ pub fn declare(ui: *Ui, id: Tape.Id, options: Options) Result {
     const track = ui.open(track_box);
     defer ui.close(track);
 
-    var fill_box: style.Box = if (is_plain) look.fill(is_vertical, options.disabled) else .{};
+    var fill_box: style.Box = if (is_plain) plain.fill(is_vertical, options.disabled) else .{};
     fill_box.id = ids.fill;
     fill_box.classes = &.{classes.fill};
     if (is_vertical) fill_box.height = .{ .percent = share } else fill_box.width = .{ .percent = share };
@@ -304,7 +310,7 @@ pub fn declare(ui: *Ui, id: Tape.Id, options: Options) Result {
     }
     ui.close(ui.open(fill_box));
 
-    var thumb_box: style.Box = if (is_plain) look.thumb(is_vertical, options.disabled, is_dragging) else .{};
+    var thumb_box: style.Box = if (is_plain) plain.thumb(is_vertical, options.disabled, is_dragging) else .{};
     thumb_box.id = ids.thumb;
     thumb_box.classes = &.{classes.thumb};
     ui.close(ui.open(thumb_box));
@@ -504,6 +510,6 @@ fn indexOfKey(keys: []const Tape.Key, key: Tape.Key, hint: usize) ?u32 {
 }
 
 test {
-    _ = look;
+    _ = plain;
     _ = @import("slider/test.zig");
 }

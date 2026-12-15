@@ -1,4 +1,4 @@
-//! Sliders under a sheet that styles every part from nothing: the thumb
+//! Sliders under a sheet that styles every part over zui's own look: the thumb
 //! inside the track, a track that a class turns to read right to left, and
 //! a needle for a thumb.
 

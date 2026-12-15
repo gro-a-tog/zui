@@ -490,6 +490,63 @@ test "controls that a sheet shows while the pointer is over the player fade in a
     try testing.expectEqual(stage_runs, log.stage);
 }
 
+/// The same, with controls that show while a key gave a part of the player
+/// the focus, by `:has()` around `:focus-visible`.
+const key_focus_sheet = state_sheet ++
+    \\.video-controls { opacity: 0; }
+    \\.video-player:has(:focus-visible) .video-controls { opacity: 1; }
+    \\
+;
+
+test "controls that a sheet shows under :has(:focus-visible) show while a key gave a part the focus and hide once a click gives it, with no body run for the focus" {
+    const player = try tenSeconds();
+    defer player.destroy();
+    var log: Log = .{};
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const driver = try harness.openWindow(Stage, .{ .player = player, .log = &log }, .{ .size = window_size, .sheet = key_focus_sheet });
+    try testing.expectEqual(0, try opacityOf(driver, bar));
+
+    // Tab gives the player the focus, which is no part inside it.
+    try driver.key("tab");
+    try testing.expect(try driver.isFocused(whole));
+    try testing.expectEqual(0, try opacityOf(driver, bar));
+    // The next gives it to the play button, and the one after to the seek
+    // bar: a part inside the player has a focus that a key gave.
+    const stage_runs = log.stage;
+    for ([_]Harness.Target{ play, seek }) |focused| {
+        try driver.key("tab");
+        try testing.expect(try driver.isFocused(focused));
+        try testing.expectEqual(1, try opacityOf(driver, bar));
+        try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    }
+    try testing.expectEqual(stage_runs, log.stage);
+
+    // A click gives the play button the focus, which then shows on no
+    // part, and plays the video.
+    try driver.click(play);
+    try testing.expect(try driver.isFocused(play));
+    try testing.expectEqual(.playing, player.state);
+    try testing.expectEqual(0, try opacityOf(driver, bar));
+    // Space pauses, and moves no focus: a key that gives none shows none.
+    try driver.key("space");
+    try testing.expectEqual(.paused, player.state);
+    try testing.expectEqual(0, try opacityOf(driver, bar));
+
+    // Tab moves the focus on by a key, and the controls are back, with no
+    // body run.
+    try driver.key("tab");
+    try testing.expect(try driver.isFocused(seek));
+    try testing.expectEqual(1, try opacityOf(driver, bar));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    // The focus leaves the player by a key, and they hide.
+    try driver.key("shift+tab");
+    try driver.key("shift+tab");
+    try testing.expect(try driver.isFocused(whole));
+    try testing.expectEqual(0, try opacityOf(driver, bar));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+}
+
 /// How much of the element shows: the share of its background's alpha
 /// that the paint left its record.
 fn opacityOf(driver: *const Harness.Driver, target: Harness.Target) !f32 {
@@ -527,7 +584,9 @@ test "controls in a window with no sheet look as zui's sheet draws them" {
         defer harness.deinit();
         var log: Log = .{};
         const plain = try harness.openWindow(Stage, .{ .player = players[0], .log = &log }, .{ .size = window_size });
-        const sheeted = try harness.openWindow(Stage, .{ .player = players[1], .log = &log }, .{ .size = window_size, .sheet = controls.sheet });
+        // A sheet that says nothing leaves the controls to their look,
+        // which they give the window as rules.
+        const sheeted = try harness.openWindow(Stage, .{ .player = players[1], .log = &log }, .{ .size = window_size, .sheet = "" });
         const drawn = try visibleRecords(plain);
         defer testing.allocator.free(drawn);
         const styled = try visibleRecords(sheeted);
@@ -535,6 +594,48 @@ test "controls in a window with no sheet look as zui's sheet draws them" {
         try testing.expectEqual(drawn.len, styled.len);
         for (drawn, styled) |one, other| try testing.expectEqual(one, other);
         try testing.expect(drawn.len >= 12);
+    }
+}
+
+test "controls whose window gets its sheet after its first frame, then another and then none, are drawn as those of a window that started so" {
+    // Each is what a program might give: the parts restyled, one rule
+    // over zui's look, no sheet, and zui's old names in front of a rule.
+    const sheets = [_]?[]const u8{
+        state_sheet,
+        ".video-play { background-color: #00ff00; }",
+        null,
+        slider.sheet ++ controls.sheet ++ ".video-seek .slider-fill { background-color: #ffff00; }",
+        state_sheet,
+        "",
+    };
+    // A player shows in one window, so each window has its own.
+    var players: [sheets.len + 1]*Player = undefined;
+    for (&players) |*player| {
+        player.* = try tenSeconds();
+        player.*.seek(.fromSeconds(4));
+    }
+    defer for (players) |player| player.destroy();
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{};
+    const late = try harness.openWindow(Stage, .{ .player = players[0], .log = &log }, .{ .size = window_size });
+    for (sheets, players[1..]) |sheet, player| {
+        try late.window.core.setSheet(sheet, null);
+        try late.window.frame();
+        try late.settle();
+        const fresh = try harness.openWindow(Stage, .{ .player = player, .log = &log }, .{ .size = window_size, .sheet = sheet });
+        const drawn = try late.records(testing.allocator);
+        defer testing.allocator.free(drawn);
+        const wanted = try fresh.records(testing.allocator);
+        defer testing.allocator.free(wanted);
+        try testing.expectEqual(wanted.len, drawn.len);
+        for (wanted, drawn) |one, other| {
+            // A glyph is where each window's atlas put it, and the late
+            // window has drawn glyphs that the fresh one never did.
+            var same_place = other;
+            if (one.kind == .glyph or one.kind == .image) same_place.a[0..2].* = one.a[0..2].*;
+            try testing.expectEqual(one, same_place);
+        }
     }
 }
 

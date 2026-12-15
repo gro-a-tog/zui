@@ -1,5 +1,5 @@
 //! The controls of a video player under a sheet that styles every part
-//! from nothing, and nothing like zui's own look: the same call, another
+//! over zui's own look, and nothing like it: the same call, another
 //! order, other shapes.
 
 const zui = @import("zui");

@@ -1,4 +1,5 @@
-/* zui's own look of a slider, which `zui.slider.sheet` wraps in a layer.
+/* zui's own look of a slider, which `zui.slider.look` gives a window's
+   sheet as rules of the user agent origin, under every rule of a program.
    `look.zig` draws the same from fields where a window has no sheet, and a
    test holds the two to the same pixels. The thumb's middle is on the
    value: its margins take its width back, and what it is taller than the

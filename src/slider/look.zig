@@ -3,7 +3,8 @@
 //!
 //! A window with a sheet styles the parts by the cascade, where a field an
 //! element sets in Zig beats every rule (`css/cascade/Rules.zig`), so there
-//! the look can only be rules, and a slider sets no field of it. A window
+//! the look can only be rules, which `slider.look` gives the sheet in the
+//! user agent origin, and a slider sets no field of it. A window
 //! with no sheet has no cascade, so there the look is fields. The test "a
 //! slider in a window with no sheet looks as zui's sheet draws it" holds
 //! the two together. They differ in one thing: the fields show the focus
@@ -18,7 +19,7 @@ const style = @import("../style.zig");
 const geometry = @import("../geometry.zig");
 const Color = geometry.Color;
 
-/// The look as CSS, with no layer around it.
+/// The look as CSS, the text of `slider.look`.
 pub const css = @embedFile("default.css");
 
 const accent: Color = .rgb(0x2563eb);

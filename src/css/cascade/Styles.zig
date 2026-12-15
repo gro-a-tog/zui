@@ -836,8 +836,21 @@ pub fn setSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
         styles.is_motion_bracketed = false;
         styles.is_motion_restored = false;
     };
-    try replaceSheet(core, source, diagnostics);
+    const had_sheet = core.styles != null;
+    try replaceSheet(core, source, diagnostics, false);
     try animation.takeDeclared(core, true);
+    // A component declares the fields of its plain look where the window
+    // has no sheet and none of them where it has one, so its body runs.
+    if (core.component_looks.is_offered and had_sheet != (core.styles != null)) runAll(core, Core.root);
+}
+
+/// Reads the sheet again with the looks that bodies offered since it was
+/// read, and restyles every view from it, as a new sheet does. Out of
+/// line, since a window meets a look once. The text and the errors of the
+/// sheet as it was stay for the diagnostics a program holds of them.
+noinline fn takeLooks(styles: *Styles, core: *Core) Allocator.Error!void {
+    try core.component_looks.retired.ensureUnusedCapacity(core.gpa, 1);
+    return replaceSheet(core, styles.rules.written(), null, true);
 }
 
 /// Puts back what the transitions and animations of the window show to
@@ -866,7 +879,10 @@ fn takeInMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     try animation.takeDeclared(core, true);
 }
 
-fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Error!void {
+/// Styles `core` from `source` as `setSheet` says. With `keeps_text` the
+/// text is the one the window has, read again with its looks, and the
+/// sheet read before stays in `Look.Taken.retired`, which has room for it.
+fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, keeps_text: bool) Error!void {
     const gpa = core.gpa;
     const text = source orelse {
         const styles = core.styles orelse return;
@@ -875,6 +891,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
         text_shadows.forgetAll(core);
         styles.destroy(gpa);
         core.styles = null;
+        core.component_looks.clear(gpa);
         // The texts and icons took what the sheet handed down.
         return inherit.restyleAll(core);
     };
@@ -885,10 +902,10 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
         // Even a sheet that matches nothing takes a frame, so that the
         // caller sees one.
         inherit.markLayout(core, Core.root);
-        return made.restyle(core);
+        return made.restyleNow(core);
     };
     var next: Rules = undefined;
-    try next.init(gpa, text, diagnostics);
+    try next.initWith(gpa, text, core.component_looks.list.items, diagnostics);
     var next_motions = Motions.init(gpa, &next) catch |err| {
         next.deinit(gpa);
         return err;
@@ -951,8 +968,14 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
     // So do the lists of the decors the sheet restyled, which the restyle
     // below would compare with the new sheet's, item by item.
     styles.forgetLists(core);
-    styles.rules.deinit(gpa);
+    if (keeps_text) {
+        core.component_looks.retired.appendAssumeCapacity(styles.rules.deinitKeepingText(gpa));
+    } else {
+        styles.rules.deinit(gpa);
+        core.component_looks.freeRetired(gpa);
+    }
     styles.rules = next;
+    core.component_looks.is_wanting = false;
     // The index points at the sheet, which moved with the rest.
     styles.rules.index.sheet = &styles.rules.sheet;
     try styles.customs.register(gpa, &styles.rules.sheet);
@@ -964,7 +987,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
     styles.seen.reset();
     styles.has_followers = false;
     inherit.markLayout(core, Core.root);
-    try styles.restyle(core);
+    try styles.restyleNow(core);
 }
 
 /// Whether the sheet makes boxes for `::before` and `::after`, which the
@@ -1018,6 +1041,17 @@ pub fn forget(styles: *Styles, row: u32) void {
 /// differently than before, and the views around it, and for paint each
 /// view whose texts took another color alone.
 pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
+    if (core.component_looks.is_wanting) return styles.takeLooks(core);
+    return styles.restyleNow(core);
+}
+
+/// `restyle` from the sheet as the window holds it. A function of its
+/// own, which `restyle` ends in, so that the question `restyle` asks
+/// first leaves the loops here the instructions they had: asked inside
+/// this function, it cost a frame that applies a sheet about nineteen
+/// thousand instructions in what the compiler made of the loops
+/// (`.audit/probes/component-looks/README.md`).
+fn restyleNow(styles: *Styles, core: *Core) Allocator.Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "restyle" });
     defer zone.end();
     styles.pass +%= 1;
@@ -4358,11 +4392,27 @@ noinline fn resolveFrom(
             // the style holds it whole.
             .inherit => return if (property == .text_align) inheritedAlign(parent) else if (!property.isInherited()) parent.get().inheritedOf(property) else if (parent.isRoot()) initialOf(property, color) else .inherit,
             .unset => return if (property == .text_align) inheritedAlign(parent) else if (!property.isInherited() or parent.isRoot()) initialOf(property, color) else .inherit,
-            .revert => return if (property == .text_align) inheritedAlign(parent) else Style.agent.get(property),
+            .revert => {
+                // What the user agent origin says: the look of a component
+                // that names the element, or else zui's default
+                // (css-cascade-5 §default). A look's own `revert` has no
+                // origin below it but the default.
+                if (rules.hasAgentRules() and rank.band != .agent) {
+                    if (winnerBelow(rules, entries, property, lowest_author, null, parent)) |below| {
+                        rank = below.rank;
+                        at = below.value;
+                        continue;
+                    }
+                }
+                return if (property == .text_align) inheritedAlign(parent) else Style.agent.get(property);
+            },
             .revert_layer => {
                 // What the layers below the declaration's own say, or else
-                // the user agent origin (css-cascade-5 §revert-layer).
-                const below = winnerBelow(rules, entries, property, rules.layerStart(rules.layerOf(rank)), null, parent) orelse return Style.agent.get(property);
+                // the user agent origin (css-cascade-5 §revert-layer). A
+                // layer of a look has only the look's layers below it.
+                var ceiling = rules.layerStart(rules.layerOf(rank));
+                if (rank.band == .agent) ceiling.band = .agent;
+                const below = winnerBelow(rules, entries, property, ceiling, null, parent) orelse return Style.agent.get(property);
                 rank = below.rank;
                 at = below.value;
             },
@@ -4379,6 +4429,10 @@ noinline fn resolveFrom(
         }
     }
 }
+
+/// The rank that every declaration of the user agent origin is below and
+/// no declaration of the program's sheet is.
+const lowest_author: Rules.Rank = .{ .band = .author };
 
 /// The application of `property` of the largest rank below `ceiling`
 /// among `entries`, leaving out those of the style rule `outside`, and
