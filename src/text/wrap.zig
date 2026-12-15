@@ -105,12 +105,20 @@ pub const Row = struct {
 
 /// What becomes of a line in a width it does not fit, besides being cut at
 /// its hard line breaks.
-pub const Cut = struct {
+///
+/// One word, as `std.elf.Elf64.Dyn` packs its tag, so that a line compares
+/// the rule it was cut by with the one asked for in one comparison on the
+/// path of every text: with fields of their own, LLVM tested the flags
+/// with one mask while each was a bool, and shifted and compared the place
+/// of the ellipsis as a byte of its own, six instructions more for each
+/// text of the benchmark's scenes of small texts.
+pub const Cut = bitpack struct(u64) {
+    /// The most rows to keep. The rows past it are dropped. In the low
+    /// bits, so that reading it takes no shift.
+    max_rows: u32 = unlimited,
     /// Whether rows also end at the break opportunities that keep them
     /// within the width.
     wrap: bool = true,
-    /// The most rows to keep. The rows past it are dropped.
-    max_rows: u32 = unlimited,
     /// Where a row wider than the width shows an ellipsis in place of the
     /// glyphs that do not fit: after the start it keeps, before the end it
     /// keeps, or between the two. When rows were dropped, the last row
@@ -121,6 +129,7 @@ pub const Cut = struct {
     /// on to the texts after it, so that the last row kept ends in an
     /// ellipsis as when rows were dropped.
     goes_on: bool = false,
+    _: u28 = 0,
 
     pub const unlimited = std.math.maxInt(u32);
 
@@ -148,9 +157,7 @@ pub const Ellipsis = struct {
     /// Where a row shows an ellipsis in place of the glyphs it leaves out,
     /// in the order the row reads, so that the start of a row that reads
     /// right to left is at its right. Two bits, as `std.lang.SymbolVisibility`
-    /// is, so that `Cut` compares in one masked comparison of its flags, as
-    /// it did when the ellipsis was a bool: as a byte, the comparison of a
-    /// line's rule took six more instructions on the path of every text.
+    /// is, so that it packs into `Cut`.
     pub const Place = enum(u2) {
         none,
         /// After the start of the row, as css-overflow-3's `ellipsis` puts
