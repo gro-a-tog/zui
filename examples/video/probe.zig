@@ -1,6 +1,6 @@
 //! The mode `--probe` of `examples/video.zig`: says what zui's player
 //! makes of a file, with no window and no sound output, for a script that
-//! sets it beside another player (`.audit/probes/video-compat/run.sh`).
+//! sets it beside another player (`.audit/probes/video-compat/run.py`).
 //!
 //! It opens the file as a player does, prints what the player knows of it
 //! before a picture is decoded, decodes every picture through
@@ -15,7 +15,7 @@
 //!
 //!     file clip.mp4
 //!     video h264 320x180 shows 320x180 turns 0 length 4000000 us each 40000 us
-//!     track 1 sound aac 48000 Hz 1 channels language eng title - chosen
+//!     track 0 aac 1 channels 48000 Hz language und title none default plays
 //!     picture 0 at 0 us 320x180 rgba
 //!     wrote 500 ms picture 12 to out/500.ppm
 //!     pictures 100
