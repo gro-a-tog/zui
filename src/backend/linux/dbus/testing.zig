@@ -97,8 +97,8 @@ pub const Bus = struct {
 
 /// Two connections joined by a socket pair, with no bus and no
 /// authentication between them, as the D-Bus Specification allows between
-/// two peers. A test writes messages with one and reads them with the
-/// other.
+/// two peers, and which pass file descriptors. A test writes messages with
+/// one and reads them with the other.
 pub const Pair = struct {
     connections: [2]Connection,
 
@@ -115,6 +115,7 @@ pub const Pair = struct {
             .stream = .{ .socket = .{ .handle = fd, .address = .{ .ip4 = .loopback(0) } } },
             .guid = @splat('0'),
             .out = .init(gpa),
+            .is_passing_fds = true,
         };
         return pair;
     }
