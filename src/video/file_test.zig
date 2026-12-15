@@ -925,6 +925,9 @@ test "a file with only sound has no picture and plays its sound" {
 }
 
 test "a song with a cover shows the cover once each time it moves, and plays on" {
+    // The song is four seconds, longer than the two that the sound's ring
+    // holds, so a file that read past its one picture to its end before
+    // the sound was taken would keep only the last two.
     var file = try openCompat("cover.mp3", .{ .sound = .{} });
     defer file.deinit(testing.allocator);
     try testing.expectEqual([2]u32{ 160, 120 }, file.info().shownSize());
@@ -942,10 +945,11 @@ test "a song with a cover shows the cover once each time it moves, and plays on"
     defer heard.deinit(testing.allocator);
     var first: ?Io.Duration = null;
     try readToEnd(&file, &heard, &first);
-    try testing.expectApproxEqAbs(2.0, @as(f64, @floatFromInt(heard.items.len / 2)) / 48_000, 0.06);
+    try testing.expectApproxEqAbs(4.0, @as(f64, @floatFromInt(heard.items.len / 2)) / 48_000, 0.06);
+    try testing.expectApproxEqAbs(0.0, @as(f64, @floatFromInt(first.?.nanoseconds)) / std.time.ns_per_s, 0.06);
 
-    // From a second in, the cover shows from there, with the second
-    // second of the sound.
+    // From a second in, the cover shows from there, with the last three
+    // seconds of the sound.
     try file.seek(.fromSeconds(1));
     _ = sound.sync(testing.io, true);
     try testing.expect(try file.next(testing.allocator, &picture, .{}));
@@ -954,7 +958,8 @@ test "a song with a cover shows the cover once each time it moves, and plays on"
     heard.clearRetainingCapacity();
     first = null;
     try readToEnd(&file, &heard, &first);
-    try testing.expectApproxEqAbs(1.0, @as(f64, @floatFromInt(heard.items.len / 2)) / 48_000, 0.06);
+    try testing.expectApproxEqAbs(3.0, @as(f64, @floatFromInt(heard.items.len / 2)) / 48_000, 0.06);
+    try testing.expectApproxEqAbs(1.0, @as(f64, @floatFromInt(first.?.nanoseconds)) / std.time.ns_per_s, 0.06);
 }
 
 test "a player of a file with only sound plays to the file's end with nothing to show" {

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Makes the files of compat/, the set that zui's player is played against
-# mpv with (.audit/probes/video-compat/run.sh), with the system's ffmpeg
+# mpv with (.audit/probes/video-compat/run.py), with the system's ffmpeg
 # (written against ffmpeg 8.1) and aomenc, since this ffmpeg has no
 # software encoder for AV1. The files are committed, so nothing runs this
 # but a person who wants other files. The GPU encodes the HEVC through
@@ -60,7 +60,9 @@
 #   only-pictures.mp4
 #   only-sound.mp3 only-sound.m4a only-sound.opus only-sound.flac
 #   only-sound.wav   no pictures
-#   cover.mp3        sound with a picture attached as its cover
+#   cover.mp3        four seconds of sound, longer than a player's ring
+#                    of two, with a picture attached as its cover, and
+#                    440, 550, 660 and 770 Hz in its four seconds
 #   two-tracks.mkv   a track "Main" in English at 440 and 550 Hz, and a
 #                    track "Kommentar" in German an octave above it,
 #                    which the file marks as the default
@@ -211,7 +213,7 @@ ffmpeg -loglevel error -y -f lavfi -i "$tone" -t 2 -c:a libopus -b:a 48k compat/
 ffmpeg -loglevel error -y -f lavfi -i "$tone" -t 2 -c:a flac compat/only-sound.flac
 ffmpeg -loglevel error -y -f lavfi -i "$tone" -t 2 -c:a pcm_s16le compat/only-sound.wav
 ffmpeg -loglevel error -y -f lavfi -i "$(pictures 160 120 1)[out0]" -frames:v 1 "$work/cover.png"
-ffmpeg -loglevel error -y -f lavfi -i "$tone" -i "$work/cover.png" -map 0:a -map 1:v -t 2 -c:a libmp3lame -b:a 64k \
+ffmpeg -loglevel error -y -f lavfi -i "$tone" -i "$work/cover.png" -map 0:a -map 1:v -t 4 -c:a libmp3lame -b:a 64k \
     -c:v png -id3v2_version 3 -metadata:s:v title="Album cover" -metadata:s:v comment="Cover (front)" \
     -disposition:v attached_pic compat/cover.mp3
 ffmpeg -loglevel error -y -f lavfi -i "$plain" -f lavfi -i "$tone" -f lavfi -i "$high" -map 0:v -map 1:a -map 2:a -t 2 \
