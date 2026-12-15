@@ -265,10 +265,12 @@ pub const Variant = extern struct {
 
     /// Whether the face it asks for may differ from the one `Font` alone
     /// finds: a width other than `normal`, an oblique, a synthesis it turns
-    /// off, or a language, which may choose another face for a generic
-    /// family and other installed fonts to fall back on.
+    /// off, or a language that asks for its own forms of Han, for which a
+    /// generic family takes a face that has them. Any other language
+    /// leaves the face as it is, and changes only the fonts a character
+    /// the face lacks comes from.
     pub fn choosesFace(variant: Variant) bool {
-        return variant.stretch != .normal or variant.oblique != 0 or variant.synthesis != Synthesis{} or !variant.language.isNone();
+        return variant.stretch != .normal or variant.oblique != 0 or variant.synthesis != Synthesis{} or variant.language.han() != null;
     }
 
     /// Whether it names an OpenType language system with
@@ -1116,6 +1118,7 @@ test Variant {
     try std.testing.expect((Variant{ .language_override = LanguageSystem.of("TRK").? }).overridesLanguage());
     try std.testing.expect(!Variant.none.overridesLanguage());
     try std.testing.expect((Variant{ .language = .of("ja") }).choosesFace());
+    try std.testing.expect(!(Variant{ .language = .of("de") }).choosesFace());
     try std.testing.expect(!(Variant{ .language = .of("ja") }).isNone());
 }
 
