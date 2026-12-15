@@ -755,10 +755,10 @@ pub const Longhands = struct {
         .letter_spacing,    .word_spacing,            .text_indent,             .tab_size,              .text_transform,
         .font_family,       .font_style,              .font_stretch,            .font_feature_settings, .font_variant_ligatures,
         .font_variant_caps, .font_variant_numeric,    .font_variant_east_asian, .font_variant_position, .font_kerning,
-        .font_synthesis,    .font_variant_alternates, .font_variant_emoji,      .font_language_override, .white_space_collapse,
-        .text_wrap_mode,    .text_wrap_style,         .overflow_wrap,           .word_break,             .line_break,
-        .hyphens,           .text_align_last,         .text_justify,            .text_overflow,          .line_clamp,
-        .text_box_trim,     .text_box_edge,
+        .font_synthesis,    .font_variant_alternates, .font_variant_emoji,      .white_space_collapse,  .text_wrap_mode,
+        .text_wrap_style,   .overflow_wrap,           .word_break,              .line_break,            .hyphens,
+        .text_align_last,   .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
+        .text_box_edge,     .font_language_override,
     };
 
     /// The longhands of the individual transforms and the motion path,

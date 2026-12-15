@@ -1289,7 +1289,6 @@ pub const Value = union(enum) {
             .{ ?text.Features.Position, .font_variant_position },    .{ ?text.Features.Kerning, .font_kerning },
             .{ ?text.Synthesis, .font_synthesis },                   .{ ?fonts.Alternates, .font_variant_alternates },
             .{ ?text.Features.Emoji, .font_variant_emoji },          .{ ?style.Translate, .translate },
-            .{ ?text.LanguageSystem, .font_language_override },
             .{ ?text_wrap.Collapse, .white_space_collapse },         .{ ?text_wrap.Mode, .text_wrap_mode },
             .{ ?text_wrap.Style, .text_wrap_style },                 .{ ?text_wrap.OverflowWrap, .overflow_wrap },
             .{ ?text_wrap.WordBreak, .word_break },                  .{ ?text_wrap.LineBreak, .line_break },
@@ -1306,6 +1305,7 @@ pub const Value = union(enum) {
             .{ ?style.text_spacing.TextBox.Edge, .text_box_edge },   .{ scroll.Behavior, .scroll_behavior },
             .{ scroll.Overscroll, .overscroll },                     .{ scroll.SnapType, .snap_type },
             .{ scroll.SnapAlign, .snap_align },                      .{ scroll.snap.Stop, .snap_stop },
+            .{ ?text.LanguageSystem, .font_language_override },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];

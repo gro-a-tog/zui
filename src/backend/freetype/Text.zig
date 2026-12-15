@@ -2177,7 +2177,7 @@ fn languageOf(variant: *const text.Variant) harfbuzz.Language {
     if (variant.overridesLanguage()) return .ofSystem(variant.language_override.tag);
     if (variant.language.isNone()) return .none;
     var buffer: [16]u8 = undefined;
-    const tag = std.fmt.bufPrint(&buffer, "{f}", .{variant.language}) catch unreachable;
+    const tag = std.mem.print(&buffer, "{f}", .{variant.language}) catch unreachable;
     return .of(tag);
 }
 
@@ -5267,11 +5267,11 @@ test "a face says the forms of Han it draws by the language of its name" {
 test "a language reaches Fontconfig in its own form" {
     var buffer: [fontconfig_language_len + 1]u8 = undefined;
     const cases = [_]struct { []const u8, ?[]const u8 }{
-        .{ "ja-JP", "ja" },             .{ "ko", "ko" },
-        .{ "zh", "zh-cn" },             .{ "zh-Hans-SG", "zh-cn" },
-        .{ "zh-Hant", "zh-tw" },        .{ "yue", "zh-hk" },
-        .{ "pt-BR", "pt-br" },          .{ "sr-Latn-RS", "sr-rs" },
-        .{ "es-419", "es-419" },        .{ "en", "en" },
+        .{ "ja-JP", "ja" },      .{ "ko", "ko" },
+        .{ "zh", "zh-cn" },      .{ "zh-Hans-SG", "zh-cn" },
+        .{ "zh-Hant", "zh-tw" }, .{ "yue", "zh-hk" },
+        .{ "pt-BR", "pt-br" },   .{ "sr-Latn-RS", "sr-rs" },
+        .{ "es-419", "es-419" }, .{ "en", "en" },
         .{ "", null },
     };
     for (cases) |case| {

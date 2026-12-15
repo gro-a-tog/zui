@@ -1148,22 +1148,22 @@ test Language {
         try std.testing.expect(Language.of(tag).isNone());
     }
     var buffer: [16]u8 = undefined;
-    try std.testing.expectEqualStrings("zh-Hant-HK", try std.fmt.bufPrint(&buffer, "{f}", .{Language.of("zh-hant-hk")}));
-    try std.testing.expectEqualStrings("sr-Latn", try std.fmt.bufPrint(&buffer, "{f}", .{Language.of("sr_latn")}));
-    try std.testing.expectEqualStrings("", try std.fmt.bufPrint(&buffer, "{f}", .{Language.none}));
+    try std.testing.expectEqualStrings("zh-Hant-HK", try std.mem.print(&buffer, "{f}", .{Language.of("zh-hant-hk")}));
+    try std.testing.expectEqualStrings("sr-Latn", try std.mem.print(&buffer, "{f}", .{Language.of("sr_latn")}));
+    try std.testing.expectEqualStrings("", try std.mem.print(&buffer, "{f}", .{Language.none}));
 }
 
 test "Language.han follows HarfBuzz's language systems of Han" {
     const Han = Language.Han;
     const cases = [_]struct { []const u8, ?Han }{
-        .{ "ja", .japanese },             .{ "ja-JP", .japanese },
-        .{ "ko-KR", .korean },            .{ "zh", .simplified_chinese },
-        .{ "zh-CN", .simplified_chinese }, .{ "zh-Hans-HK", .simplified_chinese },
-        .{ "zh-SG", .simplified_chinese }, .{ "zh-TW", .traditional_chinese },
-        .{ "zh-Hant", .traditional_chinese }, .{ "cmn-Hant", .traditional_chinese },
+        .{ "ja", .japanese },                  .{ "ja-JP", .japanese },
+        .{ "ko-KR", .korean },                 .{ "zh", .simplified_chinese },
+        .{ "zh-CN", .simplified_chinese },     .{ "zh-Hans-HK", .simplified_chinese },
+        .{ "zh-SG", .simplified_chinese },     .{ "zh-TW", .traditional_chinese },
+        .{ "zh-Hant", .traditional_chinese },  .{ "cmn-Hant", .traditional_chinese },
         .{ "zh-Hant-HK", .hong_kong_chinese }, .{ "zh-HK", .hong_kong_chinese },
-        .{ "zh-MO", .hong_kong_chinese }, .{ "yue", .hong_kong_chinese },
-        .{ "en", null },                  .{ "und-Hant", null },
+        .{ "zh-MO", .hong_kong_chinese },      .{ "yue", .hong_kong_chinese },
+        .{ "en", null },                       .{ "und-Hant", null },
         .{ "", null },
     };
     for (cases) |case| {
