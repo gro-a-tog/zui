@@ -1463,6 +1463,12 @@ test "an ellipsis at the start or in the middle stands where the row reads it, i
     out.clearRetainingCapacity();
     try system.emit(gpa, hebrew, .{ .color = red, .width = 40, .cut = .{ .wrap = false, .ellipsis = .end } }, &target, &out);
     try expectLefts(&.{ 32, 24, 16, 8, 0 }, out.items);
+    // In 44 the row keeps as much and is 40 wide. It ends at the right of
+    // the 44, and the 4 it leaves stand at its left, after its end.
+    try std.testing.expectEqual(geometry.Size{ .w = 44, .h = 16 }, system.measure(hebrew, 44, start));
+    out.clearRetainingCapacity();
+    try system.emit(gpa, hebrew, .{ .color = red, .width = 44, .cut = start }, &target, &out);
+    try expectLefts(&.{ 28, 20, 12, 4, 36 }, out.items);
 }
 
 test "a number in right-to-left text keeps its digits in order" {

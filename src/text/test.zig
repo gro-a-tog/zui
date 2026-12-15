@@ -542,6 +542,9 @@ const Cuts = struct {
         runs: ?*u32 = null,
         /// Where the labels show their ellipsis.
         overflow: style.Text.Overflow = .ellipsis,
+        /// How far right of the window's left the column stands, or null
+        /// for at its left.
+        shift: ?*const f32 = null,
     };
 
     /// Fourteen glyphs, nine, and two: 112, 72 and 16 wide.
@@ -549,7 +552,7 @@ const Cuts = struct {
 
     pub fn render(_: *Cuts, ui: *Ui, props: Props) !void {
         if (props.runs) |runs| runs.* += 1;
-        const column = ui.open(.{ .width = if (props.column) |width| .{ .fixed = width } else .fill });
+        const column = ui.open(.{ .width = if (props.column) |width| .{ .fixed = width } else .fill, .margin = .{ .left = .{ .fixed = if (props.shift) |shift| shift.* else 0 } } });
         defer ui.close(column);
         for (labels) |label| ui.write(label, .{ .size = 16, .color = ink, .wrap = .none, .width = .fill, .overflow = props.overflow });
         if (props.paragraph) {
@@ -761,18 +764,25 @@ test "a label too narrow for its box keeps its end, or its two ends, around the 
     }
 }
 
-test "a warm frame with text cut at its start or in its middle allocates nothing and looks up no glyph" {
+test "a warm frame that draws text cut at its start or in its middle again allocates nothing" {
     for ([_]style.Text.Overflow{ .ellipsis_start, .ellipsis_middle }) |overflow| {
+        // The column moves by half a pixel each frame, so that each frame
+        // makes the records of the rows again from where they stand, and
+        // looks their glyphs up in the atlas again.
+        var shift: f32 = 0;
         var failing: testing.FailingAllocator = .init(testing.allocator, .{});
-        var window: Window = try .init(failing.allocator(), testing.io, Cuts, .{ .column = 80, .overflow = overflow }, .{});
+        var window: Window = try .init(failing.allocator(), testing.io, Cuts, .{ .column = 80, .overflow = overflow, .shift = &shift }, .{});
         defer window.deinit();
         try window.frame();
-        window.invalidate();
-        try window.frame();
+        for (0..2) |_| {
+            shift = 0.5 - shift;
+            window.invalidate();
+            try window.frame();
+        }
         for (0..100) |_| {
             const before = failing;
-            const lookups = window.text.atlas.lookups;
             const calls = Calls.of(&window);
+            shift = 0.5 - shift;
             window.invalidate();
             try window.frame();
             try testing.expectEqual(1, window.core.stats.views_rendered);
@@ -780,7 +790,6 @@ test "a warm frame with text cut at its start or in its middle allocates nothing
             try testing.expectEqual(before.deallocations, failing.deallocations);
             try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
             try testing.expectEqual(before.freed_bytes, failing.freed_bytes);
-            try testing.expectEqual(lookups, window.text.atlas.lookups);
             try testing.expectEqual(calls, Calls.of(&window));
         }
     }
