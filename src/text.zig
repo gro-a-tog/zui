@@ -265,10 +265,10 @@ pub const Variant = extern struct {
 
     /// Whether the face it asks for may differ from the one `Font` alone
     /// finds: a width other than `normal`, an oblique, a synthesis it turns
-    /// off, or a language that asks for its own forms of Han, for which a
-    /// generic family takes a face that has them. Any other language
-    /// leaves the face as it is, and changes only the fonts a character
-    /// the face lacks comes from.
+    /// off, or a language that asks for its own forms of Han, whose Han,
+    /// kana, Hangul and punctuation of CJK the faces the font finds for
+    /// those forms draw. Any other language leaves the face as it is, and
+    /// changes only how its text is shaped.
     pub fn choosesFace(variant: Variant) bool {
         return variant.stretch != .normal or variant.oblique != 0 or variant.synthesis != Synthesis{} or variant.language.han() != null;
     }

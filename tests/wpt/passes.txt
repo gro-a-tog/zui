@@ -7093,7 +7093,6 @@ css/css-ruby/ruby-bidi-001.html
 css/css-ruby/ruby-float-handling-001.html
 css/css-ruby/ruby-intra-level-whitespace-001.html
 css/css-ruby/ruby-intra-level-whitespace-003.html
-css/css-ruby/ruby-intrinsic-isize-002.html
 css/css-ruby/ruby-justification-001.html
 css/css-ruby/ruby-line-break-suppression-004.html
 css/css-ruby/ruby-line-break-suppression-005.html
