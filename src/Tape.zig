@@ -2275,9 +2275,11 @@ pub fn hasImages(tape: *const Tape) bool {
 /// Whether an element of the tape declares a `lang` attribute, which gives
 /// the texts inside it their language. The attributes are those of this
 /// render only while it declared a selectable, as `appendSelectable` empties
-/// them at the first. A tape with no attributes, as most are, answers with
-/// one test.
-pub fn hasLanguage(tape: *const Tape) bool {
+/// them at the first. Out of line, as most tapes hold no attributes and its
+/// caller tests that first: inlined into `Styles.restyleView`, the loop
+/// changed the code the restyle gives each element, and cost a sheet that
+/// no `lang` touches about 0.04% of a frame.
+pub noinline fn hasLanguage(tape: *const Tape) bool {
     if (tape.attributes.items.len == 0 or tape.selectables.items.len == 0) return false;
     for (tape.attributes.items) |attribute| {
         if (attribute.name == lang) return true;

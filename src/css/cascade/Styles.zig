@@ -1852,7 +1852,8 @@ fn isExtended(styles: *const Styles, core: *const Core, row: u32) bool {
     for (tape.inherited.items) |record| {
         if (!record.attached.eql(.empty)) return true;
     }
-    if (tape.hasLanguage()) return true;
+    // Most tapes hold no attributes, and that one test keeps the rest out.
+    if (tape.attributes.items.len != 0 and tape.hasLanguage()) return true;
     // A tape names a picture only by a slot of the window's store.
     return core.scene.images.pictures.items.len != 0 and tape.hasImages();
 }
