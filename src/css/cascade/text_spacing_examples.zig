@@ -128,6 +128,28 @@ test "a spacing a body declares stands over a sheet's normal rules, and a sheet'
     try testing.expectEqual(style.TextSpacing{ .letter_spacing = 4 }, spacing(&window, .named("p")));
 }
 
+test "a language a body declares stays with its text under a sheet that styles the element" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        /// A constant, as a body's spacing must outlive its frame.
+        const traditional: style.TextSpacing = .{ .variant = .{ .language = .of("zh-Hant") } };
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const node = ui.open(.{ .id = .named("p"), .classes = classes(&.{"p"}) });
+            defer ui.close(node);
+            ui.styleText(.{ .spacing = &traditional });
+            ui.write("骨", .{});
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = ".p { max-width: 100px }" });
+    defer window.deinit();
+    try window.frame();
+    // No property sets the language, so the sheet's restyle carries it
+    // from the body's spacing to the text's.
+    try testing.expectEqual(Page.traditional.variant.language, spacing(&window, .named("p")).variant.language);
+}
+
 test "a font family is its whole list, which falls back to its first generic family, and inherits in the font" {
     const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
         .{ .box = .{ .id = .named("serif"), .classes = classes(&.{"serif"}) }, .text = "a" },

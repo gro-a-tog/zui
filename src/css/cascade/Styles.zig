@@ -3116,7 +3116,7 @@ noinline fn ownWithText(arena: Allocator, core: *const Core, element: tree.Eleme
         .size = computed.font_size,
         .line_height = computed.line_height,
         .color = computed.color,
-        .spacing = if (group.isSpacing()) try spacingOf(arena, core, element, outer, group, computed.overflow_x) else null,
+        .spacing = if (group.isSpacing()) try spacingOf(arena, core, element, outer, group, computed.overflow_x, attached.spacing) else null,
     };
 }
 
@@ -3164,10 +3164,14 @@ noinline fn markImportantMode(styles: *Styles, applicable: []const u32, spacing:
 /// The spacing that the element `element` of the text group `group`, whose
 /// inline overflow is `overflow_x`, hands down over its parent's group
 /// `outer`, written into `arena`, with the `text-overflow` and the
-/// `line-clamp` that `Style.Wrapping.scope` gives its texts.
-fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, group: *const Style.Spacing, overflow_x: classes.Overflow) Allocator.Error!*const style.TextSpacing {
+/// `line-clamp` that `Style.Wrapping.scope` gives its texts, and the
+/// language of `declared`, the spacing its body declared, if any. No
+/// property sets a language, so a sheet's group holds none, and the one a
+/// body declared goes whole over the one inherited, as its spacing does.
+fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, group: *const Style.Spacing, overflow_x: classes.Overflow, declared: ?*const style.TextSpacing) Allocator.Error!*const style.TextSpacing {
     const made = try arena.create(style.TextSpacing);
     made.* = group.over(core.groups.spacingOf(core.groups.get(outer).spacing));
+    if (declared) |body| made.variant.language = body.variant.language;
     made.wrapping = Style.Wrapping.scope(group.text_wrap, made.wrapping, element.node, overflow_x);
     made.text_box = group.scope(made.text_box, element.node);
     if (group.text_transform != null and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
