@@ -2198,9 +2198,9 @@ pub fn shapeWith(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, p
     };
     stack.guess = null;
     // A run that says no forms of Han, in a face that has Han, draws the
-    // Han it holds in the forms the stack guesses. A face without Han
-    // costs a run this one test.
-    if (primary.has_han and !options.variant.overridesLanguage() and options.variant.language.han() == null and hasHan(line)) {
+    // Han, kana, Hangul and punctuation of CJK it holds in the forms the
+    // stack guesses. A face without Han costs a run this one test.
+    if (primary.has_han and !options.variant.overridesLanguage() and options.variant.language.han() == null and hasForms(line)) {
         run.language = stack.han_languages.get(stack.guessFor(line));
     }
     if (run.plan.position != null and !options.variant.synthesis.no_position and !try stack.hasPosition(line, primary, &run)) {
@@ -2549,19 +2549,26 @@ const FallbackLanguage = struct {
 };
 
 /// The language `cluster` of the run `line` falls back in: the run's own
-/// when it says forms of Han or the cluster holds no Han, kana or Hangul,
-/// and else Japanese for kana, Korean for Hangul, and for Han the forms
-/// the stack guesses, so that a text that says no language takes a face of
-/// the forms it draws in. A run whose `font-language-override` names a
-/// system is shaped in that system whatever face it falls back to.
+/// when it says forms of Han or the cluster holds no Han, kana, Hangul or
+/// punctuation of CJK, and else the reader's forms where the window's
+/// languages or the locale ask for some, and else Japanese for kana,
+/// Korean for Hangul, and for Han and the punctuation the forms the stack
+/// guesses. So a text that says no language takes a face of the forms it
+/// draws in, the kana of a Japanese message takes the face its Han takes,
+/// and a mark that a span cuts from its Han takes the face the Han takes,
+/// as Firefox's `gfxPlatformFontList::AppendCJKPrefLangs` serves Han, kana
+/// and CJK punctuation from one list. A run whose `font-language-override`
+/// names a system is shaped in that system whatever face it falls back to.
 fn fallbackLanguage(stack: *Text, run: *const Run, line: []const u8, cluster: []const u8) FallbackLanguage {
     const own: FallbackLanguage = .{ .request = run.options.variant.language, .shaping = run.language };
     if (own.request.han() != null) return own;
-    const forms: text.Language.Han = switch (writingIn(cluster)) {
-        .other => return own,
+    const writing = writingIn(cluster);
+    if (writing == .other) return own;
+    const forms: text.Language.Han = stack.reader_forms orelse switch (writing) {
+        .other => unreachable,
         .kana => .japanese,
         .hangul => .korean,
-        .han => stack.guessFor(line),
+        .han, .punctuation => stack.guessFor(line),
     };
     return .{
         .request = forms.language(),
@@ -2574,8 +2581,9 @@ fn fallbackLanguage(stack: *Text, run: *const Run, line: []const u8, cluster: []
 /// gives and Firefox's `gfxPlatformFontList::AppendCJKPrefLangs` mostly
 /// takes: the reader's, from the window's languages or else the process's
 /// locale, then the script around the Han in the run, where kana says
-/// Japanese and Hangul says Korean, and else Simplified Chinese, the first
-/// of Firefox's fixed order.
+/// Japanese and Hangul says Korean, and else Japanese, whose runs of Han
+/// alone, as a name a span cuts from its sentence, stand among runs whose
+/// kana says Japanese, where Chinese has no script to tell it either way.
 fn guessFor(stack: *Text, line: []const u8) text.Language.Han {
     if (stack.reader_forms) |forms| return forms;
     if (stack.guess) |forms| return forms;
@@ -2584,29 +2592,34 @@ fn guessFor(stack: *Text, line: []const u8) text.Language.Han {
         while (characters.next()) |code_point| switch (writingOf(code_point)) {
             .kana => break :around .japanese,
             .hangul => break :around .korean,
-            .han, .other => {},
+            .han, .punctuation, .other => {},
         };
-        break :around .simplified_chinese;
+        break :around .japanese;
     };
     stack.guess = forms;
     return forms;
 }
 
-/// The scripts whose characters say which forms of Han a text draws: Han
-/// itself, the kana of Japanese and the Hangul of Korean.
-const Writing = enum { han, kana, hangul, other };
+/// The scripts whose characters say which forms of Han a text draws, or
+/// draw in those forms: Han itself, the kana of Japanese, the Hangul of
+/// Korean, and the punctuation of CJK, whose forms differ by region too
+/// and which says none.
+const Writing = enum { han, kana, hangul, punctuation, other };
 
 /// Which of the scripts that tell the forms of Han `code_point` is
 /// written in, by the blocks of Unicode that hold them: CJK Unified
 /// Ideographs and their extensions, the radicals, the compatibility
 /// ideographs and the ideographic marks of CJK Symbols and Punctuation for
 /// Han, Hiragana, Katakana and their extensions for kana, and the Hangul
-/// Jamo and syllables for Hangul.
+/// Jamo and syllables for Hangul, and the rest of CJK Symbols and
+/// Punctuation, the vertical and compatibility forms and the full-width
+/// forms for the punctuation.
 fn writingOf(code_point: u21) Writing {
     return switch (code_point) {
         0x2E80...0x2FDF, 0x3005...0x3007, 0x3021...0x3029, 0x3038...0x303B, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x3FFFF => .han,
         0x3041...0x30FF, 0x31F0...0x31FF, 0xFF66...0xFF9F, 0x1AFF0...0x1B16F => .kana,
         0x1100...0x11FF, 0x3131...0x318E, 0xA960...0xA97F, 0xAC00...0xD7FF, 0xFFA1...0xFFDC => .hangul,
+        0x3000...0x3004, 0x3008...0x3020, 0x302A...0x3037, 0x303C...0x303F, 0xFE10...0xFE1F, 0xFE30...0xFE4F, 0xFF01...0xFF65, 0xFFE0...0xFFEE => .punctuation,
         else => .other,
     };
 }
@@ -2621,11 +2634,12 @@ fn writingIn(bytes: []const u8) Writing {
     return .other;
 }
 
-/// Whether `bytes` hold a character of Han.
-fn hasHan(bytes: []const u8) bool {
+/// Whether `bytes` hold a character whose forms differ by region: Han,
+/// kana, Hangul or the punctuation of CJK.
+fn hasForms(bytes: []const u8) bool {
     var characters: Characters = .init(bytes);
     while (characters.next()) |code_point| {
-        if (writingOf(code_point) == .han) return true;
+        if (writingOf(code_point) != .other) return true;
     }
     return false;
 }
@@ -5551,11 +5565,12 @@ fn cjkStack(locale: text.Language) !struct { Text, FontId } {
     return .{ stack, font };
 }
 
-test "a run that says no forms of Han draws its Han in the reader's, else those the script around says, else Simplified Chinese" {
+test "a run that says no forms of Han draws its Han in the reader's, else those the script around says, else Japanese" {
     var stack, const font = try cjkStack(.none);
     defer stack.deinit();
     // With nothing to go on, the first region of the fixed order.
-    try expectFirstGlyphs(&stack, font, "直骨化", .{}, &cjk_forms.simplified_chinese);
+    try expectFirstGlyphs(&stack, font, "直骨化", .{}, &cjk_forms.japanese);
+    try testing.expectEqual(text.Language.Han.japanese, stack.guess.?);
     // Kana in the run says Japanese, and Hangul Korean.
     try expectFirstGlyphs(&stack, font, "直骨化こんにちは", .{}, &cjk_forms.japanese);
     try expectFirstGlyphs(&stack, font, "直骨化 한", .{}, &cjk_forms.korean);
@@ -5571,7 +5586,8 @@ test "a run that says no forms of Han draws its Han in the reader's, else those 
     try expectFirstGlyphs(&stack, font, "直骨化", .{ .language_override = text.LanguageSystem.of("ZHH").? }, &cjk_forms.hong_kong_chinese);
     // Languages that ask for none leave the locale's, here none.
     try testing.expect(stack.setLanguages(&.{.of("de")}));
-    try expectFirstGlyphs(&stack, font, "直骨化", .{}, &cjk_forms.simplified_chinese);
+    try expectFirstGlyphs(&stack, font, "直骨化 한", .{}, &cjk_forms.korean);
+    try expectFirstGlyphs(&stack, font, "直骨化", .{}, &cjk_forms.japanese);
 }
 
 test "the process's locale gives the forms of Han that the window's languages do not" {
@@ -5585,22 +5601,25 @@ test "the process's locale gives the forms of Han that the window's languages do
     try expectFirstGlyphs(&stack, font, "直骨化", .{}, &cjk_forms.korean);
 }
 
-test "a run with no Han, or in a face without Han, guesses no forms" {
+test "a run with nothing of CJK, or in a face without Han, guesses no forms" {
     const gpa = testing.allocator;
     var stack, const font = try cjkStack(.none);
     defer stack.deinit();
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
     try testing.expect(stack.faces.items[@backingInt(font)].has_han);
-    try stack.shape(gpa, "こんにちは", font, 16, .left_to_right, &glyphs);
+    try stack.shape(gpa, "Hello", font, 16, .left_to_right, &glyphs);
     try testing.expectEqual(null, stack.guess);
+    // Punctuation of CJK takes the forms Han does.
+    try stack.shape(gpa, "、", font, 16, .left_to_right, &glyphs);
+    try testing.expectEqual(text.Language.Han.japanese, stack.guess.?);
     const latin = try stack.matchFont(.{ .family = .named("Inter") });
     try testing.expect(!stack.faces.items[@backingInt(latin)].has_han);
     try stack.shape(gpa, "Hello", latin, 16, .left_to_right, &glyphs);
     try testing.expectEqual(null, stack.guess);
     // Han in a face without it guesses only when it falls back.
     try stack.shape(gpa, "Hello 直", latin, 16, .left_to_right, &glyphs);
-    try testing.expectEqual(text.Language.Han.simplified_chinese, stack.guess.?);
+    try testing.expectEqual(text.Language.Han.japanese, stack.guess.?);
 }
 
 test "Han that the face lacks falls back to a face of the forms the stack guesses, shaped in them" {
@@ -5610,13 +5629,18 @@ test "Han that the face lacks falls back to a face of the forms the stack guesse
     const font = try stack.matchFont(.{ .family = .named("Inter") });
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
-    const cases = [_]struct { []const u8, text.Language.Han }{
-        .{ "骨", .simplified_chinese },
-        .{ "骨こ", .japanese },
-        .{ "骨 한", .korean },
+    // The fixed order, the Hangul around, and the reader's languages.
+    const cases = [_]struct { []const u8, []const text.Language, text.Language.Han }{
+        .{ "骨", &.{}, .japanese },
+        .{ "骨 한", &.{}, .korean },
+        .{ "骨", &.{.of("zh-Hans")}, .simplified_chinese },
+        // The reader's forms come before the kana's, which falls back to
+        // the face its Han takes.
+        .{ "こ骨", &.{.of("zh-Hans")}, .simplified_chinese },
     };
     var seen: [cases.len]u32 = undefined;
     for (cases, &seen) |case, *glyph| {
+        _ = stack.setLanguages(case[1]);
         glyphs.clearRetainingCapacity();
         try stack.shape(gpa, case[0], font, 16, .left_to_right, &glyphs);
         if (glyphs.items[0].glyph == 0) {
@@ -5626,10 +5650,29 @@ test "Han that the face lacks falls back to a face of the forms the stack guesse
         glyph.* = glyphs.items[0].glyph;
         const drawn = glyphs.items[0].font;
         if (!isOfCollection(&stack, drawn)) continue;
-        try testing.expectEqual(case[1], formsOf(&stack, drawn).?);
+        try testing.expectEqual(case[2], formsOf(&stack, drawn).?);
     }
     // 骨 has a form of its own in Simplified Chinese.
-    try testing.expect(seen[0] != seen[1]);
+    try testing.expect(seen[0] != seen[2]);
+}
+
+test "a mark of CJK punctuation that a span cuts from its Han falls back to the face the Han takes" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .locale = .none });
+    defer stack.deinit();
+    const font = try stack.matchFont(.{ .family = .named("Inter") });
+    var beside: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer beside.deinit(gpa);
+    var alone: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer alone.deinit(gpa);
+    try stack.shape(gpa, "骨，", font, 16, .left_to_right, &beside);
+    if (beside.items[0].glyph == 0) {
+        std.debug.print("skipped: no installed font has U+9AA8\n", .{});
+        return error.SkipZigTest;
+    }
+    try stack.shape(gpa, "，", font, 16, .left_to_right, &alone);
+    try testing.expectEqual(stack.ownerOf(beside.items[1].font), stack.ownerOf(alone.items[0].font));
+    try testing.expectEqual(beside.items[1].glyph, alone.items[0].glyph);
 }
 
 test "warm requests for Han by its language and by the guess allocate nothing" {

@@ -14,7 +14,7 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
    and the process's locale of the run asks for no forms of Han, as
    `en_US.UTF-8` does. So zui guesses the forms of the Han from the script
    around it: kana says Japanese, Hangul says Korean, and Han alone takes
-   Simplified Chinese, the first region of Firefox's fixed order. WebKitGTK
+   Japanese, the first region of zui's fixed order. WebKitGTK
    draws Han with no language in the face's own forms, so this page says
    with `lang` the language zui guesses, and both sides draw the same
    forms. The face is Noto Sans CJK JP cut to a few characters. The Korean
@@ -26,6 +26,6 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 <div class="column">
 <p lang="ja">こんにちは 直骨化</p>
 <p lang="ko">한直骨化</p>
-<p lang="zh-Hans">直骨化 一今令</p>
+<p lang="ja">直骨化 一今令</p>
 <p lang="ja">直骨化、こんにちは</p>
 </div>

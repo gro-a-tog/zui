@@ -10,14 +10,14 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 </style>
 <style id="sheet">
 /* zui's side says no language, and its text stack draws the ideographs
-   in the forms of Simplified Chinese, the first region of its fixed order
-   for Han that nothing marks. WebKitGTK would draw them in the forms of
-   whatever face Fontconfig ranks first, so the lines that hold them say
-   that language with `lang`. */
+   in the forms of Japanese, the first region of its fixed order for Han
+   that nothing marks. WebKitGTK would draw them in the forms of whatever
+   face Fontconfig ranks first, so the lines that hold them say that
+   language with `lang`. */
 .column { padding: 8px; gap: 6px; font-family: Inter }
 .line { display: block; width: 120px; background: #e2e8f0 }
 </style>
 <div class="column">
-<div class="line" lang="zh-Hans">漢字 first, then Latin words on rows of Inter</div>
-<div class="line" lang="zh-Hans">Latin words on rows of Inter, then 漢字</div>
+<div class="line" lang="ja">漢字 first, then Latin words on rows of Inter</div>
+<div class="line" lang="ja">Latin words on rows of Inter, then 漢字</div>
 </div>
