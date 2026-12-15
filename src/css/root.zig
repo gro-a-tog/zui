@@ -44,6 +44,7 @@ test {
     _ = classes;
     _ = cascade;
     _ = fonts;
+    _ = @import("hyphenation.zig");
     _ = imports;
     _ = invalidate;
     _ = match;

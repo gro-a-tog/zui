@@ -143,14 +143,14 @@ pub fn isUsedBy(rules: *const Rules) bool {
     if (rules.has_hyphenation) return true;
     if (rules.sets.contains(.hyphens)) for (rules.applications) |application| {
         if (application.property != .hyphens) continue;
+        // A value that only an element decides, such as a `var()`, names
+        // one of `contextual` and none of `values`.
+        if (application.value & Rules.contextual_value != 0) return true;
         switch (rules.values[application.value]) {
             .hyphens => |hyphens| if (hyphens == .auto) return true,
             else => {},
         }
     };
-    for (rules.contextual) |contextual| {
-        if (contextual.property == .hyphens) return true;
-    }
     return false;
 }
 
@@ -325,6 +325,34 @@ test parseCharacter {
     for ([_][:0]const u8{ "normal", "manual", "none", "auto auto", "\"-\" \"=\"", "1400", "U+1400", "" }) |bad| {
         var buffer: [16]Token = undefined;
         try testing.expectEqual(null, parseCharacter(tokensOf(bad, &buffer), bad));
+    }
+}
+
+test isUsedBy {
+    const cases = [_]struct {
+        source: []const u8,
+        is_used: bool,
+    }{
+        .{ .source = "p { color: red }", .is_used = false },
+        .{ .source = "p { hyphens: manual }", .is_used = false },
+        .{ .source = "p { hyphens: manual } a { hyphens: auto }", .is_used = true },
+        // A `var()` may take `auto` from a custom property.
+        .{ .source = "p { hyphens: var(--h) }", .is_used = true },
+        .{ .source = "p { --h: auto; hyphens: manual } a { hyphens: var(--h) }", .is_used = true },
+        .{ .source = "p { hyphenate-character: \"=\" }", .is_used = true },
+        .{ .source = "p { hyphenate-limit-chars: 6 3 2 }", .is_used = true },
+        // A value the property does not take declares nothing.
+        .{ .source = "p { hyphenate-character: 6; hyphenate-limit-chars: \"=\" }", .is_used = false },
+        .{ .source = "p { --hyphenate-character: \"=\"; user-select: none; hyphenate-limit-zone: 10% }", .is_used = false },
+    };
+    for (cases) |case| {
+        var rules: Rules = undefined;
+        try rules.init(testing.allocator, case.source, null);
+        defer rules.deinit(testing.allocator);
+        testing.expectEqual(case.is_used, isUsedBy(&rules)) catch |err| {
+            std.log.err("isUsedBy of `{s}`", .{case.source});
+            return err;
+        };
     }
 }
 
