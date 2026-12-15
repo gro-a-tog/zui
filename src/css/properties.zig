@@ -507,6 +507,30 @@ const transition_name: Name = @fromBackingInt(@as(u16, indexOf("view-transition-
 const transition_class: Name = @fromBackingInt(@as(u16, indexOf("view-transition-class")));
 const transition_group: Name = @fromBackingInt(@as(u16, indexOf("view-transition-group")));
 
+/// The properties of css-text-4 that say how `hyphens: auto` breaks a word
+/// and what a line shows where it does: `hyphenate-limit-chars` (§6.3.2)
+/// and `hyphenate-character` (§6.3.1). zui maps neither to a field: a
+/// restyle reads them from the rules that apply to an element
+/// (`hyphenation.zig`) and puts them into the spacing of its texts, and
+/// only for a sheet that asks for hyphenation, so an element pays for
+/// none.
+pub const Hyphenation = enum {
+    limit_chars,
+    character,
+
+    /// Which of them `name` is, or null for any other property.
+    pub fn of(name: Name) ?Hyphenation {
+        return switch (name) {
+            hyphenate_limit_chars => .limit_chars,
+            hyphenate_character => .character,
+            else => null,
+        };
+    }
+};
+
+const hyphenate_limit_chars: Name = @fromBackingInt(@as(u16, indexOf("hyphenate-limit-chars")));
+const hyphenate_character: Name = @fromBackingInt(@as(u16, indexOf("hyphenate-character")));
+
 /// What `view-transition-name` gives an element.
 pub const TransitionName = union(enum) {
     /// The element takes part in a transition only inside the picture of
@@ -650,6 +674,13 @@ test "every mapped property is a CSS property, and the lists split them" {
     for (names[1..], names[0 .. names.len - 1]) |name, before| {
         try std.testing.expectEqual(.gt, std.mem.order(u8, name, before));
     }
+}
+
+test Hyphenation {
+    try std.testing.expectEqual(.limit_chars, Hyphenation.of(lookup("hyphenate-limit-chars").?).?);
+    try std.testing.expectEqual(.character, Hyphenation.of(lookup("hyphenate-character").?).?);
+    try std.testing.expectEqual(null, Hyphenation.of(lookup("hyphens").?));
+    try std.testing.expectEqual(null, Hyphenation.of(lookup("hyphenate-limit-zone").?));
 }
 
 test Transition {

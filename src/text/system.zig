@@ -24,6 +24,7 @@ const bidi = @import("bidi.zig");
 const line_break = @import("line_break.zig");
 const spacing = @import("spacing.zig");
 const wrap = @import("wrap.zig");
+const Character = @import("hyphenation.zig").Character;
 
 pub fn System(comptime Stack: type) type {
     text.check(Stack);
@@ -58,9 +59,11 @@ pub fn System(comptime Stack: type) type {
         fallback_runs: std.ArrayList(LineCache.Fallback) = .empty,
         /// The ellipsis of each font at each size that a cut asked for.
         ellipses: std.hash_map.Auto(EllipsisKey, wrap.Ellipsis) = .empty,
-        /// The hyphen of each font at each size that a line whose rows
-        /// show one at a soft hyphen asked for.
-        hyphens: std.hash_map.Auto(EllipsisKey, wrap.Ellipsis) = .empty,
+        /// The hyphen of each font at each size, for each string of
+        /// `hyphenate-character`, that a line whose rows show one at a
+        /// soft hyphen or at a break by the patterns asked for. A line
+        /// names its own by its index here, `LineCache.Line.hyphen_mark`.
+        hyphens: std.array_hash_map.Auto(HyphenKey, wrap.Ellipsis) = .empty,
         /// The last number `nextOwn` gave.
         owns: u32 = 0,
         /// The text a transform shows, for the text being shaped.
@@ -84,6 +87,7 @@ pub fn System(comptime Stack: type) type {
         const Self = @This();
 
         const EllipsisKey = struct { font: text.Font, size: u32 };
+        const HyphenKey = struct { font: text.Font, size: u32, character: Character };
 
         /// What `line` and `emit` fail with: the allocator, an atlas too
         /// small for one line, and whatever the stack fails with. It is
@@ -229,9 +233,13 @@ pub fn System(comptime Stack: type) type {
             const space: spacing.Space = if (spacing.needsSpace(bytes, device)) try system.spaceOf(gpa, face, shaped_px) else .{};
             system.opportunities.clearRetainingCapacity();
             try line_break.opportunitiesUnder(gpa, bytes, device.breaks, &system.opportunities);
+            const language = device.hyphenation.language;
+            const has_patterns = language != .none and !device.breaks.is_nowrap and
+                try line_break.hyphenate(gpa, bytes, 0, @intCast(bytes.len), language, device.hyphenation.limits, &system.opportunities, 0);
             const fallbacks_before = system.fallbacks();
-            try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .resolve = properties }, .{ .device = device, .space = space });
-            const breaking: wrap.Breaking = .{ .emergency = device.breaks.emergency, .style = device.style, .hyphen = device.hyphen };
+            try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .resolve = properties }, .{ .device = device, .space = space, .has_patterns = has_patterns });
+            var breaking: wrap.Breaking = .{ .emergency = device.breaks.emergency, .style = device.style };
+            if (has_patterns) breaking = breaking.withPatterns();
             const inserted = if (key.line_height == LineCache.font_line_height and system.fallbacks() != fallbacks_before)
                 try system.insertFallback(gpa, key, bytes, face, shaped_px, breaking, true)
             else
@@ -481,14 +489,38 @@ pub fn System(comptime Stack: type) type {
             cached.ellipsis_width = (try system.shapeMark(gpa, &system.ellipses, cached.key, &.{ "\u{2026}", "..." })).width;
         }
 
-        /// Gives a line whose rows show a hyphen at a soft hyphen the hyphen
-        /// of its font at its size, as `shapeEllipsis` gives one its
-        /// ellipsis. The hyphen is U+2010, or "-" when the font has no glyph
-        /// for it, as a paragraph shows it.
-        pub fn shapeHyphen(system: *Self, gpa: Allocator, ref: text.LineRef) Error!void {
+        /// Gives a line whose rows show a hyphen at a soft hyphen or at a
+        /// break by the patterns the hyphen of its font at its size, as
+        /// `shapeEllipsis` gives one its ellipsis. The hyphen is the string
+        /// of `character`, of which a row shows the first glyphs that a
+        /// mark holds, or for `auto` U+2010, or "-" when the font has no
+        /// glyph for it, as a paragraph shows it.
+        pub fn shapeHyphen(system: *Self, gpa: Allocator, ref: text.LineRef, character: Character) Error!void {
             const cached = system.lines.at(ref);
-            if (cached.hyphen_width != null) return;
-            cached.hyphen_width = (try system.shapeMark(gpa, &system.hyphens, cached.key, &.{ "\u{2010}", "-" })).width;
+            if (cached.hyphen_mark != 0) return;
+            const key: HyphenKey = .{ .font = cached.key.font, .size = cached.key.size, .character = character };
+            const index = system.hyphens.getIndex(key) orelse shaped: {
+                try system.hyphens.ensureUnusedCapacity(gpa, 1);
+                const mark = if (character.slice()) |string|
+                    try system.markOf(gpa, key.font, key.size, &.{string})
+                else
+                    try system.markOf(gpa, key.font, key.size, &.{ "\u{2010}", "-" });
+                system.hyphens.putAssumeCapacity(key, mark);
+                break :shaped system.hyphens.count() - 1;
+            };
+            cached.hyphen_width = system.hyphens.values()[index].width;
+            cached.hyphen_mark = @intCast(index + 1);
+            // A row ends at a soft hyphen only where the hyphen fits after
+            // it, as at a break by the patterns, which `wrap.cutRows`
+            // checks for a line that holds such a break.
+            if (wrap.markSoftHyphens(cached.text, cached.glyphs, cached.breaks)) cached.breaking = cached.breaking.withPatterns();
+        }
+
+        /// The hyphen that `shapeHyphen` gave `cached`, or one of no glyph
+        /// for a line it gave none.
+        pub fn hyphenOf(system: *const Self, cached: *const LineCache.Line) *const wrap.Ellipsis {
+            if (cached.hyphen_mark == 0) return &no_ellipsis;
+            return &system.hyphens.values()[cached.hyphen_mark - 1];
         }
 
         /// The mark of `marks` for the font and the size of `line_key`,
@@ -504,21 +536,30 @@ pub fn System(comptime Stack: type) type {
             const key: EllipsisKey = .{ .font = line_key.font, .size = line_key.size };
             if (marks.get(key)) |mark| return mark;
             try marks.ensureUnusedCapacity(gpa, 1);
-            const face = try system.matchFont(gpa, key.font);
-            const px = @as(f32, @floatFromInt(key.size)) / 64;
+            const mark = try system.markOf(gpa, key.font, key.size, candidates);
+            marks.putAssumeCapacity(key, mark);
+            return mark;
+        }
+
+        /// The glyphs of the first of `candidates` that `font` has every
+        /// glyph for, at the size `size` in 64ths of a device pixel, or of
+        /// the last. A candidate of more glyphs than a mark holds gives
+        /// its first ones.
+        fn markOf(system: *Self, gpa: Allocator, font: text.Font, size: u32, candidates: []const []const u8) Error!wrap.Ellipsis {
+            const face = try system.matchFont(gpa, font);
+            const px = @as(f32, @floatFromInt(size)) / 64;
             var mark: wrap.Ellipsis = .fromGlyphs(&.{});
             for (candidates) |candidate| {
+                if (candidate.len == 0) continue;
                 system.glyphs.clearRetainingCapacity();
                 try system.stack.shape(gpa, candidate, face, px, .left_to_right, &system.glyphs);
                 const glyphs = system.glyphs.items;
-                if (glyphs.len > wrap.Ellipsis.max_len) continue;
-                mark = .fromGlyphs(glyphs);
+                mark = .fromGlyphs(glyphs[0..@min(glyphs.len, wrap.Ellipsis.max_len)]);
                 // Glyph 0 is the one a font draws for a code point it lacks.
                 for (glyphs) |glyph| {
                     if (glyph.glyph == 0) break;
                 } else break;
             }
-            marks.putAssumeCapacity(key, mark);
             return mark;
         }
 
@@ -783,6 +824,9 @@ pub fn System(comptime Stack: type) type {
         const Spaced = struct {
             device: spacing.Device,
             space: spacing.Space,
+            /// Whether `opportunities` holds a place that the patterns of
+            /// the text's language gave, as `line_break.hyphenate` says.
+            has_patterns: bool = false,
         };
 
         /// Shapes a text into `glyphs`, `breaks` and `glyph_levels`, with the
@@ -828,7 +872,10 @@ pub fn System(comptime Stack: type) type {
                 is_first = false;
                 const breaks_before = system.breaks.items.len;
                 pen = try wrap.place(gpa, bytes, segment, system.glyphs.items[first..], @intCast(first), pen, &system.breaks);
-                if (spaced) |found| if (found.device.breaks.emergency != .none) wrap.markEmergency(segment.opportunities, system.glyphs.items, system.breaks.items[breaks_before..]);
+                if (spaced) |found| {
+                    if (found.device.breaks.emergency != .none) wrap.markEmergency(segment.opportunities, system.glyphs.items, system.breaks.items[breaks_before..]);
+                    if (found.has_patterns) _ = wrap.markHyphenated(segment.opportunities, system.glyphs.items, system.breaks.items[breaks_before..]);
+                }
             }
         }
 
@@ -883,7 +930,7 @@ pub fn System(comptime Stack: type) type {
         /// from, so that each glyph rounds once from where it stands.
         noinline fn makeRecords(system: *Self, gpa: Allocator, cached: *LineCache.Line, scale: f32, corner: LineCache.Corner, target: *scene.Scene) !void {
             const ellipsis: *const wrap.Ellipsis = system.ellipses.getPtr(.{ .font = cached.key.font, .size = cached.key.size }) orelse &no_ellipsis;
-            const hyphen: *const wrap.Ellipsis = system.hyphens.getPtr(.{ .font = cached.key.font, .size = cached.key.size }) orelse &no_ellipsis;
+            const hyphen = system.hyphenOf(cached);
             try system.lines.reserveRecords(gpa, cached, cached.recordsNeeded(ellipsis.len, hyphen.len));
             cached.records_scale = 0;
             const at = corner.offset();

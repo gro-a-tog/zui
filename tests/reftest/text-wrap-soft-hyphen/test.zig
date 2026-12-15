@@ -1,6 +1,6 @@
 //! A soft hyphen breaks a word and shows a hyphen at the end of its row
-//! under `hyphens: manual` and `auto`, which zui reads as `manual`, and
-//! breaks nothing under `none` (css-text-3 §5.4).
+//! under `hyphens: manual` and `auto`, and breaks nothing under `none`
+//! (css-text-3 §5.4).
 
 const zui = @import("zui");
 

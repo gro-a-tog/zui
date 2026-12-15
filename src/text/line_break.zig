@@ -11,6 +11,7 @@ const assert = std.lang.assert;
 const table = @import("line_break/table.zig");
 const grapheme = @import("../edit/grapheme.zig");
 const utf8 = @import("../edit/utf8.zig");
+const hyphenation = @import("hyphenation.zig");
 
 /// The version of Unicode whose rules and data this follows.
 pub const unicode_version = table.unicode_version;
@@ -24,6 +25,10 @@ pub const Break = struct {
     /// Whether a line may start here only when the word it is in does not
     /// fit a line alone, as `overflow-wrap` breaks one (css-text-3 §5.5).
     is_emergency: bool = false,
+    /// Whether the place is inside a word, where the patterns of its
+    /// language let it break under `hyphens: auto` (css-text-3 §5.4), so
+    /// that a line that ends here shows a hyphen.
+    is_hyphen: bool = false,
 };
 
 /// Appends, in rising order, each byte offset in `text` where a new line may
@@ -169,6 +174,96 @@ fn decided(text: []const u8, offset: u32, is_allowed: bool, rules: Rules) ?Break
     if (is_soft) return .{ .offset = offset, .mandatory = false };
     if (rules.emergency == .none or before == .sp or after == .sp or hard_breaks.contains(after)) return null;
     return .{ .offset = offset, .mandatory = false, .is_emergency = true };
+}
+
+/// Adds to the places in `out`, from index `first` on, each place inside a
+/// word of `text` from byte `start` up to byte `end` where the patterns of
+/// `language` let the word break, under `limits`, as `hyphens: auto` asks
+/// (css-text-3 §5.4), and returns whether it added any. `out` holds what
+/// `opportunities` gave for the whole of `text` with the wrapping's rules
+/// applied, as `tailor` leaves it.
+///
+/// A word is a stretch between two places where a line may start with no
+/// emergency. A word that holds a soft hyphen or U+2010 breaks only there,
+/// as §5.4 asks, and since a line may start after either, the stretch
+/// that follows one belongs to its word. A place the patterns give where
+/// one stands already stays as it was, but one that only a word too long
+/// for a line takes becomes the patterns', which rank with the soft wrap
+/// opportunities and before `overflow-wrap`.
+///
+/// The caller asks for no text that does not wrap. Asserts that
+/// `language` is one.
+///
+/// Modelled on `tailor` above, and with it on `std.ArrayList.replaceRange`
+/// in std/array_list.zig.
+pub fn hyphenate(
+    gpa: Allocator,
+    text: []const u8,
+    start: u32,
+    end: u32,
+    language: hyphenation.Language,
+    limits: hyphenation.Limits,
+    out: *std.ArrayList(Break),
+    first: usize,
+) Allocator.Error!bool {
+    assert(language != .none);
+    if (!hyphenation.is_enabled) return false;
+    var from = first;
+    while (from < out.items.len and out.items[from].offset <= start) from += 1;
+    var to = from;
+    while (to < out.items.len and out.items[to].offset <= end) to += 1;
+    var made: std.ArrayList(Break) = .empty;
+    defer made.deinit(gpa);
+    var has_any = false;
+    var next = from;
+    var at: u32 = start;
+    var is_joined = false;
+    while (at < end) {
+        var stop = next;
+        while (stop < to and out.items[stop].is_emergency) stop += 1;
+        const stretch_end = if (stop < to) out.items[stop].offset else end;
+        const stretch = text[at..stretch_end];
+        if (!is_joined and !hasConditionalHyphen(stretch)) {
+            var places = hyphenation.breaks(language, stretch, limits);
+            while (places.next()) |offset| {
+                const place = at + @as(u32, @intCast(offset));
+                while (next < stop and out.items[next].offset < place) : (next += 1) try made.append(gpa, out.items[next]);
+                if (next < stop and out.items[next].offset == place) next += 1;
+                try made.append(gpa, .{ .offset = place, .mandatory = false, .is_hyphen = true });
+                has_any = true;
+            }
+        }
+        while (next < stop) : (next += 1) try made.append(gpa, out.items[next]);
+        is_joined = false;
+        if (stop < to) {
+            try made.append(gpa, out.items[stop]);
+            next = stop + 1;
+            is_joined = !out.items[stop].mandatory and endsInConditionalHyphen(stretch);
+        }
+        at = stretch_end;
+    }
+    if (has_any) try out.replaceRange(gpa, from, to - from, made.items);
+    return has_any;
+}
+
+/// U+00AD and U+2010, the conditional hyphenation characters of css-text-3
+/// §5.4: a word that holds either breaks only at them.
+const conditional_hyphens = [_][]const u8{ "\u{ad}", "\u{2010}" };
+
+fn hasConditionalHyphen(stretch: []const u8) bool {
+    // Both start with a byte that no ASCII text holds.
+    if (std.mem.findAny(u8, stretch, "\xc2\xe2") == null) return false;
+    for (conditional_hyphens) |hyphen| {
+        if (std.mem.find(u8, stretch, hyphen) != null) return true;
+    }
+    return false;
+}
+
+fn endsInConditionalHyphen(stretch: []const u8) bool {
+    for (conditional_hyphens) |hyphen| {
+        if (std.mem.endsWith(u8, stretch, hyphen)) return true;
+    }
+    return false;
 }
 
 /// The classes of the units that css-text-3 §5.2 counts as the letters of a
@@ -852,4 +947,90 @@ test "LineBreakTest.txt" {
     }
     // The file counts its own tests, so a truncated copy cannot pass.
     try std.testing.expectEqual(declared, tests);
+}
+
+/// The offsets of the places in `places` that the patterns gave, written
+/// into `out`.
+fn hyphenOffsets(places: []const Break, out: []u32) []u32 {
+    var count: usize = 0;
+    for (places) |place| {
+        if (!place.is_hyphen) continue;
+        out[count] = place.offset;
+        count += 1;
+    }
+    return out[0..count];
+}
+
+test hyphenate {
+    const gpa = std.testing.allocator;
+    const american: hyphenation.Language = .of("en-US");
+    if (american == .none) return error.SkipZigTest;
+    var places: std.ArrayList(Break) = .empty;
+    defer places.deinit(gpa);
+    var buffer: [16]u32 = undefined;
+
+    // "hy-phen-ation" and "ex-tra-or-di-nary": each word breaks at every
+    // place the patterns give and at no other, and the places between the
+    // words stay.
+    const sentence = "A hyphenation is extraordinary.";
+    try opportunities(gpa, sentence, &places);
+    const before = places.items.len;
+    try std.testing.expect(try hyphenate(gpa, sentence, 0, sentence.len, american, .auto, &places, 0));
+    try std.testing.expectEqualSlices(u32, &.{ 4, 8, 19, 22, 24, 26 }, hyphenOffsets(places.items, &buffer));
+    try std.testing.expectEqual(before + 6, places.items.len);
+    for (places.items[1..], places.items[0 .. places.items.len - 1]) |place, earlier| try std.testing.expect(place.offset > earlier.offset);
+
+    // Only the stretch asked for breaks.
+    places.clearRetainingCapacity();
+    try opportunities(gpa, sentence, &places);
+    try std.testing.expect(try hyphenate(gpa, sentence, 14, sentence.len, american, .auto, &places, 0));
+    try std.testing.expectEqualSlices(u32, &.{ 19, 22, 24, 26 }, hyphenOffsets(places.items, &buffer));
+
+    // The limits of `hyphenate-limit-chars` reach the patterns.
+    places.clearRetainingCapacity();
+    try opportunities(gpa, sentence, &places);
+    try std.testing.expect(try hyphenate(gpa, sentence, 0, sentence.len, american, .{ .word = 13 }, &places, 0));
+    try std.testing.expectEqualSlices(u32, &.{ 19, 22, 24, 26 }, hyphenOffsets(places.items, &buffer));
+
+    // A text with nothing to break stays as it is.
+    places.clearRetainingCapacity();
+    try opportunities(gpa, "an old cat", &places);
+    try std.testing.expect(!try hyphenate(gpa, "an old cat", 0, 10, american, .auto, &places, 0));
+    try std.testing.expectEqual(2, places.items.len);
+}
+
+test "a word with a soft hyphen or a hyphen breaks only there" {
+    const gpa = std.testing.allocator;
+    const american: hyphenation.Language = .of("en-US");
+    if (american == .none) return error.SkipZigTest;
+    var places: std.ArrayList(Break) = .empty;
+    defer places.deinit(gpa);
+    var buffer: [16]u32 = undefined;
+    // "fragilistic" breaks as "frag-ilis-tic" alone, and nowhere with a
+    // soft hyphen after it or before it, while the word after the space
+    // breaks as ever.
+    for ([_][]const u8{ "fragilistic\u{ad}expiali hyphenation", "expiali\u{2010}fragilistic hyphenation" }) |text| {
+        places.clearRetainingCapacity();
+        try opportunities(gpa, text, &places);
+        try std.testing.expect(try hyphenate(gpa, text, 0, @intCast(text.len), american, .auto, &places, 0));
+        const word: u32 = @intCast(std.mem.find(u8, text, "hyphenation").?);
+        try std.testing.expectEqualSlices(u32, &.{ word + 2, word + 6 }, hyphenOffsets(places.items, &buffer));
+    }
+}
+
+test "a break by the patterns ranks before one that overflow-wrap makes" {
+    const gpa = std.testing.allocator;
+    const american: hyphenation.Language = .of("en-US");
+    if (american == .none) return error.SkipZigTest;
+    var places: std.ArrayList(Break) = .empty;
+    defer places.deinit(gpa);
+    try opportunitiesUnder(gpa, "hyphenation", .{ .emergency = .anywhere }, &places);
+    try std.testing.expectEqual(10, places.items.len);
+    try std.testing.expect(try hyphenate(gpa, "hyphenation", 0, 11, american, .auto, &places, 0));
+    try std.testing.expectEqual(10, places.items.len);
+    for (places.items) |place| {
+        const is_pattern = place.offset == 2 or place.offset == 6;
+        try std.testing.expectEqual(is_pattern, place.is_hyphen);
+        try std.testing.expectEqual(!is_pattern, place.is_emergency);
+    }
 }
