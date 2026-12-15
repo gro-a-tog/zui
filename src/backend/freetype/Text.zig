@@ -5627,6 +5627,30 @@ test "a character the face lacks falls back to an installed face of the text's l
     try testing.expect(seen[0] != seen[2] and seen[2] != seen[3] and seen[0] != seen[3]);
 }
 
+test "a character outside CJK falls back as with no language, whatever the text's language" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const font = try stack.matchFont(.{ .family = .named("Inter") });
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shapeWith(gpa, "ש", font, 16, .left_to_right, .{}, &glyphs);
+    if (glyphs.items[0].glyph == 0) {
+        std.debug.print("skipped: no installed font has U+05E9\n", .{});
+        return error.SkipZigTest;
+    }
+    const drawn = glyphs.items[0].font;
+    const sorted = stack.preferences.items.len;
+    for ([_][]const u8{ "ja", "zh-Hant", "ko", "ar", "he" }) |tag| {
+        const variant: text.Variant = .{ .language = .of(tag) };
+        glyphs.clearRetainingCapacity();
+        try stack.shapeWith(gpa, "ש", font, 16, .left_to_right, .{ .variant = &variant }, &glyphs);
+        try testing.expectEqual(drawn, glyphs.items[0].font);
+        // No order of the installed fonts was sorted for the language.
+        try testing.expectEqual(sorted, stack.preferences.items.len);
+    }
+}
+
 /// The glyphs of the first characters of `line` shaped in `font` with
 /// `variant`, one for each of `expected`.
 fn expectFirstGlyphs(stack: *Text, font: FontId, line: []const u8, variant: text.Variant, expected: []const u32) !void {
