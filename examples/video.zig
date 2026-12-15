@@ -38,6 +38,9 @@
 //! flag the example decodes no sound and reaches no sound daemon, so that
 //! nothing plays where nobody asked for it.
 //!
+//! `--probe` opens no window: it says what the player makes of a file,
+//! as `video/probe.zig` beside this file describes.
+//!
 //! Run it from the repository's root, since it names its sample by the
 //! path from there.
 
@@ -46,6 +49,7 @@ const zui = @import("zui");
 const Native = @import("native");
 const Color = zui.geometry.Color;
 const Player = zui.video.Player;
+const probe = @import("video/probe.zig");
 
 const sample = "examples/video/clip.mp4";
 
@@ -57,6 +61,9 @@ pub fn main(init: std.process.Init) !void {
     var loops = false;
     var sounds = false;
     var rate: f32 = 1;
+    if (args.len > 1 and std.mem.eql(u8, args[1], "--probe")) {
+        return probe.run(init.gpa, init.io, probe.parse(init.arena.allocator(), args[2..]));
+    }
     for (args[1..]) |arg| {
         if (std.mem.eql(u8, arg, "--software")) {
             decodes_on_gpu = false;

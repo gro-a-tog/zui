@@ -22,6 +22,9 @@
 #              which says to turn each picture a quarter turn clockwise
 #   hd.mp4     ten seconds of 1920 by 1080 H.264 at 30 pictures a second
 #              with no sound, for the measurements of the probe
+#   hd10.mkv   the same pictures as HEVC of 10 bits, which the GPU encodes
+#              as it encodes hevc.mkv, for the measurements of
+#              .audit/probes/video-compat/
 set -eu
 cd "$(dirname "$0")"
 
@@ -42,3 +45,6 @@ ffmpeg -loglevel error -y -init_hw_device vulkan=gpu -filter_hw_device gpu \
 ffmpeg -loglevel error -y -display_rotation -90 -i clip.mp4 -c copy -movflags +faststart phone.mp4
 ffmpeg -loglevel error -y -f lavfi -i "testsrc2=s=1920x1080:r=30,format=yuv420p,setparams=range=tv:colorspace=bt709" \
     -t 10 -c:v libx264 -preset slow -crf 36 -g 60 -movflags +faststart hd.mp4
+ffmpeg -loglevel error -y -init_hw_device vulkan=gpu -filter_hw_device gpu \
+    -f lavfi -i "testsrc2=s=1920x1080:r=30,format=yuv420p10le,setparams=range=tv:colorspace=bt709" \
+    -t 10 -vf "format=p010,hwupload" -c:v hevc_vulkan -qp 38 -g 60 hd10.mkv

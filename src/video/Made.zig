@@ -63,8 +63,10 @@ pub fn next(made: *Made, gpa: Allocator, picture: *Player.Picture, format: Playe
                 for (0..made.width) |x| row[x * 4 ..][0..4].* = if (x < made.width / 2) left else right;
             }
         },
-        .nv12 => {
-            picture.format = .nv12;
+        .planes => {
+            picture.format = .planes;
+            picture.chroma_shift = .{ 1, 1 };
+            picture.siting = .left;
             const pairs = (made.width + 1) / 2;
             const rows = (made.height + 1) / 2;
             const luma_len = @as(usize, made.width) * made.height;
@@ -125,6 +127,6 @@ test "each picture has its time and its colors, and a seek goes to the picture a
     try std.testing.expect(!try made.next(gpa, &picture, .rgba));
 
     made.seek(.zero);
-    try std.testing.expect(try made.next(gpa, &picture, .nv12));
+    try std.testing.expect(try made.next(gpa, &picture, .planes));
     try std.testing.expectEqual(4 * 2 + 4, picture.bytes.len);
 }

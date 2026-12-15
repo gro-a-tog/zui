@@ -12,7 +12,8 @@ layout(push_constant) uniform Frame {
     vec4 rect;
     // The target's size.
     vec2 target;
-    // The quarter turns clockwise that show the stored picture upright.
+    // The quarter turns clockwise that show the stored picture upright,
+    // and four more for a picture stored as red, green, blue and alpha.
     float turns;
     // How opaque the picture draws.
     float alpha;
@@ -26,7 +27,8 @@ layout(push_constant) uniform Frame {
     // red, green and blue, and the offset added after them. The fourth of
     // from_luma and of from_blue are the part of the planes that the
     // picture is, across and down: an image a GPU decoder made is larger
-    // than its picture.
+    // than its picture. The fourth of from_red and of offset say where
+    // the color differences lie: see video.frag.
     vec4 from_luma;
     vec4 from_blue;
     vec4 from_red;
@@ -41,7 +43,7 @@ layout(location = 1) out vec2 local;
 void main() {
     vec2 corner = vec2(gl_VertexIndex & 1, gl_VertexIndex >> 1);
     vec2 shown = mix(frame.part.xy, frame.part.zw, corner);
-    int turns = int(frame.turns);
+    int turns = int(frame.turns) & 3;
     stored = turns == 0 ? shown
         : turns == 1 ? vec2(shown.y, 1.0 - shown.x)
         : turns == 2 ? vec2(1.0) - shown

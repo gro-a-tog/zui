@@ -101,15 +101,46 @@ const Texture = struct {
     set: ffi.Set,
     /// The picture its planes hold, or zero before the first.
     stamp: u64 = 0,
-    /// How the picture it holds turns into colors.
+    /// How the picture it holds turns into colors, and where its color
+    /// differences lie.
     color: zui.video.Color = .{},
+    lies: [2]f32 = .{ 0, 0 },
 
     const Source = union(enum) {
-        /// Textures of the renderer's, which it copies pictures into.
-        own: struct { width: u32, height: u32, luma: vk.Image, chroma: vk.Image },
+        /// Textures of the renderer's, which it copies pictures into: one
+        /// of luma and one of pairs of color differences, or the one of a
+        /// picture stored as RGBA.
+        own: struct { layout: Layout, luma: vk.Image, chroma: ?vk.Image },
         /// Views of an image that a GPU decoder writes pictures into,
         /// which FFmpeg owns.
         borrowed: struct { image: u64, pool: u64, planes: ffi.Planes },
+    };
+
+    /// What decides the textures a picture needs.
+    const Layout = struct {
+        width: u32,
+        height: u32,
+        /// How many pairs of color differences it has across and down.
+        pairs: [2]u32,
+        samples: Samples,
+
+        const Samples = enum {
+            /// A byte each, in two planes.
+            bytes,
+            /// Two bytes each, in two planes.
+            deep,
+            /// Red, green, blue and alpha in one texture.
+            rgba,
+        };
+
+        fn of(picture: *const Player.Picture) Layout {
+            return .{
+                .width = picture.width,
+                .height = picture.height,
+                .pairs = if (picture.format == .rgba) .{ 0, 0 } else picture.chromaSize(),
+                .samples = if (picture.format == .rgba) .rgba else if (picture.sampleLen() == 2) .deep else .bytes,
+            };
+        }
     };
 
     fn deinit(texture: *Texture, device: vk.Device, pipeline: ffi.Pipeline) void {
@@ -117,7 +148,7 @@ const Texture = struct {
         switch (texture.source) {
             .own => |*own| {
                 own.luma.deinit(device);
-                own.chroma.deinit(device);
+                if (own.chroma) |*chroma| chroma.deinit(device);
             },
             .borrowed => |*borrowed| borrowed.planes.deinit(device),
         }
@@ -178,19 +209,26 @@ const Hold = struct {
 /// A picture to copy from the frame's staging buffer into a texture.
 const Upload = struct {
     luma: vk.ImageView,
-    chroma: vk.ImageView,
+    /// Null for a picture stored as RGBA, which is one texture.
+    chroma: ?vk.ImageView,
     width: u32,
     height: u32,
-    /// Where the luma starts in the staging buffer. The color differences
-    /// follow it.
-    offset: usize,
+    pairs: [2]u32,
+    /// Where the luma, or the RGBA, and the color differences start in
+    /// the staging buffer.
+    offsets: [2]usize,
     /// Whether the planes hold a picture already, and so are laid out for
     /// a shader to read.
     is_filled: bool,
-    /// The picture's bytes where the player keeps them, which only `place`
-    /// reads, before it returns.
-    bytes: []const u8,
+    /// The picture's bytes where the player keeps them, plane by plane,
+    /// which only `place` reads, before it returns.
+    planes: [2][]const u8,
 };
+
+/// What a copy from a buffer into a texture starts at a multiple of: the
+/// bytes of the widest texel a picture has, which is a pair of samples of
+/// two bytes, or four bytes of RGBA.
+const staging_alignment = 4;
 
 /// One video record of the frame's items.
 pub const Draw = struct {
@@ -209,6 +247,12 @@ pub const Draw = struct {
     alpha: f32,
     turns: u2,
     color: zui.video.Color,
+    /// Whether the picture is stored as RGBA, and its colors are read as
+    /// they are.
+    is_rgba: bool = false,
+    /// How far a pair of color differences lies before the middle of its
+    /// texels, across and down, in pairs.
+    lies: [2]f32 = .{ 0, 0 },
     /// The part of the planes across and down that the picture is. An
     /// image of a GPU decoder is larger than its picture.
     extent: [2]f32 = .{ 1, 1 },
@@ -275,7 +319,7 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
         const first_draw = frame.draws.items.len;
         for (entry.places.items) |at| try listDraws(gpa, frame, drawn, at, @intCast(index));
         if (frame.draws.items.len == first_draw) continue;
-        player.begin(.{ .format = .nv12, .gpu = video.gpu });
+        player.begin(.{ .format = .planes, .is_deep = true, .gpu = video.gpu });
         const picture = player.showing() orelse {
             frame.draws.shrinkRetainingCapacity(first_draw);
             continue;
@@ -303,12 +347,24 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
             for (frame.draws.items[first_draw..]) |*draw| {
                 draw.set = texture.set;
                 draw.color = picture.color;
+                draw.lies = picture.siting.offset(picture.chroma_shift);
                 draw.turns = player.info.turns;
                 draw.extent = extent;
             }
             continue;
         }
-        if (picture.format != .nv12 or picture.width == 0 or picture.height == 0) {
+        if (picture.width == 0 or picture.height == 0) {
+            frame.draws.shrinkRetainingCapacity(first_draw);
+            continue;
+        }
+        // A picture in red, green and blue that shows while the player
+        // waits for its first picture for this renderer was decoded for
+        // the renderer this one took the window over from. Copying it
+        // would leave a staging buffer and a texture of four bytes a
+        // texel behind, for the few frames until a picture in planes
+        // comes, so it draws nothing, unless a texture already holds it:
+        // then the file is one of red, green and blue after a seek.
+        if (picture.format == .rgba and player.awaits_picture and video.find(@intCast(index), entry.generation) == null) {
             frame.draws.shrinkRetainingCapacity(first_draw);
             continue;
         }
@@ -320,23 +376,30 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
                 continue;
             },
         };
+        const own = &texture.source.own;
         if (texture.stamp != picture.stamp) {
+            const planes: [2][]const u8 = if (own.chroma == null) .{ picture.bytes, &.{} } else .{ picture.luma(), picture.chroma() };
+            const second = std.mem.alignForward(usize, staged + planes[0].len, staging_alignment);
             try frame.uploads.append(gpa, .{
-                .luma = texture.source.own.luma.view,
-                .chroma = texture.source.own.chroma.view,
+                .luma = own.luma.view,
+                .chroma = if (own.chroma) |chroma| chroma.view else null,
                 .width = picture.width,
                 .height = picture.height,
-                .offset = staged,
+                .pairs = own.layout.pairs,
+                .offsets = .{ staged, second },
                 .is_filled = texture.stamp != 0,
-                .bytes = picture.bytes,
+                .planes = planes,
             });
-            staged += picture.bytes.len;
+            staged = std.mem.alignForward(usize, second + planes[1].len, staging_alignment);
             texture.stamp = picture.stamp;
             texture.color = picture.color;
+            texture.lies = picture.siting.offset(picture.chroma_shift);
         }
         for (frame.draws.items[first_draw..]) |*draw| {
             draw.set = texture.set;
             draw.color = texture.color;
+            draw.is_rgba = own.chroma == null;
+            draw.lies = texture.lies;
             draw.turns = player.info.turns;
         }
     }
@@ -348,9 +411,9 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
     }
     // The one copy the renderer makes of a picture in memory.
     for (frame.uploads.items) |upload| {
-        @memcpy(frame.staging.?.bytes[upload.offset..][0..upload.bytes.len], upload.bytes);
+        for (upload.planes, upload.offsets) |plane, offset| @memcpy(frame.staging.?.bytes[offset..][0..plane.len], plane);
         video.stats.uploads += 1;
-        video.stats.upload_bytes += upload.bytes.len;
+        video.stats.upload_bytes += upload.planes[0].len + upload.planes[1].len;
     }
 }
 
@@ -466,7 +529,7 @@ fn borrow(video: *Video, gpa: Allocator, frame: *Frame, device: vk.Device, pipel
     }
     if (found) |known| return &video.textures.items[known];
     try video.reserve(gpa);
-    var planes: ffi.Planes = try .init(device, handle);
+    var planes: ffi.Planes = try .init(device, handle, image.is_deep);
     errdefer planes.deinit(device);
     const set = try pipeline.allocateSet(device, sampler, planes.luma, planes.chroma);
     video.textures.appendAssumeCapacity(.{
@@ -479,33 +542,40 @@ fn borrow(video: *Video, gpa: Allocator, frame: *Frame, device: vk.Device, pipel
     return &video.textures.items[video.textures.items.len - 1];
 }
 
-/// The texture of entry `index`, as large as `picture`, which it makes when
-/// the entry has none or one of another size.
+/// The texture of entry `index`, laid out as `picture` is, which it makes
+/// when the entry has none or one of another size, depth or kind: a file
+/// may change the size of its pictures as it plays.
 fn textureFor(video: *Video, gpa: Allocator, device: vk.Device, pipeline: ffi.Pipeline, sampler: vk.Sampler, index: u32, generation: u32, picture: *const Player.Picture) (vk.Error || Allocator.Error)!*Texture {
+    const layout: Texture.Layout = .of(picture);
     if (video.find(index, generation)) |texture| {
-        if (texture.source.own.width == picture.width and texture.source.own.height == picture.height) return texture;
+        if (std.meta.eql(texture.source.own.layout, layout)) return texture;
         const at = (@intFromPtr(texture) - @intFromPtr(video.textures.items.ptr)) / @sizeOf(Texture);
         video.retire(at);
     }
     try video.reserve(gpa);
     var luma: vk.Image = try .init(device, .{
-        .format = .r8_unorm,
+        .format = switch (layout.samples) {
+            .bytes => .r8_unorm,
+            .deep => ffi.deep_format,
+            .rgba => .r8g8b8a8_unorm,
+        },
         .size = .{ picture.width, picture.height },
         .usage = .{ .sampled = true, .transfer_destination = true },
     });
     errdefer luma.deinit(device);
-    const pairs = picture.chromaSize();
-    var chroma: vk.Image = try .init(device, .{
-        .format = ffi.pair_format,
-        .size = pairs,
+    var chroma: ?vk.Image = if (layout.samples == .rgba) null else try .init(device, .{
+        .format = if (layout.samples == .deep) ffi.deep_pair_format else ffi.pair_format,
+        .size = layout.pairs,
         .usage = .{ .sampled = true, .transfer_destination = true },
     });
-    errdefer chroma.deinit(device);
-    const set = try pipeline.allocateSet(device, sampler, luma.view, chroma.view);
+    errdefer if (chroma) |*made| made.deinit(device);
+    // A picture stored as RGBA has no second plane, and the shader reads
+    // none for it, so its one texture stands in both places of the set.
+    const set = try pipeline.allocateSet(device, sampler, luma.view, if (chroma) |made| made.view else luma.view);
     video.textures.appendAssumeCapacity(.{
         .index = index,
         .generation = generation,
-        .source = .{ .own = .{ .width = picture.width, .height = picture.height, .luma = luma, .chroma = chroma } },
+        .source = .{ .own = .{ .layout = layout, .luma = luma, .chroma = chroma } },
         .set = set,
     });
     return &video.textures.items[video.textures.items.len - 1];
@@ -528,13 +598,13 @@ pub fn recordUploads(commands: vk.CommandBuffer, frame: *Frame) void {
     }
     for (frame.uploads.items) |upload| {
         const from: vk.Layout = if (upload.is_filled) .shader_read else .undefined;
-        const luma_len = @as(usize, upload.width) * upload.height;
         commands.transition(upload.luma, from, .transfer_destination);
-        commands.copyBufferToImage(frame.staging.?, upload.offset, upload.luma, 0, .{ .w = upload.width, .h = upload.height });
+        commands.copyBufferToImage(frame.staging.?, upload.offsets[0], upload.luma, 0, .{ .w = upload.width, .h = upload.height });
         commands.transition(upload.luma, .transfer_destination, .shader_read);
-        commands.transition(upload.chroma, from, .transfer_destination);
-        commands.copyBufferToImage(frame.staging.?, upload.offset + luma_len, upload.chroma, 0, .{ .w = (upload.width + 1) / 2, .h = (upload.height + 1) / 2 });
-        commands.transition(upload.chroma, .transfer_destination, .shader_read);
+        const chroma = upload.chroma orelse continue;
+        commands.transition(chroma, from, .transfer_destination);
+        commands.copyBufferToImage(frame.staging.?, upload.offsets[1], chroma, 0, .{ .w = upload.pairs[0], .h = upload.pairs[1] });
+        commands.transition(chroma, .transfer_destination, .shader_read);
     }
 }
 
@@ -560,14 +630,16 @@ pub fn record(pipeline: ?ffi.Pipeline, commands: vk.CommandBuffer, frame: *const
     const constants: ffi.Constants = .{
         .rect = .{ (draw.rect.x + placed.offset.x) * s, (draw.rect.y + placed.offset.y) * s, draw.rect.w * s, draw.rect.h * s },
         .target = .{ @floatFromInt(placed.size[0]), @floatFromInt(placed.size[1]) },
-        .turns = @floatFromInt(draw.turns),
+        // Four more than the turns says that the picture is stored as
+        // RGBA.
+        .turns = @floatFromInt(@as(u8, draw.turns) + @as(u8, if (draw.is_rgba) 4 else 0)),
         .alpha = alpha,
         .part = draw.part,
         .radii = .{ draw.radii[0] * s, draw.radii[1] * s, draw.radii[2] * s, draw.radii[3] * s },
         .from_luma = matrix.columns[0] ++ .{draw.extent[0]},
         .from_blue = matrix.columns[1] ++ .{draw.extent[1]},
-        .from_red = matrix.columns[2] ++ .{0},
-        .offset = matrix.offset ++ .{0},
+        .from_red = matrix.columns[2] ++ .{draw.lies[0]},
+        .offset = matrix.offset ++ .{draw.lies[1]},
     };
     pipeline.?.draw(commands, draw.set, &constants);
 }
