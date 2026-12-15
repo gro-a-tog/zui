@@ -143,6 +143,10 @@ has_scheme_customs: bool = false,
 /// Whether a declaration sets `caret-color` or `accent-color`, which a
 /// control reads when it shows itself (`isControlColor`).
 has_control_colors: bool = false,
+/// Whether a declaration sets `hyphenate-limit-chars` or
+/// `hyphenate-character` to a value it takes, which a restyle reads from
+/// the sheet (`css/hyphenation.zig`).
+has_hyphenation: bool = false,
 /// Whether a value measures the element's own font with `cap`, `ch` or
 /// `lh`, or the root's with `rch`, so that the cascade computes the
 /// element's font family and weight before its other values.
@@ -766,6 +770,7 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.scheme_rules = builder.scheme_rules;
     rules.has_scheme_customs = builder.has_scheme_customs;
     rules.has_control_colors = builder.has_control_colors;
+    rules.has_hyphenation = builder.has_hyphenation;
     builder.scheme_rules = .{};
     errdefer rules.scheme_rules.deinit(gpa);
     rules.environment_rules = try rules.viewport_rules.clone(gpa);
@@ -1559,6 +1564,7 @@ const Builder = struct {
     /// `light-dark()`, which a `var()` may take.
     has_scheme_customs: bool = false,
     has_control_colors: bool = false,
+    has_hyphenation: bool = false,
     record_rules: std.bit_set.Dynamic = .{},
     skipped: std.ArrayList(Skipped) = .empty,
     one_class: ?OneClass = null,
@@ -1993,10 +1999,13 @@ const Builder = struct {
     /// `hyphenate-character`, which a restyle reads from the sheet for the
     /// texts of an element (`css/hyphenation.zig`): `custom` for a value
     /// the property takes and `value` for any other, or null where `d`
-    /// declares neither. Out of line, as few declarations map to no field.
-    noinline fn skipOfHyphenation(b: *const Builder, d: Sheet.Declaration, value: []const Token) ?Skipped.Reason {
+    /// declares neither, and notes a value it takes in `has_hyphenation`.
+    /// Out of line, as few declarations map to no field.
+    noinline fn skipOfHyphenation(b: *Builder, d: Sheet.Declaration, value: []const Token) ?Skipped.Reason {
         const which = properties.Hyphenation.of(d.property) orelse return null;
-        return if (hyphenation.isValid(which, value, b.sheet.source)) .custom else .value;
+        if (!hyphenation.isValid(which, value, b.sheet.source)) return .value;
+        b.has_hyphenation = true;
+        return .custom;
     }
 
     /// What the declaration `d` of rule `r` does, writing it to `text` as

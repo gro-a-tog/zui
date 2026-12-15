@@ -140,6 +140,7 @@ pub fn isValid(which: properties.Hyphenation, tokens: []const Token, source: []c
 /// decides, or declares `hyphenate-limit-chars` or `hyphenate-character`
 /// with a value it takes.
 pub fn isUsedBy(rules: *const Rules) bool {
+    if (rules.has_hyphenation) return true;
     if (rules.sets.contains(.hyphens)) for (rules.applications) |application| {
         if (application.property != .hyphens) continue;
         switch (rules.values[application.value]) {
@@ -149,9 +150,6 @@ pub fn isUsedBy(rules: *const Rules) bool {
     };
     for (rules.contextual) |contextual| {
         if (contextual.property == .hyphens) return true;
-    }
-    for (rules.skipped) |skipped| {
-        if (skipped.reason == .custom and properties.Hyphenation.of(rules.sheet.declarations[skipped.declaration].property) != null) return true;
     }
     return false;
 }
