@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Each line takes its language from `lang`, on both sides: zui's side
+   declares the same attributes and gives its texts no language of its
+   own. The column says Simplified Chinese. The first line inherits it,
+   and the second too, though the sheet computes a spacing of its own for
+   it with a transform that changes no Han. The third and the fourth say
+   Japanese and Traditional Chinese. The fifth says with an empty `lang`
+   that its language is unknown: WebKitGTK draws the face's own forms,
+   which are Japanese, and zui guesses for Han alone the first region of
+   its fixed order, Japanese, under a locale that asks for no forms. */
+@font-face { font-family: CJK; src: url("NotoSansCJK-Subset.otf"); }
+.column { padding: 8px; gap: 4px; font: 24px CJK }
+.upper { text-transform: uppercase }
+</style>
+<div class="column" lang="zh-Hans">
+<p>直骨化一今令</p>
+<p class="upper">直骨化一今令</p>
+<p lang="ja">直骨化一今令</p>
+<p lang="zh-Hant">直骨化一今令</p>
+<p lang="">直骨化一今令</p>
+</div>

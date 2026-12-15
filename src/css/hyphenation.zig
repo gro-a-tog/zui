@@ -22,6 +22,7 @@ const Core = @import("../Window.zig");
 const Tape = @import("../Tape.zig");
 const inherit = @import("../inherit.zig");
 const style = @import("../style.zig");
+const text = @import("../text.zig");
 const Index = @import("match/Index.zig");
 const properties = @import("properties.zig");
 const Rules = @import("cascade/Rules.zig");
@@ -159,17 +160,26 @@ pub fn isUsedBy(rules: *const Rules) bool {
 }
 
 /// The spacing that `element` hands the texts inside it, with what the
-/// sheet asks of hyphenation put over it: `own`, the spacing the cascade
-/// computed for it, or else what it inherits from the group `outer`, with
-/// the `hyphenate-limit-chars` and the `hyphenate-character` that the
-/// rules of `applicable`, the entries that apply to it, declare, and under
-/// `hyphens: auto` the language of the nearest `lang` attribute, where
-/// the element computed a spacing or has a `lang` itself. Any other
-/// element inherits the language with the spacing.
+/// sheet asks of hyphenation and the language of its `lang` put over it:
+/// `own`, the spacing the cascade computed for it, or else what it
+/// inherits from the group `outer`. Where `hyphenates`, the sheet uses
+/// hyphenation, and it takes the `hyphenate-limit-chars` and the
+/// `hyphenate-character` that the rules of `applicable`, the entries that
+/// apply to it, declare, and under `hyphens: auto` the language of the
+/// nearest `lang` attribute for the patterns, where the element computed a
+/// spacing or has a `lang` itself. Any other element inherits that
+/// language with the spacing.
+///
+/// The `lang` of the element itself also gives its texts their language,
+/// which their variant shapes them in and chooses their faces by, whatever
+/// the sheet asks of hyphenation. Every element inside inherits it with the
+/// spacing, as a spacing the cascade computes keeps the variant's language
+/// that it inherits, so no element walks to the nearest `lang` for it.
 ///
 /// Returns `own` where nothing differs, and else a spacing written into
 /// the arena of the rare groups. Out of line, as only the extended copy of
-/// the restyle asks, for a sheet whose `isUsedBy` says so.
+/// the restyle asks, for a sheet whose `isUsedBy` says so or a tape that
+/// declares a `lang` (`Tape.hasLanguage`).
 pub noinline fn over(
     styles: *Styles,
     core: *const Core,
@@ -177,25 +187,30 @@ pub noinline fn over(
     outer: inherit.Group,
     applicable: []const u32,
     own: ?*const style.TextSpacing,
+    hyphenates: bool,
 ) Allocator.Error!?*const style.TextSpacing {
     const inherited = core.groups.spacingOf(core.groups.get(outer).spacing);
     const base = if (own) |spacing| spacing.* else inherited;
+    const lang = tree.declaredBy(core, element).attribute(lang_name);
     var made = base.hyphenation;
-    if (applicable.len != 0) declaredOver(&styles.rules, applicable, &made);
-    if (base.wrapping.hyphens == .auto) {
-        const lang = tree.declaredBy(core, element).attribute(lang_name);
-        if (lang) |tag| {
-            made.language = .of(tag);
-        } else if (own != null) {
-            // What the element around it hands down under `auto` is the
-            // language of the nearest `lang` already.
-            made.language = if (inherited.wrapping.hyphens == .auto) inherited.hyphenation.language else languageOf(core, element);
-        }
-    } else if (own != null) made.language = .none;
-    if (std.meta.eql(made, base.hyphenation)) return own;
+    if (hyphenates) {
+        if (applicable.len != 0) declaredOver(&styles.rules, applicable, &made);
+        if (base.wrapping.hyphens == .auto) {
+            if (lang) |tag| {
+                made.language = .of(tag);
+            } else if (own != null) {
+                // What the element around it hands down under `auto` is the
+                // language of the nearest `lang` already.
+                made.language = if (inherited.wrapping.hyphens == .auto) inherited.hyphenation.language else languageOf(core, element);
+            }
+        } else if (own != null) made.language = .none;
+    }
+    const language: text.Language = if (lang) |tag| .of(tag) else base.variant.language;
+    if (std.meta.eql(made, base.hyphenation) and std.meta.eql(language, base.variant.language)) return own;
     const result = try styles.rare.allocator().create(style.TextSpacing);
     result.* = base;
     result.hyphenation = made;
+    result.variant.language = language;
     return result;
 }
 

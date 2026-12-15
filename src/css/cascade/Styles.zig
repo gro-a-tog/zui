@@ -1836,8 +1836,9 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 /// slot that hands the view, or handed it, another alignment or direction
 /// than the initial ones, a view whose paragraphs hold what an earlier
 /// sheet gave their first lines and first letters, an element that put
-/// fields over its box with `style.Box.with`, or a picture, whose size
-/// the sheet's sides set (`sizePicture`).
+/// fields over its box with `style.Box.with`, a picture, whose size
+/// the sheet's sides set (`sizePicture`), or a `lang` attribute, which
+/// gives the texts inside its element their language.
 fn isExtended(styles: *const Styles, core: *const Core, row: u32) bool {
     if (styles.rules.features.count() != 0) return true;
     const tape = &core.views.items(.tape)[row];
@@ -1851,6 +1852,7 @@ fn isExtended(styles: *const Styles, core: *const Core, row: u32) bool {
     for (tape.inherited.items) |record| {
         if (!record.attached.eql(.empty)) return true;
     }
+    if (tape.hasLanguage()) return true;
     // A tape names a picture only by a slot of the window's store.
     return core.scene.images.pictures.items.len != 0 and tape.hasImages();
 }
@@ -1934,6 +1936,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // that rank, as no element inherits a declaration's importance.
     const marks_mode = features.contains(.important_wrap_mode);
     const hyphenates = features.contains(.hyphenation);
+    // The language of the texts, from the `lang` of their elements.
+    const reads_languages = extended and tape.hasLanguage();
     const groups = core.restyles.groups.items;
     const sources = core.restyles.sources.items;
     const base = core.handed.items[row].group;
@@ -2084,7 +2088,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         const needed = styles.neededFlags(core, tape, element);
         if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
         if ((scopes_overflow or marks_mode) and own.spacing == null) own.spacing = try styles.withoutScoped(core, outer, scopes_overflow, marks_mode);
-        if (hyphenates) own.spacing = try hyphenation.over(styles, core, element, outer, hyphenated, own.spacing);
+        if (hyphenates or reads_languages) own.spacing = try hyphenation.over(styles, core, element, outer, hyphenated, own.spacing, hyphenates);
         groups[node] = outer;
         sources[node] = outer_source;
         if (!std.meta.eql(own, style.Inherited{})) {

@@ -11,6 +11,7 @@ const testing = std.testing;
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Ui = @import("../../Ui.zig");
+const Language = @import("../../text.zig").Language;
 const TestWindow = @import("../../testing.zig").Window;
 const examples = @import("examples.zig");
 const classes = examples.classes;
@@ -106,6 +107,58 @@ test "a transform follows the case rules of the language of the nearest lang att
     defer window.deinit();
     try testing.expectEqual(style.text_spacing.Language.turkic, spacing(&window, .named("upper")).text_transform.language);
     try testing.expectEqual(style.text_spacing.Language.other, spacing(&window, .named("english")).text_transform.language);
+}
+
+test "the lang of an element gives the texts inside it their language, and a lang inside goes over it" {
+    const lang: Tape.Attribute.Name = .named("lang");
+    const root: Element = .{ .box = .{ .id = .named("outer"), .attributes = &.{.{ .name = lang, .value = "ja" }} }, .children = &.{
+        .{ .box = .{ .id = .named("plain") }, .text = "直" },
+        .{ .box = .{ .id = .named("spaced"), .classes = classes(&.{"spaced"}) }, .text = "直" },
+        .{ .box = .{ .id = .named("chinese"), .attributes = &.{.{ .name = lang, .value = "zh-Hant" }} }, .text = "直" },
+        .{ .box = .{ .id = .named("unknown"), .attributes = &.{.{ .name = lang, .value = "" }} }, .text = "直" },
+    } };
+    var window = try examples.open(&root, ".spaced { letter-spacing: 1px }");
+    defer window.deinit();
+    try testing.expectEqual(Language.of("ja"), spacing(&window, .named("outer")).variant.language);
+    // An element inside inherits it with the spacing, and one whose
+    // spacing the sheet computes keeps it.
+    try testing.expectEqual(Language.of("ja"), spacing(&window, .named("plain")).variant.language);
+    try testing.expectEqual(Language.of("ja"), spacing(&window, .named("spaced")).variant.language);
+    try testing.expectEqual(1, spacing(&window, .named("spaced")).letter_spacing);
+    try testing.expectEqual(Language.of("zh-Hant"), spacing(&window, .named("chinese")).variant.language);
+    // An empty lang says that the language is unknown.
+    try testing.expectEqual(Language.none, spacing(&window, .named("unknown")).variant.language);
+}
+
+test "the paragraphs inside a lang take its language, under a sheet that sets their font and their case" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const column = ui.open(.{ .id = .named("column"), .classes = classes(&.{"column"}), .attributes = &.{.{ .name = .named("lang"), .value = "zh-Hans" }} });
+            defer ui.close(column);
+            paragraph(ui, .named("plain"), classes(&.{}), &.{});
+            paragraph(ui, .named("upper"), classes(&.{"upper"}), &.{});
+            paragraph(ui, .named("japanese"), classes(&.{}), &.{.{ .name = .named("lang"), .value = "ja" }});
+        }
+
+        fn paragraph(ui: *Ui, id: Tape.Id, names: []const Tape.Class, attributes: []const style.Attribute) void {
+            const p = ui.openParagraph(.{ .id = id, .classes = names, .attributes = attributes }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("直骨化", .{});
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = ".column { padding: 8px; font: 24px serif } .upper { text-transform: uppercase }" });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(Language.of("zh-Hans"), spacing(&window, .named("plain")).variant.language);
+    try testing.expectEqual(Language.of("zh-Hans"), spacing(&window, .named("upper")).variant.language);
+    try testing.expectEqual(Language.of("ja"), spacing(&window, .named("japanese")).variant.language);
+    // Each text of the paragraphs shapes in one of the two.
+    for (window.core.views.items(.tape)[0].texts.items) |run| {
+        const language = window.core.groups.spacingOf(run.spacing).variant.language;
+        try testing.expect(std.meta.eql(language, Language.of("zh-Hans")) or std.meta.eql(language, Language.of("ja")));
+    }
 }
 
 test "a spacing a body declares stands over a sheet's normal rules, and a sheet's other properties go over the rest of it" {
