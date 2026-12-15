@@ -49,6 +49,14 @@
 //! At the file's own rate it makes no stretch, reads no packet ahead, and
 //! writes each sound as it decodes it.
 //!
+//! A file may have no pictures. One with only sound decodes its sound by
+//! `topUp` alone, and `next` has no picture for it. One whose sound has a
+//! cover, a single picture attached to it, gives the cover once, at the
+//! place it plays from, and then goes on as a file with only sound. The
+//! times of every stream count from the start of the file, so sound that
+//! starts half a second after the pictures is heard half a second after
+//! them.
+//!
 //! The file is read through `std.Io`, by an `Io.File.Reader` that FFmpeg
 //! reads and seeks through, so the reads are the decoding task's and take
 //! part in its cancelation.
@@ -74,10 +82,14 @@ demuxer: ffmpeg.Demuxer,
 /// The file and its reader, when `openPath` opened it.
 opened: ?*Opened,
 options: Options,
-/// The stream that holds the pictures.
-stream: usize,
+/// The stream that holds the pictures, or null for a file with only
+/// sound.
+stream: ?usize,
+/// Whether the pictures' stream is one picture attached to the sound, as
+/// the cover of a song is.
+is_cover: bool,
 codec: ffmpeg.Codec,
-video: ffmpeg.Demuxer.Stream.Video,
+video: ?ffmpeg.Demuxer.Stream.Video,
 length: ?Io.Duration,
 has_sound: bool,
 can_seek: bool,
@@ -97,7 +109,10 @@ frame: ?ffmpeg.Frame = null,
 /// A frame that a picture decoded on the GPU is copied down into, for a
 /// renderer that cannot draw it where it is.
 downloaded: ?ffmpeg.Frame = null,
-scaler: ffmpeg.Scaler = .init(.{}),
+/// Colors are turned with each texel's own color differences, spread by
+/// the filter, and each sum rounded, so that a picture has the colors
+/// mpv gives it at every edge.
+scaler: ffmpeg.Scaler = .init(.{ .is_accurate = true }),
 /// Whether the decoder was opened for a renderer with a device to share.
 is_shared: bool = false,
 /// Whether the file has no packet left and the decoder was told.
@@ -114,6 +129,16 @@ ahead_count: usize = 0,
 /// Whether `next` said once that a picture came out of the GPU's decoder
 /// or out of the software one.
 has_reported: bool = false,
+/// Whether `next` gave the cover since the file last moved.
+has_cover: bool = false,
+/// Whether the decoder gave a picture since it was opened.
+has_picture: bool = false,
+/// How many packets and pictures the decoder refused as damaged since
+/// it was opened, which were left out.
+faults: u32 = 0,
+/// The time of the picture `next` gave last since the file last moved,
+/// for a picture whose file gives it no time.
+last_time: ?Io.Duration = null,
 
 /// Where the file's sound goes, when the options asked for it and the
 /// file has some.
@@ -143,7 +168,8 @@ stretch: ?Stretch = null,
 /// and kept.
 stretched: []f32 = &.{},
 /// The place sought last. Sound from before it is left out before it is
-/// stretched, so that a stretch starts at the place.
+/// stretched, so that a stretch starts at the place, and a cover shows
+/// from it.
 sound_from: Io.Duration = .zero,
 /// Sound that was decoded at another rate than the file's own and that
 /// the stretch has not had, from the sample `waiting_start` on. It grows
@@ -171,6 +197,11 @@ pub const Options = struct {
     /// the player plays, and the player's clock follows what the output
     /// says it played.
     sound: ?Sound.Format = null,
+    /// The sound track that plays, as `track` counts them from zero. Null
+    /// takes the one FFmpeg calls the best, which is the file's default
+    /// where it names one. A number the file has no track for plays no
+    /// sound, as mpv does with `--aid`.
+    track: ?usize = null,
     /// What the system's mixer shows the sound as. A file opened by its
     /// path is titled with its name unless this says a title. The strings
     /// are copied.
@@ -198,6 +229,9 @@ pub const Held = struct {
 /// FFmpeg owns it, and it lives while the slot holds the picture.
 pub const Image = struct {
     picture: ffmpeg.vulkan.Picture,
+    /// Whether a sample is two bytes, with the picture in their top bits,
+    /// and not one.
+    is_deep: bool = false,
     /// The image's size, which is the picture's rounded up to the blocks
     /// the codec works in: 1088 rows for a picture of 1080 in H.264. The
     /// picture is its top-left part.
@@ -297,6 +331,17 @@ pub const sound_ahead: Io.Duration = .fromMilliseconds(200);
 /// its sound further from its pictures than a `Sound` is long.
 const waiting_limit: Io.Duration = .fromSeconds(2);
 
+/// How much sound a file keeps in the player's `Sound` at its own rate
+/// when it has no pictures to decode its sound by: half of what a `Sound`
+/// holds, so that none is dropped and an output has what it asks for
+/// through a late turn of the decoding task.
+pub const sound_lead: Io.Duration = .fromSeconds(1);
+
+/// How many packets and pictures the decoder may refuse as damaged
+/// before it has given one picture. A file that passes this has
+/// no picture to play, and fails.
+const fault_limit = 256;
+
 /// How many moments of the sound that waits a stretch gets at a time.
 const feed_len = 1024;
 
@@ -341,9 +386,11 @@ pub fn openReader(gpa: Allocator, io: Io, reader: *Io.Reader, options: Options) 
 fn open(gpa: Allocator, io: Io, source: ffmpeg.Source, options: Options) OpenError!File {
     var demuxer = try ffmpeg.Demuxer.openReader(gpa, source, .{});
     errdefer demuxer.deinit();
-    const index = demuxer.bestStream(.video) orelse return error.NoVideo;
-    const stream = demuxer.stream(index);
-    const sound_stream = demuxer.bestStream(.audio);
+    const index = demuxer.bestStream(.video);
+    const stream: ?ffmpeg.Demuxer.Stream = if (index) |found| demuxer.stream(found) else null;
+    const sound_stream = soundStream(&demuxer, options.track);
+    // A file with only sound plays when its sound does.
+    if (index == null and (sound_stream == null or options.sound == null)) return error.NoVideo;
     const sound: ?*Sound = if (options.sound) |format| if (sound_stream != null) try Sound.create(gpa, format, options.label) else null else null;
     // The label's strings are the caller's, and the sound has its copies.
     var kept = options;
@@ -354,9 +401,10 @@ fn open(gpa: Allocator, io: Io, source: ffmpeg.Source, options: Options) OpenErr
         .opened = null,
         .options = kept,
         .stream = index,
-        .codec = stream.codec,
-        .video = stream.media.video,
-        .length = demuxer.duration() orelse stream.duration,
+        .is_cover = if (stream) |found| found.is_attached_picture else false,
+        .codec = if (stream) |found| found.codec else .none,
+        .video = if (stream) |found| found.media.video else null,
+        .length = demuxer.duration() orelse if (stream) |found| found.duration else null,
         .has_sound = sound_stream != null,
         .can_seek = source.seek != null,
         .sound = sound,
@@ -390,12 +438,75 @@ pub fn deinit(file: *File, gpa: Allocator) void {
     file.* = undefined;
 }
 
-pub fn info(file: *const File) Player.Info {
-    const rate = file.video.frame_rate;
+/// The stream of sound track `track` of `demuxer`, or of the best one
+/// when `track` is null.
+fn soundStream(demuxer: *const ffmpeg.Demuxer, wanted: ?usize) ?usize {
+    var seen: usize = 0;
+    for (0..demuxer.streamCount()) |index| {
+        if (demuxer.stream(index).media != .audio) continue;
+        if (seen == (wanted orelse break)) return index;
+        seen += 1;
+    }
+    return if (wanted == null) demuxer.bestStream(.audio) else null;
+}
+
+/// How many sound tracks the file has.
+pub fn trackCount(file: *const File) usize {
+    var count: usize = 0;
+    for (0..file.demuxer.streamCount()) |index| {
+        if (file.demuxer.stream(index).media == .audio) count += 1;
+    }
+    return count;
+}
+
+/// Sound track `index` of the file, counted from zero in the order the
+/// file has them. Asserts that `index` is under `trackCount`. The strings
+/// are the file's, and live as long as it.
+pub fn track(file: *const File, index: usize) Player.Track {
+    const stream = file.demuxer.stream(soundStream(&file.demuxer, index).?);
+    const sound = stream.media.audio;
     return .{
-        .width = file.video.width,
-        .height = file.video.height,
-        .turns = @intCast((file.video.rotation / 90) % 4),
+        .language = stream.language,
+        .title = stream.title,
+        .codec = stream.codec.name(),
+        .channel_count = sound.channel_layout.count,
+        .sample_rate = sound.sample_rate,
+        .is_default = stream.is_default,
+    };
+}
+
+/// The sound track that plays, as `track` counts them, or null when none
+/// does.
+pub fn chosenTrack(file: *const File) ?usize {
+    if (!file.has_sound) return null;
+    var seen: usize = 0;
+    for (0..file.demuxer.streamCount()) |index| {
+        if (file.demuxer.stream(index).media != .audio) continue;
+        if (index == file.sound_stream) return seen;
+        seen += 1;
+    }
+    return null;
+}
+
+pub fn info(file: *const File) Player.Info {
+    const video = file.video orelse return .{ .width = 0, .height = 0, .duration = file.length, .has_sound = file.has_sound };
+    const rate = if (file.is_cover) null else video.frame_rate;
+    // A shape that is no ratio of two counts is a square one.
+    const shape: [2]u32 = if (video.sample_aspect_ratio) |ratio|
+        if (ratio.numerator > 0 and ratio.denominator > 0) shape: {
+            const across: u32 = @intCast(ratio.numerator);
+            const down: u32 = @intCast(ratio.denominator);
+            const shared = std.math.gcd(across, down);
+            break :shape .{ across / shared, down / shared };
+        } else .{ 1, 1 }
+    else
+        .{ 1, 1 };
+    return .{
+        .width = video.width,
+        .height = video.height,
+        .pixel_width = shape[0],
+        .pixel_height = shape[1],
+        .turns = @intCast((video.rotation / 90) % 4),
         .duration = file.length,
         .frame_duration = if (rate) |r|
             if (r.numerator > 0 and r.denominator > 0) .fromNanoseconds(@divFloor(@as(i96, std.time.ns_per_s) * r.denominator, r.numerator)) else .fromMilliseconds(40)
@@ -425,8 +536,8 @@ pub const BeginError = ffmpeg.Error || Allocator.Error;
 /// the old had none, or the other way about. The caller then seeks to
 /// where it was.
 pub fn begin(file: *File, gpa: Allocator, target: Player.Target) BeginError!void {
-    const shares = target.gpu != null and file.options.decodes_on_gpu and ffmpeg.vulkan.enabled;
-    if (file.decoder != null and shares == file.is_shared) return;
+    const shares = file.stream != null and !file.is_cover and target.gpu != null and file.options.decodes_on_gpu and ffmpeg.vulkan.enabled;
+    if (file.packet != null and shares == file.is_shared) return;
     if (file.decoder) |*decoder| decoder.deinit();
     file.decoder = null;
     if (shares and file.device == null) {
@@ -448,9 +559,14 @@ pub fn begin(file: *File, gpa: Allocator, target: Player.Target) BeginError!void
     }
     // A picture a renderer still draws may be in an image of the device,
     // so the device stays until `deinit`, also when no decoder uses it.
-    file.decoder = try .init(&file.demuxer, file.stream, .{
-        .thread_count = file.options.thread_count,
+    // Every stream counts its times from the start of the file, so that
+    // the pictures and the sound share the player's clock.
+    if (file.stream) |stream| file.decoder = try .init(&file.demuxer, stream, .{
+        // A decoder with a thread for each picture gives the first once
+        // it has had some more, and a cover is the only one.
+        .thread_count = if (file.is_cover) 1 else file.options.thread_count,
         .vulkan = if (shares) if (file.device) |*device| device else null else null,
+        .origin = .file,
     });
     file.is_shared = shares;
     if (file.packet == null) file.packet = try .init();
@@ -458,11 +574,13 @@ pub fn begin(file: *File, gpa: Allocator, target: Player.Target) BeginError!void
     if (file.sound != null and file.sound_decoder == null) {
         // Sound decodes in a fraction of the time it plays for, so one
         // thread is enough.
-        file.sound_decoder = try .init(&file.demuxer, file.sound_stream, .{ .thread_count = 1 });
+        file.sound_decoder = try .init(&file.demuxer, file.sound_stream, .{ .thread_count = 1, .origin = .file });
         file.sound_frame = try .init();
     }
     file.is_ended = false;
     file.has_reported = false;
+    file.has_picture = false;
+    file.faults = 0;
 }
 
 /// Moves to the last key frame at or before `place`, so that the pictures
@@ -470,9 +588,12 @@ pub fn begin(file: *File, gpa: Allocator, target: Player.Target) BeginError!void
 pub fn seek(file: *File, place: Io.Duration) ffmpeg.Error!void {
     if (!file.can_seek) return;
     try file.demuxer.seek(place, .{});
-    file.decoder.?.flush();
+    if (file.decoder) |*decoder| decoder.flush();
     file.is_ended = false;
     file.has_read_all = false;
+    file.has_cover = false;
+    file.last_time = null;
+    file.sound_from = place;
     // The packets read ahead are of the place the file left.
     while (file.ahead_count != 0) : (file.ahead_count -= 1) {
         file.ahead[file.ahead_start].clear();
@@ -492,7 +613,6 @@ pub fn seek(file: *File, place: Io.Duration) ffmpeg.Error!void {
     file.waiting.clearRetainingCapacity();
     file.waiting_start = 0;
     file.is_sound_ended = false;
-    file.sound_from = place;
     sound.reset(file.io, place);
 }
 
@@ -598,17 +718,30 @@ fn endSound(file: *File, sound: *Sound) void {
     file.is_sound_ended = true;
 }
 
+/// Whether `topUp` brings the sound up: while the sound is stretched, and
+/// while the file has no picture left to decode its sound by, which is a
+/// file with only sound and one that has shown its cover.
+pub fn topsUp(file: *const File) bool {
+    if (file.sound == null) return false;
+    return file.rate != 1 or file.leadsWithSound();
+}
+
+fn leadsWithSound(file: *const File) bool {
+    return file.stream == null or (file.is_cover and file.has_cover);
+}
+
 /// Brings the player's `Sound` to `sound_ahead` of playing while the
-/// sound is stretched, from what waits and then from the file, and
-/// returns whether the file has sound left that the `Sound` has not had.
-/// `next` does this for each picture. The decoding task calls it while it
-/// waits for room for a picture, each `Player.top_up_period`, so that an
-/// output does not run dry between two pictures or after the last. A
-/// fault in the sound leaves a gap in it.
+/// sound is stretched, from what waits and then from the file, and to
+/// `sound_lead` at the file's own rate when the file has no picture left
+/// to decode its sound by. Returns whether the file has sound left that
+/// the `Sound` has not had. `next` does this for each picture. The
+/// decoding task calls it while it waits for room for a picture, each
+/// `Player.top_up_period`, so that an output does not run dry between two
+/// pictures or after the last. A fault in the sound leaves a gap in it.
 pub fn topUp(file: *File, gpa: Allocator) NextError!bool {
     const sound = file.sound orelse return false;
-    if (file.rate == 1) return false;
-    file.feed(gpa, sound) catch |err| try file.failStretch(err);
+    if (!file.topsUp()) return false;
+    if (file.rate != 1) file.feed(gpa, sound) catch |err| try file.failStretch(err);
     try file.readAhead(gpa, sound);
     return !file.is_sound_ended;
 }
@@ -631,20 +764,37 @@ fn reportSoundFault(file: *File, err: anyerror) void {
 pub const NextError = ffmpeg.Error || Allocator.Error;
 
 /// Decodes the next picture into `picture`, for a renderer that draws
-/// from `target`, and returns whether the file had one.
+/// from `target`, and returns whether the file had one. A file with only
+/// sound has none, and one with a cover has the cover once each time it
+/// moves.
+///
+/// A packet or a picture that the decoder refuses as damaged is left out,
+/// and the file plays on from the next one it decodes, as mpv plays it. A
+/// file that gives no picture before `fault_limit` of them, or before its
+/// end, fails with `error.InvalidData`.
 pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Player.Target) NextError!bool {
+    if (file.leadsWithSound()) {
+        _ = try file.topUp(gpa);
+        return false;
+    }
     const decoder = &file.decoder.?;
     const frame = &file.frame.?;
     const packet = &file.packet.?;
-    while (!try decoder.receive(frame)) {
-        if (file.is_ended) return false;
+    while (!(decoder.receive(frame) catch |err| damaged: {
+        try file.leaveOut(err);
+        break :damaged false;
+    })) {
+        if (file.is_ended) {
+            if (!file.has_picture and file.faults != 0) return error.InvalidData;
+            return false;
+        }
         if (file.ahead_count != 0) {
             // A packet that was read past for the sound after it.
             const waiting = &file.ahead[file.ahead_start];
             file.ahead_start = (file.ahead_start + 1) % file.ahead.len;
             file.ahead_count -= 1;
             defer waiting.clear();
-            try decoder.send(waiting);
+            decoder.send(waiting) catch |err| try file.leaveOut(err);
             continue;
         }
         if (file.has_read_all) {
@@ -657,28 +807,45 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
             continue;
         }
         defer packet.clear();
-        if (packet.streamIndex() == file.stream) {
-            try decoder.send(packet);
+        if (packet.streamIndex() == file.stream.?) {
+            decoder.send(packet) catch |err| try file.leaveOut(err);
         } else if (file.sound != null and packet.streamIndex() == file.sound_stream) {
             try file.decodeSound(gpa, packet);
+            // A file whose cover does not come back when it moves plays
+            // on without one, and does not read to its end for it.
+            if (file.is_cover and file.sound.?.waiting(file.io).nanoseconds >= sound_lead.nanoseconds) {
+                file.has_cover = true;
+                return false;
+            }
         }
     }
+    file.has_picture = true;
+    if (file.is_cover) file.has_cover = true;
     _ = try file.topUp(gpa);
+    const layout = layoutOf(frame);
     if (!file.has_reported) {
         file.has_reported = true;
         // The thread is the decoding task's, for a probe that reads what
         // the task costs.
-        log.info("{s} decodes on {s}: {d}x{d} {t}, on thread {d}", .{ decoder.name(), if (frame.isHardware()) "the GPU" else "the processor", frame.width(), frame.height(), frame.pixelFormat(), std.Thread.getCurrentId() });
+        log.info("{s} decodes on {s}: {d}x{d} {t}, on thread {d}", .{ decoder.name(), if (frame.isHardware()) "the GPU" else "the processor", frame.width(), frame.height(), layout, std.Thread.getCurrentId() });
     }
-    picture.time = frame.time orelse .zero;
+    // A cover shows from the place the file plays from. A picture whose
+    // file gives it no time follows the one before it.
+    picture.time = if (file.is_cover)
+        file.sound_from
+    else
+        frame.time orelse if (file.last_time) |last| .fromNanoseconds(last.nanoseconds + file.info().frame_duration.nanoseconds) else file.sound_from;
+    file.last_time = picture.time;
     picture.width = frame.width();
     picture.height = frame.height();
-    picture.color = colorOf(frame);
     picture.held.image = null;
-    if (target.gpu != null) if (imageOf(frame)) |image| {
+    if (target.gpu != null) if (imageOf(frame, target.is_deep)) |image| {
         // The slot takes the decoder's frame, and the decoder the frame
         // the slot held, which its next `receive` empties.
         if (picture.held.frame == null) picture.held.frame = try .init();
+        picture.color = colorOf(frame, layout, if (image.is_deep) layout.depth() else 8);
+        picture.chroma_shift = .{ 1, 1 };
+        picture.siting = sitingOf(frame, picture.color.is_full_range);
         std.mem.swap(ffmpeg.Frame, frame, &picture.held.frame.?);
         picture.held.image = image;
         picture.format = .gpu;
@@ -693,11 +860,49 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
         try frame.download(&file.downloaded.?);
         from = &file.downloaded.?;
     }
-    const format: ffmpeg.Scaler.Format = if (target.format == .nv12) .nv12 else .rgba;
-    picture.format = if (target.format == .nv12) .nv12 else .rgba;
-    const bytes = try picture.reserve(gpa, format.len(picture.width, picture.height));
-    try file.scaler.convert(from, .tight(format, bytes, picture.width, picture.height));
+    // A file of red, green and blue has no luma to put in planes, and
+    // goes to every renderer as it is.
+    if (target.format == .planes and !layout.isRgb()) {
+        // Planes as deep as the file's, when the renderer draws them: its
+        // samples are then only moved, and none is rounded to 8 bits.
+        const format: ffmpeg.Scaler.Format = .planes(if (target.is_deep) layout.depth() else @min(layout.depth(), 8), layout.chromaShift());
+        picture.format = .planes;
+        picture.color = colorOf(frame, layout, format.depth());
+        picture.chroma_shift = format.chromaShift();
+        picture.siting = sitingOf(frame, picture.color.is_full_range);
+        const bytes = try picture.reserve(gpa, format.len(picture.width, picture.height));
+        try file.scaler.convert(from, .tight(format, bytes, picture.width, picture.height));
+        return true;
+    }
+    picture.format = .rgba;
+    picture.color = colorOf(frame, layout, 8);
+    const bytes = try picture.reserve(gpa, ffmpeg.Scaler.Format.rgba.len(picture.width, picture.height));
+    // The colors are turned from the file's samples at their own depth,
+    // by the matrix and the range the player would turn them by.
+    try file.scaler.convertAs(from, .{
+        .color_space = switch (picture.color.space) {
+            .bt601 => .smpte170m,
+            .bt709 => .bt709,
+            .bt2020 => .bt2020_ncl,
+        },
+        .is_full_range = picture.color.is_full_range,
+        .chroma_location = switch (sitingOf(frame, picture.color.is_full_range)) {
+            .left => .left,
+            .center => .center,
+            .top_left => .top_left,
+        },
+    }, .tight(.rgba, bytes, picture.width, picture.height));
     return true;
+}
+
+/// Counts a packet or a picture that the decoder refused with `err` as
+/// damaged, for `next` to go on with the next. Any other error, and
+/// damage past `fault_limit` before the first picture, is returned.
+fn leaveOut(file: *File, err: NextError) NextError!void {
+    if (err != error.InvalidData) return err;
+    file.faults += 1;
+    if (!file.has_picture and file.faults >= fault_limit) return err;
+    if (file.faults == 1) log.warn("a video leaves out what its decoder cannot read: {t}", .{err});
 }
 
 /// Says that the file has no packet left: decodes what the sound's
@@ -717,7 +922,8 @@ fn endPackets(file: *File, gpa: Allocator) Allocator.Error!void {
 /// playing and no sound waits, until `ahead` is full. Sound it comes to
 /// is decoded, and packets of pictures wait in `ahead`.
 fn readAhead(file: *File, gpa: Allocator, sound: *Sound) NextError!void {
-    while (!file.has_read_all and file.waiting.items.len == 0 and sound.waiting(file.io).nanoseconds < sound_ahead.nanoseconds) {
+    const lead = if (file.rate == 1) sound_lead else sound_ahead;
+    while (!file.has_read_all and file.waiting.items.len == 0 and sound.waiting(file.io).nanoseconds < lead.nanoseconds) {
         if (file.ahead.len == 0) {
             const packets = try gpa.alloc(ffmpeg.Packet, ahead_len);
             errdefer gpa.free(packets);
@@ -730,6 +936,11 @@ fn readAhead(file: *File, gpa: Allocator, sound: *Sound) NextError!void {
         const packet = &file.ahead[(file.ahead_start + file.ahead_count) % file.ahead.len];
         if (!try file.demuxer.readPacket(packet)) return file.endPackets(gpa);
         if (packet.streamIndex() == file.stream) {
+            // A cover that was shown is not decoded again.
+            if (file.is_cover) {
+                packet.clear();
+                continue;
+            }
             file.ahead_count += 1;
             continue;
         }
@@ -794,32 +1005,62 @@ fn putSound(file: *File, gpa: Allocator, sound: *Sound, time: ?Io.Duration, mome
 }
 
 /// The image `frame` is in, when the GPU decoded it into one that a
-/// renderer can sample: eight bits a sample, luma and color differences
-/// as two planes of one image.
-fn imageOf(frame: *const ffmpeg.Frame) ?Image {
+/// renderer can sample: luma and color differences as two planes of one
+/// image, of eight bits a sample, or of sixteen with the picture in their
+/// top bits for a renderer that draws those.
+fn imageOf(frame: *const ffmpeg.Frame, is_deep: bool) ?Image {
     const picture = frame.vulkan() orelse return null;
-    if (picture.software_format != .nv12 or picture.image_count != 1 or picture.layer_count != 1) return null;
+    const deep = switch (picture.software_format) {
+        .nv12 => false,
+        .p010le, .p012le, .p016le => if (is_deep) true else return null,
+        else => return null,
+    };
+    if (picture.image_count != 1 or picture.layer_count != 1) return null;
     if ((picture.usage & usage_sampled) == 0 or (picture.create_flags & create_mutable_format) == 0) return null;
-    return .{ .picture = picture, .width = picture.image_width, .height = picture.image_height };
+    return .{ .picture = picture, .is_deep = deep, .width = picture.image_width, .height = picture.image_height };
 }
 
-/// How the luma and the color differences of `frame` turn into colors. A
-/// frame that names no matrix takes the one of its size, BT.709 from 720
-/// rows up and BT.601 under, as players do.
-fn colorOf(frame: *const ffmpeg.Frame) Player.Color {
+/// How `frame` stores its samples: the format of the image for a picture
+/// on the GPU, and the frame's own otherwise.
+fn layoutOf(frame: *const ffmpeg.Frame) ffmpeg.PixelFormat {
+    return if (frame.vulkan()) |picture| picture.software_format else frame.pixelFormat();
+}
+
+/// How the luma and the color differences of `frame`, stored as `layout`
+/// and given to the renderer in samples of `depth` bits, turn into
+/// colors.
+///
+/// A frame that names no matrix, or one this player has no numbers for,
+/// takes the one of its size as mpv does: BT.709 from 1280 texels across
+/// or over 576 rows, and BT.601 under. A frame that names no range has
+/// the narrow one, but for the formats of JPEG.
+fn colorOf(frame: *const ffmpeg.Frame, layout: ffmpeg.PixelFormat, depth: u8) Player.Color {
     const space: Player.Color.Space = switch (frame.colorSpace()) {
         .bt709 => .bt709,
         .bt470bg, .smpte170m => .bt601,
         .bt2020_ncl, .bt2020_cl => .bt2020,
-        else => if (frame.height() >= 720) .bt709 else .bt601,
+        else => if (frame.width() >= 1280 or frame.height() > 576) .bt709 else .bt601,
     };
     const is_full_range = switch (frame.colorRange()) {
         .full => true,
         .limited => false,
-        else => switch (frame.pixelFormat()) {
+        else => switch (layout) {
             .yuvj420p, .yuvj422p, .yuvj444p => true,
             else => false,
         },
     };
-    return .{ .space = space, .is_full_range = is_full_range };
+    return .{ .space = space, .is_full_range = is_full_range, .depth = depth };
+}
+
+/// Where the color differences of `frame` lie among its luma. A frame
+/// that does not say has them as its range tells, as mpv reads it: in the
+/// middle of their texels in the full range, which JPEG has, and level
+/// with the left one in the narrow.
+fn sitingOf(frame: *const ffmpeg.Frame, is_full_range: bool) Player.Picture.Siting {
+    return switch (frame.chromaLocation()) {
+        .left, .bottom_left => .left,
+        .center, .top, .bottom => .center,
+        .top_left => .top_left,
+        else => if (is_full_range) .center else .left,
+    };
 }

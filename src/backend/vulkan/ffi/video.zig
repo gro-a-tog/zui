@@ -26,6 +26,12 @@ const Gpu = zui.video.Player.File.Gpu;
 /// Two bytes a texel, which is what a plane of color difference pairs is.
 pub const pair_format: vk.Format = @fromBackingInt(c.VK_FORMAT_R8G8_UNORM);
 
+/// Two bytes a sample, for a plane of luma and for a plane of color
+/// difference pairs of a picture deeper than 8 bits, whose samples sit in
+/// the top bits of the two bytes.
+pub const deep_format: vk.Format = @fromBackingInt(c.VK_FORMAT_R16_UNORM);
+pub const deep_pair_format: vk.Format = @fromBackingInt(c.VK_FORMAT_R16G16_UNORM);
+
 /// What the shaders read for one picture, as `shaders/video.vert` lays the
 /// block out.
 pub const Constants = extern struct {
@@ -476,12 +482,16 @@ pub const Planes = struct {
     luma: vk.ImageView,
     chroma: vk.ImageView,
 
-    /// `image` is a `VkImage` of `device`, as the number FFmpeg gives.
-    pub fn init(device: vk.Device, image: u64) vk.Error!Planes {
+    /// `image` is a `VkImage` of `device`, as the number FFmpeg gives,
+    /// whose samples are two bytes each when `is_deep` and one otherwise.
+    pub fn init(device: vk.Device, image: u64, is_deep: bool) vk.Error!Planes {
         const handle: c.VkImage = @ptrFromInt(@as(usize, @intCast(image)));
         var views: [2]c.VkImageView = .{ null, null };
         errdefer for (views) |view| if (view != null) c.vkDestroyImageView(device.handle, view, null);
-        const formats = [2]c.VkFormat{ c.VK_FORMAT_R8_UNORM, c.VK_FORMAT_R8G8_UNORM };
+        const formats: [2]c.VkFormat = if (is_deep)
+            .{ c.VK_FORMAT_R16_UNORM, c.VK_FORMAT_R16G16_UNORM }
+        else
+            .{ c.VK_FORMAT_R8_UNORM, c.VK_FORMAT_R8G8_UNORM };
         const aspects = [2]c.VkImageAspectFlags{ c.VK_IMAGE_ASPECT_PLANE_0_BIT, c.VK_IMAGE_ASPECT_PLANE_1_BIT };
         for (&views, formats, aspects) |*view, format, aspect| {
             // The image is also what the decoder writes and reads, which a
