@@ -1,10 +1,12 @@
 //! A compositor that a test serves on a socket of its own: it offers
 //! `wl_compositor`, `xdg_wm_base`, and whichever of
-//! `ext_background_effect_manager_v1` and `org_kde_kwin_blur_manager` the
-//! test asks for, and writes a line for each request of a window's
-//! backdrop that a client sends. A test of the platform sees what it asks
-//! of a compositor that offers what no compositor on the machine need
-//! offer, and no window reaches any screen.
+//! `ext_background_effect_manager_v1`, `org_kde_kwin_blur_manager`,
+//! `zwp_idle_inhibit_manager_v1`, `xdg_system_bell_v1` and
+//! `xdg_toplevel_icon_manager_v1` the test asks for, with `wl_shm` beside
+//! the last, and writes a line for each request of a window's backdrop,
+//! inhibitor, bell and icon that a client sends. A test of the platform
+//! sees what it asks of a compositor that offers what no compositor on the
+//! machine need offer, and no window reaches any screen.
 //!
 //! It speaks the protocol's wire format itself, as "Wire Format" in the
 //! protocol's documentation gives it: each message a header of two words,
@@ -12,7 +14,13 @@
 //! arguments in words in the host's byte order. It knows the requests a
 //! window of the platform makes, answers `wl_display.sync`, configures
 //! each toplevel once after its first commit, with no size and the states
-//! of `Offers`, and serves one client.
+//! of `Offers`, answers a request for a frame at the next commit when
+//! `Offers.answers_frames` says so, and serves one client. A file that a
+//! message carries, as `wl_shm.create_pool` does, goes with the socket's
+//! ancillary data, which the fake does not read, so it sees the size of a
+//! buffer and none of its pixels. It ends the connection, as a compositor
+//! does with a protocol error, when the client destroys a buffer that an
+//! icon still holds.
 //!
 //! A value that a test makes, serves from a task of its own with
 //! `io.concurrent`, and reads the log of, as the fake portal of
@@ -33,6 +41,14 @@ offers: Offers,
 objects: std.hash_map.Auto(u32, Kind) = .empty,
 /// Each surface that has an `xdg_surface`, and its toplevel.
 roles: std.ArrayList(Role) = .empty,
+/// The size of each buffer, by its id.
+buffers: std.hash_map.Auto(u32, [2]i32) = .empty,
+/// Each buffer that an icon holds, as the icon and the buffer, which must
+/// live while the icon does.
+icon_buffers: std.ArrayList([2]u32) = .empty,
+/// The requests for a frame that the next commit of their surface answers,
+/// while `Offers.answers_frames` holds.
+frames: std.ArrayList(Frame) = .empty,
 serial: u32 = 0,
 /// Guards `log`, which a test reads while `serve` writes it.
 lock: Io.Mutex = .init,
@@ -48,9 +64,22 @@ pub const Offers = struct {
     kde_blur: bool = false,
     /// Whether the configure of each toplevel maximizes it.
     is_maximized: bool = false,
+    /// Whether it offers `zwp_idle_inhibit_manager_v1`.
+    idle_inhibit: bool = false,
+    /// Whether it offers `xdg_system_bell_v1`.
+    system_bell: bool = false,
+    /// The sizes `xdg_toplevel_icon_manager_v1` asks for, or null for a
+    /// compositor without the global. With it, it offers `wl_shm`, which
+    /// an icon's buffers need.
+    icon_sizes: ?[]const i32 = null,
+    /// Whether it answers each request for a frame at the next commit of
+    /// its surface, as a compositor that shows the surface does.
+    answers_frames: bool = false,
 
     pub const Capability = struct { blur: bool = false };
 };
+
+const Frame = struct { surface: u32, callback: u32 };
 
 const Kind = enum {
     display,
@@ -66,6 +95,14 @@ const Kind = enum {
     background_effect,
     blur_manager,
     blur,
+    idle_inhibit_manager,
+    idle_inhibitor,
+    system_bell,
+    icon_manager,
+    icon,
+    shm,
+    shm_pool,
+    buffer,
 };
 
 const Role = struct {
@@ -81,6 +118,10 @@ const globals = [_]struct { kind: Kind, interface: []const u8, version: u32 }{
     .{ .kind = .wm_base, .interface = "xdg_wm_base", .version = 6 },
     .{ .kind = .background_effect_manager, .interface = "ext_background_effect_manager_v1", .version = 1 },
     .{ .kind = .blur_manager, .interface = "org_kde_kwin_blur_manager", .version = 1 },
+    .{ .kind = .idle_inhibit_manager, .interface = "zwp_idle_inhibit_manager_v1", .version = 1 },
+    .{ .kind = .system_bell, .interface = "xdg_system_bell_v1", .version = 1 },
+    .{ .kind = .icon_manager, .interface = "xdg_toplevel_icon_manager_v1", .version = 1 },
+    .{ .kind = .shm, .interface = "wl_shm", .version = 1 },
 };
 
 const endian = builtin.cpu.arch.endian();
@@ -98,6 +139,9 @@ pub fn deinit(fake: *FakeCompositor) void {
     fake.server.deinit(fake.io);
     fake.objects.deinit(fake.gpa);
     fake.roles.deinit(fake.gpa);
+    fake.buffers.deinit(fake.gpa);
+    fake.icon_buffers.deinit(fake.gpa);
+    fake.frames.deinit(fake.gpa);
     fake.log.deinit(fake.gpa);
     fake.* = undefined;
 }
@@ -105,6 +149,9 @@ pub fn deinit(fake: *FakeCompositor) void {
 pub const ServeError = Allocator.Error || Io.net.Server.AcceptError || Io.Reader.Error || Io.Writer.Error || error{
     /// The client sent a message that the fake cannot read.
     BadMessage,
+    /// The client broke a rule of a protocol, which a compositor answers
+    /// with a protocol error that ends the connection. The log names it.
+    ProtocolError,
 };
 
 /// Takes one client and answers it until it disconnects.
@@ -199,6 +246,11 @@ fn answer(fake: *FakeCompositor, out: *Io.Writer, id: u32, opcode: u16, args_giv
                 const capability = fake.offers.background_effect orelse return error.BadMessage;
                 try send(out, new, 0, &.{@intFromBool(capability.blur)});
             }
+            if (global.kind == .icon_manager) {
+                // icon_size for each size, then done.
+                for (fake.offers.icon_sizes orelse return error.BadMessage) |size| try send(out, new, 0, &.{@bitCast(size)});
+                try send(out, new, 1, &.{});
+            }
         },
         .compositor => {
             const new = try args.uint();
@@ -218,8 +270,12 @@ fn answer(fake: *FakeCompositor, out: *Io.Writer, id: u32, opcode: u16, args_giv
         },
         .surface => switch (opcode) {
             0 => try fake.destroy(out, id, null),
-            // frame, which this compositor never answers
-            3 => try fake.objects.put(fake.gpa, try args.uint(), .callback),
+            // frame, which the next commit answers when the test asks
+            3 => {
+                const callback = try args.uint();
+                try fake.objects.put(fake.gpa, callback, .callback);
+                if (fake.offers.answers_frames) try fake.frames.append(fake.gpa, .{ .surface = id, .callback = callback });
+            },
             4 => try fake.print("wl_surface.set_opaque_region {s}", .{fake.objectName(try args.uint())}),
             6 => try fake.commit(out, id),
             else => {},
@@ -272,6 +328,83 @@ fn answer(fake: *FakeCompositor, out: *Io.Writer, id: u32, opcode: u16, args_giv
             2 => try fake.destroy(out, id, "org_kde_kwin_blur.release"),
             else => return error.BadMessage,
         },
+        .idle_inhibit_manager => switch (opcode) {
+            0 => try fake.destroy(out, id, null),
+            1 => {
+                try fake.objects.put(fake.gpa, try args.uint(), .idle_inhibitor);
+                try fake.print("zwp_idle_inhibit_manager_v1.create_inhibitor {s}", .{fake.objectName(try args.uint())});
+            },
+            else => return error.BadMessage,
+        },
+        .idle_inhibitor => switch (opcode) {
+            0 => try fake.destroy(out, id, "zwp_idle_inhibitor_v1.destroy"),
+            else => return error.BadMessage,
+        },
+        .system_bell => switch (opcode) {
+            0 => try fake.destroy(out, id, null),
+            1 => try fake.print("xdg_system_bell_v1.ring {s}", .{fake.objectName(try args.uint())}),
+            else => return error.BadMessage,
+        },
+        .icon_manager => switch (opcode) {
+            0 => try fake.destroy(out, id, null),
+            1 => {
+                try fake.objects.put(fake.gpa, try args.uint(), .icon);
+                try fake.print("xdg_toplevel_icon_manager_v1.create_icon", .{});
+            },
+            2 => {
+                const toplevel = try args.uint();
+                const icon = try args.uint();
+                try fake.print("xdg_toplevel_icon_manager_v1.set_icon {s} {s}", .{ fake.objectName(toplevel), fake.objectName(icon) });
+            },
+            else => return error.BadMessage,
+        },
+        .icon => switch (opcode) {
+            0 => {
+                var i: usize = 0;
+                while (i < fake.icon_buffers.items.len) {
+                    if (fake.icon_buffers.items[i][0] == id) _ = fake.icon_buffers.swapRemove(i) else i += 1;
+                }
+                try fake.destroy(out, id, "xdg_toplevel_icon_v1.destroy");
+            },
+            1 => try fake.print("xdg_toplevel_icon_v1.set_name {s}", .{try args.string()}),
+            2 => {
+                const buffer = try args.uint();
+                const scale = try args.int();
+                const size = fake.buffers.get(buffer) orelse return error.BadMessage;
+                try fake.icon_buffers.append(fake.gpa, .{ id, buffer });
+                try fake.print("xdg_toplevel_icon_v1.add_buffer {d}x{d} scale {d}", .{ size[0], size[1], scale });
+            },
+            else => return error.BadMessage,
+        },
+        .shm => switch (opcode) {
+            // create_pool, whose file went with the ancillary data
+            0 => {
+                try fake.objects.put(fake.gpa, try args.uint(), .shm_pool);
+                _ = try args.int();
+            },
+            else => {},
+        },
+        .shm_pool => switch (opcode) {
+            0 => {
+                const new = try args.uint();
+                _ = try args.int();
+                const width = try args.int();
+                const height = try args.int();
+                try fake.objects.put(fake.gpa, new, .buffer);
+                try fake.buffers.put(fake.gpa, new, .{ width, height });
+            },
+            1 => try fake.destroy(out, id, null),
+            else => {},
+        },
+        .buffer => if (opcode == 0) {
+            for (fake.icon_buffers.items) |held| {
+                if (held[1] != id) continue;
+                try fake.print("protocol error xdg_toplevel_icon_v1.no_buffer", .{});
+                return error.ProtocolError;
+            }
+            _ = fake.buffers.remove(id);
+            try fake.destroy(out, id, "wl_buffer.destroy");
+        },
         .callback => return error.BadMessage,
     }
 }
@@ -280,6 +413,9 @@ fn isOffered(fake: *const FakeCompositor, kind: Kind) bool {
     return switch (kind) {
         .background_effect_manager => fake.offers.background_effect != null,
         .blur_manager => fake.offers.kde_blur,
+        .idle_inhibit_manager => fake.offers.idle_inhibit,
+        .system_bell => fake.offers.system_bell,
+        .icon_manager, .shm => fake.offers.icon_sizes != null,
         else => true,
     };
 }
@@ -294,6 +430,21 @@ fn objectName(fake: *const FakeCompositor, id: u32) []const u8 {
 /// time.
 fn commit(fake: *FakeCompositor, out: *Io.Writer, surface: u32) ServeError!void {
     try fake.print("wl_surface.commit", .{});
+    // wl_callback.done for each frame the surface asked for, which ends the
+    // callback.
+    var i: usize = 0;
+    while (i < fake.frames.items.len) {
+        const frame = fake.frames.items[i];
+        if (frame.surface != surface) {
+            i += 1;
+            continue;
+        }
+        _ = fake.frames.swapRemove(i);
+        fake.serial += 1;
+        try send(out, frame.callback, 0, &.{fake.serial});
+        _ = fake.objects.remove(frame.callback);
+        try fake.deleteId(out, frame.callback);
+    }
     for (fake.roles.items) |*role| {
         if (role.surface != surface or role.is_configured) continue;
         const toplevel = role.toplevel orelse continue;
