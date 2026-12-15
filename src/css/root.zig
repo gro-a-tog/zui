@@ -19,6 +19,7 @@ const syntax = @import("syntax.zig");
 pub const Class = classes.Class;
 pub const Compiled = classes.Compiled;
 pub const Diagnostics = syntax.Diagnostics;
+pub const Look = cascade.Look;
 pub const Sheet = syntax.Sheet;
 pub const State = classes.State;
 pub const Unmapped = classes.Unmapped;

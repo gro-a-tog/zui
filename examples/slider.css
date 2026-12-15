@@ -1,7 +1,7 @@
-/* The sheet of examples/slider.zig, after zui's own look of a slider,
-   which the program puts before it in a layer. It lays the page out, and
-   restyles one slider by its class: a rule outside a layer beats the look
-   inside one, whatever its selector. */
+/* The sheet of examples/slider.zig. zui's own look of a slider is under
+   it, in the user agent origin, with nothing for the program to name. The
+   sheet lays the page out, and restyles one slider by its class: a rule
+   of the program's wins over the look, whatever its selector. */
 
 .page { display: flex; flex-direction: row; gap: 40px; box-sizing: border-box; width: 100%; height: 100%; padding: 28px; background-color: #fafafa; color: #18181b; font-size: 15px; }
 .rows { display: flex; flex-direction: column; gap: 22px; }

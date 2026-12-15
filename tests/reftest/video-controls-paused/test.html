@@ -9,15 +9,6 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
   div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
   span { white-space: nowrap; flex-shrink: 0; }
   svg { flex-shrink: 0; }
-}
-</style>
-<style id="sheet">
-/* zui's own look of a video player's controls and of the sliders in them,
-   in the layer it comes in, on a paused video of ten seconds at its
-   fourth, with the sound at half. The page gives the time and the speed
-   button a width, so that the seek bar has a whole number of pixels on
-   both sides. */
-@layer zui {
   .slider { display: flex; flex-direction: row; align-items: center; justify-content: center; box-sizing: border-box; width: 160px; height: 22px; padding: 0 7px; border: 2px solid transparent; border-radius: 6px; cursor: pointer; }
   .slider:state(vertical) { width: 22px; height: 160px; padding: 7px 0; }
   .slider:focus-visible { border-color: #2563eb; }
@@ -45,6 +36,14 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
   .video-time { display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; }
   .video-volume { flex-shrink: 0; width: 72px; }
 }
+</style>
+<style id="sheet">
+/* zui's own look of a video player's controls and of the sliders in them,
+   which the window takes from the controls themselves and the reference
+   from the layer above, on a paused video of ten seconds at its fourth,
+   with the sound at half. The page gives the time and the speed
+   button a width, so that the seek bar has a whole number of pixels on
+   both sides. */
 .page { padding: 20px; }
 .video-time { width: 84px; }
 .video-speed { width: 44px; }

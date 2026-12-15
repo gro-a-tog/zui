@@ -1,8 +1,8 @@
 /* The first sheet of examples/player.zig: the controls are a dark bar
    under the picture, with a red play button, a thin seek bar with a round
-   thumb, and the volume beside the mute button. The sheet styles every
-   part from nothing: the program gives the window this sheet alone, and
-   not zui's own look before it. */
+   thumb, and the volume beside the mute button. The program gives the
+   window this sheet alone. zui's own look of the parts is under it, in
+   the user agent origin, and each rule here wins over it. */
 
 .page { padding: 24px; background-color: #111318; }
 
@@ -30,7 +30,7 @@
 .slider:disabled { cursor: default; }
 .slider-track { align-items: center; width: 100%; height: 4px; border-radius: 2px; background-color: #3a4150; }
 .slider-fill { height: 100%; border-radius: 2px; background-color: #e5484d; }
-.slider-thumb { flex-shrink: 0; box-sizing: border-box; width: 14px; height: 14px; margin: -5px -7px; border-radius: 7px; background-color: #ffffff; }
+.slider-thumb { flex-shrink: 0; box-sizing: border-box; width: 14px; height: 14px; margin: -5px -7px; border: 0; border-radius: 7px; background-color: #ffffff; }
 .slider-thumb:hover { background-color: #ffd7d8; }
 .slider:state(dragging) .slider-thumb { background-color: #e5484d; }
 .slider:disabled .slider-fill, .slider:disabled .slider-thumb { background-color: #5c6370; }

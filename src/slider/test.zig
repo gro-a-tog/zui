@@ -260,7 +260,7 @@ test "a tool that reads the window is told a slider's role, its name and, in the
 /// look, with the thumb inside the track as HTML's range input has it.
 const custom_sheet =
     \\.page { width: 100%; height: 100%; padding: 20px; }
-    \\.slider { display: flex; flex-direction: row; align-items: center; width: 240px; height: 30px; }
+    \\.slider { display: flex; flex-direction: row; align-items: center; width: 240px; height: 30px; padding: 0; border: 0; }
     \\.slider-track { align-items: center; width: 100%; height: 10px; padding-inline-end: 20px; background-color: #101010; border-radius: 5px; }
     \\.slider-fill { height: 100%; background-color: #00ff00; }
     \\.slider-thumb { flex-shrink: 0; width: 20px; height: 20px; margin: -5px 0; background-color: #ff0000; }
@@ -361,8 +361,10 @@ test "a slider in a window with no sheet looks as zui's sheet draws it" {
         defer harness.deinit();
         var log: Log = .{};
         const plain = try harness.openWindow(Panel, .{ .log = &log, .options = options }, .{});
-        // The page's padding is a field in Zig, which the sheet leaves.
-        const sheeted = try harness.openWindow(Panel, .{ .log = &log, .options = options }, .{ .sheet = slider.sheet });
+        // The page's padding is a field in Zig, which the sheet leaves. A
+        // sheet that says nothing leaves the slider to its look, which
+        // the slider gives the window as rules.
+        const sheeted = try harness.openWindow(Panel, .{ .log = &log, .options = options }, .{ .sheet = "" });
         const drawn = try visibleRecords(plain);
         defer testing.allocator.free(drawn);
         const styled = try visibleRecords(sheeted);
@@ -370,6 +372,35 @@ test "a slider in a window with no sheet looks as zui's sheet draws it" {
         try testing.expectEqualSlices(scene.Record, drawn, styled);
         // The track, the fill and the thumb.
         try testing.expectEqual(3, drawn.len);
+    }
+}
+
+test "a slider whose window gets its sheet after its first frame, then another and then none, is drawn as one whose window started so" {
+    // Each is what a program might give: every part restyled, one rule
+    // over zui's look, no sheet, and zui's old name in front of a rule.
+    const sheets = [_]?[]const u8{
+        custom_sheet,
+        ".slider-fill { background-color: #00ff00; }",
+        null,
+        slider.sheet ++ ".slider-thumb { width: 30px; }",
+        custom_sheet,
+        "",
+    };
+    const options: slider.Options = .{ .value = 0.25 };
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{};
+    const late = try harness.openWindow(Panel, .{ .log = &log, .options = &options }, .{});
+    for (sheets) |sheet| {
+        try late.window.core.setSheet(sheet, null);
+        try late.window.frame();
+        try late.settle();
+        const fresh = try harness.openWindow(Panel, .{ .log = &log, .options = &options }, .{ .sheet = sheet });
+        const drawn = try late.records(testing.allocator);
+        defer testing.allocator.free(drawn);
+        const wanted = try fresh.records(testing.allocator);
+        defer testing.allocator.free(wanted);
+        try testing.expectEqualSlices(scene.Record, wanted, drawn);
     }
 }
 

@@ -24,10 +24,11 @@
 //! on `.video-player` and on `.video-controls`. The picture and the
 //! controls are elements of one tape, so a sheet puts the controls under
 //! the picture or over its lower edge by positioning, and shows them on
-//! `.video-player:hover` or `:focus-within` with a transition of its own.
-//! `sheet` is zui's own plain look as CSS in a layer, which a program puts
-//! before its own sheet, and a window with no sheet draws the same look
-//! from fields, as `slider.zig` does.
+//! `.video-player:hover` or `:has(:focus-visible)` with a transition of
+//! its own.
+//! `look` is zui's own plain look, rules of the user agent origin under
+//! every rule of a program's sheet, and a window with no sheet draws the
+//! same look from fields, as `slider.zig` does.
 //!
 //! `Options.parts` orders the parts and leaves parts out by code, and a
 //! program that wants its own elements among them calls the part functions
@@ -56,13 +57,14 @@
 const std = @import("std");
 const Io = std.Io;
 const input = @import("../input.zig");
-const slider_look = @import("../slider/look.zig");
+const Look = @import("../css/cascade/Look.zig");
+const sliders = @import("../slider.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const Ui = @import("../Ui.zig");
 const videos = @import("../video.zig");
 const glyphs = @import("controls/glyphs.zig");
-const look = @import("controls/look.zig");
+const plain = @import("controls/look.zig");
 const Player = @import("Player.zig");
 
 /// The name of the key context a player and its controls declare.
@@ -96,11 +98,15 @@ pub const keymap = input.keymap(.{
     .{ "m", actions.mute, context_name },
 });
 
-/// zui's own look of a player's controls and of the sliders in them as
-/// CSS, every rule in the layer `zui`, as `slider.sheet` is. A program
-/// puts it before its own sheet, and a sheet without it styles the parts
-/// from nothing.
-pub const sheet = "@layer zui {\n" ++ slider_look.css ++ look.css ++ "}\n";
+/// zui's own look of a player and its controls: rules of the user agent
+/// origin, as `slider.look` is, written over the look of the sliders among
+/// them. The body of the controls and each part offer it, so a program
+/// names it nowhere.
+pub const look: Look = .{ .css = plain.css, .over = &.{&sliders.look} };
+
+/// Nothing, as `slider.sheet` is: a program that has it before its own
+/// sheet gets the look once, from `look`.
+pub const sheet = "";
 
 /// The classes of the parts, which a sheet's selectors name.
 pub const classes = struct {
@@ -190,9 +196,9 @@ pub const View = struct {
         const options = props.options;
         if (!props.has_picture) return controlSet(ui, player, options, true);
 
-        const is_plain = ui.core.styles == null;
+        const is_plain = !look.offer(ui);
         var state_buffer: [state_room]Tape.Class = undefined;
-        var box: style.Box = if (is_plain) look.player() else .{};
+        var box: style.Box = if (is_plain) plain.player() else .{};
         box.id = ids.player;
         box.classes = statesOf(player, classes.player, &state_buffer);
         // A click on the picture is a click on the player, which is the
@@ -206,7 +212,7 @@ pub const View = struct {
         if (ui.mode == .event) takeKeys(ui, root, player, options);
         if (ui.wasClicked(root)) toggle(player);
 
-        var picture_box: style.Box = if (is_plain) look.picture() else .{};
+        var picture_box: style.Box = if (is_plain) plain.picture() else .{};
         picture_box.id = ids.picture;
         picture_box.classes = &.{classes.picture};
         ui.video(player, picture_box, options.picture);
@@ -280,9 +286,9 @@ fn statesOf(player: *const Player, class: Tape.Class, buffer: *[state_room]Tape.
 /// context and takes the player's keys itself, as controls with no player
 /// element around them do.
 pub fn controlSet(ui: *Ui, player: *Player, options: Options, takes_keys: bool) void {
-    const is_plain = ui.core.styles == null;
+    const is_plain = !look.offer(ui);
     var state_buffer: [state_room]Tape.Class = undefined;
-    var box: style.Box = if (is_plain) look.controls() else .{};
+    var box: style.Box = if (is_plain) plain.controls() else .{};
     box.id = ids.controls;
     box.classes = statesOf(player, classes.controls, &state_buffer);
     // The row takes the clicks between its parts, which would else play
@@ -291,7 +297,7 @@ pub fn controlSet(ui: *Ui, player: *Player, options: Options, takes_keys: bool) 
     if (takes_keys) box.key_context = context;
     const row = ui.open(box);
     defer ui.close(row);
-    if (is_plain) ui.styleText(look.text);
+    if (is_plain) ui.styleText(plain.text);
     ui.describe(row, .{ .role = .toolbar, .name = "Video controls" });
     if (takes_keys and ui.mode == .event) takeKeys(ui, row, player, options);
     for (options.parts) |part| switch (part) {
@@ -357,15 +363,15 @@ fn secondsOf(duration: Io.Duration) f32 {
 /// Opens a button of the controls with `id` and `class`, which a tool
 /// that reads the window calls `name`.
 fn openButton(ui: *Ui, id: Tape.Id, class: Tape.Class, name: []const u8, is_disabled: bool) Ui.Node {
-    const is_plain = ui.core.styles == null;
-    var box: style.Box = if (is_plain) look.button(is_disabled) else .{};
+    const is_plain = !look.offer(ui);
+    var box: style.Box = if (is_plain) plain.button(is_disabled) else .{};
     box.id = id;
     box.classes = &.{class};
     box.states = .init(.{ .disabled = is_disabled });
     box.clickable = true;
     box.focusable = true;
     const node = ui.open(box);
-    if (is_plain and is_disabled) ui.styleText(look.text_disabled);
+    if (is_plain and is_disabled) ui.styleText(plain.text_disabled);
     ui.describe(node, .{ .role = .button, .name = name, .disabled = is_disabled });
     return node;
 }
@@ -373,7 +379,7 @@ fn openButton(ui: *Ui, id: Tape.Id, class: Tape.Class, name: []const u8, is_disa
 /// A glyph is as tall as the font size a sheet gives its button, and of
 /// the plain look's size in a window with no sheet.
 fn glyphLook(ui: *const Ui) style.Icon {
-    return .{ .size = if (ui.core.styles == null) look.glyph_size else null };
+    return .{ .size = if (ui.core.styles == null) plain.glyph_size else null };
 }
 
 /// Declares the button that plays and pauses `player`: `.video-play`,
@@ -418,7 +424,7 @@ pub fn seekBar(ui: *Ui, player: *Player, options: Options) void {
         .name = "Seek",
         .value_text = text.buffered(),
         .classes = &.{classes.seek},
-        .length = look.seek_length,
+        .length = plain.seek_length,
         .motion = if (runs) .{ .to = length, .duration = .fromNanoseconds(@intFromFloat((length - place) / rate * std.time.ns_per_s)) } else null,
     });
     if (result.changed) |seconds| player.seek(.fromNanoseconds(@intFromFloat(@as(f64, seconds) * std.time.ns_per_s)));
@@ -459,8 +465,8 @@ fn nextSecond(ui: *const Ui, player: *const Player, place: Io.Duration) ?Io.Time
 /// hour. While the video plays, the body that declares it runs again when
 /// the video reaches its next whole second.
 pub fn time(ui: *Ui, player: *Player) void {
-    const is_plain = ui.core.styles == null;
-    var box: style.Box = if (is_plain) look.time() else .{};
+    const is_plain = !look.offer(ui);
+    var box: style.Box = if (is_plain) plain.time() else .{};
     box.id = ids.time;
     box.classes = &.{classes.time};
     const node = ui.open(box);
@@ -534,7 +540,7 @@ pub fn volume(ui: *Ui, player: *Player, options: Options) void {
         .disabled = player.sound == null,
         .name = "Volume",
         .classes = &.{classes.volume},
-        .length = .{ .fixed = look.volume_length },
+        .length = .{ .fixed = plain.volume_length },
     });
     if (result.changed) |level| setVolume(player, level);
 }
@@ -560,6 +566,6 @@ pub fn speedButton(ui: *Ui, player: *Player, options: Options) void {
 
 test {
     _ = glyphs;
-    _ = look;
+    _ = plain;
     _ = @import("controls/test.zig");
 }
