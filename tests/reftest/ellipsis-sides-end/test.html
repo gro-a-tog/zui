@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<!--
+WebKitGTK reads no second value of text-overflow, so each rule of two
+values follows one of one value that draws the same, and WebKitGTK keeps
+that one: the end of a line that reads left to right is its right, and of
+one that reads right to left its left.
+-->
+<style id="sheet">
+.column { padding: 6px; gap: 4px; font-family: Inter; line-height: 20px }
+.line { width: 160px; white-space: nowrap; overflow: hidden; background: #e2e8f0 }
+.block { display: block }
+.rtl { direction: rtl }
+.end { text-overflow: ellipsis }
+.right { text-overflow: ellipsis; text-overflow: clip ellipsis }
+.left { text-overflow: ellipsis; text-overflow: ellipsis clip }
+.clip-right { text-overflow: clip; text-overflow: ellipsis clip }
+.clip-left { text-overflow: clip; text-overflow: clip ellipsis }
+</style>
+<div class="column">
+<p class="line end">A row far too long for its block runs past it.</p>
+<p class="line right">A row far too long for its block runs past it.</p>
+<p class="line clip-right">A row far too long for its block runs past it.</p>
+<p class="line clip-left rtl">שורה ארוכה מדי לרוחבשלה נחתכת בסוף שלה</p>
+<div class="line block end rtl">שורה ארוכה מדי לרוחבשלה נחתכת בסוף שלה</div>
+<div class="line block left rtl">שורה ארוכה מדי לרוחבשלה נחתכת בסוף שלה</div>
+<div class="line block right">A text far too long for its block runs past it.</div>
+<div class="line block clip-right">A text far too long for its block runs past it.</div>
+</div>

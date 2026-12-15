@@ -376,6 +376,12 @@ pub const Line = struct {
         line.limit = limit;
         line.rule = rule;
         line.wrapped = line.sizeOf(cut_rows);
+        // Rows that read right to left and may show an ellipsis end at the
+        // right of their limit, as the line box of a block that does not
+        // hold its content is the block's width and its content stands
+        // at its start (css-text-3 §7.1), so that the room an ellipsis
+        // leaves goes at their left.
+        if (rule.ellipsis != .none and line.isRightToLeft() and !std.math.isInf(limit)) line.wrapped.w = @max(line.wrapped.w, limit);
         line.records_scale = 0;
         line.is_around = false;
     }
