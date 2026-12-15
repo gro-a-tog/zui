@@ -3595,7 +3595,6 @@ css/CSS2/values/units-009.xht
 css/CSS2/visudet/content-height-001.html
 css/CSS2/visudet/content-height-002.html
 css/CSS2/visudet/content-height-003.html
-css/CSS2/visudet/content-height-004.html
 css/CSS2/visudet/height-applies-to-010a.xht
 css/CSS2/visudet/height-computed-001.xht
 css/CSS2/visudet/height-computed-002.xht
@@ -5701,7 +5700,6 @@ css/css-fonts/font-features-across-space-1.html
 css/css-fonts/font-features-across-space-2.html
 css/css-fonts/font-features-across-space-3.html
 css/css-fonts/font-kerning-01.html
-css/css-fonts/font-language-override-01.html
 css/css-fonts/font-language-override-02.html
 css/css-fonts/font-language-override-03.html
 css/css-fonts/font-palette-10.html
@@ -5825,9 +5823,7 @@ css/css-fonts/synthetic-bold-combining-mark-001.html
 css/css-fonts/synthetic-bold-combining-mark-002.html
 css/css-fonts/synthetic-bold-space-width.html
 css/css-fonts/synthetic-oblique-out-of-capabilities-range.html
-css/css-fonts/system-ui-ja.html
 css/css-fonts/system-ui-mixed.html
-css/css-fonts/system-ui-zh.html
 css/css-fonts/system-ui.html
 css/css-fonts/test-synthetic-bold.html
 css/css-fonts/test-synthetic-italic.html
@@ -6802,7 +6798,6 @@ css/css-overflow/inline-block-with-scrollable-descendant.html
 css/css-overflow/line-clamp/block-ellipsis-001.html
 css/css-overflow/line-clamp/block-ellipsis-002.html
 css/css-overflow/line-clamp/block-ellipsis-003.html
-css/css-overflow/line-clamp/block-ellipsis-010.html
 css/css-overflow/line-clamp/block-ellipsis-011.html
 css/css-overflow/line-clamp/block-ellipsis-012.html
 css/css-overflow/line-clamp/block-ellipsis-013.html
@@ -7740,7 +7735,6 @@ css/css-text/letter-spacing/letter-spacing-205.html
 css/css-text/letter-spacing/letter-spacing-211.html
 css/css-text/letter-spacing/letter-spacing-combining-mark-001.html
 css/css-text/letter-spacing/letter-spacing-end-of-line-002.html
-css/css-text/letter-spacing/letter-spacing-ligatures-001.html
 css/css-text/letter-spacing/letter-spacing-ligatures-002.html
 css/css-text/letter-spacing/letter-spacing-ligatures-003.html
 css/css-text/letter-spacing/letter-spacing-ligatures-004.html
@@ -7793,7 +7787,6 @@ css/css-text/line-break/line-break-normal-015b.xht
 css/css-text/line-break/line-break-normal-016a.xht
 css/css-text/line-break/line-break-normal-016b.xht
 css/css-text/line-break/line-break-normal-017a.xht
-css/css-text/line-break/line-break-normal-017b.xht
 css/css-text/line-break/line-break-normal-018.xht
 css/css-text/line-break/line-break-normal-hyphens-001.html
 css/css-text/line-break/line-break-normal-hyphens-002.html
@@ -7813,7 +7806,6 @@ css/css-text/line-break/line-break-strict-015b.xht
 css/css-text/line-break/line-break-strict-016a.xht
 css/css-text/line-break/line-break-strict-016b.xht
 css/css-text/line-break/line-break-strict-017a.xht
-css/css-text/line-break/line-break-strict-017b.xht
 css/css-text/line-break/line-break-strict-018.xht
 css/css-text/line-break/line-break-strict-hyphens-001.html
 css/css-text/line-break/line-break-strict-hyphens-002.html
@@ -7981,7 +7973,6 @@ css/css-text/shaping/shaping-016.html
 css/css-text/shaping/shaping-020.html
 css/css-text/shaping/shaping-022.html
 css/css-text/shaping/shaping-023.html
-css/css-text/shaping/shaping-024.html
 css/css-text/shaping/shaping-025.html
 css/css-text/shaping/shaping-arabic-diacritics-001.html
 css/css-text/shaping/shaping_lig-000.html

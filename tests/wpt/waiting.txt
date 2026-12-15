@@ -142,3 +142,28 @@ css/css-grid/grid-lanes/baseline/grid-lanes-grid-item-self-baseline-002a.html
 css/css-grid/grid-lanes/baseline/grid-lanes-grid-item-self-baseline-002b.html
 css/css-text/line-breaking/line-breaking-atomic-016.html
 css/css-text/line-breaking/line-breaking-atomic-017.html
+
+# The owner parked the nine below on 2026-12-15, when lane unicode-range began to load fonts in WOFF and WOFF2: until then no rule loaded these tests' WOFF fonts, so each drew its test and its reference alike in a fallback font, which hid the fault. `.audit/probes/unicode-range/README.md` has each in more detail.
+
+# Waits for the property `font-language-override`, which the run lists as skipped.
+css/css-fonts/font-language-override-01.html
+
+# Waits for a language for `system-ui`: zui reads it as `sans-serif` and takes no `lang`, so the Han character comes from the page's own font on both pages of each pair, which must differ.
+css/css-fonts/system-ui-ja.html
+css/css-fonts/system-ui-zh.html
+
+# Waits for shaping across the boundary of an inline box: three Mongolian letters in three spans must join.
+css/css-text/shaping/shaping-024.html
+
+# Waits for justification between characters to turn off optional ligatures, as letter spacing does.
+css/css-text/letter-spacing/letter-spacing-ligatures-001.html
+
+# Wait for someone to look: with M+ loaded, a paragraph that wraps by itself and one cut by `<br>` end one pixel apart in two of the three pairs, though the breaks fall where they should.
+css/css-text/line-break/line-break-normal-017b.xht
+css/css-text/line-break/line-break-strict-017b.xht
+
+# Waits for inline blocks in a container of `white-space: pre` to stay on one line, where zui wraps them, as `.audit/probes/unicode-range/inline-blocks-pre.html` shows with a system font. The heights, which the test is about, are right.
+css/CSS2/visudet/content-height-004.html
+
+# Waits for someone to look: the test page draws as it says, the left box taller, and the reference page draws both boxes alike with Gentium Plus loaded.
+css/css-overflow/line-clamp/block-ellipsis-010.html
