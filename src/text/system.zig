@@ -506,6 +506,10 @@ pub fn System(comptime Stack: type) type {
             };
             cached.hyphen_width = system.hyphens.values()[index].width;
             cached.hyphen_mark = @intCast(index + 1);
+            // A row ends at a soft hyphen only where the hyphen fits after
+            // it, as at a break by the patterns, which `wrap.cutRows`
+            // checks for a line that holds such a break.
+            if (wrap.markSoftHyphens(cached.text, cached.glyphs, cached.breaks)) cached.breaking = cached.breaking.withPatterns();
         }
 
         /// The hyphen that `shapeHyphen` gave `cached`, or one of no glyph

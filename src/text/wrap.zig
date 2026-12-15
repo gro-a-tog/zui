@@ -532,6 +532,22 @@ pub fn markHyphenated(opportunities: []const line_break.Break, glyphs: []const t
     return has_any;
 }
 
+/// Marks each break in `breaks` that follows a soft hyphen as
+/// `markHyphenated` marks the breaks by the patterns, so that a row ends
+/// there only where its hyphen fits after it, and returns whether it
+/// marked any. `bytes` and `glyphs` are the line's. Only a line whose text
+/// holds a soft hyphen and shows a hyphen runs it.
+pub fn markSoftHyphens(bytes: []const u8, glyphs: []const text.ShapedGlyph, breaks: []Break) bool {
+    var has_any = false;
+    for (breaks) |*b| {
+        if (b.mandatory or b.is_emergency or b.glyph >= glyphs.len) continue;
+        if (!std.mem.endsWith(u8, bytes[0..glyphs[b.glyph].cluster], soft_hyphen)) continue;
+        b.is_hyphen = true;
+        has_any = true;
+    }
+    return has_any;
+}
+
 /// White space that hangs past the end of a row that wrapping cut.
 fn isBlank(byte: u8) bool {
     return byte == ' ' or byte == '\t';
@@ -652,6 +668,20 @@ test markHyphenated {
     try std.testing.expect(markHyphenated(&opportunities, &glyphs, &breaks));
     try std.testing.expectEqualSlices(bool, &.{ false, true, false }, &.{ breaks[0].is_hyphen, breaks[1].is_hyphen, breaks[2].is_hyphen });
     try std.testing.expect(!markHyphenated(opportunities[0..1], &glyphs, breaks[0..1]));
+}
+
+test markSoftHyphens {
+    // "aa", a soft hyphen, "bb cc": a glyph for each character, of which
+    // the soft hyphen takes two bytes. A row may start at "bb" and at "cc".
+    const bytes = "aa\u{ad}bb cc";
+    var glyphs: [8]text.ShapedGlyph = @splat(.{ .glyph = 1, .font = @fromBackingInt(0), .x = 0, .y = 0, .advance = 8, .cluster = 0 });
+    for (&glyphs, [_]u32{ 0, 1, 2, 4, 5, 6, 7, 8 }) |*glyph, cluster| glyph.cluster = cluster;
+    var breaks = comptime testBreaks(8, &.{ .{ 3, 0 }, .{ 6, 1 } }, 8);
+    try std.testing.expect(markSoftHyphens(bytes, &glyphs, &breaks));
+    try std.testing.expectEqualSlices(bool, &.{ true, false, false }, &.{ breaks[0].is_hyphen, breaks[1].is_hyphen, breaks[2].is_hyphen });
+    // A break that `overflow-wrap` makes after a soft hyphen stays one.
+    breaks[0] = .{ .glyph = 3, .x = 24, .content_end = 24, .mandatory = false, .is_emergency = true };
+    try std.testing.expect(!markSoftHyphens(bytes, &glyphs, &breaks));
 }
 
 test "balance evens the rows out, and pretty gives a last word company" {

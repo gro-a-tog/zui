@@ -229,6 +229,22 @@ test "a hyphen counts in the width of its row, and a word that an inline box cut
     }
 }
 
+test "a row ends at a soft hyphen only where its hyphen fits, in a text as in a paragraph" {
+    var buffer: [16]f32 = undefined;
+    inline for (.{ false, true }) |is_paragraph| {
+        // The testing font draws the soft hyphen 8 wide too, so "aa", a
+        // soft hyphen, "aa" and a soft hyphen end at 48, and their hyphen
+        // at 56, which does not fit 50. The first row ends at the first
+        // soft hyphen with its hyphen, the second at the next, and "bbbb"
+        // takes the third. No language is asked.
+        const page: Page.Props = .{ .words = "aa\u{ad}aa\u{ad}bbbb", .lang = null, .is_paragraph = is_paragraph };
+        try testing.expectEqualSlices(f32, &.{ 32, 32, 32 }, try rowEnds(page, ".p { width: 50px; hyphens: manual }", &buffer));
+        try testing.expectEqualSlices(f32, &.{ 32, 32, 32 }, try rowEnds(page, ".p { width: 50px; hyphens: auto }", &buffer));
+        // In 56 the hyphen fits after the second soft hyphen.
+        try testing.expectEqualSlices(f32, &.{ 56, 32 }, try rowEnds(page, ".p { width: 56px; hyphens: manual }", &buffer));
+    }
+}
+
 test "a break by the patterns ranks before one that overflow-wrap makes" {
     if (!hasEnglish()) return error.SkipZigTest;
     var buffer: [16]f32 = undefined;
