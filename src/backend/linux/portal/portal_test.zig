@@ -528,7 +528,7 @@ test "a picture reaches a portal of version 2 as a sealed file, square and small
     defer gpa.free(expected);
     const shown = try fixture.line("AddNotification message ");
     defer gpa.free(shown);
-    const wanted = try std.fmt.allocPrint(gpa, "AddNotification message title='Ada' body='Are you coming?' icon=file-descriptor:sealed,png,128x128,{d} bytes priority='normal' default-action='default' category='im.received' display-hint=hide-content-on-lockscreen,show-as-new,", .{expected.len});
+    const wanted = try gpa.print("AddNotification message title='Ada' body='Are you coming?' icon=file-descriptor:sealed,png,128x128,{d} bytes priority='normal' default-action='default' category='im.received' display-hint=hide-content-on-lockscreen,show-as-new,", .{expected.len});
     defer gpa.free(wanted);
     try testing.expectEqualStrings(wanted, shown);
     const taken = try fixture.fake.lastPicture(gpa);
@@ -556,7 +556,7 @@ test "a portal of version 1 gets the picture as bytes, and no category or displa
     defer gpa.free(expected);
     const shown = try fixture.line("AddNotification message ");
     defer gpa.free(shown);
-    const wanted = try std.fmt.allocPrint(gpa, "AddNotification message title='Ada' body='Are you coming?' icon=bytes:png,128x128,{d} bytes priority='normal' default-action='default'", .{expected.len});
+    const wanted = try gpa.print("AddNotification message title='Ada' body='Are you coming?' icon=bytes:png,128x128,{d} bytes priority='normal' default-action='default'", .{expected.len});
     defer gpa.free(wanted);
     try testing.expectEqualStrings(wanted, shown);
     const taken = try fixture.fake.lastPicture(gpa);
