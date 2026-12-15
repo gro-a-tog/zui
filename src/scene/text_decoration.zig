@@ -634,9 +634,10 @@ const Painter = struct {
             span.x = rect.x * painter.scale + at.x + line.rowOffset(row);
             span.width = row.width;
             span.baseline = top + @floor(line.rowBaseline(index) + at.y + 0.5);
-            // A row that bidi reorders puts its glyphs where only paint
+            // A row that bidi reorders, or that shows an ellipsis at its
+            // start or in its middle, puts its glyphs where only paint
             // knows, and skips no ink.
-            const glyphs: Glyphs = if (line.levels.len != 0) .{} else .{
+            const glyphs: Glyphs = if (line.levels.len != 0 or row.keepsEnd()) .{} else .{
                 .shaped = line.glyphs[row.first..row.end],
                 .origin = .{ .x = rect.x * painter.scale, .y = span.baseline },
                 .shift = row.x - at.x,

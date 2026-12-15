@@ -274,6 +274,58 @@ pub const Line = struct {
         for (xs) |*x| x.* += shift;
     }
 
+    /// Fills `xs` as `placeRow` does for a row that shows an ellipsis
+    /// `ellipsis_width` wide at its start or in its middle, for the glyphs
+    /// it shows, and returns where the ellipsis stands from the left of
+    /// the rows. The glyphs it leaves out get no place. Each side of the
+    /// ellipsis is in visual order on its own, the start the row keeps
+    /// stands on the side the row reads from and the end on the other, so
+    /// that text that reads right to left shows the end it keeps at the
+    /// left, and the white space that hangs at the row's end goes past
+    /// the end it keeps, as in `placeRow`. Asserts that the row keeps its
+    /// end. Out of line, as few rows leave out their start.
+    pub noinline fn placeElided(line: *const Line, row: wrap.Row, ellipsis_width: f32, levels: []bidi.Level, xs: []f32, advances: []f32) f32 {
+        assert(row.keepsEnd());
+        const head_len = row.headEnd() - row.first;
+        const tail_first = row.tailStart() - row.first;
+        const glyphs = line.glyphs[row.first..row.end];
+        const pen = line.rowPen(row);
+        var head_width: f32 = 0;
+        for (glyphs[0..head_len]) |glyph| head_width += glyph.advance;
+        var tail_pen = pen;
+        for (glyphs[0..tail_first]) |glyph| tail_pen += glyph.advance;
+        const tail_width = row.width - ellipsis_width - head_width;
+        const offset = line.rowOffset(row);
+        const is_right_to_left = line.isRightToLeft();
+        _ = line.placePart(row.first, row.first + head_len, pen, levels, xs, advances);
+        const tail_right = line.placePart(row.first + tail_first, row.end, tail_pen, levels[tail_first..], xs[tail_first..], advances[tail_first..]);
+        const head_at = offset + if (is_right_to_left) tail_width + ellipsis_width else 0;
+        const tail_at = offset + if (is_right_to_left) -@max(0, tail_right - tail_width) else head_width + ellipsis_width;
+        for (xs[0..head_len]) |*x| x.* += head_at;
+        for (xs[tail_first..]) |*x| x.* += tail_at;
+        return offset + if (is_right_to_left) tail_width else head_width;
+    }
+
+    /// Fills `xs` with where each of the line's glyphs from `first` up to
+    /// `end` stands from the left of them once they are in visual order on
+    /// their own, as `placeRow` does for a row whose pen is `pen`, and
+    /// returns where the rightmost of them ends.
+    fn placePart(line: *const Line, first: u32, end: u32, pen: f32, levels: []bidi.Level, xs: []f32, advances: []f32) f32 {
+        const glyphs = line.glyphs[first..end];
+        const len = end - first;
+        var right: f32 = 0;
+        for (glyphs, xs[0..len], advances[0..len]) |glyph, *x, *advance| {
+            x.* = glyph.x - pen;
+            advance.* = glyph.advance;
+            right = @max(right, x.* + advance.*);
+        }
+        if (line.levels.len == 0) return right;
+        const shaped = line.levels[first..end];
+        lineLevels(line.text, glyphs, shaped, line.base_level, levels[0..len]);
+        reorderRow(glyphs, pen, shaped, levels[0..len], xs[0..len], advances[0..len]);
+        return right;
+    }
+
     /// The rows for the last limit asked.
     pub fn rowSlice(line: *const Line) []const wrap.Row {
         return line.rows[0..line.row_count];
@@ -318,7 +370,7 @@ pub const Line = struct {
         const wrap_limit = if (rule.wrap) limit else std.math.inf(f32);
         // A line with no hyphen has no break by the patterns either.
         const all_rows = if (line.hyphen_mark != 0) line.hyphenatedRows(wrap_limit) else wrap.cutRows(line.breaks, wrap_limit, line.breaking, 0, line.rows);
-        const ellipsis_width = if (rule.ellipsis) line.ellipsis_width.? else 0;
+        const ellipsis_width = if (rule.ellipsis != .none) line.ellipsis_width.? else 0;
         const cut_rows = wrap.truncate(line.text, line.glyphs, all_rows, limit, rule, ellipsis_width);
         line.row_count = @intCast(cut_rows.len);
         line.limit = limit;
@@ -388,7 +440,7 @@ pub const Line = struct {
         var needed: usize = 0;
         for (line.rowSlice()) |row| {
             needed += row.end - row.first;
-            if (row.ellipsis) needed += ellipsis_len;
+            if (row.ellipsis != .none) needed += ellipsis_len;
             if (row.hyphen) needed += hyphen_len;
         }
         return needed;
@@ -557,7 +609,7 @@ fn rowsAround(breaks: []const wrap.Break, rule: wrap.Cut, line_height: f32, arou
     var top: f32 = 0;
     var band: Band = around.band(top, top + line_height);
     var candidate: ?wrap.Break = null;
-    const moves = rule.wrap or !rule.ellipsis;
+    const moves = rule.wrap or rule.ellipsis == .none;
     for (breaks) |b| {
         if (!rule.wrap and !b.mandatory) continue;
         if (candidate) |cut| {
@@ -877,7 +929,7 @@ pub fn cutAround(cache: *LineCache, gpa: Allocator, line: *Line, width: f32, rul
     const all = rowsAround(line.breaks, rule, line_height, around, line.rows, tops);
     if (line.hyphen_mark != 0) wrap.markHyphens(line.text, line.glyphs, line.breaks, all, line.hyphen_width);
     const kept = all[0..@min(all.len, rule.max_rows)];
-    if (rule.ellipsis) {
+    if (rule.ellipsis != .none) {
         const ellipsis_width = line.ellipsis_width.?;
         for (0..kept.len) |i| {
             // A row at a time, each shortened to its own band, and the last
@@ -887,7 +939,7 @@ pub fn cutAround(cache: *LineCache, gpa: Allocator, line: *Line, width: f32, rul
             const room = around.band(tops[i], tops[i] + line_height).width;
             const rows = all[i .. i + @as(usize, if (has_after) 2 else 1)];
             const goes_on = rule.goes_on and i + 1 == kept.len;
-            _ = wrap.truncate(line.text, line.glyphs, rows, room, .{ .max_rows = 1, .ellipsis = true, .goes_on = goes_on }, ellipsis_width);
+            _ = wrap.truncate(line.text, line.glyphs, rows, room, .{ .max_rows = 1, .ellipsis = rule.ellipsis, .goes_on = goes_on }, ellipsis_width);
         }
     }
     const is_right_to_left = line.isRightToLeft();
@@ -1390,11 +1442,11 @@ test "a text that keeps a number of rows ends its last row in an ellipsis within
     const line = cache.at(ref);
     line.ellipsis_width = 8;
     const around: TestAround = .{ .width = 100, .floats = &.{.{ .side = .left, .edge = 40, .top = 0, .bottom = 32 }} };
-    try cache.cutAround(gpa, line, 100, .{ .max_rows = 2, .ellipsis = true }, around);
+    try cache.cutAround(gpa, line, 100, .{ .max_rows = 2, .ellipsis = .end }, around);
     const rows = line.rowSlice();
     try std.testing.expectEqual(2, rows.len);
     try std.testing.expectEqual(wrap.Row{ .first = 0, .end = 8, .x = -40, .width = 56 }, rows[0]);
-    try std.testing.expectEqual(wrap.Row{ .first = 8, .end = 14, .x = 64 - 40, .width = 56, .ellipsis = true }, rows[1]);
+    try std.testing.expectEqual(wrap.Row{ .first = 8, .end = 14, .x = 64 - 40, .width = 56, .ellipsis = .end }, rows[1]);
     try std.testing.expectEqual(40, line.rowOffset(rows[1]));
     try std.testing.expectEqual(geometry.Size{ .w = 96, .h = 32 }, line.wrapped);
 }
@@ -1414,8 +1466,8 @@ test "a row that does not wrap moves down past a float that leaves it too little
     try cache.cutAround(gpa, line, 100, .{ .wrap = false }, around);
     try std.testing.expectEqualSlices(wrap.Row, &.{.{ .first = 0, .end = 7, .x = 0, .width = 56 }}, line.rowSlice());
     try std.testing.expectEqual(20, line.rowTop(0));
-    try cache.cutAround(gpa, line, 100, .{ .wrap = false, .ellipsis = true }, around);
-    try std.testing.expectEqualSlices(wrap.Row, &.{.{ .first = 0, .end = 5, .x = -50, .width = 48, .ellipsis = true }}, line.rowSlice());
+    try cache.cutAround(gpa, line, 100, .{ .wrap = false, .ellipsis = .end }, around);
+    try std.testing.expectEqualSlices(wrap.Row, &.{.{ .first = 0, .end = 5, .x = -50, .width = 48, .ellipsis = .end }}, line.rowSlice());
     try std.testing.expectEqual(0, line.rowTop(0));
 }
 
