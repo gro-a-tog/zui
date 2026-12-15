@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Split is one family of two faces. Roboto's range is the capitals and
+   the digits, so it draws those and Inter, whose rule gives no range,
+   draws the rest: the ranges overlap, and the face declared last draws.
+   Over turns the two round: Roboto has all of ASCII and Inter, declared
+   last, takes the small letters from it. A value that does not read
+   leaves its face every character, so Whole is Roboto throughout. */
+@font-face { font-family: Split; src: url("InterVariable.ttf"); }
+@font-face { font-family: Split; src: url("Roboto-Subset.ttf"); unicode-range: U+41-5A, U+3?; }
+@font-face { font-family: Over; src: url("Roboto-Subset.ttf"); unicode-range: U+0-7F; }
+@font-face { font-family: Over; src: url("InterVariable.ttf"); unicode-range: u+61-7a; }
+@font-face { font-family: Whole; src: url("Roboto-Subset.ttf"); unicode-range: U+41-5A U+61; }
+.column { padding: 10px; gap: 8px; font-size: 20px }
+.big { font-size: 28px }
+.split { font-family: Split }
+.over { font-family: Over }
+.whole { font-family: Whole }
+</style>
+<div class="column">
+<p>Inter alone, GRAY quay 1749</p>
+<p class="split">Split GRAY quay 1749 RaRbRg</p>
+<p class="over">Over GRAY quay 1749 RaRbRg</p>
+<p class="whole">Whole GRAY quay 1749 RaRbRg</p>
+<p class="split big">QUARTZ jugs, 60 Days</p>
+</div>
