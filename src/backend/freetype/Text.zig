@@ -5463,18 +5463,29 @@ const region_languages = [_]struct { []const u8, text.Language.Han }{
     .{ "zh-HK", .hong_kong_chinese },
 };
 
+/// Whether an installed font has U+4E00, as the fallback of `sans-serif`
+/// with no language finds one.
+fn hasInstalledHan(stack: *Text) !bool {
+    const gpa = testing.allocator;
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, "\u{4e00}", try stack.matchFont(.{ .family = .sans }), 16, .left_to_right, &glyphs);
+    return glyphs.items[0].glyph != 0;
+}
+
 test "a generic family with a language takes a face that has its Han, of its region in a collection" {
     const gpa = testing.allocator;
     var stack: Text = try .init(gpa, testing.io, .{});
     defer stack.deinit();
+    if (!try hasInstalledHan(&stack)) {
+        std.debug.print("skipped: no installed font has U+4E00\n", .{});
+        return error.SkipZigTest;
+    }
     for (region_languages) |case| {
         const variant: text.Variant = .{ .language = .of(case[0]) };
         const id = try stack.matchVariant(.{ .family = .sans }, &variant);
-        const face = stack.faces.items[@backingInt(stack.ownerOf(id))];
-        if (face.font.glyph(first_han) == null) {
-            std.debug.print("skipped: no installed font has U+4E00\n", .{});
-            return error.SkipZigTest;
-        }
+        // The face itself has the Han, and not only a face it falls back to.
+        try testing.expect(stack.faces.items[@backingInt(stack.ownerOf(id))].font.glyph(first_han) != null);
         if (!isOfCollection(&stack, id)) {
             std.debug.print("skipped: the installed font of Han is no collection of regions\n", .{});
             return error.SkipZigTest;
@@ -5624,10 +5635,14 @@ test "Han that the face lacks falls back to a face of the forms the stack guesse
 test "warm requests for Han by its language and by the guess allocate nothing" {
     var counting: testing.FailingAllocator = .init(testing.allocator, .{});
     const gpa = counting.allocator();
-    var stack: Text = try .init(gpa, testing.io, .{ .locale = .none });
+    var stack: Text = try .init(gpa, testing.io, .{ .files = &.{cjk}, .locale = .none });
     defer stack.deinit();
+    const cjk_family: text.Family = .named("Noto Sans CJK JP");
+    _ = try stack.addFamily(cjk_family, &.{.{ .name = "Noto Sans CJK JP" }});
     // Inter has no Han, so each line falls back by its language or by the
-    // guess, and `sans-serif` takes a face by the language.
+    // guess. The face of the subset has it, so each line that says no
+    // forms is shaped whole in those the stack guesses. `sans-serif` takes
+    // a face by the language.
     const lines = [_]struct { []const u8, text.Variant }{
         .{ "直骨化こ", .{} },
         .{ "直骨化 한", .{} },
@@ -5635,7 +5650,7 @@ test "warm requests for Han by its language and by the guess allocate nothing" {
         .{ "直骨化", .{ .language = .of("zh-Hant") } },
         .{ "直骨化", .{ .language_override = text.LanguageSystem.of("ZHH").? } },
     };
-    const families = [_]text.Family{ .named("Inter"), .sans };
+    const families = [_]text.Family{ .named("Inter"), cjk_family, .sans };
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
 
