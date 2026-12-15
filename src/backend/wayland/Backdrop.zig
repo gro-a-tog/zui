@@ -146,10 +146,7 @@ pub fn deinit(backdrop: *Backdrop) void {
 const testing = std.testing;
 const display_test = @import("test.zig");
 const FakeCompositor = @import("FakeCompositor.zig");
-const Platform = @import("Platform.zig");
 
-/// A platform connected to a fake compositor that offers `offers` and
-/// serves from a task of its own, on a socket in a directory of the test's.
 /// The line that `wl_region.add` logs for `rect`.
 fn addLine(buffer: []u8, rect: Region.Rect) ![]const u8 {
     return std.mem.print(buffer, "wl_region.add {d} {d} {d} {d}", .{ rect.x, rect.y, rect.w, rect.h });

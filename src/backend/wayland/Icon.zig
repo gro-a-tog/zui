@@ -359,7 +359,7 @@ test "a window's icon by name goes with the commit that opens the window, and no
         "xdg_toplevel_icon_v1.destroy",
     });
     // The icon is set before the first commit, which applies it.
-    try std.testing.expect(std.mem.indexOf(u8, sent, "xdg_toplevel_icon_manager_v1.set_icon").? < std.mem.indexOf(u8, sent, "wl_surface.commit").?);
+    try std.testing.expect(std.mem.find(u8, sent, "xdg_toplevel_icon_manager_v1.set_icon").? < std.mem.find(u8, sent, "wl_surface.commit").?);
     try display_test.expectNoLine(sent, "xdg_toplevel_icon_v1.add_buffer");
 
     try window.control(.{ .icon = null });
@@ -391,7 +391,7 @@ test "a window's icon by picture goes in a buffer for each size the compositor a
         "wl_buffer.destroy",
         "wl_buffer.destroy",
     });
-    try std.testing.expect(std.mem.indexOf(u8, sent, "xdg_toplevel_icon_manager_v1.set_icon").? < std.mem.indexOf(u8, sent, "wl_surface.commit").?);
+    try std.testing.expect(std.mem.find(u8, sent, "xdg_toplevel_icon_manager_v1.set_icon").? < std.mem.find(u8, sent, "wl_surface.commit").?);
 
     // At a scale of 2 it goes again, with a buffer of twice the pixels for
     // each size beside the one of scale 1; at the same scale, not at all.
