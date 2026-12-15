@@ -2310,6 +2310,17 @@ pub fn Window(comptime Backend: type) type {
             return true;
         }
 
+        /// Gives the window the languages its reader reads, the one read
+        /// best first, as a program takes them from its settings or from
+        /// the desktop's locale with `text.Language.listOf`. A text that
+        /// says no language of its own draws its Han in the forms of the
+        /// first of them that asks for some, and else of the process's
+        /// locale. When that changes, the next frame lays out every text
+        /// again and runs no body.
+        pub fn setLanguages(window: *@This(), languages: []const text.Language) void {
+            if (window.text.setLanguages(window.core.gpa, languages)) window.core.relayoutText();
+        }
+
         /// Appends the name of each family a `font-family` of this window
         /// may name: the bundled Inter, the app's files and the installed
         /// families, or none when the text stack lists none. The names are

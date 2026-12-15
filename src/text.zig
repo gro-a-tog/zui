@@ -418,6 +418,8 @@ pub const Language = extern struct {
     /// `TW`, and those of Hong Kong for `HK`, `MO` and Cantonese. Null for
     /// a language that writes no Han, which says nothing of its forms.
     pub fn han(language: Language) ?Han {
+        // No language, as most texts have, answers at its first byte.
+        if (language.code[0] == 0) return null;
         const code = language.codeSlice();
         if (std.mem.eql(u8, code, "ja")) return .japanese;
         if (std.mem.eql(u8, code, "ko")) return .korean;

@@ -19,7 +19,7 @@ of a text's language show, its layout features and so every region's
 `locl` forms kept, and its names in every language, of which the
 Japanese one says the face's region:
 
-    hb-subset --face-index=0 --text=" 直骨角化次今令こんにちは한、。，" \
+    hb-subset --face-index=0 --text=" 一直骨角化次今令こんにちは한、。，" \
       --layout-features='*' --no-hinting --name-languages='*' \
       --output-file=NotoSansCJK-Subset.otf NotoSansCJK-Regular.ttc
 

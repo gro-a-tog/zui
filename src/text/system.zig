@@ -733,6 +733,17 @@ pub fn System(comptime Stack: type) type {
             return true;
         }
 
+        /// Gives the stack the languages the reader of the window reads,
+        /// where it declares `setLanguages`. Returns whether that changed
+        /// how a text that says no language of its own shapes, after which
+        /// the window forgets the lines it shaped.
+        pub fn setLanguages(system: *Self, gpa: Allocator, languages: []const text.Language) bool {
+            if (comptime !@hasDecl(Stack, "setLanguages")) return false;
+            if (!system.stack.setLanguages(languages)) return false;
+            system.forgetFonts(gpa);
+            return true;
+        }
+
         /// Appends the name of each family a font may name, where the
         /// stack declares `familyNames`, and none otherwise. The names are
         /// the stack's until the next call.
