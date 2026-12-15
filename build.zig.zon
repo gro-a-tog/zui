@@ -63,6 +63,14 @@
             .hash = "zig_ffmpeg-0.1.0-ewpkJS2xAgDQZJmASIscazSec4cnmX41sIxnJMHzoEt_",
             .lazy = true,
         },
+        // The hyphenation patterns that `hyphens: auto` breaks words by.
+        // `-Dhyphenation` names the languages a program embeds, and a
+        // program that names none fetches and links nothing of it.
+        .hyphenz = .{
+            .url = "git+https://github.com/gro-a-tog/hyphenz#28fba554936fde92b18cd6a96a1f22d050129570",
+            .hash = "hyphenz-0.1.0-txp5TozQaQCyC0PVbtYu7qUdFLKi8PAyOsvBYgXHBL2z",
+            .lazy = true,
+        },
     },
     .paths = .{
         "build.zig",

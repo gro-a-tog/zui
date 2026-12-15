@@ -110,6 +110,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .scrolling => ".a { scroll-snap-align: start }",
         .text_overflow => ".a { overflow: hidden; text-overflow: ellipsis }",
         .important_wrap_mode => ".a { white-space: nowrap !important }",
+        .hyphenation => ".a { hyphenate-character: \"=\" }",
     };
 }
 
@@ -137,6 +138,8 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         .text_overflow => tape.texts.items[0].spacing == .none or tape.spacings.?.get(tape.texts.items[0].spacing).wrapping.overflow == .unset,
         // The box hands its texts a mode marked important.
         .important_wrap_mode => window.core.groups.spacingOf(window.core.groups.get(view.groups.items[0]).spacing).wrapping.is_mode_important,
+        // The box hands its texts the string its sheet gives a hyphen.
+        .hyphenation => !window.core.groups.spacingOf(window.core.groups.get(view.groups.items[0]).spacing).hyphenation.character.isAuto(),
     };
 }
 

@@ -7555,6 +7555,11 @@ css/css-text/boundary-shaping/boundary-shaping-008.html
 css/css-text/boundary-shaping/boundary-shaping-010.html
 css/css-text/hanging-punctuation/hanging-punctuation-last.html
 css/css-text/hanging-punctuation/hanging-punctuation-with-bidi.html
+css/css-text/hyphens/hyphenate-character-001.html
+css/css-text/hyphens/hyphenate-character-002.html
+css/css-text/hyphens/hyphenate-character-003.html
+css/css-text/hyphens/hyphenate-character-004.html
+css/css-text/hyphens/hyphenate-limit-chars-001.html
 css/css-text/hyphens/hyphens-auto-001.html
 css/css-text/hyphens/hyphens-auto-002.html
 css/css-text/hyphens/hyphens-auto-control.html
@@ -7573,6 +7578,9 @@ css/css-text/hyphens/hyphens-span-001.html
 css/css-text/hyphens/hyphens-span-002.html
 css/css-text/hyphens/hyphens-vertical-001.html
 css/css-text/hyphens/hyphens-vertical-002.html
+css/css-text/hyphens/hyphens-vertical-003.html
+css/css-text/hyphens/hyphens-vertical-004.html
+css/css-text/hyphens/hyphens-vs-float-clearance-001.html
 css/css-text/hyphens/hyphens-vs-float-clearance-002.html
 css/css-text/i18n/css3-text-line-break-opclns-001.html
 css/css-text/i18n/css3-text-line-break-opclns-002.html

@@ -703,6 +703,11 @@ pub const Lines = struct {
     wrapping: text_wrap.Wrapping = .none,
     hyphen_width: f32 = 0,
     ellipsis_width: f32 = 0,
+    /// Whether the breaks hold one of the kind `hyphen`, as `Shaped.tailored`
+    /// says, which `text/element.zig` sets with `wrapping`, so that a line
+    /// that ends at a soft hyphen looks for no break by the patterns in a
+    /// paragraph that has none.
+    has_patterns: bool = false,
     /// Whether `indent` or `wrapping` asks anything, or a fallback face
     /// drew in the content, which `text/element.zig` sets with them, so
     /// that `layOut` tells a plain paragraph from one that needs any of
@@ -949,7 +954,7 @@ pub const Lines = struct {
             const room = rooms.of(false, !lines.lines.items[count - 2].is_soft);
             var end = if (has_ellipsis) lines.blockEllipsisEnd(content, last, room) else breaks[std.sort.partitionPoint(wrap.Break, breaks, last.end, isBreakBefore)];
             end.mandatory = true;
-            end.is_emergency = false;
+            end.kind = .soft;
             breaks = breaks[0 .. std.sort.partitionPoint(wrap.Break, breaks, end.glyph, isBreakBefore) + 1];
             ending = .{ .last = end, .room = if (has_ellipsis) lines.ellipsis_width else 0 };
         }
@@ -1008,7 +1013,7 @@ pub const Lines = struct {
         var kept: ?wrap.Break = null;
         for (content.breaks[from..]) |b| {
             if (b.glyph >= line.end or b.content_end - line.x > room + wrap.tolerance) break;
-            if (!b.mandatory and !b.is_emergency and b.glyph > line.first) kept = b;
+            if (!b.mandatory and b.kind != .emergency and b.glyph > line.first) kept = b;
         }
         return kept orelse clusterEnd(content, line, room);
     }
@@ -1887,32 +1892,49 @@ fn usesEmergency(wrapping: text_wrap.Wrapping, limit: f32) bool {
 }
 
 /// The hyphen that a line shows where it ends at a soft hyphen, as
-/// `hyphens: manual` and `auto` ask. It takes room at the line's end
-/// (css-text-3 §5.4), so a line ends at a soft hyphen only where the
-/// hyphen fits after it too, unless the line has nowhere else to end.
+/// `hyphens: manual` and `auto` ask, or inside a word where the patterns
+/// of its language break it, as `auto` asks. It takes room at the line's
+/// end (css-text-3 §5.4), so a line ends at either only where the hyphen
+/// fits after it too, unless the line has nowhere else to end.
 const Hyphen = struct {
     /// 0 for a paragraph that shows none.
     width: f32 = 0,
     text: []const u8 = "",
     glyphs: []const text.ShapedGlyph = &.{},
+    /// The paragraph's breaks, where one is by the patterns.
+    breaks: []const wrap.Break = &.{},
 
     fn of(lines: *const Lines, content: Content) Hyphen {
         if (!lines.wrapping.hyphens.showsHyphen() or lines.hyphen_width == 0) return .{};
-        return .{ .width = lines.hyphen_width, .text = content.text, .glyphs = content.glyphs };
+        return .{ .width = lines.hyphen_width, .text = content.text, .glyphs = content.glyphs, .breaks = if (lines.has_patterns) content.breaks else &.{} };
     }
 
     /// The room the hyphen takes at the end of a line that `b` ends: its
-    /// width where `b` follows a soft hyphen and forces no break, or 0.
+    /// width where `b` follows a soft hyphen or is a break by the
+    /// patterns, and forces no break, or 0.
     fn after(hyphen: Hyphen, b: wrap.Break) f32 {
         if (hyphen.width == 0 or b.mandatory or b.glyph >= hyphen.glyphs.len) return 0;
+        if (b.kind == .hyphen) return hyphen.width;
         const cluster = hyphen.glyphs[b.glyph].cluster;
         return if (std.mem.endsWith(u8, hyphen.text[0..cluster], soft_hyphen)) hyphen.width else 0;
     }
 
-    /// Ends `line` in the hyphen where a soft hyphen ends it.
+    /// Whether the break that a line ending before glyph `end` ends at is
+    /// one by the patterns.
+    fn isPattern(hyphen: Hyphen, end: u32) bool {
+        const at = std.sort.binarySearch(wrap.Break, hyphen.breaks, end, orderBreak) orelse return false;
+        return hyphen.breaks[at].kind == .hyphen;
+    }
+
+    fn orderBreak(glyph: u32, b: wrap.Break) std.math.Order {
+        return std.math.order(glyph, b.glyph);
+    }
+
+    /// Ends `line` in the hyphen where a soft hyphen or a break by the
+    /// patterns ends it.
     fn mark(hyphen: Hyphen, line: *Line) void {
-        if (!line.is_soft) return;
-        const width = hyphen.after(.{ .glyph = line.end, .x = 0, .content_end = 0, .mandatory = false });
+        if (!line.is_soft or hyphen.width == 0) return;
+        const width = hyphen.after(.{ .glyph = line.end, .x = 0, .content_end = 0, .mandatory = false, .kind = if (hyphen.isPattern(line.end)) .hyphen else .soft });
         if (width == 0) return;
         line.has_hyphen = true;
         line.width += width;
@@ -1945,7 +1967,7 @@ fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_eme
     while (i < breaks.len) : (i += 1) {
         const is_end = i + 1 == breaks.len;
         const b = if (is_end) ending.last orelse breaks[i] else breaks[i];
-        if (b.is_emergency and !uses_emergency) continue;
+        if (b.kind == .emergency and !uses_emergency) continue;
         const mark = if (is_end) ending.room else hyphen.after(b);
         if (b.content_end + mark - x > room + wrap.tolerance) {
             if (candidate orelse emergency) |at| {
@@ -1970,7 +1992,7 @@ fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_eme
             room = rooms.of(false, true);
             candidate = null;
             emergency = null;
-        } else if (b.is_emergency) {
+        } else if (b.kind == .emergency) {
             emergency = i;
         } else {
             candidate = i;
@@ -1991,7 +2013,7 @@ fn prettyLines(breaks: []const wrap.Break, limit: f32, cut_lines: []Line) void {
     for (breaks, 0..) |b, i| {
         if (b.glyph == last.first and !b.mandatory and start == null) start = i;
         if (b.glyph == last.end and b.mandatory) end = i;
-        if (b.glyph > last.first and b.glyph < last.end and !b.mandatory and !b.is_emergency) return;
+        if (b.glyph > last.first and b.glyph < last.end and !b.mandatory and b.kind != .emergency) return;
     }
     const at_start = start orelse return;
     const at_end = end orelse return;
@@ -2000,7 +2022,7 @@ fn prettyLines(breaks: []const wrap.Break, limit: f32, cut_lines: []Line) void {
         at -= 1;
         const b = breaks[at];
         if (b.glyph <= before.first or b.mandatory) return;
-        if (b.is_emergency) continue;
+        if (b.kind == .emergency) continue;
         if (breaks[at_end].content_end - b.x > limit + wrap.tolerance) return;
         before.end = b.glyph;
         before.width = @max(0, b.content_end - before.x);
@@ -2101,7 +2123,7 @@ const Cutter = struct {
     fn nextWrapped(cutter: *Cutter, limit: f32, uses_emergency: bool, hyphen: Hyphen) ?Line {
         while (cutter.index < cutter.breaks.len) {
             const b = cutter.breaks[cutter.index];
-            if (b.is_emergency and !uses_emergency) {
+            if (b.kind == .emergency and !uses_emergency) {
                 cutter.index += 1;
                 continue;
             }
@@ -2131,7 +2153,7 @@ const Cutter = struct {
                 cutter.candidate = null;
                 cutter.emergency = null;
                 return line;
-            } else if (b.is_emergency) {
+            } else if (b.kind == .emergency) {
                 cutter.emergency = cutter.index - 1;
             } else {
                 cutter.candidate = b;
@@ -2177,6 +2199,27 @@ fn started(first: u32, end: u32, x: f32, width: f32, is_soft: bool) Line {
     return .{ .first = first, .end = end, .x = x, .width = width, .is_soft = is_soft, .top = 0, .height = 0, .baseline = 0, .offset = 0, .stretch = 0 };
 }
 
+/// What the wrapping of a paragraph's runs put among the places a line
+/// may break, which the paragraph then marks on the breaks it places. One
+/// byte, so that a paragraph with neither, as most are, tests both at
+/// once. Modelled on the `Metadata` of `std.HashMap` in std/hash_map.zig.
+pub const Tailored = bitpack struct(u8) {
+    /// Whether a break is one that only a word too long for a line takes,
+    /// which a line cut by `Lines.layOut` alone would take as any other.
+    emergency: bool = false,
+    /// Whether the patterns of a run's language put a break inside a word,
+    /// as `hyphens: auto` asks, where a line that ends shows a hyphen as it
+    /// does at a soft hyphen.
+    patterns: bool = false,
+    _: u6 = 0,
+
+    pub const none: Tailored = .{};
+
+    pub fn isNone(tailored: Tailored) bool {
+        return @as(u8, @bitCast(tailored)) == 0;
+    }
+};
+
 /// A paragraph's content and the lists it lives in, which a paragraph keeps
 /// across renders so that a warm layout allocates nothing.
 pub const Shaped = struct {
@@ -2196,10 +2239,9 @@ pub const Shaped = struct {
     fallbacks: std.ArrayList(Fallback) = .empty,
     /// Device pixels for each logical pixel, as `Content.scale`.
     scale: f32 = 1,
-    /// Whether a run's wrapping put a break in the breaks that only a word
-    /// too long for a line takes, which a line cut by `Lines.layOut` alone
-    /// would take as any other.
-    has_emergency: bool = false,
+    /// What a run's wrapping put among the places a line may break
+    /// besides the soft wrap opportunities.
+    tailored: Tailored = .none,
 
     pub const empty: Shaped = .{};
 

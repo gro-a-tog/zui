@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+.column { padding: 8px; gap: 6px; font-family: Inter }
+.line { width: 90px; background: #e2e8f0; hyphens: auto }
+.word { hyphenate-limit-chars: 12 }
+.tight { width: 60px }
+.edges { hyphenate-limit-chars: auto 4 4 }
+</style>
+<!-- A word of fewer than 12 letters breaks nowhere under the first limit,
+     so "hyphenation" holds no soft hyphen there. Under the second a break
+     leaves four letters before it and four after, which takes "hy-" away,
+     so the last paragraph keeps its "A" alone on a row where the one
+     before it ends that row in "hy-". -->
+<div class="column" lang="en-US">
+<p class="line">An ex&shy;tra&shy;or&shy;di&shy;nary hy&shy;phen&shy;ation.</p>
+<p class="line word">An ex&shy;tra&shy;or&shy;di&shy;nary hyphenation.</p>
+<p class="line tight">A hy&shy;phen&shy;ation.</p>
+<p class="line tight edges">A hyphen&shy;ation.</p>
+</div>

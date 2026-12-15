@@ -44,6 +44,10 @@ pub const Device = struct {
     style: wrapping.Style = .auto,
     /// Whether a row that ends at a soft hyphen shows a hyphen.
     hyphen: bool = false,
+    /// The language whose patterns break the text's words, which is none
+    /// unless its wrapping asks for `hyphens: auto`, the limits of those
+    /// breaks, and the string a row shows for its hyphen.
+    hyphenation: wrapping.Hyphenation = .none,
     /// For the line of a text that a clamp cuts, a number that no other
     /// line has, so that the line is the text's alone, and 0 otherwise.
     own: u32 = 0,
@@ -62,7 +66,16 @@ pub const Device = struct {
             .breaks = spacing.wrapping.rules(),
             .style = spacing.wrapping.style,
             .hyphen = spacing.wrapping.hyphens.showsHyphen(),
+            .hyphenation = hyphenationOf(spacing),
         };
+    }
+
+    /// What `spacing` asks of hyphenation: its own, with the patterns of
+    /// its language only where its wrapping asks for `hyphens: auto`.
+    pub fn hyphenationOf(spacing: style.TextSpacing) wrapping.Hyphenation {
+        var result = spacing.hyphenation;
+        if (spacing.wrapping.hyphens != .auto) result.language = .none;
+        return result;
     }
 
     /// Whether it moves no glyph: no letter or word spacing, and tabs of
@@ -78,6 +91,7 @@ pub const Device = struct {
         var hasher: std.hash.Wyhash = .init(2);
         hasher.update(std.mem.sliceAsBytes(&bits));
         if (!device.variant.isNone()) hasher.update(std.mem.asBytes(&device.variant));
+        if (!device.hyphenation.isNone()) hasher.update(std.mem.asBytes(&device.hyphenation));
         return hasher.final();
     }
 

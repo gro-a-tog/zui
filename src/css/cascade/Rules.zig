@@ -99,6 +99,7 @@ const Tape = @import("../../Tape.zig");
 const tokenizer = @import("../tokenizer.zig");
 const tree = @import("../tree.zig");
 const color_scheme = @import("../color_scheme.zig");
+const hyphenation = @import("../hyphenation.zig");
 const css_color = @import("../color.zig");
 const logical = @import("../logical.zig");
 const css_values = @import("../values.zig");
@@ -1017,6 +1018,11 @@ pub const Feature = enum {
     /// `style.text_wrap.Wrapping.isWrapping` ranks them, and which no
     /// element hands down.
     important_wrap_mode,
+    /// A rule sets `hyphens` to `auto`, or declares
+    /// `hyphenate-limit-chars` or `hyphenate-character`, which each
+    /// element then puts into the spacing of its texts with the language
+    /// of its `lang` (`css/hyphenation.zig`).
+    hyphenation,
 };
 
 /// The features `rules` uses, each by its own test.
@@ -1037,6 +1043,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .important_wrap_mode => rules.sets.contains(.text_wrap_mode) and for (rules.applications) |application| {
             if (application.property == .text_wrap_mode and application.is_important) break true;
         } else false,
+        .hyphenation => hyphenation.isUsedBy(rules),
     });
     return features;
 }
@@ -2114,6 +2121,16 @@ const Builder = struct {
         std.mem.sort(Skipped, b.skipped.items, {}, skippedBefore);
     }
 
+    /// Why the cascade applies no `hyphenate-limit-chars` and no
+    /// `hyphenate-character`, which a restyle reads from the sheet for the
+    /// texts of an element (`css/hyphenation.zig`): `custom` for a value
+    /// the property takes and `value` for any other, or null where `d`
+    /// declares neither. Out of line, as few declarations map to no field.
+    noinline fn skipOfHyphenation(b: *const Builder, d: Sheet.Declaration, value: []const Token) ?Skipped.Reason {
+        const which = properties.Hyphenation.of(d.property) orelse return null;
+        return if (hyphenation.isValid(which, value, b.sheet.source)) .custom else .value;
+    }
+
     /// What the declaration `d` of rule `r` does, writing it to `text` as
     /// a class of its own when `css.compile` reads its value.
     fn plan(b: *Builder, r: u32, d: Sheet.Declaration, text: *std.Io.Writer, classes_len: *u32) Allocator.Error!Plan {
@@ -2151,8 +2168,9 @@ const Builder = struct {
         }
         const mapping = properties.mapping(d.property) orelse {
             // `user-select` maps to no field, so it is looked for here,
-            // where a declaration that maps to one never comes.
-            if (!isUserSelect(d)) return .{ .skip = .property };
+            // where a declaration that maps to one never comes, and so
+            // are the properties of hyphenation.
+            if (!isUserSelect(d)) return .{ .skip = b.skipOfHyphenation(d, value) orelse .property };
             const is_valid = user_select.valueOf(value, b.sheet.source) != null;
             return .{ .skip = if (is_valid) .custom else .value };
         };
