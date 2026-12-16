@@ -2589,7 +2589,9 @@ pub fn quit(ui: *Ui) void {
 /// Asks the desktop to show `notification`, in an event pass, in place of
 /// the one that is up under the same id. What a person does with it reaches
 /// the app as `desktop.Event.notification`, with or without a window open,
-/// and so does a failure to show it.
+/// and so does a failure to show it. Its strings and its picture are
+/// copied, and the desktop makes the picture small and square off the
+/// frame, as `desktop.Notification.Image.encode` says.
 pub fn notify(ui: *Ui, notification: desktop.Notification) void {
     ui.askDesktop(.none, .{ .notify = notification });
 }

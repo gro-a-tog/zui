@@ -12,9 +12,17 @@
 //! into `readBuffer` itself and hand the count to `advance`. A message
 //! points into that buffer until the next read.
 //!
+//! A connection that asks for it passes file descriptors, as the
+//! specification's "Message Format" and its `UNIX_FDS` header field say:
+//! `sendFds` sends them beside a message's first byte in a control message
+//! of `SCM_RIGHTS`, through `std.Io.net.Stream.Writer.control`, and `fill`
+//! takes those that arrive with `std.Io.net.Stream.readWithControl` and
+//! hands each message the ones its header counts.
+//!
 //! One thread uses a connection at a time. Its shape, a struct with
 //! `connect` and `deinit` that the caller owns, follows the connections of
-//! `std.http.Client` (std/http/Client.zig).
+//! `std.http.Client` (std/http/Client.zig), and so does `connectOptions`,
+//! as `connectTcpOptions` there.
 
 const Connection = @This();
 
@@ -48,6 +56,13 @@ consumed: usize = 0,
 /// The message being written, between `begin` and `send`. Writing one
 /// needs no socket.
 out: Encoder,
+/// Whether the server agreed to pass file descriptors.
+is_passing_fds: bool = false,
+/// The file descriptors read so far, in the order they arrived. The first
+/// `fds_handed` belong to messages that `next` handed out, and close when
+/// those messages are no longer valid.
+fds: std.ArrayList(linux.fd_t) = .empty,
+fds_handed: usize = 0,
 
 /// The bus itself, which answers `Hello` and `AddMatch`.
 pub const bus_name = "org.freedesktop.DBus";
@@ -73,10 +88,24 @@ pub const ReadError = error{
 
 pub const WriteError = Io.net.Stream.Writer.Error || Allocator.Error;
 
+/// The most file descriptors that one message sends with `sendFds`.
+pub const max_fds = 4;
+
+pub const Options = struct {
+    /// Whether to ask the server to pass file descriptors, which
+    /// `is_passing_fds` then says it agreed to.
+    is_passing_fds: bool = false,
+};
+
 /// Connects to the first address in `addresses`, a list separated by
 /// semicolons, that a socket reaches, and authenticates as this process's
 /// user. The error is that of the last address tried.
 pub fn connect(gpa: Allocator, io: Io, addresses: []const u8) ConnectError!Connection {
+    return connectOptions(gpa, io, addresses, .{});
+}
+
+/// `connect`, with `options`.
+pub fn connectOptions(gpa: Allocator, io: Io, addresses: []const u8, options: Options) ConnectError!Connection {
     var failure: ConnectError = error.NoAddress;
     var list = std.mem.splitScalar(u8, addresses, ';');
     while (list.next()) |text| {
@@ -85,7 +114,7 @@ pub fn connect(gpa: Allocator, io: Io, addresses: []const u8) ConnectError!Conne
             failure = err;
             continue;
         };
-        return connectTo(gpa, io, &address) catch |err| {
+        return connectTo(gpa, io, &address, options) catch |err| {
             failure = err;
             continue;
         };
@@ -94,27 +123,38 @@ pub fn connect(gpa: Allocator, io: Io, addresses: []const u8) ConnectError!Conne
 }
 
 /// Connects to `address` and authenticates as this process's user.
-pub fn connectTo(gpa: Allocator, io: Io, address: *const Address) ConnectError!Connection {
+pub fn connectTo(gpa: Allocator, io: Io, address: *const Address, options: Options) ConnectError!Connection {
     const stream = try openSocket(io, address);
     errdefer stream.close(io);
 
     var read_buffer: [256]u8 = undefined;
     var reader = stream.reader(io, &read_buffer);
     var writer = stream.writer(io, &.{});
-    const guid = try auth.authenticate(&reader.interface, &writer.interface, linux.getuid());
+    const authenticated = try auth.authenticate(&reader.interface, &writer.interface, linux.getuid(), .{
+        .is_negotiating_fds = options.is_passing_fds,
+    });
     if (address.guid) |expected| {
-        if (!std.mem.eql(u8, &expected, &guid)) return error.GuidMismatch;
+        if (!std.mem.eql(u8, &expected, &authenticated.guid)) return error.GuidMismatch;
     }
 
-    var connection: Connection = .{ .gpa = gpa, .io = io, .stream = stream, .guid = guid, .out = .init(gpa) };
+    var connection: Connection = .{
+        .gpa = gpa,
+        .io = io,
+        .stream = stream,
+        .guid = authenticated.guid,
+        .out = .init(gpa),
+        .is_passing_fds = authenticated.is_passing_fds,
+    };
     // Whatever arrived after the server's `OK` starts the message stream.
     try connection.input.appendSlice(gpa, reader.interface.buffered());
     return connection;
 }
 
-/// Closes the socket.
+/// Closes the socket, and the file descriptors that arrived.
 pub fn deinit(connection: *Connection) void {
     connection.stream.close(connection.io);
+    for (connection.fds.items) |fd| _ = linux.close(fd);
+    connection.fds.deinit(connection.gpa);
     connection.input.deinit(connection.gpa);
     connection.out.deinit();
     connection.* = undefined;
@@ -277,6 +317,31 @@ pub fn send(connection: *Connection) WriteError!void {
     writer.interface.writeAll(bytes) catch return writer.err.?;
 }
 
+/// A control message of `SCM_RIGHTS` with room for `max_fds`, laid out as
+/// `CMSG_SPACE` lays one out, with the data right after the header.
+const Rights = extern struct {
+    header: std.posix.cmsghdr,
+    fds: [max_fds]linux.fd_t,
+};
+
+/// Sends the message that `begin` started, whose header counts `fds` in
+/// `unix_fds`, with copies of `fds` beside its first byte. The caller keeps
+/// its own and closes them. Asserts that the server agreed to pass them.
+pub fn sendFds(connection: *Connection, fds: []const linux.fd_t) WriteError!void {
+    std.lang.assert(connection.is_passing_fds);
+    std.lang.assert(fds.len != 0 and fds.len <= max_fds);
+    const data_len = fds.len * @sizeOf(linux.fd_t);
+    var rights: Rights = .{
+        .header = .{ .len = Io.net.cmsg.len(data_len), .level = linux.SOL.SOCKET, .type = linux.SCM.RIGHTS },
+        .fds = @splat(-1),
+    };
+    @memcpy(rights.fds[0..fds.len], fds);
+    const bytes = Message.finish(&connection.out);
+    var writer = connection.stream.writer(connection.io, &.{});
+    writer.control = std.mem.asBytes(&rights)[0..Io.net.cmsg.space(data_len)];
+    writer.interface.writeAll(bytes) catch return writer.err.?;
+}
+
 /// The next message whose bytes have all been read, or null. Skips the
 /// kinds of message a later version of the protocol may add.
 pub fn next(connection: *Connection) Message.ParseError!?Message {
@@ -285,7 +350,13 @@ pub fn next(connection: *Connection) Message.ParseError!?Message {
         const len = try Message.frameLen(pending) orelse return null;
         if (pending.len < len) return null;
         connection.consumed += len;
-        const message = try Message.parse(pending[0..len]);
+        var message = try Message.parse(pending[0..len]);
+        // A message's file descriptors arrived with its first byte, in
+        // the order of the messages. Those that did not arrive, as on a
+        // read that took no control data, it goes without.
+        const ready = connection.fds.items[connection.fds_handed..];
+        message.fds = ready[0..@min(ready.len, message.unix_fds)];
+        connection.fds_handed += message.fds.len;
         switch (message.kind) {
             .method_call, .method_return, .@"error", .signal => return message,
             _ => continue,
@@ -296,8 +367,15 @@ pub fn next(connection: *Connection) Message.ParseError!?Message {
 /// The free bytes at the end of the input, where the next read goes,
 /// enough for the rest of the message that has started to arrive. Moves the
 /// bytes not handed out yet to the front first, so every message that
-/// `next` returned is invalid afterwards.
+/// `next` returned is invalid afterwards, and closes their file
+/// descriptors.
 pub fn readBuffer(connection: *Connection) (Message.ParseError || Allocator.Error)![]u8 {
+    const fds = &connection.fds;
+    for (fds.items[0..connection.fds_handed]) |fd| _ = linux.close(fd);
+    const waiting = fds.items[connection.fds_handed..];
+    std.mem.copyForwards(linux.fd_t, fds.items[0..waiting.len], waiting);
+    fds.shrinkRetainingCapacity(waiting.len);
+    connection.fds_handed = 0;
     const input = &connection.input;
     const pending = input.items[connection.consumed..];
     std.mem.copyForwards(u8, input.items[0..pending.len], pending);
@@ -314,12 +392,44 @@ pub fn advance(connection: *Connection, count: usize) void {
     connection.input.items.len += count;
 }
 
-/// Reads once from the socket, which blocks until bytes arrive.
+/// Reads once from the socket, which blocks until bytes arrive, with the
+/// file descriptors that come with them on a connection that passes them.
 pub fn fill(connection: *Connection) ReadError!void {
     var buffers: [1][]u8 = .{try connection.readBuffer()};
-    const count = try connection.stream.read(connection.io, &buffers);
-    if (count == 0) return error.EndOfStream;
-    connection.advance(count);
+    if (!connection.is_passing_fds) {
+        const count = try connection.stream.read(connection.io, &buffers);
+        if (count == 0) return error.EndOfStream;
+        return connection.advance(count);
+    }
+    // Room for the file descriptors of a few messages that arrive at once.
+    var control: [Io.net.cmsg.space(4 * max_fds * @sizeOf(linux.fd_t))]u8 align(Io.net.cmsg_align) = undefined;
+    const read = try connection.stream.readWithControl(connection.io, &buffers, &control);
+    try connection.keepFds(control[0..read.control_len]);
+    if (read.data_len == 0) return error.EndOfStream;
+    connection.advance(read.data_len);
+}
+
+/// Keeps the file descriptors that the control messages in `control`
+/// carry. Closes them when it cannot.
+fn keepFds(connection: *Connection, control: []align(Io.net.cmsg_align) u8) Allocator.Error!void {
+    var messages: Io.net.cmsg.Iterator = .{ .control = control };
+    var failure: ?Allocator.Error = null;
+    while (messages.next()) |each| {
+        if (each.header.level != linux.SOL.SOCKET or each.header.type != linux.SCM.RIGHTS) continue;
+        const data: []const u8 = each.data;
+        var at: usize = 0;
+        while (data.len - at >= @sizeOf(linux.fd_t)) : (at += @sizeOf(linux.fd_t)) {
+            const fd = std.mem.readInt(linux.fd_t, data[at..][0..@sizeOf(linux.fd_t)], .native);
+            if (failure == null) {
+                connection.fds.append(connection.gpa, fd) catch |err| {
+                    failure = err;
+                };
+                if (failure == null) continue;
+            }
+            _ = linux.close(fd);
+        }
+    }
+    if (failure) |err| return err;
 }
 
 /// Blocks until a whole message has arrived, and returns it.
@@ -399,6 +509,43 @@ test "a message that arrives in pieces comes out whole" {
     // What was handed out goes when the next read makes room.
     _ = try connection.readBuffer();
     try testing.expectEqual(0, connection.input.items.len);
+}
+
+test "a file descriptor goes with a message, and closes once the message is no longer valid" {
+    var pair: @import("testing.zig").Pair = try .init(testing.allocator, testing.io);
+    defer pair.deinit();
+    const sender = &pair.connections[0];
+    const receiver = &pair.connections[1];
+
+    const file = linux.memfd_create("zui-dbus-test", linux.MFD.CLOEXEC);
+    try testing.expectEqual(.SUCCESS, linux.errno(file));
+    const fd: linux.fd_t = @intCast(file);
+    defer _ = linux.close(fd);
+    try testing.expectEqual(5, linux.write(fd, "hello", 5));
+
+    _ = try sender.begin(.{ .kind = .signal, .serial = undefined, .path = "/a", .interface = "org.example.Thing", .member = "Took", .signature = "h", .unix_fds = 1 });
+    try sender.out.writeInt(u32, 0);
+    try sender.sendFds(&.{fd});
+    _ = try sender.begin(.{ .kind = .signal, .serial = undefined, .path = "/a", .interface = "org.example.Thing", .member = "Plain" });
+    try sender.send();
+
+    const took = try receiver.receive();
+    try testing.expectEqual(1, took.unix_fds);
+    try testing.expectEqual(1, took.fds.len);
+    // A copy of the sender's descriptor, at the start of the file.
+    try testing.expect(took.fds[0] != fd);
+    var read_back: [8]u8 = undefined;
+    try testing.expectEqual(5, linux.pread(took.fds[0], &read_back, read_back.len, 0));
+    try testing.expectEqualStrings("hello", read_back[0..5]);
+    const received = took.fds[0];
+
+    const plain = try receiver.receive();
+    try testing.expect(plain.isSignal("org.example.Thing", "Plain"));
+    try testing.expectEqual(0, plain.fds.len);
+    // A read, which the second message may have needed, makes the first
+    // invalid and closes what came with it.
+    _ = try receiver.readBuffer();
+    try testing.expectEqual(.BADF, linux.errno(linux.fcntl(received, linux.F.GETFD, 0)));
 }
 
 test "serials count up from one and skip zero" {

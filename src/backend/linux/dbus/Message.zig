@@ -30,6 +30,13 @@ destination: ?[]const u8 = null,
 sender: ?[]const u8 = null,
 /// The types of the values in `body`.
 signature: []const u8 = "",
+/// How many file descriptors came with the message, which its values of
+/// type `h` index.
+unix_fds: u32 = 0,
+/// The file descriptors that came with it, once `Connection.next` handed it
+/// out on a connection that passes them. The connection owns them, and
+/// closes them when the message is no longer valid.
+fds: []const std.os.linux.fd_t = &.{},
 endian: std.lang.Endian,
 /// The marshalled values. The first byte lies on a multiple of 8 from the
 /// start of the message.
@@ -178,9 +185,7 @@ fn readFields(message: *Message, header: *Decoder) Decoder.Error!void {
             .destination => message.destination = try readName(header, names.isBus),
             .sender => message.sender = try readName(header, names.isBus),
             .signature => message.signature = try header.readSignature(),
-            // No file descriptor crosses this connection, which never asks
-            // for them, so a count other than zero breaks the protocol.
-            .unix_fds => if (try header.readInt(u32) != 0) return error.InvalidValue,
+            .unix_fds => message.unix_fds = try header.readInt(u32),
             _ => unreachable,
         }
     }
@@ -226,6 +231,9 @@ pub const Header = struct {
     destination: ?[]const u8 = null,
     /// The types of the values that the body will hold.
     signature: []const u8 = "",
+    /// How many file descriptors go with the message, which
+    /// `Connection.sendFds` sends.
+    unix_fds: u32 = 0,
 };
 
 /// Starts a message in `encoder`, which must be empty: writes its header,
@@ -252,6 +260,12 @@ pub fn writeHeader(encoder: *Encoder, header: Header) std.mem.Allocator.Error!vo
     }
     if (header.destination) |destination| try writeField(encoder, .destination, destination);
     if (header.signature.len != 0) try writeField(encoder, .signature, header.signature);
+    if (header.unix_fds != 0) {
+        try encoder.beginStruct();
+        try encoder.writeByte(@backingInt(Field.unix_fds));
+        try encoder.beginVariant("u");
+        try encoder.writeInt(u32, header.unix_fds);
+    }
     encoder.endArray(fields);
     try encoder.pad(8);
 }
@@ -309,6 +323,21 @@ test "a method call reads back as it was written" {
     try testing.expectEqualStrings("org.a11y.Status", try body.readString());
     try testing.expectEqualStrings("IsEnabled", try body.readString());
     try testing.expect(body.isDone());
+}
+
+test "a message says how many file descriptors go with it" {
+    var encoder: Encoder = .init(testing.allocator);
+    defer encoder.deinit();
+    try writeHeader(&encoder, .{ .kind = .method_call, .serial = 4, .path = "/a", .member = "Take", .signature = "h", .unix_fds = 1 });
+    try encoder.writeInt(u32, 0);
+    const message = try parse(finish(&encoder));
+    try testing.expectEqual(1, message.unix_fds);
+    var body = message.decoder();
+    try testing.expectEqual(0, try body.readInt(u32));
+
+    encoder.reset();
+    try writeHeader(&encoder, .{ .kind = .method_call, .serial = 5, .path = "/a", .member = "Take" });
+    try testing.expectEqual(0, (try parse(finish(&encoder))).unix_fds);
 }
 
 test "the header is padded to 8 and the body starts there" {

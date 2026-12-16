@@ -18,6 +18,8 @@
 //!         /org/freedesktop/portal/desktop dev.zui.FakePortal.SetColorScheme uint32:2
 //!     dbus-send --bus=$ADDRESS --print-reply --dest=org.freedesktop.portal.Desktop \
 //!         /org/freedesktop/portal/desktop dev.zui.FakePortal.InvokeAction string:message string:open
+//!     dbus-send --bus=$ADDRESS --print-reply --dest=org.freedesktop.portal.Desktop \
+//!         /org/freedesktop/portal/desktop dev.zui.FakePortal.RefusePictures boolean:true
 //!     dbus-send --bus=$ADDRESS --print-reply --dest=org.freedesktop.secrets \
 //!         /org/freedesktop/secrets dev.zui.FakeSecrets.Lock
 
