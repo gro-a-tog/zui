@@ -413,6 +413,8 @@ const Log = struct {
     page_keys: u32 = 0,
     /// How many event passes ran the root's body.
     root_passes: u32 = 0,
+    /// How many answers the root heard under the askers' id `q`.
+    root_heard: u32 = 0,
     saves: u32 = 0,
     line: ?u32 = null,
     question: Question = .{
@@ -482,6 +484,7 @@ const Root = struct {
         if (ui.pressedKey(page) != null) props.log.page_keys += 1;
         if (ui.wasAction(save)) props.log.saves += 1;
         if (ui.actionData(GoToLine)) |go| props.log.line = go.line;
+        if (ui.answerChosen(.named("q")) != null) props.log.root_heard += 1;
     }
 };
 
@@ -507,8 +510,10 @@ test "a click on an answer brings its index to the asker alone, in its own pass,
     try testing.expectEqual(1, log.heard[0].count);
     try testing.expectEqual(@as(?Answer, .{ .chosen = 1 }), log.heard[0].last);
     try testing.expect(log.heard[0].was_woken);
-    // The other view asks under the same id, and hears nothing.
+    // The other view asks under the same id, and hears nothing, nor does
+    // the root, whose body runs on the way to the asker.
     try testing.expectEqual(0, log.heard[1].count);
+    try testing.expectEqual(0, log.root_heard);
     try testing.expectError(error.TargetNotFound, driver.find(.{ .id = ids.dialog }));
     try testing.expect(try driver.isFocused(ask_a));
 }
