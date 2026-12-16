@@ -185,7 +185,7 @@ fn findAnchored(views: *const Views, drawn: *const scene.Scene, index: u32, node
         if (place == position.none or ((own != null or under != null) and place < best)) continue;
         const at = position.reach(tape, slot, point, scale) orelse continue;
         if (tape.clipOf(slot)) |clip| {
-            if (!contains(tape.clips.items[clip].rect, at)) continue;
+            if (!isInClip(tape, &tape.clips.items[clip], at)) continue;
         }
         const padding = layouts[slot].padding;
         const inside: Point = .{ .x = at.x - rects[slot].x - padding.left, .y = at.y - rects[slot].y - padding.top };
@@ -298,7 +298,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
         // for the slot's clip, since it passes over most views of a list.
         if (children[child].items.len == 0 and !contains(segments[segment_of[child]].bounds, inside)) continue;
         if (tape.clipOf(slot)) |clip| {
-            if (!contains(tape.clips.items[clip].rect, at)) continue;
+            if (!isInClip(tape, &tape.clips.items[clip], at)) continue;
         }
         // A view in a hidden slot is hit where its elements show.
         const found = if (hiding and visibility.isHiddenUnder(tape, slot, inherited))
@@ -391,7 +391,7 @@ fn findAmong(views: *const Views, drawn: *const scene.Scene, index: u32, lift: u
         if (has_lifts and scratch.liftOf(ends, slot) != lift) continue;
         const at = position.reach(tape, slot, point, scale) orelse continue;
         if (tape.clipOf(slot)) |clip| {
-            if (!contains(tape.clips.items[clip].rect, at)) continue;
+            if (!isInClip(tape, &tape.clips.items[clip], at)) continue;
         }
         const padding = layouts[slot].padding;
         const inside: Point = .{
@@ -797,7 +797,7 @@ fn reachWithin(tape: *const Tape, node: u32, point: Point, scale: f32, outermost
         const placed = clips[at].placed(scale);
         inside = .{ .x = inside.x + placed.x, .y = inside.y + placed.y };
         const seen: Point = .{ .x = point.x + total.x - inside.x, .y = point.y + total.y - inside.y };
-        if (!contains(clips[at].rect, seen)) return null;
+        if (!isInClip(tape, &clips[at], seen)) return null;
     }
     return .{ .x = point.x + total.x, .y = point.y + total.y };
 }
@@ -848,7 +848,7 @@ fn depthAt(placed: space.Mat4, local: Point) f32 {
 /// mounts, or null when the slot's own clip leaves it out.
 fn slotPoint(tape: *const Tape, slot: u32, at: Point) ?Point {
     if (tape.clipOf(slot)) |clip| {
-        if (!contains(tape.clips.items[clip].rect, at)) return null;
+        if (!isInClip(tape, &tape.clips.items[clip], at)) return null;
     }
     const nodes = tape.nodes.slice();
     const rect = nodes.items(.rect)[slot];
@@ -883,7 +883,7 @@ fn reachInside(tape: *const Tape, innermost: u32, point: Point, scale: f32) ?Poi
         const placed = clips[at].placed(scale);
         inside = .{ .x = inside.x + placed.x, .y = inside.y + placed.y };
         const seen: Point = .{ .x = point.x + total.x - inside.x, .y = point.y + total.y - inside.y };
-        if (!contains(clips[at].rect, seen)) return null;
+        if (!isInClip(tape, &clips[at], seen)) return null;
     }
     return .{ .x = point.x + total.x, .y = point.y + total.y };
 }
@@ -1007,6 +1007,14 @@ fn shiftWithin(tape: *const Tape, node: u32, scale: f32, outermost: u32) Point {
         total = .{ .x = total.x + placed.x, .y = total.y + placed.y };
     }
     return total;
+}
+
+/// Whether clip `clip` of `tape` lets `point` through: its rectangle holds
+/// it, and where its element rounds its padding edge, the curve does too,
+/// as css-backgrounds-3 §corner-clipping cuts the pointer as it cuts what
+/// shows.
+fn isInClip(tape: *const Tape, clip: *const Tape.Clip, point: Point) bool {
+    return contains(clip.rect, point) and clip.isInCurve(tape, point);
 }
 
 /// Whether `point` is in `rect`. The right and bottom edges belong to
@@ -1478,4 +1486,94 @@ test "a click on a card turned past half way hits its back face, not its front" 
     try harness.advance(.fromMilliseconds(600));
     try clickAt(driver, middle);
     try testing.expectEqual([2]u32{ 1, 1 }, clicks);
+}
+
+/// A box 40 square at the window's top-left corner that clips, rounded by
+/// 20 with a border `border` wide, whose clickable child fills it, or with
+/// `is_scrolled` a rounded scroll container whose clickable rows, 20 high,
+/// it scrolls by 30. A clickable view fills a slot that clips the same way
+/// beside it, from x = 50.
+const Rounded = struct {
+    pub const Props = struct { border: f32 = 0, is_scrolled: bool = false };
+
+    pub fn render(_: *Rounded, ui: *Ui, props: Props) !void {
+        const row = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .gap = 10 });
+        defer ui.close(row);
+        if (props.is_scrolled) {
+            const list = ui.scroll(.{ .id = .named("list"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .radius = .all(20) });
+            ui.styleScrollbar(.{ .width = .none });
+            ui.scrollTo(list, .{ .y = 30 });
+            for (0..10) |i| ui.close(ui.open(.{ .id = .index(i), .width = .fill, .height = .{ .fixed = 20 }, .clickable = true }));
+            ui.close(list);
+        } else {
+            const box = ui.open(.{ .id = .named("box"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .clip = true, .radius = .all(20), .border = .{ .widths = .all(props.border) } });
+            defer ui.close(box);
+            ui.close(ui.open(.{ .id = .named("inside"), .width = .fill, .height = .fill, .clickable = true }));
+        }
+        _ = ui.mount(Guest, .{}, .{ .id = .named("slot"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .clip = true, .radius = .all(20) });
+    }
+
+    const Guest = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Guest, ui: *Ui, _: Guest.Props) !void {
+            ui.close(ui.open(.{ .id = .named("guest"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .clickable = true }));
+        }
+    };
+};
+
+test "the pointer reaches what a rounded clip holds inside its curve and nothing outside it" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Rounded, .{}, .{ .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    const core = &window.core;
+    const inside = named(named(top, "box"), "inside");
+    try testing.expectEqual(inside, keyAt(core, 20, 20));
+    try testing.expectEqual(inside, keyAt(core, 0.5, 20));
+    try testing.expectEqual(inside, keyAt(core, 20, 39.5));
+    // A point 5.9 from the circle's center along the diagonal is past its
+    // edge, which reaches 14.1 along each axis.
+    try testing.expectEqual(null, keyAt(core, 2, 2));
+    try testing.expectEqual(null, keyAt(core, 38, 2));
+    try testing.expectEqual(null, keyAt(core, 38, 38));
+    try testing.expectEqual(null, keyAt(core, 2, 38));
+    // Just inside the curve at 45 degrees.
+    try testing.expectEqual(inside, keyAt(core, 6, 6));
+}
+
+test "a rounded clip keeps the pointer out past the curve of its padding edge, inside the border" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Rounded, .{ .border = 4 }, .{ .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    const core = &window.core;
+    const inside = named(named(top, "box"), "inside");
+    try testing.expectEqual(inside, keyAt(core, 20, 20));
+    // 6, 6 is 19.8 from the center, inside the border's curve of 20, but
+    // past the padding edge's of 16.
+    try testing.expectEqual(null, keyAt(core, 6, 6));
+    try testing.expectEqual(inside, keyAt(core, 9, 9));
+}
+
+test "a scroll moves what a rounded container holds under the pointer and not its curve" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Rounded, .{ .is_scrolled = true }, .{ .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    try window.frame();
+    const core = &window.core;
+    const list = named(top, "list");
+    // Scrolled by 30, the window's 20 is the content's 50, in row 2.
+    try testing.expectEqual(Tape.hashKey(list, .index(2), 0), keyAt(core, 20, 20));
+    try testing.expectEqual(null, keyAt(core, 2, 2));
+    try testing.expectEqual(null, keyAt(core, 38, 38));
+}
+
+test "a slot that clips with rounded corners lets the pointer into its view only inside its curve" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Rounded, .{}, .{ .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    const core = &window.core;
+    const guest = named(named(top, "slot"), "guest");
+    try testing.expectEqual(guest, keyAt(core, 70, 20));
+    try testing.expectEqual(null, keyAt(core, 52, 2));
+    try testing.expectEqual(null, keyAt(core, 88, 38));
 }

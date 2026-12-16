@@ -2411,7 +2411,7 @@ pub fn reachWithin(tape: *const Tape, n: u32, point: Point, scale: f32, outermos
         if (moved.clip) |clip| {
             within = .{ .x = within.x + moved.by.x, .y = within.y + moved.by.y };
             const seen: Point = .{ .x = point.x + total.x - within.x, .y = point.y + total.y - within.y };
-            if (!contains(clips[clip].rect, seen)) return null;
+            if (!contains(clips[clip].rect, seen) or !clips[clip].isInCurve(tape, seen)) return null;
         } else {
             within = .{ .x = within.x + moved.by.x, .y = within.y + moved.by.y };
         }
