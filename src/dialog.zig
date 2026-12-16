@@ -319,7 +319,12 @@ fn declareParts(ui: *Ui, asked: *const Asked) ?Answer {
     message_box.id = ids.message;
     message_box.classes = &.{classes.message};
     const message = ui.open(message_box);
-    ui.write(question.message, if (is_plain) plain.messageText(scheme) else .{});
+    // The look goes on the element and not on the text, so that each text
+    // of the dialog is written with a look the compiler knows: a look known
+    // only at run time takes a path that a body's own texts share, which
+    // then costs them a call in every program.
+    if (is_plain) ui.styleText(plain.messageText(scheme));
+    ui.write(question.message, .{});
     ui.close(message);
 
     if (question.detail) |text| {
@@ -327,7 +332,8 @@ fn declareParts(ui: *Ui, asked: *const Asked) ?Answer {
         detail_box.id = ids.detail;
         detail_box.classes = &.{classes.detail};
         const detail = ui.open(detail_box);
-        ui.write(text, if (is_plain) plain.detailText(scheme) else .{});
+        if (is_plain) ui.styleText(plain.detailText(scheme));
+        ui.write(text, .{});
         ui.close(detail);
     }
 

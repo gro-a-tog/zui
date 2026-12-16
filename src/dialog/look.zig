@@ -73,11 +73,11 @@ pub fn message() style.Box {
     return .{ .width = .{ .percent = 1 } };
 }
 
-pub fn messageText(theme: Theme) style.Text {
+pub fn messageText(theme: Theme) style.Inherited {
     return .{ .size = theme.type_scale.large, .weight = .semibold };
 }
 
-pub fn detailText(theme: Theme) style.Text {
+pub fn detailText(theme: Theme) style.Inherited {
     return .{ .color = theme.text.muted };
 }
 
