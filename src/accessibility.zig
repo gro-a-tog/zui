@@ -33,6 +33,7 @@ const focus = @import("focus.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const input = @import("input.zig");
+const Layer = @import("overlay/Layer.zig");
 const Pointer = @import("Pointer.zig");
 const Tape = @import("Tape.zig");
 const view = @import("view.zig");
@@ -88,6 +89,9 @@ pub const Role = enum(u8) {
     menu_item,
     toolbar,
     dialog,
+    /// A dialog that asks about something urgent, as a question of
+    /// src/dialog.zig does: ARIA's `alertdialog`.
+    alert_dialog,
     alert,
     status,
     tooltip,
@@ -124,6 +128,9 @@ pub const State = enum {
     /// It is neither checked nor unchecked, as a box that stands for
     /// several of which some are checked.
     mixed,
+    /// It keeps the user inside it while it shows, as a modal dialog does:
+    /// ARIA's `aria-modal`.
+    modal,
     /// It can be selected, and `selected` says whether it is.
     selectable,
     selected,
@@ -166,6 +173,8 @@ pub const Description = struct {
     /// Whether it is selected, for an element that can be. Null for one
     /// that cannot.
     selected: ?bool = null,
+    /// Whether it keeps the user inside it while it shows.
+    modal: bool = false,
 
     pub const Checked = enum { off, on, mixed };
 
@@ -186,6 +195,7 @@ pub const Description = struct {
             set.insert(.selectable);
             set.setPresent(.selected, selected);
         }
+        set.setPresent(.modal, description.modal);
         return set;
     }
 };
@@ -945,12 +955,19 @@ pub fn setWindowFocused(core: *Core, is_focused: bool) void {
 /// not take, does nothing.
 pub fn perform(core: *Core, request: Request) Allocator.Error!void {
     const views = core.views.slice();
+    // While a modal dialog shows, a tool reaches nothing outside it, as the
+    // pointer and the keys reach nothing.
+    const modal = if (core.overlays.open.items.len != 0) Layer.modalOf(core) else null;
     for (views.items(.tape), views.items(.key), 0..) |*tape, view_key, i| {
         const index: u32 = @intCast(i);
         if (!isLive(core, index)) continue;
         const keys = tape.nodes.items(.key);
         for (tape.targets.items) |target| {
             if (keys[target.node] != request.target) continue;
+            if (modal) |entry| {
+                const at = Pointer.locate(core, .{ .view = view_key, .element = request.target }) orelse return;
+                if (!Layer.holds(core, entry, at)) return;
+            }
             switch (request.action) {
                 .click => if (target.flags.clickable) try event_pass.run(core, index, .{ .click = request.target }),
                 .focus => if (target.flags.focusable) focus.set(core, .{ .view = view_key, .element = request.target }),

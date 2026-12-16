@@ -18,6 +18,12 @@
 //! gives the focus back to where it was when it closes. The action
 //! `dismiss` dismisses the innermost open one around the focus.
 //!
+//! While a modal dialog shows, the focus stays inside it, as it stays
+//! inside a modal dialog of HTML: `focus_next` and `focus_prev` go through
+//! its elements alone, a press where nothing inside it takes the focus
+//! leaves the focus where it is, and a body's `Ui.focus` or `Ui.blur` does
+//! nothing. src/dialog.zig declares the dialog.
+//!
 //! A body moves the focus with `Ui.focus` and `Ui.blur` in an event pass,
 //! which leave a `Request` that `settle` carries out once the pass ends. A
 //! body that asked `Ui.wasFocused` or `Ui.wasBlurred` hears of each move
@@ -125,6 +131,14 @@ pub noinline fn settle(core: *Core) Allocator.Error!void {
 noinline fn takeRequest(core: *Core) void {
     const request = core.focus_request orelse return;
     core.focus_request = null;
+    // Nothing outside a modal dialog takes the focus, and the dialog keeps it.
+    if (core.overlays.open.items.len != 0) if (Layer.modalOf(core)) |modal| switch (request) {
+        .blur => return,
+        .focus => |ref| {
+            const at = Pointer.locate(core, ref) orelse return;
+            if (!Layer.holds(core, modal, at)) return;
+        },
+    };
     switch (request) {
         .blur => set(core, null),
         .focus => |ref| {
@@ -190,7 +204,12 @@ fn targetAt(core: *const Core, at: hit.Hit) Tape.Target {
 pub fn move(core: *Core, direction: Direction) void {
     const focused: ?hit.Hit = if (core.focused) |ref| Pointer.locate(core, ref) else null;
     const current: ?Tape.Key = if (focused != null) core.focused.?.element else null;
-    const scope: ?Layer.Holder = if (focused) |found| scopeOf(core, found) else null;
+    var scope: ?Layer.Holder = if (focused) |found| scopeOf(core, found) else null;
+    // A focus outside a modal dialog, or none, moves into it.
+    if (core.overlays.open.items.len != 0) if (Layer.modalOf(core)) |modal| {
+        const is_inside = if (focused) |found| Layer.holds(core, modal, found) else false;
+        if (!is_inside) scope = .{ .view = modal.view, .node = modal.node };
+    };
     // The first walk finds where the focused element stands, and the second
     // the elements around it.
     var find: Walk = .{ .views = core.views.slice(), .hiding = &core.scene.hiding, .current = current };
@@ -390,6 +409,8 @@ pub fn pointerPressed(core: *Core) Allocator.Error!void {
         const at = Pointer.locate(core, over.ref) orelse continue;
         if (!isHiddenAt(core, at)) break over.ref;
     } else null;
+    // A modal dialog keeps the focus inside it.
+    if (to == null and core.overlays.open.items.len != 0 and Layer.modalOf(core) != null) return settle(core);
     set(core, to);
     try settle(core);
 }

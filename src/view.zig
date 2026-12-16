@@ -131,11 +131,12 @@ pub fn Root(comptime V: type) type {
             return &self.header;
         }
 
-        /// Runs the root's body as view 0. A window keeps a pointer to this
-        /// function, which is how a frame starts without naming `V`.
+        /// Runs the root's body as view 0, and after it the dialog of a
+        /// question that shows. A window keeps a pointer to this function,
+        /// which is how a frame starts without naming `V`.
         pub fn render(header: *align(max_align) Header, ui: *Ui) Allocator.Error!void {
             const self: *Self = @fieldParentPtr("header", header);
-            try ui.run(V, &self.state, 0, self.props);
+            try ui.runRoot(V, &self.state, self.props);
         }
 
         fn retire(header: *align(max_align) Header, io: Io) void {

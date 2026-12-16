@@ -95,6 +95,8 @@ pub fn roleOf(role: accessibility.Role) Role {
         .menu_item => .menu_item,
         .toolbar => .tool_bar,
         .dialog => .dialog,
+        // Core-AAM 1.2 maps ARIA's `alertdialog` to ROLE_ALERT.
+        .alert_dialog => .alert,
         .alert => .alert,
         .status => .status_bar,
         .tooltip => .tool_tip,
@@ -199,6 +201,7 @@ pub fn statesOf(node: *const accessibility.Node, is_focused: bool) States {
         .focused = is_focused,
         .selectable = node.states.contains(.selectable),
         .selected = node.states.contains(.selected),
+        .modal = node.states.contains(.modal),
     };
 }
 

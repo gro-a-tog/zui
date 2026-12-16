@@ -16,9 +16,11 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const animation = @import("animation.zig");
+const dialog = @import("dialog.zig");
 const geometry = @import("geometry.zig");
 const focus = @import("focus.zig");
 const input = @import("input.zig");
+const Keyboard = @import("Keyboard.zig");
 const Pointer = @import("Pointer.zig");
 const Tape = @import("Tape.zig");
 const timer = @import("timer.zig");
@@ -66,10 +68,19 @@ pub const Delivery = union(enum) {
 /// mode, with `delivery` to answer their queries from, and marks the path
 /// to render. A body that fails leaves the path marked all the same: it may
 /// have changed state before it failed. Then moves the focus where a body
-/// asked it to, and runs the bodies that asked to hear of that.
+/// asked it to, and runs the bodies that asked to hear of that, and then
+/// what the pass left to run: the answers to questions of src/dialog.zig,
+/// and the actions that bodies started with `Ui.dispatchAction`.
 pub fn run(core: *Core, target: u32, delivery: Delivery) Allocator.Error!void {
     try runPath(core, target, delivery);
     try focus.settle(core);
+    try runLeft(core);
+}
+
+/// Runs what an event pass left to run, which most leave nothing of.
+inline fn runLeft(core: *Core) Allocator.Error!void {
+    if (core.overlays.dialogs.answered.items.len != 0) try dialog.deliver(core);
+    if (core.keyboard.dispatched.items.len != 0) try Keyboard.runDispatched(core);
 }
 
 /// Runs the bodies on the path to view `target` as `run` does, and leaves
@@ -102,6 +113,7 @@ pub fn runPaths(core: *Core, targets: []const u32, delivery: Delivery) Allocator
 pub fn runAll(core: *Core, delivery: Delivery) Allocator.Error!void {
     try runEvery(core, delivery);
     try focus.settle(core);
+    try runLeft(core);
 }
 
 fn runEvery(core: *Core, delivery: Delivery) Allocator.Error!void {

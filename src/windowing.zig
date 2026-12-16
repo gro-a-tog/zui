@@ -31,6 +31,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const accessibility = @import("accessibility.zig");
+const dialog = @import("dialog.zig");
 const event_pass = @import("event_pass.zig");
 const geometry = @import("geometry.zig");
 const input = @import("input.zig");
@@ -467,8 +468,14 @@ pub fn setTitleOf(core: *Core, text: []const u8) Allocator.Error!void {
 }
 
 /// Runs the root's body in an event pass where `wasCloseRequested` is true,
-/// and returns whether the window closes: unless a body kept it open.
+/// and returns whether the window closes: unless a body kept it open. Each
+/// question of src/dialog.zig that waits is cancelled first, in its
+/// asker's own pass, as a close request closes a modal dialog in HTML.
 pub fn runCloseRequest(core: *Core) Allocator.Error!bool {
+    if (core.overlays.dialogs.isShowing()) {
+        dialog.cancelAll(core);
+        try dialog.deliver(core);
+    }
     const status = &core.shell;
     status.closing = .open;
     try event_pass.run(core, Core.root, .{ .action = actions.close });

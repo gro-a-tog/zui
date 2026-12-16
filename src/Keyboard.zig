@@ -30,6 +30,17 @@
 //! `observe_keystrokes` do. Each runs in an event pass of its own, and a
 //! body that stops asking stops being run.
 //!
+//! A body starts an action from code with `Ui.dispatchAction`, which waits
+//! here until the event pass under way ends and then runs as a binding's
+//! action runs, as gpui's `Window::dispatch_action` defers one.
+//!
+//! While a modal dialog shows, the keys stay inside it, as an HTML page's
+//! do around a modal dialog: the focus path ends at the dialog, so that the
+//! bindings of the contexts around it do not apply, a binding that applies
+//! everywhere applies only when it names one of zui's own actions that
+//! work inside the dialog, and no body that watches every keystroke sees
+//! one.
+//!
 //! The state is a struct of unmanaged lists with `deinit(gpa)`, as
 //! std/zig/Ast.zig keeps its lists and TextInput.zig keeps the window's
 //! text, and the functions that change it take the window, as those of
@@ -103,6 +114,13 @@ layout_keycaps: std.ArrayList(input.Layout.Keycap) = .empty,
 /// Typing into a text field hid the pointer, which shows again when it
 /// moves.
 is_pointer_hidden: bool = false,
+/// The actions that bodies started with `Ui.dispatchAction` and that have
+/// not run, in the order they were started, each with its own copy of its
+/// data.
+dispatched: std.ArrayList(Dispatched) = .empty,
+/// Whether `runDispatched` is running them, which leaves the actions that
+/// their passes start to its loop.
+is_dispatching: bool = false,
 
 pub const default_timeout: Io.Duration = .fromSeconds(1);
 
@@ -124,6 +142,9 @@ const Typed = struct {
 };
 
 const Asked = struct { view: Tape.Key, action: input.Action };
+
+/// An action that a body started from code, and its data.
+const Dispatched = struct { action: input.Action, data: []const u8 };
 
 const Asker = struct { view: Tape.Key, renders: u32 };
 
@@ -161,6 +182,8 @@ pub fn deinit(keyboard: *Keyboard, gpa: Allocator) void {
     keyboard.targets.deinit(gpa);
     keyboard.layout_name.deinit(gpa);
     keyboard.layout_keycaps.deinit(gpa);
+    for (keyboard.dispatched.items) |dispatched| gpa.free(dispatched.data);
+    keyboard.dispatched.deinit(gpa);
     keyboard.* = undefined;
 }
 
@@ -275,7 +298,7 @@ fn take(core: *Core, all: []Typed, may_wait: bool) Allocator.Error!void {
         // binding takes runs, else the first goes on as typed.
         var count = rest.len - 1;
         while (count != 0) : (count -= 1) {
-            const start = input.resolve(core.keymap, keystrokes[0..count], path);
+            const start = resolveIn(core, keystrokes[0..count], path);
             const binding = start.binding orelse continue;
             try perform(core, binding, rest[count - 1].keystroke);
             break;
@@ -291,15 +314,30 @@ fn take(core: *Core, all: []Typed, may_wait: bool) Allocator.Error!void {
 /// that no key of this layout makes as the key the US layout has in its
 /// place, and leaves that key in `keystrokes` when it is what resolves.
 fn resolveHere(core: *Core, keystrokes: []input.Keystroke, path: input.predicate.Path) input.Resolution {
-    const resolution = input.resolve(core.keymap, keystrokes, path);
+    const resolution = resolveIn(core, keystrokes, path);
     if (resolution.binding != null or resolution.is_pending) return resolution;
     const last = &keystrokes[keystrokes.len - 1];
     const key = core.keyboard.layout.standsFor(last.key) orelse return resolution;
     const pressed = last.key;
     last.key = key;
-    const instead = input.resolve(core.keymap, keystrokes, path);
+    const instead = resolveIn(core, keystrokes, path);
     if (instead.binding == null and !instead.is_pending) last.key = pressed;
     return instead;
+}
+
+/// `input.resolve` over the window's keymap, where, while a modal dialog
+/// shows, a binding that applies everywhere takes no key unless it names
+/// one of zui's own actions that work inside the dialog.
+fn resolveIn(core: *Core, keystrokes: []const input.Keystroke, path: input.predicate.Path) input.Resolution {
+    var resolution = input.resolve(core.keymap, keystrokes, path);
+    const binding = resolution.binding orelse return resolution;
+    if (core.overlays.open.items.len == 0 or Layer.modalOf(core) == null) return resolution;
+    if (binding.levelIn(path) != 0) return resolution;
+    switch (binding.action) {
+        input.actions.focus_next, input.actions.focus_prev, input.actions.activate, input.actions.dismiss, input.actions.copy => {},
+        else => resolution.binding = null,
+    }
+    return resolution;
 }
 
 fn wait(core: *Core, typed: []const Typed) void {
@@ -313,8 +351,16 @@ fn wait(core: *Core, typed: []const Typed) void {
 
 /// Runs the action of `binding`, which `keystroke` completed.
 fn perform(core: *Core, binding: *const input.Binding, keystroke: input.Keystroke) Allocator.Error!void {
+    try runAction(core, binding.action, binding.data);
+    _ = try show(core, .{ .keystroke = keystroke, .stage = .after, .action = binding.action });
+}
+
+/// Runs `action`, whose data is `data`, as a binding of it runs: zui's own
+/// actions do what they do, and any other runs an event pass on the way to
+/// the focused element's view, or to the root when nothing has the focus.
+fn runAction(core: *Core, action: input.Action, data: []const u8) Allocator.Error!void {
     const focused: ?hit.Hit = if (core.focused) |ref| Pointer.locate(core, ref) else null;
-    const is_done = switch (binding.action) {
+    const is_done = switch (action) {
         input.actions.focus_next => done: {
             focus.move(core, .next);
             break :done true;
@@ -335,18 +381,42 @@ fn perform(core: *Core, binding: *const input.Binding, keystroke: input.Keystrok
         },
         // A page key with nothing to scroll does nothing, as in a browser.
         input.actions.scroll_page_up, input.actions.scroll_page_down => done: {
-            _ = scroll.pageFocused(core, if (binding.action == input.actions.scroll_page_up) .up else .down);
+            _ = scroll.pageFocused(core, if (action == input.actions.scroll_page_up) .up else .down);
             break :done true;
         },
         else => false,
     };
-    if (!is_done) {
-        const keyboard = &core.keyboard;
-        keyboard.data = binding.data;
-        defer keyboard.data = &.{};
-        try event_pass.run(core, if (focused) |at| at.view else Core.root, .{ .action = binding.action });
+    if (is_done) return;
+    const keyboard = &core.keyboard;
+    keyboard.data = data;
+    defer keyboard.data = &.{};
+    try event_pass.run(core, if (focused) |at| at.view else Core.root, .{ .action = action });
+}
+
+/// Keeps `action`, with a copy of `data`, to run once the event pass under
+/// way ends. `Ui.dispatchAction` calls this.
+pub fn dispatch(core: *Core, action: input.Action, data: []const u8) Allocator.Error!void {
+    const gpa = core.gpa;
+    const keyboard = &core.keyboard;
+    try keyboard.dispatched.ensureUnusedCapacity(gpa, 1);
+    keyboard.dispatched.appendAssumeCapacity(.{ .action = action, .data = try gpa.dupe(u8, data) });
+}
+
+/// Runs the actions that bodies started from code, in the order they were
+/// started, each as `runAction` runs a binding's, and those that their
+/// passes start after them. src/event_pass.zig calls this after a pass
+/// that started one.
+pub fn runDispatched(core: *Core) Allocator.Error!void {
+    const keyboard = &core.keyboard;
+    if (keyboard.is_dispatching) return;
+    keyboard.is_dispatching = true;
+    defer keyboard.is_dispatching = false;
+    const gpa = core.gpa;
+    while (keyboard.dispatched.items.len != 0) {
+        const dispatched = keyboard.dispatched.orderedRemove(0);
+        defer gpa.free(dispatched.data);
+        try runAction(core, dispatched.action, dispatched.data);
     }
-    _ = try show(core, .{ .keystroke = keystroke, .stage = .after, .action = binding.action });
 }
 
 /// Sends a keystroke that no binding takes on to the focused element, with
@@ -372,10 +442,13 @@ fn focusPath(core: *Core) Allocator.Error!input.predicate.Path {
     if (core.focused) |ref| if (Pointer.locate(core, ref)) |at| {
         const tapes = core.views.items(.tape);
         keyboard.is_focus_clickable = tapes[at.view].targets.items[at.target].flags.clickable;
+        // The path of a focus inside a modal dialog ends at the dialog.
+        const modal = if (core.overlays.open.items.len != 0) Layer.modalOf(core) else null;
         var ancestors: hit.Ancestors = .init(core, at);
         while (ancestors.next()) |around| {
             const context = tapes[around.view].targets.items[around.target].key_context;
             if (context != .none) try keyboard.path.append(core.gpa, context);
+            if (modal) |entry| if (around.view == entry.view and hit.keyOf(core, around) == entry.key) break;
         }
         std.mem.reverse(Tape.Id, keyboard.path.items);
     };
@@ -401,6 +474,8 @@ pub fn notePath(core: *Core) Allocator.Error!void {
 fn show(core: *Core, watched: input.Watched) Allocator.Error!bool {
     const keyboard = &core.keyboard;
     if (keyboard.watchers.items.len == 0) return false;
+    // The keys typed into a modal dialog are the dialog's.
+    if (core.overlays.open.items.len != 0 and Layer.modalOf(core) != null) return false;
     keyboard.targets.clearRetainingCapacity();
     for (keyboard.watchers.items) |*watcher| {
         watcher.asked = .{};
