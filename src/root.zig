@@ -27,6 +27,7 @@ pub const color = @import("color.zig");
 pub const css = @import("css/root.zig");
 pub const debug = @import("debug/root.zig");
 pub const desktop = @import("desktop.zig");
+pub const dialog = @import("dialog.zig");
 pub const edit = @import("edit.zig");
 pub const element_rect = @import("element_rect.zig");
 pub const element_state = @import("element_state.zig");

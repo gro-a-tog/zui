@@ -29,6 +29,7 @@ const accessibility = @import("accessibility.zig");
 const animation = @import("animation.zig");
 const view_transition = @import("view_transition.zig");
 const desktop = @import("desktop.zig");
+const dialogs = @import("dialog.zig");
 const edit = @import("edit.zig");
 const element_rect = @import("element_rect.zig");
 const element_state = @import("element_state.zig");
@@ -1762,8 +1763,20 @@ fn pass(ui: *Ui, comptime V: type, props: V.Props, key: Tape.Key) Allocator.Erro
 /// body declares into that view's tape, and the views it stopped mounting
 /// are then destroyed. For an event, it declares into a scratch tape. zui
 /// calls this where it can name a view type: in `mount`, and for a window's
-/// root.
-pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) Allocator.Error!void {
+/// root through `runRoot`.
+pub inline fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) Allocator.Error!void {
+    return ui.runBody(V, state, index, props, false);
+}
+
+/// Runs the body of a window's root view, of type `V`, as `run` does, and
+/// then declares the dialog of the question that shows, if one does, after
+/// what the body declared. Only the root's run has the step, so no other
+/// body pays for it.
+pub fn runRoot(ui: *Ui, comptime V: type, state: *V, props: V.Props) Allocator.Error!void {
+    return ui.runBody(V, state, Core.root, props, true);
+}
+
+fn runBody(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props, comptime is_root: bool) Allocator.Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = @typeName(V) });
     defer zone.end();
     const core = ui.core;
@@ -1791,6 +1804,7 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     result catch |err| {
         if (ui.err == null) ui.err = err;
     };
+    if (is_root and ui.core.overlays.dialogs.isShowing() and ui.err == null) ui.declareDialog();
     // Every element of the body has closed, and those whose `::after` box
     // waits for an append that never came get it here.
     if (ui.generates == .yes and ui.err == null) ui.closeAfters() catch |err| {
@@ -1824,6 +1838,31 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     if (ui.depth != 0) ui.tape = ui.tapeOfCurrent();
     ui.nodes = outer_nodes;
     ui.color_source = outer_source;
+}
+
+/// Declares the dialog of the question that shows, after the root's body,
+/// as the last children of the element at the top of the root's tape,
+/// which it opens again for them, as `closeAfters` appends a box to an
+/// element that closed. A tape holds one element at its top, so the
+/// dialog goes inside it. A body that declared nothing gets an element to
+/// hold the dialog.
+noinline fn declareDialog(ui: *Ui) void {
+    // The scopes of the elements that closed end, so that the dialog takes
+    // none of their text styles.
+    if (ui.scope_depth != 0) _ = ui.currentGroup();
+    const core = ui.core;
+    const top: Node = if (ui.nodes.len == 0) ui.open(.{ .width = .fill, .height = .fill }) else reopened: {
+        // The parts are named, so they take the same keys whatever came
+        // before them.
+        core.open.append(core.gpa, .{ .node = 0, .key = ui.nodes.items(.key)[0], .children = 0 }) catch |err| {
+            ui.err = err;
+            return;
+        };
+        break :reopened @fromBackingInt(0);
+    };
+    if (ui.err != null) return;
+    dialogs.declare(ui);
+    ui.close(top);
 }
 
 /// The tape that the innermost running body declares into, wherever it is
@@ -2571,6 +2610,54 @@ pub fn fileChosen(ui: *const Ui, id: Tape.Id) ?desktop.Answer {
     const answered = ui.core.exchange.answer orelse return null;
     if (answered.id != id or answered.view != ui.core.views.items(.key)[ui.current]) return null;
     return answered.answer;
+}
+
+/// Asks the user `question` in a modal dialog over the window, in an event
+/// pass such as that of a click. The answer comes back in an event pass of
+/// this view's own, as a wake does, where `answerChosen(id)` returns it. A
+/// question asked while another shows waits behind it, and one asked in
+/// the pass that brings an answer shows next. A render asks nothing, as
+/// `chooseFile` asks nothing in one. The strings and the choices are
+/// copied, so they need not outlive the call. src/dialog.zig says how the
+/// dialog looks and what it keeps from the rest of the window.
+pub fn chooseAnswer(ui: *Ui, id: Tape.Id, question: dialogs.Question) void {
+    if (ui.mode != .event or ui.err != null) return;
+    const core = ui.core;
+    dialogs.ask(core, core.views.items(.key)[ui.current], id, question) catch |err| {
+        ui.err = err;
+    };
+}
+
+/// How the question that `chooseAnswer(id)` asked ended, in the event pass
+/// that brings the answer, and null in every other: the index of the
+/// choice the user picked, or `.cancelled` when the user pressed Escape or
+/// the window was asked to close.
+pub fn answerChosen(ui: *const Ui, id: Tape.Id) ?dialogs.Answer {
+    if (ui.mode != .event or ui.err != null) return null;
+    const answered = ui.core.overlays.dialogs.delivering orelse return null;
+    // The view first: every view that asks may ask under the same id.
+    if (answered.view != ui.core.views.items(.key)[ui.current] or answered.id != id) return null;
+    return answered.answer;
+}
+
+/// Starts an action from code, in an event pass, as a binding of the keymap
+/// starts it: once the pass under way ends, it runs on the way to the
+/// focused element's view, or to the root's when nothing has the focus,
+/// where `wasAction` and `actionData` read it, and zui's own actions do
+/// what a binding of them does. `value` is an `input.Action`, or a value
+/// of an action's type whose fields are its data, such as
+/// `GoToLine{ .line = 7 }`, whose bytes are copied. A render starts
+/// nothing. It is gpui's `Window::dispatch_action`.
+pub fn dispatchAction(ui: *Ui, value: anytype) void {
+    if (ui.mode != .event or ui.err != null) return;
+    const T = @TypeOf(value);
+    const result = if (T == input.Action)
+        Keyboard.dispatch(ui.core, value, &.{})
+    else
+        Keyboard.dispatch(ui.core, .of(T), std.mem.asBytes(&value));
+    result catch |err| {
+        ui.err = err;
+    };
 }
 
 /// Asks the desktop to open `uri`, such as `https://ziglang.org/`, in the

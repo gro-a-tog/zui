@@ -95,6 +95,8 @@ pub fn roleOf(role: accessibility.Role) Role {
         .menu_item => .menu_item,
         .toolbar => .tool_bar,
         .dialog => .dialog,
+        // Core-AAM 1.2 maps ARIA's `alertdialog` to ROLE_ALERT.
+        .alert_dialog => .alert,
         .alert => .alert,
         .status => .status_bar,
         .tooltip => .tool_tip,
@@ -199,6 +201,7 @@ pub fn statesOf(node: *const accessibility.Node, is_focused: bool) States {
         .focused = is_focused,
         .selectable = node.states.contains(.selectable),
         .selected = node.states.contains(.selected),
+        .modal = node.states.contains(.modal),
     };
 }
 
@@ -259,4 +262,13 @@ test "a button that has the focus" {
     try testing.expect(!states.active);
     node.states.insert(.disabled);
     try testing.expect(!statesOf(&node, false).enabled);
+}
+
+test "an alert dialog is ROLE_ALERT, and modal" {
+    var node: accessibility.Node = .{ .id = @fromBackingInt(4), .role = .alert_dialog, .name = "Delete the file?" };
+    node.states.insert(.modal);
+    try testing.expectEqual(Role.alert, roleOf(node.role));
+    try testing.expect(statesOf(&node, false).modal);
+    node.states.remove(.modal);
+    try testing.expect(!statesOf(&node, false).modal);
 }
