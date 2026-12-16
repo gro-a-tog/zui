@@ -540,6 +540,11 @@ const Cuts = struct {
         paragraph: bool = false,
         /// Counts the runs of the body.
         runs: ?*u32 = null,
+        /// Where the labels show their ellipsis.
+        overflow: style.Text.Overflow = .ellipsis,
+        /// How far right of the window's left the column stands, or null
+        /// for at its left.
+        shift: ?*const f32 = null,
     };
 
     /// Fourteen glyphs, nine, and two: 112, 72 and 16 wide.
@@ -547,9 +552,9 @@ const Cuts = struct {
 
     pub fn render(_: *Cuts, ui: *Ui, props: Props) !void {
         if (props.runs) |runs| runs.* += 1;
-        const column = ui.open(.{ .width = if (props.column) |width| .{ .fixed = width } else .fill });
+        const column = ui.open(.{ .width = if (props.column) |width| .{ .fixed = width } else .fill, .margin = .{ .left = .{ .fixed = if (props.shift) |shift| shift.* else 0 } } });
         defer ui.close(column);
-        for (labels) |label| ui.write(label, .{ .size = 16, .color = ink, .wrap = .none, .width = .fill, .overflow = .ellipsis });
+        for (labels) |label| ui.write(label, .{ .size = 16, .color = ink, .wrap = .none, .width = .fill, .overflow = props.overflow });
         if (props.paragraph) {
             ui.write(pangram, .{ .size = 16, .color = ink, .width = .fill, .wrap = .words, .overflow = .ellipsis, .max_lines = 2 });
         }
@@ -734,6 +739,60 @@ test "a warm frame with cut text allocates nothing and looks up no glyph" {
     // The paragraph keeps two rows: "the quick", and "brown fox" with the
     // ellipsis after it.
     try testing.expectEqual(Rect{ .x = 0, .y = 48, .w = 80, .h = 2 * 16 }, rectOf(&window, 4));
+}
+
+test "a label too narrow for its box keeps its end, or its two ends, around the ellipsis inside the box" {
+    const gpa = testing.allocator;
+    for ([_]style.Text.Overflow{ .ellipsis_start, .ellipsis_middle }, [_][9]f32{
+        // "…bbbb cccc": the ellipsis, then nine glyphs from the end.
+        .{ 8, 16, 24, 32, 48, 56, 64, 72, 0 },
+        // "aaaa…cccc": the blanks beside the ellipsis go too.
+        .{ 0, 8, 16, 24, 40, 48, 56, 64, 32 },
+    }) |overflow, lefts| {
+        var window: Window = try .init(gpa, testing.io, Cuts, .{ .column = 80, .overflow = overflow }, .{});
+        defer window.deinit();
+        try window.frame();
+        const records = try window.renderer.records(gpa);
+        defer gpa.free(records);
+        const glyphs = glyphsOf(records);
+        // The first label's eight glyphs and its ellipsis, then the two
+        // that fit as they are.
+        try testing.expectEqual(8 + 1 + 8 + 2, glyphs.len);
+        try expectInside(rectOf(&window, 1), glyphs[0..9]);
+        for (glyphs[0..9], lefts) |glyph, x| try testing.expectEqual(x, glyph.rect.x);
+        try testing.expectEqual(ellipsisSource(&window), glyphs[8].a);
+    }
+}
+
+test "a warm frame that draws text cut at its start or in its middle again allocates nothing" {
+    for ([_]style.Text.Overflow{ .ellipsis_start, .ellipsis_middle }) |overflow| {
+        // The column moves by half a pixel each frame, so that each frame
+        // makes the records of the rows again from where they stand, and
+        // looks their glyphs up in the atlas again.
+        var shift: f32 = 0;
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+        var window: Window = try .init(failing.allocator(), testing.io, Cuts, .{ .column = 80, .overflow = overflow, .shift = &shift }, .{});
+        defer window.deinit();
+        try window.frame();
+        for (0..2) |_| {
+            shift = 0.5 - shift;
+            window.invalidate();
+            try window.frame();
+        }
+        for (0..100) |_| {
+            const before = failing;
+            const calls = Calls.of(&window);
+            shift = 0.5 - shift;
+            window.invalidate();
+            try window.frame();
+            try testing.expectEqual(1, window.core.stats.views_rendered);
+            try testing.expectEqual(before.allocations, failing.allocations);
+            try testing.expectEqual(before.deallocations, failing.deallocations);
+            try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+            try testing.expectEqual(before.freed_bytes, failing.freed_bytes);
+            try testing.expectEqual(calls, Calls.of(&window));
+        }
+    }
 }
 
 test "a paragraph wraps to its width in device pixels at a scale of 2" {

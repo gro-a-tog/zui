@@ -13,6 +13,12 @@
 //! of xdg-foreign, and the handle that `zxdg_exported_v2.handle` brings is
 //! how the desktop portal puts a dialog above it.
 //!
+//! A window keeps the screen awake with an inhibitor of idle-inhibit on its
+//! surface while the app holds it, rings the bell with
+//! `xdg_system_bell_v1.ring`, and has an icon through xdg-toplevel-icon,
+//! which `Icon.zig` sends. Each does nothing where the compositor lacks its
+//! global.
+//!
 //! A window lives at one address from `create` to `destroy`, because its
 //! listeners hold a pointer to it.
 
@@ -27,6 +33,7 @@ const protocols = @import("wayland_protocols");
 const wl = protocols.client.wl;
 const wp = protocols.client.wp;
 const xdg = protocols.client.xdg;
+const zwp = protocols.client.zwp;
 const zxdg = protocols.client.zxdg;
 const zui = @import("zui");
 const geometry = zui.geometry;
@@ -35,6 +42,7 @@ const windowing = zui.windowing;
 
 const Backdrop = @import("Backdrop.zig");
 const Connection = @import("Connection.zig");
+const Icon = @import("Icon.zig");
 const Presentation = @import("Presentation.zig");
 const SharedImage = @import("SharedImage.zig");
 const libwayland = @import("ffi/libwayland.zig");
@@ -109,6 +117,12 @@ is_cursor_hidden: bool = false,
 text_input: ?input.TextInput = null,
 /// What the window asks of the compositor behind its page.
 backdrop: Backdrop = .{},
+/// The inhibitor that keeps the screen awake while the surface shows, from
+/// a hold of the app's to its release.
+idle_inhibitor: ?*zwp.IdleInhibitorV1 = null,
+/// The window's icon, which goes again at each new list of sizes and each
+/// new scale.
+icon: Icon = .{},
 
 /// A size in whole pixels.
 pub const Extent = struct {
@@ -156,6 +170,9 @@ pub fn create(connection: *Connection, options: zui.backend.WindowOptions) Alloc
     defer gpa.free(title);
     const app_id = if (options.app_id) |named| try gpa.dupeSentinel(u8, named, 0) else null;
     defer if (app_id) |owned| gpa.free(owned);
+    var icon: Icon = .{};
+    errdefer icon.deinit(gpa);
+    try icon.copy(gpa, options.icon);
 
     const wl_surface = try connection.compositor.?.createSurface();
     errdefer wl_surface.destroy();
@@ -194,6 +211,7 @@ pub fn create(connection: *Connection, options: zui.backend.WindowOptions) Alloc
         .viewport = viewport,
         .fractional_scale = fractional_scale,
         .exported = exported,
+        .icon = icon,
         .extent = .{
             .width = @max(1, std.math.lossyCast(u31, @round(options.size.w))),
             .height = @max(1, std.math.lossyCast(u31, @round(options.size.h))),
@@ -219,6 +237,8 @@ pub fn create(connection: *Connection, options: zui.backend.WindowOptions) Alloc
     if (fixed orelse options.max_size) |most| toplevel.setMaxSize(wholePixels(most.w), wholePixels(most.h));
     if (options.maximized) toplevel.setMaximized();
     if (options.fullscreen) toplevel.setFullscreen(null);
+    // The commit below carries it, before the window shows.
+    if (window.icon.kind != .none) window.icon.apply(connection, toplevel, 1) catch |err| connection.fail(err);
     if (decoration) |object| {
         listen(object, window, onDecoration);
         object.setMode(.server_side);
@@ -234,6 +254,8 @@ pub fn destroy(window: *Window) void {
     connection.forget(window);
     if (window.activation_token) |token| token.destroy();
     if (window.exported) |exported| exported.destroy();
+    if (window.idle_inhibitor) |inhibitor| inhibitor.destroy();
+    window.icon.deinit(connection.gpa);
     window.backdrop.deinit();
     window.identifier.deinit(connection.gpa);
     if (window.frame_callback) |callback| callback.destroy();
@@ -471,7 +493,37 @@ pub fn control(window: *Window, request: windowing.Request) Allocator.Error!void
         .move => if (seat.proxy) |proxy| toplevel.move(proxy, seat.serial),
         .resize => |edge| if (seat.proxy) |proxy| toplevel.resize(proxy, seat.serial, resizeEdge(edge)),
         .menu => |at| if (seat.proxy) |proxy| toplevel.showWindowMenu(proxy, seat.serial, wholePixels(at.x), wholePixels(at.y)),
+        .awake => |is_awake| try window.keepAwake(is_awake),
+        .bell => if (window.connection.system_bell) |bell| bell.ring(window.wl_surface),
+        .icon => |icon| try window.icon.set(window.connection, toplevel, icon, window.iconScale()),
     }
+}
+
+/// Whether the compositor keeps the screen awake for the window, which it
+/// does with an inhibitor of idle-inhibit. Where it cannot, the app asks
+/// the desktop portal, as `zui.backend.keepsAwake` says.
+pub fn keepsAwake(window: *const Window) bool {
+    return window.connection.idle_inhibit_manager != null;
+}
+
+/// Makes the inhibitor that keeps the screen awake while the window's
+/// surface shows, or destroys it, unless the window has or lacks one
+/// already: the holds of the app make one inhibitor however many they are.
+fn keepAwake(window: *Window, is_awake: bool) Allocator.Error!void {
+    const manager = window.connection.idle_inhibit_manager orelse return;
+    if (is_awake == (window.idle_inhibitor != null)) return;
+    if (is_awake) {
+        window.idle_inhibitor = try manager.createInhibitor(window.wl_surface);
+    } else {
+        window.idle_inhibitor.?.destroy();
+        window.idle_inhibitor = null;
+    }
+}
+
+/// The whole number of device pixels to a logical pixel, rounded up, at
+/// which a picture of the window's icon goes besides 1.
+fn iconScale(window: *const Window) u31 {
+    return @intCast((window.scale_120 + 119) / 120);
 }
 
 /// Asks xdg-activation for a token for the window, which the compositor
@@ -722,6 +774,7 @@ fn onFrame(window: *Window, event: wl.Callback.Event) void {
 fn setScale(window: *Window, scale_120: u32) void {
     if (scale_120 == window.scale_120) return;
     window.scale_120 = scale_120;
+    window.icon.rescale(window.connection, window.toplevel, window.iconScale()) catch |err| window.connection.fail(err);
     // The first configure reports the scale along with the size.
     if (window.is_configured) window.resized();
 }
@@ -756,6 +809,7 @@ test "Extent.scaled rounds half up" {
 }
 
 const display_test = @import("test.zig");
+const FakeCompositor = @import("FakeCompositor.zig");
 
 test "a scale that is not a whole number" {
     var platform = try display_test.connect();
@@ -1115,4 +1169,139 @@ test "a window's identifier for the desktop portal is the handle xdg-foreign exp
     onExported(window, .{ .handle = .{ .handle = "first" } });
     onExported(window, .{ .handle = .{ .handle = "8c1f5e2a-7b1d-4c55-9e43-0f6a2d9b7e10" } });
     try std.testing.expectEqualStrings("wayland:8c1f5e2a-7b1d-4c55-9e43-0f6a2d9b7e10", zui.desktop.windowIdentifier(window));
+}
+
+test "a window holds the screen awake with one inhibitor on its surface, which goes with the hold and with the window" {
+    var session: display_test.Session = undefined;
+    try session.start(.{ .idle_inhibit = true });
+    defer session.stop() catch |err| std.debug.panic("the fake compositor failed: {t}", .{err});
+    const window = try session.platform.openWindow(.{ .title = "awake", .size = .{ .w = 320, .h = 200 } });
+    try std.testing.expect(window.keepsAwake());
+
+    // The app asks once for its first hold, and a request the window has
+    // met asks the compositor nothing more.
+    try window.control(.{ .awake = true });
+    try window.control(.{ .awake = true });
+    const held = try session.logged();
+    defer std.testing.allocator.free(held);
+    try display_test.expectInOrder(held, &.{ "wl_registry.bind zwp_idle_inhibit_manager_v1 1", "zwp_idle_inhibit_manager_v1.create_inhibitor surface" });
+    try std.testing.expectEqual(1, display_test.countLines(held, "zwp_idle_inhibit_manager_v1.create_inhibitor"));
+
+    try window.control(.{ .awake = false });
+    try window.control(.{ .awake = false });
+    const released = try session.logged();
+    defer std.testing.allocator.free(released);
+    try std.testing.expectEqual(1, display_test.countLines(released[held.len..], "zwp_idle_inhibitor_v1.destroy"));
+    try std.testing.expectEqual(0, display_test.countLines(released[held.len..], "zwp_idle_inhibit_manager_v1.create_inhibitor"));
+
+    // Held when it closes, the window lets go of its inhibitor.
+    try window.control(.{ .awake = true });
+    session.platform.closeWindow(window);
+    const closed = try session.logged();
+    defer std.testing.allocator.free(closed);
+    try display_test.expectInOrder(closed[released.len..], &.{ "zwp_idle_inhibit_manager_v1.create_inhibitor surface", "zwp_idle_inhibitor_v1.destroy" });
+}
+
+test "a window rings the compositor's bell with its surface" {
+    var session: display_test.Session = undefined;
+    try session.start(.{ .system_bell = true });
+    defer session.stop() catch |err| std.debug.panic("the fake compositor failed: {t}", .{err});
+    const window = try session.platform.openWindow(.{ .title = "bell", .size = .{ .w = 320, .h = 200 } });
+    defer session.platform.closeWindow(window);
+    try window.control(.bell);
+    try window.control(.bell);
+    const log = try session.logged();
+    defer std.testing.allocator.free(log);
+    try display_test.expectInOrder(log, &.{ "wl_registry.bind xdg_system_bell_v1 1", "xdg_system_bell_v1.ring surface", "xdg_system_bell_v1.ring surface" });
+}
+
+test "a compositor with none of the three protocols: the window binds none, keeps nothing awake, and its hold, bell and icon send nothing" {
+    var session: display_test.Session = undefined;
+    try session.start(.{});
+    defer session.stop() catch |err| std.debug.panic("the fake compositor failed: {t}", .{err});
+    const window = try session.platform.openWindow(.{ .title = "plain", .size = .{ .w = 320, .h = 200 }, .icon = .{ .name = "media-playback-start" } });
+    defer session.platform.closeWindow(window);
+    // The app holds the screen awake through the desktop instead.
+    try std.testing.expect(!window.keepsAwake());
+    try window.control(.{ .awake = true });
+    try window.control(.bell);
+    const pixels: [4 * 4 * 4]u8 = @splat(0xff);
+    try window.control(.{ .icon = .{ .picture = .{ .width = 4, .height = 4, .pixels = &pixels } } });
+    try window.control(.{ .icon = null });
+    try window.control(.{ .awake = false });
+    const log = try session.logged();
+    defer std.testing.allocator.free(log);
+    for ([_][]const u8{ "wl_registry.bind zwp_idle_inhibit_manager_v1", "wl_registry.bind xdg_system_bell_v1", "wl_registry.bind xdg_toplevel_icon_manager_v1", "wl_registry.bind wl_shm", "zwp_idle_inhibit", "xdg_system_bell", "xdg_toplevel_icon" }) |start| {
+        try display_test.expectNoLine(log, start);
+    }
+}
+
+/// The frame of a window with no GPU and no font, on the platform of this
+/// directory, for a test of what an app's frames ask of the compositor.
+const PlainBackend = struct {
+    pub const Platform = @import("Platform.zig");
+    pub const Renderer = zui.testing.Backend.Renderer;
+    pub const Text = zui.testing.Backend.Text;
+};
+
+/// A root view that shows one video.
+const Screen = struct {
+    pub const Props = struct { player: *zui.video.Player };
+
+    pub fn render(_: *Screen, ui: *zui.Ui, props: Props) !void {
+        ui.video(props.player, .{}, .{});
+    }
+};
+
+/// Turns the loop of `app` until the fake has logged `count` lines that
+/// start with `start`, and fails when five seconds pass first.
+fn pollUntil(app: anytype, fake: *FakeCompositor, start: []const u8, count: usize) !void {
+    const io = std.testing.io;
+    const deadline = Io.Clock.awake.now(io).addDuration(.fromSeconds(5));
+    while (true) {
+        const log = try fake.logged(std.testing.allocator);
+        defer std.testing.allocator.free(log);
+        if (display_test.countLines(log, start) >= count) return;
+        if (Io.Clock.awake.now(io).compare(.gt, deadline)) {
+            std.debug.print("no {d} lines \"{s}\" in:\n{s}", .{ count, start, log });
+            return error.TestExpectedLine;
+        }
+        try app.poll(display_test.milliseconds(20));
+    }
+}
+
+test "a video that plays holds an inhibitor through its window's app, and one that pauses lets it go, with nothing for the program to call" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const player = try zui.video.Player.createMade(gpa, io, .{ .width = 20, .height = 10, .count = 500 });
+    defer player.destroy();
+    var session: display_test.Session = undefined;
+    try session.serve(.{ .idle_inhibit = true, .answers_frames = true });
+    const App = zui.App(PlainBackend);
+    var app = App.init(gpa, io, .{ .app_id = "dev.zui.test", .display = session.display }) catch |err| {
+        session.cancel();
+        return err;
+    };
+    defer {
+        app.deinit();
+        session.end() catch |err| std.debug.panic("the fake compositor failed: {t}", .{err});
+    }
+    _ = try app.openWindow(Screen, .{ .player = player }, .{ .size = .{ .w = 100, .h = 60 } });
+
+    // The window draws the video, paused: the commit that opens it, and the
+    // one of the frame's request, which the fake answers. Turns of the loop
+    // after it make no inhibitor.
+    try pollUntil(&app, &session.fake, "wl_surface.commit", 2);
+    for (0..5) |_| try app.poll(display_test.milliseconds(20));
+    const paused = try session.fake.logged(gpa);
+    defer gpa.free(paused);
+    try display_test.expectNoLine(paused, "zwp_idle_inhibit_manager_v1.create_inhibitor");
+
+    player.play();
+    try pollUntil(&app, &session.fake, "zwp_idle_inhibit_manager_v1.create_inhibitor surface", 1);
+    player.pause();
+    try pollUntil(&app, &session.fake, "zwp_idle_inhibitor_v1.destroy", 1);
+    const log = try session.fake.logged(gpa);
+    defer gpa.free(log);
+    try std.testing.expectEqual(1, display_test.countLines(log, "zwp_idle_inhibit_manager_v1.create_inhibitor"));
 }

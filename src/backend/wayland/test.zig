@@ -12,6 +12,7 @@ const testing = std.testing;
 const zui = @import("zui");
 const input = zui.input;
 
+const FakeCompositor = @import("FakeCompositor.zig");
 const Platform = @import("Platform.zig");
 const Window = Platform.Window;
 
@@ -73,6 +74,109 @@ pub fn showFocused(platform: *Platform, window: *Window) !void {
 /// the platform has heard what it answered.
 pub fn roundtrip(platform: *Platform) !void {
     if (platform.connection.display.roundtrip() != .SUCCESS) return error.ConnectionLost;
+}
+
+/// A platform connected to a fake compositor that serves it from a task of
+/// its own, for a test of what a window asks of a compositor.
+pub const Session = struct {
+    tmp: testing.TmpDir,
+    fake: FakeCompositor,
+    serving: Io.Future(FakeCompositor.ServeError!void),
+    platform: Platform,
+    /// The path of the fake's socket, which `testing.allocator` owns.
+    display: []u8,
+
+    /// Serves a fake compositor that offers `offers`, and connects the
+    /// platform to it.
+    pub fn start(session: *Session, offers: FakeCompositor.Offers) !void {
+        try session.serve(offers);
+        session.platform = Platform.init(testing.allocator, testing.io, .{ .app_id = "dev.zui.test", .display = session.display }) catch |err| {
+            session.cancel();
+            return err;
+        };
+    }
+
+    /// Serves a fake compositor that offers `offers` at `display`, for a
+    /// platform that the test connects itself, as an app does. `end` or
+    /// `cancel` ends it.
+    pub fn serve(session: *Session, offers: FakeCompositor.Offers) !void {
+        const io = testing.io;
+        session.tmp = testing.tmpDir(.{});
+        errdefer session.tmp.cleanup();
+        var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+        const dir = buffer[0..try session.tmp.dir.realPath(io, &buffer)];
+        session.display = try std.Io.Dir.path.join(testing.allocator, &.{ dir, "wayland" });
+        errdefer testing.allocator.free(session.display);
+        session.fake = try .listen(testing.allocator, io, session.display, offers);
+        errdefer session.fake.deinit();
+        session.serving = try io.concurrent(FakeCompositor.serve, .{&session.fake});
+    }
+
+    /// Disconnects, which ends the fake's task, and returns its error.
+    pub fn stop(session: *Session) !void {
+        session.platform.deinit();
+        return session.end();
+    }
+
+    /// Waits for the fake's task, which ends when its client disconnects,
+    /// frees the fake, and returns the task's error.
+    pub fn end(session: *Session) !void {
+        defer session.free();
+        return session.serving.await(testing.io);
+    }
+
+    /// Ends a fake that no client reached.
+    pub fn cancel(session: *Session) void {
+        _ = session.serving.cancel(testing.io) catch {};
+        session.free();
+    }
+
+    fn free(session: *Session) void {
+        session.fake.deinit();
+        testing.allocator.free(session.display);
+        session.tmp.cleanup();
+    }
+
+    /// The lines the fake logged, after a round trip that sees every
+    /// request sent so far handled. `testing.allocator` owns them.
+    pub fn logged(session: *Session) ![]u8 {
+        try roundtrip(&session.platform);
+        return session.fake.logged(testing.allocator);
+    }
+};
+
+/// Fails unless each of `lines` is a line of `log`, in this order.
+pub fn expectInOrder(log: []const u8, lines: []const []const u8) !void {
+    var rest = log;
+    for (lines) |line| {
+        var it = std.mem.splitScalar(u8, rest, '\n');
+        while (it.next()) |each| {
+            if (std.mem.eql(u8, each, line)) break;
+        } else {
+            std.debug.print("no line \"{s}\" in order in:\n{s}", .{ line, log });
+            return error.TestExpectedLine;
+        }
+        rest = it.rest();
+    }
+}
+
+/// How many lines of `log` start with `prefix`.
+pub fn countLines(log: []const u8, prefix: []const u8) usize {
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, log, '\n');
+    while (it.next()) |each| count += @intFromBool(std.mem.startsWith(u8, each, prefix));
+    return count;
+}
+
+/// Fails if a line of `log` starts with `prefix`.
+pub fn expectNoLine(log: []const u8, prefix: []const u8) !void {
+    var it = std.mem.splitScalar(u8, log, '\n');
+    while (it.next()) |each| {
+        if (std.mem.startsWith(u8, each, prefix)) {
+            std.debug.print("a line \"{s}\" in:\n{s}", .{ each, log });
+            return error.TestUnexpectedLine;
+        }
+    }
 }
 
 /// Text of `len` bytes that repeats the alphabet, a newline every 64 bytes.

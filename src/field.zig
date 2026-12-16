@@ -1601,7 +1601,7 @@ fn placeArea(core: *Core, system: anytype, key: Tape.Key, state: *State, area: *
     const rule: wrap.Cut = if (is_whole) .{ .wrap = false } else .{
         .wrap = shaped.wrap.isWrapping(),
         .max_rows = shaped.max_lines orelse wrap.Cut.unlimited,
-        .ellipsis = shaped.overflow == .ellipsis and line.ellipsis_width != null,
+        .ellipsis = if (line.ellipsis_width != null) text_element.placeOf(shaped.overflow) else .none,
     };
     line.cut(if (rule.isWidthBound()) block.w * scale else null, rule);
     state.is_rtl = line.isRightToLeft();
@@ -1789,6 +1789,7 @@ fn placeGlyphs(gpa: Allocator, area: *Area, line: *const LineCache.Line, row: wr
     const glyphs = line.glyphs[row.first..row.end];
     try area.glyphs.resize(gpa, glyphs.len);
     @memcpy(area.glyphs.items, glyphs);
+    if (row.keepsEnd()) return placeElided(gpa, area, line, row, start);
     if (line.levels.len == 0) {
         for (area.glyphs.items) |*glyph| {
             glyph.x -= row.x;
@@ -1803,6 +1804,31 @@ fn placeGlyphs(gpa: Allocator, area: *Area, line: *const LineCache.Line, row: wr
     for (area.glyphs.items, area.xs.items) |*glyph, x| {
         glyph.x = x;
         glyph.cluster -|= start;
+    }
+}
+
+/// `placeGlyphs` for a row that shows an ellipsis at its start or in its
+/// middle: the glyphs it shows where paint draws them, and those it
+/// leaves out where the ellipsis stands, the first as wide as it and the
+/// rest after it, so that a caret in the text it hides stands beside the
+/// ellipsis. Out of line, as few fields leave out the start of a row.
+noinline fn placeElided(gpa: Allocator, area: *Area, line: *const LineCache.Line, row: wrap.Row, start: u32) Allocator.Error!void {
+    const len = row.end - row.first;
+    try area.levels.resize(gpa, len);
+    try area.xs.resize(gpa, len);
+    try area.advances.resize(gpa, len);
+    const ellipsis_width = line.ellipsis_width orelse 0;
+    const ellipsis_x = line.placeElided(row, ellipsis_width, area.levels.items, area.xs.items, area.advances.items);
+    const head = row.headEnd() - row.first;
+    const tail = row.tailStart() - row.first;
+    for (area.glyphs.items, area.xs.items, 0..) |*glyph, x, index| {
+        glyph.cluster -|= start;
+        if (index < head or index >= tail) {
+            glyph.x = x;
+            continue;
+        }
+        glyph.x = if (index == head) ellipsis_x else ellipsis_x + ellipsis_width;
+        glyph.advance = if (index == head) ellipsis_width else 0;
     }
 }
 

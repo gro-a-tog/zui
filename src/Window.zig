@@ -429,6 +429,7 @@ pub fn deinit(core: *Self) void {
     core.accessible.deinit(gpa);
     core.picked.deinit(gpa);
     core.exchange.deinit(gpa);
+    core.shell.deinit(gpa);
     if (stale_views.is_compiled) core.stale_check.deinit(gpa);
     if (comptime Runs.is_hooked) core.runs.deinit(gpa);
     core.* = undefined;
@@ -2548,6 +2549,7 @@ pub fn Window(comptime Backend: type) type {
             if (window.core.scene.videos.entries.items.len != 0) {
                 @branchHint(.unlikely);
                 window.core.scene.videos.step(&window.core.scene, window.core.now);
+                windowing.followVideos(&window.core);
             }
         }
 

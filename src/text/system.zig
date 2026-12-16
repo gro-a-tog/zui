@@ -932,8 +932,12 @@ pub fn System(comptime Stack: type) type {
                 var count: u32 = 0;
                 for (cached.rowSlice(), 0..) |row, row_index| {
                     const baseline = cached.rowBaseline(row_index) + at.y;
+                    if (row.keepsEnd()) {
+                        count = try system.appendElided(gpa, cached, row, ellipsis, at.x, baseline, scale, target, count) orelse continue :attempt;
+                        continue;
+                    }
                     if (cached.levels.len != 0) {
-                        const placed = try system.placeRow(gpa, cached, row, if (row.ellipsis) ellipsis.width else if (row.hyphen) hyphen.width else 0);
+                        const placed = try system.placeRow(gpa, cached, row, if (row.ellipsis != .none) ellipsis.width else if (row.hyphen) hyphen.width else 0);
                         for (cached.glyphs[row.first..row.end], placed) |shaped, x| {
                             const record = try system.glyphRecord(gpa, cached.key.size, shaped, x + at.x, baseline, scale, target);
                             if (system.atlas.generation != generation) continue :attempt;
@@ -946,7 +950,7 @@ pub fn System(comptime Stack: type) type {
                         cached.records[count] = record orelse continue;
                         count += 1;
                     }
-                    const mark: *const wrap.Ellipsis = if (row.ellipsis) ellipsis else if (row.hyphen) hyphen else continue;
+                    const mark: *const wrap.Ellipsis = if (row.ellipsis != .none) ellipsis else if (row.hyphen) hyphen else continue;
                     const start = cached.rowOffset(row) + if (cached.isRightToLeft()) 0 else row.width - mark.width;
                     for (mark.slice()) |shaped| {
                         const record = try system.glyphRecord(gpa, cached.key.size, shaped, start + shaped.x + at.x, baseline, scale, target);
@@ -962,6 +966,51 @@ pub fn System(comptime Stack: type) type {
                 return;
             }
             return error.AtlasFull;
+        }
+
+        /// Puts in the records of `cached` from `count` on those of `row`,
+        /// which shows `ellipsis` at its start or in its middle, as
+        /// `makeRecords` puts those of every other row, with the glyphs it
+        /// keeps where `LineCache.Line.placeElided` puts them. Returns the
+        /// count after them, or null when the atlas started over on the
+        /// way. Out of line, as few rows leave out their start.
+        noinline fn appendElided(
+            system: *Self,
+            gpa: Allocator,
+            cached: *LineCache.Line,
+            row: wrap.Row,
+            ellipsis: *const wrap.Ellipsis,
+            left: f32,
+            baseline: f32,
+            scale: f32,
+            target: *scene.Scene,
+            count: u32,
+        ) !?u32 {
+            const generation = system.atlas.generation;
+            const len = row.end - row.first;
+            try system.row_levels.resize(gpa, len);
+            try system.row_xs.resize(gpa, len);
+            try system.row_advances.resize(gpa, len);
+            const xs = system.row_xs.items;
+            const ellipsis_x = cached.placeElided(row, ellipsis.width, system.row_levels.items, xs, system.row_advances.items);
+            var next = count;
+            const head = row.headEnd() - row.first;
+            const tail = row.tailStart() - row.first;
+            for ([_][]const f32{ xs[0..head], xs[tail..] }, [_]u32{ row.first, row.first + tail }) |part, first| {
+                for (cached.glyphs[first..][0..part.len], part) |shaped, x| {
+                    const record = try system.glyphRecord(gpa, cached.key.size, shaped, x + left, baseline, scale, target);
+                    if (system.atlas.generation != generation) return null;
+                    cached.records[next] = record orelse continue;
+                    next += 1;
+                }
+            }
+            for (ellipsis.slice()) |shaped| {
+                const record = try system.glyphRecord(gpa, cached.key.size, shaped, ellipsis_x + shaped.x + left, baseline, scale, target);
+                if (system.atlas.generation != generation) return null;
+                cached.records[next] = record orelse continue;
+                next += 1;
+            }
+            return next;
         }
 
         /// The glyphs of a line that has levels, each moved to where it stands
@@ -1374,6 +1423,52 @@ test "a paragraph that reads right to left wraps on its logical text, and each r
     const uneven = try system.line(gpa, .none, "\u{5d0}\u{5d1}\u{5d2} \u{5d3}", .{}, 16, null, rtl);
     try system.emit(gpa, uneven, .{ .color = red, .width = 32 }, &target, &out);
     try expectLefts(&.{ 16, 8, 0, 16 }, out.items);
+}
+
+test "an ellipsis at the start or in the middle stands where the row reads it, in either direction" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+    const start: wrap.Cut = .{ .wrap = false, .ellipsis = .start };
+    const middle: wrap.Cut = .{ .wrap = false, .ellipsis = .middle };
+
+    // Ten letters 8 wide in 56. The glyphs come first, in the order of the
+    // text, and then the ellipsis: "…efghij", and "abc…hij".
+    const latin = try system.line(gpa, .none, "abcdefghij", .{}, 16, null, .{});
+    try system.shapeEllipsis(gpa, latin);
+    try std.testing.expectEqual(geometry.Size{ .w = 56, .h = 16 }, system.measure(latin, 56, start));
+    try system.emit(gpa, latin, .{ .color = red, .width = 56, .cut = start }, &target, &out);
+    try expectLefts(&.{ 8, 16, 24, 32, 40, 48, 0 }, out.items);
+    out.clearRetainingCapacity();
+    try system.emit(gpa, latin, .{ .color = red, .width = 56, .cut = middle }, &target, &out);
+    try expectLefts(&.{ 0, 8, 16, 32, 40, 48, 24 }, out.items);
+
+    // Six Hebrew letters in 40. The start of a row that reads right to
+    // left is at its right, so the end it keeps stands at the left with
+    // the ellipsis right of it, and in the middle the start it keeps
+    // stands right of the ellipsis.
+    const hebrew = try system.line(gpa, .none, "\u{5d0}\u{5d1}\u{5d2}\u{5d3}\u{5d4}\u{5d5}", .{}, 16, null, rtl);
+    try system.shapeEllipsis(gpa, hebrew);
+    out.clearRetainingCapacity();
+    try system.emit(gpa, hebrew, .{ .color = red, .width = 40, .cut = start }, &target, &out);
+    try expectLefts(&.{ 24, 16, 8, 0, 32 }, out.items);
+    out.clearRetainingCapacity();
+    try system.emit(gpa, hebrew, .{ .color = red, .width = 40, .cut = middle }, &target, &out);
+    try expectLefts(&.{ 32, 24, 8, 0, 16 }, out.items);
+    // At its end, as before, the ellipsis stands at the left.
+    out.clearRetainingCapacity();
+    try system.emit(gpa, hebrew, .{ .color = red, .width = 40, .cut = .{ .wrap = false, .ellipsis = .end } }, &target, &out);
+    try expectLefts(&.{ 32, 24, 16, 8, 0 }, out.items);
+    // In 44 the row keeps as much and is 40 wide. It ends at the right of
+    // the 44, and the 4 it leaves stand at its left, after its end.
+    try std.testing.expectEqual(geometry.Size{ .w = 44, .h = 16 }, system.measure(hebrew, 44, start));
+    out.clearRetainingCapacity();
+    try system.emit(gpa, hebrew, .{ .color = red, .width = 44, .cut = start }, &target, &out);
+    try expectLefts(&.{ 28, 20, 12, 4, 36 }, out.items);
 }
 
 test "a number in right-to-left text keeps its digits in order" {
@@ -1858,7 +1953,7 @@ test "an ellipsis is shaped once for each font and size, and is three dots where
     try std.testing.expectEqual(4, system.stack.inner.shape_calls);
 
     // Three dots of 8 leave room for "aaa" in 48.
-    const cut: wrap.Cut = .{ .wrap = false, .ellipsis = true };
+    const cut: wrap.Cut = .{ .wrap = false, .ellipsis = .end };
     try std.testing.expectEqual(geometry.Size{ .w = 48, .h = 16 }, system.measure(ref, 48, cut));
     try system.emit(gpa, ref, .{ .color = red, .width = 48, .cut = cut }, &target, &out);
     try expectRects(&.{
@@ -1883,7 +1978,7 @@ test "one line cut two ways at one width gives each cut its own rows" {
 
     const ref = try system.line(gpa, .none, "aaaa bbbb", .{}, 16, null, .{});
     try system.shapeEllipsis(gpa, ref);
-    const ellipsis: wrap.Cut = .{ .wrap = false, .ellipsis = true };
+    const ellipsis: wrap.Cut = .{ .wrap = false, .ellipsis = .end };
     try std.testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, system.measure(ref, 48, ellipsis));
     try std.testing.expectEqual(geometry.Size{ .w = 32, .h = 32 }, system.measure(ref, 48, .{}));
     try std.testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, system.measure(ref, 48, ellipsis));

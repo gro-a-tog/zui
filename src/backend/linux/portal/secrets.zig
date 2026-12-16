@@ -254,7 +254,7 @@ pub const Client = struct {
             .store => |*secret| client.store(caller, secret),
             .lookup => |attributes| client.lookup(caller, attributes),
             .delete => |attributes| client.delete(caller, attributes),
-            .file, .link, .quit, .claim, .notify, .withdraw => unreachable,
+            .file, .link, .quit, .claim, .notify, .withdraw, .awake => unreachable,
         };
     }
 

@@ -156,17 +156,37 @@ pub const Justify = enum(u2) {
     inter_character,
 };
 
-/// css-overflow-3's `text-overflow`.
-pub const Overflow = enum(u2) {
+/// css-overflow-4's `text-overflow`: one value for a line's end edge, or
+/// two for its line-left and line-right edges (§4.1), of which a pair
+/// whose two differ keeps its own value here, and a pair of two alike is
+/// the one.
+pub const Overflow = enum(u3) {
     /// As the text declares: `style.Text.overflow`.
     unset,
     clip,
     ellipsis,
+    /// `ellipsis clip`: an ellipsis at the left edge.
+    ellipsis_left,
+    /// `clip ellipsis`: an ellipsis at the right edge.
+    ellipsis_right,
+
+    /// The value at the end edge of a line that reads right to left where
+    /// `is_right_to_left`, which is the edge content that does not fit
+    /// passes, since css-text-3 §7.1 aligns it to the start, and which no
+    /// value of two names: its left where it reads right to left, and its
+    /// right otherwise. Each value of one is its own.
+    pub fn atEnd(overflow: Overflow, is_right_to_left: bool) Overflow {
+        return switch (overflow) {
+            .unset, .clip, .ellipsis => overflow,
+            .ellipsis_left => if (is_right_to_left) .ellipsis else .clip,
+            .ellipsis_right => if (is_right_to_left) .clip else .ellipsis,
+        };
+    }
 };
 
 /// css-overflow-4's `line-clamp`: the most lines a block shows, and
 /// whether the last one shown ends in an ellipsis.
-pub const Clamp = bitpack struct(u24) {
+pub const Clamp = bitpack struct(u23) {
     /// The most lines, when `is_set` and above 0. Zero with `is_set` is
     /// `none`.
     lines: u16 = 0,
@@ -180,7 +200,7 @@ pub const Clamp = bitpack struct(u24) {
     /// declaration over an element's own fields. A normal one ranks under
     /// them.
     is_important: bool = false,
-    _: u5 = 0,
+    _: u4 = 0,
 
     pub const unset: Clamp = .{};
     pub const none: Clamp = .{ .is_set = true };
@@ -313,9 +333,10 @@ pub const Wrapping = bitpack struct(u64) {
     }
 
     /// Whether a row may end in an ellipsis: one that does not fit, or the
-    /// last one a clamp shows.
+    /// last one a clamp shows. An ellipsis at an edge of two values counts,
+    /// whichever edge the line ends at.
     pub fn hasEllipsis(wrapping: Wrapping) bool {
-        return wrapping.overflow == .ellipsis or wrapping.clamp.has_ellipsis;
+        return (wrapping.overflow != .unset and wrapping.overflow != .clip) or wrapping.clamp.has_ellipsis;
     }
 };
 
@@ -339,6 +360,19 @@ test Wrapping {
     try std.testing.expect(!(Wrapping{ .collapse = .collapse, .mode = .nowrap }).keepsSpaces());
     try std.testing.expect(!Wrapping.initial.keepsSpaces());
     try std.testing.expect(!Wrapping.none.keepsSpaces());
+}
+
+test "a line takes the value of two at its end edge" {
+    // The end edge of a line that reads left to right is its right.
+    try std.testing.expectEqual(Overflow.clip, Overflow.ellipsis_left.atEnd(false));
+    try std.testing.expectEqual(Overflow.ellipsis, Overflow.ellipsis_right.atEnd(false));
+    // And of one that reads right to left its left.
+    try std.testing.expectEqual(Overflow.ellipsis, Overflow.ellipsis_left.atEnd(true));
+    try std.testing.expectEqual(Overflow.clip, Overflow.ellipsis_right.atEnd(true));
+    // A value of one is the end edge's in either direction.
+    for ([_]bool{ false, true }) |is_right_to_left| {
+        for ([_]Overflow{ .unset, .clip, .ellipsis }) |one| try std.testing.expectEqual(one, one.atEnd(is_right_to_left));
+    }
 }
 
 test "a text's own wrap ranks over a normal mode and under an important one" {

@@ -430,6 +430,11 @@ pub const Request = union(enum) {
     store: Secret,
     lookup: []const Secret.Attribute,
     delete: []const Secret.Attribute,
+    /// To keep the session from going idle, which blanks the screen, while
+    /// the window that asks is open, true, or to let it go idle again,
+    /// false. A window's owner asks it for `windowing.holdAwake` where the
+    /// platform cannot keep the screen awake itself. Nothing answers.
+    awake: bool,
 
     /// A copy of `request` whose strings and lists `arena` holds. `secret`
     /// is set to the copy of a secret's bytes, which the caller wipes
@@ -438,6 +443,7 @@ pub const Request = union(enum) {
         secret.* = &.{};
         switch (request) {
             .quit => return .quit,
+            .awake => |is_awake| return .{ .awake = is_awake },
             .link => |uri| return .{ .link = try arena.dupe(u8, uri) },
             .withdraw => |id| return .{ .withdraw = try arena.dupe(u8, id) },
             .claim => |launch| {
@@ -849,7 +855,7 @@ pub fn Of(comptime Backend: type) type {
 /// launch's arguments stands under.
 pub fn fail(gpa: Allocator, asked: *const Asked, working_directory: []const u8, err: ServiceError) Allocator.Error!?Event {
     return switch (asked.request) {
-        .file, .link, .quit, .withdraw => null,
+        .file, .link, .quit, .withdraw, .awake => null,
         .claim => |launch| .{ .activate = try .init(gpa, launch.arguments, working_directory, "", err) },
         .notify => |notification| .{ .notification_failed = .{ .id = try gpa.dupe(u8, notification.id), .err = err } },
         .store, .lookup, .delete => .{ .secret = .{ .id = asked.id, .result = .{ .failed = err } } },
