@@ -3417,6 +3417,11 @@ const Rooms = struct {
 
         pub fn render(_: *List, ui: *Ui, props: List.Props) !void {
             const log = props.log;
+            // The field is not the view's root, which a node that named
+            // the wrong element would hit.
+            const column = ui.open(.{});
+            defer ui.close(column);
+            ui.write("Rooms", .{});
             const result = ui.textField(.named("filter"), &log.filter_model, .{ .text = &log.filter, .gpa = log.gpa, .width = .{ .fixed = 200 } });
             if (log.wants == .filter) ui.runNextFrame(.named("focus"));
             if (ui.isDue(.named("focus"))) {
@@ -3431,6 +3436,9 @@ const Rooms = struct {
 
         pub fn render(_: *Room, ui: *Ui, props: Room.Props) !void {
             const log = props.log;
+            const column = ui.open(.{});
+            defer ui.close(column);
+            ui.write("Room", .{});
             const result = ui.textArea(.named("composer"), &log.draft_model, .{ .text = &log.draft, .gpa = log.gpa, .width = .{ .fixed = 200 } });
             if (log.wants == .composer) ui.runNextFrame(.named("focus"));
             if (ui.isDue(.named("focus"))) {
