@@ -4,8 +4,9 @@
 //! from `org.freedesktop.portal.Settings` with `ReadAll` and follows
 //! `SettingChanged`, shows a dialog with `FileChooser.OpenFile` or
 //! `SaveFile`, opens a link with `OpenURI.OpenURI`, and hears how a dialog
-//! ended in `Request.Response`. `settings.zig` and `requests.zig` say what
-//! each carries.
+//! ended in `Request.Response`. It keeps the session from going idle for a
+//! window with `Inhibit.Inhibit`, until `Request.Close` on its request.
+//! `settings.zig` and `requests.zig` say what each carries.
 //!
 //! One task does every D-Bus call, so a frame never waits on the bus, as
 //! the screen reader's context in `../atspi/Context.zig` does, and it is
@@ -266,7 +267,7 @@ pub const Window = struct {
     inner: *Inner,
 
     /// Stops keeping the window. The task closes the dialogs it asked for
-    /// that are still open.
+    /// that are still open, and ends its inhibition.
     pub fn close(window: *Window) void {
         const inner = window.inner;
         const shared = inner.shared;
@@ -481,8 +482,10 @@ fn serve(shared: *Shared) !void {
         log.debug("no session bus is named, so the desktop's settings and dialogs are not reached", .{});
         return;
     };
-    // A machine with no session bus is no fault of the program's.
-    const session = Connection.connect(gpa, shared.io, address) catch |err| switch (err) {
+    // A machine with no session bus is no fault of the program's. The
+    // bus passes file descriptors, as a notification's picture goes to a
+    // portal of version 2.
+    const session = Connection.connectOptions(gpa, shared.io, address, .{ .is_passing_fds = true }) catch |err| switch (err) {
         error.Canceled => return error.Canceled,
         else => {
             log.debug("cannot reach the session bus, so the desktop's settings and dialogs are not reached: {t}", .{err});
@@ -571,6 +574,9 @@ const Serving = struct {
     application_path: ?[]u8 = null,
     /// The notifications whose calls the portal has not answered.
     notified: std.ArrayList(Notified) = .empty,
+    /// The portal's version of `org.freedesktop.portal.Notification`, once
+    /// read, which says the form a picture goes in.
+    notification_version: ?u32 = null,
     /// Whether the bus routes `ActionInvoked` and a prompt's `Completed`
     /// to this connection, which the first notification and the first
     /// prompt ask for.
@@ -582,12 +588,28 @@ const Serving = struct {
     /// The requests about a secret that wait for a person to answer the
     /// service's prompt.
     prompted: std.ArrayList(Prompted) = .empty,
+    /// The inhibitions that keep the session from going idle, one for each
+    /// window that holds the screen awake.
+    inhibits: std.ArrayList(Inhibit) = .empty,
+
+    /// An inhibition of a window, which holds until `Close` on its path.
+    const Inhibit = struct {
+        window: u32,
+        /// The serial of its call, until its reply arrives.
+        serial: ?u32,
+        /// The path of its request, allocated.
+        path: []u8,
+    };
 
     /// A notification on its way to the portal.
     const Notified = struct {
         serial: u32,
         /// Its id, allocated.
         id: []u8,
+        /// The request, kept while a picture goes with it, so that it can
+        /// go again with the theme icon when the portal refuses the
+        /// picture.
+        outgoing: ?Outgoing = null,
     };
 
     /// A request about a secret that waits for a prompt.
@@ -672,8 +694,14 @@ const Serving = struct {
             prompted.outgoing.deinit();
         }
         serving.prompted.deinit(gpa);
-        for (serving.notified.items) |notified| gpa.free(notified.id);
+        for (serving.notified.items) |*notified| {
+            gpa.free(notified.id);
+            if (notified.outgoing) |*kept| kept.deinit();
+        }
         serving.notified.deinit(gpa);
+        // The portal ends what the connection inhibited when it closes.
+        for (serving.inhibits.items) |held| gpa.free(held.path);
+        serving.inhibits.deinit(gpa);
         if (serving.application_path) |path| gpa.free(path);
         serving.secrets.deinit();
         serving.session.deinit();
@@ -805,12 +833,24 @@ const Serving = struct {
 
     fn onReply(serving: *Serving, message: *const Message) MessageError!void {
         const serial = message.reply_serial.?;
+        if (try serving.onInhibited(message)) return;
         for (serving.notified.items, 0..) |notified, i| {
             if (notified.serial != serial) continue;
-            _ = serving.notified.orderedRemove(i);
-            if (requests.errorOf(message)) |err| {
-                serving.shared.tell(.{ .notification_failed = .{ .id = notified.id, .err = err } });
-            } else serving.shared.gpa.free(notified.id);
+            var ended = serving.notified.orderedRemove(i);
+            defer if (ended.outgoing) |*kept| kept.deinit();
+            const err = requests.errorOf(message) orelse return serving.shared.gpa.free(ended.id);
+            if (ended.outgoing) |*kept| if (err == error.Refused) {
+                // A portal that refuses the picture shows the theme icon,
+                // or none.
+                log.info("the portal refused the picture of notification '{s}': {s}", .{ ended.id, message.error_name orelse "" });
+                const again = try notifications.writeAdd(&serving.session, &kept.asked.request.notify, .{
+                    .version = serving.notification_version orelse 1,
+                });
+                try serving.session.send();
+                serving.notified.appendAssumeCapacity(.{ .serial = again, .id = ended.id });
+                return;
+            };
+            serving.shared.tell(.{ .notification_failed = .{ .id = ended.id, .err = err } });
             return;
         }
         if (serial == serving.read_serial) {
@@ -869,6 +909,62 @@ const Serving = struct {
         serving.end(index, answer);
     }
 
+    /// Takes the reply to a call of `Inhibit`, and returns whether `message`
+    /// was one. A portal that refused keeps nothing awake for the window,
+    /// and a portal older than 0.9 names the path of its request.
+    fn onInhibited(serving: *Serving, message: *const Message) MessageError!bool {
+        const gpa = serving.shared.gpa;
+        const index = for (serving.inhibits.items, 0..) |held, i| {
+            if (held.serial == message.reply_serial.?) break i;
+        } else return false;
+        const held = &serving.inhibits.items[index];
+        held.serial = null;
+        if (message.kind == .@"error") {
+            log.info("the portal keeps nothing awake: {s}", .{message.error_name.?});
+            gpa.free(held.path);
+            _ = serving.inhibits.orderedRemove(index);
+            return true;
+        }
+        if (!std.mem.eql(u8, message.signature, "o")) return true;
+        var body = message.decoder();
+        const handle = try body.readObjectPath();
+        if (std.mem.eql(u8, handle, held.path)) return true;
+        const path = try gpa.dupe(u8, handle);
+        gpa.free(held.path);
+        held.path = path;
+        return true;
+    }
+
+    /// Keeps the session from going idle for window `window`, which
+    /// `parent` identifies, with `is_awake`, or lets it go idle again. A
+    /// window holds one inhibition at most.
+    fn holdAwake(serving: *Serving, window: u32, parent: []const u8, is_awake: bool) !void {
+        const gpa = serving.shared.gpa;
+        const session = &serving.session;
+        const held = for (serving.inhibits.items, 0..) |held, i| {
+            if (held.window == window) break i;
+        } else null;
+        if (!is_awake) {
+            const index = held orelse return;
+            const gone = serving.inhibits.orderedRemove(index);
+            defer gpa.free(gone.path);
+            try requests.writeClose(session, gone.path);
+            try session.send();
+            return;
+        }
+        if (held != null) return;
+        var token_buffer: [requests.max_token_len]u8 = undefined;
+        const token = requests.tokenOf(&token_buffer, serving.next_token);
+        serving.next_token +%= 1;
+        var path_buffer: [requests.max_path_len]u8 = undefined;
+        const path = try gpa.dupe(u8, requests.requestPath(&path_buffer, session.uniqueName(), token));
+        errdefer gpa.free(path);
+        try serving.inhibits.ensureUnusedCapacity(gpa, 1);
+        const serial = try requests.writeInhibit(session, parent, token);
+        try session.send();
+        serving.inhibits.appendAssumeCapacity(.{ .window = window, .serial = serial, .path = path });
+    }
+
     /// Ends the call at `index` with `answer`, which a dialog hands to its
     /// window.
     fn end(serving: *Serving, index: usize, answer: desktop.Answer) void {
@@ -917,6 +1013,10 @@ const Serving = struct {
                 continue;
             }
             if (std.mem.findScalar(u32, serving.closed.items, outgoing.window) != null) continue;
+            if (outgoing.asked.request == .awake) {
+                try serving.holdAwake(outgoing.window, outgoing.parent, outgoing.asked.request.awake);
+                continue;
+            }
             var token_buffer: [requests.max_token_len]u8 = undefined;
             const token = requests.tokenOf(&token_buffer, serving.next_token);
             serving.next_token +%= 1;
@@ -944,19 +1044,13 @@ const Serving = struct {
                 continue;
             }
             if (pending.is_dialog) {
-                _ = try session.begin(.{
-                    .kind = .method_call,
-                    .flags = .{ .no_reply_expected = true },
-                    .serial = undefined,
-                    .destination = requests.portal_name,
-                    .path = pending.path,
-                    .interface = requests.request_interface,
-                    .member = "Close",
-                });
+                try requests.writeClose(session, pending.path);
                 try session.send();
             }
             serving.end(index, .failed);
         }
+        // Nor a hold of the screen.
+        for (serving.closed.items) |window| try serving.holdAwake(window, "", false);
     }
 
     /// Does what `outgoing`, a request of the app, asks. Returns whether
@@ -964,9 +1058,9 @@ const Serving = struct {
     /// that waits for a prompt.
     fn serveApp(serving: *Serving, outgoing: *Outgoing) !bool {
         switch (outgoing.asked.request) {
-            .file, .link, .quit => unreachable,
+            .file, .link, .quit, .awake => unreachable,
             .claim => |*launch| try serving.claim(launch),
-            .notify => |*notification| try serving.notify(notification),
+            .notify => return serving.notify(outgoing),
             .withdraw => |id| {
                 try notifications.writeRemove(&serving.session, id);
                 try serving.session.send();
@@ -1038,20 +1132,56 @@ const Serving = struct {
         _ = try serving.roundTrip(serial);
     }
 
-    /// Sends the call that shows `notification`. Its reply says whether a
-    /// portal took it, which `onReply` reads.
-    fn notify(serving: *Serving, notification: *const desktop.Notification) !void {
-        const gpa = serving.shared.gpa;
+    /// Sends the call that shows the notification in `outgoing`, with its
+    /// picture in the form the portal's version takes. Its reply says
+    /// whether a portal took it, which `onReply` reads. Returns whether
+    /// the task keeps `outgoing`, as it does while a picture goes with it.
+    fn notify(serving: *Serving, outgoing: *Outgoing) !bool {
+        const shared = serving.shared;
+        const gpa = shared.gpa;
+        const session = &serving.session;
+        const notification = &outgoing.asked.request.notify;
         if (!serving.is_hearing_actions) {
             try serving.listen(notifications.action_rule);
             serving.is_hearing_actions = true;
         }
+        const has_extras = notification.picture != null or notification.category != null or notification.display.isSet();
+        if (has_extras and serving.notification_version == null) {
+            const reply = try serving.roundTrip(try notifications.writeGetVersion(session));
+            serving.notification_version = notifications.readVersion(&reply);
+        }
+        const version = serving.notification_version orelse 1;
+
+        // Made here, off the frame, and as small as a notification shows.
+        const png: ?[]u8 = if (notification.picture) |held| held.encode(gpa) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Unsupported, error.InvalidData => png: {
+                log.info("the picture of notification '{s}' cannot be read, so it shows the theme icon: {t}", .{ notification.id, err });
+                break :png null;
+            },
+        } else null;
+        defer if (png) |bytes| gpa.free(bytes);
+        const file: ?linux.fd_t = if (png != null and version >= notifications.first_version_with_fds and session.is_passing_fds)
+            notifications.sealedFile(shared.io, png.?) catch |err| file: {
+                log.info("no sealed file holds the picture of notification '{s}', so it goes as bytes: {t}", .{ notification.id, err });
+                break :file null;
+            }
+        else
+            null;
+        defer if (file) |fd| {
+            _ = linux.close(fd);
+        };
+        const picture: ?notifications.Form.Picture = if (file) |fd| .{ .fd = fd } else if (png) |bytes| .{ .bytes = bytes } else null;
+
         try serving.notified.ensureUnusedCapacity(gpa, 1);
         const id = try gpa.dupe(u8, notification.id);
         errdefer gpa.free(id);
-        const serial = try notifications.writeAdd(&serving.session, notification);
-        try serving.session.send();
-        serving.notified.appendAssumeCapacity(.{ .serial = serial, .id = id });
+        const serial = try notifications.writeAdd(session, notification, .{ .version = version, .picture = picture });
+        if (file) |fd| try session.sendFds(&.{fd}) else try session.send();
+        // The task keeps the request while the portal may still refuse
+        // the picture.
+        serving.notified.appendAssumeCapacity(.{ .serial = serial, .id = id, .outgoing = if (picture != null) outgoing.* else null });
+        return picture != null;
     }
 
     /// Runs the request about a secret in `outgoing`, which ran `ran`

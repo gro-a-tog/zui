@@ -29,6 +29,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const image = @import("image.zig");
 const input = @import("input.zig");
 const query = @import("css/query.zig");
 const Tape = @import("Tape.zig");
@@ -204,14 +205,184 @@ pub const Notification = struct {
     id: []const u8,
     title: []const u8,
     body: []const u8 = "",
-    /// The name of an icon of the desktop's theme, or empty for none.
+    /// The name of an icon of the desktop's theme, or empty for none. With
+    /// a picture, it is what a desktop that refuses the picture shows.
     icon: []const u8 = "",
+    /// A picture the program holds, such as the avatar of the person who
+    /// wrote, which the desktop shows in place of `icon`. It goes square
+    /// and small, as `Image.encode` makes it.
+    picture: ?Image = null,
+    /// What kind of event it tells of, so that a desktop can show it as
+    /// one, or null for none in particular.
+    category: ?Category = null,
+    display: Display = .{},
     priority: Priority = .normal,
     /// The action a click on the notification itself takes.
     default_action: []const u8 = "default",
     buttons: []const Button = &.{},
 
     pub const Priority = enum { low, normal, high, urgent };
+
+    /// A picture as the program holds it.
+    pub const Image = union(enum) {
+        /// The bytes of an image file in a format `image.decode` reads,
+        /// such as a PNG or a JPEG.
+        encoded: []const u8,
+        /// Pixels. An animated image gives its first frame.
+        decoded: image.Image,
+
+        /// The longest side, in pixels, that a picture is sent at: 64
+        /// logical pixels at a scale of 2. The XDG desktop portal refuses
+        /// a picture over 512 a side, and one that is not square.
+        pub const max_side = 128;
+
+        pub const EncodeError = image.DecodeError;
+
+        /// The picture as the bytes of a PNG file that a desktop shows: the
+        /// largest square at its center, as CSS's `object-fit: cover` cuts
+        /// one, averaged down to `max_side` pixels a side when it is
+        /// larger. Each pixel is the mean of the area it covers, weighted
+        /// by alpha, so that a transparent pixel lends no color. Decoding
+        /// a large picture takes time, so a desktop calls this off the
+        /// frame.
+        ///
+        /// Caller owns returned memory.
+        pub fn encode(picture: Image, gpa: Allocator) EncodeError![]u8 {
+            var decoded: image.Image = switch (picture) {
+                .encoded => |bytes| try image.decode(gpa, bytes),
+                .decoded => |held| held,
+            };
+            defer if (picture == .encoded) decoded.deinit(gpa);
+            const width = decoded.width;
+            const height = decoded.height;
+            if (width == 0 or height == 0 or decoded.pixels.len != @as(u64, width) * height * 4) return error.InvalidData;
+            const side = @min(width, height);
+            const out_side: u32 = @min(side, max_side);
+            const square = try gpa.alloc(u8, out_side * out_side * 4);
+            defer gpa.free(square);
+            shrink(decoded, (width - side) / 2, (height - side) / 2, side, out_side, square);
+            return image.encodePng(gpa, out_side, out_side, square);
+        }
+
+        /// Averages the square of `side` pixels at `left` and `top` of
+        /// `source` into `out`, a square of `out_side`, no larger. Lengths
+        /// count in units of one `out_side`th of a source pixel, so that
+        /// an output pixel spans `side` of them, a source pixel `out_side`,
+        /// and every weight is a whole number.
+        fn shrink(source: image.Image, left: u32, top: u32, side: u32, out_side: u32, out: []u8) void {
+            const total = @as(u64, side) * side;
+            for (0..out_side) |oy| {
+                // Premultiplied red, green and blue, and alpha, each times
+                // its weight, for each pixel of the output's row.
+                var sums: [max_side][4]u64 = @splat(@splat(0));
+                const row_start = @as(u64, oy) * side;
+                const row_end = row_start + side;
+                var y = row_start / out_side;
+                while (y * out_side < row_end) : (y += 1) {
+                    const weight_y = @min((y + 1) * out_side, row_end) - @max(y * out_side, row_start);
+                    const at = ((top + y) * source.width + left) * 4;
+                    const row = source.pixels[@intCast(at)..][0 .. side * 4];
+                    // Since `out_side` is at most `side`, a source pixel
+                    // spans at most two of the output.
+                    var ox: usize = 0;
+                    var column_end: u64 = side;
+                    var start: u64 = 0;
+                    for (0..side) |x| {
+                        if (start >= column_end) {
+                            ox += 1;
+                            column_end += side;
+                        }
+                        const pixel = row[x * 4 ..][0..4];
+                        const first = @min(out_side, column_end - start);
+                        add(&sums[ox], pixel, weight_y * first);
+                        if (first < out_side) add(&sums[ox + 1], pixel, weight_y * (out_side - first));
+                        start += out_side;
+                    }
+                }
+                for (sums[0..out_side], 0..) |sum, ox| {
+                    const pixel = out[(oy * out_side + ox) * 4 ..][0..4];
+                    const alpha = sum[3];
+                    for (pixel[0..3], sum[0..3]) |*channel, color| {
+                        channel.* = if (alpha == 0) 0 else @intCast((color + alpha / 2) / alpha);
+                    }
+                    pixel[3] = @intCast((alpha + total / 2) / total);
+                }
+            }
+        }
+
+        fn add(sum: *[4]u64, pixel: *const [4]u8, weight: u64) void {
+            const alpha = weight * pixel[3];
+            for (sum[0..3], pixel[0..3]) |*channel, color| channel.* += alpha * color;
+            sum[3] += alpha;
+        }
+    };
+
+    /// The kinds of event that version 2 of the XDG desktop portal's
+    /// notifications names, which a desktop may show in a way of their own.
+    pub const Category = enum {
+        /// A message a person sent in a chat.
+        im_received,
+        alarm_ringing,
+        call_incoming,
+        call_ongoing,
+        call_unanswered,
+        weather_warning_extreme,
+        cellbroadcast_danger_extreme,
+        cellbroadcast_danger_severe,
+        cellbroadcast_amber_alert,
+        cellbroadcast_test,
+        os_battery_low,
+        browser_web_notification,
+
+        /// The name the portal gives the category.
+        pub fn name(category: Category) []const u8 {
+            return switch (category) {
+                .im_received => "im.received",
+                .alarm_ringing => "alarm.ringing",
+                .call_incoming => "call.incoming",
+                .call_ongoing => "call.ongoing",
+                .call_unanswered => "call.unanswered",
+                .weather_warning_extreme => "weather.warning.extreme",
+                .cellbroadcast_danger_extreme => "cellbroadcast.danger.extreme",
+                .cellbroadcast_danger_severe => "cellbroadcast.danger.severe",
+                .cellbroadcast_amber_alert => "cellbroadcast.amber-alert",
+                .cellbroadcast_test => "cellbroadcast.test",
+                .os_battery_low => "os.battery.low",
+                .browser_web_notification => "browser.web-notification",
+            };
+        }
+    };
+
+    /// How the desktop shows a notification, beside what it decides itself.
+    pub const Display = struct {
+        place: Place = .any,
+        /// Whether a person cannot dismiss it while the program has a
+        /// window.
+        is_persistent: bool = false,
+        /// Whether the lock screen shows none of it.
+        is_hidden_when_locked: bool = false,
+        /// Whether the lock screen shows that it came, and not what it
+        /// says, as a chat's message is best kept.
+        is_content_hidden_when_locked: bool = false,
+        /// Whether one shown under the id of one that is up takes its
+        /// place as a new notification, which alerts the person again, in
+        /// place of changing what the one that is up says.
+        is_shown_as_new: bool = false,
+
+        pub const Place = enum {
+            /// Where the desktop puts it.
+            any,
+            /// As a banner, and not kept in the tray.
+            banner,
+            /// In the tray, with no banner.
+            tray,
+        };
+
+        /// Whether it asks for anything of the desktop.
+        pub fn isSet(display: Display) bool {
+            return !std.meta.eql(display, Display{});
+        }
+    };
 
     pub const Button = struct {
         /// What a person reads on it.
@@ -259,6 +430,11 @@ pub const Request = union(enum) {
     store: Secret,
     lookup: []const Secret.Attribute,
     delete: []const Secret.Attribute,
+    /// To keep the session from going idle, which blanks the screen, while
+    /// the window that asks is open, true, or to let it go idle again,
+    /// false. A window's owner asks it for `windowing.holdAwake` where the
+    /// platform cannot keep the screen awake itself. Nothing answers.
+    awake: bool,
 
     /// A copy of `request` whose strings and lists `arena` holds. `secret`
     /// is set to the copy of a secret's bytes, which the caller wipes
@@ -267,6 +443,7 @@ pub const Request = union(enum) {
         secret.* = &.{};
         switch (request) {
             .quit => return .quit,
+            .awake => |is_awake| return .{ .awake = is_awake },
             .link => |uri| return .{ .link = try arena.dupe(u8, uri) },
             .withdraw => |id| return .{ .withdraw = try arena.dupe(u8, id) },
             .claim => |launch| {
@@ -280,6 +457,15 @@ pub const Request = union(enum) {
                 copy.title = try arena.dupe(u8, notification.title);
                 copy.body = try arena.dupe(u8, notification.body);
                 copy.icon = try arena.dupe(u8, notification.icon);
+                if (notification.picture) |picture| copy.picture = switch (picture) {
+                    .encoded => |bytes| .{ .encoded = try arena.dupe(u8, bytes) },
+                    // The first frame alone, which is what shows.
+                    .decoded => |held| .{ .decoded = .{
+                        .width = held.width,
+                        .height = held.height,
+                        .pixels = try arena.dupe(u8, held.pixels),
+                    } },
+                };
                 copy.default_action = try arena.dupe(u8, notification.default_action);
                 const buttons = try arena.alloc(Notification.Button, notification.buttons.len);
                 for (buttons, notification.buttons) |*to, from| {
@@ -669,7 +855,7 @@ pub fn Of(comptime Backend: type) type {
 /// launch's arguments stands under.
 pub fn fail(gpa: Allocator, asked: *const Asked, working_directory: []const u8, err: ServiceError) Allocator.Error!?Event {
     return switch (asked.request) {
-        .file, .link, .quit, .withdraw => null,
+        .file, .link, .quit, .withdraw, .awake => null,
         .claim => |launch| .{ .activate = try .init(gpa, launch.arguments, working_directory, "", err) },
         .notify => |notification| .{ .notification_failed = .{ .id = try gpa.dupe(u8, notification.id), .err = err } },
         .store, .lookup, .delete => .{ .secret = .{ .id = asked.id, .result = .{ .failed = err } } },
@@ -894,6 +1080,115 @@ test "a request keeps its strings once the body's are gone, and a cleared exchan
     try exchange.ask(gpa, asked);
     exchange.clear(gpa);
     try testing.expectEqual(before, failing.allocations);
+}
+
+/// A picture of `width` by `height` whose pixels `paint` gives by place.
+fn testPicture(gpa: Allocator, width: u32, height: u32, paint: fn (x: u32, y: u32) [4]u8) Allocator.Error!image.Image {
+    const pixels = try gpa.alloc(u8, @as(usize, width) * height * 4);
+    for (0..height) |y| for (0..width) |x| {
+        pixels[(y * width + x) * 4 ..][0..4].* = paint(@intCast(x), @intCast(y));
+    };
+    return .{ .width = width, .height = height, .pixels = pixels };
+}
+
+/// Decodes `png`, and fails unless it is a square of `side` all of
+/// `pixel`.
+fn expectSquareOf(png: []const u8, side: u32, pixel: [4]u8) !void {
+    var decoded = try image.decode(testing.allocator, png);
+    defer decoded.deinit(testing.allocator);
+    try testing.expectEqual(side, decoded.width);
+    try testing.expectEqual(side, decoded.height);
+    for (0..@as(usize, side) * side) |texel| try testing.expectEqualSlices(u8, &pixel, decoded.pixels[texel * 4 ..][0..4]);
+}
+
+test "a picture goes as the square at its center, averaged down to the side a notification shows" {
+    const gpa = testing.allocator;
+    // Red to the left of the center square, blue to its right, and a
+    // checkerboard of black and white inside it.
+    var wide = try testPicture(gpa, 4 * Notification.Image.max_side, 2 * Notification.Image.max_side, struct {
+        fn paint(x: u32, y: u32) [4]u8 {
+            const side = 2 * Notification.Image.max_side;
+            if (x < side / 2) return .{ 0xff, 0, 0, 0xff };
+            if (x >= side / 2 + side) return .{ 0, 0, 0xff, 0xff };
+            return if ((x + y) % 2 == 0) .{ 0xff, 0xff, 0xff, 0xff } else .{ 0, 0, 0, 0xff };
+        }
+    }.paint);
+    defer wide.deinit(gpa);
+    const png = try Notification.Image.encode(.{ .decoded = wide }, gpa);
+    defer gpa.free(png);
+    // Each pixel is two white and two black: grey, with no red or blue.
+    try expectSquareOf(png, Notification.Image.max_side, .{ 0x80, 0x80, 0x80, 0xff });
+}
+
+test "a transparent pixel lends a picture's average no color" {
+    const gpa = testing.allocator;
+    var striped = try testPicture(gpa, 2 * Notification.Image.max_side, 2 * Notification.Image.max_side, struct {
+        fn paint(x: u32, _: u32) [4]u8 {
+            return if (x % 2 == 0) .{ 0xff, 0, 0, 0xff } else .{ 0, 0xff, 0, 0 };
+        }
+    }.paint);
+    defer striped.deinit(gpa);
+    const png = try Notification.Image.encode(.{ .decoded = striped }, gpa);
+    defer gpa.free(png);
+    try expectSquareOf(png, Notification.Image.max_side, .{ 0xff, 0, 0, 0x80 });
+}
+
+test "a picture no larger than a notification shows keeps its pixels, and bytes it cannot decode are an error" {
+    const gpa = testing.allocator;
+    // A file of 9 by 5: its center square of 5 is kept as it is.
+    var file_pixels = try testPicture(gpa, 9, 5, struct {
+        fn paint(x: u32, y: u32) [4]u8 {
+            return .{ @intCast(x * 20), @intCast(y * 40), 7, 0xff };
+        }
+    }.paint);
+    defer file_pixels.deinit(gpa);
+    const file = try image.encodePng(gpa, 9, 5, file_pixels.pixels);
+    defer gpa.free(file);
+    const png = try Notification.Image.encode(.{ .encoded = file }, gpa);
+    defer gpa.free(png);
+    var decoded = try image.decode(gpa, png);
+    defer decoded.deinit(gpa);
+    try testing.expectEqual(5, decoded.width);
+    try testing.expectEqual(5, decoded.height);
+    for (0..5) |y| for (0..5) |x| {
+        const expected: [4]u8 = .{ @intCast((x + 2) * 20), @intCast(y * 40), 7, 0xff };
+        try testing.expectEqualSlices(u8, &expected, decoded.pixels[(y * 5 + x) * 4 ..][0..4]);
+    };
+
+    if (Notification.Image.encode(.{ .encoded = "not a picture" }, gpa)) |unexpected| {
+        gpa.free(unexpected);
+        return error.TestUnexpectedResult;
+    } else |err| try testing.expect(err == error.Unsupported or err == error.InvalidData);
+}
+
+test "a notification's picture is copied with the request" {
+    const gpa = testing.allocator;
+    var exchange: Exchange = .empty;
+    defer exchange.deinit(gpa);
+    var bytes: [4]u8 = "\x89PNG".*;
+    var pixels: [4]u8 = .{ 1, 2, 3, 4 };
+    try exchange.ask(gpa, .{ .view = @fromBackingInt(1), .id = .none, .request = .{ .notify = .{
+        .id = "message",
+        .title = "A message",
+        .picture = .{ .encoded = &bytes },
+        .category = .im_received,
+        .display = .{ .is_shown_as_new = true },
+    } } });
+    try exchange.ask(gpa, .{ .view = @fromBackingInt(1), .id = .none, .request = .{ .notify = .{
+        .id = "message",
+        .title = "A message",
+        .picture = .{ .decoded = .{ .width = 1, .height = 1, .pixels = &pixels } },
+    } } });
+    bytes[0] = 0;
+    pixels[0] = 0;
+    const encoded = exchange.asked.items[0].request.notify;
+    try testing.expectEqualStrings("\x89PNG", encoded.picture.?.encoded);
+    try testing.expectEqual(.im_received, encoded.category.?);
+    try testing.expect(encoded.display.isSet());
+    const decoded = exchange.asked.items[1].request.notify;
+    try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4 }, decoded.picture.?.decoded.pixels);
+    try testing.expect(!decoded.display.isSet());
+    try testing.expectEqualStrings("im.received", Notification.Category.im_received.name());
 }
 
 test Paths {

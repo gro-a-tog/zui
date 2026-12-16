@@ -2,7 +2,9 @@
 //! they bring: `org.freedesktop.portal.FileChooser` with `OpenFile` and
 //! `SaveFile`, version 4 of the interface, `org.freedesktop.portal.OpenURI`
 //! with `OpenURI`, version 5, and the signal `Response` of
-//! `org.freedesktop.portal.Request`, which ends each.
+//! `org.freedesktop.portal.Request`, which ends each. Also
+//! `org.freedesktop.portal.Inhibit` with `Inhibit`, whose request holds
+//! until `Request.Close` ends it.
 //!
 //! A call returns at once with the object path of its request, and the
 //! answer comes later in `Response` from that path. Since version 0.9 the
@@ -30,6 +32,7 @@ pub const portal_name = "org.freedesktop.portal.Desktop";
 pub const portal_path = "/org/freedesktop/portal/desktop";
 pub const file_chooser_interface = "org.freedesktop.portal.FileChooser";
 pub const open_uri_interface = "org.freedesktop.portal.OpenURI";
+pub const inhibit_interface = "org.freedesktop.portal.Inhibit";
 pub const request_interface = "org.freedesktop.portal.Request";
 
 /// Where the paths of a connection's requests start, before its sender.
@@ -137,9 +140,46 @@ pub fn writeCall(connection: *Connection, request: *const desktop.Request, paren
             return serial;
         },
         // What the app asks has calls of its own, in `application.zig`,
-        // `notifications.zig` and `secrets.zig`.
-        .quit, .claim, .notify, .withdraw, .store, .lookup, .delete => unreachable,
+        // `notifications.zig` and `secrets.zig`, and a hold of the screen
+        // has `writeInhibit` and `writeClose`.
+        .quit, .claim, .notify, .withdraw, .store, .lookup, .delete, .awake => unreachable,
     }
+}
+
+/// The flag of `Inhibit` that keeps the session from going idle, which is
+/// what blanks the screen and locks it.
+pub const inhibit_idle = 8;
+
+/// What a person reads of an inhibition where the desktop lists them.
+pub const inhibit_reason = "Keeping the screen awake";
+
+/// Writes the call of `Inhibit` that keeps the session from going idle for
+/// the window `parent` identifies, and returns its serial. The inhibition
+/// holds until `writeClose` ends its request, or the connection closes.
+pub fn writeInhibit(connection: *Connection, parent: []const u8, token: []const u8) Allocator.Error!u32 {
+    const out = &connection.out;
+    const serial = try connection.beginCall(portal_name, portal_path, inhibit_interface, "Inhibit", "sua{sv}");
+    try out.writeString(parent);
+    try out.writeInt(u32, inhibit_idle);
+    const options = try out.beginArray(.dict_entry_begin);
+    try writeStringOption(out, "handle_token", token);
+    try writeStringOption(out, "reason", inhibit_reason);
+    out.endArray(options);
+    return serial;
+}
+
+/// Writes the call of `Close` on the request at `path`, which wants no
+/// reply: a dialog's request then shows no more, and an inhibition's ends.
+pub fn writeClose(connection: *Connection, path: []const u8) Allocator.Error!void {
+    _ = try connection.begin(.{
+        .kind = .method_call,
+        .flags = .{ .no_reply_expected = true },
+        .serial = undefined,
+        .destination = portal_name,
+        .path = path,
+        .interface = request_interface,
+        .member = "Close",
+    });
 }
 
 fn writeStringOption(out: *Encoder, key: []const u8, value: []const u8) Allocator.Error!void {

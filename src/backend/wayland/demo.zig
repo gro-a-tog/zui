@@ -14,6 +14,13 @@
 //! clipboard and a press of the middle button pastes the primary selection.
 //! A paste prints its text, or its length and SHA-256 when it is long.
 //!
+//! And it drives what the window asks of the desktop. Ctrl+A holds the
+//! screen awake and lets it go again, Ctrl+B rings the bell, Ctrl+I gives
+//! the window the icon `icon_name` of the icon theme, Ctrl+P a picture of
+//! its own, and Ctrl+N no icon. Each prints a line, and `WAYLAND_DEBUG=1`
+//! shows what went to the compositor, which is nothing where it lacks the
+//! protocol.
+//!
 //! It is the platform's proof before a renderer exists, and it runs only
 //! inside the compositor of the `verify-zui` skill.
 
@@ -28,6 +35,21 @@ const Ui = zui.Ui;
 const colors = [_]zui.geometry.Color{ .rgb(0x2d6cdf), .rgb(0xdf6c2d), .rgb(0x2ddf6c) };
 
 const copy_text = "copied from the zui demo";
+
+/// The icon Ctrl+I gives the window, by its name in the icon theme.
+const icon_name = "media-playback-start";
+
+/// The picture Ctrl+P gives the window as its icon: 16 by 16 pixels, from
+/// blue at the top to orange at the foot.
+const icon_picture: [16 * 16 * 4]u8 = picture: {
+    var pixels: [16 * 16 * 4]u8 = undefined;
+    for (0..16) |y| {
+        const red: u8 = @intCast(0x2d + (0xdf - 0x2d) * y / 15);
+        const blue: u8 = @intCast(0xdf - (0xdf - 0x2d) * y / 15);
+        for (0..16) |x| pixels[(y * 16 + x) * 4 ..][0..4].* = .{ red, 0x6c, blue, 0xff };
+    }
+    break :picture pixels;
+};
 
 /// How many lines Ctrl+L copies, each as `longLine` writes it.
 const long_lines = 12000;
@@ -59,6 +81,7 @@ pub fn main(init: std.process.Init) !void {
     for (1..long_lines + 1) |number| try longLine(&long_copy.writer, number);
 
     var color: usize = 0;
+    var is_awake = false;
     var envelopes: [32]input.Envelope = undefined;
     while (true) {
         const count = try platform.wait(.none, &envelopes);
@@ -91,6 +114,30 @@ pub fn main(init: std.process.Init) !void {
                     input.Key.char('c') => try window.copy(.clipboard, copy_text),
                     input.Key.char('l') => try window.copy(.clipboard, long_copy.written()),
                     input.Key.char('v') => window.requestPaste(.clipboard),
+                    input.Key.char('a') => {
+                        is_awake = !is_awake;
+                        try window.control(.{ .awake = is_awake });
+                        try out.print("awake {} {s}\n", .{ is_awake, if (window.keepsAwake()) "through the compositor" else "nowhere, since the compositor has no idle inhibitor" });
+                    },
+                    input.Key.char('b') => {
+                        try window.control(.bell);
+                        try out.writeAll("bell\n");
+                    },
+                    input.Key.char('i') => {
+                        try window.control(.{ .icon = .{ .name = icon_name } });
+                        window.requestFrame();
+                        try out.print("icon {s}\n", .{icon_name});
+                    },
+                    input.Key.char('p') => {
+                        try window.control(.{ .icon = .{ .picture = .{ .width = 16, .height = 16, .pixels = &icon_picture } } });
+                        window.requestFrame();
+                        try out.writeAll("icon picture 16x16\n");
+                    },
+                    input.Key.char('n') => {
+                        try window.control(.{ .icon = null });
+                        window.requestFrame();
+                        try out.writeAll("icon none\n");
+                    },
                     else => {},
                 },
                 .close_requested => return out.flush(),

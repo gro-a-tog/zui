@@ -2,9 +2,11 @@
 //! bus, which each test starts with `dbus.testing.Bus`: the settings read
 //! at start and followed when they change, a file chosen and one
 //! cancelled, a link opened, a second launch that hands its link to the
-//! first, a notification shown, replaced, withdrawn and acted on, a secret
-//! stored, read back, and deleted, and a desktop with none of the
-//! services. The build runs these with `zig build test-portal`, since they
+//! first, a notification shown, replaced, withdrawn and acted on, one with
+//! a picture in the form each version of the portal takes and one whose
+//! picture the portal refuses, a secret stored, read back, and deleted, the
+//! screen kept awake and let go, and a desktop with none of the services.
+//! The build runs these with `zig build test-portal`, since they
 //! need `dbus-daemon`.
 
 const std = @import("std");
@@ -295,6 +297,88 @@ test "a link reaches the portal's OpenURI, and nothing answers it" {
     try testing.expectEqual(null, window.takeAnswer());
 }
 
+/// Polls until the fake has logged `count` lines that start with `prefix`.
+fn awaitLoggedTimes(fixture: *Fixture, prefix: []const u8, count: usize) !void {
+    for (0..1000) |_| {
+        const logged = try fixture.fake.logged(gpa);
+        defer gpa.free(logged);
+        var found: usize = 0;
+        var lines = std.mem.splitScalar(u8, logged, '\n');
+        while (lines.next()) |each| found += @intFromBool(std.mem.startsWith(u8, each, prefix));
+        if (found >= count) return;
+        try io.sleep(.fromMilliseconds(5), .awake);
+    }
+    return error.TimedOut;
+}
+
+/// The request of a window to keep the screen awake, or to let it blank.
+fn awake(is_awake: bool) zui.desktop.Asked {
+    return .{ .view = @fromBackingInt(0), .id = .none, .request = .{ .awake = is_awake } };
+}
+
+test "a window keeps the screen awake through the portal's Inhibit with the idle flag, once however often it asks, until it lets go or closes" {
+    var fixture: Fixture = undefined;
+    try fixture.start(Plain{});
+    defer fixture.stop();
+    var desktop: Desktop = try .initWith(gpa, io, .{ .session_bus_address = fixture.bus.address() });
+    defer desktop.deinit();
+    var woken: Woken = .{};
+    var window = try desktop.open(&woken.wake);
+    var is_open = true;
+    defer if (is_open) window.close();
+
+    try window.ask(&awake(true), "wayland:abc");
+    try window.ask(&awake(true), "wayland:abc");
+    try awaitLogged(&fixture, "Inhibit");
+    const held = try fixture.line("Inhibit");
+    defer gpa.free(held);
+    try testing.expectEqualStrings("Inhibit parent='wayland:abc' flags=8 reason='Keeping the screen awake' held 1", held);
+    try window.ask(&awake(false), "wayland:abc");
+    try awaitLogged(&fixture, "Close inhibition");
+    const released = try fixture.line("Close inhibition");
+    defer gpa.free(released);
+    try testing.expectEqualStrings("Close inhibition, held 0", released);
+    // The second hold asked for no second inhibition.
+    const logged = try fixture.fake.logged(gpa);
+    defer gpa.free(logged);
+    try testing.expectEqual(1, std.mem.count(u8, logged, "Inhibit parent"));
+    // Nothing answers a hold or its release.
+    try testing.expectEqual(null, window.takeAnswer());
+
+    // Held again, the window's close ends the inhibition.
+    try window.ask(&awake(true), "wayland:abc");
+    try awaitLoggedTimes(&fixture, "Inhibit parent", 2);
+    window.close();
+    is_open = false;
+    try awaitLoggedTimes(&fixture, "Close inhibition", 2);
+}
+
+const NoInhibit = struct {
+    fn apply(_: NoInhibit, fake: *portal.testing.Portal) void {
+        fake.has_inhibit = false;
+    }
+};
+
+test "a portal with no Inhibit keeps nothing awake, answers nothing, and the window's other requests still go" {
+    var fixture: Fixture = undefined;
+    try fixture.start(NoInhibit{});
+    defer fixture.stop();
+    var desktop: Desktop = try .initWith(gpa, io, .{ .session_bus_address = fixture.bus.address() });
+    defer desktop.deinit();
+    var woken: Woken = .{};
+    var window = try desktop.open(&woken.wake);
+    defer window.close();
+    try window.ask(&awake(true), "wayland:abc");
+    try window.ask(&.{ .view = @fromBackingInt(3), .id = .none, .request = .{ .link = "https://ziglang.org/" } }, "wayland:abc");
+    try awaitLogged(&fixture, "OpenURI");
+    try window.ask(&awake(false), "wayland:abc");
+    try window.ask(&.{ .view = @fromBackingInt(3), .id = .none, .request = .{ .link = "https://ziglang.org/learn/" } }, "wayland:abc");
+    try awaitLoggedTimes(&fixture, "OpenURI", 2);
+    try testing.expect(!try fixture.hasLogged("Inhibit"));
+    try testing.expect(!try fixture.hasLogged("Close inhibition"));
+    try testing.expectEqual(null, window.takeAnswer());
+}
+
 test "on a bus with no portal a dialog fails, and the window keeps zui's defaults" {
     var bus: dbus.testing.Bus = try .start(io, .abstract);
     defer bus.stop(io);
@@ -461,6 +545,138 @@ test "a notification is shown, replaced under its id and withdrawn, and what a p
     try awaitLogged(&fixture, "RemoveNotification message");
     try testing.expect(!try fixture.hasLogged("RemoveNotification message unknown"));
     // Nothing failed, so nothing more reached the app.
+    try testing.expectEqual(null, program.desktop.takeEvent());
+    // A notification with no picture, category or hint asks the portal
+    // for nothing more.
+    try testing.expect(!try fixture.hasLogged("Get version"));
+}
+
+const FirstVersion = struct {
+    fn apply(_: FirstVersion, fake: *portal.testing.Portal) void {
+        fake.notification_version = 1;
+    }
+};
+
+const RefusingPictures = struct {
+    fn apply(_: RefusingPictures, fake: *portal.testing.Portal) void {
+        fake.is_refusing_pictures = true;
+    }
+};
+
+/// The bytes of a PNG of 300 by 200, an avatar as a program may hold one,
+/// which `gpa` allocated: a lighter square in the middle of a darker
+/// field.
+fn avatarFile() ![]u8 {
+    const width = 300;
+    const height = 200;
+    var pixels: [width * height * 4]u8 = undefined;
+    for (0..height) |y| for (0..width) |x| {
+        const is_inside = x >= 100 and x < 200 and y >= 50 and y < 150;
+        pixels[(y * width + x) * 4 ..][0..4].* = if (is_inside) .{ 0xf0, 0xc0, 0x90, 0xff } else .{ 0x30, 0x40, 0x80, 0xff };
+    };
+    return zui.image.encodePng(gpa, width, height, &pixels);
+}
+
+/// A chat's notification of a message from the person whose avatar
+/// `file` holds.
+fn chatMessage(id: []const u8, file: []const u8, icon: []const u8) zui.desktop.Notification {
+    return .{
+        .id = id,
+        .title = "Ada",
+        .body = "Are you coming?",
+        .icon = icon,
+        .picture = .{ .encoded = file },
+        .category = .im_received,
+        .display = .{ .is_content_hidden_when_locked = true, .is_shown_as_new = true },
+    };
+}
+
+test "a picture reaches a portal of version 2 as a sealed file, square and small, byte for byte, with the category and the display hints" {
+    var fixture: Fixture = undefined;
+    try fixture.start(Plain{});
+    defer fixture.stop();
+    var program: Program = undefined;
+    try program.start(fixture.bus.address());
+    defer program.stop();
+
+    const file = try avatarFile();
+    defer gpa.free(file);
+    try ask(&program.desktop, .none, .{ .notify = chatMessage("message", file, "avatar-default") });
+    try awaitLogged(&fixture, "AddNotification message ");
+    try testing.expect(try fixture.hasLogged("Get version 2"));
+    // What zui makes of the picture: the square at its center, 200 a
+    // side, averaged down to 128.
+    const expected = try zui.desktop.Notification.Image.encode(.{ .encoded = file }, gpa);
+    defer gpa.free(expected);
+    const shown = try fixture.line("AddNotification message ");
+    defer gpa.free(shown);
+    const wanted = try gpa.print("AddNotification message title='Ada' body='Are you coming?' icon=file-descriptor:sealed,png,128x128,{d} bytes priority='normal' default-action='default' category='im.received' display-hint=hide-content-on-lockscreen,show-as-new,", .{expected.len});
+    defer gpa.free(wanted);
+    try testing.expectEqualStrings(wanted, shown);
+    const taken = try fixture.fake.lastPicture(gpa);
+    defer gpa.free(taken);
+    try testing.expectEqualSlices(u8, expected, taken);
+
+    // The portal took it, so nothing reached the app.
+    try testing.expectEqual(null, program.desktop.takeEvent());
+}
+
+test "a portal of version 1 gets the picture as bytes, and no category or display hint" {
+    var fixture: Fixture = undefined;
+    try fixture.start(FirstVersion{});
+    defer fixture.stop();
+    var program: Program = undefined;
+    try program.start(fixture.bus.address());
+    defer program.stop();
+
+    const file = try avatarFile();
+    defer gpa.free(file);
+    try ask(&program.desktop, .none, .{ .notify = chatMessage("message", file, "avatar-default") });
+    try awaitLogged(&fixture, "AddNotification message ");
+    try testing.expect(try fixture.hasLogged("Get version 1"));
+    const expected = try zui.desktop.Notification.Image.encode(.{ .encoded = file }, gpa);
+    defer gpa.free(expected);
+    const shown = try fixture.line("AddNotification message ");
+    defer gpa.free(shown);
+    const wanted = try gpa.print("AddNotification message title='Ada' body='Are you coming?' icon=bytes:png,128x128,{d} bytes priority='normal' default-action='default'", .{expected.len});
+    defer gpa.free(wanted);
+    try testing.expectEqualStrings(wanted, shown);
+    const taken = try fixture.fake.lastPicture(gpa);
+    defer gpa.free(taken);
+    try testing.expectEqualSlices(u8, expected, taken);
+    try testing.expectEqual(null, program.desktop.takeEvent());
+}
+
+test "a portal that refuses the picture shows the theme icon instead, or none, and the app hears no failure" {
+    var fixture: Fixture = undefined;
+    try fixture.start(RefusingPictures{});
+    defer fixture.stop();
+    var program: Program = undefined;
+    try program.start(fixture.bus.address());
+    defer program.stop();
+
+    const file = try avatarFile();
+    defer gpa.free(file);
+    try ask(&program.desktop, .none, .{ .notify = chatMessage("message", file, "avatar-default") });
+    try awaitLogged(&fixture, "AddNotification message title=");
+    try testing.expect(try fixture.hasLogged("AddNotification message refused: invalid icon: this portal takes no picture: title='Ada' body='Are you coming?' icon=file-descriptor:sealed,png,128x128,"));
+    const shown = try fixture.line("AddNotification message title=");
+    defer gpa.free(shown);
+    try testing.expectEqualStrings("AddNotification message title='Ada' body='Are you coming?' icon=avatar-default priority='normal' default-action='default' category='im.received' display-hint=hide-content-on-lockscreen,show-as-new,", shown);
+
+    try ask(&program.desktop, .none, .{ .notify = chatMessage("other", file, "") });
+    try awaitLogged(&fixture, "AddNotification other title=");
+    const bare = try fixture.line("AddNotification other title=");
+    defer gpa.free(bare);
+    try testing.expectEqualStrings("AddNotification other title='Ada' body='Are you coming?' priority='normal' default-action='default' category='im.received' display-hint=hide-content-on-lockscreen,show-as-new,", bare);
+    try testing.expectEqual(null, program.desktop.takeEvent());
+
+    // A picture that is not a picture shows the theme icon at once.
+    try ask(&program.desktop, .none, .{ .notify = chatMessage("broken", "not a picture", "avatar-default") });
+    try awaitLogged(&fixture, "AddNotification broken ");
+    const broken = try fixture.line("AddNotification broken ");
+    defer gpa.free(broken);
+    try testing.expectEqualStrings("AddNotification broken title='Ada' body='Are you coming?' icon=avatar-default priority='normal' default-action='default' category='im.received' display-hint=hide-content-on-lockscreen,show-as-new,", broken);
     try testing.expectEqual(null, program.desktop.takeEvent());
 }
 

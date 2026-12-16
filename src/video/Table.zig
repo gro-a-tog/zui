@@ -33,6 +33,10 @@ entries: std.ArrayList(Entry) = .empty,
 /// Whether the last `step` showed a new picture, which is whether the
 /// window has a frame to draw with nothing else changed.
 has_moved: bool = false,
+/// Whether a player of the table played at the end of the last `step`,
+/// shown or not, which keeps the screen awake while it holds, as
+/// `windowing.followVideos` reads it.
+is_playing: bool = false,
 
 pub const empty: Table = .{};
 
@@ -153,8 +157,11 @@ pub fn nextDue(table: *const Table, now: Io.Timestamp) ?Io.Timestamp {
 /// Allocates nothing.
 pub fn step(table: *Table, target: *scene.Scene, now: Io.Timestamp) void {
     table.has_moved = false;
+    table.is_playing = false;
     for (table.entries.items, 0..) |*entry, index| {
         const player = entry.player orelse continue;
+        // After its own step, which may end it.
+        defer table.is_playing = table.is_playing or player.state == .playing;
         if (!player.isActive()) continue;
         if (!findShown(entry, @intCast(index), target, false)) continue;
         if (!player.step(now)) continue;
