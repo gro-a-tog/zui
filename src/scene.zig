@@ -2761,25 +2761,7 @@ fn paintOwn(
             .box => {},
             .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
             .text => {
-                // A text that layout cut around floats is cut so again for
-                // its paint, and its line is put back for other texts after.
-                const around = text_element.aroundOf(tape, n);
-                const index = nodes.items(.payload)[n];
-                if (around) |areas| try text_element.cutAround(system, gpa, tape, index, rect, frame, scene.scale, areas);
-                defer if (around != null) text_element.forgetAround(system, tape, index);
-                var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) };
-                const holder = lineHolderOf(tape, n);
-                const in_float = holder == .none;
-                // A run of a paragraph inside a float or an atomic inline
-                // paints from that paragraph's lines, where the cursor
-                // starts.
-                if (holder == .paragraph) paragraphs.next = holder.paragraph;
-                const text_rect = if (tape.decorations != null or tape.text_shadows != null)
-                    try paintLinedText(scene, gpa, system, frame, tape, segment, if (in_float) null else &paragraphs, n)
-                else if (in_float)
-                    try paintText(scene, gpa, system, frame, tape, segment, n)
-                else
-                    try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n);
+                const text_rect = try paintLaidText(scene, gpa, system, frame, tape, segment, n);
                 drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
             },
             .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
@@ -2795,6 +2777,43 @@ fn paintOwn(
         for (segment.records.items[first..]) |*record| record.* = record.faded(alpha);
     }
     return drawn;
+}
+
+/// Paints text element `n` of `tape` where layout put it, for a walk that
+/// takes its elements one by one: a run of a paragraph from its
+/// paragraph's lines, a text that layout cut around floats cut so again,
+/// and any other text as a text paints, each with the lines of the elements
+/// around it. Returns a rectangle that holds what it drew. Inline, so that
+/// `paintOwn` compiles as it did when the code was its own.
+inline fn paintLaidText(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    n: u32,
+) @TypeOf(system.*).Error!Rect {
+    const nodes = tape.nodes.slice();
+    const rect = nodes.items(.rect)[n];
+    // A text that layout cut around floats is cut so again for its paint,
+    // and its line is put back for other texts after.
+    const around = text_element.aroundOf(tape, n);
+    const index = nodes.items(.payload)[n];
+    if (around) |areas| try text_element.cutAround(system, gpa, tape, index, rect, frame, scene.scale, areas);
+    defer if (around != null) text_element.forgetAround(system, tape, index);
+    var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) };
+    const holder = lineHolderOf(tape, n);
+    const in_float = holder == .none;
+    // A run of a paragraph inside a float or an atomic inline paints from
+    // that paragraph's lines, where the cursor starts.
+    if (holder == .paragraph) paragraphs.next = holder.paragraph;
+    return if (tape.decorations != null or tape.text_shadows != null)
+        try paintLinedText(scene, gpa, system, frame, tape, segment, if (in_float) null else &paragraphs, n)
+    else if (in_float)
+        try paintText(scene, gpa, system, frame, tape, segment, n)
+    else
+        try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n);
 }
 
 /// Forgets where the records of every element inside an element whose
@@ -5829,6 +5848,15 @@ fn paintPlanes(
         const first = out.records.items.len;
         switch (run.kind) {
             inline .elements, .look => |kind| for (looks[run.start..run.end], rects[run.start..run.end], run.start..) |*look, rect, n| {
+                // An inline box paints a quad for each line it is on, as
+                // `paintOwn` paints one.
+                if (kinds[n] == .box) if (inlineBoxOf(tape, n)) |p| {
+                    if (try paintInlineBox(scene, gpa, tape, out, p, n, kind == .look)) |drawn| if (!is_held) {
+                        low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
+                        high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
+                    };
+                    continue;
+                };
                 if (kind == .look or look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths))) {
                     try out.records.append(gpa, .quad(.{
                         .rect = rect,
@@ -5930,6 +5958,11 @@ fn paintPlanes(
             for (out.records.items[first..]) |*record| record.* = record.faded(runs.alpha);
         }
     }
+    // A paragraph in the view's segment takes the order of its lines, as
+    // `paintPositioned` gives it. One held in a plane keeps paint's order:
+    // its runs forgot where their records are, and `orderLines` leaves a
+    // paragraph whose runs' records it cannot find.
+    if (tape.declaredParagraphs().len != 0) try orderParagraphLines(tape, view);
     // An element inside a plane has no record in the view's segment for a
     // look to rewrite, and the plane segment's record goes to `looks`.
     try forgetPlanes(gpa, tape, spatial);
@@ -5968,7 +6001,7 @@ inline fn paintContent(
         .box => {},
         .slot => try appendChild(gpa, &nodes, out, segments, n, nodes.items(.rect)[n], alpha),
         .text => {
-            const drawn = if (tape.decorations != null or tape.text_shadows != null) try paintLinedText(scene, gpa, system, frame, tape, out, null, n) else try paintText(scene, gpa, system, frame, tape, out, n);
+            const drawn = try paintLaidText(scene, gpa, system, frame, tape, out, @intCast(n));
             if (is_held) {
                 const run = &tape.texts.items[nodes.items(.payload)[n]];
                 run.first_record = 0;

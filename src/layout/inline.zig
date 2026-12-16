@@ -3634,6 +3634,69 @@ test "an inline box across two lines has a fragment on each, with its start edge
     try testing.expectEqual(16, glyphs[glyphs.len - 3].y);
 }
 
+fn declareUnderlinedSplitBox(ui: *Ui, _: TestProps) void {
+    ui.write("aaa ", .{});
+    const span = ui.open(.{ .padding = .symmetric(4, 2), .background = blue });
+    ui.decorateText(.underline);
+    ui.write("bbb ccc", .{});
+    ui.close(span);
+    ui.write(" ddd", .{});
+}
+
+/// `Paragraph`, with a box after the paragraph whose transform moves it
+/// nowhere and gives the view a plane, so that its tape paints in
+/// declaration order through `paintPlanes` of src/scene.zig.
+fn PlanedParagraph(comptime declare: fn (ui: *Ui, props: TestProps) void) type {
+    return struct {
+        pub const Props = TestProps;
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .width = .fill });
+            defer ui.close(root);
+            {
+                const p = ui.openParagraph(.{ .width = .{ .fixed = props.width } }, .{ .text_align = props.text_align });
+                defer ui.closeParagraph(p);
+                ui.styleText(.{ .size = 16 });
+                declare(ui, props);
+            }
+            ui.close(ui.open(.{ .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .transform = .translation(.{ .x = 0, .y = 0, .z = 0 }) }));
+        }
+    };
+}
+
+/// A record of a frame as a test compares it: its kind and its rectangle.
+const Shown = struct { kind: scene.Record.Kind, rect: Rect };
+
+/// The records of `window`'s last frame but the one that stands for a 3D
+/// context. The caller frees the result.
+fn shownRecords(window: *TestWindow, gpa: Allocator) ![]Shown {
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    var shown: std.ArrayList(Shown) = .empty;
+    errdefer shown.deinit(gpa);
+    for (records) |record| {
+        if (record.contextIndex() != null) continue;
+        try shown.append(gpa, .{ .kind = record.kind, .rect = record.rect });
+    }
+    return shown.toOwnedSlice(gpa);
+}
+
+test "an inline box across two lines in a view with a plane paints a fragment and its glyphs on each line, as it does in a view with none" {
+    inline for (.{ declareSplitBox, declareUnderlinedSplitBox }) |declare| {
+        var flat: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declare), .{}, .{});
+        defer flat.deinit();
+        try flat.frame();
+        var planed: TestWindow = try .init(testing.allocator, testing.io, PlanedParagraph(declare), .{}, .{});
+        defer planed.deinit();
+        try planed.frame();
+        const expected = try shownRecords(&flat, testing.allocator);
+        defer testing.allocator.free(expected);
+        const found = try shownRecords(&planed, testing.allocator);
+        defer testing.allocator.free(found);
+        try testing.expectEqualDeep(expected, found);
+    }
+}
+
 test "an inline box across two lines paints line by line, so its second fragment covers the first line's glyphs (CSS 2.2 Appendix E, step 7.2)" {
     var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareSplitBox), .{}, .{});
     defer window.deinit();
