@@ -4,7 +4,8 @@
 //! svg2tvg into a module whose declarations are `zui.icon.Icon` values, one
 //! for each file, named after it. The core reaches it as `zui.icon.set`.
 //! The step `icons` does the same for any directory and installs the Zig
-//! file it makes.
+//! file it makes. `Icons`, which zui's `build.zig` hands a package that
+//! depends on zui, does it for a directory of that package's own.
 //!
 //! A converter warning fails the build. svg2tvg logs an element it does not
 //! know, such as `clipPath`, and goes on without it, so an icon would ship
@@ -18,6 +19,48 @@ const std = @import("std");
 
 /// zui's own icons, from the build root.
 const own_directory = "assets/icons";
+
+/// The name zui installs the converter under, by which a dependent finds it
+/// with `std.Build.Dependency.artifact`.
+const converter_name = "icon-converter";
+
+/// The icons of a directory of SVG files that a package depending on zui
+/// keeps, converted as zui converts its own. That package's `build.zig`
+/// makes them with zui's build, which it imports as `@import("zui")`:
+///
+///     const zui_dependency = b.dependency("zui", .{ .target = target, .optimize = optimize });
+///     const icons: @import("zui").Icons = .init(b, zui_dependency, "src/icons");
+///     exe.root_module.addImport("icons", icons.module);
+///
+/// A converter warning fails that build and names the file, as it fails
+/// zui's own.
+pub const Icons = struct {
+    /// The Zig file of the icons: for each file `<name>.svg`, a
+    /// `zui.icon.Icon` named `<name>` with each `-` made `_`.
+    output_file: std.Build.LazyPath,
+    /// A module rooted at `output_file` that imports the `zui` module of the
+    /// dependency, so that its icons are of the `zui.icon.Icon` type of the
+    /// zui the dependent imports. It is built for that module's target and
+    /// mode.
+    module: *std.Build.Module,
+
+    /// Converts each SVG file of `directory`, a path from the build root of
+    /// `b`, with the converter that `dependency` installs. `dependency` is
+    /// zui as `b.dependency` gives it.
+    pub fn init(b: *std.Build, dependency: *std.Build.Dependency, directory: []const u8) Icons {
+        const zui = dependency.module("zui");
+        const output_file = generate(b, dependency.artifact(converter_name), directory);
+        return .{
+            .output_file = output_file,
+            .module = b.createModule(.{
+                .root_source_file = output_file,
+                .target = zui.resolved_target,
+                .optimize = zui.optimize,
+                .imports = &.{.{ .name = "zui", .module = zui }},
+            }),
+        };
+    }
+};
 
 pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {
     // `build/core.zig` gives every copy of the core its icons with `import`.
@@ -65,8 +108,8 @@ fn ownSet(b: *std.Build) std.Build.LazyPath {
     return path;
 }
 
-/// Converts each SVG file of `directory`, a path from the build root, to
-/// TinyVG, one step for each so that a warning names its file, and returns
+/// Converts each SVG file of `directory`, a path from the build root of
+/// `b`, to TinyVG, one step for each so that a warning names its file, and returns
 /// the Zig file of them all: for each file `<name>.svg`, a `zui.icon.Icon`
 /// named `<name>` with each `-` made `_`.
 fn generate(b: *std.Build, converter: *std.Build.Step.Compile, directory: []const u8) std.Build.LazyPath {
@@ -90,8 +133,8 @@ fn generate(b: *std.Build, converter: *std.Build.Step.Compile, directory: []cons
     return zig_file;
 }
 
-/// The names of the SVG files in `directory`, a path from the build root,
-/// sorted, so that the generated file is the same on every machine.
+/// The names of the SVG files in `directory`, a path from the build root of
+/// `b`, sorted, so that the generated file is the same on every machine.
 fn svgNames(b: *std.Build, directory: []const u8) []const []const u8 {
     // A file added, removed or renamed there configures the build again.
     b.dependOnDirectoryMetadata(b.path(directory));
@@ -118,10 +161,19 @@ fn lessThan(_: void, a: []const u8, b: []const u8) bool {
 /// whatever zui is built for, with its svg2tvg from a namespace of its own
 /// as `import` takes each copy's. Zig's own code generator builds it, as it
 /// builds every program of the safe mode.
+///
+/// The package makes it once and installs it, so that `Icons.init` in a
+/// dependent's build finds it with `std.Build.Dependency.artifact`, which
+/// looks among what the package installs. A second call finds it there
+/// the same way.
 fn converterExe(b: *std.Build) *std.Build.Step.Compile {
+    for (b.package.install_tls.step.dependencies.items) |step| {
+        const install = step.cast(std.Build.Step.InstallArtifact) orelse continue;
+        if (std.mem.eql(u8, install.artifact.name, converter_name)) return install.artifact;
+    }
     const svg2tvg = b.createNamespace().dependency("svg2tvg", .{ .target = b.graph.host, .optimize = .safe });
-    return b.addExecutable(.{
-        .name = "icon-converter",
+    const exe = b.addExecutable(.{
+        .name = converter_name,
         .root_module = b.createModule(.{
             .root_source_file = b.path("build/icons.zig"),
             .target = b.graph.host,
@@ -130,6 +182,8 @@ fn converterExe(b: *std.Build) *std.Build.Step.Compile {
         }),
         .use_llvm = false,
     });
+    b.installArtifact(exe);
+    return exe;
 }
 
 // The converter.
