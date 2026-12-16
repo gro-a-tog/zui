@@ -265,6 +265,46 @@ test "text-overflow: ellipsis ends a row that runs past its element in an ellips
     try testing.expect(try glyphsEnd("aaa bbb ccc", ".p { width: 40px; white-space: nowrap; overflow: hidden; text-overflow: clip }") > 40);
 }
 
+/// How many glyphs paint draws of `page(words)` styled by `block` and
+/// `sheet`, an ellipsis among them.
+fn glyphCount(comptime words: []const u8, comptime sheet: []const u8) !usize {
+    const root = page(words);
+    var window = try examples.open(&root, block ++ sheet);
+    defer window.deinit();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var count: usize = 0;
+    for (records) |record| count += @intFromBool(record.kind == .glyph);
+    return count;
+}
+
+test "text-overflow's two values are those of the left and the right edge, and a line takes the one at its end (css-overflow-4 4.1)" {
+    const root = page("a");
+    var window = try examples.open(&root, ".p { overflow: hidden; text-overflow: ellipsis clip }");
+    defer window.deinit();
+    try testing.expectEqual(.ellipsis_left, wrapping(&window, .named("p")).overflow);
+    for ([_]struct { []const u8, style.text_wrap.Overflow }{
+        .{ ".p { overflow: hidden; text-overflow: clip ellipsis }", .ellipsis_right },
+        .{ ".p { overflow: hidden; text-overflow: ellipsis ellipsis }", .ellipsis },
+        .{ ".p { overflow: hidden; text-overflow: clip clip }", .clip },
+        .{ ".p { overflow: hidden; text-overflow: clip; text-overflow: ellipsis clip ellipsis }", .clip },
+    }) |case| {
+        try window.setSheet(case[0], null);
+        try window.frame();
+        try testing.expectEqual(case[1], wrapping(&window, .named("p")).overflow);
+    }
+
+    // "aaa bbb ccc" in 40 is "aaa" and an ellipsis, four glyphs, where
+    // the value at the end of its line is `ellipsis`, and all nine where
+    // it is `clip`. The end of a line that reads right to left is its
+    // left.
+    const nowrap = ".p { width: 40px; white-space: nowrap; overflow: hidden; ";
+    try testing.expectEqual(4, try glyphCount("aaa bbb ccc", nowrap ++ "text-overflow: clip ellipsis }"));
+    try testing.expectEqual(9, try glyphCount("aaa bbb ccc", nowrap ++ "text-overflow: ellipsis clip }"));
+    try testing.expectEqual(4, try glyphCount("aaa bbb ccc", nowrap ++ "direction: rtl; text-overflow: ellipsis clip }"));
+    try testing.expectEqual(9, try glyphCount("aaa bbb ccc", nowrap ++ "direction: rtl; text-overflow: clip ellipsis }"));
+}
+
 test "a text whose sheet stops wrapping it goes back to what it declared" {
     const root = page("aaa bbb ccc");
     var window = try examples.open(&root, block ++ ".p { width: 40px; white-space: normal; line-clamp: 2 }");

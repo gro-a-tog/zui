@@ -2132,8 +2132,9 @@ pub const Text = struct {
     /// What a row wider than the element does.
     overflow: Overflow = .visible,
     /// The most rows the text shows, or null for as many as it has. The
-    /// rows past it are dropped, and with `overflow` set to `ellipsis` the
-    /// last row shown ends in an ellipsis.
+    /// rows past it are dropped, and with an `overflow` other than
+    /// `visible` the last row shown ends in an ellipsis, whatever side
+    /// `overflow` names, since what was dropped follows it.
     max_lines: ?u32 = null,
     /// The element is as high as its rows, which wrap at the width this
     /// gives it. A text whose width fits its content, as `auto` does, takes
@@ -2149,13 +2150,23 @@ pub const Text = struct {
     }
 
     /// What a row of text wider than its element does. A new width cuts the
-    /// row again in layout, and runs no body.
-    pub const Overflow = enum(u8) {
+    /// row again in layout, and runs no body. The ellipsis is from the
+    /// text's own font, and a row loses whole grapheme clusters to it,
+    /// with the white space beside it. The start and the end are the
+    /// row's in the order it reads, so that the start of a row that reads
+    /// right to left is at its right.
+    pub const Overflow = enum(u2) {
         /// It runs past the far edge.
         visible,
-        /// It keeps the glyphs that fit with an ellipsis after them, from
-        /// the text's own font.
+        /// It keeps the glyphs of its start that fit with an ellipsis
+        /// after them.
         ellipsis,
+        /// It keeps the glyphs of its end that fit with an ellipsis
+        /// before them: `…ideo-2026.mp4`.
+        ellipsis_start,
+        /// It keeps as much of its start and of its end as fits around
+        /// one ellipsis, each in about half the room: `holiday-v…2026.mp4`.
+        ellipsis_middle,
     };
 };
 

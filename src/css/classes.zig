@@ -2646,9 +2646,7 @@ const Builder = struct {
                 .{ "inter-character", .inter_character }, .{ "distribute", .inter_character },
             }) orelse return false, at);
         } else if (eql(u8, property, "text-overflow")) {
-            setLonghand(entry, .text_overflow, values.keyword(text_wrap.Overflow, &.{
-                .{ "clip", .clip }, .{ "ellipsis", .ellipsis },
-            }) orelse return false, at);
+            setLonghand(entry, .text_overflow, values.textOverflow() orelse return false, at);
         } else if (eql(u8, property, "line-clamp") or eql(u8, property, "-webkit-line-clamp")) {
             setLonghand(entry, .line_clamp, values.lineClamp(true) orelse return false, at);
         } else if (eql(u8, property, "max-lines")) {
@@ -4764,6 +4762,20 @@ const Values = struct {
 
     /// A keyword of CSS's `cursor`, which names a shape of `style.Cursor`
     /// with `_` for `-`.
+    /// A value of `text-overflow`: one of `clip` and `ellipsis`, for a
+    /// line's end edge, or two, for its line-left edge and then its
+    /// line-right edge, of which two alike are the one (css-overflow-4
+    /// §4.1). Null for anything after them too, so that a declaration of
+    /// more sets nothing.
+    fn textOverflow(v: *Values) ?text_wrap.Overflow {
+        const names = [_]struct { []const u8, text_wrap.Overflow }{ .{ "clip", .clip }, .{ "ellipsis", .ellipsis } };
+        const left = v.keyword(text_wrap.Overflow, &names) orelse return null;
+        const right = v.maybeKeyword(text_wrap.Overflow, &names) orelse left;
+        if (!v.isEnd()) return null;
+        if (left == right) return left;
+        return if (left == .ellipsis) .ellipsis_left else .ellipsis_right;
+    }
+
     /// A value of `scrollbar-color`: `auto`, which leaves both colors to
     /// the platform, or the thumb's color and then the track's
     /// (css-scrollbars-1 §3).

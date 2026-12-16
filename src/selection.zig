@@ -1548,6 +1548,45 @@ test "the place under a point is found on the rows of a wrapped text, in a run t
     try testing.expectEqual(boxed.x + 90, quads[quads.len - 1].rect.x + quads[quads.len - 1].rect.w);
 }
 
+/// A file name of 37 letters 10 wide in a text as wide as a page of 280,
+/// which shows its end or both its ends around an ellipsis 10 wide.
+const FileName = struct {
+    pub const Props = struct { overflow: @import("style.zig").Text.Overflow };
+
+    pub fn render(_: *FileName, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(page);
+        const row = ui.open(.{ .id = .named("name"), .width = .fill });
+        defer ui.close(row);
+        ui.write("holiday-video-from-the-beach-2026.mp4", .{ .size = 20, .line_height = 20, .wrap = .none, .width = .fill, .overflow = props.overflow });
+    }
+};
+
+test "a selection over an ellipsis at the start or in the middle holds the bytes it hides, and a copy gives the whole text" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+
+    // "holiday-video", the ellipsis from 130 to 140, and "beach-2026.mp4".
+    const w = try harness.openWindow(FileName, .{ .overflow = .ellipsis_middle }, .{ .size = .{ .w = 300, .h = 100 } });
+    try dragBetween(w, try pointIn(w, .named("name"), -5), try pointIn(w, .named("name"), 290));
+    try testing.expectEqualStrings("holiday-video-from-the-beach-2026.mp4", try taken(w, .primary));
+    try w.key("ctrl+c");
+    try testing.expectEqualStrings("holiday-video-from-the-beach-2026.mp4", try taken(w, .clipboard));
+    // Up to the end of the ellipsis is up to what it hides.
+    try dragBetween(w, try pointIn(w, .named("name"), -5), try pointIn(w, .named("name"), 141));
+    try testing.expectEqualStrings("holiday-video-from-the-", try taken(w, .primary));
+    // Up to its start is up to the start it keeps.
+    try dragBetween(w, try pointIn(w, .named("name"), -5), try pointIn(w, .named("name"), 129));
+    try testing.expectEqualStrings("holiday-video", try taken(w, .primary));
+
+    // The ellipsis from 0 to 10 and the last 27 letters after it.
+    const start = try harness.openWindow(FileName, .{ .overflow = .ellipsis_start }, .{ .size = .{ .w = 300, .h = 100 } });
+    try dragBetween(start, try pointIn(start, .named("name"), -5), try pointIn(start, .named("name"), 290));
+    try testing.expectEqualStrings("holiday-video-from-the-beach-2026.mp4", try taken(start, .primary));
+    try dragBetween(start, try pointIn(start, .named("name"), 11), try pointIn(start, .named("name"), 290));
+    try testing.expectEqualStrings("deo-from-the-beach-2026.mp4", try taken(start, .primary));
+}
+
 test "a selection holds across rows of a measured list that scroll out, and a copy takes their text from the body" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();

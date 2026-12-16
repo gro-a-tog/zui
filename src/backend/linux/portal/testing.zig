@@ -17,6 +17,9 @@
 //!   logs what a person would see, unless `has_notifications` is unset,
 //!   as for a portal whose desktop shows none, and `Properties.Get` of the
 //!   interface's `version`,
+//! - `Inhibit.Inhibit` with the path of a request, which holds until
+//!   `Request.Close` on that path, unless `has_inhibit` is unset, as for a
+//!   portal whose desktop has no backend for it,
 //!
 //! A notification's picture it reads in each form that the interface's
 //! description gives, `bytes` and, from version 2, a `file-descriptor`
@@ -90,6 +93,10 @@ pub const Portal = struct {
     picture: std.ArrayList(u8) = .empty,
     /// The notifications that are up, oldest first.
     shown: std.ArrayList(Shown) = .empty,
+    /// Whether it answers `org.freedesktop.portal.Inhibit`.
+    has_inhibit: bool = true,
+    /// The paths of the inhibitions that hold, oldest first, allocated.
+    inhibitions: std.ArrayList([]u8) = .empty,
     /// The number in the next activation token.
     next_token: u32 = 1,
     /// Guards `log`, which a test reads while `serve` writes it.
@@ -139,6 +146,8 @@ pub const Portal = struct {
         }
         portal.shown.deinit(portal.gpa);
         portal.picture.deinit(portal.gpa);
+        for (portal.inhibitions.items) |path| portal.gpa.free(path);
+        portal.inhibitions.deinit(portal.gpa);
         portal.log.deinit(portal.gpa);
         portal.connection.deinit();
         portal.* = undefined;
@@ -244,6 +253,39 @@ pub const Portal = struct {
             const token = try readToken(&body);
             try portal.respond(call, token, 0, false);
             try portal.note("OpenURI {s} parent='{s}'", .{ uri, parent });
+        } else if (portal.has_inhibit and call.isCall(requests.inhibit_interface, "Inhibit")) {
+            var body = call.decoder();
+            const parent = try body.readString();
+            const flags = try body.readInt(u32);
+            var token: []const u8 = "";
+            var reason: []const u8 = "";
+            const options = try body.beginArray(.dict_entry_begin);
+            while (body.hasNext(options)) {
+                try body.beginStruct();
+                const key = try body.readString();
+                const contents = try body.readVariant();
+                if (!std.mem.eql(u8, contents, "s")) {
+                    try body.skip(contents);
+                } else if (std.mem.eql(u8, key, "handle_token")) {
+                    token = try body.readString();
+                } else if (std.mem.eql(u8, key, "reason")) {
+                    reason = try body.readString();
+                } else _ = try body.readString();
+            }
+            try body.endArray(options);
+            var path_buffer: [requests.max_path_len]u8 = undefined;
+            const path = requests.requestPath(&path_buffer, call.sender.?, token);
+            try portal.inhibitions.ensureUnusedCapacity(portal.gpa, 1);
+            portal.inhibitions.appendAssumeCapacity(try portal.gpa.dupe(u8, path));
+            try connection.beginReply(call, "o");
+            try connection.out.writeObjectPath(path);
+            try connection.send();
+            try portal.note("Inhibit parent='{s}' flags={d} reason='{s}' held {d}", .{ parent, flags, reason, portal.inhibitions.items.len });
+        } else if (call.isCall(requests.request_interface, "Close") and portal.inhibitionAt(call.path.?) != null) {
+            const path = portal.inhibitions.orderedRemove(portal.inhibitionAt(call.path.?).?);
+            portal.gpa.free(path);
+            if (!call.flags.no_reply_expected) try portal.replyEmpty(call);
+            try portal.note("Close inhibition, held {d}", .{portal.inhibitions.items.len});
         } else if (portal.has_notifications and call.isCall(notifications.interface, "AddNotification")) {
             try portal.addNotification(call);
         } else if (portal.has_notifications and call.isCall(notifications.properties_interface, "Get")) {
@@ -354,6 +396,15 @@ pub const Portal = struct {
         } else {
             try Connection.Refuse.handle(.{}, connection, call);
         }
+    }
+
+    /// The place in `inhibitions` of the inhibition whose request is at
+    /// `path`.
+    fn inhibitionAt(portal: *const Portal, path: []const u8) ?usize {
+        for (portal.inhibitions.items, 0..) |held, index| {
+            if (std.mem.eql(u8, held, path)) return index;
+        }
+        return null;
     }
 
     /// The place in `shown` of the notification `id` of `sender`.

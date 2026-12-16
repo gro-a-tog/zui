@@ -485,30 +485,38 @@ pub const Text = struct {
     /// Puts what `wrapping`, the wrapping of the text's spacing, says of
     /// how its rows are cut over what the text declared: whether they
     /// wrap, as `Wrapping.isWrapping` ranks a mode against the text's own
-    /// `wrap`, whether one ends in an ellipsis, and how many show where the
+    /// `wrap`, whether one shows an ellipsis, and how many show where the
     /// text declared no number of its own, which ranks over a sheet's as a
     /// text's own font does. What it declared stays in `declared`, so
     /// that another wrapping, or none, starts from it again. Not for the
     /// anchor of a paragraph, whose lines the paragraph cuts.
+    ///
+    /// The text takes the value of `text-overflow` at the end edge of its
+    /// line, by its `direction`. An ellipsis there keeps the side of the
+    /// row the text declared one on, since no value of CSS names a side,
+    /// and `clip` puts it away.
     pub fn wrapAs(run: *Text, wrapping: style.text_wrap.Wrapping) void {
         run.unwrap();
         if (wrapping.mode == .auto and wrapping.overflow == .unset and !wrapping.clamp.is_set) return;
         const declared: DeclaredCut = .{
             .is_wrapped = true,
             .wrap = run.wrap,
-            .is_ellipsis = run.overflow == .ellipsis,
+            .overflow = run.overflow,
             .is_clamped = run.max_lines == null and wrapping.clamp.lines != 0,
         };
         run.declared = declared;
         if (wrapping.mode != .auto) run.wrap = if (wrapping.isWrapping(declared.wrap)) .words else .none;
-        switch (wrapping.overflow) {
+        switch (wrapping.overflow.atEnd(run.bidi.direction == .right_to_left)) {
             .unset => {},
             .clip => run.overflow = .visible,
-            .ellipsis => run.overflow = .ellipsis,
+            .ellipsis => if (run.overflow == .visible) {
+                run.overflow = .ellipsis;
+            },
+            .ellipsis_left, .ellipsis_right => unreachable,
         }
         if (declared.is_clamped) {
             run.max_lines = wrapping.clamp.lines;
-            if (wrapping.clamp.has_ellipsis) run.overflow = .ellipsis;
+            if (wrapping.clamp.has_ellipsis and run.overflow == .visible) run.overflow = .ellipsis;
         }
     }
 
@@ -518,7 +526,7 @@ pub const Text = struct {
         const declared = run.declared;
         if (!declared.is_wrapped) return;
         run.wrap = declared.wrap;
-        run.overflow = if (declared.is_ellipsis) .ellipsis else .visible;
+        run.overflow = declared.overflow;
         if (declared.is_clamped) run.max_lines = null;
         run.declared = .{};
     }
@@ -530,12 +538,12 @@ pub const Text = struct {
         is_wrapped: bool = false,
         /// Its `wrap`.
         wrap: style.Wrap = .auto,
-        /// Its `overflow` was `ellipsis`.
-        is_ellipsis: bool = false,
+        /// Its `overflow`.
+        overflow: style.Text.Overflow = .visible,
         /// It declared no `max_lines`, and `max_lines` holds the clamp of
         /// the wrapping.
         is_clamped: bool = false,
-        _: u3 = 0,
+        _: u2 = 0,
     };
 };
 
@@ -2909,4 +2917,31 @@ test "a wrapping goes over what a text declared and comes off again" {
     try std.testing.expectEqual(style.Wrap.words, run.wrap);
     run.unwrap();
     try std.testing.expectEqual(style.Wrap.none, run.wrap);
+}
+
+test "a text takes the value of text-overflow at its end edge, and keeps the side it declared" {
+    var run: Text = .{ .start = 0, .len = 0, .font = .{}, .size = 16, .line_height = 0, .color = .rgb(0), .wrap = .none, .overflow = .visible };
+    // `clip ellipsis` ends a line that reads left to right in one, and
+    // `ellipsis clip` one that reads right to left.
+    run.wrapAs(.{ .overflow = .ellipsis_right });
+    try std.testing.expectEqual(style.Text.Overflow.ellipsis, run.overflow);
+    run.wrapAs(.{ .overflow = .ellipsis_left });
+    try std.testing.expectEqual(style.Text.Overflow.visible, run.overflow);
+    run.bidi.direction = .right_to_left;
+    run.wrapAs(.{ .overflow = .ellipsis_left });
+    try std.testing.expectEqual(style.Text.Overflow.ellipsis, run.overflow);
+    run.wrapAs(.{ .overflow = .ellipsis_right });
+    try std.testing.expectEqual(style.Text.Overflow.visible, run.overflow);
+    // An ellipsis of a sheet keeps the side the text declared, a clamp's
+    // too, and `clip` puts it away.
+    run.unwrap();
+    run.overflow = .ellipsis_middle;
+    run.wrapAs(.{ .overflow = .ellipsis });
+    try std.testing.expectEqual(style.Text.Overflow.ellipsis_middle, run.overflow);
+    run.wrapAs(.{ .clamp = .of(2, true) });
+    try std.testing.expectEqual(style.Text.Overflow.ellipsis_middle, run.overflow);
+    run.wrapAs(.{ .overflow = .clip });
+    try std.testing.expectEqual(style.Text.Overflow.visible, run.overflow);
+    run.unwrap();
+    try std.testing.expectEqual(style.Text.Overflow.ellipsis_middle, run.overflow);
 }

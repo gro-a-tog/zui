@@ -29,6 +29,7 @@ const float = @import("../layout/float.zig");
 const inline_layout = @import("../layout/inline.zig");
 const Baselines = @import("../layout.zig").Baselines;
 const scene = @import("../scene.zig");
+const style = @import("../style.zig");
 const style_line_height = @import("../style/line_height.zig");
 const style_text_spacing = @import("../style/text_spacing.zig");
 const text = @import("../text.zig");
@@ -408,6 +409,13 @@ pub fn selectionRows(
     }
     const cut_rows = line.rowSlice();
     for (cut_rows, 0..) |row, i| {
+        if (row.keepsEnd()) {
+            const levels = try elidedGlyphs(gpa, line, row, out);
+            const top = line.rowTop(i);
+            const bottom = if (i + 1 < cut_rows.len) line.rowTop(i + 1) else @max(top + line.line_height, line.wrapped.h);
+            try out.append(gpa, levels, 0, top, bottom, scale);
+            continue;
+        }
         const shaped = line.glyphs[row.first..row.end];
         try out.glyphs.resize(gpa, shaped.len);
         @memcpy(out.glyphs.items, shaped);
@@ -416,7 +424,7 @@ pub fn selectionRows(
             try out.levels.resize(gpa, shaped.len);
             try out.xs.resize(gpa, shaped.len);
             try out.advances.resize(gpa, shaped.len);
-            const mark_width = if (row.ellipsis)
+            const mark_width = if (row.ellipsis != .none)
                 (if (system.ellipses.getPtr(.{ .font = line.key.font, .size = line.key.size })) |mark| mark.width else 0)
             else if (row.hyphen)
                 line.hyphen_width
@@ -434,6 +442,58 @@ pub fn selectionRows(
     }
     if (out.list.items.len != 0) out.list.items[out.list.items.len - 1].end = @intCast(line.text.len);
     return line.text;
+}
+
+/// Fills `out.glyphs` with the glyphs that `row` of `line`, which shows an
+/// ellipsis at its start or in its middle, shows where they stand on
+/// screen, as `selectionRows` fills it for any other row, with a glyph as
+/// wide as the ellipsis where it stands whose cluster starts at the first
+/// byte the row leaves out, so that a selection over the ellipsis holds the
+/// bytes it stands for and a copy gives the whole text. Returns the level
+/// of each glyph, the ellipsis at the paragraph's as css-overflow-4 §4.1
+/// isolates it, or nothing where the line has no levels. Out of line, as
+/// few rows leave out their start.
+noinline fn elidedGlyphs(gpa: Allocator, line: *const LineCache.Line, row: wrap.Row, out: *SelectionRows) Allocator.Error![]const bidi.Level {
+    const len = row.end - row.first;
+    try out.levels.resize(gpa, len);
+    try out.xs.resize(gpa, len);
+    try out.advances.resize(gpa, len);
+    const ellipsis_width = line.ellipsis_width orelse 0;
+    const ellipsis_x = line.placeElided(row, ellipsis_width, out.levels.items, out.xs.items, out.advances.items);
+    const head = row.headEnd() - row.first;
+    const tail = row.tailStart() - row.first;
+    const has_mark = tail > head;
+    const glyphs = line.glyphs[row.first..row.end];
+    out.glyphs.clearRetainingCapacity();
+    try out.glyphs.ensureTotalCapacity(gpa, head + @intFromBool(has_mark) + (len - tail));
+    for (glyphs[0..head], out.xs.items[0..head]) |glyph, x| {
+        var placed = glyph;
+        placed.x = x;
+        out.glyphs.appendAssumeCapacity(placed);
+    }
+    if (has_mark) {
+        var mark = glyphs[head];
+        mark.x = ellipsis_x;
+        mark.y = 0;
+        mark.advance = ellipsis_width;
+        out.glyphs.appendAssumeCapacity(mark);
+    }
+    for (glyphs[tail..], out.xs.items[tail..]) |glyph, x| {
+        var placed = glyph;
+        placed.x = x;
+        out.glyphs.appendAssumeCapacity(placed);
+    }
+    if (line.levels.len == 0) return &.{};
+    // The levels of the glyphs it shows, beside them, as `placeElided`
+    // left them.
+    const levels = out.levels.items;
+    var count = head;
+    if (has_mark) {
+        levels[count] = line.base_level;
+        count += 1;
+    }
+    std.mem.copyForwards(bidi.Level, levels[count..], levels[tail..]);
+    return levels[0 .. count + len - tail];
 }
 
 /// `selectionRows` for the paragraph whose element is `node`: one row for
@@ -573,7 +633,7 @@ fn find(
     // second caller LLVM kept it out of line here, on the path of every
     // text.
     run.line = try @call(.always_inline, @TypeOf(system.*).line, .{ system, gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale, line_height, run.bidi });
-    if (run.overflow == .ellipsis) try system.shapeEllipsis(gpa, run.line);
+    if (run.overflow != .visible) try system.shapeEllipsis(gpa, run.line);
     run.used = frame;
 }
 
@@ -595,7 +655,7 @@ noinline fn findStyled(
     if (run.spacing == .none) {
         run.unwrap();
         run.line = try system.line(gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale, line_height, run.bidi);
-        if (run.overflow == .ellipsis) try system.shapeEllipsis(gpa, run.line);
+        if (run.overflow != .visible) try system.shapeEllipsis(gpa, run.line);
     } else {
         const value = tape.spacings.?.get(run.spacing);
         // The anchor of a paragraph wraps as its paragraph does.
@@ -616,7 +676,7 @@ noinline fn findStyled(
             device.breaks.is_nowrap = is_nowrap;
             if (is_clamped) device.own = system.nextOwn();
             run.line = try system.spacedLine(gpa, bytes, run.font, run.size * scale, line_height, run.bidi, device);
-            if (run.overflow == .ellipsis or (value.wrapping.isClamped() and value.wrapping.clamp.has_ellipsis)) try system.shapeEllipsis(gpa, run.line);
+            if (run.overflow != .visible or (value.wrapping.isClamped() and value.wrapping.clamp.has_ellipsis)) try system.shapeEllipsis(gpa, run.line);
             if (value.wrapping.hyphens.showsHyphen() and (system.lines.at(run.line).breaking.has_patterns or std.mem.find(u8, bytes, wrap.soft_hyphen) != null)) {
                 try system.shapeHyphen(gpa, run.line, value.hyphenation.character);
             }
@@ -673,7 +733,19 @@ fn cutOf(run: Tape.Text) wrap.Cut {
     return .{
         .wrap = run.wrap.isWrapping(),
         .max_rows = run.max_lines orelse wrap.Cut.unlimited,
-        .ellipsis = run.overflow == .ellipsis,
+        .ellipsis = placeOf(run.overflow),
+    };
+}
+
+/// Where a text whose `overflow` is `overflow` shows an ellipsis on a row
+/// too wide for it. The values line up, so that the switch is a copy on
+/// the path of every text.
+pub fn placeOf(overflow: style.Text.Overflow) wrap.Ellipsis.Place {
+    return switch (overflow) {
+        .visible => .none,
+        .ellipsis => .end,
+        .ellipsis_start => .start,
+        .ellipsis_middle => .middle,
     };
 }
 
@@ -709,7 +781,7 @@ fn clampedCut(cut: wrap.Cut, clamped: ?Clamped) wrap.Cut {
     const found = clamped orelse return cut;
     var result = cut;
     result.max_rows = found.max_rows;
-    result.ellipsis = cut.ellipsis or found.has_ellipsis;
+    if (result.ellipsis == .none and found.has_ellipsis) result.ellipsis = .end;
     result.goes_on = found.goes_on;
     return result;
 }
@@ -1697,7 +1769,7 @@ noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, parag
     const wrapping = value.wrapping;
     const px = anchor.size * scale;
     kept.marks.size = system.keySize(px);
-    if (wrapping.overflow == .ellipsis or wrapping.clamp.has_ellipsis) {
+    if (wrapping.overflow.atEnd(kept.shaped.base_level & 1 == 1) == .ellipsis or wrapping.clamp.has_ellipsis) {
         kept.marks.ellipsis = try markGlyphs(system, gpa, anchor.font, px, "\u{2026}", "...");
     }
     if (wrapping.hyphens.showsHyphen() and (kept.shaped.tailored.patterns or std.mem.find(u8, kept.shaped.text.items, "\u{ad}") != null)) {
@@ -1949,6 +2021,8 @@ fn setStyled(kept: *inline_layout.Kept, value: style_text_spacing.TextSpacing, s
     kept.lines.indent = indentOf(value.text_indent, scale);
     var wrapping = value.wrapping;
     if (kept.shaped.tailored.emergency and wrapping.rules().emergency == .none) wrapping.overflow_wrap = .anywhere;
+    // A line takes the value of `text-overflow` at its end edge.
+    wrapping.overflow = wrapping.overflow.atEnd(kept.shaped.base_level & 1 == 1);
     kept.lines.wrapping = wrapping;
     kept.lines.has_patterns = kept.shaped.tailored.patterns;
     kept.lines.hyphen_width = if (kept.marks.hyphen) |hyphen| hyphen.width else 0;
