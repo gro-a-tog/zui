@@ -4256,6 +4256,7 @@ css/css-borders/border-radius-007.xht
 css/css-borders/border-radius-008.xht
 css/css-borders/border-radius-010.xht
 css/css-borders/border-radius-011.xht
+css/css-borders/border-radius-clipping-002.html
 css/css-borders/border-radius-currentcolor.html
 css/css-borders/border-radius-horizontal-value-is-zero.html
 css/css-borders/border-radius-shorthand-002.html
@@ -9222,6 +9223,7 @@ css/filter-effects/backdrop-filter-basic.html
 css/filter-effects/backdrop-filter-clip-radius-zoom.html
 css/filter-effects/backdrop-filter-clip-rect-2.html
 css/filter-effects/backdrop-filter-clip-rect.html
+css/filter-effects/backdrop-filter-clip-rounded-clip.html
 css/filter-effects/backdrop-filter-clipped.html
 css/filter-effects/backdrop-filter-fixed-clip.html
 css/filter-effects/backdrop-filter-inline-positioning.html
@@ -9297,6 +9299,7 @@ css/filter-effects/filters-sepia-001-test.html
 css/filter-effects/filters-test-brightness-001.html
 css/filter-effects/filters-test-brightness-002.html
 css/filter-effects/filters-test-brightness-003.html
+css/filter-effects/grayscale-clip-border-radius.html
 css/mediaqueries/aspect-ratio-001.html
 css/mediaqueries/aspect-ratio-002.html
 css/mediaqueries/aspect-ratio-003.html
