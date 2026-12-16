@@ -29,14 +29,40 @@ A page whose `<meta name="input" content="...">` holds steps, split by
 pointer motion, `press <x> <y>` a motion and a press of the left button,
 `click <x> <y>` a motion, a press and a release, and `tab` a press of Tab,
 after an event that gives the window the focus, which an offscreen window
-never gets otherwise. `wait <ms>` moves the page's clock on by that much
-and holds every transition and animation that runs at that time on it,
-as zui's window does: a transition the steps started since the last
-`wait` that far from its start, one that a `wait` held already that much
-further, and an animation that runs from the page's start at the time
-of every `wait` so far. An animation that is paused stays where it is.
-So the snapshot shows a transition at a sampled time.
-`tests/reftest/main.zig` does the same steps to zui's window.
+never gets otherwise. `wait <ms>` moves the page's clock on by that much,
+as zui's window does. `tests/reftest/main.zig` does the same steps to
+zui's window.
+
+Nothing between a page's first step and its snapshot follows the wall
+clock, so a loaded machine takes the same picture as an idle one:
+
+- Each event carries the page's clock, `window.zuiClock`, as its time, from
+  a base taken once per page, so two clicks are a double click when their
+  times are within GTK's double-click time, which is set to zui's.
+- The harness goes on from a step only once the page has received every
+  event the step sent: WebKit sends a view's mouse events to the page one
+  at a time, each once the page has handled the one before, while a call
+  of the page's script goes at once, and could overtake them.
+- The page pauses each transition and animation at its start in the task
+  that started it: the page's listeners of the steps' events, which run
+  after the page's own, ask `document.getAnimations()`, which brings the
+  style up to date, and pause what they have not seen at the page's clock.
+  A `wait` then sets each to the time from its start: a transition a step
+  started that far from it, and an animation that runs from the page's
+  start at the time of every `wait` so far. An animation that is paused
+  stays where it is. So the snapshot shows a transition at a sampled time.
+- The caret does not blink: GTK's `gtk-cursor-blink` is off, so a focused
+  field shows it as zui's window does at the time of its first frame.
+
+`.audit/probes/reftest-clock/README.md` names the places WebKit read the
+wall clock before, in WebKitGTK's source, and shows the pages failing
+under load without this.
+
+`ZUI_REFTEST_LAG=<ms>` in the environment makes the harness as slow as a
+busy machine on purpose: it sends the release of a click or of a key that
+long of the wall clock after the press, and begins each `wait` half that
+long after the step before has ended. The pictures stay the same, which
+`.audit/probes/reftest-clock/same-pictures.sh` checks.
 
 The view sits in an offscreen window, but GTK still needs a display. The
 script runs only as a client of the isolated compositor of the `verify-zui`
@@ -55,6 +81,75 @@ INPUT = re.compile(r'<meta name="input" content="([^"]*)">')
 SIZES = re.compile(r'<meta name="sizes" content="([^"]*)">')
 PREFERS = re.compile(r'<meta name="prefers" content="([^"]*)">')
 PAGE_FONT = re.compile(r'url\("([^"/:]+\.(?:ttf|otf))"\)')
+
+# zui's window counts a press as the next click of a double click when it
+# comes at most 500 ms and 4 pixels from the press before
+# (`MultiClick` in src/Pointer.zig). WebKitGTK's `ClickCounter` counts one
+# that comes under GTK's time and distance, so each is one more.
+DOUBLE_CLICK_TIME = 500 + 1
+DOUBLE_CLICK_DISTANCE = 4 + 1
+
+# The longest the page may take to receive a step's events, in ms of the
+# wall clock. Only a run that would fail reads it.
+RECEIVE_LIMIT = 30000
+
+# What the page runs before its first step: it counts the events of the
+# steps that reach it, and pauses at its start each transition and
+# animation that a step starts. The listeners count in the capture phase,
+# which a page's own handler cannot stop, and pause in the bubble phase,
+# after the page's handlers and before the task that dispatched the event
+# ends, so that nothing a step started runs on the wall clock.
+# `document.getAnimations()` brings the style up to date first.
+PAGE_CLOCK = """
+window.zuiClock = 0;
+window.zuiSeen = {};
+window.zuiWant = null;
+window.zuiCatch = () => {
+  for (const a of document.getAnimations()) {
+    if (a.zuiStart !== undefined || a.playState === 'paused') continue;
+    a.zuiStart = window.zuiClock;
+    a.pause();
+    a.currentTime = 0;
+  }
+};
+window.zuiReceived = () => Object.entries(window.zuiWant ?? {}).every(([type, count]) => (window.zuiSeen[type] ?? 0) >= count);
+for (const type of ['mousemove', 'mousedown', 'mouseup', 'keydown', 'keyup']) {
+  window.zuiSeen[type] = 0;
+  window.addEventListener(type, event => {
+    if (!event.isTrusted) return;
+    window.zuiSeen[type] += 1;
+    if (window.zuiReceived()) window.zuiArrived?.();
+  }, true);
+}
+for (const type of ['mousemove', 'mousedown', 'mouseup', 'click', 'dblclick', 'keydown', 'keyup', 'focusin', 'focusout']) {
+  window.addEventListener(type, event => { if (event.isTrusted) window.zuiCatch(); });
+}
+"""
+
+# Waits until the page has received `want`, the count of each type of event
+# the steps sent so far, then pauses what the default actions of the last
+# one started.
+RECEIVE = """
+window.zuiWant = want;
+if (!window.zuiReceived()) {
+  await new Promise((resolve, reject) => {
+    const late = setTimeout(() => reject(new Error(`the page received ${JSON.stringify(window.zuiSeen)} of ${JSON.stringify(want)}`)), limit);
+    window.zuiArrived = () => { clearTimeout(late); window.zuiArrived = null; resolve(); };
+  });
+}
+window.zuiCatch();
+"""
+
+# Moves the page's clock on by `milliseconds` and sets each transition and
+# animation it paused to the time from its start.
+HOLD = """
+window.zuiCatch();
+window.zuiClock += milliseconds;
+for (const a of document.getAnimations()) {
+  if (a.zuiStart === undefined) continue;
+  a.currentTime = window.zuiClock - a.zuiStart;
+}
+"""
 
 
 def page_fonts(path, text):
@@ -123,13 +218,22 @@ def main():
     from gi.repository import GLib, Gdk, Gtk, WebKit2
 
     out_dir, font_dir = sys.argv[1], os.path.abspath(sys.argv[2])
+    lag = int(os.environ.get("ZUI_REFTEST_LAG") or 0)
     pages = [job for path in sys.argv[3:] for job in jobs_of(path)]
     base_uri = GLib.filename_to_uri(font_dir + "/", None)
+
+    gtk_settings = Gtk.Settings.get_default()
+    gtk_settings.set_property("gtk-double-click-time", DOUBLE_CLICK_TIME)
+    gtk_settings.set_property("gtk-double-click-distance", DOUBLE_CLICK_DISTANCE)
+    gtk_settings.set_property("gtk-cursor-blink", False)
 
     window = None
     view = None
     failures = []
-    state = {"index": -1, "steps": [], "size": None}
+    # `clock` is the page's clock in ms, which only a `wait` moves, `base`
+    # the time of the page's first event, and `sent` the count of each type
+    # of DOM event that the steps so far make the page receive.
+    state = {"index": -1, "steps": [], "size": None, "clock": 0, "base": 0, "sent": {}}
 
     def open_view(width, height):
         """Makes a window and a view of the size, unless the last were of
@@ -159,35 +263,56 @@ def main():
         seat = Gdk.Display.get_default().get_default_seat()
         return seat.get_pointer(), seat.get_keyboard()
 
-    def send(kind, device, fill):
+    def send(kind, device, fill, received, delay=0):
+        """Sends the view an event of `kind` that `fill` fills in now, after
+        `delay` ms of the wall clock, and counts the DOM events it makes the
+        page receive."""
         event = Gdk.Event.new(kind)
         fill(event)
         event.set_device(device)
-        view.event(event)
+        for name in received:
+            state["sent"][name] = state["sent"].get(name, 0) + 1
+        later(delay, lambda: view.event(event))
+
+    def later(delay, then):
+        """Calls `then` after `delay` ms of the wall clock, or at once."""
+        if not delay:
+            then()
+            return
+
+        def once():
+            then()
+            return GLib.SOURCE_REMOVE
+        GLib.timeout_add(delay, once)
+
+    def now():
+        """The time of an event on the page's clock, in ms from the base,
+        which GDK never takes for its own `Gdk.CURRENT_TIME`, 0."""
+        return state["base"] + int(state["clock"])
 
     def move(x, y):
         def fill(event):
             event.motion.window = view.get_window()
             event.motion.x, event.motion.y = x, y
             event.motion.x_root, event.motion.y_root = x, y
-            event.motion.time = Gdk.CURRENT_TIME
-        send(Gdk.EventType.MOTION_NOTIFY, devices()[0], fill)
+            event.motion.time = now()
+        send(Gdk.EventType.MOTION_NOTIFY, devices()[0], fill, ["mousemove"])
 
-    def button(kind, x, y):
+    def button(kind, x, y, received, delay=0):
         def fill(event):
             event.button.window = view.get_window()
             event.button.x, event.button.y = x, y
             event.button.button = 1
-            event.button.time = Gdk.CURRENT_TIME
-        send(kind, devices()[0], fill)
+            event.button.time = now()
+        send(kind, devices()[0], fill, received, delay)
 
     def press(x, y):
         move(x, y)
-        button(Gdk.EventType.BUTTON_PRESS, x, y)
+        button(Gdk.EventType.BUTTON_PRESS, x, y, ["mousedown"])
 
     def click(x, y):
         press(x, y)
-        button(Gdk.EventType.BUTTON_RELEASE, x, y)
+        button(Gdk.EventType.BUTTON_RELEASE, x, y, ["mouseup"], lag)
 
     def tab():
         keyboard = devices()[1]
@@ -198,61 +323,53 @@ def main():
         window.set_focus(view)
         window.event(focus)
         found, keys = Gdk.Keymap.get_for_display(Gdk.Display.get_default()).get_entries_for_keyval(Gdk.KEY_Tab)
-        for kind in (Gdk.EventType.KEY_PRESS, Gdk.EventType.KEY_RELEASE):
+        for kind, received, delay in ((Gdk.EventType.KEY_PRESS, ["keydown"], 0), (Gdk.EventType.KEY_RELEASE, ["keyup"], lag)):
             def fill(event):
                 event.key.window = view.get_window()
                 event.key.keyval = Gdk.KEY_Tab
-                event.key.time = Gdk.CURRENT_TIME
+                event.key.time = now()
                 if found and keys:
                     event.key.hardware_keycode = keys[0].keycode
-            send(kind, keyboard, fill)
+            send(kind, keyboard, fill, received, delay)
 
-    def act(steps, done):
-        """Does `steps` in order, and calls `done` after the last. A `wait`
-        runs in the page, and the steps after it go on once it is held."""
-        for at, step in enumerate(steps):
-            words = step.split()
-            if words[0] == "tab":
-                tab()
-            elif words[0] == "move":
-                move(float(words[1]), float(words[2]))
-            elif words[0] == "press":
-                press(float(words[1]), float(words[2]))
-            elif words[0] == "click":
-                click(float(words[1]), float(words[2]))
-            elif words[0] == "wait":
-                rest = steps[at + 1:]
-                hold(float(words[1]), lambda: act(rest, done))
-                return
-            else:
-                failures.append(f"{pages[state['index']][0]}: no input step is named {words[0]}")
-        done()
-
-    def hold(milliseconds, then):
-        """Lets two frames pass for the steps before to start what they
-        start, then moves the page's clock on by `milliseconds` and holds
-        each transition and animation that runs where that clock has it."""
-        def on_held(_view, result, _data):
+    def run_in_page(source, arguments, then):
+        """Runs `source` in the page as the body of an async function of
+        `arguments`, and calls `then` once it ends."""
+        def on_done(_view, result, _data):
             try:
                 view.call_async_javascript_function_finish(result)
             except GLib.Error as err:
                 failures.append(f"{pages[state['index']][0]}: {err.message}")
             then()
         view.call_async_javascript_function(
-            "await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));"
-            "window.zuiClock = (window.zuiClock ?? 0) + milliseconds;"
-            "for (const a of document.getAnimations()) {"
-            "  if (a.zuiHeld === undefined) {"
-            "    if (a.playState === 'paused') continue;"
-            "    a.zuiHeld = a instanceof CSSTransition ? milliseconds : window.zuiClock;"
-            "  } else {"
-            "    a.zuiHeld += milliseconds;"
-            "  }"
-            "  a.pause();"
-            "  a.currentTime = a.zuiHeld;"
-            "}",
-            -1, GLib.Variant("a{sv}", {"milliseconds": GLib.Variant("d", milliseconds)}),
-            None, None, None, on_held, None)
+            source, -1, GLib.Variant("a{sv}", arguments) if arguments else None,
+            None, None, None, on_done, None)
+
+    def act(steps, done):
+        """Does `steps` in order, each once the page has received what the
+        one before sent, and calls `done` after the last. A `wait` runs in
+        the page, and the steps after it go on once it is held."""
+        if not steps:
+            done()
+            return
+        words = steps[0].split()
+        rest = steps[1:]
+        if words[0] == "wait":
+            state["clock"] += float(words[1])
+            later(lag // 2, lambda: run_in_page(HOLD, {"milliseconds": GLib.Variant("d", float(words[1]))}, lambda: act(rest, done)))
+            return
+        if words[0] == "tab":
+            tab()
+        elif words[0] == "move":
+            move(float(words[1]), float(words[2]))
+        elif words[0] == "press":
+            press(float(words[1]), float(words[2]))
+        elif words[0] == "click":
+            click(float(words[1]), float(words[2]))
+        else:
+            failures.append(f"{pages[state['index']][0]}: no input step is named {words[0]}")
+        want = {name: GLib.Variant("i", count) for name, count in state["sent"].items()}
+        run_in_page(RECEIVE, {"want": GLib.Variant("a{sv}", want), "limit": GLib.Variant("i", RECEIVE_LIMIT)}, lambda: act(rest, done))
 
     def next_page():
         state["index"] += 1
@@ -267,6 +384,8 @@ def main():
             text = page.read()
         found = INPUT.search(text)
         state["steps"] = [step.strip() for step in found.group(1).split(";") if step.strip()] if found else []
+        state["clock"] = 0
+        state["sent"] = {}
         view.load_html(page_fonts(path, text), base_uri)
 
     def on_load_changed(_view, event):
@@ -294,10 +413,16 @@ def main():
         if not state["steps"]:
             view.get_snapshot(WebKit2.SnapshotRegion.VISIBLE, WebKit2.SnapshotOptions.INCLUDE_SELECTION_HIGHLIGHTING, None, on_snapshot, None)
             return
-        # The page's input, then two frames for its styles to show.
-        act(state["steps"], lambda: view.call_async_javascript_function(
+        # The page's clock, then its input, then two frames for its styles
+        # to show, in which nothing the input started moves. The times of
+        # the page's events count from the monotonic clock, which GDK's
+        # times of a real event count from too, at this moment, so that the
+        # DOM's timestamps of the events stay near the page's own.
+        state["base"] = max(1, (GLib.get_monotonic_time() // 1000) & 0x7FFFFFFF)
+        run_in_page(PAGE_CLOCK, None, lambda: act(state["steps"], lambda: view.call_async_javascript_function(
+            "window.zuiCatch();"
             "await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));",
-            -1, None, None, None, None, on_input_done, None))
+            -1, None, None, None, None, on_input_done, None)))
 
     def on_input_done(_view, result, _data):
         try:
