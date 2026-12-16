@@ -1,8 +1,8 @@
 //! What a sheet says of fonts, as css-fonts-4 writes it: the family lists
 //! of `font-family` (§2.1), the values of `font-weight` (§2.2),
 //! `font-style` (§2.3), `font-width` (§2.4), `font-synthesis` (§2.8),
-//! `font-kerning` (§6.5), the `font-variant-*` properties (§6) and
-//! `font-feature-settings` (§7.1), the parts of the `font` shorthand
+//! `font-kerning` (§6.5), the `font-variant-*` properties (§6),
+//! `font-feature-settings` (§7.1) and `font-language-override`, the parts of the `font` shorthand
 //! (§2.7), and the faces of its `@font-face` rules (§4).
 //!
 //! `Reader` reads the tokens of one value, past the whitespace between
@@ -636,6 +636,15 @@ fn readAlternatePart(kept: ?Kept, r: *Reader, state: *AlternatesState) Allocator
 /// `font-variant-emoji` (css-fonts-4 §9.3).
 pub fn readEmoji(r: *Reader) ?Features.Emoji {
     return r.keyword(Features.Emoji, &.{ .{ "normal", .normal }, .{ "text", .text }, .{ "emoji", .emoji }, .{ "unicode", .unicode } });
+}
+
+/// `font-language-override` (css-fonts-4): `normal`, or a string of one
+/// to four ASCII characters that names an OpenType language system.
+pub fn readLanguageOverride(r: *Reader) ?text.LanguageSystem {
+    if (r.isKeyword("normal")) return .normal;
+    const token = r.next() orelse return null;
+    if (token.tag != .string) return null;
+    return .of(unquoted(r.textOf(token)) orelse return null);
 }
 
 /// What `font-variant-ligatures` (css-fonts-4 §6.4) sets: each of its four
@@ -1337,6 +1346,32 @@ test "the variants and the settings of a font read into their features" {
     try testing.expectEqual(Variants{ .caps = .small_caps, .ligatures = .{ .common = .off }, .numeric = .{ .spacing = .tabular }, .position = .super }, readVariants(&r).?);
     r = readerOf("weight style", &tokens);
     try testing.expectEqual(text.Synthesis{ .no_small_caps = true, .no_position = true }, readSynthesis(&r).?);
+}
+
+test readLanguageOverride {
+    var tokens: [8]Token = undefined;
+    const valid = [_]struct { [:0]const u8, text.LanguageSystem }{
+        .{ "normal", .normal },
+        .{ "\"KSW\"", text.LanguageSystem.of("KSW").? },
+        .{ "\"ENG \"", text.LanguageSystem.of("ENG").? },
+        .{ "'tr'", text.LanguageSystem.of("tr").? },
+        .{ "\" en \"", text.LanguageSystem.of(" en").? },
+        .{ "\"1 %\"", text.LanguageSystem.of("1 %").? },
+    };
+    for (valid) |case| {
+        var r = readerOf(case[0], &tokens);
+        try testing.expectEqual(case[1], readLanguageOverride(&r).?);
+        try testing.expect(r.isEnd());
+    }
+    for ([_][:0]const u8{ "auto", "\"turkish\"", "\"x\xc3\xb8x\"", "\"\"", "\"ENG  \"" }) |source| {
+        var r = readerOf(source, &tokens);
+        try testing.expectEqual(null, readLanguageOverride(&r));
+    }
+    // `normal` reads alone, and a string after it is left for the caller
+    // to refuse.
+    var r = readerOf("normal \"ksw\"", &tokens);
+    try testing.expectEqual(text.LanguageSystem.normal, readLanguageOverride(&r).?);
+    try testing.expect(!r.isEnd());
 }
 
 test "font-variant-alternates and font-variant-emoji read as css-fonts-4 writes them" {

@@ -84,6 +84,24 @@ test "the benchmark's sheet uses no feature and restyles every view with the pla
     try testing.expectEqual(0, styles.stats.extended);
 }
 
+test "a lang attribute takes its view to the extended copy under a sheet that uses no feature" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const box = ui.open(.{ .id = .named("box"), .classes = &.{.named("grid")}, .attributes = &.{.{ .name = .named("lang"), .value = "ja" }} });
+            defer ui.close(box);
+            ui.write("直", .{});
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = bench_sheet });
+    defer window.deinit();
+    try window.frame();
+    const styles = window.core.styles.?;
+    try testing.expectEqual(0, styles.rules.features.count());
+    try testing.expect(styles.stats.extended != 0);
+}
+
 /// A box with a paragraph inside, which each feature's sheet styles.
 const Note = struct {
     pub const Props = struct {};

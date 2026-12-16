@@ -74,6 +74,19 @@ fallback_buffer: harfbuzz.Buffer,
 /// which `fallbacks` gives, so that a caller tells a line that fell back
 /// by one comparison.
 fallback_runs: u32 = 0,
+/// The language of the process's locale, as `Options.locale` gives it.
+locale: text.Language,
+/// The forms of Han that the reader of the window reads, from the first
+/// of the window's languages that asks for some, which `setLanguages`
+/// gives, or else from `locale`, or null when neither says. A text with no
+/// language of its own draws its Han in them.
+reader_forms: ?text.Language.Han,
+/// The forms of Han that `guessFor` found for the run being shaped, when
+/// the reader's say none.
+guess: ?text.Language.Han = null,
+/// HarfBuzz's language for each forms of Han, which a run whose forms
+/// the stack guessed is shaped in.
+han_languages: std.EnumArray(text.Language.Han, harfbuzz.Language),
 /// The entries of each family list the stack was told, by the hash that
 /// `text.Family.list` gives it.
 families: std.hash_map.Auto(text.Family, []const Entry),
@@ -82,6 +95,9 @@ matches: std.hash_map.Auto(text.Font, FontId),
 /// The face each request whose variant chooses a face of its own got.
 variant_matches: std.hash_map.Auto(VariantKey, FontId),
 preferences: std.ArrayList(Preference),
+/// The preference that each preference sorted again for a language is, as
+/// a fallback for a text in that language takes its fonts.
+language_preferences: std.hash_map.Auto(LanguagePreference, u32) = .empty,
 /// Indexed by `FontId`.
 faces: std.ArrayList(Face),
 /// The face of the bundled typeface for each weight, slant and file,
@@ -146,6 +162,11 @@ pub const Options = struct {
     /// darkening assumes. Off, a glyph is FreeType's plain coverage,
     /// blended as every other record is.
     stem_darkening: bool = true,
+    /// The language of the process's locale, whose forms of Han a text
+    /// that says no language draws its Han in when the window's languages
+    /// say none. Null takes it from `LC_ALL`, `LC_CTYPE` or `LANG` in the
+    /// environment, as libc does, and `.none` gives none.
+    locale: ?text.Language = null,
 };
 
 /// How much the stack darkens a stem of each width, for every module of
@@ -210,15 +231,18 @@ const Entry = union(enum) {
     generic: text.Family,
 };
 
-/// A request whose variant chooses a face, as `matchVariant` keys it.
+/// A request whose variant chooses a face, as `matchVariant` keys it. Of
+/// the language it keeps only the forms of Han it asks for, the one thing
+/// of it that chooses a face.
 const VariantKey = struct {
     font: text.Font,
     stretch: text.Stretch,
     oblique: i8,
     synthesis: u8,
+    forms: ?text.Language.Han,
 
     fn of(font: text.Font, variant: *const text.Variant) VariantKey {
-        return .{ .font = font, .stretch = variant.stretch, .oblique = variant.oblique, .synthesis = @bitCast(variant.synthesis) };
+        return .{ .font = font, .stretch = variant.stretch, .oblique = variant.oblique, .synthesis = @bitCast(variant.synthesis), .forms = variant.language.han() };
     }
 };
 
@@ -227,10 +251,22 @@ const Choice = struct {
     stretch: text.Stretch = .normal,
     oblique: i8 = 0,
     synthesis: text.Synthesis = .{},
+    /// The forms of Han the text's language asks for, for which the
+    /// installed fonts are sorted, so that a generic family takes a face
+    /// that has them, as css-fonts-4 §2.1.3 asks a generic family to suit
+    /// the language. `matchVariant` finds with them only the faces that
+    /// draw the text's Han (`Face.han`).
+    forms: ?text.Language.Han = null,
 
     fn of(variant: *const text.Variant) Choice {
-        return .{ .stretch = variant.stretch, .oblique = variant.oblique, .synthesis = variant.synthesis };
+        return .{ .stretch = variant.stretch, .oblique = variant.oblique, .synthesis = variant.synthesis, .forms = variant.language.han() };
     }
+};
+
+/// A preference sorted again for a language, as `preferenceFor` keys it.
+const LanguagePreference = struct {
+    preference: u32,
+    language: text.Language,
 };
 
 /// A face of the bundled typeface, as `bundled` keys it.
@@ -245,9 +281,12 @@ const Preference = struct {
     /// What became of each font in `set`.
     slots: []Slot,
     /// The request the fonts were sorted for, which a face loaded from
-    /// them is set up for.
+    /// them is set up for: the family, the font, what it asks past the
+    /// font, and the language, which is none for the process's locale.
+    name: [:0]const u8,
     font: text.Font,
     choice: Choice,
+    language: text.Language,
 
     const Slot = union(enum) {
         untried,
@@ -258,6 +297,7 @@ const Preference = struct {
 
     fn deinit(preference: *Preference, gpa: Allocator) void {
         gpa.free(preference.slots);
+        gpa.free(preference.name);
         preference.set.deinit();
         preference.* = undefined;
     }
@@ -322,6 +362,14 @@ const Face = struct {
     /// gives it. The name belongs to a rule, a file, a preference or the
     /// binary.
     family: []const u8 = "",
+    /// Whether the font has Han, by its glyph for U+4E00, so that a run in
+    /// a face without Han never looks for Han to guess the forms of.
+    has_han: bool = false,
+    /// The face that the request of this face finds for the forms of Han
+    /// its language asks for, whose list draws the Han, kana, Hangul and
+    /// punctuation of CJK of a run in this face, as `hanFace` makes it.
+    /// Null for every other face.
+    han: ?FontId = null,
 
     /// Where the font of a face comes from.
     const Source = union(enum) {
@@ -567,6 +615,12 @@ fn initLibraries(gpa: Allocator, options: Options) (Allocator.Error || fontconfi
     errdefer buffer.deinit();
     var fallback_buffer: harfbuzz.Buffer = try .init();
     errdefer fallback_buffer.deinit();
+    const locale = options.locale orelse localeFromEnvironment();
+    var han_languages: std.EnumArray(text.Language.Han, harfbuzz.Language) = undefined;
+    for (std.enums.values(text.Language.Han)) |forms| {
+        var tag: [16]u8 = undefined;
+        han_languages.set(forms, .of(std.mem.print(&tag, "{f}", .{forms.language()}) catch unreachable));
+    }
 
     return .{
         .gpa = gpa,
@@ -584,7 +638,42 @@ fn initLibraries(gpa: Allocator, options: Options) (Allocator.Error || fontconfi
         .rules = .empty,
         .named = .empty,
         .is_darkened = options.stem_darkening,
+        .locale = locale,
+        .reader_forms = locale.han(),
+        .han_languages = han_languages,
     };
+}
+
+/// The language of the process's locale, from `LC_ALL`, `LC_CTYPE` or
+/// `LANG`, the first that is set, as libc reads them and
+/// `src/backend/wayland/xkb/Keyboard.zig` reads the locale of its compose
+/// table, or none for `C`, `POSIX` and no locale.
+fn localeFromEnvironment() text.Language {
+    for ([_][*:0]const u8{ "LC_ALL", "LC_CTYPE", "LANG" }) |name| {
+        const value = std.mem.span(std.c.getenv(name) orelse continue);
+        if (value.len > 0) return .of(value);
+    }
+    return .none;
+}
+
+/// Gives the stack the languages the reader of the window reads, the one
+/// read best first, as a program takes them from its settings or from the
+/// desktop's locale with `text.Language.listOf`. The first of them that
+/// asks for forms of Han, and else the process's locale, gives the forms
+/// of the Han of a text that says no language of its own. Returns whether
+/// those forms changed, after which a line shaped before may shape
+/// otherwise.
+pub fn setLanguages(stack: *Text, languages: []const text.Language) bool {
+    var forms = stack.locale.han();
+    for (languages) |language| {
+        if (language.han()) |asked| {
+            forms = asked;
+            break;
+        }
+    }
+    if (forms == stack.reader_forms) return false;
+    stack.reader_forms = forms;
+    return true;
 }
 
 /// Turns on stem darkening in each module of `library` that has it. A
@@ -612,6 +701,7 @@ pub fn deinit(stack: *Text) void {
     stack.faces.deinit(gpa);
     for (stack.preferences.items) |*preference| preference.deinit(gpa);
     stack.preferences.deinit(gpa);
+    stack.language_preferences.deinit(gpa);
     for (stack.named.items) |*set| set.deinit();
     stack.named.deinit(gpa);
     if (stack.listed) |*set| set.deinit();
@@ -1002,15 +1092,55 @@ pub fn matchFont(stack: *Text, font: text.Font) MatchError!FontId {
 }
 
 /// Returns the face for `font` as `matchFont` does, of the width an
-/// oblique and the synthesis that `variant` asks for.
+/// oblique and the synthesis that `variant` asks for. A language that asks
+/// for forms of Han leaves the face as a text with no language finds it,
+/// which gives the line its metrics and draws every other character, and
+/// gives it the faces the list finds for those forms, which draw its Han,
+/// kana, Hangul and punctuation of CJK (`hanFace`). So `lang="ja"` on a
+/// Latin word draws it as `lang="en"` does, as the families of a list are
+/// chosen in browsers.
 pub fn matchVariant(stack: *Text, font: text.Font, variant: *const text.Variant) MatchError!FontId {
     if (!variant.choosesFace()) return stack.matchFont(font);
     const key: VariantKey = .of(font, variant);
     if (stack.variant_matches.get(key)) |id| return id;
     try stack.variant_matches.ensureUnusedCapacity(stack.gpa, 1);
-    const id = try stack.match(font, .of(variant));
+    var choice: Choice = .of(variant);
+    const forms = choice.forms;
+    choice.forms = null;
+    const plain = if (std.meta.eql(choice, Choice{})) try stack.matchFont(font) else try stack.match(font, choice);
+    const id = if (forms) |asked| han: {
+        choice.forms = asked;
+        break :han try stack.hanFace(plain, try stack.match(font, choice));
+    } else plain;
     stack.variant_matches.putAssumeCapacityNoClobber(key, id);
     return id;
+}
+
+/// The face `plain` of a request whose language asks for forms of Han,
+/// with `han`, the face the request finds for those forms, to draw the
+/// Han, kana, Hangul and punctuation of CJK of its runs: a face that shares
+/// everything of `plain` but `Face.han`. `plain` itself when the two are
+/// the same, or when `plain` is a list that a `unicode-range` limits, whose
+/// members each draw what their ranges hold. Two requests of the same two
+/// faces share it.
+fn hanFace(stack: *Text, plain: FontId, han: FontId) Allocator.Error!FontId {
+    if (plain == han) return plain;
+    const served = stack.faces.items[@backingInt(plain)];
+    if (served.ranged != null) return plain;
+    const owner = stack.ownerOf(plain);
+    for (stack.faces.items, 0..) |face, id| {
+        if (face.han != han or face.owner != owner or face.percent != 100 or face.preference != served.preference) continue;
+        if (!std.mem.eql(FontId, face.fallbacks, served.fallbacks) or face.features != served.features) continue;
+        if (std.ascii.eqlIgnoreCase(face.family, served.family)) return @fromBackingInt(@intCast(id));
+    }
+    const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return plain;
+    try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
+    var face = served;
+    face.owner = owner;
+    face.fallbacks = try stack.gpa.dupe(FontId, served.fallbacks);
+    face.han = han;
+    stack.faces.appendAssumeCapacity(face);
+    return @fromBackingInt(id);
 }
 
 /// Finds the face for a request that the matches do not hold.
@@ -1300,21 +1430,136 @@ fn dropLast(stack: *Text, preference: u32) void {
     dropped.deinit(stack.gpa);
 }
 
-/// Sorts every installed font for `font` in the family `name`, and returns
-/// the index of the preference that keeps the order.
+/// Sorts every installed font for `font` in the family `name`, and for the
+/// language whose forms of Han `choice` asks for, and returns the index of
+/// the preference that keeps the order.
 fn sort(stack: *Text, config: fontconfig.Config, name: [:0]const u8, font: text.Font, choice: Choice) Allocator.Error!u32 {
+    const language: text.Language = if (choice.forms) |forms| forms.language() else .none;
+    return stack.sortFor(config, name, font, choice, language);
+}
+
+/// Sorts every installed font as `sort` does, for `language`, or for the
+/// process's locale when it is none. For a language that asks for forms
+/// of Han, a face of a collection that draws other forms gives its place to
+/// the face of the same collection that draws them (`preferForms`).
+fn sortFor(stack: *Text, config: fontconfig.Config, name: [:0]const u8, font: text.Font, choice: Choice, language: text.Language) Allocator.Error!u32 {
     try stack.preferences.ensureUnusedCapacity(stack.gpa, 1);
+    var buffer: [fontconfig_language_len + 1]u8 = undefined;
     var set = try config.sort(.{
         .family = name,
         .weight = .ofCss(font.weight.number()),
         .slant = if (!font.italic) .roman else if (choice.oblique != 0) .oblique else .italic,
         .width = @backingInt(choice.stretch),
+        .language = fontconfigLanguage(language, &buffer),
     });
     errdefer set.deinit();
+    if (language.han()) |forms| preferForms(set, forms);
+    const kept = try stack.gpa.dupeSentinel(u8, name, 0);
+    errdefer stack.gpa.free(kept);
     const slots = try stack.gpa.alloc(Preference.Slot, set.len());
     @memset(slots, .untried);
-    stack.preferences.appendAssumeCapacity(.{ .set = set, .slots = slots, .font = font, .choice = choice });
+    stack.preferences.appendAssumeCapacity(.{ .set = set, .slots = slots, .name = kept, .font = font, .choice = choice, .language = language });
     return @intCast(stack.preferences.items.len - 1);
+}
+
+/// The longest language `fontconfigLanguage` writes: a code of three
+/// letters, a hyphen and a region of three digits.
+const fontconfig_language_len = 7;
+
+/// `language` as Fontconfig names the languages its fonts cover, which is
+/// the form of RFC 3066 in lowercase, or null for none. Fontconfig knows
+/// the Chinese of each region by the region alone, so Han's forms give
+/// `zh-cn`, `zh-tw` and `zh-hk`, and a script, which it reads in no tag,
+/// is dropped from any other.
+fn fontconfigLanguage(language: text.Language, buffer: *[fontconfig_language_len + 1]u8) ?[:0]const u8 {
+    if (language.isNone()) return null;
+    if (language.han()) |forms| return switch (forms) {
+        .japanese => "ja",
+        .korean => "ko",
+        .simplified_chinese => "zh-cn",
+        .traditional_chinese => "zh-tw",
+        .hong_kong_chinese => "zh-hk",
+    };
+    var w: std.Io.Writer = .fixed(buffer);
+    w.writeAll(language.codeSlice()) catch unreachable;
+    const region = language.regionSlice();
+    if (region.len != 0) {
+        w.writeByte('-') catch unreachable;
+        for (region) |letter| w.writeByte(std.ascii.toLower(letter)) catch unreachable;
+    }
+    w.writeByte(0) catch unreachable;
+    const written = w.buffered();
+    return written[0 .. written.len - 1 :0];
+}
+
+/// Puts in front, in `set`, each face of a collection that draws `forms`
+/// of Han by default, in the place of the first face of the same file,
+/// weight, slant, width and spacing that draws other forms, as the five
+/// faces of Noto Sans CJK, which Fontconfig ranks alike for every
+/// language, draw the forms of five regions. A face's forms are those its
+/// `name` table says (`sfnt.hanForms`). A face that says none, as a font
+/// made for one region, keeps its place.
+fn preferForms(set: fontconfig.FontSet, forms: text.Language.Han) void {
+    var file: ?harfbuzz.Blob = null;
+    var file_path: [:0]const u8 = "";
+    defer if (file) |*open_file| open_file.close();
+    var index: usize = 0;
+    while (index < set.len()) : (index += 1) {
+        const pattern = set.pattern(index);
+        if (!pattern.hasChar(first_han)) continue;
+        const path = pattern.file() orelse continue;
+        const bytes = bytesOf(&file, &file_path, path) orelse continue;
+        const own = sfnt.hanForms(bytes, pattern.index() & 0xffff) orelse continue;
+        if (own == forms) continue;
+        for (index + 1..set.len()) |later| {
+            const other = set.pattern(later);
+            const other_path = other.file() orelse continue;
+            if (!std.mem.eql(u8, other_path, path) or !isSameStyle(pattern, other)) continue;
+            if (sfnt.hanForms(bytes, other.index() & 0xffff) != forms) continue;
+            set.swap(index, later);
+            break;
+        }
+    }
+}
+
+/// U+4E00, the first character of the block of CJK Unified Ideographs,
+/// which every font that has Han has.
+const first_han = 0x4E00;
+
+/// The bytes of the font file at `path`, which `file` holds open from one
+/// call to the next while the path is the same, or null when it cannot be
+/// read.
+fn bytesOf(file: *?harfbuzz.Blob, file_path: *[:0]const u8, path: [:0]const u8) ?[]const u8 {
+    if (file.*) |open_file| {
+        if (std.mem.eql(u8, file_path.*, path)) return open_file.bytes();
+        file.*.?.close();
+        file.* = null;
+    }
+    file.* = harfbuzz.Blob.openFile(path) catch return null;
+    file_path.* = path;
+    return file.*.?.bytes();
+}
+
+/// Whether two installed fonts are alike in weight, slant, width and
+/// spacing, so that one may stand for the other.
+fn isSameStyle(a: fontconfig.Pattern, b: fontconfig.Pattern) bool {
+    return a.weight() == b.weight() and a.slant() == b.slant() and std.meta.eql(a.width(), b.width()) and a.spacing() == b.spacing() and a.isVariable() == b.isVariable();
+}
+
+/// The preference that sorts the fonts of `preference` for `language`,
+/// sorted on first use, and `preference` itself when it was sorted for
+/// that language or the installed fonts are off. A fallback for a text in
+/// `language` takes its fonts in this order.
+fn preferenceFor(stack: *Text, preference: u32, language: text.Language) Allocator.Error!u32 {
+    const kept = &stack.preferences.items[preference];
+    if (std.meta.eql(kept.language, language)) return preference;
+    const config = stack.config orelse return preference;
+    const key: LanguagePreference = .{ .preference = preference, .language = language };
+    if (stack.language_preferences.get(key)) |found| return found;
+    try stack.language_preferences.ensureUnusedCapacity(stack.gpa, 1);
+    const sorted = try stack.sortFor(config, kept.name, kept.font, kept.choice, language);
+    stack.language_preferences.putAssumeCapacityNoClobber(key, sorted);
+    return sorted;
 }
 
 /// Returns the face of Inter at the weight and slant of `font`, loading it
@@ -1422,6 +1667,7 @@ fn open(stack: *Text, source: Face.Source, bytes: []const u8, index: u32, instan
         .made = settings.made,
         .weight = settings.weight,
         .width = settings.width,
+        .has_han = font.glyph(first_han) != null,
     });
     return @fromBackingInt(id);
 }
@@ -1564,7 +1810,7 @@ fn servedFace(stack: *Text, opened: FontId, rule: Rule) Allocator.Error!FontId {
         if (std.ascii.eqlIgnoreCase(stack.faces.items[@backingInt(opened)].family, rule.family)) return opened;
     }
     for (stack.faces.items, 0..) |face, id| {
-        if (face.owner != opened or face.percent != 100 or face.ranged != null or face.fallbacks.len != 0) continue;
+        if (face.owner != opened or face.percent != 100 or face.ranged != null or face.han != null or face.fallbacks.len != 0) continue;
         if (face.features == rule.features and std.ascii.eqlIgnoreCase(face.family, rule.family)) return @fromBackingInt(@intCast(id));
     }
     const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return opened;
@@ -1683,7 +1929,7 @@ fn listFace(stack: *Text, first: FontId, later: []const FontId, generic_face: ?F
     const owner = stack.ownerOf(first);
     const served = stack.faces.items[@backingInt(first)];
     for (stack.faces.items, 0..) |face, id| {
-        if (face.owner != owner or face.percent != 100 or face.ranged != null or face.preference != preference or !std.mem.eql(FontId, face.fallbacks, later)) continue;
+        if (face.owner != owner or face.percent != 100 or face.ranged != null or face.han != null or face.preference != preference or !std.mem.eql(FontId, face.fallbacks, later)) continue;
         if (face.features == served.features and std.ascii.eqlIgnoreCase(face.family, served.family)) return @fromBackingInt(@intCast(id));
     }
     const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return first;
@@ -1867,6 +2113,34 @@ const sfnt = struct {
         return false;
     }
 
+    /// The forms of Han that face `index` of `bytes` draws by default, by
+    /// the Windows language ID that its family name carries in the `name`
+    /// table beside the English one, as each face of Noto Sans CJK names
+    /// its family in its region's language, or null for a face that names
+    /// it in none of them.
+    fn hanForms(bytes: []const u8, index: u32) ?text.Language.Han {
+        const directory = directoryOf(bytes, index) orelse return null;
+        const names = table(bytes, directory, "name") orelse return null;
+        const count = read(u16, names, 2) orelse return null;
+        for (0..count) |i| {
+            const record = 6 + 12 * i;
+            const platform = read(u16, names, record) orelse return null;
+            const language = read(u16, names, record + 4) orelse return null;
+            const name_id = read(u16, names, record + 6) orelse return null;
+            // Windows, and the family or the typographic family.
+            if (platform != 3 or (name_id != 1 and name_id != 16)) continue;
+            switch (language) {
+                0x0411 => return .japanese,
+                0x0412, 0x0812 => return .korean,
+                0x0804, 0x1004 => return .simplified_chinese,
+                0x0404 => return .traditional_chinese,
+                0x0C04, 0x1404 => return .hong_kong_chinese,
+                else => {},
+            }
+        }
+        return null;
+    }
+
     /// Where the table directory of face `index` of `bytes` starts.
     fn directoryOf(bytes: []const u8, index: u32) ?usize {
         if (!std.mem.eql(u8, slice(bytes, 0, 4) orelse return null, "ttcf")) return 0;
@@ -1966,7 +2240,15 @@ pub fn shapeWith(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, p
         },
         .options = options,
         .plan = .of(&primary, options.variant),
+        .language = languageOf(options.variant),
     };
+    stack.guess = null;
+    // A run that says no forms of Han, in a face that has Han, draws the
+    // Han, kana, Hangul and punctuation of CJK it holds in the forms the
+    // stack guesses. A face without Han costs a run this one test.
+    if (primary.has_han and !options.variant.overridesLanguage() and options.variant.language.han() == null and hasForms(line)) {
+        run.language = stack.han_languages.get(stack.guessFor(line));
+    }
     if (run.plan.position != null and !options.variant.synthesis.no_position and !try stack.hasPosition(line, primary, &run)) {
         run.plan.position = null;
         run.plan.shifted = options.variant.features.position;
@@ -1998,7 +2280,22 @@ const Run = struct {
     /// The share of `size` the run draws at, in percent, which is under
     /// 100 for a superscript or a subscript the stack makes up.
     percent: u8 = 100,
+    /// The language the run is shaped in, as `languageOf` finds it.
+    language: harfbuzz.Language,
 };
+
+/// The language HarfBuzz shapes a run of `variant` in: the OpenType
+/// language system that `font-language-override` names, as Firefox's
+/// gfxHarfBuzzShaper.cpp and Chromium's harfbuzz_shaper.cc give it, or else
+/// the run's language, or none. HarfBuzz keeps each tag once, so this
+/// allocates only for a tag it never met.
+fn languageOf(variant: *const text.Variant) harfbuzz.Language {
+    if (variant.overridesLanguage()) return .ofSystem(variant.language_override.tag);
+    if (variant.language.isNone()) return .none;
+    var buffer: [16]u8 = undefined;
+    const tag = std.mem.print(&buffer, "{f}", .{variant.language}) catch unreachable;
+    return .of(tag);
+}
 
 /// How a run shows the capitals and the position its variant asks for in
 /// the face of its font: by the features the face has, or by glyphs the
@@ -2113,11 +2410,11 @@ fn hasPosition(stack: *Text, line: []const u8, face: Face, run: *const Run) Allo
     face.font.setSize(run.size * shape_units);
     const served: Served = .of(stack.faces.items[@backingInt(run.font)]);
     try stack.collectFeatures(run.options, served, run.plan);
-    try stack.buffer.shapeWith(face.font, line, 0, line.len, run.direction, stack.features.items);
+    try stack.buffer.shapeWith(face.font, line, 0, line.len, run.direction, run.language, stack.features.items);
     var plain = run.plan;
     plain.position = null;
     try stack.collectFeatures(run.options, served, plain);
-    try stack.fallback_buffer.shapeWith(face.font, line, 0, line.len, run.direction, stack.features.items);
+    try stack.fallback_buffer.shapeWith(face.font, line, 0, line.len, run.direction, run.language, stack.features.items);
     const shifted = stack.buffer.glyphs();
     const unshifted = stack.fallback_buffer.glyphs();
     if (shifted.len != unshifted.len) return true;
@@ -2220,7 +2517,7 @@ fn shapeRange(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, s
     var served: Served = .of(stack.faces.items[@backingInt(run.font)]);
     try stack.collectFeatures(run.options, served, run.plan);
     primary.font.setSize(size * shape_units);
-    try stack.buffer.shapeWith(primary.font, line, start, end, run.direction, stack.features.items);
+    try stack.buffer.shapeWith(primary.font, line, start, end, run.direction, run.language, stack.features.items);
     const glyphs = stack.buffer.glyphs();
     const positions = stack.buffer.positions();
     const drawn = try stack.scaledFace(owner, percent);
@@ -2234,20 +2531,35 @@ fn shapeRange(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, s
         @branchHint(.unlikely);
         return stack.placeMembers(gpa, run, list, line, end, percent, presentations, pen, out);
     }
+    // A run whose language asks for forms of Han draws its Han, kana,
+    // Hangul and punctuation of CJK in the faces its request finds for
+    // those forms, and every other cluster as a text with no language does.
+    // Where those faces start with the run's own, a cluster it draws stays.
+    const han = stack.faces.items[@backingInt(run.font)].han;
+    const is_han_apart = if (han) |id| stack.ownerOf(id) != owner else false;
 
     var first: usize = 0;
     while (first < glyphs.len) {
         const cluster: Cluster = .at(glyphs, first, end, run.direction);
         const bytes = line[cluster.start..cluster.end];
         const need: Need = .of(glyphs[first..cluster.glyph_end], bytes, presentations);
-        const fallback = if (!need.callsForOther(is_color))
+        const takes_han = han != null and (is_han_apart or need.callsForOther(is_color)) and writingIn(bytes) != .other;
+        const calls_for_other = takes_han or need.callsForOther(is_color);
+        const language: FallbackLanguage = if (calls_for_other) stack.fallbackLanguage(run, line, bytes) else undefined;
+        const from_han: ?FontId = if (takes_han) try stack.hanFor(han.?, bytes, need.presentation, language.request) else null;
+        const fallback = if (!calls_for_other)
             null
-        else if (try stack.fallbackFor(run.font, bytes, need.presentation)) |id|
+        else if (from_han) |id|
+            id
+        else if (!need.callsForOther(is_color))
+            // No face found for the forms draws it, and the run's own does.
+            null
+        else if (try stack.fallbackFor(run.font, bytes, need.presentation, language.request)) |id|
             id
         else if (need.is_missing and need.presentation != null)
             // No face shows it as asked, and one that shows it at all
             // beats glyph 0.
-            try stack.fallbackFor(run.font, bytes, null)
+            try stack.fallbackFor(run.font, bytes, null, language.request)
         else
             null;
         const id = fallback orelse {
@@ -2258,7 +2570,8 @@ fn shapeRange(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, s
 
         // The run takes in each following cluster that calls for another
         // face as this one does and that the other face has, so that the
-        // face shapes them together.
+        // face shapes them together: one that the faces for the forms of
+        // Han draw after one they drew, and else one the run's face lacks.
         const face = stack.faces.items[@backingInt(id)];
         var from = cluster.start;
         var to = cluster.end;
@@ -2267,7 +2580,10 @@ fn shapeRange(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, s
             const next: Cluster = .at(glyphs, glyph_end, end, run.direction);
             const next_bytes = line[next.start..next.end];
             const next_need: Need = .of(glyphs[glyph_end..next.glyph_end], next_bytes, presentations);
-            if (!next_need.callsForOther(is_color) or next_need.presentation != need.presentation) break;
+            const next_takes_han = han != null and (is_han_apart or next_need.callsForOther(is_color)) and writingIn(next_bytes) != .other;
+            if (next_takes_han != (from_han != null)) break;
+            if (!next_takes_han and !next_need.callsForOther(is_color)) break;
+            if (next_need.presentation != need.presentation) break;
             if (!hasEvery(face.font, next_bytes)) break;
             from = @min(from, next.start);
             to = @max(to, next.end);
@@ -2281,11 +2597,116 @@ fn shapeRange(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, s
             try stack.collectFeatures(run.options, served, run.plan);
         }
         face.font.setSize(size * shape_units);
-        try stack.fallback_buffer.shapeWith(face.font, line, from, to, run.direction, stack.features.items);
+        try stack.fallback_buffer.shapeWith(face.font, line, from, to, run.direction, language.shaping, stack.features.items);
         try pen.append(gpa, out, try stack.scaledFace(id, percent), stack.fallback_buffer.glyphs(), stack.fallback_buffer.positions());
         stack.fallback_runs +%= 1;
         first = glyph_end;
     }
+}
+
+/// The language a cluster that a run's face does not draw falls back in,
+/// which picks the installed fonts it comes from, and is shaped in.
+const FallbackLanguage = struct {
+    request: text.Language,
+    shaping: harfbuzz.Language,
+};
+
+/// The language `cluster` of the run `line` falls back in: none, which is
+/// the order the run's face was found in, when the cluster holds no Han,
+/// kana, Hangul or punctuation of CJK, so that a language chooses only the
+/// faces of those, and shaping alone reads it for the rest; the run's own
+/// when it says forms of Han; and else the reader's forms where the window's
+/// languages or the locale ask for some, and else Japanese for kana,
+/// Korean for Hangul, and for Han and the punctuation the forms the stack
+/// guesses. So a text that says no language takes a face of the forms it
+/// draws in, the kana of a Japanese message takes the face its Han takes,
+/// and a mark that a span cuts from its Han takes the face the Han takes,
+/// as Firefox's `gfxPlatformFontList::AppendCJKPrefLangs` serves Han, kana
+/// and CJK punctuation from one list. A run whose `font-language-override`
+/// names a system is shaped in that system whatever face it falls back to.
+fn fallbackLanguage(stack: *Text, run: *const Run, line: []const u8, cluster: []const u8) FallbackLanguage {
+    const writing = writingIn(cluster);
+    if (writing == .other) return .{ .request = .none, .shaping = run.language };
+    const own: FallbackLanguage = .{ .request = run.options.variant.language, .shaping = run.language };
+    if (own.request.han() != null) return own;
+    const forms: text.Language.Han = stack.reader_forms orelse switch (writing) {
+        .other => unreachable,
+        .kana => .japanese,
+        .hangul => .korean,
+        .han, .punctuation => stack.guessFor(line),
+    };
+    return .{
+        .request = forms.language(),
+        .shaping = if (run.options.variant.overridesLanguage()) run.language else stack.han_languages.get(forms),
+    };
+}
+
+/// The forms of Han that the run `line`, which says none, draws its Han in,
+/// found once for the run, in the order `.audit/probes/font-language/`
+/// gives and Firefox's `gfxPlatformFontList::AppendCJKPrefLangs` mostly
+/// takes: the reader's, from the window's languages or else the process's
+/// locale, then the script around the Han in the run, where kana says
+/// Japanese and Hangul says Korean, and else Japanese, whose runs of Han
+/// alone, as a name a span cuts from its sentence, stand among runs whose
+/// kana says Japanese, where Chinese has no script to tell it either way.
+fn guessFor(stack: *Text, line: []const u8) text.Language.Han {
+    if (stack.reader_forms) |forms| return forms;
+    if (stack.guess) |forms| return forms;
+    const forms: text.Language.Han = around: {
+        var characters: Characters = .init(line);
+        while (characters.next()) |code_point| switch (writingOf(code_point)) {
+            .kana => break :around .japanese,
+            .hangul => break :around .korean,
+            .han, .punctuation, .other => {},
+        };
+        break :around .japanese;
+    };
+    stack.guess = forms;
+    return forms;
+}
+
+/// The scripts whose characters say which forms of Han a text draws, or
+/// draw in those forms: Han itself, the kana of Japanese, the Hangul of
+/// Korean, and the punctuation of CJK, whose forms differ by region too
+/// and which says none.
+const Writing = enum { han, kana, hangul, punctuation, other };
+
+/// Which of the scripts that tell the forms of Han `code_point` is
+/// written in, by the blocks of Unicode that hold them: CJK Unified
+/// Ideographs and their extensions, the radicals, the compatibility
+/// ideographs and the ideographic marks of CJK Symbols and Punctuation for
+/// Han, Hiragana, Katakana and their extensions for kana, and the Hangul
+/// Jamo and syllables for Hangul, and the rest of CJK Symbols and
+/// Punctuation, the vertical and compatibility forms and the full-width
+/// forms for the punctuation.
+fn writingOf(code_point: u21) Writing {
+    return switch (code_point) {
+        0x2E80...0x2FDF, 0x3005...0x3007, 0x3021...0x3029, 0x3038...0x303B, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x3FFFF => .han,
+        0x3041...0x30FF, 0x31F0...0x31FF, 0xFF66...0xFF9F, 0x1AFF0...0x1B16F => .kana,
+        0x1100...0x11FF, 0x3131...0x318E, 0xA960...0xA97F, 0xAC00...0xD7FF, 0xFFA1...0xFFDC => .hangul,
+        0x3000...0x3004, 0x3008...0x3020, 0x302A...0x3037, 0x303C...0x303F, 0xFE10...0xFE1F, 0xFE30...0xFE4F, 0xFF01...0xFF65, 0xFFE0...0xFFEE => .punctuation,
+        else => .other,
+    };
+}
+
+/// The first script of `bytes` that tells forms of Han, or `.other`.
+fn writingIn(bytes: []const u8) Writing {
+    var characters: Characters = .init(bytes);
+    while (characters.next()) |code_point| {
+        const writing = writingOf(code_point);
+        if (writing != .other) return writing;
+    }
+    return .other;
+}
+
+/// Whether `bytes` hold a character whose forms differ by region: Han,
+/// kana, Hangul or the punctuation of CJK.
+fn hasForms(bytes: []const u8) bool {
+    var characters: Characters = .init(bytes);
+    while (characters.next()) |code_point| {
+        if (writingOf(code_point) != .other) return true;
+    }
+    return false;
 }
 
 /// Appends the glyphs of a range of `line` up to `end` that `shapeRange`
@@ -2323,7 +2744,7 @@ noinline fn placeMembers(
         const cluster: Cluster = .at(glyphs, first, end, run.direction);
         const bytes = line[cluster.start..cluster.end];
         const need: Need = .of(glyphs[first..cluster.glyph_end], bytes, presentations);
-        const taken = known orelse try stack.pick(list, run.font, bytes, need, is_color, null);
+        const taken = known orelse try stack.pick(list, run, line, bytes, need, is_color, null);
         known = null;
         const id = switch (taken) {
             .primary => {
@@ -2350,7 +2771,7 @@ noinline fn placeMembers(
             const next_need: Need = .of(glyphs[glyph_end..next.glyph_end], next_bytes, presentations);
             // An installed font that serves the next cluster too keeps it,
             // as it does for a list with no range.
-            const next_taken = try stack.pick(list, run.font, next_bytes, next_need, is_color, if (taken == .installed) id else null);
+            const next_taken = try stack.pick(list, run, line, next_bytes, next_need, is_color, if (taken == .installed) id else null);
             if (!std.meta.eql(next_taken, taken) or next_need.presentation != need.presentation) {
                 known = next_taken;
                 break;
@@ -2366,7 +2787,7 @@ noinline fn placeMembers(
             try stack.collectFeatures(run.options, served, run.plan);
         }
         face.font.setSize(size * shape_units);
-        try stack.fallback_buffer.shapeWith(face.font, line, from, to, run.direction, stack.features.items);
+        try stack.fallback_buffer.shapeWith(face.font, line, from, to, run.direction, stack.fallbackLanguage(run, line, bytes).shaping, stack.features.items);
         try pen.append(gpa, out, try stack.scaledFace(id, percent), stack.fallback_buffer.glyphs(), stack.fallback_buffer.positions());
         stack.fallback_runs +%= 1;
         first = glyph_end;
@@ -2387,14 +2808,16 @@ const Pick = union(enum) {
     missing,
 };
 
-/// What draws `cluster` of a run in `font`, the face of `list`, which
-/// `need` says how its first available font shaped: the first member
+/// What draws `cluster` of the run `line`, whose face is that of `list`,
+/// which `need` says how its first available font shaped: the first member
 /// whose ranges hold every character of it and whose font has them and
 /// shows them as `need.presentation` asks, opened now if it was not, then
 /// the installed fonts, of which `last` is the one that drew the cluster
-/// before. A cluster that no face shows as asked takes the first that
-/// shows it at all, as in a list with no range.
-fn pick(stack: *Text, list: *Ranged, font: FontId, cluster: []const u8, need: Need, is_color: bool, last: ?FontId) Allocator.Error!Pick {
+/// before, in the order Fontconfig prefers for the language the cluster
+/// falls back in. A cluster that no face shows as asked takes the first
+/// that shows it at all, as in a list with no range.
+fn pick(stack: *Text, list: *Ranged, run: *const Run, line: []const u8, cluster: []const u8, need: Need, is_color: bool, last: ?FontId) Allocator.Error!Pick {
+    const font = run.font;
     var characters: Characters = .init(cluster);
     if (characters.next() == null) return .primary;
     const owner = stack.ownerOf(font);
@@ -2412,7 +2835,7 @@ fn pick(stack: *Text, list: *Ranged, font: FontId, cluster: []const u8, need: Ne
             if (stack.servesCluster(id, cluster, presentation)) return .{ .member = id };
         }
         if (last) |id| if (stack.servesCluster(id, cluster, presentation)) return .{ .installed = id };
-        if (try stack.installedFor(font, cluster, presentation)) |id| return .{ .installed = id };
+        if (try stack.installedFor(font, cluster, presentation, stack.fallbackLanguage(run, line, cluster).request)) |id| return .{ .installed = id };
         if (presentation == null) break;
         presentation = null;
     }
@@ -2671,13 +3094,23 @@ fn numbered(prefix: *const [2]u8, number: u32) ?[4]u8 {
     return .{ prefix[0], prefix[1], '0' + digits / 10, '0' + digits % 10 };
 }
 
+/// The face of the list `han`, which a request found for the forms of Han
+/// its language asks for, that draws `cluster` as `presentation` asks: the
+/// list's own face, then a later family's, then an installed font that
+/// Fontconfig prefers for `language`, as `fallbackFor` finds them, or null
+/// when none does.
+fn hanFor(stack: *Text, han: FontId, cluster: []const u8, presentation: ?text.Presentation, language: text.Language) Allocator.Error!?FontId {
+    if (stack.servesCluster(han, cluster, presentation)) return han;
+    return stack.fallbackFor(han, cluster, presentation, language);
+}
+
 /// Finds a face for a cluster that `font` cannot draw, or cannot draw as
 /// `presentation` asks: the first of the later families of its list that
 /// has every character of `cluster`, or else the first that Fontconfig
-/// prefers, after the face of `font`. Under a presentation, only a face
-/// whose glyphs are in color serves `emoji`, and only one whose glyphs are
-/// not serves `text`.
-fn fallbackFor(stack: *Text, font: FontId, cluster: []const u8, presentation: ?text.Presentation) Allocator.Error!?FontId {
+/// prefers for `language`, after the face of `font`. Under a presentation,
+/// only a face whose glyphs are in color serves `emoji`, and only one whose
+/// glyphs are not serves `text`.
+fn fallbackFor(stack: *Text, font: FontId, cluster: []const u8, presentation: ?text.Presentation, language: text.Language) Allocator.Error!?FontId {
     var characters: Characters = .init(cluster);
     if (characters.next() == null) return null;
 
@@ -2685,16 +3118,18 @@ fn fallbackFor(stack: *Text, font: FontId, cluster: []const u8, presentation: ?t
     for (requested.fallbacks) |id| {
         if (stack.servesCluster(id, cluster, presentation)) return id;
     }
-    return stack.installedFor(font, cluster, presentation);
+    return stack.installedFor(font, cluster, presentation, language);
 }
 
-/// The first installed font that Fontconfig prefers for `font`, after the
-/// face of `font` itself, that has every character of `cluster` and shows
-/// it as `presentation` asks, or null when none does or the installed
-/// fonts are off.
-fn installedFor(stack: *Text, font: FontId, cluster: []const u8, presentation: ?text.Presentation) Allocator.Error!?FontId {
+/// The first installed font that Fontconfig prefers for `font` and
+/// `language`, after the face of `font` itself, that has every character
+/// of `cluster` and shows it as `presentation` asks, or null when none does
+/// or the installed fonts are off. A language of none takes the order the
+/// face was found in.
+fn installedFor(stack: *Text, font: FontId, cluster: []const u8, presentation: ?text.Presentation, language: text.Language) Allocator.Error!?FontId {
     const owner = stack.ownerOf(font);
-    const preference = stack.faces.items[@backingInt(font)].preference orelse return null;
+    const found = stack.faces.items[@backingInt(font)].preference orelse return null;
+    const preference = if (language.isNone()) found else try stack.preferenceFor(found, language);
     const set = stack.preferences.items[preference].set;
     for (0..set.len()) |index| {
         // Fontconfig's record of the file answers first, so that a font
@@ -5014,3 +5449,375 @@ const Canvas = struct {
         try file.writeStreamingAll(io, canvas.rgb);
     }
 };
+
+/// Noto Sans CJK JP cut to a few characters, with every region's forms of
+/// Han behind `locl`, as `testdata/fonts/OFL.txt` says.
+const cjk: text.File = .{ .name = "NotoSansCJK-Subset.otf", .bytes = @embedFile("testdata/fonts/NotoSansCJK-Subset.otf") };
+
+/// The glyphs of 直, 骨 and 化 in `cjk`, which differ from one region to
+/// another, as `hb-shape --language=<tag> NotoSansCJK-Subset.otf 直骨化`
+/// prints them: the face's own forms are Japanese.
+const cjk_forms = struct {
+    const japanese = [3]u32{ 24, 29, 18 };
+    const korean = [3]u32{ 24, 29, 37 };
+    const simplified_chinese = [3]u32{ 25, 30, 19 };
+    const traditional_chinese = [3]u32{ 25, 31, 20 };
+    const hong_kong_chinese = [3]u32{ 26, 29, 18 };
+};
+
+/// The glyphs of `line` shaped in `font` with `variant`.
+fn expectGlyphs(stack: *Text, font: FontId, line: []const u8, variant: text.Variant, expected: []const u32) !void {
+    const gpa = testing.allocator;
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shapeWith(gpa, line, font, 16, .left_to_right, .{ .variant = &variant }, &glyphs);
+    var found: [8]u32 = undefined;
+    for (glyphs.items, 0..) |glyph, at| found[at] = glyph.glyph;
+    try testing.expectEqualSlices(u32, expected, found[0..glyphs.items.len]);
+}
+
+test "a run's language reaches the shaper, whose locl picks its region's forms of Han" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false, .files = &.{cjk}, .locale = .none });
+    defer stack.deinit();
+    const family: text.Family = .named("Noto Sans CJK JP");
+    _ = try stack.addFamily(family, &.{.{ .name = "Noto Sans CJK JP" }});
+    const font = try stack.matchFont(.{ .family = family });
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("ja") }, &cjk_forms.japanese);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("ko-KR") }, &cjk_forms.korean);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-Hans") }, &cjk_forms.simplified_chinese);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-CN") }, &cjk_forms.simplified_chinese);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-Hant") }, &cjk_forms.traditional_chinese);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-TW") }, &cjk_forms.traditional_chinese);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-HK") }, &cjk_forms.hong_kong_chinese);
+}
+
+test "font-language-override shapes in the language system it names, over the language" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false, .files = &.{cjk}, .locale = .none });
+    defer stack.deinit();
+    const family: text.Family = .named("Noto Sans CJK JP");
+    _ = try stack.addFamily(family, &.{.{ .name = "Noto Sans CJK JP" }});
+    const font = try stack.matchFont(.{ .family = family });
+    try expectGlyphs(&stack, font, "直骨化", .{ .language_override = text.LanguageSystem.of("KOR").? }, &cjk_forms.korean);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("ja"), .language_override = text.LanguageSystem.of("ZHT").? }, &cjk_forms.traditional_chinese);
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-Hant"), .language_override = text.LanguageSystem.of("ZHH").? }, &cjk_forms.hong_kong_chinese);
+    // A system the face has no forms for leaves its own.
+    try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-Hant"), .language_override = text.LanguageSystem.of("TRK").? }, &cjk_forms.japanese);
+}
+
+test "a face says the forms of Han it draws by the language of its name" {
+    try testing.expectEqual(text.Language.Han.japanese, sfnt.hanForms(cjk.bytes, 0).?);
+    try testing.expectEqual(null, sfnt.hanForms(inter.upright, 0));
+    try testing.expectEqual(null, sfnt.hanForms("not a font", 0));
+}
+
+test "a language reaches Fontconfig in its own form" {
+    var buffer: [fontconfig_language_len + 1]u8 = undefined;
+    const cases = [_]struct { []const u8, ?[]const u8 }{
+        .{ "ja-JP", "ja" },      .{ "ko", "ko" },
+        .{ "zh", "zh-cn" },      .{ "zh-Hans-SG", "zh-cn" },
+        .{ "zh-Hant", "zh-tw" }, .{ "yue", "zh-hk" },
+        .{ "pt-BR", "pt-br" },   .{ "sr-Latn-RS", "sr-rs" },
+        .{ "es-419", "es-419" }, .{ "en", "en" },
+        .{ "", null },
+    };
+    for (cases) |case| {
+        const written = fontconfigLanguage(.of(case[0]), &buffer);
+        if (case[1]) |expected| {
+            try testing.expectEqualStrings(expected, written.?);
+        } else try testing.expectEqual(null, written);
+    }
+}
+
+/// Whether the installed face `id` is one face of a collection, whose
+/// faces may draw the forms of Han of several regions.
+fn isOfCollection(stack: *const Text, id: FontId) bool {
+    const face = stack.faces.items[@backingInt(stack.ownerOf(id))];
+    return std.mem.startsWith(u8, face.blob.bytes(), "ttcf");
+}
+
+/// The forms of Han the face `id` draws by default.
+fn formsOf(stack: *const Text, id: FontId) ?text.Language.Han {
+    const face = stack.faces.items[@backingInt(stack.ownerOf(id))];
+    return sfnt.hanForms(face.blob.bytes(), faceIndex(&face));
+}
+
+/// The languages of each region of Han, and the forms each asks for.
+const region_languages = [_]struct { []const u8, text.Language.Han }{
+    .{ "ja", .japanese },
+    .{ "ko", .korean },
+    .{ "zh-Hans", .simplified_chinese },
+    .{ "zh-TW", .traditional_chinese },
+    .{ "zh-HK", .hong_kong_chinese },
+};
+
+/// Whether an installed font has U+4E00, as the fallback of `sans-serif`
+/// with no language finds one.
+fn hasInstalledHan(stack: *Text) !bool {
+    const gpa = testing.allocator;
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, "\u{4e00}", try stack.matchFont(.{ .family = .sans }), 16, .left_to_right, &glyphs);
+    return glyphs.items[0].glyph != 0;
+}
+
+test "a generic family with a language draws its Han in a face of its region, and the rest as with no language" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    if (!try hasInstalledHan(&stack)) {
+        std.debug.print("skipped: no installed font has U+4E00\n", .{});
+        return error.SkipZigTest;
+    }
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    const plain = try stack.matchFont(.{ .family = .sans });
+    try stack.shapeWith(gpa, "A", plain, 16, .left_to_right, .{}, &glyphs);
+    const latin = glyphs.items[0].font;
+    for (region_languages) |case| {
+        const variant: text.Variant = .{ .language = .of(case[0]) };
+        const id = try stack.matchVariant(.{ .family = .sans }, &variant);
+        // The face that gives the line its metrics is that of no language.
+        try testing.expectEqual(stack.ownerOf(plain), stack.ownerOf(id));
+        glyphs.clearRetainingCapacity();
+        try stack.shapeWith(gpa, "A\u{4e00}", id, 16, .left_to_right, .{ .variant = &variant }, &glyphs);
+        try testing.expectEqual(latin, glyphs.items[0].font);
+        const han = glyphs.items[1].font;
+        try testing.expect(glyphs.items[1].glyph != 0);
+        if (!isOfCollection(&stack, han)) {
+            std.debug.print("skipped: the installed font of Han is no collection of regions\n", .{});
+            return error.SkipZigTest;
+        }
+        try testing.expectEqual(case[1], formsOf(&stack, han).?);
+    }
+}
+
+test "a character the face lacks falls back to an installed face of the text's language, shaped in it" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const font = try stack.matchFont(.{ .family = .named("Inter") });
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    // A text with no language and no Han, kana or Hangul falls back in the
+    // order its face was found in, which sorts nothing again.
+    const sorted = stack.preferences.items.len;
+    try stack.shapeWith(gpa, "ש", font, 16, .left_to_right, .{}, &glyphs);
+    try testing.expectEqual(sorted, stack.preferences.items.len);
+    glyphs.clearRetainingCapacity();
+    try stack.shapeWith(gpa, "骨", font, 16, .left_to_right, .{}, &glyphs);
+    if (glyphs.items[0].glyph == 0) {
+        std.debug.print("skipped: no installed font has U+9AA8\n", .{});
+        return error.SkipZigTest;
+    }
+    var seen: [region_languages.len]u32 = undefined;
+    for (region_languages, &seen) |case, *glyph| {
+        const variant: text.Variant = .{ .language = .of(case[0]) };
+        glyphs.clearRetainingCapacity();
+        try stack.shapeWith(gpa, "骨", font, 16, .left_to_right, .{ .variant = &variant }, &glyphs);
+        const drawn = glyphs.items[0].font;
+        try testing.expect(stack.ownerOf(drawn) != stack.ownerOf(font));
+        glyph.* = glyphs.items[0].glyph;
+        if (!isOfCollection(&stack, drawn)) continue;
+        try testing.expectEqual(case[1], formsOf(&stack, drawn).?);
+    }
+    // 骨 has a form of its own in Japanese, in Simplified Chinese and in
+    // Traditional Chinese.
+    try testing.expect(seen[0] != seen[2] and seen[2] != seen[3] and seen[0] != seen[3]);
+}
+
+test "a character outside CJK falls back as with no language, whatever the text's language" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const font = try stack.matchFont(.{ .family = .named("Inter") });
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shapeWith(gpa, "ש", font, 16, .left_to_right, .{}, &glyphs);
+    if (glyphs.items[0].glyph == 0) {
+        std.debug.print("skipped: no installed font has U+05E9\n", .{});
+        return error.SkipZigTest;
+    }
+    const drawn = glyphs.items[0].font;
+    const sorted = stack.preferences.items.len;
+    for ([_][]const u8{ "ja", "zh-Hant", "ko", "ar", "he" }) |tag| {
+        const variant: text.Variant = .{ .language = .of(tag) };
+        glyphs.clearRetainingCapacity();
+        try stack.shapeWith(gpa, "ש", font, 16, .left_to_right, .{ .variant = &variant }, &glyphs);
+        try testing.expectEqual(drawn, glyphs.items[0].font);
+        // No order of the installed fonts was sorted for the language.
+        try testing.expectEqual(sorted, stack.preferences.items.len);
+    }
+}
+
+/// The glyphs of the first characters of `line` shaped in `font` with
+/// `variant`, one for each of `expected`.
+fn expectFirstGlyphs(stack: *Text, font: FontId, line: []const u8, variant: text.Variant, expected: []const u32) !void {
+    const gpa = testing.allocator;
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shapeWith(gpa, line, font, 16, .left_to_right, .{ .variant = &variant }, &glyphs);
+    var found: [16]u32 = undefined;
+    for (glyphs.items[0..expected.len], 0..) |glyph, at| found[at] = glyph.glyph;
+    try testing.expectEqualSlices(u32, expected, found[0..expected.len]);
+}
+
+/// A stack that draws `cjk` by its family, with no installed font and the
+/// locale `locale`, and the face of that family.
+fn cjkStack(locale: text.Language) !struct { Text, FontId } {
+    var stack: Text = try .init(testing.allocator, testing.io, .{ .system_fonts = false, .files = &.{cjk}, .locale = locale });
+    errdefer stack.deinit();
+    const family: text.Family = .named("Noto Sans CJK JP");
+    _ = try stack.addFamily(family, &.{.{ .name = "Noto Sans CJK JP" }});
+    const font = try stack.matchFont(.{ .family = family });
+    return .{ stack, font };
+}
+
+test "a run that says no forms of Han draws its Han in the reader's, else those the script around says, else Japanese" {
+    var stack, const font = try cjkStack(.none);
+    defer stack.deinit();
+    // With nothing to go on, the first region of the fixed order.
+    try expectFirstGlyphs(&stack, font, "直骨化", .{}, &cjk_forms.japanese);
+    try testing.expectEqual(text.Language.Han.japanese, stack.guess.?);
+    // Kana in the run says Japanese, and Hangul Korean.
+    try expectFirstGlyphs(&stack, font, "直骨化こんにちは", .{}, &cjk_forms.japanese);
+    try expectFirstGlyphs(&stack, font, "直骨化 한", .{}, &cjk_forms.korean);
+    // A language that asks for no forms of Han goes on to the script.
+    try expectFirstGlyphs(&stack, font, "直骨化こ", .{ .language = .of("en") }, &cjk_forms.japanese);
+    // The window's languages come before the script, the first of them
+    // that asks for forms of Han.
+    try testing.expect(stack.setLanguages(&.{ .of("en-US"), .of("zh-TW") }));
+    try testing.expect(!stack.setLanguages(&.{.of("zh-Hant")}));
+    try expectFirstGlyphs(&stack, font, "直骨化こんにちは", .{}, &cjk_forms.traditional_chinese);
+    // The run's own language comes before them, and the override first.
+    try expectFirstGlyphs(&stack, font, "直骨化", .{ .language = .of("ko") }, &cjk_forms.korean);
+    try expectFirstGlyphs(&stack, font, "直骨化", .{ .language_override = text.LanguageSystem.of("ZHH").? }, &cjk_forms.hong_kong_chinese);
+    // Languages that ask for none leave the locale's, here none.
+    try testing.expect(stack.setLanguages(&.{.of("de")}));
+    try expectFirstGlyphs(&stack, font, "直骨化 한", .{}, &cjk_forms.korean);
+    try expectFirstGlyphs(&stack, font, "直骨化", .{}, &cjk_forms.japanese);
+}
+
+test "the process's locale gives the forms of Han that the window's languages do not" {
+    var stack, const font = try cjkStack(.of("ko_KR.UTF-8"));
+    defer stack.deinit();
+    // It comes before the script around the Han.
+    try expectFirstGlyphs(&stack, font, "直骨化こ", .{}, &cjk_forms.korean);
+    try testing.expect(stack.setLanguages(&.{.of("ja")}));
+    try expectFirstGlyphs(&stack, font, "直骨化", .{}, &cjk_forms.japanese);
+    try testing.expect(stack.setLanguages(&.{}));
+    try expectFirstGlyphs(&stack, font, "直骨化", .{}, &cjk_forms.korean);
+}
+
+test "a run with nothing of CJK, or in a face without Han, guesses no forms" {
+    const gpa = testing.allocator;
+    var stack, const font = try cjkStack(.none);
+    defer stack.deinit();
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try testing.expect(stack.faces.items[@backingInt(font)].has_han);
+    try stack.shape(gpa, "Hello", font, 16, .left_to_right, &glyphs);
+    try testing.expectEqual(null, stack.guess);
+    // Punctuation of CJK takes the forms Han does.
+    try stack.shape(gpa, "、", font, 16, .left_to_right, &glyphs);
+    try testing.expectEqual(text.Language.Han.japanese, stack.guess.?);
+    const latin = try stack.matchFont(.{ .family = .named("Inter") });
+    try testing.expect(!stack.faces.items[@backingInt(latin)].has_han);
+    try stack.shape(gpa, "Hello", latin, 16, .left_to_right, &glyphs);
+    try testing.expectEqual(null, stack.guess);
+    // Han in a face without it guesses only when it falls back.
+    try stack.shape(gpa, "Hello 直", latin, 16, .left_to_right, &glyphs);
+    try testing.expectEqual(text.Language.Han.japanese, stack.guess.?);
+}
+
+test "Han that the face lacks falls back to a face of the forms the stack guesses, shaped in them" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .locale = .none });
+    defer stack.deinit();
+    const font = try stack.matchFont(.{ .family = .named("Inter") });
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    // The fixed order, the Hangul around, and the reader's languages.
+    const cases = [_]struct { []const u8, []const text.Language, text.Language.Han }{
+        .{ "骨", &.{}, .japanese },
+        .{ "骨 한", &.{}, .korean },
+        .{ "骨", &.{.of("zh-Hans")}, .simplified_chinese },
+        // The reader's forms come before the kana's, which falls back to
+        // the face its Han takes.
+        .{ "こ骨", &.{.of("zh-Hans")}, .simplified_chinese },
+    };
+    var seen: [cases.len]u32 = undefined;
+    for (cases, &seen) |case, *glyph| {
+        _ = stack.setLanguages(case[1]);
+        glyphs.clearRetainingCapacity();
+        try stack.shape(gpa, case[0], font, 16, .left_to_right, &glyphs);
+        if (glyphs.items[0].glyph == 0) {
+            std.debug.print("skipped: no installed font has U+9AA8\n", .{});
+            return error.SkipZigTest;
+        }
+        glyph.* = glyphs.items[0].glyph;
+        const drawn = glyphs.items[0].font;
+        if (!isOfCollection(&stack, drawn)) continue;
+        try testing.expectEqual(case[2], formsOf(&stack, drawn).?);
+    }
+    // 骨 has a form of its own in Simplified Chinese.
+    try testing.expect(seen[0] != seen[2]);
+}
+
+test "a mark of CJK punctuation that a span cuts from its Han falls back to the face the Han takes" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .locale = .none });
+    defer stack.deinit();
+    const font = try stack.matchFont(.{ .family = .named("Inter") });
+    var beside: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer beside.deinit(gpa);
+    var alone: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer alone.deinit(gpa);
+    try stack.shape(gpa, "骨，", font, 16, .left_to_right, &beside);
+    if (beside.items[0].glyph == 0) {
+        std.debug.print("skipped: no installed font has U+9AA8\n", .{});
+        return error.SkipZigTest;
+    }
+    try stack.shape(gpa, "，", font, 16, .left_to_right, &alone);
+    try testing.expectEqual(stack.ownerOf(beside.items[1].font), stack.ownerOf(alone.items[0].font));
+    try testing.expectEqual(beside.items[1].glyph, alone.items[0].glyph);
+}
+
+test "warm requests for Han by its language and by the guess allocate nothing" {
+    var counting: testing.FailingAllocator = .init(testing.allocator, .{});
+    const gpa = counting.allocator();
+    var stack: Text = try .init(gpa, testing.io, .{ .files = &.{cjk}, .locale = .none });
+    defer stack.deinit();
+    const cjk_family: text.Family = .named("Noto Sans CJK JP");
+    _ = try stack.addFamily(cjk_family, &.{.{ .name = "Noto Sans CJK JP" }});
+    // Inter has no Han, so each line falls back by its language or by the
+    // guess. The face of the subset has it, so each line that says no
+    // forms is shaped whole in those the stack guesses. `sans-serif` takes
+    // a face by the language.
+    const lines = [_]struct { []const u8, text.Variant }{
+        .{ "直骨化こ", .{} },
+        .{ "直骨化 한", .{} },
+        .{ "直骨化", .{ .language = .of("ja") } },
+        .{ "直骨化", .{ .language = .of("zh-Hant") } },
+        .{ "直骨化", .{ .language_override = text.LanguageSystem.of("ZHH").? } },
+    };
+    const families = [_]text.Family{ .named("Inter"), cjk_family, .sans };
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+
+    var allocations: [2]usize = undefined;
+    var bytes: [2]usize = undefined;
+    for (&allocations, &bytes) |*allocation_count, *byte_count| {
+        for (lines) |line| for (families) |family| {
+            glyphs.clearRetainingCapacity();
+            const font = try stack.matchVariant(.{ .family = family }, &line[1]);
+            try stack.shapeWith(gpa, line[0], font, 16, .left_to_right, .{ .variant = &line[1] }, &glyphs);
+        };
+        allocation_count.* = counting.allocations;
+        byte_count.* = counting.allocated_bytes;
+    }
+    try testing.expect(allocations[0] > 0);
+    try testing.expectEqual(allocations[0], allocations[1]);
+    try testing.expectEqual(bytes[0], bytes[1]);
+}

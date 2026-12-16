@@ -774,6 +774,17 @@ pub fn System(comptime Stack: type) type {
             return true;
         }
 
+        /// Gives the stack the languages the reader of the window reads,
+        /// where it declares `setLanguages`. Returns whether that changed
+        /// how a text that says no language of its own shapes, after which
+        /// the window forgets the lines it shaped.
+        pub fn setLanguages(system: *Self, gpa: Allocator, languages: []const text.Language) bool {
+            if (comptime !@hasDecl(Stack, "setLanguages")) return false;
+            if (!system.stack.setLanguages(languages)) return false;
+            system.forgetFonts(gpa);
+            return true;
+        }
+
         /// Appends the name of each family a font may name, where the
         /// stack declares `familyNames`, and none otherwise. The names are
         /// the stack's until the next call.
@@ -1765,6 +1776,60 @@ const Quarters = struct {
         return stack.inner.rasterize(gpa, key, out);
     }
 };
+
+/// A stack that keeps the first of the reader's languages, as the FreeType
+/// stack keeps the forms of Han they ask for, and shapes as `TestStack`.
+const Readers = struct {
+    inner: TestStack,
+    first: text.Language = .none,
+
+    pub const Options = TestStack.Options;
+
+    pub fn init(gpa: Allocator, io: std.Io, options: Options) !Readers {
+        return .{ .inner = try .init(gpa, io, options) };
+    }
+
+    pub fn deinit(stack: *Readers) void {
+        stack.inner.deinit();
+    }
+
+    pub fn matchFont(stack: *Readers, font: text.Font) !text.FontId {
+        return stack.inner.matchFont(font);
+    }
+
+    pub fn metrics(stack: *Readers, font: text.FontId, px: f32) text.Metrics {
+        return stack.inner.metrics(font, px);
+    }
+
+    pub fn shape(stack: *Readers, gpa: Allocator, bytes: []const u8, font: text.FontId, px: f32, direction: text.Direction, out: *std.ArrayList(text.ShapedGlyph)) !void {
+        return stack.inner.shape(gpa, bytes, font, px, direction, out);
+    }
+
+    pub fn rasterize(stack: *Readers, gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) !text.GlyphImage {
+        return stack.inner.rasterize(gpa, key, out);
+    }
+
+    pub fn setLanguages(stack: *Readers, languages: []const text.Language) bool {
+        const first: text.Language = if (languages.len == 0) .none else languages[0];
+        if (std.meta.eql(first, stack.first)) return false;
+        stack.first = first;
+        return true;
+    }
+};
+
+test "a change of the reader's languages shapes each line again, and one that changes nothing keeps them" {
+    const gpa = std.testing.allocator;
+    var system: System(Readers) = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    _ = try system.line(gpa, .none, "hello", .{}, 16, null, .{});
+    try std.testing.expectEqual(1, system.stack.inner.shape_calls);
+    try std.testing.expect(!system.setLanguages(gpa, &.{}));
+    _ = try system.line(gpa, .none, "hello", .{}, 16, null, .{});
+    try std.testing.expectEqual(1, system.stack.inner.shape_calls);
+    try std.testing.expect(system.setLanguages(gpa, &.{.of("ja")}));
+    _ = try system.line(gpa, .none, "hello", .{}, 16, null, .{});
+    try std.testing.expectEqual(2, system.stack.inner.shape_calls);
+}
 
 test "a pen between pixels picks the bitmap for its quarter" {
     const gpa = std.testing.allocator;

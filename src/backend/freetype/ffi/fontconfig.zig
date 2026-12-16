@@ -50,6 +50,17 @@ pub const Slant = enum(c_int) {
     _,
 };
 
+/// How a font spaces its glyphs.
+pub const Spacing = enum(c_int) {
+    proportional = c.FC_PROPORTIONAL,
+    /// Monospaced, with some glyphs twice as wide, as a font of East Asian
+    /// scripts is.
+    dual = c.FC_DUAL,
+    mono = c.FC_MONO,
+    charcell = c.FC_CHARCELL,
+    _,
+};
+
 /// What to ask Fontconfig for.
 pub const Request = struct {
     /// A family name, or one of Fontconfig's generic names such as
@@ -59,6 +70,11 @@ pub const Request = struct {
     slant: Slant = .roman,
     /// The width in percent of the normal width.
     width: c_int = c.FC_WIDTH_NORMAL,
+    /// The language the fonts are for, in Fontconfig's form, such as `ja`
+    /// or `zh-tw`, which ranks first the fonts that cover it and the
+    /// families the configuration prefers for it. Null takes the process's
+    /// locale, as `FcDefaultSubstitute` adds it.
+    language: ?[:0]const u8 = null,
 };
 
 /// The installed fonts and the rules that rank them.
@@ -89,6 +105,9 @@ pub const Config = struct {
         if (c.FcPatternAddInteger(pattern, c.FC_WEIGHT, @backingInt(request.weight)) == 0) return error.OutOfMemory;
         if (c.FcPatternAddInteger(pattern, c.FC_SLANT, @backingInt(request.slant)) == 0) return error.OutOfMemory;
         if (request.width != c.FC_WIDTH_NORMAL and c.FcPatternAddInteger(pattern, c.FC_WIDTH, request.width) == 0) return error.OutOfMemory;
+        if (request.language) |language| {
+            if (c.FcPatternAddString(pattern, c.FC_LANG, language.ptr) == 0) return error.OutOfMemory;
+        }
         if (c.FcConfigSubstitute(config.handle, pattern, c.FcMatchPattern) == 0) return error.OutOfMemory;
         c.FcDefaultSubstitute(pattern);
 
@@ -192,6 +211,17 @@ pub const FontSet = struct {
         std.lang.assert(index < set.len());
         return .{ .handle = set.handle.fonts[index].? };
     }
+
+    /// Puts the fonts at `a` and `b` in each other's place, for a caller
+    /// that ranks them by what Fontconfig does not know.
+    pub fn swap(set: FontSet, a: usize, b: usize) void {
+        std.lang.assert(a < set.len() and b < set.len());
+        // As `std.mem.swap`, which takes no pointer into a C array.
+        const fonts = set.handle.fonts;
+        const kept = fonts[a];
+        fonts[a] = fonts[b];
+        fonts[b] = kept;
+    }
 };
 
 /// One installed font, as Fontconfig describes it.
@@ -270,6 +300,12 @@ pub const Pattern = struct {
     pub fn slant(pattern: Pattern) Slant {
         var value: c_int = 0;
         if (c.FcPatternGetInteger(pattern.handle, c.FC_SLANT, 0, &value) != c.FcResultMatch) return .roman;
+        return @fromBackingInt(value);
+    }
+
+    pub fn spacing(pattern: Pattern) Spacing {
+        var value: c_int = 0;
+        if (c.FcPatternGetInteger(pattern.handle, c.FC_SPACING, 0, &value) != c.FcResultMatch) return .proportional;
         return @fromBackingInt(value);
     }
 
