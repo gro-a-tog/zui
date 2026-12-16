@@ -606,6 +606,9 @@ const Log = struct {
     picked: ?input.Action = null,
     /// Whether the menu's row sits near the bottom of the window.
     is_low: bool = false,
+    /// Whether the menu's first item has a transform that moves it
+    /// nowhere, which gives it a plane.
+    has_transform: bool = false,
 };
 
 /// A window 200 wide and 200 high: a shell view 30 high whose menu view
@@ -676,17 +679,44 @@ const Menu = struct {
             props.log.dismissals += 1;
             chosen = input.actions.dismiss;
         }
-        if (item(ui, .named("rename"))) chosen = rename;
-        if (item(ui, .named("duplicate"))) chosen = .named("test.duplicate");
+        if (item(ui, .named("rename"), props.log.has_transform)) chosen = rename;
+        if (item(ui, .named("duplicate"), false)) chosen = .named("test.duplicate");
         const action = chosen orelse return;
         self.is_open = false;
         props.log.picked = action;
     }
 
-    fn item(ui: *Ui, id: Tape.Id) bool {
-        const node = ui.open(.{ .id = id, .width = .fill, .height = .{ .fixed = 20 }, .background = row, .hover = .{ .background = lit }, .focus = .{ .background = lit }, .clickable = true, .focusable = true });
+    fn item(ui: *Ui, id: Tape.Id, has_transform: bool) bool {
+        const node = ui.open(.{
+            .id = id,
+            .width = .fill,
+            .height = .{ .fixed = 20 },
+            .transform = if (has_transform) .translation(.{ .x = 0, .y = 0, .z = 0 }) else null,
+            .background = row,
+            .hover = .{ .background = lit },
+            .focus = .{ .background = lit },
+            .clickable = true,
+            .focusable = true,
+        });
         ui.close(node);
         return ui.wasClicked(node);
+    }
+};
+
+/// A window 200 by 200: a list 200 by 40 that clips, whose one row is the
+/// menu view, over a page view that fills the rest. The trigger stands at
+/// 0,0, and the menu it opens runs from 0,24 to 60,74, past the list's
+/// bottom: `rename` from 5,29 and `duplicate` from 5,49, each 50 by 20.
+const Listed = struct {
+    pub const Props = struct { log: *Log };
+
+    pub fn render(_: *Listed, ui: *Ui, props: Props) !void {
+        const column = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(column);
+        const list = ui.scroll(.{ .id = .named("list"), .width = .fill, .height = .{ .fixed = 40 } });
+        _ = ui.mount(Menu, .{ .log = props.log }, .{ .id = .named("menu-view") });
+        ui.close(list);
+        _ = ui.mount(Page, .{ .log = props.log }, .{ .id = .named("page"), .width = .fill, .height = .fill });
     }
 };
 
@@ -724,6 +754,37 @@ test "a menu from a nested view draws above a later sibling of its parent and ev
     try testing.expectEqual(@as(?input.Action, .named("test.duplicate")), log.picked);
     try testing.expectEqual(0, log.page_clicks);
     try driver.expectNoText("never");
+}
+
+test "a menu whose item has a transform draws above the list that clips its view, whole and after the page, and takes the pointer there" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{ .has_transform = true };
+    const driver = try harness.openWindow(Listed, .{ .log = &log }, window_options);
+    try driver.click(.{ .id = .named("trigger") });
+
+    // The menu draws after the page, uncut by the list, and the record that
+    // stands for the item's plane draws with it.
+    const placed = try driver.window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(placed);
+    var page: ?usize = null;
+    var menu: ?usize = null;
+    var plane: ?usize = null;
+    for (placed, 0..) |drawn, i| {
+        if (std.meta.eql(drawn.record.color, page_color)) page = i;
+        if (std.meta.eql(drawn.record.color, surface)) menu = i;
+        if (drawn.record.contextIndex() != null) plane = i;
+    }
+    try testing.expect(page.? < menu.?);
+    try testing.expect(menu.? < plane.?);
+    try testing.expectEqual(Rect{ .y = 24, .w = 60, .h = 50 }, placed[menu.?].shown());
+    try testing.expectEqual(Rect{ .x = 5, .y = 49, .w = 50, .h = 20 }, placed[menu.? + 1].shown());
+
+    // Below the list, over the page, the item with the plane takes the
+    // click, and the page never hears it.
+    try press(driver, 30, 45);
+    try testing.expectEqual(@as(?input.Action, rename), log.picked);
+    try testing.expectEqual(0, log.page_clicks);
 }
 
 test "a press on an open menu where no element takes it reaches nothing under it" {

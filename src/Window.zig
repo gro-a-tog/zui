@@ -996,6 +996,10 @@ fn damageLooks(core: *Self, patched: u32) void {
         // A look rewrites the element's record, and the shadow under it
         // when it has one, which comes first.
         const records = segments[index].records.items.len;
+        // `no_record`, which an element keeps whose record a plane or what
+        // its view hands holds, is past them all, as in `looks.apply`, and
+        // `looks.applyHeld` damaged where such a record shows.
+        if (target.record >= records) continue;
         for (target.record..@min(target.record + 2, records)) |record| {
             core.scene.damageRect(shownRecord(&core.scene, index, @intCast(record)));
         }
@@ -3691,6 +3695,53 @@ test "the pointer on the counter's button damages the button and nothing else" {
         try counter.act(&.{.{ .pointer_move = .{ .x = 1, .y = 1 } }});
         try expectDamage(&.{expected}, counter);
     }
+}
+
+/// Two focusable boxes 40 by 20 side by side from (0, 0), in a window 100
+/// by 40. The first has a transform that moves it nowhere, which gives it
+/// a plane, and a hover look and no focus look. The second, outside every
+/// plane, has a focus look.
+const HeldAndFlat = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *HeldAndFlat, ui: *Ui, _: Props) !void {
+        const row = ui.open(.{ .direction = .row });
+        defer ui.close(row);
+        ui.close(ui.open(.{
+            .id = .named("held"),
+            .width = .{ .fixed = 40 },
+            .height = .{ .fixed = 20 },
+            .transform = .translation(.{ .x = 0, .y = 0, .z = 0 }),
+            .background = .rgb(0x808080),
+            .hover = .{ .background = .rgb(0xa0a0a0) },
+            .focusable = true,
+        }));
+        ui.close(ui.open(.{
+            .id = .named("flat"),
+            .width = .{ .fixed = 40 },
+            .height = .{ .fixed = 20 },
+            .background = .rgb(0x808080),
+            .focus = .{ .background = .rgb(0x3e63dd) },
+            .focusable = true,
+        }));
+    }
+};
+
+test "focus that comes to an element whose record a plane holds damages the element it left" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(HeldAndFlat, .{}, .{ .has_damage = true, .size = .{ .w = 100, .h = 40 } });
+    try driver.key("tab");
+    try driver.key("tab");
+    try testing.expect(try driver.isFocused(.{ .id = .named("flat") }));
+    driver.window.core.scene.damage.clear();
+    // The second box's look goes back to rest, the one record that looks
+    // rewrite, and the first box, which now has the focus, shows no look
+    // and keeps no record in the view's segment.
+    try driver.key("shift+tab");
+    try testing.expect(try driver.isFocused(.{ .id = .named("held") }));
+    try testing.expectEqual(FrameStats{ .records_patched = 1 }, driver.lastFrame().stats);
+    try expectDamage(&.{.{ .x = 40, .w = 40, .h = 20 }}, driver);
 }
 
 /// A bar over a list that scrolls, in a window 100 by 120: ten rows 30 high
