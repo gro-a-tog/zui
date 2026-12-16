@@ -202,11 +202,15 @@ pub fn Popups(comptime Backend: type) type {
             drawn.placements = entry.drawn.placements;
             drawn.items = entry.drawn.items;
             drawn.top_layer = entry.drawn.top_layer;
+            drawn.curves = entry.drawn.curves;
+            drawn.placement_curves = entry.drawn.placement_curves;
             drawn.uploads = entry.uploads;
             drawn.upload_bytes = entry.upload_bytes;
             drawn.placements.clearRetainingCapacity();
             drawn.items.clearRetainingCapacity();
             drawn.top_layer.clearRetainingCapacity();
+            drawn.curves.clearRetainingCapacity();
+            drawn.placement_curves.clearRetainingCapacity();
             drawn.damage.clear();
             drawn.damageAll();
             try drawn.top_layer.append(gpa, .{ .segment = core.views.items(.segment)[open.view], .run = run, .offset = .{ .x = open.origin.x - at.x, .y = open.origin.y - at.y } });
@@ -230,6 +234,8 @@ pub fn Popups(comptime Backend: type) type {
             entry.drawn.placements.deinit(gpa);
             entry.drawn.items.deinit(gpa);
             entry.drawn.top_layer.deinit(gpa);
+            entry.drawn.curves.deinit(gpa);
+            entry.drawn.placement_curves.deinit(gpa);
             entry.uploads.deinit(gpa);
             entry.upload_bytes.deinit(gpa);
             gpa.destroy(entry);

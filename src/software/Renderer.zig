@@ -41,6 +41,12 @@
 //!   half-planes is left alone with no smoothing, so the two pieces of a
 //!   split plane meet with no seam.
 //!
+//! - A rounded clip cuts what its placements draw by the curve of its
+//!   element's padding edge, which is the inner edge of the element's
+//!   quad, and covers a pixel near a corner by the same distance and band
+//!   as that edge. Away from its corners the clip's rectangle cuts, as
+//!   above. Nested rounded clips multiply into each other.
+//!
 //! The image keeps the last frame, so a draw clears and draws only the
 //! scene's damage, each rectangle of it as a clip on every placement. A draw
 //! after the image was made, or made again at a new size, draws all of it.
@@ -62,6 +68,7 @@ const Damage = @import("../scene.zig").Damage;
 const PixelRect = @import("../scene.zig").PixelRect;
 const Picture = @import("../scene.zig").Picture;
 const Placement = @import("../scene.zig").Placement;
+const Curve = @import("../scene.zig").Curve;
 const PlaneItem = @import("../scene.zig").PlaneItem;
 const Record = @import("../scene.zig").Record;
 const Scene = @import("../scene.zig").Scene;
@@ -98,6 +105,12 @@ open_groups: std.ArrayList(OpenGroup) = .empty,
 /// The texture of each effect group the last draw drew, which a group whose
 /// records did not change composites again with no drawing.
 kept: std.ArrayList(Kept) = .empty,
+/// The curves of the rounded clips that cut what draws now, innermost
+/// first, in device pixels, kept for their capacity. Empty where no rounded
+/// clip cuts.
+cuts: std.ArrayList(ClipCurve) = .empty,
+/// The curve of `Scene.curves` whose chain `cuts` holds, or `Curve.none`.
+cut_curve: u32 = Curve.none,
 /// Room for the filters, kept for its capacity.
 scratch: std.ArrayList(effects.Color) = .empty,
 kernel: std.ArrayList(f32) = .empty,
@@ -144,6 +157,7 @@ pub fn deinit(renderer: *Renderer) void {
     for (renderer.kept.items) |*kept| kept.deinit(renderer.gpa);
     renderer.kept.deinit(renderer.gpa);
     renderer.open_groups.deinit(renderer.gpa);
+    renderer.cuts.deinit(renderer.gpa);
     renderer.scratch.deinit(renderer.gpa);
     renderer.kernel.deinit(renderer.gpa);
     renderer.gpa.free(renderer.image);
@@ -182,6 +196,9 @@ pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     renderer.pixels_drawn = 0;
     renderer.groups_drawn = 0;
     renderer.groups_kept = 0;
+    // The scene's curves are new each frame.
+    renderer.cuts.clearRetainingCapacity();
+    renderer.cut_curve = Curve.none;
     const background = toBytes(premultiply(scene.background));
     for (areas.rects()) |area| {
         renderer.pixels_drawn += area.pixels();
@@ -220,6 +237,7 @@ fn drawItems(renderer: *Renderer, scene: *const Scene, cut: Rect) Allocator.Erro
         const record = scene.segments.items[item.segment].records.items[item.first + at.record];
         var placement = scene.placements.items[item.placement];
         if (renderer.open_groups.items.len == 0) placement.clip = intersect(placement.clip, cut);
+        try renderer.cutBy(scene, scene.curveOf(item.placement));
         if (record.groupOf()) |mark| {
             switch (mark.part) {
                 .open => if (try renderer.openGroup(scene, item, placement, cut, record, mark.index, item.first + at.record, at)) |close| {
@@ -314,6 +332,9 @@ const OpenGroup = struct {
     /// What its texture is composited through: its open record's
     /// placement, cut to the draw's area when no group is around it.
     placement: Placement,
+    /// The curve of the rounded clip that cuts that placement, as an index
+    /// into `Scene.curves`, or `Curve.none`.
+    curve: u32,
     group: *const @import("../scene.zig").Group,
     /// Whether the texture was kept, so that nothing draws into it.
     was_kept: bool,
@@ -498,7 +519,7 @@ fn openGroup(
     const kept = &renderer.kept.items[kept_index];
     const bounds = kept.bounds;
     const was_kept = kept.is_drawn;
-    try renderer.open_groups.append(renderer.gpa, .{ .kept = kept_index, .placement = through, .group = group, .was_kept = was_kept });
+    try renderer.open_groups.append(renderer.gpa, .{ .kept = kept_index, .placement = through, .curve = scene.curveOf(item.placement), .group = group, .was_kept = was_kept });
     if (was_kept) {
         renderer.groups_kept += 1;
         return closeOf(scene, at);
@@ -541,6 +562,9 @@ fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
         }
         kept.is_drawn = true;
     }
+    // The texture is cut where its open record's placement is, and the walk
+    // cuts its next record by that record's own.
+    try renderer.cutBy(scene, open.curve);
     if (group.picture) |shown| return renderer.compositePicture(&kept.layer, shown, open.placement.clip, scene.scale);
     renderer.compositeLayer(&kept.layer, group.blend, open.placement.clip, scene.scale);
 }
@@ -554,7 +578,8 @@ fn compositePicture(renderer: *Renderer, layer: *const effects.Layer, shown: *co
     while (it.next()) |pixel| {
         const source = effects.samplePicture(layer, shown, pixel.center, scale);
         if (source[3] <= 0) continue;
-        renderer.storeAtCanvas(pixel, effects.compositePicture(shown.blend, source, renderer.pixelAtCanvas(pixel)));
+        const below = renderer.pixelAtCanvas(pixel);
+        renderer.storeAtCanvas(pixel, renderer.cutAt(pixel, below, effects.compositePicture(shown.blend, source, below)));
     }
 }
 
@@ -612,7 +637,7 @@ fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, mode: style.
         const source = layer.sample(@intCast(pixel.x), @intCast(pixel.y));
         if (source[3] <= 0) continue;
         const below = renderer.pixelAtCanvas(pixel);
-        renderer.storeAtCanvas(pixel, effects.composite(mode, source, below));
+        renderer.storeAtCanvas(pixel, renderer.cutAt(pixel, below, effects.composite(mode, source, below)));
     }
 }
 
@@ -641,7 +666,7 @@ fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group
     const cut: Box = .init(placement.clip, .{}, scale);
     var it = renderer.pixelsInside(.{ .min = box.min, .max = box.max }, cut);
     while (it.next()) |pixel| {
-        const covered, _ = quad.coverageAt(pixel.center);
+        const covered = quad.coverageAt(pixel.center)[0] * renderer.cutCoverage(pixel.center);
         if (covered <= 0) continue;
         const below = renderer.pixelAtCanvas(pixel);
         const filtered = layer.sample(@intCast(pixel.x), @intCast(pixel.y));
@@ -1172,15 +1197,76 @@ const Projected = struct {
 };
 
 /// Blends a color over one pixel of the image, source over destination.
+/// Where a rounded clip cuts, the color is first scaled by the share of the
+/// pixel its curves let through.
 fn blend(renderer: *Renderer, pixel: PixelIterator.Pixel, color: Premultiplied) void {
+    const cut = if (renderer.cuts.items.len != 0) color * splat4(renderer.cutCoverage(pixel.center)) else color;
     if (renderer.open_groups.items.len != 0) {
         @branchHint(.unlikely);
-        renderer.storeAtCanvas(pixel, over(color, renderer.pixelAtCanvas(pixel)));
+        renderer.storeAtCanvas(pixel, over(cut, renderer.pixelAtCanvas(pixel)));
         return;
     }
     const bytes = renderer.image[(pixel.y * renderer.size[0] + pixel.x) * 4 ..][0..4];
-    bytes.* = toBytes(over(color, unit(bytes.*)));
+    bytes.* = toBytes(over(cut, unit(bytes.*)));
 }
+
+/// Makes `cuts` hold the chain of curves that ends in `curve`, an index
+/// into the scene's curves or `Curve.none`, unless it holds it already.
+fn cutBy(renderer: *Renderer, scene: *const Scene, curve: u32) Allocator.Error!void {
+    if (curve == renderer.cut_curve) return;
+    renderer.cut_curve = curve;
+    renderer.cuts.clearRetainingCapacity();
+    var at = curve;
+    while (at != Curve.none) : (at = scene.curves.items[at].parent) {
+        try renderer.cuts.append(renderer.gpa, .init(scene.curves.items[at], scene.scale));
+    }
+}
+
+/// The share of the pixel centered on `point` that every curve of `cuts`
+/// lets through, which is all of it where none cuts.
+fn cutCoverage(renderer: *const Renderer, point: Vec2) f32 {
+    var share: f32 = 1;
+    for (renderer.cuts.items) |shape| share *= shape.coverage(point);
+    return share;
+}
+
+/// What a pixel that held `below` holds once `color` replaced it, where
+/// the curves of `cuts` let only a share of `color` through.
+fn cutAt(renderer: *const Renderer, pixel: PixelIterator.Pixel, below: effects.Color, color: effects.Color) effects.Color {
+    if (renderer.cuts.items.len == 0) return color;
+    return below + (color - below) * splat4(renderer.cutCoverage(pixel.center));
+}
+
+/// The curve of a rounded clip in device pixels: the padding edge of its
+/// element, which is what the border of the element's quad surrounds, so
+/// the clip cuts by the curve the quad's inner edge is drawn with.
+const ClipCurve = struct {
+    /// The padding box.
+    inner: Quad.Rectangle,
+    /// The radii across and down of each corner of the padding box.
+    corners: [4]Vec2,
+
+    fn init(curve: Curve, scale: f32) ClipCurve {
+        const quad: Quad = .init(curve.quad(), .init(curve.rect, .{}, scale), scale);
+        return .{ .inner = quad.inner, .corners = quad.innerCorners() };
+    }
+
+    /// The share of the pixel centered on `point` that the curve lets
+    /// through. Near a corner it is the share the quad's inner edge covers
+    /// there. Elsewhere it is all of the pixel, since the clip's rectangle
+    /// cuts there as a scissor does, and a share would cut it twice.
+    fn coverage(shape: ClipCurve, point: Vec2) f32 {
+        const from_center = point - shape.inner.center;
+        var distance = -std.math.inf(f32);
+        for (nearCorners(from_center)) |corner| {
+            const radii = shape.corners[corner];
+            const from_arc_center = cornerSign(corner) * from_center - shape.inner.half_size + radii;
+            if (!(@reduce(.Min, radii) > 0 and @reduce(.Min, from_arc_center) > 0)) continue;
+            distance = @max(distance, ellipseDistance(from_arc_center, radii));
+        }
+        return std.math.clamp(0.5 - distance, 0, 1);
+    }
+};
 
 /// The pixels of the image whose centers are inside `box`, and that `clip`
 /// lets through. Inside an open group, only those of its texture.
@@ -1517,17 +1603,21 @@ const Quad = struct {
         for (&outer_radii, quad.radii) |*corner, radius| corner.* = @splat(radius);
         const outer = quad.outer.coverageNear(point - quad.outer.center, outer_radii);
 
-        // Each corner of what the border surrounds has the outer radius
-        // less the two widths that meet there, and those radii scale
-        // together where they overlap along a side of it, as WebKit's
-        // `RoundedRect::adjustRadii` scales them.
+        const inner = @min(outer, quad.inner.coverageNear(point - quad.inner.center, quad.innerCorners()));
+
+        return .{ outer, inner };
+    }
+
+    /// The radii across and down of each corner of what the border
+    /// surrounds: the outer radius less the two widths that meet there,
+    /// which scale together where they overlap along a side of it, as
+    /// WebKit's `RoundedRect::adjustRadii` scales them.
+    fn innerCorners(quad: Quad) [4]Vec2 {
         const top, const right, const bottom, const left = quad.border_widths;
         const meeting = [4]Vec2{ .{ left, top }, .{ right, top }, .{ right, bottom }, .{ left, bottom } };
         var inner_radii: [4]Vec2 = undefined;
         for (&inner_radii, quad.radii, meeting) |*corner, radius, widths| corner.* = @max(@as(Vec2, @splat(radius)) - widths, zero2);
-        const inner = @min(outer, quad.inner.coverageNear(point - quad.inner.center, fitEllipses(inner_radii, quad.inner.half_size * @as(Vec2, @splat(2)))));
-
-        return .{ outer, inner };
+        return fitEllipses(inner_radii, quad.inner.half_size * @as(Vec2, @splat(2)));
     }
 
     /// The radius of the corner in the quarter that `from_center` points
