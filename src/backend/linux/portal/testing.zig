@@ -15,13 +15,26 @@
 //! - `OpenURI.OpenURI` the same way, with an answer of success,
 //! - `Notification.AddNotification` and `RemoveNotification`, of which it
 //!   logs what a person would see, unless `has_notifications` is unset,
-//!   as for a portal whose desktop shows none,
+//!   as for a portal whose desktop shows none, and `Properties.Get` of the
+//!   interface's `version`,
+//!
+//! A notification's picture it reads in each form that the interface's
+//! description gives, `bytes` and, from version 2, a `file-descriptor`
+//! whose bytes it reads, and it refuses one as the portal's icon validator
+//! does, `/usr/libexec/xdg-desktop-portal-validate-icon --ruleset
+//! notification`: one that is not a PNG or a JPEG, not square, more than
+//! 512 pixels a side or more than 4 MiB, or, with
+//! `is_refusing_pictures`, any. At version 1 it refuses a file descriptor,
+//! `category` and `display-hint`, which came with version 2, so that a
+//! test sees what zui sends a portal of the first version. It keeps the
+//! bytes of the last picture, which `lastPicture` copies.
 //!
 //! and, on the interface `control_interface`, the calls that a test or a
 //! person with `dbus-send` makes to change what it holds: `InvokeAction`
 //! with two `s`, the id of a notification and an action, which sends
 //! `Notification.ActionInvoked` to the program that showed it, as a click
-//! on it does, with an activation token; `SetColorScheme`,
+//! on it does, with an activation token; `SetNotificationVersion` with a
+//! `u`, and `RefusePictures` with a `b`; `SetColorScheme`,
 //! `SetContrast` and `SetReducedMotion` with a `u`, `SetAccentColor`
 //! with three `d`, and `SetTextScale` with a `d`, each of which sends
 //! `Settings.SettingChanged`;
@@ -36,6 +49,8 @@ const Io = std.Io;
 const dbus = @import("dbus");
 const Connection = dbus.Connection;
 const Message = dbus.Message;
+
+const zui = @import("zui");
 
 const notifications = @import("notifications.zig");
 const requests = @import("requests.zig");
@@ -67,6 +82,12 @@ pub const Portal = struct {
     answer_uris: std.ArrayList([]u8) = .empty,
     /// Whether it answers `org.freedesktop.portal.Notification`.
     has_notifications: bool = true,
+    /// The version of that interface it says it has.
+    notification_version: u32 = 2,
+    /// Whether it refuses every notification that has a picture.
+    is_refusing_pictures: bool = false,
+    /// The bytes of the last picture it took, under `lock`.
+    picture: std.ArrayList(u8) = .empty,
     /// The notifications that are up, oldest first.
     shown: std.ArrayList(Shown) = .empty,
     /// The number in the next activation token.
@@ -92,7 +113,7 @@ pub const Portal = struct {
 
     /// Connects to the bus at `address` and takes the portal's name.
     pub fn connect(gpa: Allocator, io: Io, address: []const u8) ConnectError!Portal {
-        var connection: Connection = try .connect(gpa, io, address);
+        var connection: Connection = try .connectOptions(gpa, io, address, .{ .is_passing_fds = true });
         errdefer connection.deinit();
         try connection.hello();
         const serial = try connection.beginCall(Connection.bus_name, Connection.bus_path, Connection.bus_interface, "RequestName", "su");
@@ -117,6 +138,7 @@ pub const Portal = struct {
             portal.gpa.free(shown.sender);
         }
         portal.shown.deinit(portal.gpa);
+        portal.picture.deinit(portal.gpa);
         portal.log.deinit(portal.gpa);
         portal.connection.deinit();
         portal.* = undefined;
@@ -149,6 +171,14 @@ pub const Portal = struct {
         try portal.answer_uris.ensureTotalCapacity(portal.gpa, uris.len);
         for (uris) |uri| portal.answer_uris.appendAssumeCapacity(try portal.gpa.dupe(u8, uri));
         portal.answer_code = code;
+    }
+
+    /// A copy of the bytes of the last picture it took, which `gpa`
+    /// allocated.
+    pub fn lastPicture(portal: *Portal, gpa: Allocator) Allocator.Error![]u8 {
+        portal.lock.lockUncancelable(portal.io);
+        defer portal.lock.unlock(portal.io);
+        return gpa.dupe(u8, portal.picture.items);
     }
 
     /// A copy of what it logged so far, which `gpa` allocated.
@@ -216,6 +246,18 @@ pub const Portal = struct {
             try portal.note("OpenURI {s} parent='{s}'", .{ uri, parent });
         } else if (portal.has_notifications and call.isCall(notifications.interface, "AddNotification")) {
             try portal.addNotification(call);
+        } else if (portal.has_notifications and call.isCall(notifications.properties_interface, "Get")) {
+            var body = call.decoder();
+            const name = try body.readString();
+            const property = try body.readString();
+            if (!std.mem.eql(u8, name, notifications.interface) or !std.mem.eql(u8, property, "version")) {
+                return connection.sendError(call, "org.freedesktop.DBus.Error.InvalidArgs", "no such property");
+            }
+            try connection.beginReply(call, "v");
+            try connection.out.beginVariant("u");
+            try connection.out.writeInt(u32, portal.notification_version);
+            try connection.send();
+            try portal.note("Get version {d}", .{portal.notification_version});
         } else if (portal.has_notifications and call.isCall(notifications.interface, "RemoveNotification")) {
             var body = call.decoder();
             const id = try body.readString();
@@ -260,6 +302,13 @@ pub const Portal = struct {
             connection.out.endArray(parameters);
             try connection.send();
             try portal.note("ActionInvoked {s} {s} {s}", .{ id, action, token });
+            try portal.replyEmpty(call);
+        } else if (call.isCall(control_interface, "SetNotificationVersion")) {
+            portal.notification_version = try readUint(call);
+            try portal.replyEmpty(call);
+        } else if (call.isCall(control_interface, "RefusePictures")) {
+            var body = call.decoder();
+            portal.is_refusing_pictures = try body.readBoolean();
             try portal.replyEmpty(call);
         } else if (call.isCall(control_interface, "SetColorScheme")) {
             portal.color_scheme = try readUint(call);
@@ -316,28 +365,60 @@ pub const Portal = struct {
     }
 
     /// Takes a notification, and logs what a person would see of it and
-    /// whether it replaces one that is up.
+    /// whether it replaces one that is up, or why it refuses it.
     fn addNotification(portal: *Portal, call: *const Message) !void {
         const gpa = portal.gpa;
         var body = call.decoder();
         const id = try body.readString();
         var details: Io.Writer.Allocating = .init(gpa);
         defer details.deinit();
+        var picture: std.ArrayList(u8) = .empty;
+        defer picture.deinit(gpa);
+        // Why it refuses the notification, as the portal says in its error.
+        var refusal: ?[]const u8 = null;
+        const is_first_version = portal.notification_version < notifications.first_version_with_fds;
         const entries = try body.beginArray(.dict_entry_begin);
         while (body.hasNext(entries)) {
             try body.beginStruct();
             const key = try body.readString();
             const contents = try body.readVariant();
-            if (std.mem.eql(u8, contents, "s")) {
+            if (is_first_version and (std.mem.eql(u8, key, "category") or std.mem.eql(u8, key, "display-hint"))) {
+                refusal = refusal orelse "a key of version 2";
+                try body.skip(contents);
+            } else if (std.mem.eql(u8, contents, "s")) {
                 try details.writer.print(" {s}='{s}'", .{ key, try body.readString() });
             } else if (std.mem.eql(u8, key, "icon") and std.mem.eql(u8, contents, "(sv)")) {
                 try body.beginStruct();
                 const kind = try body.readString();
                 const held = try body.readVariant();
-                if (!std.mem.eql(u8, kind, "themed") or !std.mem.eql(u8, held, "as")) return error.InvalidValue;
-                const names = try body.beginArray(.string);
-                while (body.hasNext(names)) try details.writer.print(" icon={s}", .{try body.readString()});
-                try body.endArray(names);
+                if (std.mem.eql(u8, kind, "themed") and std.mem.eql(u8, held, "as")) {
+                    const names = try body.beginArray(.string);
+                    while (body.hasNext(names)) try details.writer.print(" icon={s}", .{try body.readString()});
+                    try body.endArray(names);
+                } else if (std.mem.eql(u8, kind, "bytes") and std.mem.eql(u8, held, "ay")) {
+                    try picture.appendSlice(gpa, try body.readBytes());
+                    try details.writer.writeAll(" icon=bytes:");
+                    refusal = refusal orelse try portal.checkPicture(picture.items, &details.writer);
+                } else if (std.mem.eql(u8, kind, "file-descriptor") and std.mem.eql(u8, held, "h")) {
+                    const index = try body.readInt(u32);
+                    try details.writer.writeAll(" icon=file-descriptor:");
+                    if (is_first_version) {
+                        try details.writer.writeAll("unread");
+                        refusal = refusal orelse "invalid icon: a file descriptor came with version 2";
+                    } else if (index >= call.fds.len) {
+                        try details.writer.writeAll("missing");
+                        refusal = refusal orelse "invalid icon: no file descriptor came with the call";
+                    } else {
+                        const sealed = try readFile(gpa, portal.io, call.fds[index], &picture);
+                        try details.writer.writeAll(if (sealed) "sealed," else "unsealed,");
+                        refusal = refusal orelse try portal.checkPicture(picture.items, &details.writer);
+                    }
+                } else return error.InvalidValue;
+            } else if (std.mem.eql(u8, key, "display-hint") and std.mem.eql(u8, contents, "as")) {
+                try details.writer.writeAll(" display-hint=");
+                const hints = try body.beginArray(.string);
+                while (body.hasNext(hints)) try details.writer.print("{s},", .{try body.readString()});
+                try body.endArray(hints);
             } else if (std.mem.eql(u8, key, "buttons") and std.mem.eql(u8, contents, "aa{sv}")) {
                 try details.writer.writeAll(" buttons=");
                 const buttons = try body.beginArray(.array);
@@ -358,6 +439,17 @@ pub const Portal = struct {
             }
         }
         try body.endArray(entries);
+        if (picture.items.len != 0) {
+            if (portal.is_refusing_pictures) refusal = refusal orelse "invalid icon: this portal takes no picture";
+            portal.lock.lockUncancelable(portal.io);
+            defer portal.lock.unlock(portal.io);
+            portal.picture.clearRetainingCapacity();
+            try portal.picture.appendSlice(gpa, picture.items);
+        }
+        if (refusal) |reason| {
+            try portal.connection.sendError(call, "org.freedesktop.portal.Error.InvalidArgument", reason);
+            return portal.note("AddNotification {s} refused: {s}:{s}", .{ id, reason, details.written() });
+        }
         const is_replacing = portal.shownAt(id, call.sender.?) != null;
         if (!is_replacing) {
             try portal.shown.ensureUnusedCapacity(gpa, 1);
@@ -367,6 +459,32 @@ pub const Portal = struct {
         }
         if (!call.flags.no_reply_expected) try portal.replyEmpty(call);
         try portal.note("AddNotification {s}{s}{s}", .{ id, if (is_replacing) " replaced" else "", details.written() });
+    }
+
+    /// Writes what `bytes`, a picture, is to `details`, and returns why the
+    /// portal refuses it, or null when it takes it, as its icon validator
+    /// judges a notification's icon.
+    fn checkPicture(portal: *Portal, bytes: []const u8, details: *Io.Writer) !?[]const u8 {
+        const format: []const u8 = if (std.mem.startsWith(u8, bytes, "\x89PNG\r\n\x1a\n"))
+            "png"
+        else if (std.mem.startsWith(u8, bytes, "\xff\xd8\xff"))
+            "jpeg"
+        else
+            "other";
+        var decoded = zui.image.decode(portal.gpa, bytes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Unsupported, error.InvalidData => {
+                try details.print("{s},unreadable,{d} bytes", .{ format, bytes.len });
+                return "invalid icon: unreadable";
+            },
+        };
+        defer decoded.deinit(portal.gpa);
+        try details.print("{s},{d}x{d},{d} bytes", .{ format, decoded.width, decoded.height, bytes.len });
+        if (std.mem.eql(u8, format, "other")) return "invalid icon: neither a PNG nor a JPEG";
+        if (decoded.width != decoded.height) return "invalid icon: not square";
+        if (decoded.width > max_picture_side) return "invalid icon: larger than 512 a side";
+        if (bytes.len > max_picture_len) return "invalid icon: larger than 4 MiB";
+        return null;
     }
 
     /// Writes the appearance namespace's keys, an `a{sv}`.
@@ -491,6 +609,27 @@ pub const Portal = struct {
     }
 };
 
+/// The longest side of a picture that the portal's icon validator takes, and
+/// the most bytes, which it said when it refused larger ones on this
+/// machine's xdg-desktop-portal 1.20.4.
+const max_picture_side = 512;
+const max_picture_len = 4 * 1024 * 1024;
+
+/// Reads the whole file `fd` into `bytes`, and returns whether it is sealed
+/// against writing, growing and shrinking, as zui seals a picture.
+fn readFile(gpa: Allocator, io: Io, fd: std.os.linux.fd_t, bytes: *std.ArrayList(u8)) !bool {
+    const linux = std.os.linux;
+    const file: Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+    const len = try file.length(io);
+    if (len > max_picture_len + 1) return error.InvalidValue;
+    try bytes.resize(gpa, @intCast(len));
+    if (try file.readPositionalAll(io, bytes.items, 0) != len) return error.InvalidValue;
+    const seals = linux.fcntl(fd, linux.F.GET_SEALS, 0);
+    if (linux.errno(seals) != .SUCCESS) return false;
+    const needed = linux.F.SEAL_SHRINK | linux.F.SEAL_GROW | linux.F.SEAL_WRITE;
+    return (seals & needed) == needed;
+}
+
 fn readUint(call: *const Message) !u32 {
     var body = call.decoder();
     return body.readInt(u32);
@@ -570,6 +709,14 @@ pub const Control = struct {
         const serial = try control.call("InvokeAction", "ss");
         try control.connection.out.writeString(id);
         try control.connection.out.writeString(action);
+        try control.finish(serial);
+    }
+
+    /// Makes the portal refuse every picture, or take each that its
+    /// validator would.
+    pub fn refusePictures(control: *Control, is_refusing: bool) !void {
+        const serial = try control.call("RefusePictures", "b");
+        try control.connection.out.writeBoolean(is_refusing);
         try control.finish(serial);
     }
 
