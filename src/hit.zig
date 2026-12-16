@@ -237,7 +237,9 @@ const Views = struct {
 /// elements, or its slot hands it a hidden visibility, and the test passes
 /// over them, as `findHidden` asks. With `curves`, a clip of the tape may
 /// round its padding edge, and a point past the curve reaches nothing
-/// inside the clip, as `findRound` asks.
+/// inside the clip, as `findInline` and `findHidden` ask for a tape that
+/// `Tape.markRoundClip` marked. Every other such tape is hit by
+/// `findStacked`, whose clips cut by their curves.
 fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool, comptime curves: bool, noalias views: *const Views, noalias drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     // A tape that changed since its layout has no rectangles yet.
     if (views.dirty[index].layout) return null;
@@ -246,7 +248,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
     // tape with neither pays for one test. So does a tape with a paragraph.
     // A view drawn flat inside a plane is hit in the order of its stacking
     // contexts too, but none of its own 3D contexts is drawn.
-    if (!inlined and !hiding and !curves and tape.transforms != null) {
+    if (!inlined and !hiding and tape.transforms != null) {
         if (!is_flat) {
             const segment = views.segment[index];
             if (segment < drawn.spatial.items.len and drawn.spatial.items[segment].planes.items.len != 0) {
@@ -256,7 +258,6 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
         if (visibility.hasHidden(tape)) return findHidden(views, drawn, index, point, wanted, scale);
         if (isStacked(tape)) return findStacked(views, drawn, index, point, wanted, scale);
         if (!is_flat and tape.declaredParagraphs().len != 0) return findInline(views, drawn, index, point, wanted, scale);
-        if (hasRoundClip(tape)) return findRound(is_flat, views, drawn, index, point, wanted, scale);
     }
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
@@ -320,7 +321,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
 /// `findIn` for a view that declares a paragraph. Out of line, as
 /// `findStacked` is, so that a view with no paragraph pays for none of it.
 noinline fn findInline(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
-    if (hasRoundClip(&views.tape[index])) return findIn(false, true, false, true, views, drawn, index, point, wanted, scale);
+    if (views.tape[index].hasRoundClip()) return findIn(false, true, false, true, views, drawn, index, point, wanted, scale);
     return findIn(false, true, false, false, views, drawn, index, point, wanted, scale);
 }
 
@@ -344,27 +345,10 @@ fn isOnFragment(tape: *const Tape, n: u32, point: Point, scale: f32) bool {
 /// line, as `findStacked` is, so that a view that hides nothing pays for
 /// none of it.
 noinline fn findHidden(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
-    if (hasRoundClip(&views.tape[index])) return findIn(false, false, true, true, views, drawn, index, point, wanted, scale);
+    if (views.tape[index].hasRoundClip()) return findIn(false, false, true, true, views, drawn, index, point, wanted, scale);
     return findIn(false, false, true, false, views, drawn, index, point, wanted, scale);
 }
 
-/// `findIn` for a view one of whose clips rounds its padding edge, which
-/// its last paint marked, as `Tape.markRoundClip` says, and which that
-/// paint did not take through its stacking contexts. Out of line, as
-/// `findStacked` is, so that a view whose clips are all square pays for
-/// none of it.
-noinline fn findRound(comptime is_flat: bool, views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
-    return findIn(is_flat, false, false, true, views, drawn, index, point, wanted, scale);
-}
-
-/// Whether a clip of `tape` rounds its padding edge, as its last paint
-/// found.
-fn hasRoundClip(tape: *const Tape) bool {
-    for (tape.clips.items) |clip| {
-        if (clip.is_round) return true;
-    }
-    return false;
-}
 
 /// `findIn` for a view whose last paint followed its stacking contexts: the
 /// element hit is the one with the highest place in the order of that
@@ -1566,18 +1550,18 @@ test "the pointer reaches what a rounded clip holds inside its curve and nothing
     try testing.expectEqual(inside, keyAt(core, 6, 6));
 }
 
-test "the pointer stays out of a rounded clip past its curve once its view paints again" {
+test "the pointer stays out of a rounded clip past its curve after its view paints again" {
     var window: TestWindow = try .init(testing.allocator, testing.io, Rounded, .{}, .{ .size = .{ .w = 100, .h = 60 } });
     defer window.deinit();
     try window.frame();
-    // The first paint marked the tape, so the hit test takes it out of the
-    // walk of a tape whose clips are square, before and after the paint
-    // that a resize brings.
+    // The paint marked the tape before its walk, so the tape paints and is
+    // hit in the order of its stacking contexts, as `findStacked` finds,
+    // after the first paint and after the paint that a resize brings.
     const core = &window.core;
-    try testing.expect(core.views.items(.tape)[Core.root].transforms != null);
+    try testing.expect(isStacked(&core.views.items(.tape)[Core.root]));
     try window.resize(.{ .w = 110, .h = 60 }, 1);
     try window.frame();
-    try testing.expect(!isStacked(&core.views.items(.tape)[Core.root]));
+    try testing.expect(isStacked(&core.views.items(.tape)[Core.root]));
     const inside = named(named(top, "box"), "inside");
     try testing.expectEqual(inside, keyAt(core, 20, 20));
     try testing.expectEqual(inside, keyAt(core, 6, 6));

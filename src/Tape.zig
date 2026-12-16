@@ -1944,6 +1944,11 @@ pub const LayoutScratch = struct {
     /// Written by layout: whether a flex or a grid container of the last
     /// layout has items that their `order` moves, which paint follows too.
     is_ordered: bool = false,
+    /// Written by paint: whether a clip of the tape rounded its padding
+    /// edge in a paint, which from then on takes every paint of the tape
+    /// and its hit test in the order of its stacking contexts, as
+    /// `markRoundClip` says.
+    has_round_clip: bool = false,
     /// Written by layout: whether an element of the tape it laid out last
     /// has a share of its containing block's width in its padding, which a
     /// copy of a tape then hands back with its rectangles.
@@ -2101,13 +2106,22 @@ pub fn markTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
 }
 
 /// Gives a tape one of whose clips rounds its padding edge a list of
-/// transforms, empty or not, and a layout scratch, as `markTable` gives a
-/// table's tape them, so that its next paint follows its stacking contexts
-/// and the hit test takes it out of the walk that every other tape takes,
-/// where a clip is its rectangle alone, at no cost to the others.
+/// transforms, empty or not, as `markTable` gives a table's tape one, and
+/// sets `LayoutScratch.has_round_clip`, so that this paint and every one
+/// after it follows the tape's stacking contexts and cuts by the curve, and
+/// the hit test takes the tape out of the walk that every other tape
+/// takes, where a clip is its rectangle alone, at no cost to the others.
 pub fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     try tape.markTable(gpa);
+    tape.layout_scratch.?.has_round_clip = true;
+}
+
+/// Whether a clip of `tape` rounded its padding edge in a paint, as
+/// `markRoundClip` says.
+pub fn hasRoundClip(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return scratch.has_round_clip;
 }
 
 /// Keeps what an element declared of CSS grid, and the allocator that

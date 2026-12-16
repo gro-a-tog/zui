@@ -100,10 +100,9 @@ test "a rounded clip cuts what it holds when its view paints again" {
     window.core.scene.background = white;
     try window.frame();
     const share = blueShare(&window, 6, 5);
-    // The first paint marked the tape, so the paint that a resize brings
-    // leaves the walk of a tape with square clips, and the walk it takes
-    // cuts as the first did.
-    try testing.expect(window.core.views.items(.tape)[0].transforms != null);
+    // The paint marked the tape before its walk, so it and the paint that
+    // a resize brings take the walk that cuts by curves.
+    try testing.expect(window.core.views.items(.tape)[0].hasRoundClip());
     try window.resize(.{ .w = 70, .h = 70 }, 1);
     try window.frame();
     try expectPixel(&window, 20, 20, blue);
