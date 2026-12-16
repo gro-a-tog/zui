@@ -61,6 +61,9 @@ pub const WindowOptions = struct {
     /// a dialog does, by its id, or null. The compositor keeps this one
     /// above it.
     parent: ?input.WindowId = null,
+    /// The icon the desktop shows where it lists the window, or null for
+    /// the icon of the program's desktop file. The platform copies it.
+    icon: ?windowing.Icon = null,
 };
 
 /// Fails to compile unless `Platform` is a platform. A platform declares:
@@ -98,8 +101,8 @@ pub const WindowOptions = struct {
 /// with null.
 ///
 /// A window may also declare `isSuspended`, `requestFrameOnPresent`,
-/// `control` and `startDrag`, which the functions of the same names below
-/// read and call,
+/// `control`, `keepsAwake` and `startDrag`, which the functions of the same
+/// names below read and call,
 /// and a platform may declare `displays`, which `displays` below reads.
 pub fn checkPlatform(comptime Platform: type) void {
     inline for (.{ "Options", "init", "deinit", "openWindow", "closeWindow", "wait", "Window" }) |name| {
@@ -173,6 +176,32 @@ pub fn requestFrameOnPresent(window: anytype) bool {
 pub fn control(window: anytype, request: windowing.Request) Allocator.Error!void {
     const Window = @typeInfo(@TypeOf(window)).pointer.child;
     if (std.meta.hasFn(Window, "control")) try window.control(request);
+}
+
+/// Whether `window`, a pointer to a platform's window, keeps the screen
+/// awake itself when `control` hands it `.awake`, where it declares
+///
+///     keepsAwake(window: *const Window) bool
+///
+/// A window that does not, or that answers false because its system lacks
+/// the means, leaves it to the desktop, which an app then asks, as
+/// `isSuspended` calls only what a type declares.
+pub fn keepsAwake(window: anytype) bool {
+    const Window = @typeInfo(@TypeOf(window)).pointer.child;
+    return if (std.meta.hasFn(Window, "keepsAwake")) window.keepsAwake() else false;
+}
+
+test keepsAwake {
+    const Plain = struct {};
+    const Inhibiting = struct {
+        pub fn keepsAwake(_: *const @This()) bool {
+            return true;
+        }
+    };
+    var plain: Plain = .{};
+    var inhibiting: Inhibiting = .{};
+    try std.testing.expect(!keepsAwake(&plain));
+    try std.testing.expect(keepsAwake(&inhibiting));
 }
 
 /// Hands the system a drag of text or files that left `window`, a pointer

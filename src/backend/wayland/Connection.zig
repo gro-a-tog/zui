@@ -38,6 +38,7 @@ const zui = @import("zui");
 const input = zui.input;
 
 const libwayland = @import("ffi/libwayland.zig");
+const Icon = @import("Icon.zig");
 const InputMethod = @import("InputMethod.zig");
 const listen = @import("listen.zig").listen;
 const Outputs = @import("Outputs.zig");
@@ -88,6 +89,18 @@ presentation: ?*wp.Presentation = null,
 /// The clock the times of `presentation` are on, as its `clock_id` named
 /// it, a clock id of `clock_gettime`.
 presentation_clock: ?u32 = null,
+/// Keeps the screen awake while a window's surface shows. Without it a
+/// window leaves a hold of the screen to the desktop portal.
+idle_inhibit_manager: ?*zwp.IdleInhibitManagerV1 = null,
+/// Rings the desktop's bell. Without it a window rings nothing.
+system_bell: ?*xdg.SystemBellV1 = null,
+/// Gives a window an icon. Without it each window shows the icon of the
+/// program's desktop file.
+icon_manager: ?*xdg.ToplevelIconManagerV1 = null,
+/// The edges of the square icons `icon_manager` asked for, as its last
+/// `done` ended the list, and the list it names before the next `done`.
+icon_sizes: std.ArrayList(u31) = .empty,
+icon_sizes_next: std.ArrayList(u31) = .empty,
 /// The displays.
 outputs: Outputs,
 /// The generation of the displays when `wait` last returned.
@@ -193,8 +206,9 @@ pub fn create(gpa: Allocator, io: Io, options: Options) CreateError!*Connection 
     // And each display it has bound with what it says of the display, so
     // that the list holds them before any window opens, and the background
     // effect manager with what it can do, so that a window that asks for
-    // blur takes the way it keeps.
-    if (connection.outputs.outputs.items.len != 0 or connection.background_effect_manager != null) {
+    // blur takes the way it keeps, and the icon manager with the sizes it
+    // wants, so that a window's first icon goes at them.
+    if (connection.outputs.outputs.items.len != 0 or connection.background_effect_manager != null or connection.icon_manager != null) {
         if (display.roundtrip() != .SUCCESS) return connection.displayError();
         if (connection.failure) |err| return err;
         connection.told_generation = connection.outputs.generation;
@@ -231,6 +245,11 @@ fn destroyGlobals(connection: *Connection) void {
     connection.input_method.deinit(connection.gpa);
     connection.seat.deinit();
     connection.outputs.deinit();
+    if (connection.icon_manager) |manager| manager.destroy();
+    connection.icon_sizes.deinit(connection.gpa);
+    connection.icon_sizes_next.deinit(connection.gpa);
+    if (connection.system_bell) |bell| bell.destroy();
+    if (connection.idle_inhibit_manager) |manager| manager.destroy();
     if (connection.presentation) |presentation| presentation.destroy();
     if (connection.blur_manager) |manager| manager.destroy();
     if (connection.background_effect_manager) |manager| manager.destroy();
@@ -535,6 +554,12 @@ fn bind(connection: *Connection, global: Global) Allocator.Error!void {
         if (connection.blur_manager == null) connection.blur_manager = try registry.bind(global.name, org.KdeKwinBlurManager, global.version);
     } else if (offers(global, wp.Presentation)) {
         try Presentation.bind(connection, global.name, global.version);
+    } else if (offers(global, zwp.IdleInhibitManagerV1)) {
+        if (connection.idle_inhibit_manager == null) connection.idle_inhibit_manager = try registry.bind(global.name, zwp.IdleInhibitManagerV1, global.version);
+    } else if (offers(global, xdg.SystemBellV1)) {
+        if (connection.system_bell == null) connection.system_bell = try registry.bind(global.name, xdg.SystemBellV1, global.version);
+    } else if (offers(global, xdg.ToplevelIconManagerV1)) {
+        try Icon.bind(connection, global.name, global.version);
     } else if (offers(global, wl.Output)) {
         try connection.outputs.add(registry, global.name, global.version);
     } else if (offers(global, zxdg.OutputManagerV1)) {
@@ -630,6 +655,9 @@ test offers {
     try std.testing.expect(offers(.{ .name = 31, .interface = "zxdg_exporter_v2", .version = 1 }, zxdg.ExporterV2));
     try std.testing.expect(offers(.{ .name = 40, .interface = "ext_background_effect_manager_v1", .version = 1 }, ext.BackgroundEffectManagerV1));
     try std.testing.expect(offers(.{ .name = 41, .interface = "org_kde_kwin_blur_manager", .version = 1 }, org.KdeKwinBlurManager));
+    try std.testing.expect(offers(.{ .name = 9, .interface = "zwp_idle_inhibit_manager_v1", .version = 1 }, zwp.IdleInhibitManagerV1));
+    try std.testing.expect(offers(.{ .name = 42, .interface = "xdg_system_bell_v1", .version = 1 }, xdg.SystemBellV1));
+    try std.testing.expect(offers(.{ .name = 43, .interface = "xdg_toplevel_icon_manager_v1", .version = 1 }, xdg.ToplevelIconManagerV1));
 }
 
 test "a display that goes away leaves the windows that were on it" {

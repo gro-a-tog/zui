@@ -15,6 +15,7 @@ const Ui = @import("../Ui.zig");
 const video = @import("../video.zig");
 const Wake = @import("../input/Wake.zig");
 const WindowOf = @import("../Window.zig").Window;
+const windowing = @import("../windowing.zig");
 const Player = video.Player;
 
 const white = [4]u8{ 0xff, 0xff, 0xff, 0xff };
@@ -352,4 +353,66 @@ test "a warm frame of a playing video allocates nothing" {
     try testing.expectEqual(decoded.allocations, decoding.allocations);
     try testing.expectEqual(decoded.deallocations, decoding.deallocations);
     try testing.expectEqual(1, runs);
+}
+
+test "a playing video keeps the screen awake, and a paused or ended one lets it go, with nothing for the program to call" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const player = try Player.createMade(gpa, io, .{ .width = 20, .height = 10, .count = 3 });
+    defer player.destroy();
+    var runs: u32 = 0;
+    var woken: u32 = 0;
+    var queue: Wake = .init(notify);
+    var window: DrawnWindow = try .init(gpa, io, Screen, .{ .player = player, .box = &own_size, .runs = &runs, .woken = &woken }, .{ .size = .{ .w = 100, .h = 60 }, .background = .rgb(0xffffff), .wake = &queue });
+    defer window.deinit();
+    const shell = &window.core.shell;
+    var tokens: [Wake.capacity]Wake.Token = undefined;
+
+    // Shown and paused, it holds nothing.
+    try testing.expect(try frameAt(&window, at(0)));
+    player.waitQueued(1);
+    _ = try frameAt(&window, at(10));
+    try testing.expectEqual(null, shell.asked.awake);
+    try testing.expectEqual(0, shell.awake_holds);
+
+    // Played, it holds the screen awake at its next frame, as the owner
+    // of the window then hands to the platform.
+    player.play();
+    _ = try frameAt(&window, at(20));
+    try testing.expectEqual(true, shell.asked.awake);
+    try testing.expectEqual(1, shell.awake_holds);
+    shell.asked = .{};
+    // The frames while it plays ask nothing more.
+    player.waitQueued(1);
+    _ = try frameAt(&window, at(60));
+    try testing.expect(shell.asked.isEmpty());
+
+    // Paused, it lets go.
+    player.pause();
+    _ = try frameAt(&window, at(80));
+    try testing.expectEqual(false, shell.asked.awake);
+    try testing.expectEqual(0, shell.awake_holds);
+    shell.asked = .{};
+
+    // A hold of the program's own outlasts the video's.
+    windowing.holdAwakeOf(&window.core);
+    shell.asked = .{};
+    player.play();
+    var now: i64 = 100;
+    while (player.state != .ended and now < 1000) : (now += 20) {
+        player.waitQueued(1);
+        _ = try frameAt(&window, at(now));
+        try window.wake(queue.drain(io, &tokens));
+    }
+    try testing.expectEqual(.ended, player.state);
+    try testing.expectEqual(1, shell.awake_holds);
+    try testing.expect(shell.asked.isEmpty());
+
+    // Ended, the video lets go of its hold, and the program's last
+    // release lets the screen blank.
+    _ = try frameAt(&window, at(now));
+    try testing.expect(!shell.has_video_hold);
+    windowing.releaseAwakeOf(&window.core);
+    try testing.expectEqual(false, shell.asked.awake);
+    try testing.expectEqual(0, shell.awake_holds);
 }

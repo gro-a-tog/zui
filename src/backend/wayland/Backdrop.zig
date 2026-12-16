@@ -146,76 +146,6 @@ pub fn deinit(backdrop: *Backdrop) void {
 const testing = std.testing;
 const display_test = @import("test.zig");
 const FakeCompositor = @import("FakeCompositor.zig");
-const Platform = @import("Platform.zig");
-
-/// A platform connected to a fake compositor that offers `offers` and
-/// serves from a task of its own, on a socket in a directory of the test's.
-const Session = struct {
-    tmp: testing.TmpDir,
-    fake: FakeCompositor,
-    serving: Io.Future(FakeCompositor.ServeError!void),
-    platform: Platform,
-
-    fn start(session: *Session, offers: FakeCompositor.Offers) !void {
-        const io = testing.io;
-        session.tmp = testing.tmpDir(.{});
-        errdefer session.tmp.cleanup();
-        var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
-        const dir = buffer[0..try session.tmp.dir.realPath(io, &buffer)];
-        const path = try std.Io.Dir.path.join(testing.allocator, &.{ dir, "wayland" });
-        defer testing.allocator.free(path);
-        session.fake = try .listen(testing.allocator, io, path, offers);
-        errdefer session.fake.deinit();
-        session.serving = try io.concurrent(FakeCompositor.serve, .{&session.fake});
-        errdefer _ = session.serving.cancel(io) catch {};
-        session.platform = try .init(testing.allocator, io, .{ .app_id = "dev.zui.test", .display = path });
-    }
-
-    /// Disconnects, which ends the fake's task, and returns its error.
-    fn stop(session: *Session) !void {
-        session.platform.deinit();
-        defer {
-            session.fake.deinit();
-            session.tmp.cleanup();
-        }
-        return session.serving.await(testing.io);
-    }
-
-    /// The lines the fake logged, after a round trip that sees every
-    /// request sent so far handled. `testing.allocator` owns them.
-    fn logged(session: *Session) ![]u8 {
-        try display_test.roundtrip(&session.platform);
-        return session.fake.logged(testing.allocator);
-    }
-};
-
-const Io = std.Io;
-
-/// Fails unless each of `lines` is a line of `log`, in this order.
-fn expectInOrder(log: []const u8, lines: []const []const u8) !void {
-    var rest = log;
-    for (lines) |line| {
-        var it = std.mem.splitScalar(u8, rest, '\n');
-        while (it.next()) |each| {
-            if (std.mem.eql(u8, each, line)) break;
-        } else {
-            std.debug.print("no line \"{s}\" in order in:\n{s}", .{ line, log });
-            return error.TestExpectedLine;
-        }
-        rest = it.rest();
-    }
-}
-
-/// Fails if a line of `log` starts with `prefix`.
-fn expectNoLine(log: []const u8, prefix: []const u8) !void {
-    var it = std.mem.splitScalar(u8, log, '\n');
-    while (it.next()) |each| {
-        if (std.mem.startsWith(u8, each, prefix)) {
-            std.debug.print("a line \"{s}\" in:\n{s}", .{ each, log });
-            return error.TestUnexpectedLine;
-        }
-    }
-}
 
 /// The line that `wl_region.add` logs for `rect`.
 fn addLine(buffer: []u8, rect: Region.Rect) ![]const u8 {
@@ -223,7 +153,7 @@ fn addLine(buffer: []u8, rect: Region.Rect) ![]const u8 {
 }
 
 test "a window that asks for blur gets it through ext-background-effect, with its corners rounded, and not through KDE's" {
-    var session: Session = undefined;
+    var session: display_test.Session = undefined;
     try session.start(.{ .background_effect = .{ .blur = true }, .kde_blur = true });
     defer session.stop() catch |err| std.debug.panic("the fake compositor failed: {t}", .{err});
     const window = try session.platform.openWindow(.{ .title = "glass", .size = .{ .w = 320, .h = 200 } });
@@ -240,7 +170,7 @@ test "a window that asks for blur gets it through ext-background-effect, with it
     const top = try addLine(&first, region.next().?);
     while (region.next()) |rect| if (rect.x == 0) break;
     const centre = try addLine(&middle, .{ .x = 0, .y = 14, .w = 320, .h = 200 - 28 });
-    try expectInOrder(log, &.{
+    try display_test.expectInOrder(log, &.{
         "wl_registry.bind ext_background_effect_manager_v1 1",
         "wl_registry.bind org_kde_kwin_blur_manager 1",
         "ext_background_effect_manager_v1.get_background_effect",
@@ -250,10 +180,10 @@ test "a window that asks for blur gets it through ext-background-effect, with it
         "ext_background_effect_surface_v1.set_blur_region region",
         "wl_region.destroy",
     });
-    try expectNoLine(log, "org_kde_kwin_blur");
+    try display_test.expectNoLine(log, "org_kde_kwin_blur");
     // A see-through window has no opaque part, which a compositor assumes
     // of a surface that names none.
-    try expectNoLine(log, "wl_surface.set_opaque_region");
+    try display_test.expectNoLine(log, "wl_surface.set_opaque_region");
 
     // The configure changed neither the size nor the state, so nothing is
     // sent again.
@@ -268,7 +198,7 @@ test "a window that asks for blur gets it through ext-background-effect, with it
     try testing.expect(!plain.blurred);
     const after = try session.logged();
     defer testing.allocator.free(after);
-    try expectInOrder(after[log.len..], &.{"ext_background_effect_surface_v1.destroy"});
+    try display_test.expectInOrder(after[log.len..], &.{"ext_background_effect_surface_v1.destroy"});
 }
 
 test "a window that asks for blur gets KDE's where ext-background-effect is missing or cannot blur" {
@@ -276,7 +206,7 @@ test "a window that asks for blur gets KDE's where ext-background-effect is miss
         .{ .kde_blur = true },
         .{ .background_effect = .{}, .kde_blur = true },
     }) |offers| {
-        var session: Session = undefined;
+        var session: display_test.Session = undefined;
         try session.start(offers);
         defer session.stop() catch |err| std.debug.panic("the fake compositor failed: {t}", .{err});
         const window = try session.platform.openWindow(.{ .title = "glass", .size = .{ .w = 300, .h = 180 } });
@@ -286,25 +216,25 @@ test "a window that asks for blur gets KDE's where ext-background-effect is miss
 
         const log = try session.logged();
         defer testing.allocator.free(log);
-        try expectInOrder(log, &.{
+        try display_test.expectInOrder(log, &.{
             "org_kde_kwin_blur_manager.create",
             "wl_compositor.create_region",
             "org_kde_kwin_blur.set_region region",
             "org_kde_kwin_blur.commit",
             "wl_region.destroy",
         });
-        try expectNoLine(log, "ext_background_effect_manager_v1.get_background_effect");
+        try display_test.expectNoLine(log, "ext_background_effect_manager_v1.get_background_effect");
 
         try window.setBackdrop(.solid, 12);
         try testing.expect(!(try display_test.expectEvent(&session.platform, window, .state)).blurred);
         const after = try session.logged();
         defer testing.allocator.free(after);
-        try expectInOrder(after[log.len..], &.{ "org_kde_kwin_blur_manager.unset", "org_kde_kwin_blur.release" });
+        try display_test.expectInOrder(after[log.len..], &.{ "org_kde_kwin_blur_manager.unset", "org_kde_kwin_blur.release" });
     }
 }
 
 test "a compositor with neither protocol: the window binds neither, sends no region, and keeps the tint" {
-    var session: Session = undefined;
+    var session: display_test.Session = undefined;
     try session.start(.{});
     defer session.stop() catch |err| std.debug.panic("the fake compositor failed: {t}", .{err});
     const window = try session.platform.openWindow(.{ .title = "glass", .size = .{ .w = 300, .h = 180 } });
@@ -315,14 +245,14 @@ test "a compositor with neither protocol: the window binds neither, sends no reg
 
     const log = try session.logged();
     defer testing.allocator.free(log);
-    try expectNoLine(log, "wl_registry.bind ext_");
-    try expectNoLine(log, "wl_registry.bind org_kde");
-    try expectNoLine(log, "wl_compositor.create_region");
-    try expectInOrder(log, &.{"wl_surface.commit"});
+    try display_test.expectNoLine(log, "wl_registry.bind ext_");
+    try display_test.expectNoLine(log, "wl_registry.bind org_kde");
+    try display_test.expectNoLine(log, "wl_compositor.create_region");
+    try display_test.expectInOrder(log, &.{"wl_surface.commit"});
 }
 
 test "a solid window asks for nothing, though the compositor offers both" {
-    var session: Session = undefined;
+    var session: display_test.Session = undefined;
     try session.start(.{ .background_effect = .{ .blur = true }, .kde_blur = true });
     defer session.stop() catch |err| std.debug.panic("the fake compositor failed: {t}", .{err});
     const window = try session.platform.openWindow(.{ .title = "paper", .size = .{ .w = 300, .h = 180 } });
@@ -331,14 +261,14 @@ test "a solid window asks for nothing, though the compositor offers both" {
 
     const log = try session.logged();
     defer testing.allocator.free(log);
-    try expectNoLine(log, "wl_compositor.create_region");
-    try expectNoLine(log, "wl_surface.set_opaque_region");
-    try expectNoLine(log, "ext_background_effect_manager_v1.get_background_effect");
-    try expectNoLine(log, "org_kde_kwin_blur");
+    try display_test.expectNoLine(log, "wl_compositor.create_region");
+    try display_test.expectNoLine(log, "wl_surface.set_opaque_region");
+    try display_test.expectNoLine(log, "ext_background_effect_manager_v1.get_background_effect");
+    try display_test.expectNoLine(log, "org_kde_kwin_blur");
 }
 
 test "a maximized window's blur has square corners" {
-    var session: Session = undefined;
+    var session: display_test.Session = undefined;
     try session.start(.{ .background_effect = .{ .blur = true }, .is_maximized = true });
     defer session.stop() catch |err| std.debug.panic("the fake compositor failed: {t}", .{err});
     const window = try session.platform.openWindow(.{ .title = "glass", .size = .{ .w = 300, .h = 180 } });
@@ -352,7 +282,7 @@ test "a maximized window's blur has square corners" {
     const log = try session.logged();
     defer testing.allocator.free(log);
     const last = std.mem.findLast(u8, log, "wl_compositor.create_region").?;
-    try expectInOrder(log[last..], &.{
+    try display_test.expectInOrder(log[last..], &.{
         "wl_compositor.create_region",
         "wl_region.add 0 0 300 180",
         "ext_background_effect_surface_v1.set_blur_region region",

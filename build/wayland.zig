@@ -23,6 +23,9 @@ const protocols = [_][]const u8{
     "unstable/xdg-foreign/xdg-foreign-unstable-v2.xml",
     "staging/ext-background-effect/ext-background-effect-v1.xml",
     "stable/presentation-time/presentation-time.xml",
+    "unstable/idle-inhibit/idle-inhibit-unstable-v1.xml",
+    "staging/xdg-system-bell/xdg-system-bell-v1.xml",
+    "staging/xdg-toplevel-icon/xdg-toplevel-icon-v1.xml",
 };
 
 /// Protocols that wayland-protocols does not have, each a path from the
@@ -70,6 +73,9 @@ const globals = [_]Global{
     // Version 2 lets a compositor say that a frame showed later than its
     // refresh. The window reads only when it showed.
     .{ .interface = "wp_presentation", .version = 1 },
+    .{ .interface = "zwp_idle_inhibit_manager_v1", .version = 1 },
+    .{ .interface = "xdg_system_bell_v1", .version = 1 },
+    .{ .interface = "xdg_toplevel_icon_manager_v1", .version = 1 },
 };
 
 pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {
