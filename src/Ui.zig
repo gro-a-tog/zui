@@ -2635,7 +2635,8 @@ pub fn chooseAnswer(ui: *Ui, id: Tape.Id, question: dialogs.Question) void {
 pub fn answerChosen(ui: *const Ui, id: Tape.Id) ?dialogs.Answer {
     if (ui.mode != .event or ui.err != null) return null;
     const answered = ui.core.overlays.dialogs.delivering orelse return null;
-    if (answered.id != id or answered.view != ui.core.views.items(.key)[ui.current]) return null;
+    // The view first: every view that asks may ask under the same id.
+    if (answered.view != ui.core.views.items(.key)[ui.current] or answered.id != id) return null;
     return answered.answer;
 }
 

@@ -263,3 +263,12 @@ test "a button that has the focus" {
     node.states.insert(.disabled);
     try testing.expect(!statesOf(&node, false).enabled);
 }
+
+test "an alert dialog is ROLE_ALERT, and modal" {
+    var node: accessibility.Node = .{ .id = @fromBackingInt(4), .role = .alert_dialog, .name = "Delete the file?" };
+    node.states.insert(.modal);
+    try testing.expectEqual(Role.alert, roleOf(node.role));
+    try testing.expect(statesOf(&node, false).modal);
+    node.states.remove(.modal);
+    try testing.expect(!statesOf(&node, false).modal);
+}
