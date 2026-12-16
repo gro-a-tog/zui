@@ -111,6 +111,9 @@ kept: std.ArrayList(Kept) = .empty,
 cuts: std.ArrayList(ClipCurve) = .empty,
 /// The curve of `Scene.curves` whose chain `cuts` holds, or `Curve.none`.
 cut_curve: u32 = Curve.none,
+/// The curve at which that chain stopped: the one that cuts the innermost
+/// open group's texture as it closes, or `Curve.none`.
+cut_stop: u32 = Curve.none,
 /// Room for the filters, kept for its capacity.
 scratch: std.ArrayList(effects.Color) = .empty,
 kernel: std.ArrayList(f32) = .empty,
@@ -199,6 +202,7 @@ pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     // The scene's curves are new each frame.
     renderer.cuts.clearRetainingCapacity();
     renderer.cut_curve = Curve.none;
+    renderer.cut_stop = Curve.none;
     const background = toBytes(premultiply(scene.background));
     for (areas.rects()) |area| {
         renderer.pixels_drawn += area.pixels();
@@ -1212,12 +1216,17 @@ fn blend(renderer: *Renderer, pixel: PixelIterator.Pixel, color: Premultiplied) 
 
 /// Makes `cuts` hold the chain of curves that ends in `curve`, an index
 /// into the scene's curves or `Curve.none`, unless it holds it already.
+/// Within an open group the chain stops at the curve that cuts the group's
+/// texture when it closes, so that no curve cuts what the group draws twice.
 fn cutBy(renderer: *Renderer, scene: *const Scene, curve: u32) Allocator.Error!void {
-    if (curve == renderer.cut_curve) return;
+    const groups = renderer.open_groups.items;
+    const stop = if (groups.len != 0) groups[groups.len - 1].curve else Curve.none;
+    if (curve == renderer.cut_curve and stop == renderer.cut_stop) return;
     renderer.cut_curve = curve;
+    renderer.cut_stop = stop;
     renderer.cuts.clearRetainingCapacity();
     var at = curve;
-    while (at != Curve.none) : (at = scene.curves.items[at].parent) {
+    while (at != stop and at != Curve.none) : (at = scene.curves.items[at].parent) {
         try renderer.cuts.append(renderer.gpa, .init(scene.curves.items[at], scene.scale));
     }
 }

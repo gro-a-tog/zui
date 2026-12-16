@@ -12,6 +12,7 @@ const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
 const scene = @import("../scene.zig");
+const style = @import("../style.zig");
 const Ui = @import("../Ui.zig");
 const Color = geometry.Color;
 
@@ -27,11 +28,13 @@ const red: Color = .rgb(0xff0000);
 const blue: Color = .rgb(0x0000ff);
 
 /// A box 40 square at the window's top-left corner that clips, rounded by
-/// `radius` with a red border `border` wide, which a blue child fills.
+/// `radius` with a red border `border` wide, which a blue child fills,
+/// filtered by `filter`.
 const Rounded = struct {
     pub const Props = struct {
         radius: geometry.Corners = .all(20),
         border: f32 = 0,
+        filter: []const style.Filter = &.{},
     };
 
     pub fn render(_: *Rounded, ui: *Ui, props: Props) !void {
@@ -45,7 +48,7 @@ const Rounded = struct {
             .border = .{ .widths = .all(props.border), .color = red },
         });
         defer ui.close(box);
-        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = blue }));
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = blue, .filter = props.filter }));
     }
 };
 
@@ -89,6 +92,24 @@ test "a rounded box that clips shows its child inside its curve and nothing outs
     // shares it.
     const share = blueShare(&window, 6, 5);
     try testing.expect(share > 0 and share < 255);
+}
+
+test "a group inside a rounded clip is cut by its curve once" {
+    var plain: Window = try .init(testing.allocator, testing.io, Rounded, .{}, .{ .size = .{ .w = 60, .h = 60 } });
+    defer plain.deinit();
+    plain.core.scene.background = white;
+    try plain.frame();
+    // A filter that changes no color draws the child into a texture of
+    // its own, which the curve cuts as it is composited, and so its
+    // records are not cut by the curve again.
+    const identity = [_]style.Filter{.{ .brightness = 1 }};
+    var grouped: Window = try .init(testing.allocator, testing.io, Rounded, .{ .filter = &identity }, .{ .size = .{ .w = 60, .h = 60 } });
+    defer grouped.deinit();
+    grouped.core.scene.background = white;
+    try grouped.frame();
+    const share = blueShare(&plain, 6, 5);
+    try testing.expect(share > 0 and share < 255);
+    try testing.expectApproxEqAbs(@as(f32, @floatFromInt(share)), @as(f32, @floatFromInt(blueShare(&grouped, 6, 5))), 2);
 }
 
 test "a rounded clip cuts by its padding edge, inside the border" {
