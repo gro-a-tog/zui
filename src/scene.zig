@@ -2761,7 +2761,25 @@ fn paintOwn(
             .box => {},
             .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
             .text => {
-                const text_rect = try paintLaidText(scene, gpa, system, frame, tape, segment, n);
+                // A text that layout cut around floats is cut so again for
+                // its paint, and its line is put back for other texts after.
+                const around = text_element.aroundOf(tape, n);
+                const index = nodes.items(.payload)[n];
+                if (around) |areas| try text_element.cutAround(system, gpa, tape, index, rect, frame, scene.scale, areas);
+                defer if (around != null) text_element.forgetAround(system, tape, index);
+                var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) };
+                const holder = lineHolderOf(tape, n);
+                const in_float = holder == .none;
+                // A run of a paragraph inside a float or an atomic inline
+                // paints from that paragraph's lines, where the cursor
+                // starts.
+                if (holder == .paragraph) paragraphs.next = holder.paragraph;
+                const text_rect = if (tape.decorations != null or tape.text_shadows != null)
+                    try paintLinedText(scene, gpa, system, frame, tape, segment, if (in_float) null else &paragraphs, n)
+                else if (in_float)
+                    try paintText(scene, gpa, system, frame, tape, segment, n)
+                else
+                    try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n);
                 drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
             },
             .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
@@ -2779,12 +2797,14 @@ fn paintOwn(
     return drawn;
 }
 
-/// Paints text element `n` of `tape` where layout put it, for a walk that
-/// takes its elements one by one: a run of a paragraph from its
-/// paragraph's lines, a text that layout cut around floats cut so again,
-/// and any other text as a text paints, each with the lines of the elements
-/// around it. Returns a rectangle that holds what it drew. Inline, so that
-/// `paintOwn` compiles as it did when the code was its own.
+/// Paints text element `n` of `tape` where layout put it, for the walk of
+/// `paintPlanes`, which takes its elements one by one: a run of a
+/// paragraph from its paragraph's lines, a text that layout cut around
+/// floats cut so again, and any other text as a text paints, each with the
+/// lines of the elements around it. Returns a rectangle that holds what it
+/// drew. `paintOwn` keeps a copy of this code of its own: a call of this
+/// function from it, in line or not, cost each of the benchmark's
+/// positioned boxes five to eight instructions, by `bench/compare.py`.
 inline fn paintLaidText(
     scene: *Scene,
     gpa: Allocator,
@@ -5830,6 +5850,13 @@ fn paintPlanes(
     const rects = nodes.items(.rect);
     const hidden = hiddenOf(tape);
     if (hidden.len != 0) forgetHidden(tape, hidden);
+    // The walk names the elements in declaration order, so a cursor finds
+    // each one's paragraph, as in `paintTape`. `inlineBoxOf` stays
+    // `paintOwn`'s alone: with a second caller LLVM keeps it out of line,
+    // which cost each of the benchmark's positioned boxes about thirty
+    // instructions.
+    const has_paragraphs = tape.declaredParagraphs().len != 0;
+    var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) };
     var runs: PlaneRuns = .{
         .targets = tape.targets.items,
         .decors = tape.decors.items,
@@ -5850,7 +5877,7 @@ fn paintPlanes(
             inline .elements, .look => |kind| for (looks[run.start..run.end], rects[run.start..run.end], run.start..) |*look, rect, n| {
                 // An inline box paints a quad for each line it is on, as
                 // `paintOwn` paints one.
-                if (kinds[n] == .box) if (inlineBoxOf(tape, n)) |p| {
+                if (has_paragraphs and kinds[n] == .box) if (paragraphs.find(n)) |around| if (tape.paragraphScratch().?.holderOf(tape, around, n)) |p| {
                     if (try paintInlineBox(scene, gpa, tape, out, p, n, kind == .look)) |drawn| if (!is_held) {
                         low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
                         high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
