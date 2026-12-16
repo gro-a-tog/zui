@@ -329,7 +329,8 @@ const Rights = extern struct {
 /// its own and closes them. Asserts that the server agreed to pass them.
 pub fn sendFds(connection: *Connection, fds: []const linux.fd_t) WriteError!void {
     std.lang.assert(connection.is_passing_fds);
-    std.lang.assert(fds.len != 0 and fds.len <= max_fds);
+    std.lang.assert(fds.len != 0);
+    std.lang.assert(fds.len <= max_fds);
     const data_len = fds.len * @sizeOf(linux.fd_t);
     var rights: Rights = .{
         .header = .{ .len = Io.net.cmsg.len(data_len), .level = linux.SOL.SOCKET, .type = linux.SCM.RIGHTS },
