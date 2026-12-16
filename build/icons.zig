@@ -109,9 +109,9 @@ fn ownSet(b: *std.Build) std.Build.LazyPath {
 }
 
 /// Converts each SVG file of `directory`, a path from the build root of
-/// `b`, to TinyVG, one step for each so that a warning names its file, and returns
-/// the Zig file of them all: for each file `<name>.svg`, a `zui.icon.Icon`
-/// named `<name>` with each `-` made `_`.
+/// `b`, to TinyVG, one step for each so that a warning names its file, and
+/// returns the Zig file of them all: for each file `<name>.svg`, a
+/// `zui.icon.Icon` named `<name>` with each `-` made `_`.
 fn generate(b: *std.Build, converter: *std.Build.Step.Compile, directory: []const u8) std.Build.LazyPath {
     const write = b.addRunArtifact(converter);
     write.setName(b.fmt("write the icons of {s}", .{directory}));
@@ -164,8 +164,8 @@ fn lessThan(_: void, a: []const u8, b: []const u8) bool {
 ///
 /// The package makes it once and installs it, so that `Icons.init` in a
 /// dependent's build finds it with `std.Build.Dependency.artifact`, which
-/// looks among what the package installs. A second call finds it there
-/// the same way.
+/// looks among what the package installs. A later call looks there the
+/// same way and returns the one it finds.
 fn converterExe(b: *std.Build) *std.Build.Step.Compile {
     for (b.package.install_tls.step.dependencies.items) |step| {
         const install = step.cast(std.Build.Step.InstallArtifact) orelse continue;
