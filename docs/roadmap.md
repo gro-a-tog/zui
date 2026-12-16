@@ -118,6 +118,8 @@ On 2026-12-14 the owner set the measure for the player: mpv is the benchmark, an
 
 The owner also said the player might have to become a library of its own in the future. Nothing is decided and nothing moves now. What plays a file already stands almost apart: `Clock.zig`, `File.zig`, `Sound.zig`, `Made.zig` and `Player.zig` of `src/video/` and the output of `src/backend/pipewire/` reach the rest of zui only through `src/input/Wake.zig`, by which a player wakes its window, and through `Table.zig`, which ties a player to a scene. What shows a picture is zui's: `element.zig`, `Table.zig`, `src/backend/vulkan/Video.zig` and `src/software/video.zig`, and the controls of lane video-controls. A lane that works on the player keeps that line, and adds no import of zui to the first group.
 
+On 2026-12-16 the owner decided that the Matrix client starts now, on Linux, before phase 9 brings zui to other platforms, and that its front end comes first: its windows, styled by Meniscus, over data from a source inside the app, while matrix-sdk waits for the merge of olm's branch `olm-vodozemac`, which builds on the Zig of that day where olm's master does not. A matrix-sdk lane then adds joining, leaving, inviting and creating rooms, and sending replies and edits, which its `src/Client.zig` lacks. The app lives in `/home/wizard/projects/zig/akroma` (a working name) and the Meniscus sheets in `/home/wizard/projects/zig/meniscus`, each a repository of its own that takes zui by the path `../zui`. This replaces, for the app, the rule of 2026-12-08 that no work on the Matrix libraries or the app starts while zui has work left.
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |
