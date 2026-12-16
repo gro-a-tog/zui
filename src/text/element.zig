@@ -235,8 +235,11 @@ pub fn aroundOf(tape: *const Tape, n: u32) ?[]const float.Area {
 /// Cuts text `index` of `tape`, which `aroundOf` finds cut around `around`,
 /// as `measureAround` cut it, for a paint of it in `rect`, so that `paint`
 /// and the lines around it find those rows. `forgetAround` puts the line
-/// back for every other text once it is painted.
-pub fn cutAround(system: anytype, gpa: Allocator, tape: *Tape, index: u32, rect: geometry.Rect, frame: u32, scale: f32, around: []const float.Area) @TypeOf(system.*).Error!void {
+/// back for every other text once it is painted. Inline, since both
+/// `paintOwn` and `paintLaidText` of src/scene.zig call it: out of line,
+/// `paintOwn` cost each of the benchmark's positioned boxes two
+/// instructions more, though none of them is a text.
+pub inline fn cutAround(system: anytype, gpa: Allocator, tape: *Tape, index: u32, rect: geometry.Rect, frame: u32, scale: f32, around: []const float.Area) @TypeOf(system.*).Error!void {
     const run = &tape.texts.items[index];
     try find(system, gpa, tape, run, scale, frame);
     const line = system.lines.at(run.line);
