@@ -12,6 +12,7 @@ const geometry = @import("../geometry.zig");
 const scene = @import("../scene.zig");
 const TestWindow = @import("../testing.zig").Window;
 const Ui = @import("../Ui.zig");
+const style = @import("../style.zig");
 const Color = geometry.Color;
 const Record = scene.Record;
 
@@ -96,6 +97,51 @@ test "a look recolors the first shadow and the background and leaves the later s
     try testing.expectEqual(rest[1].rect, hovered[1].rect);
     try testing.expectEqual(dark, hovered[2].color);
     try testing.expectEqualSlices(Record, rest[3..], hovered[3..]);
+}
+
+/// How far the layer of `Lifted` stands inside the page.
+const layer_inset: style.Inset = .all(10);
+
+/// A box with two outer shadows and a look, inside a box placed
+/// absolutely in a relative page, so that paint reaches it on the path that
+/// paints each element of a stacking context on its own (`paintOwn`).
+const Lifted = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Lifted, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .position = .relative });
+        defer ui.close(page);
+        const layer = ui.open(.{ .position = .absolute, .inset = &layer_inset });
+        defer ui.close(layer);
+        ui.close(ui.open(.{
+            .width = .{ .fixed = 40 },
+            .height = .{ .fixed = 30 },
+            .background = gray,
+            .shadow = .{ .offset = .{ .y = 2 }, .blur = 4, .color = red },
+            .more_shadows = &.{ .list = &.{.{ .offset = .{ .x = 3 }, .color = blue }} },
+            .hover = .{ .background = dark, .shadow_color = white },
+        }));
+    }
+};
+
+test "a look on a positioned element with later shadows recolors its own records" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Lifted, .{}, .{ .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    const rest = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(rest);
+    try testing.expectEqual(3, rest.len);
+    try testing.expectEqual(blue, rest[0].color);
+    try testing.expectEqual(red, rest[1].color);
+
+    try window.dispatch(.{ .pointer_move = .{ .x = 20, .y = 20 } });
+    try window.frame();
+    const hovered = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(hovered);
+    try testing.expectEqual(rest[0], hovered[0]);
+    try testing.expectEqual(white, hovered[1].color);
+    try testing.expectEqual(rest[1].rect, hovered[1].rect);
+    try testing.expectEqual(dark, hovered[2].color);
 }
 
 /// A box whose one shadow is an inset one, which turns white while the
