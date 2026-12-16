@@ -1604,8 +1604,11 @@ fn orderTransform(node: u32, transform: Tape.Transform) std.math.Order {
 }
 
 /// Whether element `n` of `tape` has a plane, is inside an element with
-/// one, or holds one, by the roles of the last paint.
-fn touchesPlane(tape: *const Tape, n: u32) bool {
+/// one, or holds one, by the roles of the last paint. Out of line, as
+/// `isInPlane` is: in line, in the loop of `plan` that finds each stacked
+/// element's context, it cost the benchmark's boxes about eight
+/// instructions a box, which reach neither.
+noinline fn touchesPlane(tape: *const Tape, n: u32) bool {
     const declared = tape.declaredTransforms();
     const ends = tape.nodes.items(.end);
     const first = std.sort.lowerBound(Tape.Transform, declared, n, orderTransform);
@@ -1617,8 +1620,8 @@ fn touchesPlane(tape: *const Tape, n: u32) bool {
 }
 
 /// Whether an element around element `n` of `tape` has a plane, by the
-/// roles of the last paint.
-fn isInPlane(tape: *const Tape, n: u32) bool {
+/// roles of the last paint. Out of line, as `touchesPlane` is.
+noinline fn isInPlane(tape: *const Tape, n: u32) bool {
     const nodes = tape.nodes.slice();
     return planeAround(tape.declaredTransforms(), nodes.items(.end), nodes.items(.parent)[n]) != Tape.Transform.none;
 }
