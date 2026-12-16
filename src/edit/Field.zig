@@ -136,28 +136,96 @@ pub fn selectAll(field: *Field, text: []const u8) void {
 /// field are as they were.
 pub fn insert(field: *Field, gpa: Allocator, text: *std.ArrayList(u8), bytes: []const u8) Allocator.Error!void {
     try text.ensureUnusedCapacity(gpa, bytes.len);
-    field.clearPreedit(text);
-    const range = field.selection(text.items);
-    text.replaceRangeAssumeCapacity(range.start, range.len(), bytes);
-    field.caret = grapheme.alignForward(text.items, range.start + bytes.len);
-    field.anchor = field.caret;
+    field.replaceSelection(.kept, text, bytes);
+}
+
+/// As `insert`, for a text that holds a secret, such as a password: the
+/// bytes the text lets go are zeroed with `std.crypto.secureZero` before
+/// they go. Those are the bytes a replacement shorter than the selection
+/// leaves past the text's new end, and the whole buffer that the text
+/// outgrows. The author zeroes the text itself before it frees it.
+pub fn insertSecret(field: *Field, gpa: Allocator, text: *std.ArrayList(u8), bytes: []const u8) Allocator.Error!void {
+    try reserveSecret(gpa, text, bytes.len);
+    field.replaceSelection(.zeroed, text, bytes);
 }
 
 /// Removes the selection, or with nothing selected, the text between the
 /// caret and where `motion` would move it. A preedit is cleared first.
 /// Returns whether the text changed.
 pub fn delete(field: *Field, text: *std.ArrayList(u8), motion: Motion) bool {
+    return field.remove(.kept, text, motion);
+}
+
+/// As `delete`, for a text that holds a secret: the bytes the deletion
+/// leaves past the text's new end are zeroed with `std.crypto.secureZero`.
+pub fn deleteSecret(field: *Field, text: *std.ArrayList(u8), motion: Motion) bool {
+    return field.remove(.zeroed, text, motion);
+}
+
+/// What an edit does with the bytes it takes out of the text.
+const Leaving = enum {
+    /// They stay where they were, past the text's end, as `std.ArrayList`
+    /// leaves them.
+    kept,
+    /// They are zeroed before the edit returns.
+    zeroed,
+};
+
+fn replaceSelection(field: *Field, comptime leaving: Leaving, text: *std.ArrayList(u8), bytes: []const u8) void {
+    field.dropPreedit(leaving, text);
+    const range = field.selection(text.items);
+    replace(leaving, text, range.start, range.len(), bytes);
+    field.caret = grapheme.alignForward(text.items, range.start + bytes.len);
+    field.anchor = field.caret;
+}
+
+fn remove(field: *Field, comptime leaving: Leaving, text: *std.ArrayList(u8), motion: Motion) bool {
     const len = text.items.len;
-    field.clearPreedit(text);
+    field.dropPreedit(leaving, text);
     var range = field.selection(text.items);
     if (range.len() == 0) {
         const end = field.destination(text.items, motion);
         range = .{ .start = @min(field.caret, end), .end = @max(field.caret, end) };
     }
-    text.replaceRangeAssumeCapacity(range.start, range.len(), &.{});
+    replace(leaving, text, range.start, range.len(), &.{});
     field.caret = grapheme.alignForward(text.items, range.start);
     field.anchor = field.caret;
     return text.items.len != len;
+}
+
+/// Replaces `len` bytes of `text` from `start` with `bytes`, which its
+/// capacity has room for, as `std.ArrayList.replaceRangeAssumeCapacity`
+/// does, and zeroes what that leaves past the text's new end when
+/// `leaving` says so.
+fn replace(comptime leaving: Leaving, text: *std.ArrayList(u8), start: usize, len: usize, bytes: []const u8) void {
+    const before = text.items.len;
+    text.replaceRangeAssumeCapacity(start, len, bytes);
+    if (leaving == .zeroed and text.items.len < before) std.crypto.secureZero(u8, text.allocatedSlice()[text.items.len..before]);
+}
+
+/// Makes room in `text` for `additional` more bytes, by the growth of
+/// `std.ArrayList.ensureUnusedCapacity`, and zeroes the buffer it leaves.
+/// A resize in place leaves none. Else the text goes to a new buffer, as
+/// `std.ArrayList.ensureTotalCapacityPrecise` moves it, but never through
+/// `remap`: `std.heap.c_allocator` remaps with `realloc`, which frees the
+/// old block as it was.
+fn reserveSecret(gpa: Allocator, text: *std.ArrayList(u8), additional: usize) Allocator.Error!void {
+    const needed = std.math.add(usize, text.items.len, additional) catch return error.OutOfMemory;
+    if (text.capacity >= needed) return;
+    const capacity = std.ArrayList(u8).growCapacity(needed);
+    const old = text.allocatedSlice();
+    if (gpa.resize(old, capacity)) {
+        text.capacity = capacity;
+        return;
+    }
+    const new = try gpa.alloc(u8, capacity);
+    @memcpy(new[0..text.items.len], text.items);
+    std.crypto.secureZero(u8, old);
+    // `free` would mark the zeroed bytes undefined, which a safe build
+    // writes over them, and a test could no longer see them zeroed.
+    if (old.len != 0) gpa.rawFree(old, .of(u8), @returnAddress());
+    text.items.ptr = new.ptr;
+    text.capacity = new.len;
 }
 
 /// Replaces what the input method is composing with `bytes`. The first call
@@ -193,10 +261,14 @@ pub fn setPreedit(
 /// Removes what the input method is composing from the text. A caret or an
 /// anchor inside the preedit moves to where it was.
 pub fn clearPreedit(field: *Field, text: *std.ArrayList(u8)) void {
+    field.dropPreedit(.kept, text);
+}
+
+fn dropPreedit(field: *Field, comptime leaving: Leaving, text: *std.ArrayList(u8)) void {
     field.* = field.settle(text.items);
     const removed = field.preedit orelse return;
     field.preedit = null;
-    text.replaceRangeAssumeCapacity(removed.start, removed.len(), &.{});
+    replace(leaving, text, removed.start, removed.len(), &.{});
     for ([_]*usize{ &field.caret, &field.anchor }) |offset| {
         if (offset.* >= removed.end) {
             offset.* -= removed.len();
@@ -849,4 +921,34 @@ test "deleting backward after an insert restores the text" {
         // them running to the end is a floor that only a fault goes under.
         try std.testing.expect(restored >= 500);
     }
+}
+
+test "a secret edit zeroes the bytes it leaves past the text's end, and the buffer the text outgrows" {
+    // The buffer the allocator hands out stays readable after a free, so the
+    // test sees what a freed block held.
+    var backing: [2048]u8 = @splat(0xff);
+    var fixed: std.heap.FixedBufferAllocator = .init(&backing);
+    const gpa = fixed.allocator();
+    var text: std.ArrayList(u8) = .empty;
+    var field: Field = .{};
+
+    try field.insertSecret(gpa, &text, "correct horse");
+    const first = text.allocatedSlice();
+    // A block after the text keeps it from growing in place.
+    _ = try gpa.alloc(u8, 1);
+    // More than the room the first edit made.
+    const more: [256]u8 = @splat('x');
+    try field.insertSecret(gpa, &text, more[0..first.len]);
+    try std.testing.expect(text.items.ptr != first.ptr);
+    try std.testing.expectEqualStrings("correct horsexx", text.items[0..15]);
+    try std.testing.expect(std.mem.allEqual(u8, first, 0));
+
+    // A deletion and a shorter replacement leave nothing past the end.
+    const before = text.items.len;
+    field.move(text.items, .backward, .collapse);
+    try std.testing.expect(field.deleteSecret(&text, .word_backward));
+    field.selectAll(text.items);
+    try field.insertSecret(gpa, &text, "pw");
+    try std.testing.expectEqualStrings("pw", text.items);
+    try std.testing.expect(std.mem.allEqual(u8, text.allocatedSlice()[text.items.len..before], 0));
 }
