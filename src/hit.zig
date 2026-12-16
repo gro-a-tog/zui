@@ -1514,12 +1514,12 @@ test "a click on a card turned past half way hits its back face, not its front" 
 }
 
 /// A box 40 square at the window's top-left corner that clips, rounded by
-/// 20 with a border `border` wide, whose clickable child fills it, or with
-/// `is_scrolled` a rounded scroll container whose clickable rows, 20 high,
-/// it scrolls by 30. A clickable view fills a slot that clips the same way
-/// beside it, from x = 50.
+/// 20 with a border `border` wide, whose clickable child fills it, placed
+/// relative with `is_positioned`, or with `is_scrolled` a rounded scroll
+/// container whose clickable rows, 20 high, it scrolls by 30. A clickable
+/// view fills a slot that clips the same way beside it, from x = 50.
 const Rounded = struct {
-    pub const Props = struct { border: f32 = 0, is_scrolled: bool = false };
+    pub const Props = struct { border: f32 = 0, is_scrolled: bool = false, is_positioned: bool = false };
 
     pub fn render(_: *Rounded, ui: *Ui, props: Props) !void {
         const row = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .gap = 10 });
@@ -1533,7 +1533,7 @@ const Rounded = struct {
         } else {
             const box = ui.open(.{ .id = .named("box"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .clip = true, .radius = .all(20), .border = .{ .widths = .all(props.border) } });
             defer ui.close(box);
-            ui.close(ui.open(.{ .id = .named("inside"), .width = .fill, .height = .fill, .clickable = true }));
+            ui.close(ui.open(.{ .id = .named("inside"), .width = .fill, .height = .fill, .clickable = true, .position = if (props.is_positioned) .relative else .static }));
         }
         _ = ui.mount(Guest, .{}, .{ .id = .named("slot"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .clip = true, .radius = .all(20) });
     }
@@ -1564,6 +1564,46 @@ test "the pointer reaches what a rounded clip holds inside its curve and nothing
     try testing.expectEqual(null, keyAt(core, 2, 38));
     // Just inside the curve at 45 degrees.
     try testing.expectEqual(inside, keyAt(core, 6, 6));
+}
+
+test "the pointer stays out of a rounded clip past its curve once its view paints again" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Rounded, .{}, .{ .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    // The first paint marked the tape, so the hit test takes it out of the
+    // walk of a tape whose clips are square, before and after the paint
+    // that a resize brings.
+    const core = &window.core;
+    try testing.expect(core.views.items(.tape)[Core.root].transforms != null);
+    try window.resize(.{ .w = 110, .h = 60 }, 1);
+    try window.frame();
+    try testing.expect(!isStacked(&core.views.items(.tape)[Core.root]));
+    const inside = named(named(top, "box"), "inside");
+    try testing.expectEqual(inside, keyAt(core, 20, 20));
+    try testing.expectEqual(inside, keyAt(core, 6, 6));
+    try testing.expectEqual(null, keyAt(core, 2, 2));
+    try testing.expectEqual(null, keyAt(core, 38, 38));
+    const guest = named(named(top, "slot"), "guest");
+    try testing.expectEqual(guest, keyAt(core, 70, 20));
+    try testing.expectEqual(null, keyAt(core, 52, 2));
+}
+
+test "a positioned element inside a rounded clip takes no pointer past its curve" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Rounded, .{ .is_positioned = true }, .{ .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    // The tape positions an element, so it paints and is hit in the order
+    // of its stacking contexts, as `findStacked` finds.
+    const core = &window.core;
+    try testing.expect(isStacked(&core.views.items(.tape)[Core.root]));
+    const inside = named(named(top, "box"), "inside");
+    try testing.expectEqual(inside, keyAt(core, 20, 20));
+    try testing.expectEqual(inside, keyAt(core, 6, 6));
+    try testing.expectEqual(null, keyAt(core, 2, 2));
+    try testing.expectEqual(null, keyAt(core, 38, 38));
+    const guest = named(named(top, "slot"), "guest");
+    try testing.expectEqual(guest, keyAt(core, 70, 20));
+    try testing.expectEqual(null, keyAt(core, 52, 2));
 }
 
 test "a rounded clip keeps the pointer out past the curve of its padding edge, inside the border" {
