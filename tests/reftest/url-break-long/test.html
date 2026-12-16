@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="640x300">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+.column { padding: 8px; gap: 8px; font-family: Inter }
+.row { flex-direction: row; gap: 8px }
+.box { width: 120px; background: #e2e8f0 }
+.anywhere { overflow-wrap: anywhere }
+.fit { width: min-content; overflow-wrap: break-word }
+.link { color: #1d4ed8; text-decoration: underline }
+</style>
+<div class="column">
+<div class="row">
+<p class="box">Look: <span class="link">https://example.org/patches/412</span></p>
+<p class="box"><span class="link">https://example.org/patches/412</span></p>
+<p class="box anywhere">Look: <span class="link">https://example.org/patches/412</span></p>
+<p class="box anywhere"><span class="link">https://example.org/patches/412</span></p>
+</div>
+<div class="row">
+<div class="box">Look: https://example.org/patches/412</div>
+<div class="box anywhere">https://example.org/patches/412</div>
+<p class="box fit">Look: <span class="link">https://example.org/patches/412</span></p>
+</div>
+</div>

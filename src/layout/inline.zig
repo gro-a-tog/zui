@@ -1808,6 +1808,11 @@ fn cut(gpa: Allocator, breaks: []const wrap.Break, limit: f32, out: *std.ArrayLi
     for (breaks) |b| {
         if (candidate) |at| {
             if (b.content_end - x > limit + wrap.tolerance) {
+                // A break after a solidus may stand after one of higher
+                // rank since the line started, which only the walk of
+                // `cutWrapped` keeps, as `wrap.rows` hands such a line to
+                // `wrap.greedyRows`.
+                if (at.kind == .after_solidus) return cutWrapped(gpa, breaks, .{ .limit = limit }, false, .{}, .{}, out);
                 out.appendAssumeCapacity(started(first, at.glyph, x, @max(0, at.content_end - x), true));
                 first = at.glyph;
                 x = at.x;
@@ -1846,6 +1851,8 @@ const Rooms = struct {
 /// nowhere to break but its forced breaks, which WebKitGTK keeps beside
 /// the float as it keeps a line of a block with `white-space: nowrap`.
 const Wraps = struct {
+    /// Whether lines go to `Cutter.nextWrapped`: where the wrapping is
+    /// set, or a break follows a solidus, which only it ranks.
     is_wrapped: bool,
     uses_emergency: bool,
     moves: bool,
@@ -1855,7 +1862,7 @@ const Wraps = struct {
     fn of(lines: *const Lines, content: Content, limit: f32) Wraps {
         const wrapping = lines.wrapping;
         return .{
-            .is_wrapped = !wrapping.isNone(),
+            .is_wrapped = !wrapping.isNone() or hasAfterSolidus(content.breaks),
             .uses_emergency = usesEmergency(wrapping, limit),
             .moves = wrapping.overflow != .ellipsis or hasSoftBreak(content.breaks),
             .most = lines.mostLines(),
@@ -1873,6 +1880,15 @@ const Wraps = struct {
         return line;
     }
 };
+
+/// Whether a break of `breaks` follows a solidus, which only
+/// `Cutter.nextWrapped` ranks below the others.
+fn hasAfterSolidus(breaks: []const wrap.Break) bool {
+    for (breaks) |b| {
+        if (b.kind == .after_solidus) return true;
+    }
+    return false;
+}
 
 /// Whether `breaks` let a line end anywhere but at a forced break.
 fn hasSoftBreak(breaks: []const wrap.Break) bool {
@@ -1950,11 +1966,12 @@ const Ending = struct {
 };
 
 /// Cuts a long line into lines as `cut` does, each to its room in
-/// `rooms`, ending a line at an emergency break, where `uses_emergency`,
-/// only when no other break since the line started keeps it within its
-/// room, as `wrap.cutRows` cuts rows, at a soft hyphen only where
-/// `hyphen` fits after it or the line has nowhere else to end, and ending
-/// the content as `ending` says.
+/// `rooms`, ending a line at a break after a solidus only when no break
+/// of higher rank since the line started keeps it within its room, at an
+/// emergency break, where `uses_emergency`, only when no other break does,
+/// as `wrap.cutRows` cuts rows, at a soft hyphen only where `hyphen` fits
+/// after it or the line has nowhere else to end, and ending the content as
+/// `ending` says.
 fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_emergency: bool, hyphen: Hyphen, ending: Ending, out: *std.ArrayList(Line)) Allocator.Error!void {
     out.clearRetainingCapacity();
     try out.ensureTotalCapacity(gpa, breaks.len);
@@ -1962,6 +1979,7 @@ fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_eme
     var x: f32 = 0;
     var room = rooms.of(true, false);
     var candidate: ?usize = null;
+    var after_solidus: ?usize = null;
     var emergency: ?usize = null;
     var i: usize = 0;
     while (i < breaks.len) : (i += 1) {
@@ -1970,7 +1988,7 @@ fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_eme
         if (b.kind == .emergency and !uses_emergency) continue;
         const mark = if (is_end) ending.room else hyphen.after(b);
         if (b.content_end + mark - x > room + wrap.tolerance) {
-            if (candidate orelse emergency) |at| {
+            if (candidate orelse after_solidus orelse emergency) |at| {
                 // The content after a soft hyphen may fit where the
                 // hyphen does not.
                 if (!is_end and mark != 0 and b.content_end - x <= room + wrap.tolerance) continue;
@@ -1980,6 +1998,7 @@ fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_eme
                 x = found.x;
                 room = rooms.of(false, false);
                 candidate = null;
+                after_solidus = null;
                 emergency = null;
                 i = at;
                 continue;
@@ -1991,9 +2010,12 @@ fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_eme
             x = b.x;
             room = rooms.of(false, true);
             candidate = null;
+            after_solidus = null;
             emergency = null;
         } else if (b.kind == .emergency) {
             emergency = i;
+        } else if (b.kind == .after_solidus) {
+            after_solidus = i;
         } else {
             candidate = i;
         }
@@ -2013,7 +2035,9 @@ fn prettyLines(breaks: []const wrap.Break, limit: f32, cut_lines: []Line) void {
     for (breaks, 0..) |b, i| {
         if (b.glyph == last.first and !b.mandatory and start == null) start = i;
         if (b.glyph == last.end and b.mandatory) end = i;
-        if (b.glyph > last.first and b.glyph < last.end and !b.mandatory and b.kind != .emergency) return;
+        // A break after a solidus is inside a word, as `wrap.prettyRows`
+        // takes it.
+        if (b.glyph > last.first and b.glyph < last.end and !b.mandatory and b.kind != .emergency and b.kind != .after_solidus) return;
     }
     const at_start = start orelse return;
     const at_end = end orelse return;
@@ -2022,7 +2046,7 @@ fn prettyLines(breaks: []const wrap.Break, limit: f32, cut_lines: []Line) void {
         at -= 1;
         const b = breaks[at];
         if (b.glyph <= before.first or b.mandatory) return;
-        if (b.kind == .emergency) continue;
+        if (b.kind == .emergency or b.kind == .after_solidus) continue;
         if (breaks[at_end].content_end - b.x > limit + wrap.tolerance) return;
         before.end = b.glyph;
         before.width = @max(0, b.content_end - before.x);
@@ -2082,9 +2106,10 @@ const Cutter = struct {
     x: f32 = 0,
     /// The last break before the limit since the line started.
     candidate: ?wrap.Break = null,
-    /// For `nextWrapped`, where `candidate` is, and the last emergency
-    /// break since the line started.
+    /// For `nextWrapped`, where `candidate` is, and the last break after a
+    /// solidus and the last emergency break since the line started.
     candidate_index: usize = 0,
+    after_solidus: ?usize = null,
     emergency: ?usize = null,
 
     /// The next line, no wider than `limit` where a break allows it, with
@@ -2116,10 +2141,12 @@ const Cutter = struct {
     }
 
     /// `next` for a paragraph whose wrapping may end a line at an
-    /// emergency break, which it does, where `uses_emergency`, only when no
-    /// other break since the line started keeps the line within `limit`,
-    /// and at a soft hyphen only where its hyphen fits too or the line has
-    /// nowhere else to end, as `cutWrapped` cuts lines with `hyphen`.
+    /// emergency break, or whose breaks hold one after a solidus, which it
+    /// ends a line at only when no break of higher rank since the line
+    /// started keeps it within `limit`, at an emergency break, where
+    /// `uses_emergency`, only when no other break does, and at a soft
+    /// hyphen only where its hyphen fits too or the line has nowhere else
+    /// to end, as `cutWrapped` cuts lines with `hyphen`.
     fn nextWrapped(cutter: *Cutter, limit: f32, uses_emergency: bool, hyphen: Hyphen) ?Line {
         while (cutter.index < cutter.breaks.len) {
             const b = cutter.breaks[cutter.index];
@@ -2129,7 +2156,7 @@ const Cutter = struct {
             }
             const mark = hyphen.after(b);
             if (b.content_end + mark - cutter.x > limit + wrap.tolerance) {
-                const found: ?usize = if (cutter.candidate != null) cutter.candidate_index else cutter.emergency;
+                const found: ?usize = if (cutter.candidate != null) cutter.candidate_index else cutter.after_solidus orelse cutter.emergency;
                 if (found) |at| {
                     if (mark != 0 and b.content_end - cutter.x <= limit + wrap.tolerance) {
                         cutter.index += 1;
@@ -2140,6 +2167,7 @@ const Cutter = struct {
                     cutter.first = end.glyph;
                     cutter.x = end.x;
                     cutter.candidate = null;
+                    cutter.after_solidus = null;
                     cutter.emergency = null;
                     cutter.index = at + 1;
                     return line;
@@ -2151,10 +2179,13 @@ const Cutter = struct {
                 cutter.first = b.glyph;
                 cutter.x = b.x;
                 cutter.candidate = null;
+                cutter.after_solidus = null;
                 cutter.emergency = null;
                 return line;
             } else if (b.kind == .emergency) {
                 cutter.emergency = cutter.index - 1;
+            } else if (b.kind == .after_solidus) {
+                cutter.after_solidus = cutter.index - 1;
             } else {
                 cutter.candidate = b;
                 cutter.candidate_index = cutter.index - 1;
@@ -2485,6 +2516,7 @@ pub const Builder = struct {
                     .x = builder.open_pen orelse builder.pen,
                     .content_end = builder.content_end,
                     .mandatory = opportunity.mandatory,
+                    .kind = .of(opportunity),
                 });
                 continue;
             }
@@ -5338,4 +5370,169 @@ test "a fragment's edges round from where they stand on the page, a half up" {
     // At a scale of two the edges are in device pixels, and the rectangle
     // in logical ones.
     try testing.expectEqual(Rect{ .x = 11.5, .y = 97, .w = 5.5, .h = 10.5 }, Fragments.rectOf(fragment, .{ .x = 10, .y = 100 }, .{}, 2));
+}
+
+/// A view of an element of class `p` that holds `words`, whose web address
+/// starts at byte `address`: as one text, as a paragraph that holds the
+/// address in a run of its own, or as one that holds it in an inline box of
+/// class `link`, as a chat client shows a link in a message.
+const AddressPage = struct {
+    pub const Props = struct {
+        words: []const u8,
+        address: usize,
+        holder: Holder,
+    };
+
+    /// Where the words go: a block's text, a paragraph's run, an inline
+    /// box after a run, or that inline box in a paragraph whose lines
+    /// stand beside a float 16 wide at their left.
+    pub const Holder = enum { text, run, box, beside };
+
+    pub fn render(_: *AddressPage, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
+        const box: style.Box = .{ .classes = comptime &.{.named("p")} };
+        if (props.holder == .text) {
+            const p = ui.open(box);
+            defer ui.close(p);
+            return ui.write(props.words, .{});
+        }
+        const p = ui.openParagraph(box, .{});
+        defer ui.closeParagraph(p);
+        if (props.holder == .beside) ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 16 }, .height = .{ .fixed = 48 } }));
+        ui.write(props.words[0..props.address], .{});
+        if (props.holder == .run) return ui.write(props.words[props.address..], .{});
+        const link = ui.open(.{ .classes = comptime &.{.named("link")} });
+        defer ui.close(link);
+        ui.write(props.words[props.address..], .{});
+    }
+};
+
+/// What every page of `AddressPage` sets first: a block whose text takes
+/// its width, in the 16 pixel font whose glyphs the testing stack makes 8
+/// wide, with its white space collapsed as on the web.
+const address_block = ".p { display: block; font-size: 16px; white-space: normal }\n";
+
+/// The words of the chat message that showed where a web address breaks,
+/// shortened: 22 characters before the address, which is 31 long, with
+/// soft wrap opportunities after "https://", "example.org/" and "patches/".
+const address_words = "Could you look at it? https://example.org/patches/412";
+const address_start = 22;
+
+/// Where the glyphs of each row of `AddressPage` with `props`, styled by
+/// `address_block` and `sheet`, end across, from the first row down, as the
+/// renderer's records place them, and the width layout gave the element
+/// that holds them. Modelled on `rowEnds` in `text/hyphenation_examples.zig`.
+fn addressRows(props: AddressPage.Props, comptime sheet: []const u8, buffer: *[64]f32) !struct { []const f32, f32 } {
+    var window: TestWindow = try .init(testing.allocator, testing.io, AddressPage, props, .{ .sheet = address_block ++ sheet });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var tops: [64]f32 = undefined;
+    var count: usize = 0;
+    for (records) |record| {
+        if (record.kind != .glyph) continue;
+        const row = for (tops[0..count], 0..) |top, index| {
+            if (top == record.rect.y) break index;
+        } else new: {
+            tops[count] = record.rect.y;
+            buffer[count] = 0;
+            count += 1;
+            break :new count - 1;
+        };
+        buffer[row] = @max(buffer[row], record.rect.x + record.rect.w);
+    }
+    for (tops[1..count], tops[0 .. count - 1]) |top, above| try testing.expect(top > above);
+    return .{ buffer[0..count], rectsOf(&window)[1].w };
+}
+
+/// Expects the rows of `address_words` styled by `sheet` to end at `ends`,
+/// in a text, in a paragraph's run and in an inline box alike.
+fn expectAddressRows(comptime sheet: []const u8, ends: []const f32) !void {
+    var buffer: [64]f32 = undefined;
+    inline for (.{ AddressPage.Holder.text, .run, .box }) |holder| {
+        const rows, _ = try addressRows(.{ .words = address_words, .address = address_start, .holder = holder }, sheet, &buffer);
+        testing.expectEqualSlices(f32, ends, rows) catch |err| {
+            std.debug.print("in the holder {t}\n", .{holder});
+            return err;
+        };
+    }
+}
+
+test "a web address that fits a line of its own moves to the next line whole, and does not break after a slash (css-text-3 §5.1)" {
+    // In 256, "Could you look at it? https://" ends at 240, and a line
+    // that ends there leaves "example.org/patches/412" to the next. The
+    // break after the slash ranks below the space before the address, so
+    // the line ends at the space, after "it?" at 168, and the address,
+    // 248 wide, fits the next line whole, as in the chat client's message
+    // that `.audit/probes/url-break/` shows.
+    inline for (.{ "", "overflow-wrap: anywhere", "overflow-wrap: break-word", "word-break: break-word" }) |wrapping| {
+        try expectAddressRows(".p { width: 256px; " ++ wrapping ++ " }", &.{ 168, 248 });
+    }
+    // An address wider than the room left after the words before it but
+    // as wide as a line moves down too.
+    try expectAddressRows(".p { width: 248px }", &.{ 168, 248 });
+}
+
+test "a web address beside a float moves to the next line whole too (css-text-3 §5.1)" {
+    // Beside the float the lines are 256 wide and start at 16, so they
+    // end 16 further than in a paragraph 256 wide alone.
+    var buffer: [64]f32 = undefined;
+    inline for (.{ "", "overflow-wrap: anywhere" }) |wrapping| {
+        const rows, _ = try addressRows(.{ .words = address_words, .address = address_start, .holder = .beside }, ".p { width: 272px; " ++ wrapping ++ " }", &buffer);
+        try testing.expectEqualSlices(f32, &.{ 184, 264 }, rows);
+    }
+}
+
+test "a web address wider than a line breaks after its slashes before it breaks inside a word (css-text-3 §5.5)" {
+    // In 200 the address moves to a line of its own and breaks after
+    // "example.org/", at 160, and "patches/412" ends at 88, under each
+    // value of overflow-wrap: the breaks after its slashes are soft wrap
+    // opportunities, so `anywhere` finds acceptable break points before it
+    // breaks inside a word.
+    inline for (.{ "", "overflow-wrap: anywhere", "overflow-wrap: break-word" }) |wrapping| {
+        try expectAddressRows(".p { width: 200px; " ++ wrapping ++ " }", &.{ 168, 160, 88 });
+    }
+}
+
+test "a web address that starts a line breaks after its slashes, and inside a word only where no slash fits (css-text-3 §5.5)" {
+    var buffer: [64]f32 = undefined;
+    inline for (.{ AddressPage.Holder.text, .run, .box }) |holder| {
+        const props: AddressPage.Props = .{ .words = address_words[address_start..], .address = 0, .holder = holder };
+        // In 120, "https://" ends the first line at 64, and
+        // "example.org/" the second at 96.
+        const slashes, _ = try addressRows(props, ".p { width: 120px; overflow-wrap: anywhere }", &buffer);
+        try testing.expectEqualSlices(f32, &.{ 64, 96, 88 }, slashes);
+        // In 80, "example.org/" is wider than a line. `anywhere` breaks
+        // it after "example.or", the most that fits, and the line after
+        // ends at the slash after "patches", 80 from its start.
+        const inside, _ = try addressRows(props, ".p { width: 80px; overflow-wrap: anywhere }", &buffer);
+        try testing.expectEqualSlices(f32, &.{ 64, 80, 80, 24 }, inside);
+        // `normal` lets "example.org/" run past the line, and breaks
+        // "patches/412", 88 wide, after its slash.
+        const past, _ = try addressRows(props, ".p { width: 80px }", &buffer);
+        try testing.expectEqualSlices(f32, &.{ 64, 96, 64, 24 }, past);
+    }
+}
+
+test "under word-break: break-all a line breaks between letters and ranks no break below another (css-text-3 §5.1, §5.2)" {
+    // The first line fills its 256 to "https://ex".
+    try expectAddressRows(".p { width: 256px; word-break: break-all }", &.{ 256, 168 });
+}
+
+test "the min-content width of a paragraph that holds a web address counts the breaks after its slashes, and those of anywhere (css-text-3 §5.5)" {
+    var buffer: [64]f32 = undefined;
+    inline for (.{ AddressPage.Holder.text, .run, .box }) |holder| {
+        const props: AddressPage.Props = .{ .words = address_words, .address = address_start, .holder = holder };
+        // "example.org/" is the widest stretch between two soft wrap
+        // opportunities, 96 wide.
+        _, const normal = try addressRows(props, ".p { width: min-content }", &buffer);
+        try testing.expectEqual(96, normal);
+        _, const break_word = try addressRows(props, ".p { width: min-content; overflow-wrap: break-word }", &buffer);
+        try testing.expectEqual(96, break_word);
+        // `anywhere` breaks between every two characters, 8 wide.
+        _, const anywhere = try addressRows(props, ".p { width: min-content; overflow-wrap: anywhere }", &buffer);
+        try testing.expectEqual(8, anywhere);
+    }
 }

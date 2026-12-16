@@ -29,6 +29,13 @@ pub const Break = struct {
     /// language let it break under `hyphens: auto` (css-text-3 §5.4), so
     /// that a line that ends here shows a hyphen.
     is_hyphen: bool = false,
+    /// Whether the place follows a solidus, which UAX #14 allows as "an
+    /// additional, limited break opportunity to improve layout of Web
+    /// addresses". css-text-3 §5.1 asks a user agent that breaks there to
+    /// rank the break below the others, so a line ends here only where no
+    /// other soft wrap opportunity since its start keeps it within its
+    /// width.
+    is_after_solidus: bool = false,
 };
 
 /// Appends, in rising order, each byte offset in `text` where a new line may
@@ -52,7 +59,7 @@ pub fn opportunities(gpa: Allocator, text: []const u8, out: *std.ArrayList(Break
     while (units.next()) |unit| {
         switch (state.decide(unit, &units)) {
             .prohibited => {},
-            .allowed => try appendPlace(gpa, out, .{ .offset = unit.offset, .mandatory = false }),
+            .allowed => try appendPlace(gpa, out, .{ .offset = unit.offset, .mandatory = false, .is_after_solidus = state.before.properties.class == .sy }),
             .mandatory => try appendPlace(gpa, out, .{ .offset = unit.offset, .mandatory = true }),
         }
         state.advance(unit);
@@ -148,21 +155,23 @@ pub fn tailor(gpa: Allocator, text: []const u8, start: u32, end: u32, rules: Rul
             continue;
         };
         if (boundary >= text.len) continue;
-        if (decided(text, boundary, given != null, rules)) |opportunity| try made.append(gpa, opportunity);
+        if (decided(text, boundary, given, rules)) |opportunity| try made.append(gpa, opportunity);
     }
     while (next < to) : (next += 1) try made.append(gpa, out.items[next]);
     try out.replaceRange(gpa, from, to - from, made.items);
 }
 
 /// The place to break at byte `offset` of `text`, between two grapheme
-/// clusters, that `rules` leave, where Unicode's rules allow one when
-/// `is_allowed`, or null for none.
-fn decided(text: []const u8, offset: u32, is_allowed: bool, rules: Rules) ?Break {
+/// clusters, that `rules` leave, where Unicode's rules allow `given` there,
+/// or null for none. A place after a solidus keeps its rank, but under
+/// `word-break: break-all`, which css-text-3 §5.1 expects to rank no
+/// break below another, and `line-break: anywhere`, which forbids it.
+fn decided(text: []const u8, offset: u32, given: ?Break, rules: Rules) ?Break {
     if (rules.is_nowrap) return null;
     const before = lookup(utf8.decodeLast(text[0..offset]).value).class;
     const after_point = utf8.decodeFirst(text[offset..]).value;
     const after = lookup(after_point).class;
-    var is_soft = is_allowed;
+    var is_soft = given != null;
     const is_letters = word_letters.contains(before) and word_letters.contains(after);
     if (rules.word_break == .keep_all and is_letters) is_soft = false;
     if (rules.word_break == .break_all and is_letters) is_soft = true;
@@ -171,7 +180,11 @@ fn decided(text: []const u8, offset: u32, is_allowed: bool, rules: Rules) ?Break
     // A tab is a preserved white space as a space is (css-text-4 §4.1),
     // and Unicode's rules give it a class of its own.
     if (rules.is_space_breaking and (before == .sp or text[offset - 1] == '\t')) is_soft = true;
-    if (is_soft) return .{ .offset = offset, .mandatory = false };
+    if (is_soft) {
+        const is_ranked = rules.word_break != .break_all and !rules.is_any;
+        const is_after_solidus = if (given) |found| found.is_after_solidus and is_ranked else false;
+        return .{ .offset = offset, .mandatory = false, .is_after_solidus = is_after_solidus };
+    }
     if (rules.emergency == .none or before == .sp or after == .sp or hard_breaks.contains(after)) return null;
     return .{ .offset = offset, .mandatory = false, .is_emergency = true };
 }
@@ -792,7 +805,41 @@ test "spaces, punctuation and numbers" {
     });
     // A hyphen before a digit does not break, and a path breaks after a slash.
     try expectBreaks("a-1", &.{});
-    try expectBreaks("usr/lib", &.{.{ .offset = 4, .mandatory = false }});
+    try expectBreaks("usr/lib", &.{.{ .offset = 4, .mandatory = false, .is_after_solidus = true }});
+}
+
+test "a web address breaks after each slash but the two of its scheme, and each such break ranks below the others" {
+    // UAX #14 keeps "://" with the scheme by LB13, "example.org" whole by
+    // LB15d and LB29, and "412" whole by LB25, and breaks after a slash
+    // before a letter, and before a digit that no number comes before,
+    // by LB31.
+    try expectBreaks("see https://example.org/patches/412", &.{
+        .{ .offset = 4, .mandatory = false },
+        .{ .offset = 12, .mandatory = false, .is_after_solidus = true },
+        .{ .offset = 24, .mandatory = false, .is_after_solidus = true },
+        .{ .offset = 32, .mandatory = false, .is_after_solidus = true },
+    });
+    // A combining mark joins the slash before it (LB9), so the break
+    // after the mark follows the slash.
+    try expectBreaks("a/\u{301}b", &.{.{ .offset = 4, .mandatory = false, .is_after_solidus = true }});
+    // A date breaks nowhere (LB25).
+    try expectBreaks("06/07/99", &.{});
+}
+
+test "a break after a slash keeps its rank under overflow-wrap and loses it under break-all and line-break: anywhere" {
+    const slash: Break = .{ .offset = 2, .mandatory = false, .is_after_solidus = true };
+    try expectTailored("a/b", .{ .emergency = .anywhere }, &.{
+        .{ .offset = 1, .mandatory = false, .is_emergency = true },
+        slash,
+    });
+    try expectTailored("a/b", .{ .word_break = .keep_all }, &.{slash});
+    // css-text-3 §5.1 expects no rank under `break-all` and forbids one
+    // under `line-break: anywhere`.
+    try expectTailored("a/b", .{ .word_break = .break_all }, &.{.{ .offset = 2, .mandatory = false }});
+    try expectTailored("a/b", .{ .is_any = true }, &.{
+        .{ .offset = 1, .mandatory = false },
+        .{ .offset = 2, .mandatory = false },
+    });
 }
 
 test "ideographs, marks and emoji" {
@@ -933,8 +980,9 @@ test "LineBreakTest.txt" {
 
         breaks.clearRetainingCapacity();
         try opportunities(gpa, text.items, &breaks);
+        // The file says where a line may break and not how a break ranks.
         const is_equal = breaks.items.len == expected.items.len and for (breaks.items, expected.items) |found, wanted| {
-            if (!std.meta.eql(found, wanted)) break false;
+            if (found.offset != wanted.offset or found.mandatory != wanted.mandatory) break false;
         } else true;
         if (!is_equal) {
             failures += 1;
