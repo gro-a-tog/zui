@@ -377,6 +377,10 @@ fn listRows(ui: *Ui, node: Node, options: ListOptions, box: style.Box) Tape.List
 /// field does, and gives none of it to the clipboard or to a tool that
 /// reads the window.
 ///
+/// Under a sheet the field is an `input`, as an area is a `textarea`, and
+/// the sheet styles it over zui's own look, its text's color, size and
+/// font among the rest, as `zui.field.Look` says.
+///
 /// zui keeps how far the text is scrolled and where the caret was drawn, by
 /// the field's key, so a field whose place among its siblings changes needs
 /// a stable `id`. The body runs again when the field gains or loses the

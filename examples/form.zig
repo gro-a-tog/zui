@@ -18,11 +18,10 @@ const Ui = zui.Ui;
 
 const keymap = zui.input.default_keymap ++ zui.field.keymap;
 
-/// The sheet of the form. The field's own look is the element's own style,
-/// which holds over a normal rule, so the rules that change its
-/// background and border are important.
+/// The sheet of the form. A field's own look comes under a sheet as rules
+/// of zui's, which every rule of the program's goes over.
 const sheet =
-    \\.name:user-invalid { background-color: #ffe4e6 !important; border-color: #dc2626 !important }
+    \\.name:user-invalid { background-color: #ffe4e6; border-color: #dc2626 }
     \\.name::placeholder { color: #15803d }
     \\.name::selection { background-color: #f0abfc }
 ;
