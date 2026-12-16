@@ -294,11 +294,19 @@ pub const Scrolled = struct {
 /// The viewport `bench/scenes.md` asks for, at a scale of 1.
 pub const window_options: zui.testing.Window.Options = .{ .size = .{ .w = 1920, .h = 1080 } };
 
+/// How many pixels left of its cell's painted edge a glyph's bitmap may
+/// start. Paint rounds a quad's edge to the nearest pixel, and puts a
+/// bitmap at the whole pixel under its pen with the rest of the pen in the
+/// bitmap's quarter-pixel phase. So a label on the fractional edge of a cell
+/// with no border has its bitmap a pixel left of the cell's background,
+/// with its ink where layout put the cell's edge.
+pub const glyph_slack = 1;
+
 /// Whether `records` are the grid's rectangles in paint order, each row and
 /// then its cells, in the colors the state gives them, and nothing else.
-/// With `with_labels`, each cell is followed by one glyph inside it for each
-/// byte of its label. This is how a run shows that the frame it timed
-/// painted the state it was given.
+/// With `with_labels`, each cell is followed by one glyph inside it, within
+/// `glyph_slack` on the left, for each byte of its label. This is how a run
+/// shows that the frame it timed painted the state it was given.
 pub fn matches(state: *const State, records: []const zui.scene.Record, with_labels: bool) bool {
     const grid = state.grid;
     var next: usize = 0;
@@ -315,7 +323,7 @@ pub fn matches(state: *const State, records: []const zui.scene.Record, with_labe
             for (state.labels[(row * grid.cells) + index]) |_| {
                 if (next == records.len or records[next].kind != .glyph) return false;
                 const glyph = records[next].rect;
-                if (glyph.x < cell.rect.x or glyph.x + glyph.w > cell.rect.x + cell.rect.w) return false;
+                if (glyph.x + glyph_slack < cell.rect.x or glyph.x + glyph.w > cell.rect.x + cell.rect.w) return false;
                 if (glyph.y < cell.rect.y or glyph.y + glyph.h > cell.rect.y + cell.rect.h) return false;
                 next += 1;
             }
@@ -495,6 +503,27 @@ test "text shows a label in every cell, 5,300 glyphs in all, and a warm frame as
     try testing.expectEqual(zui.geometry.Rect{ .x = 26, .y = 12, .w = 5, .h = 8 }, records[5].rect);
     const tape = &window.core.views.items(.tape)[0];
     try testing.expectEqual(zui.geometry.Rect{ .x = 11, .y = 11, .w = 20, .h = 12 }, tape.nodes.items(.rect)[3]);
+}
+
+test "a label in a cell with no border lies in its cell to the pixel under its pen" {
+    const gpa = testing.allocator;
+    var state: State = try .init(gpa, .small, .plain);
+    defer state.deinit(gpa);
+    var window: Window = try .init(gpa, testing.io, Labelled, .{ .state = &state }, window_options);
+    defer window.deinit();
+    try window.frame();
+
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    try testing.expect(matches(&state, records, true));
+    // The sixth cell starts at 530.6, after three cells of 138.2, two of
+    // 48 and five gaps of 2 from the 10 of the root's and the row's
+    // padding. Its background is painted from 531, and the bitmap of the
+    // first glyph of its label from 530, with the pen's 0.6 in its phase.
+    // The five labels before it are four glyphs each.
+    const cell = 1 + (5 * 5);
+    try testing.expectEqual(531, records[cell].rect.x);
+    try testing.expectEqual(530, records[cell + 1].rect.x);
 }
 
 test "scroll moves the grid in its container, and renders, lays out and paints nothing" {
