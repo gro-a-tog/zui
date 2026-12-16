@@ -22,13 +22,16 @@ state=$(mktemp -d "${TMPDIR:-/tmp}/zui-reftest.XXXXXX")
 trap '"$compositor" stop "$state" >/dev/null 2>&1 || true; rm -rf "$state"' EXIT INT TERM
 
 "$compositor" start "$state" -- python3 "$here/reference.py" "$out" "$2" "$3"/*/test.html >/dev/null
-# cage exits when its only client does.
+# cage exits when its only client does. WebKit renders every page in about
+# 30 seconds alone. Beside the builds of a landing, or with
+# ZUI_REFTEST_LAG set, it takes longer: beside 64 spinning loops on 2026-12-16
+# it took more than 60 seconds (.audit/probes/reftest-clock/README.md).
 pid=$(cat "$state/cage.pid")
 tries=0
 while kill -0 "$pid" 2>/dev/null; do
     tries=$((tries + 1))
-    if [ $tries -gt 1200 ]; then
-        echo "reference.sh: WebKit took more than 60 seconds; see the log below" >&2
+    if [ $tries -gt 6000 ]; then
+        echo "reference.sh: WebKit took more than 300 seconds; see the log below" >&2
         break
     fi
     sleep 0.05
