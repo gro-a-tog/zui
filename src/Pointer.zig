@@ -672,6 +672,12 @@ pub fn scrollChained(core: *Core, at: Point, delta: Point, chain: *scrolling.Cha
 /// that is the innermost one a press lands on under the pointer now, and
 /// the press did not become a drag, that is a click, and the bodies on the
 /// way to the element's view run for it. The release of a drag ends it.
+///
+/// A press may restyle its element so that its view lays out again, as an
+/// active look that transforms it does, and until the next frame lays it
+/// out the hit test finds nothing in that view. A release there, where the
+/// button went down, comes before any frame showed the press, so it clicks
+/// the element the press found.
 pub fn release(core: *Core, at: Point, button: Button) Allocator.Error!void {
     try place(core, at);
     const pointer = &core.pointer;
@@ -681,9 +687,10 @@ pub fn release(core: *Core, at: Point, button: Button) Allocator.Error!void {
     try letGo(core, null);
 
     if (!held.over.flags.clickable) return;
-    const now = pointer.innermostPressable() orelse return;
-    if (!std.meta.eql(now.ref, held.over.ref)) return;
     const target = locate(core, held.over.ref) orelse return;
+    if (pointer.innermostPressable()) |now| {
+        if (!std.meta.eql(now.ref, held.over.ref)) return;
+    } else if (!core.views.items(.dirty)[target.view].layout or !std.meta.eql(at, held.start)) return;
     try event_pass.run(core, target.view, .{ .pointer = .{
         .target = held.over.ref.element,
         .event = .{ .click = .{ .button = button, .count = held.count, .position = at, .mods = core.modifiers } },
@@ -2197,6 +2204,31 @@ test "a body that asks only whether its element is dragged does not run when the
     try driver.moveTo(.{ .x = 90, .y = 90 });
     try driver.release();
     try testing.expectEqual(before, runs);
+}
+
+/// A tool that counts its clicks, which a sheet may give an active look.
+const Tool = struct {
+    pub const Props = struct { clicks: *u32 };
+
+    pub fn render(_: *Tool, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(page);
+        const tool = ui.open(.{ .id = .named("tool"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 30 }, .clickable = true, .classes = comptime &.{.named("tool")} });
+        ui.close(tool);
+        if (ui.wasClicked(tool)) props.clicks.* += 1;
+    }
+};
+
+test "a click whose press and release come in one frame reaches an element that its active look transforms" {
+    var clicks: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Tool, .{ .clicks = &clicks }, .{ .size = .{ .w = 200, .h = 100 }, .sheet = ".tool:active { transform: scale(0.96); }" });
+    // `click` sends the move, the press and the release with no frame
+    // between them. The press restyles the tool, which lays its view out
+    // again at the next frame.
+    try driver.click(.{ .id = .named("tool") });
+    try testing.expectEqual(1, clicks);
 }
 
 test "a press that moves no more than a few pixels is a click, and its moves run no body" {
