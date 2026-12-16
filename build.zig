@@ -43,10 +43,14 @@ pub fn build(b: *std.Build) void {
     // which leaves out the command that failed: zlinter's names every Zig
     // file of the repository, about 30 KB on one line, and buried the
     // findings above it, past the last 40 lines that capture.sh prints.
-    const lint = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "lint", "--error-style", "minimal", "--" });
+    // zlinter prints its findings on stdout, which goes to stderr here, so
+    // that the build runner prints them once the step ends and runs the
+    // checks of build/checks.zig beside it, as `script` there says.
+    const lint = b.addSystemCommand(&.{ "sh", "-c", "exec \"$0\" build lint --error-style minimal -- \"$@\" 1>&2", b.graph.zig_exe });
     lint.setCwd(b.path("lint"));
     lint.addPassthruArgs();
     lint.has_side_effects = true;
+    lint.expectExitCode(0);
     const lint_step = b.step("lint", "Check the code against the conventions std follows, and the repository against its own rules");
     lint_step.dependOn(&lint.step);
 

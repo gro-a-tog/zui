@@ -81,11 +81,18 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     lint_step.dependOn(&script(b, "lint/checks/wpt-waiting.sh").step);
 }
 
-/// Runs a shell script from the repository root.
+/// Runs a shell script from the repository root, with everything it prints
+/// on stderr, which the build runner prints once the step ends, whether it
+/// passed or failed. A step that writes to the terminal itself holds the
+/// terminal while it runs (`lib/compiler/Maker/Step/Run.zig` locks stderr
+/// for a step whose stdio it inherits), so until 2026-12-16 the checks and
+/// the linter ran one after another; with their output piped, side by side.
+/// The step fails on any exit code but 0, as before.
 fn script(b: *std.Build, path: []const u8) *std.Build.Step.Run {
-    const run = b.addSystemCommand(&.{"sh"});
+    const run = b.addSystemCommand(&.{ "sh", "-c", "exec sh \"$0\" \"$@\" 1>&2" });
     run.addFileArg(b.path(path));
     run.setCwd(b.path("."));
     run.has_side_effects = true;
+    run.expectExitCode(0);
     return run;
 }
