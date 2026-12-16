@@ -4017,13 +4017,17 @@ fn hull(a: Rect, b: Rect) Rect {
 /// Moves the record of element `n`'s look past the outer shadows after the
 /// first of its list, which paint before its own records and which a look
 /// does not rewrite, so that `repaint` finds the element's own records at
-/// it.
+/// it. The runs of `paintTape` set the record before they paint. `paintOwn`
+/// sets it after, from `laterShadows`, so a stacked element's target holds
+/// `no_record` here and is left to it.
 noinline fn passLaterShadows(tape: *Tape, n: usize, effect: Tape.Effect) void {
     @branchHint(.cold);
     const found = tape.targetOf(@intCast(n)) orelse return;
+    const target = &tape.targets.items[found];
+    if (target.record == Tape.Target.no_record) return;
     var outer: u32 = 0;
     for (effect.moreShadows()) |cast| outer += @intFromBool(!cast.inset);
-    tape.targets.items[found].record += outer;
+    target.record += outer;
 }
 
 /// How many of `records` from the first are outer shadows after the first
