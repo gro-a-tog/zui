@@ -899,7 +899,7 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
 /// keeps in the snapshot where the curves of each placement start. A
 /// curve's three vectors are the center and the half size of its padding
 /// box, then the radii of its corners across and down.
-fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) Allocator.Error!void {
+fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
     const snapshot = &frame.snapshot;
     snapshot.placement_cuts.clearRetainingCapacity();
     if (drawn.curves.items.len == 0) return;
