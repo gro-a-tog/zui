@@ -89,7 +89,9 @@ const Frame = extern struct {
     scale: f32,
     opacity: f32,
     /// A piece of a plane: where its map starts in `planes`, and how many
-    /// half-planes follow it.
+    /// half-planes follow it. Drawn flat: where the curves of the rounded
+    /// clips that cut the records start in `planes`, and how many there
+    /// are.
     plane: u32,
     half_planes: u32,
 };
@@ -404,7 +406,7 @@ export fn vertex() callconv(.spirv_vertex) void {
     out.along.* = along;
     out.fill_end.* = fill_end;
     out.band_end.* = band_end;
-    out.cuts.* = .{ 0, 0 };
+    out.cuts.* = .{ frame.plane, frame.half_planes };
     out.plane.* = vec2(0);
 
     if (kind >= kind_blur_across) {
@@ -584,6 +586,42 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
             pixel.* = image;
         }
     }
+    // A rounded clip cuts what it holds by its curves, as in `record.frag`.
+    const cuts = in.cuts.*;
+    if (!is_projective and cuts[1] != 0) pixel.* *= vec4(clipCoverage(cuts, .{ frag_coord.*[0], frag_coord.*[1] }));
+}
+
+/// How much of the pixel centered on `p` the curves of the rounded clips
+/// that cut a flat record let through, the `cuts[1]` curves from `cuts[0]`
+/// in `planes`, as `record.frag`'s `clipCoverage` measures them.
+fn clipCoverage(cuts: @Vector(2, u32), p: Vec2) f32 {
+    var share: f32 = 1.0;
+    var index: u32 = 0;
+    while (index < cuts[1]) : (index += 1) {
+        const at = cuts[0] + 3 * index;
+        const box = planes.data[at];
+        const rx = planes.data[at + 1];
+        const ry = planes.data[at + 2];
+        const from_center = p - Vec2{ box[0], box[1] };
+        const half_size: Vec2 = .{ box[2], box[3] };
+        const is_left = from_center[0] < 0.0;
+        const is_top = from_center[1] < 0.0;
+        const near = [3]u32{
+            if (is_top) (if (is_left) 0 else 1) else (if (is_left) 3 else 2),
+            if (!is_top) (if (is_left) 0 else 1) else (if (is_left) 3 else 2),
+            if (is_top) (if (!is_left) 0 else 1) else (if (!is_left) 3 else 2),
+        };
+        var distance: f32 = -1e30;
+        inline for (near) |corner| {
+            const r: Vec2 = .{ component(rx, corner), component(ry, corner) };
+            const from_arc_center = cornerSign(corner) * from_center - half_size + r;
+            if (@min(r[0], r[1]) > 0.0 and @min(from_arc_center[0], from_arc_center[1]) > 0.0) {
+                distance = @max(distance, ellipseDistance(from_arc_center, r));
+            }
+        }
+        share *= clamp(0.5 - distance, 0.0, 1.0);
+    }
+    return share;
 }
 
 /// How far along a gradient's line the tile under the point starts, from

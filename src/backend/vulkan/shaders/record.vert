@@ -48,7 +48,9 @@ layout(push_constant) uniform Frame {
     float scale;
     float opacity;
     // A piece of a plane: where its map starts in `planes`, and how many
-    // half-planes follow it. Zero when the records are drawn flat.
+    // half-planes follow it. Drawn flat: where the curves of the rounded
+    // clips that cut the records start in `planes`, and how many there
+    // are, which are zero where none cuts.
     uint plane;
     uint half_planes;
 } frame;
@@ -118,7 +120,8 @@ layout(location = 11) out float along;
 layout(location = 12) flat out vec4 fill_end;
 layout(location = 13) flat out vec4 band_end;
 // A piece of a plane: where its half-planes start in `planes`, and how
-// many there are.
+// many there are. Drawn flat: where the curves of the rounded clips that
+// cut the record start in `planes`, and how many there are.
 layout(location = 14) flat out uvec2 cuts;
 // A piece of a plane: the point of the plane, in its device pixels.
 layout(location = 15) out vec2 plane;
@@ -292,7 +295,7 @@ void main() {
     along = 0.0;
     fill_end = vec4(0.0);
     band_end = vec4(0.0);
-    cuts = uvec2(0);
+    cuts = uvec2(frame.plane, frame.half_planes);
     plane = vec2(0.0);
 
     if (record_kind == kind_quad || record_kind == kind_gradient || record_kind == kind_ramp || record_kind == kind_styled) {

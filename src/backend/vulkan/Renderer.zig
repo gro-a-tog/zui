@@ -82,6 +82,16 @@
 //! goes through a map. A frame with no 3D context does none of this, and
 //! pushes the 32 bytes it pushed before 3D existed.
 //!
+//! A rounded clip cuts what its placements draw by the curve of its
+//! element's padding edge, css-backgrounds-3 §corner-clipping. On the
+//! caller's thread, `draw` writes the curves that `scene.compose` handed
+//! out into the frame's buffer of planes, each with the curves around it,
+//! and an item pushes where its placement's start and how many there are
+//! in the two numbers that name a map for a run of a 3D context, which a
+//! flat draw does not read. The fragment stage cuts each pixel near a
+//! corner by each curve, and the scissor cuts the straight edges as it
+//! did. A frame with no rounded clip pushes zeros there, as before.
+//!
 //! The instance and the device are not the renderer's. A `Context` holds
 //! them for every renderer of an app, and `Context.zig` says why one per
 //! renderer fails.
@@ -187,6 +197,10 @@ half_planes: std.ArrayList(space.HalfPlane) = .empty,
 /// context, three rows of its map and its half-planes, as `planes` in
 /// `shaders/record.vert` lays them out. Only the caller's thread uses it.
 plane_vectors: std.ArrayList([4]f32) = .empty,
+/// Where the chain of each curve of the scene that `draw` last placed
+/// starts in `plane_vectors`, by the curve's index in `Scene.curves`. Only
+/// the caller's thread uses it.
+curve_cuts: std.ArrayList(Snapshot.Cuts) = .empty,
 
 /// A group as the caller's thread last planned it.
 const Planned = struct { segment: u32, record: u32, stamp: u64 };
@@ -239,8 +253,9 @@ const PushConstants = extern struct {
     /// Multiplies the alpha of every record.
     opacity: f32,
     /// For a run of a 3D context, where its map starts in the frame's
-    /// buffer of planes, and how many half-planes follow. Zero for a flat
-    /// draw.
+    /// buffer of planes, and how many half-planes follow. For a flat draw,
+    /// where the curves of the rounded clips that cut it start there, and
+    /// how many there are, which are zero where none cuts.
     plane: u32 = 0,
     half_planes: u32 = 0,
 };
@@ -406,6 +421,20 @@ const Snapshot = struct {
     /// The runs of records the contexts draw through their planes, each
     /// context's back to front.
     runs: std.ArrayList(PlaneDraw) = .empty,
+    /// The curves that cut each placement, by its index, as `Cuts` says.
+    /// Empty in a frame of a scene that has no rounded clip, and a
+    /// placement past its end has none.
+    placement_cuts: std.ArrayList(Cuts) = .empty,
+
+    /// The curves of rounded clips that cut a draw: `len` of them from
+    /// `first` in the frame's buffer of planes, innermost first, three
+    /// vectors each, as `clipCoverage` in `shaders/record.frag` reads them.
+    const Cuts = struct { first: u32 = 0, len: u32 = 0 };
+
+    fn cutsOf(snapshot: *const Snapshot, placement: u32) Cuts {
+        const cuts = snapshot.placement_cuts.items;
+        return if (placement < cuts.len) cuts[placement] else .{};
+    }
 
     /// A 3D context, which an item draws in place of the record that
     /// stands for it.
@@ -462,6 +491,7 @@ const Snapshot = struct {
         snapshot.uploads.deinit(gpa);
         snapshot.contexts.deinit(gpa);
         snapshot.runs.deinit(gpa);
+        snapshot.placement_cuts.deinit(gpa);
         snapshot.* = undefined;
     }
 };
@@ -735,6 +765,7 @@ pub fn deinit(renderer: *Renderer) void {
     renderer.pool.deinit(device);
     if (renderer.surface) |surface| renderer.context.instance.destroySurface(surface);
     renderer.half_planes.deinit(renderer.gpa);
+    renderer.curve_cuts.deinit(renderer.gpa);
     renderer.plane_vectors.deinit(renderer.gpa);
     renderer.* = undefined;
 }
@@ -857,8 +888,48 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     stageUploads(frame, drawn);
     try frame.snapshot.copy(renderer.gpa, drawn);
     try renderer.planGroups(frame, drawn);
+    if (drawn.curves.items.len != 0 or frame.snapshot.placement_cuts.items.len != 0) try renderer.placeCurves(frame, drawn);
     frame.snapshot.presents = renderer.decidePresent(drawn);
     try renderer.handOff(frame);
+}
+
+/// Writes the curves of the rounded clips that cut the placements of
+/// `drawn` into the frame's buffer of planes, after the planes and the
+/// shapes, in device pixels, each followed by the curves around it, and
+/// keeps in the snapshot where the curves of each placement start. A
+/// curve's three vectors are the center and the half size of its padding
+/// box, then the radii of its corners across and down.
+fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) Allocator.Error!void {
+    const snapshot = &frame.snapshot;
+    snapshot.placement_cuts.clearRetainingCapacity();
+    if (drawn.curves.items.len == 0) return;
+    const gpa = renderer.gpa;
+    const vectors = &renderer.plane_vectors;
+    // The planes and the shapes of groups that this frame wrote stay.
+    if (drawn.spatial.items.len == 0 and frame.plan.draws.items.len == 0) vectors.clearRetainingCapacity();
+    const chains = &renderer.curve_cuts;
+    chains.clearRetainingCapacity();
+    try chains.ensureTotalCapacity(gpa, drawn.curves.items.len);
+    for (drawn.curves.items) |curve| {
+        // A curve comes after the one around it, whose chain it ends with.
+        const around: Snapshot.Cuts = if (curve.parent == scene.Curve.none) .{} else chains.items[curve.parent];
+        const first: u32 = @intCast(vectors.items.len);
+        try vectors.ensureUnusedCapacity(gpa, 3 * (1 + around.len));
+        const padding = curve.padding().scaled(drawn.scale);
+        const box = padding.box;
+        vectors.appendAssumeCapacity(.{ box.x + box.w / 2, box.y + box.h / 2, box.w / 2, box.h / 2 });
+        vectors.appendAssumeCapacity(padding.across);
+        vectors.appendAssumeCapacity(padding.down);
+        for (around.first..around.first + 3 * around.len) |at| vectors.appendAssumeCapacity(vectors.items[at]);
+        chains.appendAssumeCapacity(.{ .first = first, .len = 1 + around.len });
+    }
+    try snapshot.placement_cuts.ensureTotalCapacity(gpa, drawn.placement_curves.items.len);
+    for (drawn.placement_curves.items) |curve| {
+        snapshot.placement_cuts.appendAssumeCapacity(if (curve == scene.Curve.none) .{} else chains.items[curve]);
+    }
+    const bytes = std.mem.sliceAsBytes(vectors.items);
+    try ensureCapacity(&frame.planes, renderer.device, bytes.len, .storage);
+    @memcpy(frame.planes.bytes[0..bytes.len], bytes);
 }
 
 /// Lists the videos that the items of `drawn` draw, as `Video.place` finds
@@ -1582,11 +1653,14 @@ fn recordItems(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, d
             is_visible = cut != null and placement.opacity > 0;
             if (is_visible) {
                 commands.setScissor(cut.?);
+                const cuts = drawn.cutsOf(item.placement);
                 constants = .{
                     .viewport = viewport,
                     .offset = placement.offset,
                     .scale = drawn.scale,
                     .opacity = placement.opacity,
+                    .plane = cuts.first,
+                    .half_planes = cuts.len,
                 };
                 commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
             }
