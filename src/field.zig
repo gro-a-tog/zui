@@ -113,6 +113,7 @@ const caret = @import("text/caret.zig");
 const LineCache = @import("text/LineCache.zig");
 const wrap = @import("text/wrap.zig");
 const Styles = @import("css/cascade/Styles.zig");
+const SheetLook = @import("css/cascade/Look.zig");
 const pseudo_cascade = @import("css/cascade/typographic.zig");
 const tree = @import("css/tree.zig");
 const text_element = @import("text/element.zig");
@@ -260,6 +261,18 @@ fn editingKeys(comptime where: []const u8) [editing_key_count]input.Binding {
 const editing_key_count = 28;
 
 /// How a field looks. The defaults suit a light page.
+///
+/// In a window with no sheet the field draws every field of its look. In a
+/// window with a sheet, zui's own look, `Look{}`, comes as the rules of
+/// `sheet_look`, under every rule of the program's: a field is an `input`
+/// and an area a `textarea`, and the `color`, `font-size`, `font-family`
+/// and `font-weight` a sheet gives either reach its text, and its
+/// placeholder's size and font. A field of a look that differs from
+/// `Look{}`'s is then the field's own, over every normal rule of the
+/// sheet, as an element's fields are. The placeholder, the selection and
+/// the caret take a sheet's `::placeholder`, `::selection` and
+/// `caret-color`, and the caret and the underline of a composition take
+/// the text's color where no `caret-color` says otherwise.
 pub const Look = struct {
     font: text.Font = .{},
     /// The font size in logical pixels.
@@ -353,7 +366,24 @@ pub const Options = struct {
     /// field. A picture or files, which the paste brings in place of text
     /// when the clipboard has them, go to the author in the `Result`.
     pastes: desktop.Contents = .initOne(.text),
+    /// Whether the field hides what it holds, as a password field does:
+    /// HTML's `<input type=password>` and GTK's `GtkPasswordEntry`. Each
+    /// grapheme cluster of the text, and of what an input method composes,
+    /// shows as one bullet, `secret_mask`. The field selects, moves its
+    /// caret, pastes and takes an input method's text as any field does,
+    /// but copy and cut give the clipboard nothing, a selection goes on no
+    /// primary selection, and the word keys and a double click reach the
+    /// ends of the text, since a word's end would tell where a space
+    /// stands. A tool that reads the window finds a password input, named
+    /// by the placeholder, with the bullets inside it. The bytes an edit
+    /// takes out of `text` are zeroed, as `edit.Field.insertSecret` says;
+    /// the author zeroes `text` before it frees it.
+    is_secret: bool = false,
 };
+
+/// What a field that hides its text shows for each grapheme cluster:
+/// U+2022 BULLET, which WebKit draws for `-webkit-text-security: disc`.
+pub const secret_mask = "\u{2022}";
 
 /// What `Ui.textArea` takes beside the area's id and model: what `Options`
 /// has, and how high the area is.
@@ -433,9 +463,16 @@ const Shape = struct {
     }
 };
 
-/// What happened to a field in the pass that declared it. Every field is
-/// false when the body runs to render.
+/// What happened to a field in the pass that declared it, and the
+/// element that takes its focus. Every field but `node` is false or null
+/// when the body runs to render.
 pub const Result = struct {
+    /// The field's box, the element that takes the keyboard's focus, in
+    /// either pass. `Ui.focus` gives the field the focus with it in an
+    /// event pass, as on a key or in the pass that `Ui.runNextFrame` gives
+    /// a field that has just appeared, and `Ui.isFocused`, `Ui.tabIndex`
+    /// and `Ui.describe` take it as they take any element.
+    node: Tape.Node = .root,
     /// The text changed.
     changed: bool = false,
     /// Enter was pressed while the field had the focus.
@@ -485,9 +522,16 @@ pub const State = struct {
     blink: Blink,
     /// The text is empty and the placeholder shows.
     is_placeholder: bool,
+    /// The field hides its text, so that its offsets count bullets, one
+    /// for each grapheme cluster of the author's text (`Options.is_secret`).
+    is_secret: bool = false,
     /// What the selection paints by the field's `Look`, which a sheet's
     /// `::selection` stands over in `selection_color`.
     look_selection_color: Color = .transparent,
+    /// The color a sheet gives the field's text, where it is not the
+    /// look's, which the caret and a composition's underline then take, as
+    /// CSS's `caret-color: auto` is `currentcolor` (`followSheet`).
+    sheet_color: ?Color = null,
     /// Whether the field had the focus when its body last ran, and whether
     /// the user has left it since or submitted it: HTML's user validity,
     /// which `:user-valid` and `:user-invalid` read. Only a field that is
@@ -515,14 +559,13 @@ pub const State = struct {
     /// field of one line, which carries none of it.
     lines: ?*Area = null,
 
-    /// The offset in the author's text of `offset` in the text the field
-    /// shows. An offset inside a composition stands where the composition
-    /// does.
-    fn authorOffset(state: *const State, offset: usize) usize {
+    /// The offset in the author's text, `bytes`, of `offset` in the text
+    /// the field shows. An offset inside a composition stands where the
+    /// composition does.
+    fn authorOffset(state: *const State, bytes: []const u8, offset: usize) usize {
         const composed = state.composed;
-        if (offset <= composed.start) return offset;
-        if (offset < composed.end) return composed.start;
-        return offset - composed.len();
+        const shown = if (offset <= composed.start) offset else if (offset < composed.end) composed.start else offset - composed.len();
+        return if (state.is_secret) secret.authorOffset(bytes, shown) else shown;
     }
 
     /// Whether a part of the author's text is selected, and not of what an
@@ -621,33 +664,36 @@ pub fn declareArea(ui: *Ui, id: Tape.Id, model: *Model, options: AreaOptions) Re
 
 fn declareWith(ui: *Ui, id: Tape.Id, model: *Model, options: Options, shape: ?Shape) Result {
     const look = options.look;
-    const box = ui.open(.{
-        .id = id,
-        .classes = options.classes,
-        .direction = .row,
-        .width = options.width,
-        .padding = look.padding,
-        .background = look.background,
-        .border = .{ .widths = .all(look.border_width), .color = look.border },
-        .radius = .all(look.radius),
-        .focus = .{ .border_color = look.focus_border },
-        .clickable = true,
-        .draggable = true,
-        .cursor = .text,
-        .focusable = true,
-        .key_context = if (shape != null) area_context else context,
-    });
+    const is_plain = !sheet_look.offer(ui);
+    var box_style: style.Box = if (is_plain) plainBox(look) else ownBox(look);
+    box_style.id = id;
+    if (!is_plain) box_style.tag = if (shape != null) tags.textarea else tags.input;
+    box_style.classes = options.classes;
+    box_style.direction = .row;
+    box_style.width = options.width;
+    box_style.clickable = true;
+    box_style.draggable = true;
+    box_style.cursor = .text;
+    box_style.focusable = true;
+    box_style.key_context = if (shape != null) area_context else context;
+    const box = ui.open(box_style);
     defer ui.close(box);
-    if (ui.err != null) return .{};
+    if (ui.err != null) return .{ .node = box };
+    // Under a sheet the text takes what the box hands down: the sheet's
+    // look, the program's rules over it, and over both what the field's
+    // `Look` sets apart from zui's own.
+    if (!is_plain) if (ownText(look)) |own| ui.styleText(own);
     // A tool reads the area as a text input and its text as the label
     // inside it. `accessibility.Description` has no caret, no selection and
     // no word for several lines, so the area says none of them.
     if (shape) |area| ui.describe(box, .{ .role = .text_input, .name = area.name });
-    const result: Result = if (ui.mode == .event) react(ui, box, model, options, shape != null) else .{};
+    if (options.is_secret) secret.describe(ui, box, options);
+    var result: Result = if (ui.mode == .event) react(ui, box, model, options, shape != null) else .{};
+    result.node = box;
 
     const bytes = options.text.items;
     const composing = ui.preedit(box);
-    const shown: Shown = .of(model.*, bytes, composing);
+    const shown: Shown = if (options.is_secret) secret.shownOf(model.*, bytes, composing) else .of(model.*, bytes, composing);
     const is_placeholder = bytes.len == 0 and composing == null;
     const validity = validityOf(ui, box, options, result, is_placeholder);
     // An area's rows scroll in the box that clips them, which a wheel moves
@@ -664,7 +710,8 @@ fn declareWith(ui: *Ui, id: Tape.Id, model: *Model, options: Options, shape: ?Sh
     const selected: Model.Range = if (is_placeholder) .{ .start = 0, .end = 0 } else shown.selected;
     const kept = ui.core.text_fields.states.getPtr(ui.nodes.items(.key)[@backingInt(box)]);
     const is_rtl = if (kept) |state| state.is_rtl else false;
-    const slots = if (shape != null) areaSelectionSlots(is_rtl, bytes, composing, selected) else selectionSlots(is_rtl, bytes, composing, selected);
+    // Bullets never change the direction of a line.
+    const slots = if (shape != null) areaSelectionSlots(is_rtl, bytes, composing, selected) else if (options.is_secret) selectionSlots(is_rtl, "", null, selected) else selectionSlots(is_rtl, bytes, composing, selected);
     const selection: u32 = @intCast(ui.nodes.len);
     for (0..slots) |_| ui.close(ui.open(.{
         .width = .{ .fixed = 0 },
@@ -674,20 +721,25 @@ fn declareWith(ui: *Ui, id: Tape.Id, model: *Model, options: Options, shape: ?Sh
     const text_node: u32 = @intCast(ui.nodes.len);
     // A field shows its text on one row, which scrolls sideways, and an
     // area on as many rows as its width cuts it into.
+    const font: ?text.Font = if (is_plain) look.font else null;
+    const size: ?f32 = if (is_plain) look.size else null;
+    const color: ?Color = if (is_placeholder) look.placeholder else if (is_plain) look.color else null;
     const text_look: style.Text = if (shape) |rows| .{
-        .font = look.font,
-        .size = look.size,
+        .font = font,
+        .size = size,
         .line_height = rows.line_height,
-        .color = if (is_placeholder) look.placeholder else look.color,
+        .color = color,
         .wrap = .words,
         .width = .fill,
     } else .{
-        .font = look.font,
-        .size = look.size,
-        .color = if (is_placeholder) look.placeholder else look.color,
+        .font = font,
+        .size = size,
+        .color = color,
         .wrap = .none,
     };
-    if (composing) |preedit| {
+    if (options.is_secret and !is_placeholder) {
+        ui.print("{f}", .{secret.Mask.of(bytes, composing)}, text_look);
+    } else if (composing) |preedit| {
         const at = shown.composed.start;
         ui.print("{s}{s}{s}", .{ bytes[0..at], preedit.text, bytes[at..] }, text_look);
     } else {
@@ -727,11 +779,73 @@ fn declareWith(ui: *Ui, id: Tape.Id, model: *Model, options: Options, shape: ?Sh
         .text_color = look.color,
         .blink = look.blink,
         .is_placeholder = is_placeholder,
+        .is_secret = options.is_secret,
         .look_selection_color = look.selection,
         .had_focus = validity.had_focus,
         .is_interacted = validity.is_interacted,
     });
     return result;
+}
+
+/// zui's own look of a field and an area, `Look{}` as rules of the user
+/// agent origin, which a window with a sheet takes under every rule of the
+/// program's (`css.Look`). A field is an `input` and an area a `textarea`,
+/// as in HTML, so that a sheet styles them as a page styles its own, and
+/// its `color`, `font-size`, `font-family` and `font-weight` reach the
+/// text. Without a sheet the field declares the same from the fields of
+/// its `Look`, and a test holds the two to the same pixels.
+pub const sheet_look: SheetLook = .{ .css =
+    \\input, textarea { padding: 6px 8px; border: 1px solid #a1a1aa; border-radius: 4px; background-color: #ffffff; color: #18181b; font-family: sans-serif; font-size: 14px; font-weight: normal; font-style: normal }
+    \\input:focus, textarea:focus { border-color: #2563eb }
+};
+
+/// The element types of a field and an area, which a field declares only
+/// under a sheet, where selectors read them.
+const tags = struct {
+    const input: Tape.Tag = .named("input");
+    const textarea: Tape.Tag = .named("textarea");
+};
+
+/// The box of a field in a window with no sheet: every field of `look`.
+fn plainBox(look: Look) style.Box {
+    return .{
+        .padding = look.padding,
+        .background = look.background,
+        .border = .{ .widths = .all(look.border_width), .color = look.border },
+        .radius = .all(look.radius),
+        .focus = .{ .border_color = look.focus_border },
+    };
+}
+
+/// The box of a field under a sheet: the fields of `look` that differ from
+/// `Look{}`, whose values `sheet_look` gives every field. They are the
+/// field's own, and rank over every normal rule of the program's sheet, as
+/// an element's fields do; a `Look` that keeps zui's own value of one
+/// leaves it to the sheet, since an element cannot set a field to its
+/// default over a sheet's rule (`css/cascade/Styles.zig`).
+fn ownBox(look: Look) style.Box {
+    const plain: Look = .{};
+    var box: style.Box = .{};
+    if (!std.meta.eql(look.padding, plain.padding)) box.padding = look.padding;
+    if (!std.meta.eql(look.background, plain.background)) box.background = look.background;
+    if (look.border_width != plain.border_width) box.border.widths = .all(look.border_width);
+    if (!std.meta.eql(look.border, plain.border)) box.border.color = look.border;
+    if (look.radius != plain.radius) box.radius = .all(look.radius);
+    if (!std.meta.eql(look.focus_border, plain.focus_border)) box.focus = .{ .border_color = look.focus_border };
+    return box;
+}
+
+/// What the text of a field under a sheet takes from `look` as the box's
+/// own, over every normal rule of the sheet, as `ownBox` says: the font,
+/// the size and the color that differ from `Look{}`'s. Null when none does,
+/// and the box then hands down what the sheet gives it.
+fn ownText(look: Look) ?style.Inherited {
+    const plain: Look = .{};
+    var own: style.Inherited = .{};
+    if (!std.meta.eql(look.font, plain.font)) own.font = look.font;
+    if (look.size != plain.size) own.size = look.size;
+    if (!std.meta.eql(look.color, plain.color)) own.color = look.color;
+    return if (std.meta.eql(own, style.Inherited{})) null else own;
 }
 
 /// What a field knows of its validity in this pass, and the states it
@@ -795,6 +909,96 @@ const Shown = struct {
             .caret = end,
             .selected = .{ .start = @min(begin, end), .end = @max(begin, end) },
             .composed = .{ .start = at, .end = at + len },
+        };
+    }
+};
+
+/// What a field that hides its text does that another does not, out of
+/// line, so that a field that shows its text runs none of it
+/// (`Options.is_secret`). Its offsets count the bullets the field shows,
+/// `secret_mask.len` bytes for each grapheme cluster of the author's text
+/// and of what an input method composes, and each maps to the author's
+/// text by counting clusters.
+const secret = struct {
+    /// Tells a tool that reads the window that `box` is a password input,
+    /// named by the placeholder.
+    noinline fn describe(ui: *Ui, box: Ui.Node, options: Options) void {
+        ui.describe(box, .{ .role = .password_input, .name = if (options.placeholder.len != 0) options.placeholder else null });
+    }
+
+    /// `Shown.of` for the bullets that stand for `bytes` and for what an
+    /// input method composes in them.
+    noinline fn shownOf(model: Model, bytes: []const u8, composing: ?input.Preedit) Shown {
+        const selected = model.selection(bytes);
+        // Prefixes, since where a cluster ends can hang on what comes
+        // before it, as between flags.
+        const start = maskedLength(bytes[0..selected.start]);
+        const end = maskedLength(bytes[0..selected.end]);
+        const at = if (model.caret >= model.anchor) end else start;
+        const preedit = composing orelse return .{ .caret = at, .selected = .{ .start = start, .end = end }, .composed = .{ .start = at, .end = at } };
+        const len = maskedLength(preedit.text);
+        const span = preedit.cursor orelse return .{
+            .caret = at + len,
+            .selected = .{ .start = at + len, .end = at + len },
+            .composed = .{ .start = at, .end = at + len },
+            .hides_caret = true,
+        };
+        const begin = at + maskedLength(preedit.text[0..@min(span.begin, preedit.text.len)]);
+        const finish = at + maskedLength(preedit.text[0..@min(span.end, preedit.text.len)]);
+        return .{
+            .caret = finish,
+            .selected = .{ .start = @min(begin, finish), .end = @max(begin, finish) },
+            .composed = .{ .start = at, .end = at + len },
+        };
+    }
+
+    /// Where in `bytes` the cluster that the bullet at `offset` of the
+    /// mask stands for starts, or the end of `bytes` past the last bullet.
+    noinline fn authorOffset(bytes: []const u8, offset: usize) usize {
+        var left = offset / secret_mask.len;
+        var at: usize = 0;
+        while (left > 0 and at < bytes.len) : (left -= 1) at = grapheme.nextBoundary(bytes, at);
+        return at;
+    }
+
+    /// How long the bullets for `bytes` are, in bytes.
+    fn maskedLength(bytes: []const u8) usize {
+        return secret_mask.len * clusterCount(bytes);
+    }
+
+    fn clusterCount(bytes: []const u8) usize {
+        var count: usize = 0;
+        var at: usize = 0;
+        while (at < bytes.len) : (count += 1) at = grapheme.nextBoundary(bytes, at);
+        return count;
+    }
+
+    /// The bullets that stand for a text and for what an input method
+    /// composes in it, which `{f}` writes, as `std.zig.FormatId` writes an
+    /// identifier (std/zig.zig).
+    const Mask = struct {
+        count: usize,
+
+        fn of(bytes: []const u8, composing: ?input.Preedit) Mask {
+            const composed = if (composing) |preedit| clusterCount(preedit.text) else 0;
+            return .{ .count = clusterCount(bytes) + composed };
+        }
+
+        pub fn format(mask: Mask, writer: *Io.Writer) Io.Writer.Error!void {
+            return writer.splatBytesAll(secret_mask, mask.count);
+        }
+    };
+
+    /// The motion a field makes for `motion`. One that hides its text goes
+    /// to the ends of the line for the word motions, as GTK's `GtkText`
+    /// does with its `visibility` off, since a word's end would tell where
+    /// a space stands.
+    fn motionOf(is_secret: bool, motion: Model.Motion) Model.Motion {
+        if (!is_secret) return motion;
+        return switch (motion) {
+            .word_backward => .line_start,
+            .word_forward => .line_end,
+            else => motion,
         };
     }
 };
@@ -927,11 +1131,11 @@ fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options, is_area: bool) 
                     return .{};
                 }
                 clickAt(core, key, state, model, bytes, click);
-                copyPrimary(ui, model, bytes);
+                copyPrimary(ui, model, options);
             }
             if (ui.dragged(box)) |drag| {
                 dragAt(core, key, state, model, bytes, drag);
-                if (drag.phase == .end or drag.phase == .cancel) copyPrimary(ui, model, bytes);
+                if (drag.phase == .end or drag.phase == .cancel) copyPrimary(ui, model, options);
             }
         },
         .action => |action| {
@@ -954,12 +1158,12 @@ fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options, is_area: bool) 
                 else
                     false;
                 if (is_moved or moveVisually(state, model, options.text.items, action)) {
-                    if (!std.meta.eql(before, model.selection(options.text.items))) copyPrimary(ui, model, options.text.items);
+                    if (!std.meta.eql(before, model.selection(options.text.items))) copyPrimary(ui, model, options);
                     return .{};
                 }
             }
             const result = run(ui, model, options, action, lines);
-            if (!std.meta.eql(before, model.selection(options.text.items))) copyPrimary(ui, model, options.text.items);
+            if (!std.meta.eql(before, model.selection(options.text.items))) copyPrimary(ui, model, options);
             return result;
         },
         else => {},
@@ -1022,7 +1226,7 @@ fn moveByRow(state: *const State, area: *Area, model: *Model, bytes: []const u8,
 /// Moves the caret to the place `to` of the text the field of `state` shows, and
 /// in an area, to the row of that place.
 fn moveToPlace(state: *const State, model: *Model, bytes: []const u8, to: Rows.Place, mode: Model.Mode) void {
-    model.moveTo(bytes, state.authorOffset(to.offset), mode);
+    model.moveTo(bytes, state.authorOffset(bytes, to.offset), mode);
     if (state.lines) |area| area.is_upstream = to.affinity == .upstream;
 }
 
@@ -1080,14 +1284,14 @@ pub fn showFocus(core: *Core, key: Tape.Key) void {
 /// since this reads the cascade each time the field shows its focus.
 fn colorsOf(core: *const Core, state: *const State) struct { caret: Color, selection: Color } {
     const styles = core.styles orelse return .{ .caret = state.caret_color, .selection = state.selection_color };
-    const sheet = styles.controlColorsOf(core, state.view, state.box, state.text_color);
+    const sheet = styles.controlColorsOf(core, state.view, state.box, state.sheet_color orelse state.text_color);
     const selection: Color = if (sheet.accent) |accent| .{
         .r = accent.r,
         .g = accent.g,
         .b = accent.b,
         .a = @intCast(@as(u16, accent.a) * selection_alpha / 255),
     } else state.selection_color;
-    return .{ .caret = sheet.caret orelse state.caret_color, .selection = selection };
+    return .{ .caret = sheet.caret orelse state.sheet_color orelse state.caret_color, .selection = selection };
 }
 
 /// The alpha of a selection in a sheet's `accent-color`, 30%, at which the
@@ -1162,9 +1366,11 @@ fn placeCaret(core: *Core, state: *const State) void {
     reported.placed = .{ .x = (origin.x + shown.x) - moved.x, .y = (origin.y + shown.y) - moved.y, .w = shown.w, .h = shown.h };
 }
 
-/// Puts what is selected on the primary selection, when anything is.
-fn copyPrimary(ui: *Ui, model: *const Model, bytes: []const u8) void {
-    const selected = model.selected(bytes);
+/// Puts what is selected on the primary selection, when anything is and
+/// the field shows its text.
+fn copyPrimary(ui: *Ui, model: *const Model, options: Options) void {
+    if (options.is_secret) return;
+    const selected = model.selected(options.text.items);
     if (selected.len != 0) ui.copy(.primary, selected);
 }
 
@@ -1175,20 +1381,26 @@ fn run(ui: *Ui, model: *Model, options: Options, action: input.Action, lines: Li
     inline for (@typeInfo(Model.Motion).@"enum".field_names) |name| {
         const motion = @field(Model.Motion, name);
         if (action == actions.move(motion)) {
-            model.move(list.items, motion, .collapse);
+            model.move(list.items, secret.motionOf(options.is_secret, motion), .collapse);
             return .{};
         }
         if (action == actions.select(motion)) {
-            model.move(list.items, motion, .extend);
+            model.move(list.items, secret.motionOf(options.is_secret, motion), .extend);
             return .{};
         }
-        if (action == actions.delete(motion)) return .{ .changed = model.delete(list, motion) };
+        if (action == actions.delete(motion)) {
+            if (options.is_secret) return .{ .changed = model.deleteSecret(list, secret.motionOf(true, motion)) };
+            return .{ .changed = model.delete(list, motion) };
+        }
     }
     switch (action) {
         actions.select_all => model.selectAll(list.items),
         actions.submit => return .{ .submitted = true },
         actions.break_line => if (lines == .kept) return .{ .changed = insert(ui, model, options, "\n") },
         input.actions.copy, input.actions.cut => {
+            // A field that hides its text gives none of it away, and a cut
+            // keeps what it would have taken.
+            if (options.is_secret) return .{};
             const selected = model.selected(list.items);
             if (selected.len == 0) return .{};
             ui.copy(.clipboard, selected);
@@ -1215,10 +1427,10 @@ fn run(ui: *Ui, model: *Model, options: Options, action: input.Action, lines: Li
 fn moveVisually(state: *const State, model: *Model, bytes: []const u8, action: input.Action) bool {
     if (state.is_rtl) {
         inline for (.{ .word_backward, .word_forward }) |motion| {
-            if (action == actions.move(motion)) return moveFlipped(model, bytes, motion, .collapse);
+            if (action == actions.move(motion)) return moveFlipped(state, model, bytes, motion, .collapse);
         }
         inline for (.{ .backward, .forward, .word_backward, .word_forward }) |motion| {
-            if (action == actions.select(motion)) return moveFlipped(model, bytes, motion, .extend);
+            if (action == actions.select(motion)) return moveFlipped(state, model, bytes, motion, .extend);
         }
     }
     const side: caret.Side = if (action == actions.move(.backward))
@@ -1245,13 +1457,13 @@ fn moveVisually(state: *const State, model: *Model, bytes: []const u8, action: i
         if (state.lines != null) model.move(bytes, if (toward_end) .forward else .backward, .collapse);
         return true;
     };
-    model.moveTo(bytes, state.authorOffset(target), .collapse);
+    model.moveTo(bytes, state.authorOffset(bytes, target), .collapse);
     return true;
 }
 
 /// Moves the model by the motion that goes the other way through the text
 /// from `motion`, as an arrow key does in a field that reads right to left.
-fn moveFlipped(model: *Model, bytes: []const u8, motion: Model.Motion, mode: Model.Mode) bool {
+fn moveFlipped(state: *const State, model: *Model, bytes: []const u8, motion: Model.Motion, mode: Model.Mode) bool {
     const flipped: Model.Motion = switch (motion) {
         .backward => .forward,
         .forward => .backward,
@@ -1259,7 +1471,7 @@ fn moveFlipped(model: *Model, bytes: []const u8, motion: Model.Motion, mode: Mod
         .word_forward => .word_backward,
         else => motion,
     };
-    model.move(bytes, flipped, mode);
+    model.move(bytes, secret.motionOf(state.is_secret, flipped), mode);
     return true;
 }
 
@@ -1267,7 +1479,8 @@ fn moveFlipped(model: *Model, bytes: []const u8, motion: Model.Motion, mode: Mod
 /// changed. A failure to grow the text fails the frame.
 fn insert(ui: *Ui, model: *Model, options: Options, bytes: []const u8) bool {
     const replaced = model.selection(options.text.items).len();
-    model.insert(options.gpa, options.text, bytes) catch |err| {
+    const inserted = if (options.is_secret) model.insertSecret(options.gpa, options.text, bytes) else model.insert(options.gpa, options.text, bytes);
+    inserted catch |err| {
         if (ui.err == null) ui.err = err;
         return false;
     };
@@ -1334,15 +1547,17 @@ fn isShown(code_point: u21) bool {
 /// breaks, on however many rows it is drawn.
 fn clickAt(core: *const Core, key: Tape.Key, state: *const State, model: *Model, bytes: []const u8, click: Pointer.Click) void {
     if (click.button != .left) return;
+    // A field that hides its text has no word to select.
+    if (state.is_secret and click.count >= 2) return model.selectAll(bytes);
     switch (click.count) {
         0, 1 => moveToPlace(state, model, bytes, placeUnder(core, key, state, click.position) orelse return, .collapse),
         2 => {
-            const range = wordAround(bytes, state.authorOffset(clusterUnder(core, key, state, click.position) orelse return));
+            const range = wordAround(bytes, state.authorOffset(bytes, clusterUnder(core, key, state, click.position) orelse return));
             model.moveTo(bytes, range.start, .collapse);
             model.moveTo(bytes, range.end, .extend);
         },
         else => {
-            model.moveTo(bytes, state.authorOffset(clusterUnder(core, key, state, click.position) orelse return), .collapse);
+            model.moveTo(bytes, state.authorOffset(bytes, clusterUnder(core, key, state, click.position) orelse return), .collapse);
             model.move(bytes, .line_start, .collapse);
             model.move(bytes, .line_end, .extend);
         },
@@ -1863,9 +2078,18 @@ fn nextMandatory(breaks: []const wrap.Break, from: usize) usize {
 /// `::placeholder` sets, and its selection the one `::selection` sets
 /// behind it, over what its `Look` says, as a page's sheet stands over a
 /// browser's own look of a field. The color of selected text stays the
-/// text's, since a text paints in one color.
+/// text's, since a text paints in one color. The caret and the underline
+/// of a composition take the color the sheet gives the text, where it is
+/// not the look's.
 fn followSheet(core: *Core, styles: *Styles, tape: *Tape, payload: u32, state: *State) Allocator.Error!void {
     const element: tree.Element = .{ .view = state.view, .node = state.box };
+    if (styles.groupAt(state.view, state.box)) |group| {
+        const color = core.groups.get(group).color;
+        state.sheet_color = if (std.meta.eql(color, state.text_color)) null else color;
+        if (state.sheet_color) |ink| if (state.composed.len() != 0) {
+            tape.nodes.items(.paint)[state.underline].background = ink;
+        };
+    }
     if (state.is_placeholder) {
         const placeholder = try pseudo_cascade.fieldLookOf(styles, core, element, .placeholder);
         if (placeholder.color) |color| tape.texts.items[payload].color = color;
@@ -1933,6 +2157,11 @@ const Log = struct {
     picture_format: ?desktop.Content = null,
     picture: std.ArrayList(u8) = .empty,
     files: std.ArrayList(u8) = .empty,
+    /// Whether the field of `Form` hides its text, the classes a sheet
+    /// styles it by, and its look.
+    is_secret: bool = false,
+    classes: []const Tape.Class = &.{},
+    look: Look = .{},
 
     fn deinit(log: *Log) void {
         log.text.deinit(log.gpa);
@@ -1958,6 +2187,9 @@ const Form = struct {
             .gpa = log.gpa,
             .placeholder = "Your name",
             .width = .{ .fixed = 200 },
+            .is_secret = log.is_secret,
+            .classes = log.classes,
+            .look = log.look,
         });
         if (result.changed) log.changes += 1;
         if (result.submitted) log.submits += 1;
@@ -2980,6 +3212,276 @@ test "a warm frame with a focused field allocates nothing" {
     }
 }
 
+/// The bullets that stand for `count` grapheme clusters.
+fn bullets(comptime count: usize) []const u8 {
+    const shown = comptime made: {
+        var shown: [count * secret_mask.len]u8 = undefined;
+        for (0..count) |i| @memcpy(shown[i * secret_mask.len ..][0..secret_mask.len], secret_mask);
+        break :made shown;
+    };
+    return &shown;
+}
+
+test "a secret field shows a bullet for each character, and its caret and selection stand on them" {
+    var log: Log = .{ .gpa = testing.allocator, .is_secret = true };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    // The placeholder shows as it is.
+    try window.expectText("Your name");
+
+    try window.click(name_field);
+    // An e with an acute accent of its own is one character of two code
+    // points, and one bullet.
+    try window.typeText("pe\u{301}ss");
+    try testing.expectEqualStrings("pe\u{301}ss", log.text.items);
+    try window.expectText(bullets(4));
+    try window.expectNoText("pe\u{301}ss");
+    try testing.expectEqual(text_x + (4 * 7), (try Marks.of(window)).caret.?.x);
+
+    // The caret moves a bullet at a time, and a click finds the bullet's
+    // place in the author's text.
+    try window.key("left");
+    try testing.expectEqual(5, log.model.caret);
+    try testing.expectEqual(text_x + (3 * 7), (try Marks.of(window)).caret.?.x);
+    try harness.advance(.fromSeconds(1));
+    try window.clickAt(name_field, alongText(2 * 7));
+    try testing.expectEqual("pe\u{301}".len, log.model.caret);
+    try window.key("shift+end");
+    const selected = (try quadOf(window, (Look{}).selection)).?;
+    try testing.expectEqual(text_x + (2 * 7), selected.x);
+    try testing.expectEqual(2 * 7, selected.w);
+
+    // Typing replaces the selection, and what an input method composes
+    // shows as bullets at the caret, underlined.
+    try window.typeText("t");
+    try testing.expectEqualStrings("pe\u{301}t", log.text.items);
+    try window.act(&.{.{ .preedit = .{ .text = "xyz", .cursor = .{ .begin = 3, .end = 3 } } }});
+    try window.expectText(bullets(6));
+    try window.expectNoText("pe\u{301}txyz");
+    const marks: Marks = try .of(window);
+    try testing.expectEqual(text_x + (3 * 7), marks.underline.?.x);
+    try testing.expectEqual(3 * 7, marks.underline.?.w);
+    try testing.expectEqual(text_x + (6 * 7), marks.caret.?.x);
+    try window.act(&.{.{ .commit = "xyz" }});
+    try testing.expectEqualStrings("pe\u{301}txyz", log.text.items);
+    try window.expectText(bullets(6));
+}
+
+test "copy and cut of a secret field leave the clipboard as it was, and a paste goes in" {
+    var log: Log = .{ .gpa = testing.allocator, .is_secret = true };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("correct horse");
+    // The word keys go to the ends, since a word's end would tell where
+    // the space stands.
+    try window.key("ctrl+left");
+    try testing.expectEqual(0, log.model.caret);
+    try window.key("ctrl+shift+right");
+    try testing.expectEqual(13, log.model.caret);
+    try testing.expectEqual(null, window.takeCopy(.primary));
+    try window.key("ctrl+c");
+    try window.key("ctrl+insert");
+    try testing.expectEqual(null, window.takeCopy(.clipboard));
+    try window.key("ctrl+x");
+    try window.key("shift+delete");
+    try testing.expectEqual(null, window.takeCopy(.clipboard));
+    try testing.expectEqualStrings("correct horse", log.text.items);
+
+    // A double click selects it all, and gives the primary selection none.
+    try window.key("home");
+    try harness.advance(.fromSeconds(1));
+    try window.clickAt(name_field, alongText(3 * 7));
+    try window.clickAt(name_field, alongText(3 * 7));
+    try testing.expectEqual(Model.Range{ .start = 0, .end = 13 }, log.model.selection(log.text.items));
+    try testing.expectEqual(null, window.takeCopy(.primary));
+
+    // A paste replaces the selection, and the word keys delete to the ends.
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "battery staple");
+    try testing.expectEqualStrings("battery staple", log.text.items);
+    try window.expectText(bullets(14));
+    try window.key("left");
+    try window.key("ctrl+backspace");
+    try testing.expectEqualStrings("e", log.text.items);
+}
+
+test "a tool that reads the window finds a secret field as a password input, and not its text" {
+    var log: Log = .{ .gpa = testing.allocator, .is_secret = true };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    try window.enableAccessibility();
+    const field: Harness.Accessible = .{ .role = .password_input, .name = "Your name" };
+    _ = try window.findAccessible(field);
+    try window.invoke(field, .focus);
+    try window.typeText("hunter2");
+    _ = try window.findAccessible(field);
+    _ = try window.findAccessible(.{ .role = .label, .name = bullets(7) });
+    try testing.expectError(error.TargetNotFound, window.findAccessible(.{ .role = .label, .name = "hunter2" }));
+    // No text of any view holds the secret, so neither the window's own
+    // selection nor its glyphs can.
+    for (window.window.core.views.items(.tape)) |*tape| {
+        try testing.expectEqual(null, std.mem.find(u8, tape.bytes.items, "hunter"));
+    }
+}
+
+test "the bytes a secret field lets go are zeroed" {
+    var log: Log = .{ .gpa = testing.allocator, .is_secret = true };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("hunter2");
+    try window.key("backspace");
+    try window.key("backspace");
+    try testing.expectEqualStrings("hunte", log.text.items);
+    try testing.expect(std.mem.allEqual(u8, log.text.allocatedSlice()[5..7], 0));
+    try window.key("ctrl+a");
+    try window.typeText("x");
+    try testing.expectEqualStrings("x", log.text.items);
+    try testing.expect(std.mem.allEqual(u8, log.text.allocatedSlice()[1..7], 0));
+}
+
+test "a warm frame with a focused secret field allocates nothing" {
+    var log: Log = .{ .gpa = testing.allocator, .is_secret = true };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("warm");
+    try window.key("shift+left");
+    for (0..3) |_| {
+        window.window.invalidate();
+        try window.settle();
+        try testing.expectEqual(1, window.lastFrame().frames);
+        try testing.expectEqual(0, window.lastFrame().allocations);
+    }
+}
+
+/// What the views of the test of focusing a field share with the test.
+const FocusLog = struct {
+    gpa: Allocator,
+    filter: std.ArrayList(u8) = .empty,
+    filter_model: Model = .{},
+    draft: std.ArrayList(u8) = .empty,
+    draft_model: Model = .{},
+    is_room_open: bool = false,
+    /// The field a view is to give the focus, as the client's state says.
+    wants: enum { none, filter, composer } = .none,
+
+    fn deinit(log: *FocusLog) void {
+        log.filter.deinit(log.gpa);
+        log.draft.deinit(log.gpa);
+    }
+};
+
+const find_room: input.Action = .named("test.find_room");
+const focus_keymap = chat_keymap ++ input.keymap(.{.{ "ctrl+k", find_room }});
+
+/// A window made as the Matrix client is: its root takes Ctrl+K and a
+/// click that opens a room, a list view holds a filter field, and a room
+/// view, which mounts when the room opens, holds a composer. The root says
+/// which field wants the focus, and that field's view gives it the focus in
+/// the event pass of the frame after, by the field's node.
+const Rooms = struct {
+    pub const Props = struct { log: *FocusLog };
+
+    pub fn render(_: *Rooms, ui: *Ui, props: Props) !void {
+        const log = props.log;
+        if (ui.wasAction(find_room)) log.wants = .filter;
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10), .gap = 4 });
+        defer ui.close(page);
+        const open_room = ui.open(.{ .id = .named("open-room"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .clickable = true, .focusable = true });
+        ui.close(open_room);
+        if (ui.wasClicked(open_room)) {
+            log.is_room_open = true;
+            log.wants = .composer;
+        }
+        _ = ui.mount(List, .{ .log = log, .wants_focus = log.wants == .filter }, .{ .id = .named("list") });
+        if (log.is_room_open) _ = ui.mount(Room, .{ .log = log, .wants_focus = log.wants == .composer }, .{ .id = .named("room") });
+    }
+
+    const List = struct {
+        pub const Props = struct { log: *FocusLog, wants_focus: bool };
+
+        pub fn render(_: *List, ui: *Ui, props: List.Props) !void {
+            const log = props.log;
+            // The field is not the view's root, which a node that named
+            // the wrong element would hit.
+            const column = ui.open(.{});
+            defer ui.close(column);
+            ui.write("Rooms", .{});
+            const result = ui.textField(.named("filter"), &log.filter_model, .{ .text = &log.filter, .gpa = log.gpa, .width = .{ .fixed = 200 } });
+            if (log.wants == .filter) ui.runNextFrame(.named("focus"));
+            if (ui.isDue(.named("focus"))) {
+                ui.focus(result.node);
+                log.wants = .none;
+            }
+        }
+    };
+
+    const Room = struct {
+        pub const Props = struct { log: *FocusLog, wants_focus: bool };
+
+        pub fn render(_: *Room, ui: *Ui, props: Room.Props) !void {
+            const log = props.log;
+            const column = ui.open(.{});
+            defer ui.close(column);
+            ui.write("Room", .{});
+            const result = ui.textArea(.named("composer"), &log.draft_model, .{ .text = &log.draft, .gpa = log.gpa, .width = .{ .fixed = 200 } });
+            if (log.wants == .composer) ui.runNextFrame(.named("focus"));
+            if (ui.isDue(.named("focus"))) {
+                ui.focus(result.node);
+                log.wants = .none;
+            }
+        }
+    };
+};
+
+test "a view gives a field the focus by its node, on a key and as the field first appears" {
+    var log: FocusLog = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &focus_keymap });
+    defer harness.deinit();
+    const window = try harness.openWindow(Rooms, .{ .log = &log }, .{ .size = .{ .w = 400, .h = 300 } });
+    const filter: Harness.Target = .{ .id = .named("filter") };
+    const composer: Harness.Target = .{ .id = .named("composer") };
+
+    // Ctrl+K gives the filter, which was there all along, the focus, in
+    // the frame the platform takes next.
+    try testing.expect(!try window.isFocused(filter));
+    try window.key("ctrl+k");
+    try harness.advance(.zero);
+    try testing.expect(try window.isFocused(filter));
+    try window.typeText("zig");
+    try testing.expectEqualStrings("zig", log.filter.items);
+
+    // A room opens, and its composer takes the focus as it first appears.
+    try window.click(.{ .id = .named("open-room") });
+    try harness.advance(.zero);
+    try testing.expect(try window.isFocused(composer));
+    try window.typeText("hello");
+    try testing.expectEqualStrings("hello", log.draft.items);
+
+    // Ctrl+K takes it back to the filter, and nothing asks for it again.
+    try window.key("ctrl+k");
+    try harness.advance(.zero);
+    try testing.expect(try window.isFocused(filter));
+    try testing.expectEqual(.none, log.wants);
+    try testing.expect(!window.window.hasFrameTimers());
+}
+
 /// A page with a required field that a sheet styles by its class, and a
 /// button to move the focus to.
 const RequiredForm = struct {
@@ -3003,8 +3505,8 @@ const RequiredForm = struct {
 };
 
 const required_sheet =
-    \\.name:user-invalid { background-color: #ffe4e6 !important }
-    \\.name:placeholder-shown:required:invalid { border-color: #a16207 !important }
+    \\.name:user-invalid { background-color: #ffe4e6 }
+    \\.name:placeholder-shown:required:invalid { border-color: #a16207 }
     \\.name::placeholder { color: #15803d }
     \\.name::selection { background-color: #f0abfc }
 ;
@@ -3084,6 +3586,212 @@ test "a sheet's caret-color and accent-color paint the caret and the selection, 
     try testing.expect(try quadOf(window, .{ .r = 0x1c, .g = 0x71, .b = 0xd8, .a = selection_alpha }) != null);
     try window.key("right");
     try testing.expect(try quadOf(window, .rgb(0x00ff00)) != null);
+}
+
+/// The text record of the field `target` names, as the last restyle left
+/// it: its font, size and color.
+fn shapedOf(driver: *const Harness.Driver, target: Harness.Target) !Tape.Text {
+    const core = &driver.window.core;
+    const state = core.text_fields.states.getPtr((try driver.find(target)).key).?;
+    const tape = &core.views.items(.tape)[state.view];
+    return tape.texts.items[tape.nodes.items(.payload)[state.text]];
+}
+
+/// The distance between the first two glyphs drawn in the field, which is
+/// half the font size in the testing text stack.
+fn advanceOf(driver: *const Harness.Driver) !f32 {
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var xs: [2]f32 = undefined;
+    var count: usize = 0;
+    for (records) |record| {
+        if (record.kind != .glyph or count == 2) continue;
+        xs[count] = record.rect.x;
+        count += 1;
+    }
+    try testing.expectEqual(2, count);
+    return xs[1] - xs[0];
+}
+
+test "a sheet's color, size, family and weight on a field's box reach its text and its placeholder" {
+    var log: Log = .{ .gpa = testing.allocator, .classes = &.{.named("field")} };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try harness.openWindow(Form, .{ .log = &log }, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet = ".field { color: #b91c1c; font-size: 20px; font-family: serif; font-weight: 700 }",
+    });
+    const look: Look = .{};
+    // The placeholder takes the size and the font, and keeps its color.
+    var shaped = try shapedOf(window, name_field);
+    try testing.expectEqual(20, shaped.size);
+    try testing.expectEqual(text.Family.serif, shaped.font.family);
+    try testing.expectEqual(text.Font.Weight.bold, shaped.font.weight);
+    try testing.expectEqual(look.placeholder, shaped.color);
+    try testing.expectEqual(10, try advanceOf(window));
+
+    try window.click(name_field);
+    try window.typeText("abc");
+    shaped = try shapedOf(window, name_field);
+    try testing.expectEqual(20, shaped.size);
+    try testing.expectEqual(text.Family.serif, shaped.font.family);
+    try testing.expectEqual(text.Font.Weight.bold, shaped.font.weight);
+    try testing.expectEqual(3, try glyphsIn(window, .rgb(0xb91c1c)));
+    try testing.expectEqual(10, try advanceOf(window));
+    // The caret follows the color and stands after the third glyph.
+    const caret_quad = (try quadOf(window, .rgb(0xb91c1c))).?;
+    try testing.expectEqual(text_x + (3 * 10), caret_quad.x);
+}
+
+test "a sheet's color turns a field's text and its caret light in a dark scheme, with no body run" {
+    var log: Log = .{ .gpa = testing.allocator, .classes = &.{.named("field")} };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try harness.openWindow(Form, .{ .log = &log }, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet =
+        \\:root { color-scheme: light dark }
+        \\.field { color: light-dark(#18181b, #f4f4f5); background-color: light-dark(#ffffff, #27272a) }
+        ,
+    });
+    const look: Look = .{};
+    try window.click(name_field);
+    try window.typeText("abc");
+    // Light, the sheet's color is the look's.
+    try testing.expectEqual(3, try glyphsIn(window, look.color));
+    try testing.expect(try quadOf(window, look.caret) != null);
+
+    // The desktop turns dark: the text and the caret turn light, and the
+    // box takes the sheet's background, with no body run.
+    const runs = log.form_runs;
+    window.window.setDesktopPreferences(.{ .color_scheme = .dark });
+    try window.settle();
+    try testing.expectEqual(runs, log.form_runs);
+    try testing.expectEqual(3, try glyphsIn(window, .rgb(0xf4f4f5)));
+    try testing.expectEqual(0, try glyphsIn(window, look.color));
+    try window.key("left");
+    try testing.expect(try quadOf(window, .rgb(0xf4f4f5)) != null);
+    try testing.expect(try hasRecordIn(window, .rgb(0x27272a)));
+}
+
+test "a field under a sheet that sets none of its text takes its look's color, size and font" {
+    var log: Log = .{ .gpa = testing.allocator, .classes = &.{.named("field")} };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    // The page around the field sets all four, which the field's own
+    // look stands over, as an input's own look stands over a page's.
+    const window = try harness.openWindow(Form, .{ .log = &log }, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet = ":root { color: #b91c1c; font-size: 30px; font-family: serif; font-weight: 700 }",
+    });
+    const look: Look = .{};
+    try window.click(name_field);
+    try window.typeText("abc");
+    const shaped = try shapedOf(window, name_field);
+    try testing.expectEqual(look.size, shaped.size);
+    try testing.expectEqual(look.font, shaped.font);
+    try testing.expectEqual(3, try glyphsIn(window, look.color));
+    try testing.expectEqual(7, try advanceOf(window));
+    try testing.expect(try quadOf(window, look.caret) != null);
+}
+
+/// Fails unless `one` and `other` draw the same records.
+fn expectSameRecords(one: *const Harness.Driver, other: *const Harness.Driver) !void {
+    const drawn = try one.records(testing.allocator);
+    defer testing.allocator.free(drawn);
+    const wanted = try other.records(testing.allocator);
+    defer testing.allocator.free(wanted);
+    try testing.expectEqual(wanted.len, drawn.len);
+    for (wanted, drawn) |record, same| try testing.expectEqual(record, same);
+}
+
+test "a field in a window with no sheet looks as zui's sheet draws it, at rest and with the focus" {
+    var logs: [2]Log = .{ .{ .gpa = testing.allocator }, .{ .gpa = testing.allocator } };
+    defer for (&logs) |*log| log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const plain = try harness.openWindow(Form, .{ .log = &logs[0] }, .{ .size = .{ .w = 400, .h = 300 } });
+    // A sheet that says nothing leaves the field to its look, which it
+    // gives the window as rules.
+    const sheeted = try harness.openWindow(Form, .{ .log = &logs[1] }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = "" });
+    try expectSameRecords(plain, sheeted);
+    for ([_]*Harness.Driver{ plain, sheeted }) |window| {
+        try window.click(name_field);
+        try window.typeText("abc");
+        try window.key("shift+left");
+    }
+    try expectSameRecords(plain, sheeted);
+}
+
+test "a field whose window gets a sheet after its first frame takes it, and its look again when the sheet goes" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try harness.openWindow(Form, .{ .log = &log }, .{ .size = .{ .w = 400, .h = 300 } });
+    try window.click(name_field);
+    try window.typeText("abc");
+    const look: Look = .{};
+    try testing.expectEqual(3, try glyphsIn(window, look.color));
+    // A page's sheet styles a field by its element type, as a page styles
+    // an input.
+    try window.window.setSheet("input { color: #b91c1c; font-size: 20px }", null);
+    try window.window.frame();
+    try window.settle();
+    try testing.expectEqual(3, try glyphsIn(window, .rgb(0xb91c1c)));
+    try testing.expectEqual(10, try advanceOf(window));
+    try window.window.setSheet(null, null);
+    try window.window.frame();
+    try window.settle();
+    try testing.expectEqual(3, try glyphsIn(window, look.color));
+    try testing.expectEqual(7, try advanceOf(window));
+}
+
+test "what a field's own look sets apart from zui's ranks over a sheet's rule, and what it keeps of zui's is the sheet's" {
+    var log: Log = .{
+        .gpa = testing.allocator,
+        .classes = &.{.named("field")},
+        .look = .{ .color = .rgb(0x1d4ed8), .background = .rgb(0xfef9c3) },
+    };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try harness.openWindow(Form, .{ .log = &log }, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet = ".field { color: #b91c1c; background-color: #27272a; border-color: #15803d; font-size: 20px }",
+    });
+    try window.click(name_field);
+    try window.typeText("abc");
+    // The look's color and background are the field's own.
+    try testing.expectEqual(3, try glyphsIn(window, .rgb(0x1d4ed8)));
+    try testing.expect(try hasRecordIn(window, .rgb(0xfef9c3)));
+    try testing.expect(!try hasRecordIn(window, .rgb(0x27272a)));
+    // Its size and border color are zui's, which the sheet's go over,
+    // the focused border's too.
+    try testing.expectEqual(10, try advanceOf(window));
+    try testing.expect(try hasRecordIn(window, .rgb(0x15803d)));
+}
+
+test "a field whose sheet follows its focus with :focus-within shows its caret, its selection and the sheet's border" {
+    var log: Log = .{ .gpa = testing.allocator, .classes = &.{.named("field")} };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    // The box has no look of its own under a sheet, and a rule that
+    // follows the focus by a restyle gives it none.
+    const window = try harness.openWindow(Form, .{ .log = &log }, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet = ".field { color: #e8edf2 } .field:focus-within { border-color: #3584e4 } .field::selection { background-color: #2b4a70 }",
+    });
+    try window.click(name_field);
+    try window.typeText("abc");
+    try testing.expectEqual(text_x + (3 * 7), (try quadOf(window, .rgb(0xe8edf2))).?.x);
+    try testing.expect(try hasRecordIn(window, .rgb(0x3584e4)));
+    try window.key("shift+left");
+    try testing.expectEqual(Rect{ .x = text_x + (2 * 7), .y = 17, .w = 7, .h = 15 }, (try quadOf(window, .rgb(0x2b4a70))).?);
 }
 
 /// The keymap of the tests of an area: a chat's, which sends on Enter.

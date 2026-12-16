@@ -369,7 +369,17 @@ fn listRows(ui: *Ui, node: Node, options: ListOptions, box: style.Box) Tape.List
 /// same two to every run of the body. Returns what happened to the field in
 /// the event this body runs for: typed text goes in at the caret, a click
 /// puts the caret at the boundary nearest the pointer, and the bindings of
-/// `zui.field.keymap` move it, select, delete and submit.
+/// `zui.field.keymap` move it, select, delete and submit. The result's
+/// `node` is the element that takes the field's focus, which `focus` takes
+/// in an event pass: `ui.focus(result.node)`.
+///
+/// With `options.is_secret`, the field hides what it holds, as a password
+/// field does, and gives none of it to the clipboard or to a tool that
+/// reads the window.
+///
+/// Under a sheet the field is an `input`, as an area is a `textarea`, and
+/// the sheet styles it over zui's own look, its text's color, size and
+/// font among the rest, as `zui.field.Look` says.
 ///
 /// zui keeps how far the text is scrolled and where the caret was drawn, by
 /// the field's key, so a field whose place among its siblings changes needs
@@ -383,8 +393,8 @@ pub fn textField(ui: *Ui, id: Tape.Id, model: *edit.Field, options: field.Option
 /// text and the same `model` as `textField` takes. Its text wraps to its
 /// width, and it is as high as its rows, from the least to the most that
 /// `options.rows` names, past which the rows scroll inside it. Returns what
-/// happened to the area in the event this body runs for, as `textField`
-/// does.
+/// happened to the area in the event this body runs for, and the element
+/// that takes its focus, as `textField` does.
 ///
 /// The caret moves by the rows as drawn, with the bindings of
 /// `zui.field.area_keymap`. Those bind no Enter: a window's keymap says

@@ -71,6 +71,9 @@ pub const Role = enum(u8) {
     link,
     image,
     text_input,
+    /// A text input that hides what it holds, as a password field does:
+    /// AccessKit's `PasswordInput`. Its text is the mask it shows.
+    password_input,
     slider,
     progress_bar,
     scroll_area,
