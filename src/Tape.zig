@@ -2100,6 +2100,16 @@ pub fn markTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     tape.transforms = made;
 }
 
+/// Gives a tape one of whose clips rounds its padding edge a list of
+/// transforms, empty or not, and a layout scratch, as `markTable` gives a
+/// table's tape them, so that its next paint follows its stacking contexts
+/// and the hit test takes it out of the walk that every other tape takes,
+/// where a clip is its rectangle alone, at no cost to the others.
+pub fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    try tape.markTable(gpa);
+}
+
 /// Keeps what an element declared of CSS grid, and the allocator that
 /// layout grows its scratch with.
 pub fn appendGrid(tape: *Tape, gpa: Allocator, record: Grid) Allocator.Error!void {

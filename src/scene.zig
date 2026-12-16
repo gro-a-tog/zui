@@ -1624,6 +1624,12 @@ pub const Scene = struct {
     /// What `compose` does past placing runs, which a frame that does none
     /// of it tests once.
     extras: Extras = .{},
+    /// What stopped `openClip` from adding a curve record, which the paint
+    /// that called it returns once its walk ends, as `std.Io.File.Writer`
+    /// keeps `err` for its caller: so the walk's branch that opens a clip
+    /// has no way out of the walk, and costs what it cost before a clip
+    /// had a curve.
+    curve_err: ?Allocator.Error = null,
     /// The curves of the rounded clips that cut what `compose` placed this
     /// frame, each with the one around it, in the order `compose` met them.
     curves: std.ArrayList(Curve) = .empty,
@@ -2339,8 +2345,7 @@ fn paintStacked(
             .own => try paintOwn(scene, gpa, system, frame, tape, out, segments, step.index, step.alpha),
             .open => drawn: {
                 const clip = scratch.clip_of.items[step.index];
-                const rect = openClip(scene, tape, out, clip);
-                try curveRun(scene, gpa, tape, out, clip);
+                const rect = openClip(scene, gpa, tape, out, clip);
                 out.stacking.sources.appendAssumeCapacity(clip);
                 scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len - 1));
                 break :drawn rect;
@@ -2437,6 +2442,7 @@ fn paintStacked(
             high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
         }
     }
+    try takeCurveErr(scene);
     while (open_groups != 0) {
         open_groups -= 1;
         const rect = try closeGroup(scene, gpa, system, tape, out, out_index, &tape.decors.items[groups[open_groups].decor]);
@@ -3045,8 +3051,7 @@ fn paintTape(
                 }
             } else unreachable,
             .open => {
-                const rect = openClip(scene, tape, segment, @intCast(run.start));
-                try curveRun(scene, gpa, tape, segment, @intCast(run.start));
+                const rect = openClip(scene, gpa, tape, segment, @intCast(run.start));
                 low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                 high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
             },
@@ -3072,6 +3077,7 @@ fn paintTape(
         // takes none, since its mask is not faded.
         if (decorated and runs.alpha != 1 and run.kind != .ungroup) fadeRecords(segment.records.items[first..], runs.alpha);
     }
+    try takeCurveErr(scene);
     // The hit test passes over a view whose bounds leave a point out.
     for (tape.targets.items) |target| {
         const rect = rects[target.node];
@@ -4738,8 +4744,11 @@ fn IconRasterizer(comptime Stack: type) type {
 
 /// Opens the run of clip `index` of `tape` in `segment`, right after paint
 /// wrote the clip's element. Measures the element's content, keeps its
-/// offset within it, and returns the rectangle the run is cut by.
-fn openClip(scene: *Scene, tape: *Tape, segment: *Segment, index: u32) Rect {
+/// offset within it, starts the run with the curve record of its element
+/// when its padding edge curves, and returns the rectangle the run is cut
+/// by. When there is no room for the curve record, it keeps the error in
+/// `scene.curve_err`, which `takeCurveErr` returns.
+fn openClip(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, index: u32) Rect {
     const rect = measureClip(scene, tape, index);
     const clip = &tape.clips.items[index];
     const placed = clip.placed(scene.scale);
@@ -4754,22 +4763,35 @@ fn openClip(scene: *Scene, tape: *Tape, segment: *Segment, index: u32) Rect {
         .origin = .{ .x = -placed.x, .y = -placed.y },
         .rect = rect,
     });
+    if (clip.is_round) appendCurveRecord(scene, gpa, tape, segment, clip.node) catch |err| {
+        scene.curve_err = err;
+    };
     return rect;
 }
 
-/// Starts the run of clip `index` of `tape` that paint just opened in
-/// `segment` with the curve record of the clip's element, when its padding
-/// edge curves, which `measureClip` found. A run that holds nothing in its
-/// segment, as that of a clip a plane holds, takes none.
-inline fn curveRun(scene: *Scene, gpa: Allocator, tape: *const Tape, segment: *Segment, index: u32) Allocator.Error!void {
+/// Returns the error that kept `openClip` from adding a curve record during
+/// the walk of a paint that just ended, and clears it.
+fn takeCurveErr(scene: *Scene) Allocator.Error!void {
+    const err = scene.curve_err orelse return;
+    scene.curve_err = null;
+    return err;
+}
+
+/// Starts the run that copies clip `index` of `tape`, which paint just
+/// opened in `segment`, with the curve record of the clip's element, when
+/// its padding edge curves, which `measureClip` found, as `openClip` starts
+/// the clip's own run.
+inline fn curveRun(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, index: u32) Allocator.Error!void {
     const clip = tape.clips.items[index];
     if (clip.is_round) try appendCurveRecord(scene, gpa, tape, segment, clip.node);
 }
 
 /// Adds the curve record of the element at `n` of `tape` to `segment`, and
 /// makes room for the records of the elements after it as the paint
-/// reserved it. Out of line, as most clips have square corners.
-noinline fn appendCurveRecord(scene: *Scene, gpa: Allocator, tape: *const Tape, segment: *Segment, n: u32) Allocator.Error!void {
+/// reserved it, and marks the tape, as `Tape.markRoundClip` says. Out of
+/// line, as most clips have square corners.
+noinline fn appendCurveRecord(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, n: u32) Allocator.Error!void {
+    try tape.markRoundClip(gpa);
     const nodes = tape.nodes.slice();
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + nodes.len + tape.decors.items.len);
     const look = nodes.items(.paint)[n];
@@ -6130,7 +6152,7 @@ fn paintPlanes(
             },
             .open => {
                 const clip: u32 = @intCast(run.start);
-                const rect = openClip(scene, tape, view, clip);
+                const rect = openClip(scene, gpa, tape, view, clip);
                 if (is_held) {
                     // The clip's records and children go to the plane
                     // segment, and its run in the view's segment holds
@@ -6140,6 +6162,8 @@ fn paintPlanes(
                     // that a transition changes with no paint, and compose
                     // passes over a run with no records whatever it cuts.
                     const kept = &view.clips.items[view.clips.items.len - 1];
+                    // Only a run of the view's own takes its curve.
+                    view.records.shrinkRetainingCapacity(kept.first);
                     const is_slot = kinds[tape.clips.items[clip].node] == .slot;
                     spatial.clip_runs.items[clip] = @intCast(spatial.runs.items.len);
                     try spatial.runs.append(gpa, .{
@@ -6162,9 +6186,6 @@ fn paintPlanes(
                         .rect = everywhere,
                     };
                 } else {
-                    // A plane cuts what it holds by the clip's rectangle,
-                    // and only a run of the view's own takes its curve.
-                    try curveRun(scene, gpa, tape, view, clip);
                     low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                     high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
                 }
@@ -6204,6 +6225,7 @@ fn paintPlanes(
             for (out.records.items[first..]) |*record| record.* = record.faded(runs.alpha);
         }
     }
+    try takeCurveErr(scene);
     // An element inside a plane has no record in the view's segment for a
     // look to rewrite, and the plane segment's record goes to `looks`.
     try forgetPlanes(gpa, tape, spatial);

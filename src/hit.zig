@@ -101,7 +101,7 @@ pub fn find(core: *const Core, point: Point, wanted: Tape.Target.Flags) ?Hit {
         return findOver(core, point, wanted);
     }
     const views: Views = .of(core);
-    return findIn(false, false, false, &views, &core.scene, Core.root, point, wanted, core.scene.scale);
+    return findIn(false, false, false, false, &views, &core.scene, Core.root, point, wanted, core.scene.scale);
 }
 
 /// `find` while an anchored element is open: the top layer first, then the
@@ -116,7 +116,7 @@ noinline fn findOver(core: *const Core, point: Point, wanted: Tape.Target.Flags)
         .blocked => return null,
         .through => {},
     }
-    return findIn(false, false, false, &views, &core.scene, Core.root, point, wanted, core.scene.scale);
+    return findIn(false, false, false, false, &views, &core.scene, Core.root, point, wanted, core.scene.scale);
 }
 
 /// What the top layer does with a point.
@@ -185,11 +185,11 @@ fn findAnchored(views: *const Views, drawn: *const scene.Scene, index: u32, node
         if (place == position.none or ((own != null or under != null) and place < best)) continue;
         const at = position.reach(tape, slot, point, scale) orelse continue;
         if (tape.clipOf(slot)) |clip| {
-            if (!isInClip(tape, &tape.clips.items[clip], at)) continue;
+            if (!isInClip(true, tape, &tape.clips.items[clip], at)) continue;
         }
         const padding = layouts[slot].padding;
         const inside: Point = .{ .x = at.x - rects[slot].x - padding.left, .y = at.y - rects[slot].y - padding.top };
-        if (findIn(false, false, false, views, drawn, child, inside, wanted, scale)) |found| {
+        if (findIn(false, false, false, false, views, drawn, child, inside, wanted, scale)) |found| {
             under = found;
             best = place;
         }
@@ -235,8 +235,10 @@ const Views = struct {
 /// With `inlined`, the tape declares a paragraph, and each inline box takes
 /// the pointer on every line it reaches. With `hiding`, the tape hides
 /// elements, or its slot hands it a hidden visibility, and the test passes
-/// over them, as `findHidden` asks.
-fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool, noalias views: *const Views, noalias drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+/// over them, as `findHidden` asks. With `curves`, a clip of the tape may
+/// round its padding edge, and a point past the curve reaches nothing
+/// inside the clip, as `findRound` asks.
+fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool, comptime curves: bool, noalias views: *const Views, noalias drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     // A tape that changed since its layout has no rectangles yet.
     if (views.dirty[index].layout) return null;
     const tape = &views.tape[index];
@@ -244,7 +246,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
     // tape with neither pays for one test. So does a tape with a paragraph.
     // A view drawn flat inside a plane is hit in the order of its stacking
     // contexts too, but none of its own 3D contexts is drawn.
-    if (!inlined and !hiding and tape.transforms != null) {
+    if (!inlined and !hiding and !curves and tape.transforms != null) {
         if (!is_flat) {
             const segment = views.segment[index];
             if (segment < drawn.spatial.items.len and drawn.spatial.items[segment].planes.items.len != 0) {
@@ -254,6 +256,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
         if (visibility.hasHidden(tape)) return findHidden(views, drawn, index, point, wanted, scale);
         if (isStacked(tape)) return findStacked(views, drawn, index, point, wanted, scale);
         if (!is_flat and tape.declaredParagraphs().len != 0) return findInline(views, drawn, index, point, wanted, scale);
+        if (hasRoundClip(tape)) return findRound(is_flat, views, drawn, index, point, wanted, scale);
     }
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
@@ -267,7 +270,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
         i -= 1;
         if (!targets[i].flags.hasAny(wanted)) continue;
         if (hiding and visibility.isHiddenUnder(tape, targets[i].node, inherited)) continue;
-        const at = reacher.reach(targets[i].node) orelse continue;
+        const at = reacher.reach(curves, targets[i].node) orelse continue;
         if (contains(rects[targets[i].node], at) or (inlined and isOnFragment(tape, targets[i].node, at, scale))) {
             own = @intCast(i);
             break;
@@ -287,7 +290,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
     for (children[index].items) |child| {
         const slot = slots[child];
         if (slot < lowest_slot) continue;
-        const at = reacher.reach(slot) orelse continue;
+        const at = reacher.reach(curves, slot) orelse continue;
         const padding = layouts[slot].padding;
         const inside: Point = .{
             .x = at.x - rects[slot].x - padding.left,
@@ -298,13 +301,13 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
         // for the slot's clip, since it passes over most views of a list.
         if (children[child].items.len == 0 and !contains(segments[segment_of[child]].bounds, inside)) continue;
         if (tape.clipOf(slot)) |clip| {
-            if (!isInClip(tape, &tape.clips.items[clip], at)) continue;
+            if (!isInClip(curves, tape, &tape.clips.items[clip], at)) continue;
         }
         // A view in a hidden slot is hit where its elements show.
         const found = if (hiding and visibility.isHiddenUnder(tape, slot, inherited))
             findHidden(views, drawn, child, inside, wanted, scale)
         else
-            findIn(is_flat, false, false, views, drawn, child, inside, wanted, scale);
+            findIn(is_flat, false, false, false, views, drawn, child, inside, wanted, scale);
         if (found) |hit| {
             under = hit;
             lowest_slot = slot;
@@ -317,7 +320,8 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
 /// `findIn` for a view that declares a paragraph. Out of line, as
 /// `findStacked` is, so that a view with no paragraph pays for none of it.
 noinline fn findInline(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
-    return findIn(false, true, false, views, drawn, index, point, wanted, scale);
+    if (hasRoundClip(&views.tape[index])) return findIn(false, true, false, true, views, drawn, index, point, wanted, scale);
+    return findIn(false, true, false, false, views, drawn, index, point, wanted, scale);
 }
 
 /// Whether `point`, in the coordinates of `tape`, is on a line that element
@@ -340,7 +344,26 @@ fn isOnFragment(tape: *const Tape, n: u32, point: Point, scale: f32) bool {
 /// line, as `findStacked` is, so that a view that hides nothing pays for
 /// none of it.
 noinline fn findHidden(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
-    return findIn(false, false, true, views, drawn, index, point, wanted, scale);
+    if (hasRoundClip(&views.tape[index])) return findIn(false, false, true, true, views, drawn, index, point, wanted, scale);
+    return findIn(false, false, true, false, views, drawn, index, point, wanted, scale);
+}
+
+/// `findIn` for a view one of whose clips rounds its padding edge, which
+/// its last paint marked, as `Tape.markRoundClip` says, and which that
+/// paint did not take through its stacking contexts. Out of line, as
+/// `findStacked` is, so that a view whose clips are all square pays for
+/// none of it.
+noinline fn findRound(comptime is_flat: bool, views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+    return findIn(is_flat, false, false, true, views, drawn, index, point, wanted, scale);
+}
+
+/// Whether a clip of `tape` rounds its padding edge, as its last paint
+/// found.
+fn hasRoundClip(tape: *const Tape) bool {
+    for (tape.clips.items) |clip| {
+        if (clip.is_round) return true;
+    }
+    return false;
 }
 
 /// `findIn` for a view whose last paint followed its stacking contexts: the
@@ -391,7 +414,7 @@ fn findAmong(views: *const Views, drawn: *const scene.Scene, index: u32, lift: u
         if (has_lifts and scratch.liftOf(ends, slot) != lift) continue;
         const at = position.reach(tape, slot, point, scale) orelse continue;
         if (tape.clipOf(slot)) |clip| {
-            if (!isInClip(tape, &tape.clips.items[clip], at)) continue;
+            if (!isInClip(true, tape, &tape.clips.items[clip], at)) continue;
         }
         const padding = layouts[slot].padding;
         const inside: Point = .{
@@ -399,7 +422,7 @@ fn findAmong(views: *const Views, drawn: *const scene.Scene, index: u32, lift: u
             .y = at.y - rects[slot].y - padding.top,
         };
         if (views.children[child].items.len == 0 and !contains(segments[views.segment[child]].bounds, inside)) continue;
-        if (findIn(false, false, false, views, drawn, child, inside, wanted, scale)) |hit| {
+        if (findIn(false, false, false, false, views, drawn, child, inside, wanted, scale)) |hit| {
             under = hit;
             best = place;
         }
@@ -488,7 +511,7 @@ noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u
         i -= 1;
         const node = targets[i].node;
         if (!targets[i].flags.hasAny(wanted) or position.planeAround(declared, ends, node) != Tape.Transform.none) continue;
-        const at = reacher.reach(node) orelse continue;
+        const at = reacher.reach(true, node) orelse continue;
         if (contains(rects[node], at)) {
             best = .{ .view = index, .target = @intCast(i) };
             best_node = node;
@@ -520,7 +543,7 @@ noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u
         const slot = views.slot[child];
         if (slot < lowest_slot or position.planeAround(declared, ends, slot) != Tape.Transform.none) continue;
         const inside = slotPoint(tape, slot, reach(tape, slot, point, scale) orelse continue) orelse continue;
-        if (findIn(false, false, false, views, drawn, child, inside, wanted, scale)) |hit| {
+        if (findIn(false, false, false, false, views, drawn, child, inside, wanted, scale)) |hit| {
             under = hit;
             lowest_slot = slot;
         }
@@ -581,7 +604,7 @@ fn findStackedSpatial(views: *const Views, drawn: *const scene.Scene, index: u32
         if (has_lifts and scratch.liftOf(ends, slot) != position.none) continue;
         if (position.planeAround(declared, ends, slot) != none) continue;
         const inside = slotPoint(tape, slot, position.reach(tape, slot, point, scale) orelse continue) orelse continue;
-        if (findIn(false, false, false, views, drawn, child, inside, wanted, scale)) |found| {
+        if (findIn(false, false, false, false, views, drawn, child, inside, wanted, scale)) |found| {
             best = found;
             best_place = place;
         }
@@ -681,7 +704,7 @@ fn findInPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spati
         if (slot < lowest_slot or slot >= ends[element]) continue;
         const at = pointIn(spatial.planes.items, declared, ends, plane, slot, device, local) orelse continue;
         const inside = slotPoint(tape, slot, reachWithin(tape, slot, at.point, scale, at.element) orelse continue) orelse continue;
-        if (findIn(true, false, false, views, drawn, child, inside, wanted, scale)) |hit| {
+        if (findIn(true, false, false, false, views, drawn, child, inside, wanted, scale)) |hit| {
             under = hit;
             lowest_slot = slot;
         }
@@ -728,7 +751,7 @@ fn findInStackedPlane(views: *const Views, drawn: *const scene.Scene, index: u32
         if (place == position.none or (best != null and place < best_place)) continue;
         const at = pointIn(planes, declared, ends, plane, slot, device, local) orelse continue;
         const inside = slotPoint(tape, slot, position.reachWithin(tape, slot, at.point, scale, at.element) orelse continue) orelse continue;
-        if (findIn(true, false, false, views, drawn, child, inside, wanted, scale)) |found| {
+        if (findIn(true, false, false, false, views, drawn, child, inside, wanted, scale)) |found| {
             best = found;
             best_place = place;
         }
@@ -797,7 +820,7 @@ fn reachWithin(tape: *const Tape, node: u32, point: Point, scale: f32, outermost
         const placed = clips[at].placed(scale);
         inside = .{ .x = inside.x + placed.x, .y = inside.y + placed.y };
         const seen: Point = .{ .x = point.x + total.x - inside.x, .y = point.y + total.y - inside.y };
-        if (!isInClip(tape, &clips[at], seen)) return null;
+        if (!isInClip(true, tape, &clips[at], seen)) return null;
     }
     return .{ .x = point.x + total.x, .y = point.y + total.y };
 }
@@ -848,7 +871,7 @@ fn depthAt(placed: space.Mat4, local: Point) f32 {
 /// mounts, or null when the slot's own clip leaves it out.
 fn slotPoint(tape: *const Tape, slot: u32, at: Point) ?Point {
     if (tape.clipOf(slot)) |clip| {
-        if (!isInClip(tape, &tape.clips.items[clip], at)) return null;
+        if (!isInClip(true, tape, &tape.clips.items[clip], at)) return null;
     }
     const nodes = tape.nodes.slice();
     const rect = nodes.items(.rect)[slot];
@@ -863,12 +886,13 @@ fn slotPoint(tape: *const Tape, slot: u32, at: Point) ?Point {
 /// point out. `scale` is the window's, which places every offset.
 pub fn reach(tape: *const Tape, node: u32, point: Point, scale: f32) ?Point {
     if (tape.clips.items.len == 0) return point;
-    return reachInside(tape, tape.clipAround(node), point, scale);
+    return reachInside(true, tape, tape.clipAround(node), point, scale);
 }
 
 /// `reach` for an element whose innermost clip around it is `innermost`,
-/// which is all that the answer depends on.
-fn reachInside(tape: *const Tape, innermost: u32, point: Point, scale: f32) ?Point {
+/// which is all that the answer depends on. With `curves`, a clip that
+/// rounds its padding edge cuts the point by its curve too.
+fn reachInside(comptime curves: bool, tape: *const Tape, innermost: u32, point: Point, scale: f32) ?Point {
     const clips = tape.clips.items;
     var total: Point = .{};
     var around = innermost;
@@ -883,7 +907,7 @@ fn reachInside(tape: *const Tape, innermost: u32, point: Point, scale: f32) ?Poi
         const placed = clips[at].placed(scale);
         inside = .{ .x = inside.x + placed.x, .y = inside.y + placed.y };
         const seen: Point = .{ .x = point.x + total.x - inside.x, .y = point.y + total.y - inside.y };
-        if (!isInClip(tape, &clips[at], seen)) return null;
+        if (!isInClip(curves, tape, &clips[at], seen)) return null;
     }
     return .{ .x = point.x + total.x, .y = point.y + total.y };
 }
@@ -900,13 +924,13 @@ const Reacher = struct {
     innermost: ?u32 = null,
     at: ?Point = null,
 
-    fn reach(reacher: *Reacher, node: u32) ?Point {
+    fn reach(reacher: *Reacher, comptime curves: bool, node: u32) ?Point {
         const tape = reacher.tape;
         if (tape.clips.items.len == 0) return reacher.point;
         const innermost = tape.clipAround(node);
         if (reacher.innermost != innermost) {
             reacher.innermost = innermost;
-            reacher.at = reachInside(tape, innermost, reacher.point, reacher.scale);
+            reacher.at = reachInside(curves, tape, innermost, reacher.point, reacher.scale);
         }
         return reacher.at;
     }
@@ -1010,11 +1034,12 @@ fn shiftWithin(tape: *const Tape, node: u32, scale: f32, outermost: u32) Point {
 }
 
 /// Whether clip `clip` of `tape` lets `point` through: its rectangle holds
-/// it, and where its element rounds its padding edge, the curve does too,
-/// as css-backgrounds-3 §corner-clipping cuts the pointer as it cuts what
-/// shows.
-fn isInClip(tape: *const Tape, clip: *const Tape.Clip, point: Point) bool {
-    return contains(clip.rect, point) and clip.isInCurve(tape, point);
+/// it, and with `curves`, where its element rounds its padding edge, the
+/// curve does too, as css-backgrounds-3 §corner-clipping cuts the pointer
+/// as it cuts what shows. A test of a tape that no rounded clip marked
+/// passes `false`, and is the test of the rectangle alone.
+fn isInClip(comptime curves: bool, tape: *const Tape, clip: *const Tape.Clip, point: Point) bool {
+    return contains(clip.rect, point) and (!curves or clip.isInCurve(tape, point));
 }
 
 /// Whether `point` is in `rect`. The right and bottom edges belong to
