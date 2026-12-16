@@ -450,9 +450,16 @@ const Shape = struct {
     }
 };
 
-/// What happened to a field in the pass that declared it. Every field is
-/// false when the body runs to render.
+/// What happened to a field in the pass that declared it, and the
+/// element that takes its focus. Every field but `node` is false or null
+/// when the body runs to render.
 pub const Result = struct {
+    /// The field's box, the element that takes the keyboard's focus, in
+    /// either pass. `Ui.focus` gives the field the focus with it in an
+    /// event pass, as on a key or in the pass that `Ui.runNextFrame` gives
+    /// a field that has just appeared, and `Ui.isFocused`, `Ui.tabIndex`
+    /// and `Ui.describe` take it as they take any element.
+    node: Tape.Node = .root,
     /// The text changed.
     changed: bool = false,
     /// Enter was pressed while the field had the focus.
@@ -657,13 +664,14 @@ fn declareWith(ui: *Ui, id: Tape.Id, model: *Model, options: Options, shape: ?Sh
         .key_context = if (shape != null) area_context else context,
     });
     defer ui.close(box);
-    if (ui.err != null) return .{};
+    if (ui.err != null) return .{ .node = box };
     // A tool reads the area as a text input and its text as the label
     // inside it. `accessibility.Description` has no caret, no selection and
     // no word for several lines, so the area says none of them.
     if (shape) |area| ui.describe(box, .{ .role = .text_input, .name = area.name });
     if (options.is_secret) secret.describe(ui, box, options);
-    const result: Result = if (ui.mode == .event) react(ui, box, model, options, shape != null) else .{};
+    var result: Result = if (ui.mode == .event) react(ui, box, model, options, shape != null) else .{};
+    result.node = box;
 
     const bytes = options.text.items;
     const composing = ui.preedit(box);
@@ -3263,6 +3271,111 @@ test "a warm frame with a focused secret field allocates nothing" {
         try testing.expectEqual(1, window.lastFrame().frames);
         try testing.expectEqual(0, window.lastFrame().allocations);
     }
+}
+
+/// What the views of the test of focusing a field share with the test.
+const FocusLog = struct {
+    gpa: Allocator,
+    filter: std.ArrayList(u8) = .empty,
+    filter_model: Model = .{},
+    draft: std.ArrayList(u8) = .empty,
+    draft_model: Model = .{},
+    is_room_open: bool = false,
+    /// The field a view is to give the focus, as the client's state says.
+    wants: enum { none, filter, composer } = .none,
+
+    fn deinit(log: *FocusLog) void {
+        log.filter.deinit(log.gpa);
+        log.draft.deinit(log.gpa);
+    }
+};
+
+const find_room: input.Action = .named("test.find_room");
+const focus_keymap = chat_keymap ++ input.keymap(.{.{ "ctrl+k", find_room }});
+
+/// A window made as the Matrix client is: its root takes Ctrl+K and a
+/// click that opens a room, a list view holds a filter field, and a room
+/// view, which mounts when the room opens, holds a composer. The root says
+/// which field wants the focus, and that field's view gives it the focus in
+/// the event pass of the frame after, by the field's node.
+const Rooms = struct {
+    pub const Props = struct { log: *FocusLog };
+
+    pub fn render(_: *Rooms, ui: *Ui, props: Props) !void {
+        const log = props.log;
+        if (ui.wasAction(find_room)) log.wants = .filter;
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10), .gap = 4 });
+        defer ui.close(page);
+        const open_room = ui.open(.{ .id = .named("open-room"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .clickable = true, .focusable = true });
+        ui.close(open_room);
+        if (ui.wasClicked(open_room)) {
+            log.is_room_open = true;
+            log.wants = .composer;
+        }
+        _ = ui.mount(List, .{ .log = log, .wants_focus = log.wants == .filter }, .{ .id = .named("list") });
+        if (log.is_room_open) _ = ui.mount(Room, .{ .log = log, .wants_focus = log.wants == .composer }, .{ .id = .named("room") });
+    }
+
+    const List = struct {
+        pub const Props = struct { log: *FocusLog, wants_focus: bool };
+
+        pub fn render(_: *List, ui: *Ui, props: List.Props) !void {
+            const log = props.log;
+            const result = ui.textField(.named("filter"), &log.filter_model, .{ .text = &log.filter, .gpa = log.gpa, .width = .{ .fixed = 200 } });
+            if (log.wants == .filter) ui.runNextFrame(.named("focus"));
+            if (ui.isDue(.named("focus"))) {
+                ui.focus(result.node);
+                log.wants = .none;
+            }
+        }
+    };
+
+    const Room = struct {
+        pub const Props = struct { log: *FocusLog, wants_focus: bool };
+
+        pub fn render(_: *Room, ui: *Ui, props: Room.Props) !void {
+            const log = props.log;
+            const result = ui.textArea(.named("composer"), &log.draft_model, .{ .text = &log.draft, .gpa = log.gpa, .width = .{ .fixed = 200 } });
+            if (log.wants == .composer) ui.runNextFrame(.named("focus"));
+            if (ui.isDue(.named("focus"))) {
+                ui.focus(result.node);
+                log.wants = .none;
+            }
+        }
+    };
+};
+
+test "a view gives a field the focus by its node, on a key and as the field first appears" {
+    var log: FocusLog = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &focus_keymap });
+    defer harness.deinit();
+    const window = try harness.openWindow(Rooms, .{ .log = &log }, .{ .size = .{ .w = 400, .h = 300 } });
+    const filter: Harness.Target = .{ .id = .named("filter") };
+    const composer: Harness.Target = .{ .id = .named("composer") };
+
+    // Ctrl+K gives the filter, which was there all along, the focus, in
+    // the frame the platform takes next.
+    try testing.expect(!try window.isFocused(filter));
+    try window.key("ctrl+k");
+    try harness.advance(.zero);
+    try testing.expect(try window.isFocused(filter));
+    try window.typeText("zig");
+    try testing.expectEqualStrings("zig", log.filter.items);
+
+    // A room opens, and its composer takes the focus as it first appears.
+    try window.click(.{ .id = .named("open-room") });
+    try harness.advance(.zero);
+    try testing.expect(try window.isFocused(composer));
+    try window.typeText("hello");
+    try testing.expectEqualStrings("hello", log.draft.items);
+
+    // Ctrl+K takes it back to the filter, and nothing asks for it again.
+    try window.key("ctrl+k");
+    try harness.advance(.zero);
+    try testing.expect(try window.isFocused(filter));
+    try testing.expectEqual(.none, log.wants);
+    try testing.expect(!window.window.hasFrameTimers());
 }
 
 /// A page with a required field that a sheet styles by its class, and a
