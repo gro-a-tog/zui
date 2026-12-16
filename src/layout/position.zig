@@ -80,8 +80,9 @@
 //!   view's slot stands, and no scroll container around the slot moves it.
 //! - A text color that a look gives a text does not reach text that a
 //!   view hands to the view around it.
-//! - A tape with a transform paints in declaration order, its anchored
-//!   elements too.
+//! - A tape with a transform paints in declaration order. An anchored
+//!   element inside an element with a plane paints in that plane, where
+//!   its place in the view puts it, and not in the top layer.
 //! - Where an anchored element fits its content, its content is unbounded.
 //!
 //! `Scratch` is modelled on `LayoutScratch` in src/Tape.zig, which holds the
@@ -1615,6 +1616,13 @@ fn touchesPlane(tape: *const Tape, n: u32) bool {
     return planeAround(declared, ends, n) != Tape.Transform.none;
 }
 
+/// Whether an element around element `n` of `tape` has a plane, by the
+/// roles of the last paint.
+fn isInPlane(tape: *const Tape, n: u32) bool {
+    const nodes = tape.nodes.slice();
+    return planeAround(tape.declaredTransforms(), nodes.items(.end), nodes.items(.parent)[n]) != Tape.Transform.none;
+}
+
 /// Whether a nested view may hand stacked element `stacked` to the view
 /// around it, in a tape with 3D records: the view around it places what a
 /// view hands as a flat segment, so no element that touches a plane goes,
@@ -1752,9 +1760,10 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         while (scratch.pending.items.len != 0 and ends[scratch.pending.items[scratch.pending.items.len - 1]] <= stacked.node) _ = scratch.pending.pop();
         stacked.context = if (scratch.pending.items.len == 0) 0 else scratch.pending.items[scratch.pending.items.len - 1];
         // An anchored element belongs to no stacking context of the view,
-        // and sorts after every element that does, unless a plane holds it
-        // or it holds one, which only its place in the view can draw.
-        if (stacked.position == .anchored and (transforms.len == 0 or !touchesPlane(tape, stacked.node))) stacked.context = none;
+        // and sorts after every element that does, with the planes inside
+        // it, unless a plane around it holds it, which only its place in
+        // the view can draw.
+        if (stacked.position == .anchored and (transforms.len == 0 or !isInPlane(tape, stacked.node))) stacked.context = none;
         if (transforms.len != 0 and stacked.proxy != none and stacked.position == .fixed) stacked.context = contextOutsidePlanes(scratch, tape, stacked.node, stacked.context);
         if (stacked.is_context) scratch.pending.appendAssumeCapacity(stacked.node);
         // A nested view hands its `fixed` elements to the root, wherever
