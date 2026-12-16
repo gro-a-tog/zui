@@ -215,7 +215,8 @@ pub const FontSet = struct {
     /// Puts the fonts at `a` and `b` in each other's place, for a caller
     /// that ranks them by what Fontconfig does not know.
     pub fn swap(set: FontSet, a: usize, b: usize) void {
-        std.lang.assert(a < set.len() and b < set.len());
+        std.lang.assert(a < set.len());
+        std.lang.assert(b < set.len());
         // As `std.mem.swap`, which takes no pointer into a C array.
         const fonts = set.handle.fonts;
         const kept = fonts[a];

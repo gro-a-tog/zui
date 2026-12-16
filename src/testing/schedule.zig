@@ -152,7 +152,8 @@ pub fn Schedule(comptime Task: type) type {
                         }
                         pick -= 1;
                     }
-                    assert(has_frame and pick == 0);
+                    assert(has_frame);
+                    assert(pick == 0);
                     try window.runFrameTimers();
                     try window.frame();
                     break :step .frame;

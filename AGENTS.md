@@ -137,8 +137,8 @@ skill in `.claude/skills/` has the steps, the helper scripts, and the map of
 what to drive. A change that adds something a user can touch adds its file
 to that map, with commands that were run.
 
-Run `zig build test` and `zig build lint`. The second runs both linters
-over every Zig file in the repository and then the repository's own checks.
+Run `zig build test` and `zig build lint`. The second runs the linter
+over every Zig file in the repository and, beside it, the repository's own checks.
 `lint/README.md` explains each rule and each check, and why it is on or off.
 
 ## Commits

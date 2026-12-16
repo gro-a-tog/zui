@@ -165,7 +165,8 @@ pub fn Stream(comptime Listener: type) type {
         /// outlives it and does not move. The stream speaks to no daemon
         /// until `connect`.
         pub fn init(loop: Loop, listener: *Listener, format: Format, label: Label) Error!Self {
-            assert(format.channel_count >= 1 and format.channel_count <= max_channels);
+            assert(format.channel_count >= 1);
+            assert(format.channel_count <= max_channels);
             const properties = c.pw_properties_new(null, @as(?*anyopaque, null)) orelse return error.OutOfMemory;
             // `pw_stream_new_simple` takes the properties, also when it
             // fails.

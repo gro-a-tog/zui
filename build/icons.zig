@@ -116,7 +116,8 @@ fn lessThan(_: void, a: []const u8, b: []const u8) bool {
 
 /// The converter, built for the machine that builds and in one mode,
 /// whatever zui is built for, with its svg2tvg from a namespace of its own
-/// as `import` takes each copy's.
+/// as `import` takes each copy's. Zig's own code generator builds it, as it
+/// builds every program of the safe mode.
 fn converterExe(b: *std.Build) *std.Build.Step.Compile {
     const svg2tvg = b.createNamespace().dependency("svg2tvg", .{ .target = b.graph.host, .optimize = .safe });
     return b.addExecutable(.{
@@ -127,6 +128,7 @@ fn converterExe(b: *std.Build) *std.Build.Step.Compile {
             .optimize = .safe,
             .imports = &.{.{ .name = "svg2tvg", .module = svg2tvg.module("svg2tvg") }},
         }),
+        .use_llvm = false,
     });
 }
 

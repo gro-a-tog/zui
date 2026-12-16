@@ -55,7 +55,10 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
 
     // A frame of 800 by 600 pixels on the software renderer is slow in a
     // debug build, so the runner takes a copy of zui in the safe mode, as
-    // build/bench.zig takes one in the fast mode.
+    // build/bench.zig takes one in the fast mode. Zig's own code generator
+    // builds it, on many cores, where LLVM took about 15 minutes of each
+    // landing on one; it stops on an out-of-range read as LLVM's safe build
+    // does, and gives the same results (.audit/probes/test-time/README.md).
     const zui_safe = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
@@ -81,6 +84,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
             .optimize = .safe,
             .imports = imports,
         }),
+        .use_llvm = false,
     });
 
     // The XML reader's tests and the manifest's run before the tests, in
@@ -93,6 +97,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
             .optimize = .safe,
             .imports = imports,
         }),
+        .use_llvm = false,
     });
     const xml_run = @import("tests.zig").run(b, xml_tests);
 
