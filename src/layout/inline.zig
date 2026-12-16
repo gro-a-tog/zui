@@ -708,10 +708,15 @@ pub const Lines = struct {
     /// that ends at a soft hyphen looks for no break by the patterns in a
     /// paragraph that has none.
     has_patterns: bool = false,
-    /// Whether `indent` or `wrapping` asks anything, or a fallback face
-    /// drew in the content, which `text/element.zig` sets with them, so
-    /// that `layOut` tells a plain paragraph from one that needs any of
-    /// them by one load.
+    /// Whether the breaks hold one of the kind `after_solidus`, as
+    /// `Shaped.tailored` says, which `text/element.zig` sets with
+    /// `is_rare`, since only `cutWrapped` and `Cutter.nextWrapped` rank it
+    /// below the others.
+    has_after_solidus: bool = false,
+    /// Whether `indent` or `wrapping` asks anything, a fallback face drew
+    /// in the content, or a break follows a solidus, which
+    /// `text/element.zig` sets with them, so that `layOut` tells a plain
+    /// paragraph from one that needs any of them by one load.
     is_rare: bool = false,
     /// The most lines the clamp of a block around the paragraph leaves it
     /// once the texts before it took theirs, and whether that block goes on
@@ -1808,11 +1813,6 @@ fn cut(gpa: Allocator, breaks: []const wrap.Break, limit: f32, out: *std.ArrayLi
     for (breaks) |b| {
         if (candidate) |at| {
             if (b.content_end - x > limit + wrap.tolerance) {
-                // A break after a solidus may stand after one of higher
-                // rank since the line started, which only the walk of
-                // `cutWrapped` keeps, as `wrap.rows` hands such a line to
-                // `wrap.greedyRows`.
-                if (at.kind == .after_solidus) return cutWrapped(gpa, breaks, .{ .limit = limit }, false, .{}, .{}, out);
                 out.appendAssumeCapacity(started(first, at.glyph, x, @max(0, at.content_end - x), true));
                 first = at.glyph;
                 x = at.x;
@@ -1862,7 +1862,7 @@ const Wraps = struct {
     fn of(lines: *const Lines, content: Content, limit: f32) Wraps {
         const wrapping = lines.wrapping;
         return .{
-            .is_wrapped = !wrapping.isNone() or hasAfterSolidus(content.breaks),
+            .is_wrapped = !wrapping.isNone() or lines.has_after_solidus,
             .uses_emergency = usesEmergency(wrapping, limit),
             .moves = wrapping.overflow != .ellipsis or hasSoftBreak(content.breaks),
             .most = lines.mostLines(),
@@ -1880,15 +1880,6 @@ const Wraps = struct {
         return line;
     }
 };
-
-/// Whether a break of `breaks` follows a solidus, which only
-/// `Cutter.nextWrapped` ranks below the others.
-fn hasAfterSolidus(breaks: []const wrap.Break) bool {
-    for (breaks) |b| {
-        if (b.kind == .after_solidus) return true;
-    }
-    return false;
-}
 
 /// Whether `breaks` let a line end anywhere but at a forced break.
 fn hasSoftBreak(breaks: []const wrap.Break) bool {
@@ -2242,7 +2233,11 @@ pub const Tailored = bitpack struct(u8) {
     /// as `hyphens: auto` asks, where a line that ends shows a hyphen as it
     /// does at a soft hyphen.
     patterns: bool = false,
-    _: u6 = 0,
+    /// Whether a break follows a solidus and ranks below the others, as
+    /// `line_break.Break.is_after_solidus` marks it, which a line cut by
+    /// `Lines.layOut` alone would take as any other.
+    after_solidus: bool = false,
+    _: u5 = 0,
 
     pub const none: Tailored = .{};
 
@@ -2516,7 +2511,6 @@ pub const Builder = struct {
                     .x = builder.open_pen orelse builder.pen,
                     .content_end = builder.content_end,
                     .mandatory = opportunity.mandatory,
-                    .kind = .of(opportunity),
                 });
                 continue;
             }
