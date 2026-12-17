@@ -1718,16 +1718,16 @@ pub fn paint(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
+    // A tape one of whose clips rounds its padding edge takes a walk of its
+    // own from then on, which the list of transforms that the mark gives
+    // it leads to, as `paintMarked` says.
+    if (tape.clips.items.len != 0 and hasUnmarkedCurve(tape)) return paintMarked(scene, gpa, system, frame, tape, index, segments);
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "paint segment" });
     defer zone.end();
     // A view that stopped drawing paths lets go of their rasters.
     if (scene.paths.is_used and !path.Declared.drawsAny(tape.paths, tape.decors.items)) scene.paths.forget(&system.atlas, index);
     // The lines the last paint drew go with its records.
     if (tape.decorations) |declared| declared.drawn.clearRetainingCapacity();
-    // A tape one of whose clips rounds its padding edge takes a walk of its
-    // own from then on, which the list of transforms that the mark gives
-    // it leads to, as `markRoundClips` says.
-    if (tape.clips.items.len != 0) try markRoundClips(tape, gpa);
     // While a view is mounted in a hidden element, each paint finds what it
     // inherits and hands on, as `visibility` says.
     if (scene.hiding.isInheriting()) {
@@ -1890,7 +1890,7 @@ fn paintFloated(
     return paintStacked(false, false, scene, gpa, system, frame, tape, index, segments);
 }
 
-/// `paint` for a tape that `markRoundClips` marked, in the order of CSS 2.2
+/// `paint` for a tape that `paintMarked` marked, in the order of CSS 2.2
 /// Appendix E, as `paintFloated` paints, by the copy of the walk that cuts
 /// what a clip holds by the curve of its padding edge. The hit test then
 /// takes the tape to that order, where it cuts by the curves too, but for
@@ -1907,8 +1907,8 @@ noinline fn paintRounded(
 ) @TypeOf(system.*).Error!void {
     const positions = try readyPositions(tape);
     try paintStacked(false, true, scene, gpa, system, frame, tape, index, segments);
-    // `position.plan` says so for a tape with a float, and says nothing of
-    // a tape that positions nothing.
+    // `position.plan` says that the paint followed its order only for a
+    // tape that floats an element or orders an item.
     if (tape.declaredParagraphs().len == 0) positions.is_planned = true;
 }
 
@@ -2281,7 +2281,7 @@ fn SubstituteCursor(comptime is_active: bool) type {
 /// view's segment as a run that holds nothing, whose origin a scroll moves
 /// and the plane's run reads. With `curves`, a clip whose padding edge
 /// curves starts each of its runs with its curve record, as
-/// `openCurvedClip` says, for a tape that `markRoundClips` marked. A copy
+/// `openCurvedClip` says, for a tape that `paintMarked` marked. A copy
 /// of the walk for each, as `paint` has one of `paintTape` for each kind of
 /// tape, and as `std/crypto/tls/Client.zig` has one of its decryption for
 /// each cipher, so that a tape with no plane or no curve pays nothing for
@@ -4794,7 +4794,7 @@ fn openClip(scene: *Scene, tape: *Tape, segment: *Segment, index: u32) Rect {
     return rect;
 }
 
-/// `openClip` for a tape that `markRoundClips` marked: notes whether the
+/// `openClip` for a tape that `paintMarked` marked: notes whether the
 /// clip's padding edge curves, and when it does, starts the run with the
 /// curve record of its element.
 fn openCurvedClip(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, index: u32) Allocator.Error!Rect {
@@ -4826,13 +4826,11 @@ fn appendCurveRecord(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segme
     scene.extras.curves = true;
 }
 
-/// Marks `tape` with `Tape.markRoundClip` when the padding edge of one of
-/// its clips curves, before a paint walks it, so that the walk that every
-/// other tape takes, which opens a clip with `openClip`, never meets a
-/// curve. A tape stays marked. Out of line, so that a tape with no clip
-/// pays one test for it in `paint`.
-noinline fn markRoundClips(tape: *Tape, gpa: Allocator) Allocator.Error!void {
-    if (tape.hasRoundClip()) return;
+/// Whether the padding edge of a clip of `tape` curves, and `Tape.markRoundClip`
+/// has not marked the tape. A tape stays marked. Inlined, as it calls
+/// nothing, so that a paint keeps its arguments where they are across it.
+inline fn hasUnmarkedCurve(tape: *const Tape) bool {
+    if (tape.hasRoundClip()) return false;
     const looks = tape.nodes.items(.paint);
     for (tape.clips.items) |clip| {
         const look = &looks[clip.node];
@@ -4841,8 +4839,28 @@ noinline fn markRoundClips(tape: *Tape, gpa: Allocator) Allocator.Error!void {
         const radii = look.radius;
         const corners: @Vector(4, f32) = .{ radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left };
         if (!@reduce(.Or, corners != @as(@Vector(4, f32), @splat(0)))) continue;
-        if (hasPaddingCurve(look.radius, look.border_widths)) return tape.markRoundClip(gpa);
+        if (hasPaddingCurve(look.radius, look.border_widths)) return true;
     }
+    return false;
+}
+
+/// `paint` for a tape one of whose clips curves, which `hasUnmarkedCurve`
+/// found before it is marked: marks the tape with `Tape.markRoundClip`,
+/// before any paint walks it, so that the walk that every other tape
+/// takes, which opens a clip with `openClip`, never meets a curve, and
+/// paints it as `paint` paints a marked tape. Out of line, as a tape is
+/// marked once.
+noinline fn paintMarked(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    try tape.markRoundClip(gpa);
+    return paint(scene, gpa, system, frame, tape, index, segments);
 }
 
 /// Whether the padding edge of a box with corners `radii` and a border of
