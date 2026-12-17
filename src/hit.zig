@@ -349,7 +349,6 @@ noinline fn findHidden(views: *const Views, drawn: *const scene.Scene, index: u3
     return findIn(false, false, true, false, views, drawn, index, point, wanted, scale);
 }
 
-
 /// `findIn` for a view whose last paint followed its stacking contexts: the
 /// element hit is the one with the highest place in the order of that
 /// paint, and a view mounted in a slot stands at the slot's place. Out of
