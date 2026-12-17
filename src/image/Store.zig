@@ -8,7 +8,7 @@
 //! since the atlas may need them again: the window uploads a picture's
 //! texels to the `rgba8` atlas the first time a frame draws it, and only
 //! then. When the atlas has no room for a picture, `upload` says so in
-//! `is_starved`, and the window sweeps: it names each picture that some
+//! `wants.is_starved`, and the window sweeps: it names each picture that some
 //! view's tape draws, the store gives back the room of every other, and the
 //! window paints the view again. The sweep reads the tapes only when a
 //! picture comes or goes, so a frame that draws no new picture costs no
@@ -30,6 +30,16 @@
 //! the first time: the bytes of a `data:` URL, decoded off the frame, or a
 //! file at that path in `dir`, read off the frame. The store keeps a named
 //! picture for as long as it lives.
+//!
+//! A body hands a picture over under a key of its own with `decodeKeyed`,
+//! from bytes that are good for the call alone, which the store copies and
+//! decodes off the frame. A keyed picture that a tape draws stays. Those
+//! that no tape draws stay while the keyed pictures take no more than
+//! `budget`: once a decode ends past it, `wants.is_over_budget` asks the
+//! window to sweep, and `forgetUnnamed` lets go of the keyed pictures that
+//! no tape named, the one drawn longest ago first, until they fit. A body
+//! that names the key again hands its bytes again, as a browser decodes an
+//! image again once its cache of decoded images let it go.
 //!
 //! An animated picture plays with no call and no body. Its frames stay
 //! decoded in the store, and its texels in the atlas are those of the frame
@@ -79,9 +89,8 @@ retired: std.ArrayList(u32) = .empty,
 /// Moves on with each sweep, which marks each picture that a tape names
 /// with it in `Picture.named`.
 sweep: u32 = 0,
-/// Whether `upload` found no room for a picture since the window last
-/// swept.
-is_starved: bool = false,
+/// What the store asks of the window's next paint.
+wants: Wants = .{},
 /// Whether the store logged that the pictures a window shows do not fit in
 /// its atlas.
 has_warned: bool = false,
@@ -91,6 +100,22 @@ by_bytes: std.hash_map.Auto(Bytes, u32) = .empty,
 /// The pictures that sheets named with `url()`, by the name, of which the
 /// store keeps a copy.
 by_name: std.hash_map.String(u32) = .empty,
+/// The pictures that bodies handed over under a key, by the key. Its
+/// values lie in one array, which a sweep goes through.
+by_key: std.array_hash_map.Auto(image.Key, Kept) = .empty,
+/// Moves on each time a body names a keyed picture, and at each sweep, so
+/// that `Kept.seen` orders the keyed pictures by when each was last named
+/// or drawn.
+turn: u32 = 0,
+/// How many bytes the keyed pictures take, as `heldBytes` counts them: at
+/// the last sweep, and what each decode that ended since added.
+keyed_bytes: usize = 0,
+/// How many bytes the keyed pictures may take before the window lets go of
+/// those that no tape draws.
+budget: usize = default_budget,
+/// The keyed pictures that a sweep found no tape to draw, in the order it
+/// lets them go, which keeps its capacity from one sweep to the next.
+unnamed: std.ArrayList(Unnamed) = .empty,
 /// Where a name that is not a `data:` URL is a path from. An app whose
 /// sheet names files beside it sets this to the sheet's directory.
 dir: Io.Dir = .cwd(),
@@ -109,6 +134,42 @@ arrivals: ?Io.Queue(Arrival) = null,
 arrivals_buffer: [arrivals_len]Arrival = undefined,
 
 pub const empty: Store = .{};
+
+/// What the store asks of the window's next paint, each bit for one need,
+/// so that a window that needs neither pays one test for both, as
+/// `Window.AfterPaint` does.
+pub const Wants = bitpack struct(u8) {
+    /// `upload` found no room for a picture since the window last swept.
+    is_starved: bool = false,
+    /// The keyed pictures took more than `budget` when a decode ended.
+    is_over_budget: bool = false,
+    unused: u6 = 0,
+};
+
+/// The bytes the keyed pictures may take unless the app sets another
+/// `budget`: about fifty thumbnails of 640 by 480 texels.
+pub const default_budget = 64 << 20;
+
+/// A keyed picture the store holds.
+const Kept = struct {
+    /// Its slot.
+    index: u32,
+    /// The `turn` at which a body last named it, or a sweep last found a
+    /// tape that draws it.
+    seen: u32,
+};
+
+/// A keyed picture that no tape drew at a sweep.
+const Unnamed = struct {
+    key: image.Key,
+    seen: u32,
+
+    /// Whether `a` was named or drawn longer ago than `b`, counted back
+    /// from `turn`, the sweep's.
+    fn isOlder(turn: u32, a: Unnamed, b: Unnamed) bool {
+        return turn -% a.seen > turn -% b.seen;
+    }
+};
 
 /// The widest and the tallest tile of a picture, which is the largest cell
 /// an atlas page holds.
@@ -192,6 +253,8 @@ pub const Picture = struct {
     /// Whether `pixels` are the first frame of an animated picture, which
     /// this one shows still and which owns them.
     is_borrowed: bool = false,
+    /// Whether a body handed it over under a key, which `by_key` holds.
+    is_keyed: bool = false,
 
     /// How many tiles it takes across and down.
     pub fn tileCounts(picture: *const Picture) [2]u32 {
@@ -290,6 +353,8 @@ pub fn deinit(store: *Store, gpa: Allocator, io: Io) void {
     store.free.deinit(gpa);
     store.retired.deinit(gpa);
     store.by_bytes.deinit(gpa);
+    store.by_key.deinit(gpa);
+    store.unnamed.deinit(gpa);
     var names = store.by_name.keyIterator();
     while (names.next()) |url| gpa.free(url.*);
     store.by_name.deinit(gpa);
@@ -358,6 +423,78 @@ pub fn decodeBytes(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, bytes: [
         settle(gpa, slot, image.decode(gpa, bytes));
     }
     return index;
+}
+
+/// The slot of the picture a body hands over under `key`, as
+/// `image.Source.keyed` says. While the store holds a picture under `key`,
+/// it is that picture's, and `bytes` are not read. Otherwise the call starts
+/// to decode `bytes`: with a wake queue it copies them and decodes the copy
+/// off the frame, as `load` reads a file, and frees the copy once decoded;
+/// with none it decodes them before it returns. Either way the caller may
+/// free `bytes` once it returns.
+///
+/// The picture stays while a tape draws it, and after that while the keyed
+/// pictures take no more than `budget`, as the store's own comment says.
+pub fn decodeKeyed(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, key: image.Key, bytes: []const u8) Allocator.Error!u32 {
+    store.turn +%= 1;
+    if (store.by_key.getPtr(key)) |kept| {
+        kept.seen = store.turn;
+        return kept.index;
+    }
+    try store.by_key.ensureUnusedCapacity(gpa, 1);
+    const index = try store.reserve(gpa);
+    const slot = &store.pictures.items[index];
+    slot.state = .loading;
+    slot.is_keyed = true;
+    if (wake) |queue| {
+        const copy = gpa.dupe(u8, bytes) catch |err| {
+            store.release(slot, index);
+            return err;
+        };
+        store.group.async(io, decodeOwned, .{ gpa, io, copy, index, slot.generation, store.arrivalQueue(), queue });
+    } else {
+        settle(gpa, slot, image.decode(gpa, bytes));
+        store.keep(index);
+    }
+    store.by_key.putAssumeCapacityNoClobber(key, .{ .index = index, .seen = store.turn });
+    return index;
+}
+
+/// The slot of the picture a body handed over under `key`, or null when the
+/// store holds none.
+pub fn findKeyed(store: *const Store, key: image.Key) ?u32 {
+    const kept = store.by_key.get(key) orelse return null;
+    return kept.index;
+}
+
+/// Counts the keyed picture in slot `index`, whose decode ended, and asks
+/// the window to sweep once the keyed pictures take more than `budget`.
+fn keep(store: *Store, index: u32) void {
+    store.keyed_bytes += heldBytes(&store.pictures.items[index]);
+    if (store.keyed_bytes > store.budget) store.wants.is_over_budget = true;
+}
+
+/// Sets how many bytes the keyed pictures may take, and asks the window to
+/// sweep when they take more.
+pub fn setBudget(store: *Store, bytes: usize) void {
+    store.budget = bytes;
+    if (store.keyed_bytes > bytes) store.wants.is_over_budget = true;
+}
+
+/// How many bytes `picture` holds: its texels and its levels, or every
+/// frame of an animated one and every level of each.
+pub fn heldBytes(picture: *const Picture) usize {
+    var bytes: usize = 0;
+    if (picture.playback) |playback| {
+        for (playback.frames) |frame| bytes += frame.pixels.len;
+        for (playback.levels.items) |level| bytes += level.pixels.len;
+        return bytes;
+    }
+    if (!picture.is_borrowed) bytes += picture.pixels.len;
+    for (picture.mips.items) |mip| {
+        if (!mip.is_borrowed) bytes += mip.pixels.len;
+    }
+    return bytes;
 }
 
 /// The slot of the picture a sheet names with `url()`, as `url`: one whose
@@ -460,7 +597,11 @@ pub fn at(store: *Store, index: u32) *Picture {
 /// `collect`, since a tape may still name it. A load under way hands its
 /// picture back to a generation that is gone, and `receive` frees it.
 pub fn remove(store: *Store, gpa: Allocator, handle: Handle) void {
-    const index = store.find(handle) orelse return;
+    store.removeAt(gpa, store.find(handle) orelse return);
+}
+
+/// Removes the picture in slot `index`, as `remove` does.
+fn removeAt(store: *Store, gpa: Allocator, index: u32) void {
     const picture = &store.pictures.items[index];
     if (picture.playback) |playback| {
         if (playback.due != null) _ = store.playing.swapRemove(std.mem.findScalar(u32, store.playing.items, index).?);
@@ -563,6 +704,51 @@ pub fn evictUnnamed(store: *Store, atlas: *Atlas) void {
     store.collect(atlas);
 }
 
+/// Ends a sweep: lets go of the keyed pictures that no tape named, the one
+/// drawn or named by a body longest ago first, while the keyed pictures
+/// take more than `budget`, and frees their slots with their room in
+/// `atlas` and the slots of the other removed pictures, as `collect` does.
+/// A keyed picture that is still decoding stays, since the view that named
+/// it waits for it. Allocates only when there are more keyed pictures than
+/// at any sweep before.
+pub fn forgetUnnamed(store: *Store, gpa: Allocator, atlas: *Atlas) Allocator.Error!void {
+    store.wants.is_over_budget = false;
+    store.turn +%= 1;
+    var held: usize = 0;
+    store.unnamed.clearRetainingCapacity();
+    try store.unnamed.ensureTotalCapacity(gpa, store.by_key.count());
+    for (store.by_key.keys(), store.by_key.values()) |key, *kept| {
+        const picture = &store.pictures.items[kept.index];
+        held += heldBytes(picture);
+        if (store.isNamed(picture)) {
+            kept.seen = store.turn;
+            continue;
+        }
+        if (picture.state == .loading) continue;
+        store.unnamed.appendAssumeCapacity(.{ .key = key, .seen = kept.seen });
+    }
+    if (held > store.budget) {
+        std.mem.sort(Unnamed, store.unnamed.items, store.turn, Unnamed.isOlder);
+        for (store.unnamed.items) |entry| {
+            if (held <= store.budget) break;
+            const index = store.by_key.fetchSwapRemove(entry.key).?.value.index;
+            held -= heldBytes(&store.pictures.items[index]);
+            store.removeAt(gpa, index);
+        }
+    }
+    store.keyed_bytes = held;
+    store.collect(atlas);
+}
+
+/// Whether this sweep found a tape that draws `picture`, or the picture that
+/// shows its first frame still.
+fn isNamed(store: *const Store, picture: *const Picture) bool {
+    if (picture.named == store.sweep) return true;
+    const playback = picture.playback orelse return false;
+    const still = playback.still orelse return false;
+    return store.pictures.items[still].named == store.sweep;
+}
+
 /// Asks that the view with `key` be told when the picture in slot `index`,
 /// which is loading, arrives.
 pub fn wait(store: *Store, gpa: Allocator, index: u32, key: Tape.Key) Allocator.Error!void {
@@ -587,6 +773,12 @@ pub fn receive(store: *Store, gpa: Allocator, io: Io, context: anytype) void {
                 continue;
             }
             settle(gpa, picture, arrival.result);
+            if (picture.is_keyed) {
+                // The views that wait for it have not run since, so no tape
+                // draws it yet, and the next sweep takes it as drawn.
+                picture.named = store.sweep +% 1;
+                store.keep(arrival.index);
+            }
             for (picture.waiters.items) |key| context.arrived(key);
             picture.waiters.clearRetainingCapacity();
         }
@@ -598,7 +790,7 @@ pub fn receive(store: *Store, gpa: Allocator, io: Io, context: anytype) void {
 /// ready, has its texels in `atlas`, and returns whether it does. A tile
 /// that is not there goes to `target` as an upload. When the atlas has no
 /// room for one, it gives back what the picture took and sets
-/// `is_starved`.
+/// `wants.is_starved`.
 pub fn upload(store: *Store, gpa: Allocator, atlas: *Atlas, index: u32, target: *scene.Scene) Allocator.Error!bool {
     return try store.uploadLevel(gpa, atlas, index, 0, target) != null;
 }
@@ -609,7 +801,7 @@ pub fn upload(store: *Store, gpa: Allocator, atlas: *Atlas, index: u32, target: 
 /// the finest level no smaller than the draw on either side, and a coarser
 /// one where that one has no room: one whose tiles are more than the
 /// atlas's pages cannot fit, and one that `upload` finds no room for sets
-/// `is_starved`, so that the window makes room and paints again. Makes the
+/// `wants.is_starved`, so that the window makes room and paints again. Makes the
 /// levels it needs the first time, and allocates nothing once they are
 /// made.
 ///
@@ -690,7 +882,7 @@ fn uploadLevel(store: *Store, gpa: Allocator, atlas: *Atlas, index: u32, level_i
 /// Puts the tiles of `pixels`, a picture `width` by `height` texels, in
 /// `atlas`, into `tiles`, and returns whether every one found room. When
 /// one finds none, it gives back what the others took and sets
-/// `is_starved`.
+/// `wants.is_starved`.
 fn placeTiles(store: *Store, gpa: Allocator, atlas: *Atlas, width: u32, height: u32, pixels: []const u8, tiles: []Atlas.ImageCell, target: *scene.Scene) Allocator.Error!bool {
     const columns, const rows = tileCountsOf(width, height);
     const stride = @as(usize, width) * 4;
@@ -706,7 +898,7 @@ fn placeTiles(store: *Store, gpa: Allocator, atlas: *Atlas, width: u32, height: 
         };
         tiles[t] = try atlas.addImage(gpa, texels, target) orelse {
             for (tiles[0..t]) |placed| atlas.removeImage(placed);
-            store.is_starved = true;
+            store.wants.is_starved = true;
             return false;
         };
     };
