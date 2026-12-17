@@ -426,34 +426,38 @@ pub fn decodeBytes(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, bytes: [
 }
 
 /// The slot of the picture a body hands over under `key`, as
-/// `image.Source.keyed` says. While the store holds a picture under `key`,
-/// it is that picture's, and `bytes` are not read. Otherwise the call starts
-/// to decode `bytes`: with a wake queue it copies them and decodes the copy
-/// off the frame, as `load` reads a file, and frees the copy once decoded;
-/// with none it decodes them before it returns. Either way the caller may
-/// free `bytes` once it returns.
+/// `image.Source.keyed` says, or null when the store holds no picture under
+/// `key` and `bytes` is null, which leaves the store as it was. While the
+/// store holds a picture under `key`, it is that picture's, the name counts
+/// as the picture's last, and `bytes` are not read. Otherwise the call
+/// starts to decode `bytes`: with a wake queue it copies them and decodes
+/// the copy off the frame, as `load` reads a file, and frees the copy once
+/// decoded; with none it decodes them before it returns. Either way the
+/// caller may free `bytes` once it returns.
 ///
 /// The picture stays while a tape draws it, and after that while the keyed
 /// pictures take no more than `budget`, as the store's own comment says.
-pub fn decodeKeyed(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, key: image.Key, bytes: []const u8) Allocator.Error!u32 {
-    store.turn +%= 1;
+pub fn decodeKeyed(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, key: image.Key, bytes: ?[]const u8) Allocator.Error!?u32 {
     if (store.by_key.getPtr(key)) |kept| {
+        store.turn +%= 1;
         kept.seen = store.turn;
         return kept.index;
     }
+    const file = bytes orelse return null;
+    store.turn +%= 1;
     try store.by_key.ensureUnusedCapacity(gpa, 1);
     const index = try store.reserve(gpa);
     const slot = &store.pictures.items[index];
     slot.state = .loading;
     slot.is_keyed = true;
     if (wake) |queue| {
-        const copy = gpa.dupe(u8, bytes) catch |err| {
+        const copy = gpa.dupe(u8, file) catch |err| {
             store.release(slot, index);
             return err;
         };
         store.group.async(io, decodeOwned, .{ gpa, io, copy, index, slot.generation, store.arrivalQueue(), queue });
     } else {
-        settle(gpa, slot, image.decode(gpa, bytes));
+        settle(gpa, slot, image.decode(gpa, file));
         store.keep(index);
     }
     store.by_key.putAssumeCapacityNoClobber(key, .{ .index = index, .seen = store.turn });

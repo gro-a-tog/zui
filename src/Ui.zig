@@ -1480,7 +1480,10 @@ fn appendIcon(ui: *Ui, drawn: Icon, look: style.Icon) Allocator.Error!void {
 /// window holds no picture under its key, and the body may free them once
 /// this returns. The window lets it go once no view draws it and its keyed
 /// pictures take more than its budget, so a body names it with its bytes
-/// each time, as `images.Source.keyed` says.
+/// each time it has them, as `images.Source.keyed` says. A body with no
+/// bytes names the key with none: the picture the window holds under it
+/// shows, and with none held this returns `.missing`, declares nothing and
+/// leaves the window as it was.
 ///
 /// The picture's texels go to the atlas the first time a frame draws it,
 /// and a frame after that uploads nothing. A picture larger than an atlas
@@ -1510,10 +1513,10 @@ fn appendImage(ui: *Ui, source: images.Source, box: style.Box, look: images.Look
             try store.decodeBytes(core.gpa, core.io, core.wake, bytes)
         else
             store.findBytes(bytes) orelse return .loading,
-        .keyed => |keyed| if (ui.mode == .render)
+        .keyed => |keyed| (if (ui.mode == .render)
             try store.decodeKeyed(core.gpa, core.io, core.wake, keyed.key, keyed.bytes)
         else
-            store.findKeyed(keyed.key) orelse return .loading,
+            store.findKeyed(keyed.key)) orelse return if (keyed.bytes == null) .missing else .loading,
     };
     const picture = store.at(index);
     switch (picture.state) {
