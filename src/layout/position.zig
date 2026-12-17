@@ -981,6 +981,34 @@ fn placeAlong(basis: f32, leading: ?f32, trailing: ?f32, is_sized: bool, size: f
     return static;
 }
 
+/// The insets of an element of the top layer that stands against the
+/// window, which declares `inset`: those of the user agent's look of a
+/// modal dialog, 0 on every side (HTML §15.3.4), where it declares none.
+pub fn topInset(inset: style.Inset) style.Inset {
+    return if (std.meta.eql(inset, style.Inset{})) .zero else inset;
+}
+
+/// The margins of such an element, which declares `margin`: `auto` on
+/// each side it leaves as it comes, as the user agent's look of a modal
+/// dialog has them. A side set to 0 is one left as it comes.
+pub fn topMargin(margin: style.Margin) style.Margin {
+    var made = margin;
+    inline for (.{ "top", "right", "bottom", "left" }) |side| {
+        if (std.meta.eql(@field(made, side), style.Length.zero)) @field(made, side) = .auto;
+    }
+    return made;
+}
+
+/// `along` for such an element: where it declares no size, its size is
+/// `fit-content`, as the user agent's look of a modal dialog has it, which
+/// is its content's, no larger than the room inside its insets and its
+/// margins (CSS 2.2 §10.3.7's shrink-to-fit). `placeOut` keeps it no
+/// narrower than its content's least width.
+fn topAlong(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lead: f32, margins: f32) Along {
+    if (!std.meta.eql(sizing, style.Sizing.auto)) return along(sizing, basis, leading, trailing, lead, margins);
+    return .{ .sizing = .{ .fit = .{ .max = @max(basis - lead - (trailing orelse 0) - margins, 0) } }, .space = basis };
+}
+
 /// Lays out element `n`, which is out of flow, after its containing block
 /// and its parent, and puts it in place.
 fn placeOut(
@@ -1006,17 +1034,22 @@ fn placeOut(
     const rects = nodes.items(.rect);
     const flexbox = rareLayoutOf(tape, n);
 
+    // An element of the top layer that stands against the window takes a
+    // modal dialog's look where it left its fields as they come.
+    const is_top = record.position == .anchored;
+    const inset = if (is_top) topInset(record.inset) else record.inset;
+    const margin = if (is_top) topMargin(flexbox.margin) else flexbox.margin;
     const offsets = lengthsOf(tape, &flexbox).inset;
-    const left = resolveLength(record.inset.left, offsets.left, cb.w);
-    const right = resolveLength(record.inset.right, offsets.right, cb.w);
-    const top = resolveLength(record.inset.top, offsets.top, cb.h);
-    const bottom = resolveLength(record.inset.bottom, offsets.bottom, cb.h);
+    const left = resolveLength(inset.left, offsets.left, cb.w);
+    const right = resolveLength(inset.right, offsets.right, cb.w);
+    const top = resolveLength(inset.top, offsets.top, cb.h);
+    const bottom = resolveLength(inset.bottom, offsets.bottom, cb.h);
     // A percent margin is of the containing block's width, along both axes.
     const margins = lengthsOf(tape, &flexbox).margin;
-    const margin_left = resolveLength(flexbox.margin.left, margins.left, cb.w);
-    const margin_right = resolveLength(flexbox.margin.right, margins.right, cb.w);
-    const margin_top = resolveLength(flexbox.margin.top, margins.top, cb.w);
-    const margin_bottom = resolveLength(flexbox.margin.bottom, margins.bottom, cb.w);
+    const margin_left = resolveLength(margin.left, margins.left, cb.w);
+    const margin_right = resolveLength(margin.right, margins.right, cb.w);
+    const margin_top = resolveLength(margin.top, margins.top, cb.w);
+    const margin_bottom = resolveLength(margin.bottom, margins.bottom, cb.w);
 
     // The static position before the element's size is known, at the start
     // of its parent's content box, which is where the room it may take
@@ -1028,8 +1061,12 @@ fn placeOut(
     const root = &scratch.part.nodes.items(.layout)[0];
     const declared_width = root.width;
     const declared_height = root.height;
-    const across = along(root.width, cb.w, left, right, left orelse if (right == null) start.x else 0, (margin_left orelse 0) + (margin_right orelse 0));
-    const down = along(root.height, cb.h, top, bottom, top orelse if (bottom == null) start.y else 0, (margin_top orelse 0) + (margin_bottom orelse 0));
+    const lead_across = left orelse if (right == null) start.x else 0;
+    const lead_down = top orelse if (bottom == null) start.y else 0;
+    const margins_across = (margin_left orelse 0) + (margin_right orelse 0);
+    const margins_down = (margin_top orelse 0) + (margin_bottom orelse 0);
+    const across = if (is_top) topAlong(root.width, cb.w, left, right, lead_across, margins_across) else along(root.width, cb.w, left, right, lead_across, margins_across);
+    const down = if (is_top) topAlong(root.height, cb.h, top, bottom, lead_down, margins_down) else along(root.height, cb.h, top, bottom, lead_down, margins_down);
     root.width = across.sizing;
     root.height = down.sizing;
     const room: layout.Space = .{ .width = across.space, .height = down.space, .scale = space.scale };
@@ -1058,8 +1095,10 @@ fn placeOut(
         .h = placed.h + (margin_top orelse 0) + (margin_bottom orelse 0),
     }, across_static, down_static);
     if (top == null and bottom == null and Tape.generatedOf(nodes, n) == .marker) static.y = markerTop(scratch, tape, context, n, parent, margin_top orelse 0) orelse static.y;
-    const is_wide = declared_width == .fixed or declared_width == .percent or declared_width.isIntrinsic();
-    const is_high = declared_height == .fixed or declared_height == .percent or declared_height.isIntrinsic();
+    // The top layer's `fit-content` is a size of its own, which `auto`
+    // margins center.
+    const is_wide = is_top or declared_width == .fixed or declared_width == .percent or declared_width.isIntrinsic();
+    const is_high = is_top or declared_height == .fixed or declared_height == .percent or declared_height.isIntrinsic();
     const x = cb.x + placeAlong(cb.w, left, right, is_wide, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true);
     const y = cb.y + placeAlong(cb.h, top, bottom, is_high, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false);
     // Moved by whole device pixels, the edges layout snapped stay snapped.

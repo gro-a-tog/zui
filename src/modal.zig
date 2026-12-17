@@ -79,21 +79,22 @@ pub const dialog_tag: Tape.Tag = .named("dialog");
 /// anchored. Its node does not matter, since it stands against no anchor.
 const in_window: style.Position = .{ .anchored = .{ .to = @fromBackingInt(0), .is_fixed = true } };
 
-/// The margins of the user agent's look of a dialog, which center it.
-const auto_margins: style.Margin = .{ .top = .auto, .right = .auto, .bottom = .auto, .left = .auto };
-
 /// Declares the backdrop and opens the dialog with `box`, as `Ui.openModal`
 /// says, and returns the dialog's element and whether the event this pass
 /// runs for cancels it.
 pub fn declare(ui: *Ui, box: style.Box, options: Options) Result {
-    ui.close(ui.open(.{ .tag = backdrop_tag, .position = in_window, .inset = &style.Inset.zero }));
+    ui.close(ui.open(.{
+        .tag = backdrop_tag,
+        .position = in_window,
+        .inset = &style.Inset.zero,
+        .width = .{ .percent = 1 },
+        .height = .{ .percent = 1 },
+    }));
     var dialog = box;
+    // The insets, margins and sizes the body and a sheet leave as they come
+    // take the user agent's look, which layout gives an element that
+    // stands against the window, below the sheet.
     dialog.position = in_window;
-    // The fields the body leaves as they come take the user agent's look.
-    if (dialog.inset == null) dialog.inset = &style.Inset.zero;
-    if (std.meta.eql(dialog.margin, style.Margin{})) dialog.margin = auto_margins;
-    if (std.meta.eql(dialog.width, style.Sizing.auto)) dialog.width = .fit_content_stretch;
-    if (std.meta.eql(dialog.height, style.Sizing.auto)) dialog.height = .fit_content_stretch;
     if (dialog.tag == .none) dialog.tag = dialog_tag;
     dialog.states.insert(.modal);
     // A press outside it lands on the backdrop, which cancels.
@@ -413,6 +414,9 @@ test "a dialog opened inside another stacks over it, takes Escape alone, and giv
     const driver = try openRoot(&harness, &log);
     try driver.click(.{ .id = .named("more") });
     try testing.expect(try driver.isFocused(.{ .id = .named("back") }));
+    // The inner one declares no size: as wide and high as its button and
+    // padding, in the middle of the window.
+    try testing.expectEqual(geometry.Rect{ .x = (300 - 56) / 2, .y = (200 - 36) / 2, .w = 56, .h = 36 }, (try driver.find(.{ .id = .named("inner") })).rect);
     // The outer dialog is under the inner one's backdrop.
     try driver.click(.{ .id = .named("ok") });
     try testing.expectEqual(0, log.oks);
@@ -632,4 +636,26 @@ test "a frame of a dialog over an unchanged window runs no body, and a warm one 
     try driver.moveTo(.{ .x = 5, .y = 190 });
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
     try testing.expectEqual(0, driver.lastFrame().allocations);
+}
+
+test "a sheet places a dialog as CSS places a modal dialog, and one that sizes nothing fits its content" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Root, .{ .log = &log }, .{
+        .size = .{ .w = 300, .h = 200 },
+        .sheet = "dialog:modal { margin: 10px; inset: auto; top: 5px; left: 7px }",
+    });
+    try driver.click(.{ .id = .named("open") });
+    const dialog = (try driver.find(.{ .id = .named("dialog") })).rect;
+    // Its insets and margins from the sheet, its width from the body.
+    try testing.expectEqual(17, dialog.x);
+    try testing.expectEqual(15, dialog.y);
+    try testing.expectEqual(200, dialog.w);
+
+    // The inner one declares no size: as wide and high as its button and
+    // padding, where the sheet puts it too.
+    try driver.click(.{ .id = .named("more") });
+    try testing.expectEqual(geometry.Rect{ .x = 17, .y = 15, .w = 40 + 16, .h = 20 + 16 }, (try driver.find(.{ .id = .named("inner") })).rect);
 }

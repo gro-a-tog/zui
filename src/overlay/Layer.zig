@@ -435,19 +435,20 @@ fn anchorRect(core: *const Core, tape: *const Tape, entry: Open) Rect {
 /// Where the element of `entry`, which stands against the window and is no
 /// pop-up, has its top-left corner in `window`: by its insets and margins
 /// in `tape` along each axis, as CSS 2.2 §10.3.7 and §10.6.4 place a
-/// `fixed` box of `size`.
+/// `fixed` box of `size`, with a modal dialog's look where it left them
+/// as they come, as layout gives it.
 fn fixedAt(entry: *Open, tape: *const Tape, size: geometry.Size, window: Rect) Point {
     entry.is_popup = false;
     const node = entry.node;
     var inset: style.Inset = .{};
     for (tape.declaredPositions()) |record| {
-        if (record.node == node) inset = record.inset;
+        if (record.node == node) inset = position.topInset(record.inset);
     }
-    var margin: style.Margin = .{};
+    var margin = position.topMargin(.{});
     var offsets: style.Lengths = .{};
     for (tape.rare_layouts.items) |*record| {
         if (record.node != node) continue;
-        margin = record.margin;
+        margin = position.topMargin(record.margin);
         if (tape.lengthsOf(record)) |lengths| offsets = lengths.*;
     }
     return .{
