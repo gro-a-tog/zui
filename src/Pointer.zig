@@ -533,8 +533,15 @@ pub inline fn move(core: *Core, to: ?Point) Allocator.Error!void {
 }
 
 /// Button `button` went down at `at`.
+///
+/// A move may restyle an element it reaches so that its view lays out
+/// again, as a hover that changes the element's size does, and until the
+/// next frame lays it out the hit test finds nothing in any view. A press
+/// where the move left the pointer comes before any frame showed the move,
+/// so it lands on what the move found, as `release` clicks the element
+/// the press found.
 pub fn press(core: *Core, at: Point, button: Button) Allocator.Error!void {
-    try place(core, at);
+    if (!isBlindAt(core, at)) try place(core, at);
     const pointer = &core.pointer;
     if (pointer.held) |held| {
         if (held.button != button) return;
@@ -793,6 +800,13 @@ fn innermostPressable(pointer: *const Pointer) ?Over {
         if (over.isPressable()) return over;
     }
     return null;
+}
+
+/// Whether the pointer is at `at` already while the hit test finds nothing
+/// in any view, so that a test there finds no more than the last one did.
+fn isBlindAt(core: *const Core, at: Point) bool {
+    const position = core.pointer.position orelse return false;
+    return std.meta.eql(position, at) and hit.isBlind(core);
 }
 
 /// Puts the pointer at `to`, or outside the window when `to` is null.
@@ -2229,6 +2243,73 @@ test "a click whose press and release come in one frame reaches an element that 
     // again at the next frame.
     try driver.click(.{ .id = .named("tool") });
     try testing.expectEqual(1, clicks);
+}
+
+/// An item 100 by 24 that says "Invite", which a sheet styles, and which
+/// counts its clicks.
+const Labeled = struct {
+    pub const Props = struct { clicks: *u32 };
+
+    pub fn render(_: *Labeled, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(page);
+        const item = ui.open(.{ .id = .named("item"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 24 }, .clickable = true, .focusable = true, .classes = comptime &.{.named("item")} });
+        ui.write("Invite", .{});
+        ui.close(item);
+        if (ui.wasClicked(item)) props.clicks.* += 1;
+    }
+};
+
+/// Moves the pointer onto the item of `Labeled` under `sheet`, whose hover
+/// then restyles the item, and presses and releases the left button there
+/// before any frame. Returns how many clicks the item heard.
+fn clickRestyled(sheet: []const u8) !u32 {
+    var clicks: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Labeled, .{ .clicks = &clicks }, .{ .size = .{ .w = 200, .h = 100 }, .sheet = sheet });
+    // `click` sends the move, the press and the release with no frame
+    // between them.
+    try driver.click(.{ .id = .named("item") });
+    return clicks;
+}
+
+/// A `:focus-visible` rule, which no look stands for, so that a change of
+/// the item's hover restyles it.
+const ring = ".item:focus-visible { outline: 2px solid #2563eb; } ";
+
+test "a press with its move onto an element whose hover changes its color lands on it" {
+    try testing.expectEqual(1, try clickRestyled(ring ++ ".item:hover { color: #dc2626; }"));
+}
+
+test "a press with its move onto an element whose hover changes its background lands on it" {
+    try testing.expectEqual(1, try clickRestyled(ring ++ ".item:hover { background-color: #16a34a; }"));
+}
+
+test "a press with its move onto an element whose hover changes its size lands on it" {
+    try testing.expectEqual(1, try clickRestyled(".item:hover { padding: 2px; }"));
+}
+
+test "a press with its move onto an element whose hover changes its color and its background lands on it" {
+    try testing.expectEqual(1, try clickRestyled(ring ++ ".item:hover, .item:focus { background-color: #16a34a; color: #dc2626; }"));
+}
+
+test "a press away from where its move left the pointer lands on nothing the move found" {
+    var clicks: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Labeled, .{ .clicks = &clicks }, .{ .size = .{ .w = 200, .h = 100 }, .sheet = ".item:hover { padding: 2px; }" });
+    const item = (try driver.find(.{ .id = .named("item") })).rect;
+    const on: Point = .{ .x = item.x + 10, .y = item.y + 10 };
+    const away: Point = .{ .x = item.x + item.w + 20, .y = on.y };
+    // The move restyles the item, whose view then waits for its layout
+    // when the button goes down beside it.
+    try driver.act(&.{
+        .{ .pointer_move = on },
+        .{ .pointer_button = .{ .position = away, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = away, .button = .left, .pressed = false } },
+    });
+    try testing.expectEqual(0, clicks);
 }
 
 test "a press that moves no more than a few pixels is a click, and its moves run no body" {
