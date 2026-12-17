@@ -1584,12 +1584,15 @@ pub fn video(ui: *Ui, player: *videos.Player, box: style.Box, look: videos.Look)
 /// or over it.
 ///
 /// The picture and the controls are a view of their own, `box` is its
-/// slot, and it holds no state: the player is the model. A click, a key
-/// of `video.controls.keymap` or the turn of a second of the video runs
-/// that view's body and the bodies on the way to it, and no other. A
-/// playing video moves its seek bar with no body at all. The body that
-/// calls this runs again for nothing of it, and commands the player
-/// through the player itself, as with `video`.
+/// slot, and it holds no state: the player is the model. A click or a key
+/// of `video.controls.keymap` runs that view's body and the bodies on the
+/// way to it, and no other. A playing video moves its seek bar and turns
+/// its time with no body at all, but in a window that a tool reads, whose
+/// seek bar's name says the time, and for a video as long as
+/// `Options.glide_under`, whose bar steps with the time: there the turn
+/// of a second runs that view's body and the bodies on the way to it. The
+/// body that calls this commands the player through the player itself, as
+/// with `video`.
 pub fn videoPlayer(ui: *Ui, player: *videos.Player, box: style.Box, options: videos.controls.Options) void {
     videos.controls.declarePlayer(ui, player, box, options);
 }

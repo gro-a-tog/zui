@@ -38,8 +38,12 @@
 //! since a pass reads no image it draws into. A run of the outer group's
 //! records stops where the inner group opens, and goes on after it. Groups
 //! nest up to `max_depth` deep, and one deeper draws its records into the
-//! group around it with no effect of its own. A 3D context inside a group
-//! draws nothing.
+//! group around it with no effect of its own. A 3D context and a video
+//! inside a group are runs of their own, which the renderer draws into
+//! the group's texture as it draws them into the target: a context
+//! through its planes, and a video with the pipeline of `Video.zig`. A
+//! video's picture changes no record, so the picture it shows is part of
+//! the stamp of each group around it.
 //!
 //! `drop-shadow()` draws in three steps at a second home of its own: the
 //! texture's alpha, moved and colored, into the third layer, a blur across
@@ -231,14 +235,17 @@ pub const Draw = struct {
 
 /// A run of one item's records that draws into a group's texture or its
 /// mask, as indices into the item's segment, the place among a group's
-/// runs where a group inside it draws, or a 3D context that draws into a
-/// group's texture through its planes.
+/// runs where a group inside it draws, a 3D context that draws into a
+/// group's texture through its planes, or a video that draws into it with
+/// a pipeline of its own.
 pub const Run = struct {
     item: u32,
     /// For `nested`, the inner group, as an index into the plan's draws.
     /// For `context`, the context's record, until the renderer gives the
     /// context maps moved to the group's home and names its pieces here,
-    /// as a range of its own list of them.
+    /// as a range of its own list of them. For `video`, the video's
+    /// record, until the renderer names its draw among the frame's videos
+    /// here, or `none` when the frame draws no picture of it.
     first: u32,
     end: u32,
     /// The group whose texture or mask it draws into, as an index into the
@@ -250,7 +257,7 @@ pub const Run = struct {
     /// plan's steps: those that fold the layer of the mask drawn before
     /// into the mask the layers before it made, and for `folded`, the
     /// last such and the copy of the mask into the third layer.
-    pub const Part = enum { records, mask, nested, context, fold, folded };
+    pub const Part = enum { records, mask, nested, context, video, fold, folded };
 };
 
 /// A group's texture that the layers keep.
@@ -452,6 +459,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
     var ignored: u32 = 0;
     var skipping: u32 = 0;
     var shelves: Shelves = .{ .size = size };
+    const has_videos = drawn.videos.entries.items.len != 0;
     for (items, 0..) |item, item_index| {
         if (item.len == 0) continue;
         const records = drawn.segments.items[item.segment].records.items[item.first..][0..item.len];
@@ -464,15 +472,19 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
             const mark = record.groupOf();
             const is_context = record.contextIndex() != null;
             if (is_context) for (hashers[0..depth]) |*hasher| hashPlanes(hasher, drawn, item.segment);
-            if (depth != 0 and (mark != null or is_context)) {
+            const video = if (has_videos and depth != 0) record.videoIndex() else null;
+            if (video) |video_index| for (hashers[0..depth]) |*hasher| hashVideo(hasher, drawn, video_index);
+            if (depth != 0 and (mark != null or is_context or video != null)) {
                 if (run_start) |run| try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = run, .end = index, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask else .records });
                 run_start = null;
                 // A 3D context inside a group draws into its texture, as
                 // the software renderer draws it, and moves with its planes.
                 if (is_context and skipping == 0 and !masking[depth - 1]) try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = index, .end = index + 1, .owner = open[depth - 1], .part = .context });
+                // A video draws its picture there with its own pipeline.
+                if (video != null and skipping == 0 and !masking[depth - 1]) try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = index, .end = index + 1, .owner = open[depth - 1], .part = .video });
             }
             if (mark == null) {
-                if (depth != 0 and skipping == 0 and !is_context and run_start == null) run_start = index;
+                if (depth != 0 and skipping == 0 and !is_context and video == null and run_start == null) run_start = index;
                 continue;
             }
             switch (mark.?.part) {
@@ -678,6 +690,16 @@ fn hashPlanes(hasher: *std.hash.Wyhash, drawn: *const scene.Scene, segment: u32)
         hasher.update(std.mem.asBytes(&plane.transform));
         hasher.update(std.mem.asBytes(&plane.placed));
     }
+}
+
+/// Adds to `hasher` the picture that entry `index` of the scene's videos
+/// shows, as the software renderer's `hashVideo` does: a new picture
+/// changes no record, so a group around a video draws again when its
+/// picture does.
+fn hashVideo(hasher: *std.hash.Wyhash, drawn: *const scene.Scene, index: u32) void {
+    const player = drawn.videos.playerAt(index) orelse return;
+    const shown = player.showing() orelse return;
+    hasher.update(std.mem.asBytes(&shown.stamp));
 }
 
 /// The rectangle of `rect` in logical pixels of a scene at `scale`.
