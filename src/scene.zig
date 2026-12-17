@@ -4836,6 +4836,11 @@ noinline fn markRoundClips(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     const looks = tape.nodes.items(.paint);
     for (tape.clips.items) |clip| {
         const look = &looks[clip.node];
+        // Most clips have square corners, which one test of their radii
+        // together passes over, as `std.mem.eql` tests a vector of bytes.
+        const radii = look.radius;
+        const corners: @Vector(4, f32) = .{ radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left };
+        if (!@reduce(.Or, corners != @as(@Vector(4, f32), @splat(0)))) continue;
         if (hasPaddingCurve(look.radius, look.border_widths)) return tape.markRoundClip(gpa);
     }
 }

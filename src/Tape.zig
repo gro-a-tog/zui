@@ -2111,7 +2111,9 @@ pub fn markTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
 /// after it follows the tape's stacking contexts and cuts by the curve, and
 /// the hit test takes the tape out of the walk that every other tape
 /// takes, where a clip is its rectangle alone, at no cost to the others.
-pub fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+/// Out of line, as it runs once for a tape, so that the search for a clip
+/// that curves saves no register for it.
+pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     try tape.markTable(gpa);
     tape.layout_scratch.?.has_round_clip = true;
