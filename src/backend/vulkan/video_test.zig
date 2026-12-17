@@ -43,11 +43,12 @@ fn at(milliseconds: i64) Io.Timestamp {
     return .fromNanoseconds(milliseconds * std.time.ns_per_ms);
 }
 
-/// Whether a pixel within two of this one has its red and blue and another
-/// green, as the two colors of a made-up picture have.
-fn isAtSeam(pixels: []const u8, width: usize, height: usize, x: usize, y: usize) bool {
+/// Whether a pixel within `reach` of this one has its red and blue and
+/// another green, as the two colors of a made-up picture have. NV12 blends
+/// the two over two pixels of the picture, which are `reach` pixels of the
+/// target, two at a scale of 1.
+fn isAtSeam(pixels: []const u8, width: usize, height: usize, x: usize, y: usize, reach: isize) bool {
     const here = pixels[(y * width + x) * 4 ..][0..4];
-    const reach = 2;
     for ([_][2]isize{ .{ -reach, 0 }, .{ reach, 0 }, .{ 0, -reach }, .{ 0, reach } }) |step| {
         const beside_x = @as(isize, @intCast(x)) + step[0];
         const beside_y = @as(isize, @intCast(y)) + step[1];
@@ -138,7 +139,7 @@ test "a video draws on the GPU as the software renderer draws it" {
     const width: usize = 240;
     const height: usize = 100;
     for (0..height) |y| for (0..width) |x| {
-        if (isAtSeam(software_pixels, width, height, x, y)) {
+        if (isAtSeam(software_pixels, width, height, x, y, 2)) {
             seam += 1;
             continue;
         }
@@ -657,4 +658,121 @@ fn expectAsSoftware(name: []const u8, size: [2]u32, format: Player.Format) !void
     for (pictures[0], pictures[1]) |a, b| largest = @max(largest, @max(a, b) - @min(a, b));
     errdefer std.debug.print("{s}: the two renderers are {d} apart at most\n", .{ name, largest });
     try testing.expect(largest <= 6);
+}
+
+const frost = [_]zui.style.Filter{.{ .blur = 4 }};
+const faint = [_]zui.style.Filter{.{ .opacity = 0.7 }};
+const circle: zui.style.ClipPath = .{ .circle = .{} };
+const mist: zui.geometry.Color = .rgba(0xffffff4d);
+
+/// The players of `Players`, each inside an element that makes an effect
+/// group: a backdrop filter, as the glass around a chat client's timeline
+/// is, a filter, and a clip path.
+const Grouped = struct {
+    pub const Props = struct { players: *const [3]*Player };
+
+    pub fn render(_: *Grouped, ui: *zui.Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .direction = .row, .gap = 10, .padding = .all(10) });
+        defer ui.close(page);
+        const looks = [3]zui.style.Box{
+            .{ .padding = .all(6), .radius = .all(8), .background = mist, .backdrop_filter = &frost },
+            .{ .padding = .all(6), .background = mist, .filter = &faint },
+            .{ .padding = .all(6), .background = mist, .clip_path = &circle },
+        };
+        for (props.players, &looks) |player, *look| {
+            const around = ui.open(look.*);
+            defer ui.close(around);
+            ui.video(player, .{}, .{});
+        }
+    }
+};
+
+/// Where the left and the right half of the first video of `Grouped`
+/// show, in logical pixels.
+const grouped_spots = [2][2]f32{ .{ 26, 26 }, .{ 86, 26 } };
+
+/// Draws `Grouped` at `scale` with this renderer and with the software
+/// one, each frame from `frames` milliseconds on its window's clock, and
+/// expects after each that the two are the same but at the seams of the
+/// pictures, and that the first video shows the two colors of the picture
+/// its player shows.
+fn expectGroupedAsSoftware(scale: f32, frames: []const i64) !void {
+    const io = testing.io;
+    const size: zui.geometry.Size = .{ .w = 300, .h = 110 };
+    var shown: Players = try .init();
+    defer shown.deinit();
+    var window: zui.testing.Window = try .init(gpa, io, Grouped, .{ .players = &shown.players }, .{ .size = size, .scale = scale, .background = paper });
+    defer window.deinit();
+    try window.frame();
+    var vulkan: Renderer = try .init(gpa, io, try test_context.get(), .headless, window.core.scene.pixelSize());
+    defer vulkan.deinit();
+
+    var reference: Players = try .init();
+    defer reference.deinit();
+    var mirror: zui.testing.Window = try .init(gpa, io, Grouped, .{ .players = &reference.players }, .{ .size = size, .scale = scale, .background = paper });
+    defer mirror.deinit();
+    try mirror.frame();
+    var software: zui.software.Renderer = try .init(gpa, io, .headless, mirror.core.scene.pixelSize());
+    defer software.deinit();
+
+    // The first draw starts the decoding, and the frames after show a
+    // picture each. Only the damage that the videos' steps make draws.
+    try vulkan.draw(&window.core.scene);
+    try software.draw(&mirror.core.scene);
+    for (frames) |now| {
+        shown.wait();
+        reference.wait();
+        try window.runTimers(at(now));
+        try window.runFrameTimers();
+        try vulkan.draw(&window.core.scene);
+        try mirror.runTimers(at(now));
+        try mirror.runFrameTimers();
+        try software.draw(&mirror.core.scene);
+        if (now == frames[0]) for (shown.players, reference.players) |player, mirrored| {
+            player.play();
+            mirrored.play();
+        };
+
+        const vulkan_pixels = try vulkan.readPixels(gpa);
+        defer gpa.free(vulkan_pixels);
+        Renderer.unpremultiply(vulkan_pixels);
+        const software_pixels = software.pixels();
+        const width: usize = window.core.scene.pixelSize()[0];
+        const height: usize = window.core.scene.pixelSize()[1];
+        var largest: u8 = 0;
+        var apart: usize = 0;
+        var seam: usize = 0;
+        for (0..height) |y| for (0..width) |x| {
+            if (isAtSeam(software_pixels, width, height, x, y, @intFromFloat(2 * scale))) {
+                seam += 1;
+                continue;
+            }
+            const a = vulkan_pixels[(y * width + x) * 4 ..][0..4];
+            const b = software_pixels[(y * width + x) * 4 ..][0..4];
+            for (a, b) |got, expected| {
+                const difference = @max(got, expected) - @min(got, expected);
+                largest = @max(largest, difference);
+                if (difference > tolerance) apart += 1;
+            }
+        };
+        errdefer std.debug.print("at scale {d} and {d} ms the largest difference is {d}, {d} channels are more than {d} apart, and {d} pixels are at a seam\n", .{ scale, now, largest, apart, tolerance, seam });
+        try testing.expect(seam < width * height / 20);
+        try testing.expectEqual(0, apart);
+
+        const picture = shown.players[0].showing().?;
+        const index: u32 = @intCast(@divFloor(picture.time.toMilliseconds(), 40));
+        const colors = zui.video.Made.colorsOf(index);
+        for (grouped_spots, colors) |spot, color| {
+            const x: usize = @intFromFloat(spot[0] * scale);
+            const y: usize = @intFromFloat(spot[1] * scale);
+            const pixel = vulkan_pixels[(y * width + x) * 4 ..][0..4];
+            errdefer std.debug.print("at scale {d} and {d} ms the video shows {any} where picture {d} is {any}\n", .{ scale, now, pixel.*, index, color });
+            for (pixel, color) |got, expected| try testing.expect(@max(got, expected) - @min(got, expected) <= tolerance);
+        }
+    }
+    try vulkan.waitIdle();
+}
+
+test "a video inside an effect group draws on the GPU as the software renderer draws it, at scales 1 and 2" {
+    for ([_]f32{ 1, 2 }) |scale| try expectGroupedAsSoftware(scale, &.{ 10, 50, 90, 130 });
 }
