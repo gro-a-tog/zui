@@ -42,6 +42,12 @@
 //! it reaches nothing under it, as an element with a background takes a
 //! press in a browser.
 //!
+//! A view whose tape changed since its layout is passed over, with the
+//! views it mounts, until the next frame lays it out, since that layout
+//! may move its elements and a restyle may have changed the clips and
+//! transforms that only layout and paint write down. `isBlind` says when
+//! that holds for every view.
+//!
 //! `find` walks each list back from its end and stops at the first match, as
 //! `findScalarLast` does in std/mem.zig. `Ancestors` is an iterator with a
 //! `next`, as `TokenIterator` is there.
@@ -91,6 +97,15 @@ pub fn handleOf(tape: *const Tape, node: u32) Handle {
     const nodes = tape.nodes.slice();
     if (nodes.items(.kind)[node] != .box) return .{};
     return @fromBackingInt(nodes.items(.payload)[node]);
+}
+
+/// Whether a test finds nothing in any view: the root waits for its layout,
+/// and only an open anchored element whose own view is laid out takes a
+/// point. Between frames, a view waits for its layout only after a
+/// restyle, a new size or a motion asked for one, and each of them marks
+/// every view around it, out to the root.
+pub fn isBlind(core: *const Core) bool {
+    return core.views.items(.dirty)[Core.root].layout;
 }
 
 /// The element on top at `point`, in window coordinates, among those that

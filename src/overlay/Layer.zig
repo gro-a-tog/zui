@@ -609,6 +609,10 @@ const Log = struct {
     /// Whether the menu's first item has a transform that moves it
     /// nowhere, which gives it a plane.
     has_transform: bool = false,
+    /// Whether the menu's items say what they do and take the class `item`
+    /// in place of a look of their own, as the items of a menu that a
+    /// sheet styles do.
+    is_classed: bool = false,
 };
 
 /// A window 200 wide and 200 high: a shell view 30 high whose menu view
@@ -679,15 +683,15 @@ const Menu = struct {
             props.log.dismissals += 1;
             chosen = input.actions.dismiss;
         }
-        if (item(ui, .named("rename"), props.log.has_transform)) chosen = rename;
-        if (item(ui, .named("duplicate"), false)) chosen = .named("test.duplicate");
+        if (item(ui, .named("rename"), "Rename", props.log.has_transform, props.log.is_classed)) chosen = rename;
+        if (item(ui, .named("duplicate"), "Duplicate", false, props.log.is_classed)) chosen = .named("test.duplicate");
         const action = chosen orelse return;
         self.is_open = false;
         props.log.picked = action;
     }
 
-    fn item(ui: *Ui, id: Tape.Id, has_transform: bool) bool {
-        const node = ui.open(.{
+    fn item(ui: *Ui, id: Tape.Id, label: []const u8, has_transform: bool, is_classed: bool) bool {
+        var box: style.Box = .{
             .id = id,
             .width = .fill,
             .height = .{ .fixed = 20 },
@@ -697,7 +701,15 @@ const Menu = struct {
             .focus = .{ .background = lit },
             .clickable = true,
             .focusable = true,
-        });
+        };
+        if (is_classed) {
+            box.background = .transparent;
+            box.hover = .{};
+            box.focus = .{};
+            box.classes = comptime &.{.named("item")};
+        }
+        const node = ui.open(box);
+        if (is_classed) ui.write(label, .{});
         ui.close(node);
         return ui.wasClicked(node);
     }
@@ -890,6 +902,46 @@ test "a menu that would leave the window at its bottom opens above its trigger" 
     // It takes the pointer where it is drawn.
     try press(driver, 30, 146);
     try testing.expectEqual(@as(?input.Action, .named("test.duplicate")), log.picked);
+}
+
+/// Opens the menu of `Root`, whose items take the class `item` under
+/// `sheet`, then moves the pointer onto `duplicate`, whose hover restyles
+/// it, and presses and releases the left button there before any frame.
+/// Returns what the menu picked, once the page has heard no click.
+fn pickRestyled(sheet: []const u8) !?input.Action {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{ .is_classed = true };
+    var options = window_options;
+    options.sheet = sheet;
+    const driver = try harness.openWindow(Root, .{ .log = &log }, options);
+    try driver.click(.{ .id = .named("trigger") });
+    // `click` sends the move, the press and the release with no frame
+    // between them. `rename` has the focus, and the pointer is on the
+    // trigger.
+    try driver.click(.{ .id = .named("duplicate") });
+    try testing.expectEqual(0, log.page_clicks);
+    return log.picked;
+}
+
+/// A `:focus-visible` rule, which no look stands for, so that a change of
+/// an item's hover restyles it.
+const ring = ".item:focus-visible { outline: 2px solid #2563eb; } ";
+
+test "a press with its move onto a menu item whose hover changes its color and its background picks the item" {
+    try testing.expectEqual(@as(?input.Action, .named("test.duplicate")), try pickRestyled(ring ++ ".item:hover, .item:focus { background-color: #16a34a; color: #dc2626; }"));
+}
+
+test "a press with its move onto a menu item whose hover changes its color picks the item" {
+    try testing.expectEqual(@as(?input.Action, .named("test.duplicate")), try pickRestyled(ring ++ ".item:hover { color: #dc2626; }"));
+}
+
+test "a press with its move onto a menu item whose hover changes its background picks the item" {
+    try testing.expectEqual(@as(?input.Action, .named("test.duplicate")), try pickRestyled(ring ++ ".item:hover { background-color: #16a34a; }"));
+}
+
+test "a press with its move onto a menu item whose hover changes its size picks the item" {
+    try testing.expectEqual(@as(?input.Action, .named("test.duplicate")), try pickRestyled(".item:hover { padding: 2px; }"));
 }
 
 test "a warm frame with an open menu allocates nothing" {
