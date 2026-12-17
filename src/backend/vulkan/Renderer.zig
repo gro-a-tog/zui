@@ -2076,6 +2076,7 @@ test {
     _ = @import("software_test.zig");
     _ = @import("space_test.zig");
     _ = @import("effects_test.zig");
+    _ = @import("round_clip_test.zig");
     _ = @import("gradient_test.zig");
     _ = @import("paint_modes_test.zig");
     if (Video.is_enabled) _ = @import("video_test.zig");
