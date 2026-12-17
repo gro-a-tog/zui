@@ -67,6 +67,7 @@ const TextInput = @import("TextInput.zig");
 const timer = @import("timer.zig");
 const trace = @import("trace.zig");
 const Ui = @import("Ui.zig");
+const video = @import("video.zig");
 const view = @import("view.zig");
 const visibility = @import("visibility.zig");
 const windowing = @import("windowing.zig");
@@ -2564,6 +2565,7 @@ pub fn Window(comptime Backend: type) type {
             if (window.core.scene.videos.entries.items.len != 0) {
                 @branchHint(.unlikely);
                 window.core.scene.videos.step(&window.core.scene, window.core.now);
+                if (window.core.scene.videos.clocks.items.len != 0) video.controls.tickClocks(&window.core);
                 windowing.followVideos(&window.core);
             }
         }

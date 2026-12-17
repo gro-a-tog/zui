@@ -2253,6 +2253,25 @@ pub fn textBytes(tape: *const Tape, run: Text) []const u8 {
     return tape.bytes.items[run.start..][0..run.len];
 }
 
+/// Writes `bytes` over the bytes of text `index` and drops its shaped line,
+/// with no body run, and returns whether it did: a text of another length
+/// is left as it is, since the texts after it name their bytes by where
+/// they start. The caller marks the view to lay out again. A paragraph
+/// builds its content again, as `forgetLines` has it do. Follows
+/// `replaceRangeAssumeCapacity` of std/array_list.zig, for a range that
+/// keeps its length.
+pub fn rewriteText(tape: *Tape, index: u32, bytes: []const u8) bool {
+    const run = &tape.texts.items[index];
+    if (run.len != bytes.len) return false;
+    @memcpy(tape.bytes.items[run.start..][0..run.len], bytes);
+    run.line = .none;
+    run.has_content = false;
+    if (tape.paragraphScratch()) |paragraphs| {
+        for (paragraphs.kept.items) |*kept| kept.is_shaped = false;
+    }
+    return true;
+}
+
 /// Drops the shaped line every text holds on to. A line is shaped for one
 /// size in device pixels, so a new scale needs this.
 pub fn forgetLines(tape: *Tape) void {
