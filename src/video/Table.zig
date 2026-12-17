@@ -152,7 +152,8 @@ pub fn nextDue(table: *const Table, now: Io.Timestamp) ?Io.Timestamp {
 /// frame, and only while the table has an entry.
 ///
 /// A window that works out no damage cannot tell where a record shows, so
-/// there a video moves on while any record draws it.
+/// there a video moves on while any record draws it. A file with only
+/// sound has no record, and plays while it is in the table.
 ///
 /// Allocates nothing.
 pub fn step(table: *Table, target: *scene.Scene, now: Io.Timestamp) void {
@@ -163,7 +164,7 @@ pub fn step(table: *Table, target: *scene.Scene, now: Io.Timestamp) void {
         // After its own step, which may end it.
         defer table.is_playing = table.is_playing or player.state == .playing;
         if (!player.isActive()) continue;
-        if (!findShown(entry, @intCast(index), target, false)) continue;
+        if (player.hasPicture() and !findShown(entry, @intCast(index), target, false)) continue;
         if (!player.step(now)) continue;
         _ = findShown(entry, @intCast(index), target, true);
         table.has_moved = true;

@@ -59,7 +59,10 @@
 //!
 //! The file is read through `std.Io`, by an `Io.File.Reader` that FFmpeg
 //! reads and seeks through, so the reads are the decoding task's and take
-//! part in its cancelation.
+//! part in its cancelation. A video that a program holds in memory, such
+//! as one it decrypted, is read by `openBytes` through a fixed
+//! `Io.Reader` of its bytes, which seeks by moving its `seek`, and so
+//! plays as a file does with nothing written anywhere.
 //!
 //! Its shape follows std/Io/File/Reader.zig: a struct that owns what it
 //! opened, made by a function that names where the bytes come from, and
@@ -81,6 +84,9 @@ io: Io,
 demuxer: ffmpeg.Demuxer,
 /// The file and its reader, when `openPath` opened it.
 opened: ?*Opened,
+/// The reader of the bytes that `openBytes` was given, which FFmpeg reads
+/// and seeks through.
+bytes: ?*Io.Reader = null,
 options: Options,
 /// The stream that holds the pictures, or null for a file with only
 /// sound.
@@ -378,9 +384,27 @@ pub fn openPath(gpa: Allocator, io: Io, dir: Io.Dir, sub_path: []const u8, optio
 }
 
 /// Opens the video that `reader` gives, which outlives the file. It plays
-/// from its start and cannot seek.
+/// from its start and cannot seek. `openBytes` seeks.
 pub fn openReader(gpa: Allocator, io: Io, reader: *Io.Reader, options: Options) OpenError!File {
     return open(gpa, io, .{ .reader = reader }, options);
+}
+
+/// Opens the video whose bytes are `bytes`, which outlive the file, and
+/// reads what its start says of it. It seeks as a file on disk does, and
+/// reads nothing but `bytes`.
+pub fn openBytes(gpa: Allocator, io: Io, bytes: []const u8, options: Options) OpenError!File {
+    const reader = try gpa.create(Io.Reader);
+    errdefer gpa.destroy(reader);
+    reader.* = .fixed(bytes);
+    var file = try open(gpa, io, .{ .reader = reader, .seek = .{ .size = bytes.len, .seekToFn = seekBytes } }, options);
+    file.bytes = reader;
+    return file;
+}
+
+/// Moves the reader of `openBytes` to `offset` bytes from the start. Past
+/// the end it reads nothing, as `Io.File.Reader.seekTo` leaves a file.
+fn seekBytes(reader: *Io.Reader, offset: u64) ffmpeg.Source.SeekError!void {
+    reader.seek = @intCast(@min(offset, reader.end));
 }
 
 fn open(gpa: Allocator, io: Io, source: ffmpeg.Source, options: Options) OpenError!File {
@@ -435,6 +459,7 @@ pub fn deinit(file: *File, gpa: Allocator) void {
         opened.file.close(file.io);
         gpa.destroy(opened);
     }
+    if (file.bytes) |reader| gpa.destroy(reader);
     file.* = undefined;
 }
 
