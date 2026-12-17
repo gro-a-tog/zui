@@ -230,7 +230,7 @@ const Composer = struct {
 fn show(ui: *Ui, picture: Picture, height: f32) void {
     switch (ui.image(.{ .bytes = picture.bytes }, .{ .height = .{ .fixed = height }, .radius = .all(6) }, .{})) {
         .shown => {},
-        .loading => ui.write("Loading the picture", .{ .size = 13, .color = look.muted }),
+        .loading, .missing => ui.write("Loading the picture", .{ .size = 13, .color = look.muted }),
         .failed => ui.write("A picture zui cannot read", .{ .size = 13, .color = look.muted }),
     }
 }

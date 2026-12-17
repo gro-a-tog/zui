@@ -40,7 +40,9 @@ pub const Source = union(enum) {
     /// view draws it, and after that while its keyed pictures take no more
     /// than its budget, which `Window.setImageBudget` sets. Then it lets the
     /// picture go, and a body that names the key again hands the bytes
-    /// again, as `Store` says.
+    /// again, as `Store` says. A body that has no bytes for the key names
+    /// it with none: the window shows the picture it holds under the key,
+    /// and `Ui.image` says `.missing` when it holds none.
     keyed: Keyed,
 };
 
@@ -67,8 +69,9 @@ pub const Keyed = struct {
     key: Key,
     /// An image file's bytes, in any format `decode` reads. The window reads
     /// them only when it holds no picture under `key`, and only during the
-    /// call.
-    bytes: []const u8,
+    /// call. Null names the key alone, for a body that let the bytes go and
+    /// shows the picture while the window holds it.
+    bytes: ?[]const u8 = null,
 };
 
 /// How `Ui.image` draws a picture in its box.
@@ -93,6 +96,11 @@ pub const Shown = enum {
     /// The picture could not be read or decoded, or the app removed it. It
     /// declared nothing.
     failed,
+    /// The window holds no picture under the key that a `Source.keyed` with
+    /// no bytes named. It declared nothing and remembers nothing of the
+    /// key, and a body that names the key with its bytes hands the picture
+    /// over as a first call does.
+    missing,
 };
 
 /// The pixels of a decoded picture.
@@ -752,6 +760,7 @@ const fixtures = struct {
 test {
     _ = @import("image/animated_test.zig");
     _ = @import("image/element.zig");
+    _ = @import("image/held_test.zig");
     _ = @import("image/keyed_test.zig");
     _ = @import("image/test.zig");
 }
