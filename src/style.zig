@@ -586,6 +586,11 @@ pub const Anchor = struct {
     alignment: Alignment = .start,
     /// The space between it and the anchor, in logical pixels.
     gap: f32 = 0,
+    /// Whether it stands against the window as a `fixed` element does,
+    /// sized and placed by its insets and margins and not beside its
+    /// anchor, as an element of the top layer whose position is `fixed`
+    /// stands (css-position-4 §2): a modal dialog and its `::backdrop`.
+    is_fixed: bool = false,
 
     /// Which edge of the anchor it stands against.
     pub const Side = enum(u2) {

@@ -467,8 +467,9 @@ fn containingBlock(scratch: *const Scratch, tape: *const Tape, nodes: std.MultiA
         }
     }
     // The window's viewport is the initial containing block of a nested
-    // view's `fixed` element, which the root places against the window.
-    if (position == .fixed) if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
+    // view's `fixed` element, which the root places against the window,
+    // and of an anchored one that stands against the window.
+    if (position == .fixed or position == .anchored) if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
     return initialBlock(space, nodes.items(.rect)[0]);
 }
 
@@ -993,7 +994,9 @@ fn placeOut(
 ) Error!void {
     const record = scratch.recordOf(n).?;
     switch (record.position) {
-        .anchored => |anchored| return placeAnchored(Error, scratch, tape, n, anchored, space, context, leafSize),
+        // One that stands against the window lays out as a `fixed` one,
+        // and the top layer places it.
+        .anchored => |anchored| if (!anchored.is_fixed) return placeAnchored(Error, scratch, tape, n, anchored, space, context, leafSize),
         else => {},
     }
     const nodes = tape.nodes.slice();

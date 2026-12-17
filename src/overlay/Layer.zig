@@ -22,8 +22,15 @@
 //! from its origin, at the size the layout gave it, whatever it is anchored
 //! to, as HTML's `::backdrop` of a modal dialog does, and it is never a
 //! pop-up. It takes every press, and src/focus.zig and src/Keyboard.zig
-//! keep the focus and the keys inside it. src/dialog.zig declares the only
-//! one, whose `dismiss` cancels its question with no event pass.
+//! keep the focus and the keys inside it. src/dialog.zig declares one,
+//! whose `dismiss` cancels its question with no event pass.
+//!
+//! An element whose anchor `is_fixed` stands against the window, as a
+//! `fixed` element of CSS's top layer does: layout sizes it against the
+//! window whatever view declares it, and `sync` places it by its insets and
+//! margins (CSS 2.2 §10.3.7 and §10.6.4), so that `auto` margins between
+//! insets of 0 center it. src/modal.zig declares two such for each modal
+//! dialog, its backdrop and then the dialog, which it marks modal.
 //!
 //! An element that `Ui.dragPreview` names shows the payload of a drag: it
 //! composes moved as far as the pointer moved since the drag started, so
@@ -71,6 +78,11 @@ pending_popup: ?Pointer.Ref = null,
 /// Whether `sync` has anything to do: a body declared an anchored element
 /// since, or one is open.
 is_active: bool = false,
+/// Whether a body declared the backdrop of a modal dialog since the last
+/// `sync`, or one is open, which tells the matching of a sheet's rules
+/// that a view may hold one: src/css/match/Matched.zig gives it the rules
+/// of `::backdrop` and no other.
+has_backdrop: bool = false,
 /// Whether the window's platform opens pop-up windows, which the app says.
 has_popups: bool = false,
 /// Whether a frame leaves the atlas texels it added in the scene, for the
@@ -160,25 +172,48 @@ pub const Declared = struct {
 
 /// What makes an anchored element modal, as `showModal()` makes a dialog.
 pub const Modal = struct {
-    /// The element inside it that takes the focus when it opens.
-    focus: Tape.Key,
+    /// The element inside it that takes the focus when it opens, or null
+    /// for the first focusable element inside it, or it where none is, as
+    /// HTML's dialog focusing steps choose.
+    focus: ?Tape.Key = null,
     /// What it shows, by a number its declarer counts. A new one gives
     /// `focus` the focus again, as a dialog that opens again does.
-    serial: u32,
+    serial: u32 = 0,
+    /// Whether it is the question of src/dialog.zig, which the action
+    /// `dismiss` cancels with no event pass. Any other takes `dismiss` in
+    /// an event pass of its view, where `Ui.wasDismissed` names it.
+    is_question: bool = false,
 };
 
 /// Makes the anchored element at node `node` of view `view`, which the
 /// body that is rendering declared, modal. src/dialog.zig calls this for
-/// its backdrop.
+/// its backdrop, and src/modal.zig for each dialog.
 pub fn makeModal(core: *Core, view: u32, node: u32, modal: Modal) void {
+    const found = declaredAt(core, view, node) orelse return;
+    found.modal = modal;
+}
+
+/// Names the element with `key` as the one that takes the focus when the
+/// modal element at node `node` of view `view` opens, which the body that
+/// is rendering declared, and returns whether that element is a modal one.
+/// src/modal.zig calls this for `Ui.autofocus`.
+pub fn nameFocus(core: *Core, view: u32, node: u32, key: Tape.Key) bool {
+    const found = declaredAt(core, view, node) orelse return false;
+    const modal = &(found.modal orelse return false);
+    modal.focus = key;
+    return true;
+}
+
+/// The declaration of the anchored element at node `node` of view `view`
+/// since the last `sync`, the last if the view rendered twice.
+fn declaredAt(core: *Core, view: u32, node: u32) ?*Declared {
     const declared = core.overlays.declared.items;
     var i = declared.len;
     while (i != 0) {
         i -= 1;
-        if (declared[i].view != view or declared[i].node != node) continue;
-        declared[i].modal = modal;
-        return;
+        if (declared[i].view == view and declared[i].node == node) return &declared[i];
     }
+    return null;
 }
 
 /// The modal element that is open, the last opened if more than one, or
@@ -265,11 +300,29 @@ pub fn sync(core: *Core) Allocator.Error!void {
         if (!entry.wants_focus) continue;
         entry.wants_focus = false;
         if (entry.modal) |modal| {
-            focus.set(core, .{ .view = entry.view_key, .element = modal.focus });
+            if (modal.focus) |key| {
+                focus.set(core, .{ .view = entry.view_key, .element = key });
+            } else focus.set(core, firstFocusable(core, entry));
         } else if (focus.firstInside(core, entry.view, entry.node)) |first| focus.set(core, first);
     }
     layer.is_active = layer.open.items.len != 0;
     if (!layer.is_active) core.scene.top_layer.clearRetainingCapacity();
+    layer.has_backdrop = for (layer.open.items) |entry| {
+        if (entry.anchored.is_fixed) break true;
+    } else false;
+}
+
+/// The element that takes the focus when the modal element `entry` opens
+/// and names none: the first focusable element inside it in declaration
+/// order, or it, as HTML's dialog focusing steps take the first focusable
+/// descendant and else the dialog. Null where neither takes the focus.
+fn firstFocusable(core: *const Core, entry: *const Open) ?Pointer.Ref {
+    const ends = core.views.items(.tape)[entry.view].nodes.items(.end);
+    var child = entry.node + 1;
+    while (child < ends[entry.node]) : (child = ends[child]) {
+        if (focus.firstInside(core, entry.view, child)) |first| return first;
+    }
+    return focus.firstInside(core, entry.view, entry.node);
 }
 
 /// The open element with `key` in the view with `view_key`, as an index
@@ -328,23 +381,10 @@ fn place(core: *Core, entry: *Open) Allocator.Error!void {
     const rects = nodes.items(.rect);
     const scale = core.scene.scale;
     entry.origin = viewOrigin(core, entry.view);
-    const anchor_node = position.anchorOf(tape, entry.node, entry.anchored);
-    // A scroll moves the anchor, and no clip moves the anchored element.
-    const moved = hit.shift(tape, anchor_node, scale);
-    const target = rects[anchor_node];
-    const anchor_rect: Rect = .{ .x = entry.origin.x + target.x - moved.x, .y = entry.origin.y + target.y - moved.y, .w = target.w, .h = target.h };
     const size: geometry.Size = .{ .w = rects[entry.node].w, .h = rects[entry.node].h };
     const window: Rect = .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h };
-    const spacing = position.spacingOf(tape.positionScratch().?, tape, entry.node, window);
-    // A modal element covers the window from its origin.
-    var at: Point = if (entry.modal != null) .{} else anchor.placeSpaced(anchor_rect, size, entry.anchored, window, spacing);
-    entry.is_popup = entry.modal == null and core.overlays.has_popups and (entry.wants_popup or !isInside(.{ .x = at.x, .y = at.y, .w = size.w, .h = size.h }, window));
-    if (entry.is_popup) {
-        // No bound stops the first option, the one the body asked for.
-        const unbounded: Rect = .{ .x = -std.math.floatMax(f32) / 4, .y = -std.math.floatMax(f32) / 4, .w = std.math.floatMax(f32) / 2, .h = std.math.floatMax(f32) / 2 };
-        const asked = anchor.placeSpaced(anchor_rect, size, entry.anchored, unbounded, spacing);
-        at = entry.popup_at orelse asked;
-    }
+    // An element that stands against the window is never a pop-up.
+    const at = if (entry.anchored.is_fixed) fixedAt(entry, tape, size, window) else anchoredAt(core, tape, entry, size, window);
     const by: Point = .{
         .x = @round((at.x - entry.origin.x - rects[entry.node].x) * scale) / scale,
         .y = @round((at.y - entry.origin.y - rects[entry.node].y) * scale) / scale,
@@ -361,8 +401,98 @@ fn place(core: *Core, entry: *Open) Allocator.Error!void {
     }
 }
 
+/// Where the anchored element of `entry`, of `size`, stands in `window`:
+/// on the side of its anchor that keeps it inside, or over the window from
+/// its origin for a modal one, or where the system put its pop-up window.
+fn anchoredAt(core: *const Core, tape: *const Tape, entry: *Open, size: geometry.Size, window: Rect) Point {
+    const anchor_rect = anchorRect(core, tape, entry.*);
+    const spacing = position.spacingOf(tape.positionScratch().?, tape, entry.node, window);
+    // A modal element covers the window from its origin.
+    var at: Point = if (entry.modal != null) .{} else anchor.placeSpaced(anchor_rect, size, entry.anchored, window, spacing);
+    entry.is_popup = entry.modal == null and core.overlays.has_popups and (entry.wants_popup or !isInside(.{ .x = at.x, .y = at.y, .w = size.w, .h = size.h }, window));
+    if (entry.is_popup) {
+        // No bound stops the first option, the one the body asked for.
+        const unbounded: Rect = .{ .x = -std.math.floatMax(f32) / 4, .y = -std.math.floatMax(f32) / 4, .w = std.math.floatMax(f32) / 2, .h = std.math.floatMax(f32) / 2 };
+        const asked = anchor.placeSpaced(anchor_rect, size, entry.anchored, unbounded, spacing);
+        at = entry.popup_at orelse asked;
+    }
+    return at;
+}
+
 fn isInside(rect: Rect, bounds: Rect) bool {
     return rect.x >= bounds.x and rect.y >= bounds.y and rect.x + rect.w <= bounds.x + bounds.w and rect.y + rect.h <= bounds.y + bounds.h;
+}
+
+/// Where the anchor of `entry` is in the window, moved by the scrolls
+/// around it, since no clip moves the anchored element.
+fn anchorRect(core: *const Core, tape: *const Tape, entry: Open) Rect {
+    const anchor_node = position.anchorOf(tape, entry.node, entry.anchored);
+    const moved = hit.shift(tape, anchor_node, core.scene.scale);
+    const target = tape.nodes.items(.rect)[anchor_node];
+    return .{ .x = entry.origin.x + target.x - moved.x, .y = entry.origin.y + target.y - moved.y, .w = target.w, .h = target.h };
+}
+
+/// Where the element of `entry`, which stands against the window and is no
+/// pop-up, has its top-left corner in `window`: by its insets and margins
+/// in `tape` along each axis, as CSS 2.2 §10.3.7 and §10.6.4 place a
+/// `fixed` box of `size`.
+fn fixedAt(entry: *Open, tape: *const Tape, size: geometry.Size, window: Rect) Point {
+    entry.is_popup = false;
+    const node = entry.node;
+    var inset: style.Inset = .{};
+    for (tape.declaredPositions()) |record| {
+        if (record.node == node) inset = record.inset;
+    }
+    var margin: style.Margin = .{};
+    var offsets: style.Lengths = .{};
+    for (tape.rare_layouts.items) |*record| {
+        if (record.node != node) continue;
+        margin = record.margin;
+        if (tape.lengthsOf(record)) |lengths| offsets = lengths.*;
+    }
+    return .{
+        .x = window.x + fixedAlong(window.w, size.w, .{
+            lengthIn(inset.left, offsets.inset.left, window.w),
+            lengthIn(inset.right, offsets.inset.right, window.w),
+        }, .{
+            lengthIn(margin.left, offsets.margin.left, window.w),
+            lengthIn(margin.right, offsets.margin.right, window.w),
+        }, true),
+        .y = window.y + fixedAlong(window.h, size.h, .{
+            lengthIn(inset.top, offsets.inset.top, window.h),
+            lengthIn(inset.bottom, offsets.inset.bottom, window.h),
+        }, .{
+            lengthIn(margin.top, offsets.margin.top, window.w),
+            lengthIn(margin.bottom, offsets.margin.bottom, window.w),
+        }, false),
+    };
+}
+
+/// `length` in logical pixels, where a percent is of `basis` and adds
+/// `offset`, or null for `auto`.
+fn lengthIn(length: style.Length, offset: f32, basis: f32) ?f32 {
+    return switch (length) {
+        .auto, .min_content, .max_content, .fit_content => null,
+        .fixed => |value| value,
+        .percent => |fraction| fraction * basis + offset,
+    };
+}
+
+/// Where a `fixed` box of `size` starts along an axis of length `extent`,
+/// whose leading and trailing insets and margins are null for `auto`. With
+/// both insets, the `auto` margins share the room left, as CSS 2.2
+/// §10.3.7 and §10.6.4 have it, which across is never below zero, and with
+/// neither, it stands at the start.
+fn fixedAlong(extent: f32, size: f32, insets: [2]?f32, margins: [2]?f32, is_across: bool) f32 {
+    const lead = insets[0] orelse {
+        const trail = insets[1] orelse return margins[0] orelse 0;
+        return extent - trail - (margins[1] orelse 0) - size;
+    };
+    const trail = insets[1] orelse return lead + (margins[0] orelse 0);
+    if (margins[0] != null) return lead + margins[0].?;
+    var free = extent - lead - trail - size - (margins[1] orelse 0);
+    if (is_across and free < 0) free = 0;
+    return lead + if (margins[1] == null) free / 2 else free;
 }
 
 /// Where the anchored element of `entry` stands against its anchor, in the
@@ -371,11 +501,8 @@ pub fn popupPlacement(core: *const Core, entry: Open) ?@import("../backend.zig")
     if (!entry.isPlaced(core)) return null;
     const tape = &core.views.items(.tape)[entry.view];
     const rects = tape.nodes.items(.rect);
-    const anchor_node = position.anchorOf(tape, entry.node, entry.anchored);
-    const moved = hit.shift(tape, anchor_node, core.scene.scale);
-    const target = rects[anchor_node];
     return .{
-        .anchor = .{ .x = entry.origin.x + target.x - moved.x, .y = entry.origin.y + target.y - moved.y, .w = target.w, .h = target.h },
+        .anchor = anchorRect(core, tape, entry),
         .size = .{ .w = rects[entry.node].w, .h = rects[entry.node].h },
         .side = entry.anchored.side,
         .alignment = entry.anchored.alignment,
@@ -513,13 +640,13 @@ pub fn pressOutside(core: *Core, at: Point) Allocator.Error!bool {
 pub fn dismissFocused(core: *Core, focused: ?hit.Hit) Allocator.Error!bool {
     const open = core.overlays.open.items;
     if (open.len == 0) return false;
-    // The last opened is a dialog, which cancels its question and runs no
-    // body but its asker's.
-    if (open[open.len - 1].modal != null) {
+    // The last opened is the question of a dialog, which cancels and runs
+    // no body but its asker's.
+    if (open[open.len - 1].modal) |modal| if (modal.is_question) {
         dialog.answer(core, .cancelled);
         try dialog.deliver(core);
         return true;
-    }
+    };
     if (focused) |at| {
         var ancestors: hit.Ancestors = .init(core, at);
         while (ancestors.next()) |around| {

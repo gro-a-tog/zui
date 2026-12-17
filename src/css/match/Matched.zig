@@ -31,6 +31,7 @@ const check = @import("check.zig");
 const tree = @import("../tree.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
+const modal = @import("../../modal.zig");
 const Matched = @This();
 
 /// By view, as an index into the window's views.
@@ -229,8 +230,59 @@ pub fn matchView(matched: *Matched, gpa: Allocator, core: *const Core, index: *c
     // A sheet that makes boxes for `::before` and `::after` matches in a
     // copy of its own, as `Styles.restyleView` restyles in one, so that
     // a sheet that makes none pays nothing for them.
-    if (!index.generated.isEmpty()) return @call(.never_inline, matchViewIn, .{ matched, gpa, core, index, row, true });
-    return @call(.always_inline, matchViewIn, .{ matched, gpa, core, index, row, false });
+    if (!index.generated.isEmpty()) {
+        try @call(.never_inline, matchViewIn, .{ matched, gpa, core, index, row, true });
+    } else {
+        try @call(.always_inline, matchViewIn, .{ matched, gpa, core, index, row, false });
+    }
+    // Only a window that shows a modal dialog has a backdrop to match.
+    if (core.overlays.has_backdrop) try matched.matchBackdrops(gpa, core, index, row);
+}
+
+/// Gives each backdrop of a modal dialog that view `row` declares the
+/// rules of its `::backdrop`, in place of those it took as an element. A
+/// backdrop is no element to selectors (css-position-4 §4): `*` and the
+/// combinators never reach it, and its rules are those whose selector
+/// without `::backdrop` matches its dialog, which src/modal.zig declares
+/// right after it.
+fn matchBackdrops(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index, row: u32) Allocator.Error!void {
+    const results = &matched.views.items[row];
+    const tape = &core.views.items(.tape)[row];
+    for (tape.declaredPositions()) |record| {
+        if (!isBackdrop(tape, results.records.items, record.node)) continue;
+        try matched.matchBackdrop(gpa, core, index, .{ .view = row, .node = record.node }, &matched.found);
+        _ = try replaceRules(gpa, results, record.node, matched.found.items);
+    }
+}
+
+/// Whether the element at `node` of `tape`, whose records in its
+/// `selectables` are `records`, is the backdrop of a modal dialog.
+fn isBackdrop(tape: *const Tape, records: []const u32, node: u32) bool {
+    if (records[node] == Index.none) return false;
+    return tape.selectables.items[records[node]].tag == modal.backdrop_tag;
+}
+
+/// Sets `found` to the rules of the backdrop `element`, those that style
+/// the `::backdrop` of the dialog that follows it, or to none for a sheet
+/// that styles no backdrop.
+fn matchBackdrop(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index, element: tree.Element, found: *std.ArrayList(u32)) Allocator.Error!void {
+    found.clearRetainingCapacity();
+    if (!index.typographic.has(.backdrop)) return;
+    const tape = &core.views.items(.tape)[element.view];
+    const dialog: tree.Element = .{ .view = element.view, .node = tape.nodes.items(.end)[element.node] };
+    try matched.matchPseudo(gpa, core, index, dialog, .backdrop, found);
+}
+
+/// Puts `rules` in place of the rules of the element at `node` of the view
+/// whose rules are `results`, and returns whether they changed.
+fn replaceRules(gpa: Allocator, results: *View, node: u32, rules: []const u32) Allocator.Error!bool {
+    const start = results.starts.items[node];
+    const end = results.starts.items[node + 1];
+    if (std.mem.eql(u32, results.rules.items[start..end], rules)) return false;
+    try results.rules.replaceRange(gpa, start, end - start, rules);
+    const grown = @as(i64, @intCast(rules.len)) - (end - start);
+    for (results.starts.items[node + 1 ..]) |*after| after.* = @intCast(after.* + grown);
+    return true;
 }
 
 fn matchViewIn(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index, row: u32, comptime generates: bool) Allocator.Error!void {
@@ -334,21 +386,16 @@ pub fn rematch(matched: *Matched, gpa: Allocator, core: *const Core, index: *con
     const generated = if (index.generated.isEmpty()) null else Tape.generatedOf(nodes, element.node);
     if (generated) |which| {
         try matchGenerated(gpa, &context, .{ .view = element.view, .node = nodes.items(.parent)[element.node] }, which, &matched.found);
+    } else if (core.overlays.has_backdrop and isBackdrop(&views.items(.tape)[element.view], results.records.items, element.node)) {
+        try matched.matchBackdrop(gpa, core, index, element, &matched.found);
     } else {
         context.subject = element;
         const declared = context.declaredOf(element);
         const id = if (index.ids.count() != 0) context.idOf(element) else .none;
         try matched.matchElement(gpa, &context, element, declared, id, &matched.found, null, null);
     }
-
-    const start = results.starts.items[element.node];
-    const end = results.starts.items[element.node + 1];
     // The buckets are walked in one order, so the same rules come back in it.
-    if (std.mem.eql(u32, results.rules.items[start..end], matched.found.items)) return false;
-    try results.rules.replaceRange(gpa, start, end - start, matched.found.items);
-    const grown = @as(i64, @intCast(matched.found.items.len)) - (end - start);
-    for (results.starts.items[element.node + 1 ..]) |*after| after.* = @intCast(after.* + grown);
-    return true;
+    return replaceRules(gpa, results, element.node, matched.found.items);
 }
 
 /// Appends to `rules` the entries that style the pseudo-element `which` of
