@@ -1477,6 +1477,12 @@ fn appendIcon(ui: *Ui, drawn: Icon, look: style.Icon) Allocator.Error!void {
 /// declares what shows in its place. A view that was told `.loading` runs
 /// again once, when the picture arrives.
 ///
+/// A picture handed over with `.keyed` is read from its bytes only when the
+/// window holds no picture under its key, and the body may free them once
+/// this returns. The window lets it go once no view draws it and its keyed
+/// pictures take more than its budget, so a body names it with its bytes
+/// each time, as `images.Source.keyed` says.
+///
 /// The picture's texels go to the atlas the first time a frame draws it,
 /// and a frame after that uploads nothing. A picture larger than an atlas
 /// page draws as tiles. The element always has a decor, which holds the
@@ -1505,6 +1511,10 @@ fn appendImage(ui: *Ui, source: images.Source, box: style.Box, look: images.Look
             try store.decodeBytes(core.gpa, core.io, core.wake, bytes)
         else
             store.findBytes(bytes) orelse return .loading,
+        .keyed => |keyed| if (ui.mode == .render)
+            try store.decodeKeyed(core.gpa, core.io, core.wake, keyed.key, keyed.bytes)
+        else
+            store.findKeyed(keyed.key) orelse return .loading,
     };
     const picture = store.at(index);
     switch (picture.state) {
