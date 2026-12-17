@@ -34,6 +34,7 @@ const backend = @import("../backend.zig");
 const geometry = @import("../geometry.zig");
 const hit = @import("../hit.zig");
 const keyboard_focus = @import("../focus.zig");
+const position = @import("../layout/position.zig");
 const input = @import("../input.zig");
 const Record = @import("../scene.zig").Record;
 const Tape = @import("../Tape.zig");
@@ -190,7 +191,7 @@ pub const Driver = struct {
                 if (target.in != .none and !isInside(core, @intCast(index), @intCast(n), target.in)) continue;
                 if (found != null) return error.AmbiguousTarget;
                 var rect = tape.nodes.items(.rect)[n];
-                const origin = originOf(core, @intCast(index));
+                const origin = originAround(core, @intCast(index), @intCast(n));
                 const moved = hit.shift(tape, @intCast(n), core.scene.scale);
                 rect.x += origin.x - moved.x;
                 rect.y += origin.y - moved.y;
@@ -625,6 +626,25 @@ fn isInside(core: *const Core, index: u32, node: u32, id: Tape.Id) bool {
 
 /// Where view `index` draws in the window: the content box of its slot,
 /// where the scroll containers around the slot move it.
+/// Where the coordinates of element `n` of view `index` start in the
+/// window: its view's origin, but along an axis where the window places a
+/// `fixed` element around it, the window's own. A view mounted in another
+/// hands such an element out to the root, which draws it against the
+/// window there, as `scene.placeProxy` places it and hit testing finds it.
+fn originAround(core: *const Core, index: u32, n: u32) geometry.Point {
+    var origin = originOf(core, index);
+    const tape = &core.views.items(.tape)[index];
+    const scratch = tape.positionScratch() orelse return origin;
+    const ends = tape.nodes.items(.end);
+    for (scratch.lifts.items) |lift| {
+        if (lift.node > n) break;
+        if (lift.proxy != position.none or !lift.is_fixed or n >= ends[lift.node]) continue;
+        if (!lift.is_static[0]) origin.x = 0;
+        if (!lift.is_static[1]) origin.y = 0;
+    }
+    return origin;
+}
+
 fn originOf(core: *const Core, index: u32) geometry.Point {
     if (index == Core.root) return .{};
     const views = core.views.slice();
@@ -747,6 +767,58 @@ test "the harness finds an element by id, inside another, and says when an id is
     try testing.expectError(error.AmbiguousTarget, w.find(.{ .id = .named("increment") }));
     try testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("decrement") }));
     try testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("increment"), .in = .index(7) }));
+}
+
+/// A view that holds a box fixed at the window's corner, as large as the
+/// window, which counts the clicks it takes.
+const Pinned = struct {
+    pub const Props = struct { clicks: *u32 };
+
+    pub fn render(_: *Pinned, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{});
+        defer ui.close(root);
+        const box = ui.open(.{
+            .id = .named("pinned"),
+            .position = .fixed,
+            .inset = &.{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 } },
+            .width = .{ .percent = 1 },
+            .height = .{ .percent = 1 },
+            .clickable = true,
+            .background = .rgb(0xff8000),
+        });
+        ui.close(box);
+        if (ui.wasClicked(box)) props.clicks.* += 1;
+    }
+};
+
+/// A column whose first box is 60 high, then the slot of a `Pinned`.
+const Below = struct {
+    pub const Props = struct { clicks: *u32 };
+
+    pub fn render(_: *Below, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 60 } }));
+        _ = ui.mount(Pinned, .{ .clicks = props.clicks }, .{ .id = .named("slot") });
+    }
+};
+
+test "the harness finds a fixed element of a nested view where it paints and takes the pointer" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var clicks: u32 = 0;
+    const driver = try harness.openWindow(Below, .{ .clicks = &clicks }, .{ .size = .{ .w = 200, .h = 100 } });
+    const window: geometry.Rect = .{ .w = 200, .h = 100 };
+    try testing.expectEqual(window, (try driver.find(.{ .id = .named("pinned") })).rect);
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var painted: ?geometry.Rect = null;
+    for (records) |record| {
+        if (record.kind == .quad and std.meta.eql(record.color, Color.rgb(0xff8000))) painted = record.rect;
+    }
+    try testing.expectEqual(window, painted.?);
+    try driver.clickAt(.{ .id = .named("pinned") }, .{ .x = 10, .y = 10 });
+    try testing.expectEqual(1, clicks);
 }
 
 test "hover and press change the records of one element and run no body and no layout" {
