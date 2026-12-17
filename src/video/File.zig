@@ -66,7 +66,9 @@
 //!
 //! Its shape follows std/Io/File/Reader.zig: a struct that owns what it
 //! opened, made by a function that names where the bytes come from, and
-//! closed by `deinit`.
+//! closed by `deinit`. `close` comes first when a renderer may still draw
+//! a picture the GPU decoded: it ends every read and decode, and `deinit`
+//! frees what is left once no renderer draws one.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -123,6 +125,9 @@ scaler: ffmpeg.Scaler = .init(.{ .is_accurate = true }),
 is_shared: bool = false,
 /// Whether the file has no packet left and the decoder was told.
 is_ended: bool = false,
+/// Whether `close` closed what reads and decodes, which `deinit` then
+/// leaves.
+is_closed: bool = false,
 /// Whether the file has no packet left to read. The decoder is told once
 /// it has had the packets of `ahead`.
 has_read_all: bool = false,
@@ -389,9 +394,9 @@ pub fn openReader(gpa: Allocator, io: Io, reader: *Io.Reader, options: Options) 
     return open(gpa, io, .{ .reader = reader }, options);
 }
 
-/// Opens the video whose bytes are `bytes`, which outlive the file, and
-/// reads what its start says of it. It seeks as a file on disk does, and
-/// reads nothing but `bytes`.
+/// Opens the video whose bytes are `bytes`, which must stay until `close`
+/// or `deinit` returns, and reads what its start says of it. It seeks as a
+/// file on disk does, and reads nothing but `bytes`.
 pub fn openBytes(gpa: Allocator, io: Io, bytes: []const u8, options: Options) OpenError!File {
     const reader = try gpa.create(Io.Reader);
     errdefer gpa.destroy(reader);
@@ -437,13 +442,24 @@ fn open(gpa: Allocator, io: Io, source: ffmpeg.Source, options: Options) OpenErr
     };
 }
 
-pub fn deinit(file: *File, gpa: Allocator) void {
+/// Closes what reads the file or the bytes and what decodes them: the
+/// demuxer with its reader, the decoders, whose threads FFmpeg joins, and
+/// the sound. Nothing reads the file or the bytes once this returns, and
+/// the bytes given to `openBytes` may be freed. Only the device stays, for
+/// a picture that the GPU decoded and a renderer still draws, whose frame
+/// keeps its image: `deinit` frees it. The decoding task must have
+/// returned.
+///
+/// The split follows std/Io/net.zig, where `Stream.shutdown` ends what
+/// flows through a stream that `close` frees later.
+pub fn close(file: *File, gpa: Allocator) void {
+    if (file.is_closed) return;
+    file.is_closed = true;
     if (file.frame) |*frame| frame.deinit();
     if (file.downloaded) |*frame| frame.deinit();
     if (file.packet) |*packet| packet.deinit();
     file.scaler.deinit();
     if (file.decoder) |*decoder| decoder.deinit();
-    if (file.device) |*device| device.deinit();
     if (file.sound_frame) |*frame| frame.deinit();
     if (file.sound_decoder) |*decoder| decoder.deinit();
     file.resampler.deinit();
@@ -460,6 +476,13 @@ pub fn deinit(file: *File, gpa: Allocator) void {
         gpa.destroy(opened);
     }
     if (file.bytes) |reader| gpa.destroy(reader);
+}
+
+/// Closes the file, if `close` has not, and frees the device that FFmpeg
+/// decoded on. No renderer may draw a picture of the file any more.
+pub fn deinit(file: *File, gpa: Allocator) void {
+    file.close(gpa);
+    if (file.device) |*device| device.deinit();
     file.* = undefined;
 }
 

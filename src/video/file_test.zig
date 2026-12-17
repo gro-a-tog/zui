@@ -3,6 +3,7 @@
 //! how each file was made and how a picture says which one it is.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const testing = std.testing;
 
@@ -1143,4 +1144,103 @@ test "a player of a video in memory seeks to its middle and back to its start" {
         try testing.expectEqual(0, try numberOf(player.showing().?));
         try testing.expectEqual(null, player.failed());
     }
+}
+
+const Wake = @import("../input/Wake.zig");
+
+/// A window's queue of wakes that counts the posts made after `destroy`
+/// returned, which only a task that still ran could make.
+const Watch = struct {
+    queue: Wake = .init(note),
+    is_destroyed: std.atomic.Value(bool) = .init(false),
+    late_posts: std.atomic.Value(u32) = .init(0),
+
+    fn note(queue: *Wake, _: Io) void {
+        const watch: *Watch = @fieldParentPtr("queue", queue);
+        if (watch.is_destroyed.load(.acquire)) _ = watch.late_posts.fetchAdd(1, .monotonic);
+    }
+};
+
+/// How many threads of this process belong to an FFmpeg decoder, which
+/// names each of its threads `av:<codec>:df<n>`, or null where the system
+/// lists no threads by name.
+fn decoderThreads(io: Io) !?usize {
+    if (builtin.os.tag != .linux) return null;
+    var tasks = try Io.Dir.openDirAbsolute(io, "/proc/self/task", .{ .iterate = true });
+    defer tasks.close(io);
+    var count: usize = 0;
+    var entries = tasks.iterate();
+    while (try entries.next(io)) |entry| {
+        var path: [64]u8 = undefined;
+        var name: [32]u8 = undefined;
+        const comm = tasks.readFile(io, try std.mem.print(&path, "{s}/comm", .{entry.name}), &name) catch |err| switch (err) {
+            // The thread ended since the directory was read.
+            error.FileNotFound => continue,
+            else => |e| return e,
+        };
+        if (std.mem.startsWith(u8, comm, "av:")) count += 1;
+    }
+    return count;
+}
+
+/// How many decoder threads are left once those that are ending have
+/// ended. A thread that FFmpeg has joined may still be listed for a moment,
+/// as the kernel wakes the join before it takes the thread away.
+fn decoderThreadsLeft(io: Io) !?usize {
+    var left = try decoderThreads(io) orelse return null;
+    var tries: usize = 0;
+    while (left != 0 and tries < 100) : (tries += 1) {
+        io.sleep(.fromMilliseconds(1), .awake) catch {};
+        left = (try decoderThreads(io)).?;
+    }
+    return left;
+}
+
+test "a player of bytes destroyed while a frame holds its picture reads none of them and decodes nothing once destroy returns, and the held picture stays until the frame lets it go" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var dir = try Io.Dir.cwd().openDir(io, samples_dir, .{});
+    defer dir.close(io);
+    const bytes = try dir.readFileAlloc(io, "hd.mp4", gpa, .unlimited);
+    defer gpa.free(bytes);
+    const player = try Player.openBytes(gpa, io, bytes, .{ .thread_count = 2 });
+    var watch: Watch = .{};
+    player.wake = &watch.queue;
+    player.begin(.{});
+    player.waitQueued(1);
+    try testing.expect(player.step(at(0)));
+    const threads = try decoderThreads(io);
+    // The decoder works on threads of its own while the video plays.
+    if (threads) |count| try testing.expect(count >= 1);
+
+    // A seek to a picture 59 after its key frame, at 8 s, gives the task
+    // that much to decode before it has a picture to show, and the window
+    // waits for it.
+    player.seek(.fromMilliseconds(9950));
+    try testing.expect(!player.step(at(10)));
+    var tokens: [Wake.capacity]Wake.Token = undefined;
+    _ = watch.queue.drain(io, &tokens);
+    // A frame in flight holds the picture that shows, as the Vulkan
+    // renderer holds one the GPU decoded.
+    const slot = player.hold().?;
+    const held = player.pictureAt(slot);
+    const seen = std.hash.Wyhash.hash(0, held.bytes);
+
+    player.destroy();
+    watch.is_destroyed.store(true, .release);
+    // As `std.testing.allocator` leaves memory it freed, so that a read of
+    // the bytes decodes nothing they held.
+    @memset(bytes, 0xaa);
+    const threads_left = try decoderThreadsLeft(io);
+    const is_kept = std.hash.Wyhash.hash(0, held.bytes) == seen;
+    // The frame is done with the picture. On master the task still ran,
+    // and the release waited for it to read the poisoned bytes to their
+    // end and wake the window.
+    player.release(slot);
+
+    const late_posts = watch.late_posts.load(.acquire);
+    errdefer std.debug.print("after destroy returned, the decoding task woke the window {d} times, and {?d} threads of the decoder were left\n", .{ late_posts, threads_left });
+    try testing.expectEqual(0, late_posts);
+    if (threads_left) |count| try testing.expectEqual(0, count);
+    try testing.expect(is_kept);
 }
