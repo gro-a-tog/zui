@@ -88,8 +88,9 @@ gpa: Allocator,
 size: [2]u32,
 /// The image, row by row, four bytes a pixel. `pixels` gives it out.
 image: []u8,
-/// The texels of each atlas, a page at a time. A page that no upload has
-/// reached is empty and reads as zero.
+/// The texels of each atlas, a page at a time, each page its rows from the
+/// top down to the lowest that an upload reached. A row past those reads
+/// as zero, as a texel that no upload reached does.
 pages: std.EnumArray(AtlasFormat, [atlas_max_pages][]u8),
 /// Whether the image holds the last frame, so that a draw needs to draw
 /// only the damage.
@@ -114,7 +115,7 @@ cut_curve: u32 = Curve.none,
 /// The curve at which that chain stopped: the one that cuts the innermost
 /// open group's texture as it closes, or `Curve.none`.
 cut_stop: u32 = Curve.none,
-/// Room for the filters, kept for its capacity.
+/// Room for the filters and for a backdrop's rows, kept for its capacity.
 scratch: std.ArrayList(effects.Color) = .empty,
 kernel: std.ArrayList(f32) = .empty,
 /// How many groups the last draw drew into their textures, and how many it
@@ -529,13 +530,9 @@ fn openGroup(
         return closeOf(scene, at);
     }
     renderer.groups_drawn += 1;
-    const pixel_count = @as(usize, bounds.w) * bounds.h;
-    try kept.pixels.resize(renderer.gpa, pixel_count);
+    try resizeExact(effects.Color, &kept.pixels, renderer.gpa, @as(usize, bounds.w) * bounds.h);
     @memset(kept.pixels.items, @splat(0));
     kept.layer = .{ .x = @intCast(bounds.x), .y = @intCast(bounds.y), .width = bounds.w, .height = bounds.h, .pixels = kept.pixels.items };
-    try kept.mask_pixels.resize(renderer.gpa, pixel_count);
-    @memset(kept.mask_pixels.items, @splat(0));
-    kept.mask = .{ .x = @intCast(bounds.x), .y = @intCast(bounds.y), .width = bounds.w, .height = bounds.h, .pixels = kept.mask_pixels.items };
     return null;
 }
 
@@ -547,7 +544,7 @@ fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     const kept = &renderer.kept.items[open.kept];
     const group = open.group;
     if (!open.was_kept) {
-        try renderer.scratch.resize(renderer.gpa, 2 * kept.pixels.items.len);
+        try resizeExact(effects.Color, &renderer.scratch, renderer.gpa, effects.scratchLength(group.filter, scene.filters, scene.scale, kept.layer.width, kept.layer.height));
         try effects.filter(&kept.layer, group.filter, scene.filters, scene.scale, renderer.scratch.items, &renderer.kernel, renderer.gpa);
         const has_mask = open.is_masking;
         if (has_mask and open.mask_look.is_folded) try renderer.foldMask(&open);
@@ -589,10 +586,19 @@ fn compositePicture(renderer: *Renderer, layer: *const effects.Layer, shown: *co
 
 /// Begins a layer of the innermost open group's mask, which meets the
 /// layers before it as `look` says: the layer before it folds into the
-/// group's mask first, when the mask folds its layers.
+/// group's mask first, when the mask folds its layers. The first layer
+/// clears the mask, which only a group with a mask has.
 fn beginMaskLayer(renderer: *Renderer, look: Record.MaskLook) Allocator.Error!void {
     const open = &renderer.open_groups.items[renderer.open_groups.items.len - 1];
-    if (open.is_masking and open.mask_look.is_folded) try renderer.foldMask(open);
+    if (open.is_masking) {
+        if (open.mask_look.is_folded) try renderer.foldMask(open);
+    } else {
+        const kept = &renderer.kept.items[open.kept];
+        try resizeExact(effects.Color, &kept.mask_pixels, renderer.gpa, kept.pixels.items.len);
+        @memset(kept.mask_pixels.items, @splat(0));
+        kept.mask = kept.layer;
+        kept.mask.pixels = kept.mask_pixels.items;
+    }
     open.is_masking = true;
     open.mask_look = look;
 }
@@ -604,7 +610,7 @@ fn beginMaskLayer(renderer: *Renderer, look: Record.MaskLook) Allocator.Error!vo
 fn foldMask(renderer: *Renderer, open: *OpenGroup) Allocator.Error!void {
     const kept = &renderer.kept.items[open.kept];
     const is_first = !open.has_total;
-    if (is_first) try kept.total_pixels.resize(renderer.gpa, kept.mask_pixels.items.len);
+    if (is_first) try resizeExact(f32, &kept.total_pixels, renderer.gpa, kept.mask_pixels.items.len);
     open.has_total = true;
     const look = open.mask_look;
     for (kept.mask.pixels, kept.total_pixels.items) |*layer, *total| {
@@ -646,7 +652,9 @@ fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, mode: style.
 }
 
 /// Draws a group's backdrop filter: what is under its element's border
-/// box, filtered, in place of itself inside the box's rounded corners.
+/// box, filtered, in place of itself inside the box's rounded corners. A
+/// filter that runs a row at a time keeps no plane of what is under the
+/// box, as `drawBackdropRows` says. Any other takes a plane of it.
 fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group, placement: Placement, scale: f32, filters: []const style.paint.FilterElement) Allocator.Error!void {
     const reach = style.Filter.reachOf(group.backdrop_filter, filters);
     const box = effectBox(group.box, placement, scale);
@@ -654,20 +662,18 @@ fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group
     const grown: Rect = .{ .x = box.min[0] / scale - reach, .y = box.min[1] / scale - reach, .w = (box.max[0] - box.min[0]) / scale + 2 * reach, .h = (box.max[1] - box.min[1]) / scale + 2 * reach };
     const area = PixelRect.of(grown, scale, renderer.size).intersect(whole);
     if (area.isEmpty()) return;
-    const count = @as(usize, area.w) * area.h;
-    try renderer.scratch.resize(renderer.gpa, 3 * count);
-    const behind = renderer.scratch.items[2 * count .. 3 * count];
-    var layer: effects.Layer = .{ .x = @intCast(area.x), .y = @intCast(area.y), .width = area.w, .height = area.h, .pixels = behind };
-    for (0..area.h) |row| {
-        for (0..area.w) |column| {
-            behind[row * area.w + column] = renderer.pixelAtCanvas(.{ .x = area.x + column, .y = area.y + row, .center = @splat(0) });
-        }
-    }
-    try effects.filter(&layer, group.backdrop_filter, filters, scale, renderer.scratch.items[0 .. 2 * count], &renderer.kernel, renderer.gpa);
-    const corners = group.radii;
-    const rounded: Record = .quad(.{ .rect = group.box, .corner_radii = corners });
+    const rounded: Record = .quad(.{ .rect = group.box, .corner_radii = group.radii });
     const quad: Quad = .init(rounded, .{ .min = box.min, .max = box.max }, scale);
     const cut: Box = .init(placement.clip, .{}, scale);
+    if (effects.RowFilter.of(group.backdrop_filter)) |row_filter| {
+        return renderer.drawBackdropRows(row_filter, area, .{ .min = box.min, .max = box.max }, quad, cut, scale);
+    }
+    const count = @as(usize, area.w) * area.h;
+    try resizeExact(effects.Color, &renderer.scratch, renderer.gpa, count + effects.scratchLength(group.backdrop_filter, filters, scale, area.w, area.h));
+    const behind = renderer.scratch.items[0..count];
+    var layer: effects.Layer = .{ .x = @intCast(area.x), .y = @intCast(area.y), .width = area.w, .height = area.h, .pixels = behind };
+    for (0..area.h) |row| renderer.readRow(area, row, 0, behind[row * area.w ..][0..area.w]);
+    try effects.filter(&layer, group.backdrop_filter, filters, scale, renderer.scratch.items[count..], &renderer.kernel, renderer.gpa);
     var it = renderer.pixelsInside(.{ .min = box.min, .max = box.max }, cut);
     while (it.next()) |pixel| {
         const covered = quad.coverageAt(pixel.center)[0] * renderer.cutCoverage(pixel.center);
@@ -676,6 +682,78 @@ fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group
         const filtered = layer.sample(@intCast(pixel.x), @intCast(pixel.y));
         renderer.storeAtCanvas(pixel, below + (filtered - below) * splat4(covered));
     }
+}
+
+/// Draws a backdrop whose filter runs a row at a time, as
+/// `effects.RowFilter` says, with no plane of what is behind it. Each row
+/// of `area` that a row of `box` reads goes from the canvas through the
+/// color functions before the blur and across into a ring, and each row of
+/// `box` comes down out of the ring once its radius below it went across,
+/// through the color functions after the blur, onto the canvas inside the
+/// box's rounded corners `quad` and `cut`. A row goes across before any row
+/// it is within the radius of comes down, so the canvas still holds what
+/// was behind the box where a row goes across, and each pixel gets the sum
+/// that the plane gives it.
+fn drawBackdropRows(renderer: *Renderer, row_filter: effects.RowFilter, area: PixelRect, box: Box, quad: Quad, cut: Box, scale: f32) Allocator.Error!void {
+    const width: usize = area.w;
+    const height: usize = area.h;
+    const deviation = row_filter.deviation * scale;
+    try resizeExact(effects.Color, &renderer.scratch, renderer.gpa, row_filter.scratchLength(scale, width, height));
+    const ring_length = effects.blurLength(width, height, deviation);
+    const line = renderer.scratch.items[ring_length..][0..width];
+    const radius = if (deviation > 0) try effects.makeKernel(&renderer.kernel, renderer.gpa, deviation) else 0;
+    var blurred: ?effects.Ring = if (deviation > 0) .init(renderer.scratch.items[0..ring_length], width, height, radius) else null;
+    const it = renderer.pixelsInside(box, cut);
+    // The area holds every pixel the box covers.
+    const columns = it.columns.intersect(.{ .start = area.x, .end = area.x + area.w });
+    const rows = it.rows.intersect(.{ .start = area.y, .end = area.y + area.h });
+    if (columns.start == columns.end) return;
+    const first = columns.start - area.x;
+    const drawn = line[first .. columns.end - area.x];
+    for (rows.start..rows.end) |y| {
+        const row = y - area.y;
+        if (blurred) |*ring| {
+            ring.skipTo(row -| radius);
+            while (ring.next < @min(height, row + radius + 1)) {
+                renderer.readRow(area, ring.next, 0, line);
+                effects.applyColors(row_filter.before, line);
+                effects.blurAcross(renderer.kernel.items, line, ring.take());
+            }
+            ring.blurDown(renderer.kernel.items, height, row, first, drawn);
+        } else {
+            renderer.readRow(area, row, first, drawn);
+            effects.applyColors(row_filter.before, drawn);
+        }
+        effects.applyColors(row_filter.after, drawn);
+        for (drawn, columns.start..) |filtered, x| {
+            const pixel: PixelIterator.Pixel = .{ .x = x, .y = y, .center = .{ @as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 } };
+            const covered = quad.coverageAt(pixel.center)[0] * renderer.cutCoverage(pixel.center);
+            if (covered <= 0) continue;
+            const below = renderer.pixelAtCanvas(pixel);
+            renderer.storeAtCanvas(pixel, below + (filtered - below) * splat4(covered));
+        }
+    }
+}
+
+/// Reads into `colors` the premultiplied colors of the canvas along row
+/// `row` of `area`, from its column `start`.
+fn readRow(renderer: *const Renderer, area: PixelRect, row: usize, start: usize, colors: []effects.Color) void {
+    for (colors, area.x + start..) |*color, x| {
+        color.* = renderer.pixelAtCanvas(.{ .x = x, .y = area.y + row, .center = @splat(0) });
+    }
+}
+
+/// Makes `list` hold `len` items whose values do not matter, with room for
+/// exactly that many unless it had more. As `ensureTotalCapacityPrecise` in
+/// std's `array_list.zig`, but a list that must grow frees what it held
+/// first, since none of it is kept, so that the old room and the new are
+/// never held together.
+fn resizeExact(comptime T: type, list: *std.ArrayList(T), gpa: Allocator, len: usize) Allocator.Error!void {
+    if (list.capacity < len) {
+        list.clearAndFree(gpa);
+        try list.ensureTotalCapacityPrecise(gpa, len);
+    }
+    list.items.len = len;
 }
 
 /// The premultiplied color of a pixel of the window in the innermost open
@@ -739,25 +817,40 @@ fn texelLength(format: AtlasFormat) usize {
     };
 }
 
+/// Copies the scene's uploads into the atlas pages, each page first grown
+/// to the lowest row that an upload of the scene reaches, once. The atlas
+/// packs a page from its top down (`text/Atlas.zig`), so a page holds the
+/// rows its texels use.
 fn copyUploads(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
+    var reached: std.EnumArray(AtlasFormat, [atlas_max_pages]usize) = .initFill(@splat(0));
     for (scene.uploads.items) |upload| {
         const rect = upload.rect;
         assert(upload.page < atlas_max_pages);
         assert(@as(usize, rect.x) + rect.w <= atlas_page_size);
         assert(@as(usize, rect.y) + rect.h <= atlas_page_size);
-
-        const texel_len = texelLength(upload.format);
-        const page = &renderer.pages.getPtr(upload.format)[upload.page];
-        if (page.len == 0) {
-            page.* = try renderer.gpa.alloc(u8, atlas_page_size * atlas_page_size * texel_len);
-            @memset(page.*, 0);
+        const rows = &reached.getPtr(upload.format)[upload.page];
+        rows.* = @max(rows.*, @as(usize, rect.y) + rect.h);
+    }
+    var it = renderer.pages.iterator();
+    while (it.next()) |entry| {
+        for (entry.value, reached.get(entry.key)) |*page, rows| {
+            const bytes = rows * atlas_page_size * texelLength(entry.key);
+            if (bytes <= page.len) continue;
+            const had = page.len;
+            page.* = try renderer.gpa.realloc(page.*, bytes);
+            @memset(page.*[had..], 0);
         }
+    }
 
+    for (scene.uploads.items) |upload| {
+        const rect = upload.rect;
+        const texel_len = texelLength(upload.format);
+        const page = renderer.pages.get(upload.format)[upload.page];
         const row_len = rect.w * texel_len;
         for (0..rect.h) |row| {
             const source = scene.upload_bytes.items[upload.start + row * row_len ..][0..row_len];
             const target_start = ((rect.y + row) * atlas_page_size + rect.x) * texel_len;
-            @memcpy(page.*[target_start..][0..row_len], source);
+            @memcpy(page[target_start..][0..row_len], source);
         }
     }
 }
@@ -783,19 +876,20 @@ fn sample(renderer: *const Renderer, format: AtlasFormat, page: u16, position: V
 }
 
 /// Reads the texel at a column and a row of an atlas page. Past an edge of
-/// the page it reads the texel at that edge, and a page with no upload reads
-/// as zero.
+/// the page it reads the texel at that edge, and a row that no upload
+/// reached reads as zero.
 fn texel(renderer: *const Renderer, format: AtlasFormat, page: u16, position: Vec2) [4]u8 {
     assert(page < atlas_max_pages);
 
     var bytes: [4]u8 = @splat(0);
     const texels = renderer.pages.get(format)[page];
-    if (texels.len == 0) return bytes;
     const inside = std.math.clamp(position, zero2, @as(Vec2, @splat(atlas_page_size - 1)));
     const column: usize = @trunc(inside[0]);
     const row: usize = @trunc(inside[1]);
     const texel_len = texelLength(format);
-    @memcpy(bytes[0..texel_len], texels[(row * atlas_page_size + column) * texel_len ..][0..texel_len]);
+    const start = (row * atlas_page_size + column) * texel_len;
+    if (start >= texels.len) return bytes;
+    @memcpy(bytes[0..texel_len], texels[start..][0..texel_len]);
     return bytes;
 }
 
@@ -3580,4 +3674,182 @@ test "a window on the software renderer works out its damage unasked" {
     try window.dispatch(.{ .pointer_move = .{ .x = 14, .y = 26 } });
     try window.frame();
     try testing.expect(window.renderer.pixels_drawn > 0 and window.renderer.pixels_drawn < all / 4);
+}
+
+/// A window of glass: stripes of three colors under a box with rounded
+/// corners, a translucent fill, a line of text and a backdrop filter, with
+/// an element that has a mask and one that has a filter inside it when
+/// `Props` asks.
+const Glass = struct {
+    pub const Props = struct {
+        backdrop: []const style.Filter,
+        has_mask: bool = false,
+        has_filter: bool = false,
+    };
+
+    const stripes = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 30, .repeating = true, .stops = &.{
+        .{ .color = .rgb(0xe5484d), .at = .pixels(0) },
+        .{ .color = .rgb(0xe5484d), .at = .pixels(5) },
+        .{ .color = .rgb(0x3e63dd), .at = .pixels(5) },
+        .{ .color = .rgb(0x3e63dd), .at = .pixels(10) },
+        .{ .color = .rgb(0xf5d90a), .at = .pixels(10) },
+        .{ .color = .rgb(0xf5d90a), .at = .pixels(15) },
+    } } } }};
+    const fade: style.Background = .{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = .rgba(0x000000ff) }, .{ .color = .rgba(0x00000000) } } } } };
+    const soft = [_]style.Filter{.{ .blur = 2 }};
+
+    pub fn render(_: *Glass, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(6), .backgrounds = &stripes });
+        defer ui.close(page);
+        const glass = ui.open(.{ .width = .fill, .height = .fill, .gap = 4, .padding = .all(8), .radius = .all(9), .background = .rgba(0xfafaf985), .backdrop_filter = props.backdrop });
+        defer ui.close(glass);
+        ui.write("Glass", .{ .size = 12, .color = .rgb(0x2e3436) });
+        if (props.has_mask) ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 8 }, .background = .rgb(0x30a46c), .images = &.{ .mask = &.{fade} } }));
+        if (props.has_filter) ui.close(ui.open(.{ .width = .{ .fixed = 12 }, .height = .{ .fixed = 6 }, .background = .rgb(0x000000), .filter = &soft }));
+    }
+};
+
+/// A window of `Glass` on the testing backend, whose scene a software
+/// renderer from `gpa` draws.
+const GlassFrame = struct {
+    window: TestWindow,
+    renderer: Renderer,
+
+    fn init(frame: *GlassFrame, gpa: Allocator, props: Glass.Props, scale: f32) !void {
+        frame.window = try .init(testing.allocator, testing.io, Glass, props, .{ .size = .{ .w = 96, .h = 64 }, .scale = scale });
+        errdefer frame.window.deinit();
+        _ = try frame.window.core.update(&frame.window.text);
+        frame.renderer = try .init(gpa, testing.io, .headless, frame.window.core.scene.pixelSize());
+    }
+
+    fn deinit(frame: *GlassFrame) void {
+        frame.renderer.deinit();
+        frame.window.deinit();
+    }
+
+    /// Draws all of the scene, its groups' records too.
+    fn draw(frame: *GlassFrame) !void {
+        frame.renderer.is_kept = false;
+        for (frame.renderer.kept.items) |*kept| kept.is_drawn = false;
+        try frame.renderer.draw(&frame.window.core.scene);
+    }
+};
+
+test "a backdrop that runs a row at a time draws the bytes that a plane of what is behind it draws, at scale 1 and 2" {
+    // A shadow of no color changes no pixel, and keeps a list from running
+    // a row at a time.
+    const clear_shadow: style.Filter = .{ .drop_shadow = .{ .color = .rgba(0x00000000) } };
+    const blurred = [_]style.Filter{ .{ .saturate = 1.25 }, .{ .blur = 3 }, .{ .brightness = 0.9 } };
+    const colored = [_]style.Filter{ .{ .grayscale = 0.5 }, .{ .hue_rotate = 40 } };
+    const lists = [_][2][]const style.Filter{
+        .{ &blurred, &(blurred ++ [_]style.Filter{clear_shadow}) },
+        .{ &colored, &(colored ++ [_]style.Filter{clear_shadow}) },
+    };
+    for (lists) |pair| {
+        try testing.expect(effects.RowFilter.of(pair[0]) != null);
+        try testing.expect(effects.RowFilter.of(pair[1]) == null);
+        for ([_]f32{ 1, 2 }) |scale| {
+            var by_rows: GlassFrame = undefined;
+            try by_rows.init(testing.allocator, .{ .backdrop = pair[0], .has_mask = true }, scale);
+            defer by_rows.deinit();
+            try by_rows.draw();
+            var by_plane: GlassFrame = undefined;
+            try by_plane.init(testing.allocator, .{ .backdrop = pair[1], .has_mask = true }, scale);
+            defer by_plane.deinit();
+            try by_plane.draw();
+            try testing.expectEqualSlices(u8, by_plane.renderer.pixels(), by_rows.renderer.pixels());
+            // The backdrop drew: the glass's middle is no stripe's color.
+            const middle = by_rows.renderer.pixels()[((by_rows.renderer.size[1] / 2) * by_rows.renderer.size[0] + by_rows.renderer.size[0] / 2) * 4 ..][0..4];
+            for ([_][3]u8{ .{ 0xe5, 0x48, 0x4d }, .{ 0x3e, 0x63, 0xdd }, .{ 0xf5, 0xd9, 0x0a } }) |stripe| try testing.expect(!std.mem.eql(u8, &stripe, middle[0..3]));
+        }
+    }
+}
+
+/// The bytes the lists of `renderer` hold room for, past its image and its
+/// atlas pages.
+fn listBytes(renderer: *const Renderer) usize {
+    var bytes = renderer.half_planes.capacity * @sizeOf(space.HalfPlane) +
+        renderer.open_groups.capacity * @sizeOf(OpenGroup) +
+        renderer.kept.capacity * @sizeOf(Kept) +
+        renderer.cuts.capacity * @sizeOf(ClipCurve) +
+        renderer.scratch.capacity * @sizeOf(effects.Color) +
+        renderer.kernel.capacity * @sizeOf(f32);
+    for (renderer.kept.items) |kept| {
+        bytes += (kept.pixels.capacity + kept.mask_pixels.capacity) * @sizeOf(effects.Color) + kept.total_pixels.capacity * @sizeOf(f32);
+    }
+    return bytes;
+}
+
+test "a frame with a backdrop blur holds its group's layer, the ring of its blur and a row, and no plane of what is behind" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    const backdrop = [_]style.Filter{ .{ .blur = 4 }, .{ .saturate = 1.25 } };
+    var frame: GlassFrame = undefined;
+    try frame.init(failing.allocator(), .{ .backdrop = &backdrop }, 1);
+    defer frame.deinit();
+    const width: usize = frame.renderer.size[0];
+    const height: usize = frame.renderer.size[1];
+    const image_bytes = failing.allocated_bytes;
+    try frame.draw();
+    const held = failing.allocated_bytes - failing.freed_bytes - image_bytes;
+
+    // The glass reaches the window's edges with its blur's reach, 12
+    // pixels, so the ring holds 25 of the window's rows, and one row more.
+    try testing.expectEqual((2 * 12 + 1 + 1) * width, frame.renderer.scratch.capacity);
+    try testing.expectEqual(1, frame.renderer.kept.items.len);
+    const kept = frame.renderer.kept.items[0];
+    try testing.expectEqual(@as(usize, kept.bounds.w) * kept.bounds.h, kept.pixels.capacity);
+    try testing.expectEqual(0, kept.mask_pixels.capacity);
+    // The text's page holds the rows its glyphs reached, and the pictures'
+    // page none.
+    var lowest: usize = 0;
+    for (frame.window.core.scene.uploads.items) |upload| lowest = @max(lowest, @as(usize, upload.rect.y) + upload.rect.h);
+    try testing.expect(lowest > 0 and lowest < atlas_page_size / 8);
+    try testing.expectEqual(lowest * atlas_page_size, frame.renderer.pages.get(.a8)[0].len);
+    try testing.expectEqual(0, frame.renderer.pages.get(.rgba8)[0].len);
+    // Nothing else.
+    try testing.expectEqual(listBytes(&frame.renderer) + lowest * atlas_page_size, held);
+    // Less than the layer and a plane of what is behind the glass.
+    try testing.expect(held < (kept.pixels.capacity + width * height) * @sizeOf(effects.Color));
+}
+
+test "a warm frame of a backdrop, a mask and a filter allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    const backdrop = [_]style.Filter{ .{ .blur = 4 }, .{ .saturate = 1.25 } };
+    // A shadow takes the backdrop off the rows, onto a plane.
+    const shadowed = [_]style.Filter{ .{ .blur = 2 }, .{ .drop_shadow = .{ .offset = .{ .x = 1, .y = 1 }, .blur = 1, .color = .rgba(0x00000080) } } };
+    for ([_][]const style.Filter{ &backdrop, &shadowed }) |filters| {
+        var frame: GlassFrame = undefined;
+        try frame.init(failing.allocator(), .{ .backdrop = filters, .has_mask = true, .has_filter = true }, 1);
+        defer frame.deinit();
+        try frame.draw();
+        try testing.expectEqual(3, frame.renderer.groups_drawn);
+        for (0..2) |_| {
+            const before = failing;
+            try frame.draw();
+            try testing.expectEqual(3, frame.renderer.groups_drawn);
+            try testing.expectEqual(before.allocations, failing.allocations);
+            try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+        }
+    }
+}
+
+test "an atlas page grows to the rows its uploads reach, and keeps what they held" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    var renderer: Renderer = try .init(testing.allocator, testing.io, .headless, .{ 4, 4 });
+    defer renderer.deinit();
+    try addTexels(&scene, .a8, 1, .{ .x = 3, .y = 5, .w = 2, .h = 2 }, &.{ 10, 20, 30, 40 });
+    try renderer.draw(&scene);
+    try testing.expectEqual(7 * atlas_page_size, renderer.pages.get(.a8)[1].len);
+    try testing.expectEqual(0, renderer.pages.get(.a8)[0].len);
+    scene.uploads.clearRetainingCapacity();
+    scene.upload_bytes.clearRetainingCapacity();
+    try addTexels(&scene, .a8, 1, .{ .x = 0, .y = 40, .w = 1, .h = 1 }, &.{50});
+    try renderer.draw(&scene);
+    try testing.expectEqual(41 * atlas_page_size, renderer.pages.get(.a8)[1].len);
+    try testing.expectEqual(40, renderer.texel(.a8, 1, .{ 4, 6 })[0]);
+    try testing.expectEqual(50, renderer.texel(.a8, 1, .{ 0, 40 })[0]);
+    // A row no upload reached reads as zero, past the page's rows as well.
+    try testing.expectEqual(0, renderer.texel(.a8, 1, .{ 0, 20 })[0]);
+    try testing.expectEqual(0, renderer.texel(.a8, 1, .{ 5, 2000 })[0]);
 }
