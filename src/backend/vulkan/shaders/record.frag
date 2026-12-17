@@ -381,6 +381,42 @@ float ellipseDistance(vec2 from_center, vec2 radii) {
     return k0 * (k0 - 1.0) / k1;
 }
 
+// How much of the pixel centered on `p`, in device pixels of the target,
+// the curves of the rounded clips that cut a flat record let through: the
+// `cuts.y` curves from `cuts.x` in `planes`, three vectors each, the
+// center and the half size of a padding box, then the radii of its corners
+// across and down, in the order of `radii`. Near a corner a curve lets
+// through what the inner edge of its element's quad covers there, by the
+// distance `coverageNear` measures, and elsewhere all of the pixel, since
+// the scissor cuts its straight edges. `ClipCurve` in
+// `software/Renderer.zig` measures the same.
+float clipCoverage(vec2 p) {
+    float share = 1.0;
+    for (uint i = 0u; i < cuts.y; i++) {
+        uint at = cuts.x + 3u * i;
+        vec4 box = planes[at];
+        vec4 rx = planes[at + 1u];
+        vec4 ry = planes[at + 2u];
+        vec2 from_center = p - box.xy;
+        bool is_left = from_center.x < 0.0;
+        bool is_top = from_center.y < 0.0;
+        int near[3] = int[3](
+            is_top ? (is_left ? 0 : 1) : (is_left ? 3 : 2),
+            !is_top ? (is_left ? 0 : 1) : (is_left ? 3 : 2),
+            is_top ? (!is_left ? 0 : 1) : (!is_left ? 3 : 2));
+        float distance = -1e30;
+        for (int j = 0; j < 3; j++) {
+            int corner = near[j];
+            vec2 r = vec2(rx[corner], ry[corner]);
+            vec2 from_arc_center = cornerSign(corner) * from_center - box.zw + r;
+            if (!(min(r.x, r.y) > 0.0 && min(from_arc_center.x, from_arc_center.y) > 0.0)) continue;
+            distance = max(distance, ellipseDistance(from_arc_center, r));
+        }
+        share *= clamp(0.5 - distance, 0.0, 1.0);
+    }
+    return share;
+}
+
 // How much of the pixel centered on `p` the shape at `index` in `planes`
 // covers, in device pixels of the window, as `software/effects.zig`'s
 // `clipCoverage` measures a clip path's shapes.
@@ -879,4 +915,7 @@ void main() {
             }
         }
     }
+    // A rounded clip cuts what it holds by its curves, css-backgrounds-3
+    // §corner-clipping. A run of a plane keeps its half-planes in `cuts`.
+    if (!is_projective && cuts.y != 0u) pixel *= clipCoverage(gl_FragCoord.xy);
 }

@@ -67,10 +67,18 @@ const Part = struct {
     /// all of the cell.
     clip: ?Rect = null,
     opacity: f32 = 1,
+    /// The curves of rounded clips that cut the part, in the cell's
+    /// coordinates, outermost first, each inside the one before it. `clip`
+    /// is then what their padding boxes share.
+    curves: []const Curve = &.{},
     /// Rectangles of the cell, in the cell's coordinates, where every pixel
     /// whose center lies inside must have exactly one color in both
     /// pictures, opaque.
     solids: []const Solid = &.{},
+
+    /// The border box of a rounded clip's element, its radii and its
+    /// border's widths, as `scene.Curve` keeps them.
+    const Curve = struct { rect: Rect, radii: zui.geometry.Corners, widths: zui.geometry.Edges = .{} };
 
     const Solid = struct { rect: Rect, color: Color };
 };
@@ -199,6 +207,18 @@ const parts = parts: {
         .{ .name = "clip", .clip = .{ .x = 8.4, .y = 6.6, .w = 40.2, .h = 30.9 }, .records = &.{
             .quad(.{ .rect = .{ .x = -10, .y = -10, .w = 100, .h = 100 }, .background = orange }),
             .quad(.{ .rect = .{ .x = 20.5, .y = 20.5, .w = 60, .h = 60 }, .background = blue, .corner_radii = .all(9) }),
+        } },
+        .{ .name = "rounded clip", .clip = .{ .x = 7, .y = 7, .w = 50, .h = 34 }, .curves = &.{
+            .{ .rect = .{ .x = 4, .y = 4, .w = 56, .h = 40 }, .radii = .all(14), .widths = .all(3) },
+        }, .records = &.{
+            .quad(.{ .rect = .{ .x = -10, .y = -10, .w = 100, .h = 100 }, .background = orange }),
+            .quad(.{ .rect = .{ .x = 20.5, .y = 2.5, .w = 50, .h = 50 }, .background = blue }),
+        } },
+        .{ .name = "rounded clips nested", .clip = .{ .x = 20, .y = 10, .w = 22, .h = 32 }, .curves = &.{
+            .{ .rect = .{ .x = 2, .y = 2, .w = 40, .h = 40 }, .radii = .all(16) },
+            .{ .rect = .{ .x = 20, .y = 10, .w = 40, .h = 34 }, .radii = .{ .top_left = 12, .bottom_right = 20 } },
+        }, .records = &.{
+            .quad(.{ .rect = .{ .x = 0, .y = 0, .w = 64, .h = 48 }, .background = yellow }),
         } },
         .{ .name = "glyph", .records = &.{
             .glyph(.{ .x = 4, .y = 4, .w = 12, .h = 12 }, glyph_source, glyph_page, orange),
@@ -480,6 +500,17 @@ fn build(drawn: *scene.Scene, scale: f32) !void {
             .len = @intCast(part.records.len),
             .placement = @intCast(index),
         });
+        // As `scene.compose` hands out the curves of rounded clips: each
+        // after the one around it, and each placement's innermost.
+        var innermost: u32 = scene.Curve.none;
+        for (part.curves) |curve| {
+            const placed: Rect = .{ .x = origin[0] + curve.rect.x, .y = origin[1] + curve.rect.y, .w = curve.rect.w, .h = curve.rect.h };
+            const shape: scene.Record = .curve(placed, curve.radii, curve.widths);
+            try drawn.curves.append(gpa, .{ .rect = placed, .radii = shape.a, .widths = shape.b, .parent = innermost });
+            innermost = @intCast(drawn.curves.items.len - 1);
+        }
+        try drawn.placement_curves.append(gpa, innermost);
+        if (part.curves.len != 0) drawn.extras.curves = true;
     }
 }
 

@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+.row { flex-direction: row; }
+</style>
+<div style="margin: 20px; width: 300px; height: 200px; border: 4px solid #334155; border-radius: 48px; overflow: hidden; background: #e5e7eb; display: block">
+  <div style="display: block">
+    <div style="display: block; height: 40px; background: #93c5fd"></div>
+    <div style="display: block; height: 40px; background: #86efac"></div>
+    <div style="display: block; height: 40px; background: #93c5fd"></div>
+    <div style="display: block; height: 40px; background: #86efac"></div>
+    <div style="display: block; height: 40px; background: #93c5fd"></div>
+    <div style="display: block; height: 40px; background: #86efac"></div>
+    <div style="display: block; height: 40px; background: #93c5fd"></div>
+    <div style="display: block; height: 40px; background: #86efac"></div>
+  </div>
+</div>
+<script>
+document.querySelector("body > div").scrollTop = 70;
+</script>

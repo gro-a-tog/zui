@@ -1157,6 +1157,12 @@ pub const Clip = struct {
     /// with the clip, so a container that asks for no bar costs a scroll
     /// one test.
     scrollbar: style.ScrollbarWidth = .auto,
+    /// Written by paint: whether the element's padding edge has a curve,
+    /// which then cuts what the clip holds, as css-backgrounds-3
+    /// §corner-clipping asks, and keeps the pointer from what it holds
+    /// outside the curve. The radii are the element's, so the clip keeps a
+    /// byte and its size: a clip is walked by every hit test inside it.
+    is_round: bool = false,
     /// How far the children are moved up and to the left, in logical
     /// pixels. Paint keeps it between zero and what `content` allows.
     offset: geometry.Point = .{},
@@ -1173,10 +1179,24 @@ pub const Clip = struct {
 
     pub const none = std.math.maxInt(u32);
 
+    comptime {
+        // `is_round` took a byte of padding: every hit test inside a clip
+        // walks it, and a larger clip costs a scroll of the table.
+        std.lang.assert(@sizeOf(Clip) == 88);
+    }
+
     /// The offset as it is drawn: on the nearest device pixel at `scale`,
     /// so that moved edges stay sharp.
     pub fn placed(clip: Clip, scale: f32) geometry.Point {
         return .{ .x = @round(clip.offset.x * scale) / scale, .y = @round(clip.offset.y * scale) / scale };
+    }
+
+    /// Whether `point`, in the coordinates of `rect`, is inside the curve
+    /// of the padding edge of the clip's element, which holds every point
+    /// of a clip with square corners. With `rect`, it is what the clip
+    /// lets the pointer through. `tape` is the clip's.
+    pub fn isInCurve(clip: *const Clip, tape: *const Tape, point: geometry.Point) bool {
+        return !clip.is_round or isInPaddingCurveOf(tape, clip.node, point);
     }
 
     /// The largest offset the content allows.
@@ -1733,9 +1753,17 @@ fn writtenBy(comptime T: type) []const []const u8 {
         Transform => &.{ "role", "outer", "plane" },
         Grid => &.{ "role", "layout", "first", "last" },
         RareLayout => &.{"padding_added"},
-        Clip => &.{ "rect", "content" },
+        Clip => &.{ "rect", "content", "is_round" },
         else => &.{},
     };
+}
+
+/// `Clip.isInCurve` for a clip whose element at `n` rounds its padding
+/// edge. Out of line, as most clips have square corners.
+noinline fn isInPaddingCurveOf(tape: *const Tape, n: u32, point: geometry.Point) bool {
+    const nodes = tape.nodes.slice();
+    const look = &nodes.items(.paint)[n];
+    return @import("scene.zig").PaddingCurve.ofBox(nodes.items(.rect)[n], look.radius, look.border_widths).holds(point);
 }
 
 fn isWritten(comptime T: type, comptime name: []const u8) bool {
@@ -1916,6 +1944,11 @@ pub const LayoutScratch = struct {
     /// Written by layout: whether a flex or a grid container of the last
     /// layout has items that their `order` moves, which paint follows too.
     is_ordered: bool = false,
+    /// Written by paint: whether a clip of the tape rounded its padding
+    /// edge in a paint, which from then on takes every paint of the tape
+    /// and its hit test in the order of its stacking contexts, as
+    /// `markRoundClip` says.
+    has_round_clip: bool = false,
     /// Written by layout: whether an element of the tape it laid out last
     /// has a share of its containing block's width in its padding, which a
     /// copy of a tape then hands back with its rectangles.
@@ -2070,6 +2103,27 @@ pub fn markTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     const made = try gpa.create(std.ArrayList(Transform));
     made.* = .empty;
     tape.transforms = made;
+}
+
+/// Gives a tape one of whose clips rounds its padding edge a list of
+/// transforms, empty or not, as `markTable` gives a table's tape one, and
+/// sets `LayoutScratch.has_round_clip`, so that this paint and every one
+/// after it follows the tape's stacking contexts and cuts by the curve, and
+/// the hit test takes the tape out of the walk that every other tape
+/// takes, where a clip is its rectangle alone, at no cost to the others.
+/// Out of line, as it runs once for a tape, so that the search for a clip
+/// that curves saves no register for it.
+pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    try tape.markTable(gpa);
+    tape.layout_scratch.?.has_round_clip = true;
+}
+
+/// Whether a clip of `tape` rounded its padding edge in a paint, as
+/// `markRoundClip` says.
+pub fn hasRoundClip(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return scratch.has_round_clip;
 }
 
 /// Keeps what an element declared of CSS grid, and the allocator that
