@@ -1781,7 +1781,7 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         if (core.scene.has_damage) core.keepDrawn(segments[index]);
         try paintSegment(&core.scene, core.gpa, system, core.frame, &views.items(.tape)[index], segments[index], segments);
         if (core.scene.has_damage) try core.notePainted(segments[index]);
-        if (core.scene.images.is_starved) try core.makeRoomForImages(system, index);
+        if (@as(u8, @bitCast(core.scene.images.wants)) != 0) try core.tendImages(system, index);
         marks.paint = false;
         core.stats.segments_painted += 1;
         if (core.scene.is_lift_changed) try core.handUp(system, index);
@@ -1839,13 +1839,27 @@ fn checkLists(core: *Self, index: u32) void {
     }
 }
 
+/// Does what the picture store asks after the paint of view `index`, as
+/// `image.Store.Wants` says: lets go of the keyed pictures that no view
+/// draws, once they took more than the budget, and makes room in the atlas
+/// for a picture that found none. Every body of the frame ran, so each
+/// tape holds what its view draws now.
+noinline fn tendImages(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!void {
+    @branchHint(.cold);
+    const store = &core.scene.images;
+    if (store.wants.is_over_budget) {
+        core.nameImages();
+        try store.forgetUnnamed(core.gpa, &system.atlas);
+    }
+    if (store.wants.is_starved) try core.makeRoomForImages(system, index);
+}
+
 /// Gives back the room in the atlas of every picture that no view draws, and
 /// paints view `index` again, after its paint found no room for a picture.
 /// A picture that still finds none draws nothing, which is logged once.
-noinline fn makeRoomForImages(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!void {
-    @branchHint(.cold);
+fn makeRoomForImages(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!void {
     const store = &core.scene.images;
-    store.is_starved = false;
+    store.wants.is_starved = false;
     core.nameImages();
     store.evictUnnamed(&system.atlas);
     const segments = core.views.items(.segment);
@@ -1853,8 +1867,8 @@ noinline fn makeRoomForImages(core: *Self, system: anytype, index: u32) @TypeOf(
     try paintSegment(&core.scene, core.gpa, system, core.frame, core.tapeOf(index), segments[index], segments);
     if (core.scene.has_damage) try core.notePainted(segments[index]);
     core.stats.segments_painted += 1;
-    if (!store.is_starved) return;
-    store.is_starved = false;
+    if (!store.wants.is_starved) return;
+    store.wants.is_starved = false;
     if (!store.has_warned) std.log.scoped(.image).warn("the atlas has no room for every picture the window shows", .{});
     store.has_warned = true;
 }
@@ -2531,6 +2545,24 @@ pub fn Window(comptime Backend: type) type {
             core.scene.images.remove(core.gpa, handle);
             core.nameImages();
             core.scene.images.collect(&window.text.atlas);
+        }
+
+        /// Sets how many bytes of decoded pictures the window keeps of
+        /// those that bodies hand over with `image.Source.keyed`, which is
+        /// `image.Store.default_budget` until this is called. A picture
+        /// that a view draws stays whatever its size, and one that no view
+        /// draws stays while the keyed pictures fit, the one drawn last
+        /// longest, so that a picture scrolled out and back soon shows at
+        /// once. A budget of 0 keeps only the pictures that views draw.
+        /// Lets go of what no longer fits now, or, while the window waits
+        /// for a frame, in that frame, once the views that wait for a
+        /// picture that arrived have run.
+        pub fn setImageBudget(window: *@This(), bytes: usize) Allocator.Error!void {
+            const core = &window.core;
+            core.scene.images.setBudget(bytes);
+            if (!core.scene.images.wants.is_over_budget or core.needsFrame()) return;
+            core.nameImages();
+            try core.scene.images.forgetUnnamed(core.gpa, &window.text.atlas);
         }
 
         /// Sets the window's clock to `now`, a reading of the awake clock,
