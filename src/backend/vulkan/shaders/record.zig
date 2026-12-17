@@ -465,6 +465,10 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
     const kind = in.kind.*;
     if (kind >= kind_blur_across) {
         pixel.* = pass(kind);
+        // The curves around a group cut its composite and its backdrop's
+        // picture, as in `record.frag`.
+        const cuts = in.cuts.*;
+        if (cuts[1] != 0) pixel.* *= vec4(clipCoverage(cuts, .{ frag_coord.*[0], frag_coord.*[1] }));
         return;
     }
     const is_projective = isProjective();

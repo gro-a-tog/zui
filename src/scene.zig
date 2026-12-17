@@ -7220,6 +7220,7 @@ test {
     _ = @import("scene/text_shadow_test.zig");
     _ = @import("scene/text_decoration_motion_test.zig");
     _ = @import("scene/round_clip_test.zig");
+    _ = @import("scene/round_clip_repaint_test.zig");
 }
 
 const testing = std.testing;

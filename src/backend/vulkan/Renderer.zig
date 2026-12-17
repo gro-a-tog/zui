@@ -92,6 +92,17 @@
 //! corner by each curve, and the scissor cuts the straight edges as it
 //! did. A frame with no rounded clip pushes zeros there, as before.
 //!
+//! An effect group's records draw at its texture's home, and a group inside
+//! another composites at that one's home, where the window's coordinates
+//! of the curves name the wrong pixels. So `draw` writes for each run of
+//! records in a group the curves inside the group around the run, moved to
+//! the group's home, and for each group's composite the curves around the
+//! group inside the group around it, moved to that one's home, as the
+//! software renderer's `cutBy` cuts the two, and a pass pushes them as a
+//! flat draw does. A group's backdrop picture, which draws where its
+//! composite does, takes its composite's curves. A curve cuts what a group
+//! draws once, as the texture composites.
+//!
 //! The instance and the device are not the renderer's. A `Context` holds
 //! them for every renderer of an app, and `Context.zig` says why one per
 //! renderer fails.
@@ -425,6 +436,14 @@ const Snapshot = struct {
     /// Empty in a frame of a scene that has no rounded clip, and a
     /// placement past its end has none.
     placement_cuts: std.ArrayList(Cuts) = .empty,
+    /// The curves that cut each run of the frame's plan that draws records
+    /// into a group's texture or its mask, by the run's index, moved to
+    /// the group's home, and those that cut each group's composite, by the
+    /// group's index, moved to the home of the group around it, as
+    /// `placeGroupCurves` chooses them. Empty where `placement_cuts` is,
+    /// and in a frame with no group.
+    run_cuts: std.ArrayList(Cuts) = .empty,
+    composite_cuts: std.ArrayList(Cuts) = .empty,
 
     /// The curves of rounded clips that cut a draw: `len` of them from
     /// `first` in the frame's buffer of planes, innermost first, three
@@ -434,6 +453,19 @@ const Snapshot = struct {
     fn cutsOf(snapshot: *const Snapshot, placement: u32) Cuts {
         const cuts = snapshot.placement_cuts.items;
         return if (placement < cuts.len) cuts[placement] else .{};
+    }
+
+    /// The curves that cut run `run` of the frame's plan.
+    fn runCutsOf(snapshot: *const Snapshot, run: usize) Cuts {
+        const cuts = snapshot.run_cuts.items;
+        return if (run < cuts.len) cuts[run] else .{};
+    }
+
+    /// The curves that cut the composite of group `group` of the frame's
+    /// plan.
+    fn compositeCutsOf(snapshot: *const Snapshot, group: u32) Cuts {
+        const cuts = snapshot.composite_cuts.items;
+        return if (group < cuts.len) cuts[group] else .{};
     }
 
     /// A 3D context, which an item draws in place of the record that
@@ -492,6 +524,8 @@ const Snapshot = struct {
         snapshot.contexts.deinit(gpa);
         snapshot.runs.deinit(gpa);
         snapshot.placement_cuts.deinit(gpa);
+        snapshot.run_cuts.deinit(gpa);
+        snapshot.composite_cuts.deinit(gpa);
         snapshot.* = undefined;
     }
 };
@@ -902,6 +936,8 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
 fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
     const snapshot = &frame.snapshot;
     snapshot.placement_cuts.clearRetainingCapacity();
+    snapshot.run_cuts.clearRetainingCapacity();
+    snapshot.composite_cuts.clearRetainingCapacity();
     if (drawn.curves.items.len == 0) return;
     const gpa = renderer.gpa;
     const vectors = &renderer.plane_vectors;
@@ -927,9 +963,73 @@ fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
     for (drawn.placement_curves.items) |curve| {
         snapshot.placement_cuts.appendAssumeCapacity(if (curve == scene.Curve.none) .{} else chains.items[curve]);
     }
+    if (frame.plan.draws.items.len != 0) try renderer.placeGroupCurves(frame, drawn);
     const bytes = std.mem.sliceAsBytes(vectors.items);
     try ensureCapacity(&frame.planes, renderer.device, bytes.len, .storage);
     @memcpy(frame.planes.bytes[0..bytes.len], bytes);
+}
+
+/// Writes after the curves that `placeCurves` wrote those that cut what
+/// the groups of the frame's plan draw, as the software renderer's
+/// `cutBy` chooses them: a run of records that draws into a group's
+/// texture or its mask is cut by the curves around its placement inside
+/// the group, moved to the group's home, and the group's composite by the
+/// curves around the group inside the group around it, moved to that
+/// group's home, so that a curve cuts what a group draws once, as the
+/// texture composites. A chain that no home moves and no group stops is
+/// the one `placeCurves` wrote already.
+fn placeGroupCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) Allocator.Error!void {
+    const gpa = renderer.gpa;
+    const snapshot = &frame.snapshot;
+    const plan = &frame.plan;
+    const items = drawn.items.items;
+    try snapshot.composite_cuts.ensureTotalCapacity(gpa, plan.draws.items.len);
+    for (plan.draws.items) |group| {
+        const curve = drawn.curveOf(items[group.open_item].placement);
+        if (group.parent == Effects.none) {
+            snapshot.composite_cuts.appendAssumeCapacity(if (curve == scene.Curve.none) .{} else renderer.curve_cuts.items[curve]);
+            continue;
+        }
+        const around = plan.draws.items[group.parent];
+        snapshot.composite_cuts.appendAssumeCapacity(try renderer.appendCurveChain(drawn, curve, drawn.curveOf(items[around.open_item].placement), around));
+    }
+    try snapshot.run_cuts.ensureTotalCapacity(gpa, plan.runs.items.len);
+    // The runs of one group mostly share a placement's curve, and then its
+    // chain.
+    var last: struct { owner: u32 = Effects.none, curve: u32 = scene.Curve.none, cuts: Snapshot.Cuts = .{} } = .{};
+    for (plan.runs.items) |run| {
+        if (run.part != .records and run.part != .mask) {
+            snapshot.run_cuts.appendAssumeCapacity(.{});
+            continue;
+        }
+        const curve = drawn.curveOf(items[run.item].placement);
+        if (run.owner != last.owner or curve != last.curve) {
+            const group = plan.draws.items[run.owner];
+            last = .{ .owner = run.owner, .curve = curve, .cuts = try renderer.appendCurveChain(drawn, curve, drawn.curveOf(items[group.open_item].placement), group) };
+        }
+        snapshot.run_cuts.appendAssumeCapacity(last.cuts);
+    }
+}
+
+/// Copies to the end of `plane_vectors` the curves of the chain that
+/// `placeCurves` wrote for curve `curve`, up to curve `stop`, which it
+/// leaves out, each moved from where `group` stands in the target to its
+/// home, and returns where the copies are.
+fn appendCurveChain(renderer: *Renderer, drawn: *const scene.Scene, curve: u32, stop: u32, group: Effects.Draw) Allocator.Error!Snapshot.Cuts {
+    const vectors = &renderer.plane_vectors;
+    const shift_x: f32 = @floatFromInt(@as(i64, group.home.x) - group.rect.x);
+    const shift_y: f32 = @floatFromInt(@as(i64, group.home.y) - group.rect.y);
+    const first: u32 = @intCast(vectors.items.len);
+    var at = curve;
+    while (at != stop and at != scene.Curve.none) : (at = drawn.curves.items[at].parent) {
+        const from = renderer.curve_cuts.items[at].first;
+        try vectors.ensureUnusedCapacity(renderer.gpa, 3);
+        const box = vectors.items[from];
+        vectors.appendAssumeCapacity(.{ box[0] + shift_x, box[1] + shift_y, box[2], box[3] });
+        vectors.appendAssumeCapacity(vectors.items[from + 1]);
+        vectors.appendAssumeCapacity(vectors.items[from + 2]);
+    }
+    return .{ .first = first, .len = @intCast((vectors.items.len - first) / 3) };
 }
 
 /// Lists the videos that the items of `drawn` draw, as `Video.place` finds
@@ -1740,7 +1840,7 @@ fn recordGroup(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, d
     // target's drawing as it goes on, which ends and begins nothing.
     const composites = steps[group.first_composite..group.end_composite];
     if (group.end_backdrop == group.first_backdrop and composites.len == 1 and effects.isKept(group)) {
-        renderer.recordStepInto(commands, frame, drawn, composites[0], size, area);
+        renderer.recordStepInto(commands, frame, drawn, composites[0], drawn.compositeCutsOf(index), size, area);
         return;
     }
     commands.endRendering();
@@ -1756,13 +1856,18 @@ fn recordGroupSteps(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Fra
     const effects = &renderer.effects;
     const group = frame.plan.draws.items[index];
     const steps = frame.plan.steps.items;
-    for (steps[group.first_backdrop..group.end_backdrop]) |step| renderer.recordStep(commands, frame, drawn, step, size, area);
+    // The backdrop's picture, its last step, draws where the composite
+    // does, and the curves around the group cut both.
+    const cuts = drawn.compositeCutsOf(index);
+    for (steps[group.first_backdrop..group.end_backdrop], group.first_backdrop + 1..) |step, end| {
+        renderer.recordStep(commands, frame, drawn, step, if (end == group.end_backdrop) cuts else .{}, size, area);
+    }
     if (!effects.isKept(group)) {
         try renderer.recordGroupRecords(commands, frame, drawn, index, size, area);
-        for (steps[group.first_step..group.end_step]) |step| renderer.recordStep(commands, frame, drawn, step, size, area);
+        for (steps[group.first_step..group.end_step]) |step| renderer.recordStep(commands, frame, drawn, step, .{}, size, area);
         try effects.keep(renderer.gpa, group);
     }
-    for (steps[group.first_composite..group.end_composite]) |step| renderer.recordStep(commands, frame, drawn, step, size, area);
+    for (steps[group.first_composite..group.end_composite]) |step| renderer.recordStep(commands, frame, drawn, step, cuts, size, area);
 }
 
 /// Draws the records of effect group `index` at its home in its layer of
@@ -1789,7 +1894,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
     renderer.beginLayer(commands, frame, group.records, layer_size);
     commands.setScissor(areaOf(home));
     commands.clearArea(areaOf(home), @splat(0));
-    for (frame.plan.runs.items[group.first_run..group.end_run]) |run| {
+    for (frame.plan.runs.items[group.first_run..group.end_run], group.first_run..) |run, run_index| {
         if (run.owner != index) continue;
         if (run.part == .nested) {
             if (drawing) |layer| renderer.endLayer(commands, layer);
@@ -1811,7 +1916,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
             }
             if (drawing) |open| renderer.endLayer(commands, open);
             drawing = null;
-            for (frame.plan.steps.items[run.first..run.end]) |step| renderer.recordStep(commands, frame, drawn, step, size, area);
+            for (frame.plan.steps.items[run.first..run.end]) |step| renderer.recordStep(commands, frame, drawn, step, .{}, size, area);
             // The next layer clears the home first, and the last fold
             // leaves the mask there.
             is_mask_clear = run.part == .folded;
@@ -1843,6 +1948,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
             renderer.recordGroupContext(commands, frame, drawn, run, viewport, placement.opacity);
             continue;
         }
+        const cuts = drawn.runCutsOf(run_index);
         const constants: PushConstants = .{
             .viewport = viewport,
             .offset = .{
@@ -1851,6 +1957,8 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
             },
             .scale = drawn.scale,
             .opacity = placement.opacity,
+            .plane = cuts.first,
+            .half_planes = cuts.len,
         };
         commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
         commands.draw(4, run.end - run.first, frame.slots.items[item.segment].first + run.first);
@@ -1907,8 +2015,8 @@ fn endLayer(renderer: *Renderer, commands: vk.CommandBuffer, layer: Effects.Laye
 
 /// Records one step of a group: a copy of what the target holds into the
 /// third layer, or a pass into a layer, which it clears first, or into the
-/// target, cut to `area`.
-fn recordStep(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, step: Effects.Step, size: [2]u32, area: vk.Area) void {
+/// target, cut to `area`. The curves of `cuts` cut what a pass draws.
+fn recordStep(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, step: Effects.Step, cuts: Snapshot.Cuts, size: [2]u32, area: vk.Area) void {
     const effects = &renderer.effects;
     const canvas = renderer.target.canvas();
     const third = effects.layers[2].view;
@@ -1933,7 +2041,7 @@ fn recordStep(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, dr
                 commands.setScissor(areaOf(step.rect));
                 if (!step.keeps) commands.clearArea(areaOf(step.rect), @splat(0));
                 commands.bindPipeline(pipeline, frame.set, frame.passes);
-                pushPass(commands, pipeline, layer_size, drawn.scale);
+                pushPass(commands, pipeline, layer_size, drawn.scale, cuts);
                 commands.draw(4, 1, step.pass);
                 commands.endRendering();
                 commands.transition(view, .color_attachment, .shader_read);
@@ -1942,7 +2050,7 @@ fn recordStep(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, dr
                 commands.beginRendering(canvas, size, .keep);
                 commands.setScissor(shown);
                 commands.bindPipeline(pipeline, frame.set, frame.passes);
-                pushPass(commands, pipeline, size, drawn.scale);
+                pushPass(commands, pipeline, size, drawn.scale, cuts);
                 commands.draw(4, 1, step.pass);
                 commands.endRendering();
             }
@@ -1951,24 +2059,26 @@ fn recordStep(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, dr
 }
 
 /// Records a step's pass into the target while the target is being drawn
-/// into, cut to `area`.
-fn recordStepInto(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, step: Effects.Step, size: [2]u32, area: vk.Area) void {
+/// into, cut to `area` and by the curves of `cuts`.
+fn recordStepInto(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, step: Effects.Step, cuts: Snapshot.Cuts, size: [2]u32, area: vk.Area) void {
     const shown = meetArea(areaOf(step.rect), area) orelse return;
     const pipeline = renderer.effects.pipelineOf(step);
     commands.setScissor(shown);
     commands.bindPipeline(pipeline, frame.set, frame.passes);
-    pushPass(commands, pipeline, size, drawn.scale);
+    pushPass(commands, pipeline, size, drawn.scale, cuts);
     commands.draw(4, 1, step.pass);
 }
 
 /// Pushes the constants of a pass into a target `size` device pixels large,
-/// whose rectangle has no offset.
-fn pushPass(commands: vk.CommandBuffer, pipeline: vk.Pipeline, size: [2]u32, scale: f32) void {
+/// whose rectangle has no offset, cut by the curves of `cuts`.
+fn pushPass(commands: vk.CommandBuffer, pipeline: vk.Pipeline, size: [2]u32, scale: f32, cuts: Snapshot.Cuts) void {
     const constants: PushConstants = .{
         .viewport = .{ .w = @as(f32, @floatFromInt(size[0])) / scale, .h = @as(f32, @floatFromInt(size[1])) / scale },
         .offset = .{},
         .scale = scale,
         .opacity = 1,
+        .plane = cuts.first,
+        .half_planes = cuts.len,
     };
     commands.pushConstants(pipeline, std.mem.asBytes(&constants));
 }
@@ -2076,6 +2186,7 @@ test {
     _ = @import("software_test.zig");
     _ = @import("space_test.zig");
     _ = @import("effects_test.zig");
+    _ = @import("round_clip_test.zig");
     _ = @import("gradient_test.zig");
     _ = @import("paint_modes_test.zig");
     if (Video.is_enabled) _ = @import("video_test.zig");

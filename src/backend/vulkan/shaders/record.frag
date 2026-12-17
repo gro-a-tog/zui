@@ -752,6 +752,10 @@ void main() {
             float covered = shapeCoverage(uint(widths.y + 0.5), gl_FragCoord.xy);
             pixel = vec4(sourceAt(at).rgb * covered, covered);
         }
+        // A group's composite and its backdrop's picture are cut by the
+        // curves around the group, which the renderer moved to where the
+        // pass draws.
+        if (cuts.y != 0u) pixel *= clipCoverage(gl_FragCoord.xy);
         return;
     }
     vec2 dx = vec2(0.0);
