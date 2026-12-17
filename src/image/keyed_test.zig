@@ -9,6 +9,7 @@ const Io = std.Io;
 const testing = std.testing;
 const image = @import("../image.zig");
 const input = @import("../input.zig");
+const scene = @import("../scene.zig");
 const software = @import("../software/root.zig");
 const TestBackend = @import("../testing.zig").Backend;
 const TestWindow = @import("../testing.zig").Window;
@@ -124,6 +125,20 @@ fn countImageRecords(window: anytype) usize {
         }
     }
     return count;
+}
+
+/// The one image record the window's scene draws.
+fn onlyImageRecord(window: anytype) !scene.Record {
+    const drawn = &window.core.scene;
+    var found: ?scene.Record = null;
+    for (drawn.items.items) |item| {
+        for (drawn.segments.items[item.segment].records.items[item.first..][0..item.len]) |record| {
+            if (record.kind != .image) continue;
+            if (found != null) return error.TestUnexpectedResult;
+            found = record;
+        }
+    }
+    return found orelse error.TestUnexpectedResult;
 }
 
 fn isKept(window: anytype, key: u64) bool {
@@ -262,6 +277,28 @@ test "an animated picture shown still stays while a view draws its first frame" 
     try window.setImageBudget(0);
     try testing.expect(!isKept(&window, 1));
     try testing.expectEqual(0, window.core.scene.images.keyed_bytes);
+}
+
+test "the atlas gives back the room of keyed pictures that no view draws, under a budget that keeps them" {
+    const gpa = testing.allocator;
+    var inbox: Inbox = .{};
+    var shelf: Shelf = .{ .gpa = gpa, .side = 1100 };
+    var window: TestWindow = try .init(gpa, testing.io, Shelved, .{ .shelf = &shelf }, .{ .size = .{ .w = 1200, .h = 1200 }, .wake = &inbox.wake });
+    defer window.deinit();
+    // Each takes a page of the atlas, which has four, and the budget keeps
+    // all six.
+    for (0..6) |key| {
+        const keys = [_]u64{key};
+        shelf.keys = &keys;
+        window.invalidate();
+        try window.frame();
+        while (!isReady(&window, key)) try inbox.deliver(&window);
+        try window.frame();
+        try testing.expectEqual(image.Shown.shown, shelf.shown[0]);
+        // Its own texels, not a smaller level for want of room.
+        try testing.expectEqual([2]u16{ 1100, 1100 }, (try onlyImageRecord(&window)).a[2..4].*);
+    }
+    for (0..6) |key| try testing.expect(isKept(&window, key));
 }
 
 test "a warm frame that names the same keyed pictures allocates nothing" {

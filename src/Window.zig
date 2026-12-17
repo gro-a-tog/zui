@@ -2553,11 +2553,13 @@ pub fn Window(comptime Backend: type) type {
         /// draws stays while the keyed pictures fit, the one drawn last
         /// longest, so that a picture scrolled out and back soon shows at
         /// once. A budget of 0 keeps only the pictures that views draw.
-        /// Lets go now of what no longer fits.
+        /// Lets go of what no longer fits now, or, while the window waits
+        /// for a frame, in that frame, once the views that wait for a
+        /// picture that arrived have run.
         pub fn setImageBudget(window: *@This(), bytes: usize) Allocator.Error!void {
             const core = &window.core;
             core.scene.images.setBudget(bytes);
-            if (!core.scene.images.wants.is_over_budget) return;
+            if (!core.scene.images.wants.is_over_budget or core.needsFrame()) return;
             core.nameImages();
             try core.scene.images.forgetUnnamed(core.gpa, &window.text.atlas);
         }

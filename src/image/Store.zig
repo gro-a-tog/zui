@@ -711,6 +711,9 @@ pub fn evictUnnamed(store: *Store, atlas: *Atlas) void {
 /// A keyed picture that is still decoding stays, since the view that named
 /// it waits for it. Allocates only when there are more keyed pictures than
 /// at any sweep before.
+///
+/// The window sweeps once the bodies of a frame ran, since a picture that
+/// arrived is drawn by no tape until the views that waited for it run.
 pub fn forgetUnnamed(store: *Store, gpa: Allocator, atlas: *Atlas) Allocator.Error!void {
     store.wants.is_over_budget = false;
     store.turn +%= 1;
@@ -773,12 +776,7 @@ pub fn receive(store: *Store, gpa: Allocator, io: Io, context: anytype) void {
                 continue;
             }
             settle(gpa, picture, arrival.result);
-            if (picture.is_keyed) {
-                // The views that wait for it have not run since, so no tape
-                // draws it yet, and the next sweep takes it as drawn.
-                picture.named = store.sweep +% 1;
-                store.keep(arrival.index);
-            }
+            if (picture.is_keyed) store.keep(arrival.index);
             for (picture.waiters.items) |key| context.arrived(key);
             picture.waiters.clearRetainingCapacity();
         }
