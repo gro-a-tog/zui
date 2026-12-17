@@ -30,6 +30,7 @@ pub const Role = enum(u32) {
     page_tab = 37,
     page_tab_list = 38,
     panel = 39,
+    password_text = 40,
     progress_bar = 42,
     button = 43,
     radio_button = 44,
@@ -77,6 +78,7 @@ pub fn roleOf(role: accessibility.Role) Role {
         .link => .link,
         .image => .image,
         .text_input => .entry,
+        .password_input => .password_text,
         .slider => .slider,
         .progress_bar => .progress_bar,
         .scroll_area => .scroll_pane,
@@ -262,6 +264,11 @@ test "a button that has the focus" {
     try testing.expect(!states.active);
     node.states.insert(.disabled);
     try testing.expect(!statesOf(&node, false).enabled);
+}
+
+test "a password input is ROLE_PASSWORD_TEXT" {
+    try testing.expectEqual(40, @backingInt(roleOf(.password_input)));
+    try testing.expectEqualStrings("password text", roleOf(.password_input).name());
 }
 
 test "an alert dialog is ROLE_ALERT, and modal" {

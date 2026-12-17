@@ -38,10 +38,12 @@
         },
         // C translation, which Zig moved out of its toolchain into this
         // package with its pull request 37912. The owner's fork and its
-        // arocc carry the fixes for 0.18.0-dev.1727.
+        // arocc carry the fixes for 0.18.0-dev.1727. Zig takes one commit
+        // of a package in a build, so this is the commit that zig-ffmpeg
+        // and matrix-sdk's SQLite bindings fetch too.
         .translate_c = .{
-            .url = "git+https://github.com/gro-a-tog/translate-c#3e64aa22b9979f78ae591a84e4f70dca56963a93",
-            .hash = "translate_c-3.0.0-dev.2-Q_BUWuZ8BwD6wOIMfsck8MaNPL47KOAAH-SLuNDbFQUc",
+            .url = "git+https://github.com/gro-a-tog/translate-c#bf824603bc25a9879913ab1d2571c3dd8053bad0",
+            .hash = "translate_c-3.0.0-dev.2-Q_BUWqN_BwAf71eh0P1I1HW7KAgvCTwTjwbl4-oKQLdc",
         },
         .svg2tvg = .{
             .url = "git+https://github.com/gro-a-tog/svg2tvg#cf3eb4ebb8502c3b8cd55c0bfb20c27ed1af5798",
@@ -59,8 +61,8 @@
         // decode what `zui.video` plays. Only `-Dvideo` fetches them, so a
         // program that plays no video fetches and links nothing of FFmpeg.
         .ffmpeg = .{
-            .url = "git+https://github.com/gro-a-tog/zig-ffmpeg#af4e7adb78debd8413ab88682bdba9b48da268a7",
-            .hash = "zig_ffmpeg-0.1.0-ewpkJS2xAgDQZJmASIscazSec4cnmX41sIxnJMHzoEt_",
+            .url = "git+https://github.com/gro-a-tog/zig-ffmpeg#9e7fe3b961506c2f51bd934b7c717a64a2402def",
+            .hash = "zig_ffmpeg-0.1.0-ewpkJS2xAgBhTx8qf1ENUq_wg-0JF74nNle2NVApTnDb",
             .lazy = true,
         },
         // The hyphenation patterns that `hyphens: auto` breaks words by.
