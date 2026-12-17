@@ -1966,6 +1966,9 @@ noinline fn paintPositioned(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
+    // A view that painted planes before and declares none now, or the next
+    // view of the row of one that did.
+    if (index < scene.spatial.items.len) dropSpatial(scene, index);
     try paintPositionedTape(scene, gpa, system, frame, tape, index, segments);
     if (tape.bullets != null) try paintBullets(scene, gpa, system, tape, index);
     if (tape.declaredParagraphs().len != 0) try orderParagraphLines(tape, &scene.segments.items[index]);
@@ -6694,6 +6697,38 @@ pub fn sortPlanes(scene: *Scene, index: u32) Allocator.Error!void {
     if (scene.has_damage) damageContexts(scene, index);
 }
 
+/// Lets go of the planes and the contexts of the view whose segment is
+/// `index`, and empties its plane segment, each list keeping its capacity
+/// for the next view of its row that paints a plane. A renderer draws each
+/// context in place of the record it names, so one left behind would take
+/// the place of a record of the view that paints in the segment now. For a
+/// view that paints no plane: the one that painted them, or the next view
+/// of its row, whose tape keeps the list of transforms of the view before
+/// it, so that its paint comes through `paintPositioned` too. A row that no
+/// view takes again keeps them, and nothing reads them there.
+fn dropSpatial(scene: *Scene, index: u32) void {
+    if (index >= scene.spatial.items.len) return;
+    const spatial = &scene.spatial.items[index];
+    if (spatial.planes.items.len == 0 and spatial.contexts.items.len == 0) return;
+    // What its contexts showed goes, as in `paintSpatial`.
+    if (scene.has_damage) damageContexts(scene, index);
+    spatial.planes.clearRetainingCapacity();
+    spatial.runs.clearRetainingCapacity();
+    spatial.contexts.clearRetainingCapacity();
+    spatial.pieces.clearRetainingCapacity();
+    spatial.half_planes.clearRetainingCapacity();
+    spatial.clip_runs.clearRetainingCapacity();
+    spatial.looks.clearRetainingCapacity();
+    spatial.order.clearRetainingCapacity();
+    spatial.flat_bounds = .{};
+    // `sortPlanes` passes over a view with no allocator, until it paints a
+    // plane again.
+    spatial.gpa = null;
+    const held = &scene.segments.items[spatial.segment];
+    held.clearRetainingCapacity();
+    held.bounds = .{};
+}
+
 /// Adds to the damage where each context of the view whose segment is
 /// `index` shows, as `compose` last placed the view.
 fn damageContexts(scene: *Scene, index: u32) void {
@@ -7383,6 +7418,100 @@ test "a view with a plane that paints again damages where its planes show, befor
     try testing.expect(scene.damage.holds(.of(.{ .x = 50, .y = 30, .w = 20, .h = 20 }, scene.scale, scene.pixelSize())));
     // Where it showed before, from (50, 10) to (70, 30), is new too.
     try testing.expect(scene.damage.holds(.of(.{ .x = 50, .y = 10, .w = 20, .h = 20 }, scene.scale, scene.pixelSize())));
+}
+
+/// A box that a transform turns while `turned` says so, and a text after
+/// it, so that the box's 3D context comes early among the view's records.
+const Flipping = struct {
+    pub const Props = struct { turned: *const bool };
+
+    pub fn render(_: *Flipping, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .background = gray });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .background = blue, .transform = if (props.turned.*) .rotationY(0.4) else null }));
+        ui.print("turned", .{}, .{ .color = red });
+    }
+};
+
+/// A page that covers the window, a view with a 3D context, or in its place
+/// rows of text, each a view of its own, as `page` says. The page has the
+/// key of the first row, so each unmounts the other where it mounts and
+/// takes its row.
+const Covered = struct {
+    pub const Props = struct { page: *const bool };
+
+    const always = true;
+
+    pub fn render(_: *Covered, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        if (props.page.*) {
+            _ = ui.mount(Flipping, .{ .turned = &always }, .{ .id = .index(0), .width = .fill, .height = .fill });
+            return;
+        }
+        for (0..3) |i| _ = ui.mount(Listed, .{}, .{ .id = .index(i), .width = .fill, .height = .{ .fixed = 20 } });
+    }
+
+    const Listed = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Listed, ui: *Ui, _: Listed.Props) !void {
+            const row = ui.open(.{ .width = .fill, .height = .fill, .background = green });
+            defer ui.close(row);
+            ui.print("row", .{}, .{ .color = red });
+        }
+    };
+};
+
+/// How many 3D contexts the scene holds, after checking that each stands at
+/// its own `context` record in its view's segment: a renderer draws a
+/// context in place of the record the context names.
+fn countContexts(drawn: *const Scene) !usize {
+    var count: usize = 0;
+    for (drawn.spatial.items, 0..) |spatial, index| {
+        const records = drawn.segments.items[index].records.items;
+        for (spatial.contexts.items, 0..) |context, which| {
+            try testing.expect(context.record < records.len);
+            try testing.expectEqual(@as(?u32, @intCast(which)), records[context.record].contextIndex());
+            count += 1;
+        }
+    }
+    return count;
+}
+
+test "a view that paints in the segment of a view with a 3D context holds none of its contexts" {
+    var page = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Covered, .{ .page = &page }, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(0, try countContexts(&window.core.scene));
+    page = true;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, try countContexts(&window.core.scene));
+    const page_segment = window.core.views.items(.segment)[window.core.views.items(.children)[0].items[0]];
+    // The rows mount again, and the first takes the page's row.
+    page = false;
+    window.invalidate();
+    try window.frame();
+    const rows = window.core.views.items(.children)[0].items;
+    const has_page_segment = for (rows) |row| {
+        if (window.core.views.items(.segment)[row] == page_segment) break true;
+    } else false;
+    try testing.expect(has_page_segment);
+    try testing.expectEqual(0, try countContexts(&window.core.scene));
+}
+
+test "a view whose box stops turning holds no 3D context" {
+    var turned = true;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flipping, .{ .turned = &turned }, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(1, try countContexts(&window.core.scene));
+    turned = false;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(0, try countContexts(&window.core.scene));
 }
 
 const Card = struct {
