@@ -1037,7 +1037,11 @@ fn placeOut(
         else => {},
     };
     const nodes = tape.nodes.slice();
-    if (isPlainLeaf(tape, nodes, n)) return placeLeaf(scratch, tape, nodes, n, space);
+    // An element of the top layer takes no shortcut, though nothing is
+    // inside it, as a modal's backdrop: `placeLeaf` would size it against
+    // `containingBlock`, which gives an anchored element its view's space
+    // and not the window, and leave out a modal dialog's look.
+    if (!is_top and isPlainLeaf(tape, nodes, n)) return placeLeaf(scratch, tape, nodes, n, space);
     try gather(scratch, tape, n);
     const cb = if (is_top) topBlock(scratch, space, nodes.items(.rect)[0]) else containingBlock(scratch, tape, nodes, n, record.position, space);
     const rects = nodes.items(.rect);

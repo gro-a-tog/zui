@@ -659,3 +659,151 @@ test "a sheet places a dialog as CSS places a modal dialog, and one that sizes n
     try driver.click(.{ .id = .named("more") });
     try testing.expectEqual(geometry.Rect{ .x = 17, .y = 15, .w = 40 + 16, .h = 20 + 16 }, (try driver.find(.{ .id = .named("inner") })).rect);
 }
+
+/// Where `Mounting` declares its dialog: in the root view itself, in a view
+/// it mounts in flow in a slot 200 by 100 that the view's root fills, or in
+/// a view it mounts in an `absolute` slot that sizes nothing, whose root,
+/// of no size, fits it.
+const Slot = enum { none, in_flow, absolute };
+
+/// The size of the dialog that `Declaring` declares, with nothing inside
+/// it: 100 by 50, or half the window by half the window.
+const Sized = enum { fixed, percent };
+
+/// A window whose root view fills it with the page `page`, which takes
+/// clicks, and declares the dialog `dialog` itself or mounts a view that
+/// declares it, as `slot` says, while `Log.shows`. After the slot, the
+/// list `list`, 280 by 80, scrolls ten rows of 20.
+const Mounting = struct {
+    pub const Props = struct { log: *Log, slot: Slot, sized: Sized };
+
+    pub fn render(_: *Mounting, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .id = .named("page"), .width = .fill, .height = .fill, .clickable = true });
+        defer ui.close(page);
+        if (ui.wasClicked(page)) props.log.page_clicks += 1;
+        const declaring: Declaring.Props = .{ .log = props.log, .sized = props.sized, .fills = props.slot == .in_flow };
+        switch (props.slot) {
+            .none => Declaring.declareDialog(ui, declaring),
+            .in_flow => _ = ui.mount(Declaring, declaring, .{ .id = .named("slot"), .width = .{ .fixed = 200 }, .height = .{ .fixed = 100 } }),
+            .absolute => _ = ui.mount(Declaring, declaring, .{ .id = .named("slot"), .position = .absolute }),
+        }
+        const list = ui.scroll(.{ .id = .named("list"), .width = .{ .fixed = 280 }, .height = .{ .fixed = 80 } });
+        defer ui.close(list);
+        for (0..10) |i| ui.close(ui.open(.{ .id = .index(i), .width = .fill, .height = .{ .fixed = 20 } }));
+    }
+};
+
+/// A view whose root fills its slot or fits its content, and declares the
+/// dialog of `Mounting` inside it.
+const Declaring = struct {
+    pub const Props = struct { log: *Log, sized: Sized, fills: bool };
+
+    pub fn render(_: *Declaring, ui: *Ui, props: Props) !void {
+        const root = ui.open(if (props.fills) .{ .width = .fill, .height = .fill } else .{});
+        defer ui.close(root);
+        declareDialog(ui, props);
+    }
+
+    fn declareDialog(ui: *Ui, props: Props) void {
+        const log = props.log;
+        if (!log.shows) return;
+        var box: style.Box = .{ .id = .named("dialog"), .background = white };
+        switch (props.sized) {
+            .fixed => {
+                box.width = .{ .fixed = 100 };
+                box.height = .{ .fixed = 50 };
+            },
+            .percent => {
+                box.width = .{ .percent = 0.5 };
+                box.height = .{ .percent = 0.5 };
+            },
+        }
+        const dialog = ui.openModal(box, .{});
+        ui.close(dialog.node);
+        if (dialog.was_cancelled) {
+            log.cancels += 1;
+            if (log.closes_on_cancel) log.shows = false;
+        }
+    }
+};
+
+/// The sheet of the Matrix client's report, which colors the backdrop
+/// `scrim`.
+const scrim_sheet = "dialog::backdrop { background-color: rgba(200, 0, 0, 0.4) }";
+const scrim: geometry.Color = .rgba(0xc8000066);
+
+/// The rectangle of the one quad the last frame drew in `scrim`, which the
+/// backdrop draws. Fails when it drew none or several.
+fn scrimRect(driver: *const Harness.Driver) !geometry.Rect {
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var found: ?geometry.Rect = null;
+    for (records) |record| {
+        if (record.kind != .quad or !std.meta.eql(record.color, scrim)) continue;
+        if (found != null) return error.TestUnexpectedResult;
+        found = record.rect;
+    }
+    return found orelse error.TestExpectedScrim;
+}
+
+/// Passes when the dialog of `Mounting`, declared where `slot` says and
+/// sized as `sized` says, has a backdrop that covers the window, 300 by
+/// 200, and stands where the same dialog stands when the root view
+/// declares it, in a window of the same size.
+fn expectStandsAsRoot(slot: Slot, sized: Sized) !void {
+    var log: Log = .{ .gpa = testing.allocator, .shows = true };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const options: Core.Options = .{ .size = .{ .w = 300, .h = 200 }, .sheet = scrim_sheet };
+    const window: geometry.Rect = .{ .w = 300, .h = 200 };
+    const by_root = try harness.openWindow(Mounting, .{ .log = &log, .slot = .none, .sized = sized }, options);
+    try testing.expectEqual(window, try scrimRect(by_root));
+    const wanted = (try by_root.find(.{ .id = .named("dialog") })).rect;
+    const mounted = try harness.openWindow(Mounting, .{ .log = &log, .slot = slot, .sized = sized }, options);
+    try testing.expectEqual(window, try scrimRect(mounted));
+    try testing.expectEqual(wanted, (try mounted.find(.{ .id = .named("dialog") })).rect);
+}
+
+test "the backdrop of a modal that a view mounted in flow declares covers the window, and its dialog stands where the root's does" {
+    try expectStandsAsRoot(.in_flow, .fixed);
+}
+
+test "the backdrop of a modal that a view mounted in a slot of no size declares covers the window, and its dialog stands where the root's does" {
+    try expectStandsAsRoot(.absolute, .fixed);
+}
+
+test "a dialog with nothing inside it that a mounted view sizes in percents takes them of the window" {
+    try expectStandsAsRoot(.in_flow, .percent);
+    try expectStandsAsRoot(.absolute, .percent);
+}
+
+test "a press or a wheel anywhere outside a mounted view's dialog lands on its backdrop, and nothing under it takes it" {
+    var log: Log = .{ .gpa = testing.allocator, .shows = true, .closes_on_cancel = false };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Mounting, .{ .log = &log, .slot = .in_flow, .sized = .fixed }, window_options);
+    // Near the window's corners, outside the slot of 200 by 100 at the
+    // window's top-left corner, and outside the dialog in its middle.
+    try driver.clickAt(.{ .id = .named("page") }, .{ .x = 5, .y = 5 });
+    try driver.clickAt(.{ .id = .named("page") }, .{ .x = 295, .y = 195 });
+    try testing.expectEqual(2, log.cancels);
+    try testing.expectEqual(0, log.page_clicks);
+    // Over the list, which stands under the slot, at its bottom-left
+    // corner.
+    const list = try driver.find(.{ .id = .named("list") });
+    try driver.act(&.{.{ .scroll = .{ .position = .{ .x = list.rect.x + 5, .y = list.rect.y + list.rect.h - 5 }, .delta = .{ .y = 60 } } }});
+    try testing.expectEqual(0, (try driver.scrollOffset(.{ .id = .named("list") })).y);
+}
+
+test "the backdrop of a mounted view's modal follows the window when it is resized" {
+    var log: Log = .{ .gpa = testing.allocator, .shows = true };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Mounting, .{ .log = &log, .slot = .absolute, .sized = .percent }, .{ .size = .{ .w = 300, .h = 200 }, .sheet = scrim_sheet });
+    try driver.act(&.{.{ .resize = .{ .size = .{ .w = 400, .h = 320 }, .scale = 1 } }});
+    try testing.expectEqual(geometry.Rect{ .w = 400, .h = 320 }, try scrimRect(driver));
+    try testing.expectEqual(geometry.Rect{ .x = 100, .y = 80, .w = 200, .h = 160 }, (try driver.find(.{ .id = .named("dialog") })).rect);
+}
