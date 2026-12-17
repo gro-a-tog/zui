@@ -2294,6 +2294,24 @@ test "a press with its move onto an element whose hover changes its color and it
     try testing.expectEqual(1, try clickRestyled(ring ++ ".item:hover, .item:focus { background-color: #16a34a; color: #dc2626; }"));
 }
 
+test "a press away from where its move left the pointer lands on nothing the move found" {
+    var clicks: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Labeled, .{ .clicks = &clicks }, .{ .size = .{ .w = 200, .h = 100 }, .sheet = ".item:hover { padding: 2px; }" });
+    const item = (try driver.find(.{ .id = .named("item") })).rect;
+    const on: Point = .{ .x = item.x + 10, .y = item.y + 10 };
+    const away: Point = .{ .x = item.x + item.w + 20, .y = on.y };
+    // The move restyles the item, whose view then waits for its layout
+    // when the button goes down beside it.
+    try driver.act(&.{
+        .{ .pointer_move = on },
+        .{ .pointer_button = .{ .position = away, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = away, .button = .left, .pressed = false } },
+    });
+    try testing.expectEqual(0, clicks);
+}
+
 test "a press that moves no more than a few pixels is a click, and its moves run no body" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();

@@ -147,14 +147,15 @@ pub const Topped = union(enum) {
 
 /// Where `point`, in window coordinates, falls in the top layer: the open
 /// anchored elements are tried from the last opened back, each where its
-/// view's origin was at the last frame.
+/// view's origin was at the last frame. One whose view waits for its
+/// layout is passed over, as `findIn` passes over such a view.
 fn findTop(core: *const Core, views: *const Views, point: Point, wanted: Tape.Target.Flags) Topped {
     const open = core.overlays.open.items;
     var i = open.len;
     while (i != 0) {
         i -= 1;
         const entry = open[i];
-        if (!entry.isPlaced(core) or entry.isPreview(core)) continue;
+        if (!entry.isPlaced(core) or views.dirty[entry.view].layout or entry.isPreview(core)) continue;
         const local: Point = .{ .x = point.x - entry.origin.x, .y = point.y - entry.origin.y };
         switch (findAnchored(views, &core.scene, entry.view, entry.node, local, wanted, core.scene.scale)) {
             .through => {},

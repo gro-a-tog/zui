@@ -129,12 +129,13 @@ pub const Open = struct {
     generation: u32 = 0,
 
     /// Whether it names an element that the last layout placed: its view
-    /// is mounted in the row it names, is laid out, and has the element
-    /// there.
+    /// is mounted in the row it names and has the element there. A view
+    /// that waits for its layout between frames, after a restyle, still
+    /// holds the rectangle the last layout gave the element, which is where
+    /// the screen shows it, so a press outside that rectangle dismisses it.
     pub fn isPlaced(entry: Open, core: *const Core) bool {
         const views = core.views.slice();
         if (entry.view >= views.len or views.items(.key)[entry.view] != entry.view_key) return false;
-        if (views.items(.dirty)[entry.view].layout) return false;
         const keys = views.items(.tape)[entry.view].nodes.items(.key);
         return entry.node < keys.len and keys[entry.node] == entry.key;
     }
@@ -942,6 +943,24 @@ test "a press with its move onto a menu item whose hover changes its background 
 
 test "a press with its move onto a menu item whose hover changes its size picks the item" {
     try testing.expectEqual(@as(?input.Action, .named("test.duplicate")), try pickRestyled(".item:hover { padding: 2px; }"));
+}
+
+test "a press with its move off a menu item whose hover changes its color and its background dismisses the menu, and reaches nothing under it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{ .is_classed = true };
+    var options = window_options;
+    options.sheet = ring ++ ".item:hover, .item:focus { background-color: #16a34a; color: #dc2626; }";
+    const driver = try harness.openWindow(Root, .{ .log = &log }, options);
+    try driver.click(.{ .id = .named("trigger") });
+    try driver.moveTo((try driver.find(.{ .id = .named("duplicate") })).center());
+    // The move leaves the item for the page, which restyles the item, and
+    // the menu's view waits for its layout when the button goes down.
+    try press(driver, 150, 150);
+    try testing.expectEqual(1, log.dismissals);
+    try testing.expectEqual(0, log.page_clicks);
+    try testing.expectError(error.TargetNotFound, driver.find(.{ .id = .named("menu") }));
+    try testing.expect(try driver.isFocused(.{ .id = .named("trigger") }));
 }
 
 test "a warm frame with an open menu allocates nothing" {
