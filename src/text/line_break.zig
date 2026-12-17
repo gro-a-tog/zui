@@ -56,20 +56,15 @@ pub const Break = struct {
 /// Asserts that `text` is no longer than a `u32` can count.
 pub fn opportunities(gpa: Allocator, text: []const u8, out: *std.ArrayList(Break)) Allocator.Error!bool {
     assert(text.len <= std.math.maxInt(u32));
+    const first = out.items.len;
     var units: Units = .init(text);
     var state: State = .start_of_text;
-    var has_after_solidus = false;
     // LB2: never break at the start of text.
     state.advance(units.next() orelse return false);
     while (units.next()) |unit| {
         switch (state.decide(unit, &units)) {
             .prohibited => {},
             .allowed => try appendPlace(gpa, out, .{ .offset = unit.offset, .mandatory = false }),
-            .after_solidus => {
-                @branchHint(.unlikely);
-                has_after_solidus = true;
-                try appendPlace(gpa, out, .{ .offset = unit.offset, .mandatory = false, .is_after_solidus = true });
-            },
             .mandatory => try appendPlace(gpa, out, .{ .offset = unit.offset, .mandatory = true }),
         }
         state.advance(unit);
@@ -79,7 +74,36 @@ pub fn opportunities(gpa: Allocator, text: []const u8, out: *std.ArrayList(Break
     if (hard_breaks.contains(state.before.properties.class)) {
         try appendPlace(gpa, out, .{ .offset = @intCast(text.len), .mandatory = true });
     }
-    return has_after_solidus;
+    // The solidus is the one character of class SY, and its byte stands in
+    // no other character's UTF-8, so a text without that byte, which is
+    // most, pays one search for it and leaves the loop above as it was: a
+    // test of each place in the loop cost a paragraph of 1,000 words 0.3%
+    // more instructions as `zig build bench-check` counted them.
+    if (std.mem.findScalar(u8, text, '/') == null) return false;
+    return markAfterSolidus(text, out.items[first..]);
+}
+
+/// Marks each place in `places` that follows a solidus, with the combining
+/// marks and joiners that LB9 folds into it, and returns whether it marked
+/// any. Out of line, as few texts hold a solidus.
+noinline fn markAfterSolidus(text: []const u8, places: []Break) bool {
+    var has_any = false;
+    for (places) |*place| {
+        if (place.mandatory) continue;
+        var end: usize = place.offset;
+        const is_after_solidus = while (end > 0) {
+            const last = utf8.decodeLast(text[0..end]);
+            if (last.value == '/') break true;
+            const class = lookup(last.value).class;
+            if (class != .cm and class != .zwj) break false;
+            end -= last.len;
+        } else false;
+        if (is_after_solidus) {
+            place.is_after_solidus = true;
+            has_any = true;
+        }
+    }
+    return has_any;
 }
 
 /// Appends `place` to `out` as `std.ArrayList.append` in std/array_list.zig
@@ -465,9 +489,7 @@ fn decodeFirst(bytes: []const u8) ?struct { u21, u3 } {
 }
 
 /// What the rules decide about the position between two units.
-/// Whether a line may start at a position: not, may, may but only after a
-/// solidus, which `Break.is_after_solidus` ranks below the others, or must.
-const Verdict = enum { prohibited, allowed, after_solidus, mandatory };
+const Verdict = enum { prohibited, allowed, mandatory };
 
 /// What the rules remember of the units before a position.
 const State = struct {
@@ -709,10 +731,8 @@ const State = struct {
         if (b == .ri and state.is_after_odd_indicators) return .prohibited;
         // LB30b: EB × EM, [\p{Extended_Pictographic}&\p{Cn}] × EM
         if (b == .em and (a == .eb or before.is_unassigned_pictographic)) return .prohibited;
-        // LB31: break everywhere else. A break after a solidus comes here
-        // and no sooner, since no rule before allows one after SY, so the
-        // test costs only the positions that reach this rule.
-        return if (a == .sy) .after_solidus else .allowed;
+        // LB31: break everywhere else.
+        return .allowed;
     }
 };
 
