@@ -432,6 +432,63 @@ test "a player destroyed while a frame draws its picture from the GPU is freed o
     // freed.
 }
 
+test "a picture the GPU decoded draws in the frame that holds it after its player of bytes is destroyed and the bytes are gone" {
+    const io = testing.io;
+    var renderer: Renderer = try .init(gpa, io, try test_context.get(), .headless, .{ 640, 180 });
+    defer renderer.deinit();
+    if (renderer.device.decoding == null) return error.SkipZigTest;
+
+    const samples = try Io.Dir.cwd().openDir(io, "examples/video", .{});
+    defer samples.close(io);
+    const bytes = try samples.readFileAlloc(io, "clip.mp4", gpa, .unlimited);
+    defer gpa.free(bytes);
+    const player = try Player.openBytes(gpa, io, bytes, .{});
+    var players: [2]?*Player = .{ player, null };
+    var window: zui.testing.Window = try .init(gpa, io, Pair, .{ .players = &players }, .{ .size = .{ .w = 640, .h = 180 }, .background = paper });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    try renderer.draw(drawn);
+    // Picture 7, whose ones patch is luma 160, which no other picture and
+    // no background has.
+    player.seek(.fromMilliseconds(280));
+    player.waitQueued(1);
+    try window.runTimers(at(40));
+    try window.runFrameTimers();
+    drawn.damageAll();
+    try renderer.draw(drawn);
+    try testing.expectEqual(.gpu, player.showing().?.format);
+    try testing.expectEqual(280 * std.time.ns_per_ms, player.showing().?.time.nanoseconds);
+
+    // The frame just handed to the worker holds picture 7. A seek gives the
+    // decoder work, which `destroy` ends with the decoder.
+    player.seek(.fromMilliseconds(3960));
+    player.destroy();
+    players[0] = null;
+    @memset(bytes, 0xaa);
+    const pixels = try renderer.readPixels(gpa);
+    defer gpa.free(pixels);
+    Renderer.unpremultiply(pixels);
+    // The patches of picture 7 at the video's own size: the ones at luma
+    // 160 and the tens at luma 20, each gray.
+    for ([_]struct { y: usize, luma: f32 }{ .{ .y = 45, .luma = 160 }, .{ .y = 135, .luma = 20 } }) |patch| {
+        const texel = pixels[(patch.y * 640 + 40) * 4 ..][0..4];
+        errdefer std.debug.print("the patch at 40,{d} is {any}\n", .{ patch.y, texel.* });
+        try testing.expect(texel[0] == texel[1] and texel[1] == texel[2]);
+        try testing.expectApproxEqAbs((patch.luma - 16) * 255 / 219, @as(f32, @floatFromInt(texel[0])), 3);
+    }
+
+    // Frames with no video give the picture back, and the last frees the
+    // player, which the testing allocator checks.
+    window.invalidate();
+    try window.frame();
+    for (0..3) |_| {
+        drawn.damageAll();
+        try renderer.draw(drawn);
+    }
+    try renderer.waitIdle();
+}
+
 /// What a file of `examples/video/compat.sh` is expected to give the
 /// renderer.
 const Expected = struct {
