@@ -199,6 +199,18 @@ pub fn refresh(matched: *Matched, gpa: Allocator, core: *const Core, index: *con
         if (row < matched.views.items.len) matched.views.items[row].stamp = null;
     }
     try matched.refreshFrom(gpa, core, index, Core.root);
+    // Only a window that shows a modal dialog has a backdrop to match, and
+    // only in a view matched again. Here and not for each view, and out of
+    // line, since a test in `refreshFrom` and a loop here, which the
+    // cascade's restyle inlines, each cost a frame of the benchmark's
+    // sheet, whose thousand views its bodies run again, about one
+    // instruction a view.
+    if (core.overlays.has_backdrop) try @call(.never_inline, matchRematchedBackdrops, .{ matched, gpa, core, index });
+}
+
+/// `matchBackdrops` for each view that `refresh` matched again.
+fn matchRematchedBackdrops(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index) Allocator.Error!void {
+    for (matched.rematched.items) |row| try matched.matchBackdrops(gpa, core, index, row);
 }
 
 fn refreshFrom(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index, row: u32) Allocator.Error!void {
@@ -230,13 +242,8 @@ pub fn matchView(matched: *Matched, gpa: Allocator, core: *const Core, index: *c
     // A sheet that makes boxes for `::before` and `::after` matches in a
     // copy of its own, as `Styles.restyleView` restyles in one, so that
     // a sheet that makes none pays nothing for them.
-    if (!index.generated.isEmpty()) {
-        try @call(.never_inline, matchViewIn, .{ matched, gpa, core, index, row, true });
-    } else {
-        try @call(.always_inline, matchViewIn, .{ matched, gpa, core, index, row, false });
-    }
-    // Only a window that shows a modal dialog has a backdrop to match.
-    if (core.overlays.has_backdrop) try matched.matchBackdrops(gpa, core, index, row);
+    if (!index.generated.isEmpty()) return @call(.never_inline, matchViewIn, .{ matched, gpa, core, index, row, true });
+    return @call(.always_inline, matchViewIn, .{ matched, gpa, core, index, row, false });
 }
 
 /// Gives each backdrop of a modal dialog that view `row` declares the

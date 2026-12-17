@@ -1033,10 +1033,7 @@ fn placeOut(
 ) Error!void {
     const record = scratch.recordOf(n).?;
     if (!is_top) switch (record.position) {
-        .anchored => |anchored| return if (anchored.is_fixed)
-            placeTop(Error, scratch, tape, n, space, context, leafSize)
-        else
-            placeAnchored(Error, scratch, tape, n, anchored, space, context, leafSize),
+        .anchored => |anchored| return placeAnchored(Error, scratch, tape, n, anchored, space, context, leafSize),
         else => {},
     };
     const nodes = tape.nodes.slice();
@@ -1122,9 +1119,11 @@ fn placeOut(
 /// as `placeOut` lays out a `fixed` element against the window's viewport,
 /// with a modal dialog's look where it left its fields as they come, and
 /// the top layer places it. Out of line, as `findStacked` of `src/hit.zig`
-/// is, so that the frame of an element that no top layer holds pays
-/// nothing for it: inside `placeOut`, which `run` inlines, a frame of
-/// 1,000 absolute boxes cost about one instruction a box more.
+/// is, and reached through `placeAnchored`, so that what `run` inlines of
+/// `placeOut` for an element that no top layer holds stays close to what
+/// it was: inline, it cost a frame of 1,000 absolute boxes about two
+/// instructions a box, and here about one, which `bench/compare.py` puts
+/// on the call of `placeOut` in `run`.
 noinline fn placeTop(
     comptime Error: type,
     scratch: *Scratch,
@@ -1153,6 +1152,9 @@ fn placeAnchored(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!void {
+    // One that stands against the window lays out as a `fixed` one, and
+    // the top layer places it.
+    if (anchored.is_fixed) return placeTop(Error, scratch, tape, n, space, context, leafSize);
     try gather(scratch, tape, n);
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
