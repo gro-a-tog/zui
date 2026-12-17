@@ -31,6 +31,44 @@ pub const Source = union(enum) {
     /// body names them, off the frame when it has a wake queue and on it
     /// when it has none, and keeps the picture for as long as it lives.
     bytes: []const u8,
+    /// A picture that the body hands over under a key of its own, from
+    /// bytes it may free once `Ui.image` returns, as a program shows the
+    /// pictures it fetches while it runs. The first time a body names the
+    /// key, the window copies the bytes and decodes them off the frame
+    /// when it has a wake queue, or decodes them on the frame when it has
+    /// none, and frees its copy once decoded. It keeps the picture while a
+    /// view draws it, and after that while its keyed pictures take no more
+    /// than its budget, which `Window.setImageBudget` sets. Then it lets the
+    /// picture go, and a body that names the key again hands the bytes
+    /// again, as `Store` says.
+    keyed: Keyed,
+};
+
+/// A name that a program gives a picture it hands over with
+/// `Source.keyed`. One key is one picture: while the window holds a picture
+/// under a key, a body that names the key shows it, and its bytes are not
+/// read.
+pub const Key = enum(u64) {
+    _,
+
+    /// The key of a name, such as the address the picture came from.
+    pub fn fromName(name: []const u8) Key {
+        return @fromBackingInt(std.hash.Wyhash.hash(0x7069637475726573, name));
+    }
+
+    /// The key of a number that the program gives each picture.
+    pub fn index(i: u64) Key {
+        return @fromBackingInt(i);
+    }
+};
+
+/// A picture that a body hands over, as `Source.keyed` says.
+pub const Keyed = struct {
+    key: Key,
+    /// An image file's bytes, in any format `decode` reads. The window reads
+    /// them only when it holds no picture under `key`, and only during the
+    /// call.
+    bytes: []const u8,
 };
 
 /// How `Ui.image` draws a picture in its box.
@@ -714,5 +752,6 @@ const fixtures = struct {
 test {
     _ = @import("image/animated_test.zig");
     _ = @import("image/element.zig");
+    _ = @import("image/keyed_test.zig");
     _ = @import("image/test.zig");
 }
