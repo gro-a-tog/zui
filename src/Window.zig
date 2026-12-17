@@ -53,6 +53,7 @@ const paintSegment = @import("scene.zig").paint;
 const moveClip = @import("scene.zig").moveClip;
 const readyHost = @import("scene.zig").readyHost;
 const dropLifts = @import("scene.zig").dropLifts;
+const dropSpatial = @import("scene.zig").dropSpatial;
 const moveScenePlane = @import("scene.zig").movePlane;
 const shownRecord = @import("scene.zig").shownRecord;
 const composeScene = @import("scene.zig").compose;
@@ -2014,6 +2015,7 @@ fn destroyView(core: *Self, index: u32) void {
     // Its parent's body unmounted it, so the parent paints again and places
     // nothing of what it handed.
     dropLifts(&core.scene, views.items(.segment)[index]);
+    dropSpatial(&core.scene, views.items(.segment)[index]);
     if (core.scene.hiding.isInheriting()) visibility.forget(&core.scene.hiding, views.items(.segment)[index]);
     // No compose reaches the segment again to say that what it showed went,
     // and the next view in this row compares its first paint with nothing.

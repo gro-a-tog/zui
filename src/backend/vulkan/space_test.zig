@@ -500,6 +500,65 @@ test "records cut by more than two half-planes, and an item drawn in parts aroun
     }
 }
 
+/// A page that covers the window, a view with a box turned in 3D, or in its
+/// place rows of squares, each a view of its own, as `page` says.
+const Covered = struct {
+    pub const Props = struct { page: *const bool };
+
+    pub fn render(_: *Covered, ui: *zui.Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .gap = 4, .padding = .all(4) });
+        defer ui.close(root);
+        if (props.page.*) {
+            _ = ui.mount(Page, .{}, .{ .width = .fill, .height = .fill });
+            return;
+        }
+        for (0..3) |i| _ = ui.mount(Row, .{}, .{ .id = .index(i), .width = .fill, .height = .{ .fixed = 24 } });
+    }
+
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Page, ui: *zui.Ui, _: Page.Props) !void {
+            const page = ui.open(.{ .width = .fill, .height = .fill, .perspective = 300, .background = faces[3] });
+            defer ui.close(page);
+            ui.close(ui.open(.{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 40 }, .background = faces[0], .transform = .rotationY(0.5) }));
+        }
+    };
+
+    const Row = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Row, ui: *zui.Ui, _: Row.Props) !void {
+            const row = ui.open(.{ .width = .fill, .height = .fill, .direction = .row, .gap = 4, .padding = .all(4), .background = faces[1] });
+            defer ui.close(row);
+            for (0..6) |_| ui.close(ui.open(.{ .width = .{ .fixed = 16 }, .height = .{ .fixed = 16 }, .background = faces[2] }));
+        }
+    };
+};
+
+test "rows that mount again where a page with a 3D context stood draw every record of their own, as the software renderer does" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var page = false;
+    var window: zui.testing.Window = try .init(gpa, testing.io, Covered, .{ .page = &page }, .{ .size = .{ .w = 160, .h = 100 }, .background = paper });
+    defer window.deinit();
+    try window.frame();
+    // The page unmounts the rows and takes the row of one of them, and the
+    // rows that mount again after it take the page's.
+    page = true;
+    window.invalidate();
+    try window.frame();
+    page = false;
+    window.invalidate();
+    try window.frame();
+    const difference = try compare(&window, "covered", null, &report.writer);
+    try saveReport("space-covered-vs-software", report.written());
+    if (!difference.isWithin()) {
+        std.debug.print("{s}", .{report.written()});
+        return error.TestExpectedEqual;
+    }
+}
+
 test "a moving context draws only what it covered before and covers now, and that frame is the frame drawn whole" {
     var turn: f32 = 0.6;
     var window: zui.testing.Window = try .init(gpa, testing.io, Cube, .{ .turn = &turn }, .{ .size = .{ .w = 320, .h = 240 }, .background = paper, .has_damage = true });
