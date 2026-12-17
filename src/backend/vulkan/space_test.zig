@@ -501,7 +501,9 @@ test "records cut by more than two half-planes, and an item drawn in parts aroun
 }
 
 /// A page that covers the window, a view with a box turned in 3D, or in its
-/// place rows of squares, each a view of its own, as `page` says.
+/// place rows of squares, each a view of its own, as `page` says. The page
+/// has the key of the first row, so each unmounts the other where it mounts
+/// and takes its row.
 const Covered = struct {
     pub const Props = struct { page: *const bool };
 
@@ -509,7 +511,7 @@ const Covered = struct {
         const root = ui.open(.{ .width = .fill, .height = .fill, .gap = 4, .padding = .all(4) });
         defer ui.close(root);
         if (props.page.*) {
-            _ = ui.mount(Page, .{}, .{ .width = .fill, .height = .fill });
+            _ = ui.mount(Page, .{}, .{ .id = .index(0), .width = .fill, .height = .fill });
             return;
         }
         for (0..3) |i| _ = ui.mount(Row, .{}, .{ .id = .index(i), .width = .fill, .height = .{ .fixed = 24 } });
@@ -543,8 +545,8 @@ test "rows that mount again where a page with a 3D context stood draw every reco
     var window: zui.testing.Window = try .init(gpa, testing.io, Covered, .{ .page = &page }, .{ .size = .{ .w = 160, .h = 100 }, .background = paper });
     defer window.deinit();
     try window.frame();
-    // The page unmounts the rows and takes the row of one of them, and the
-    // rows that mount again after it take the page's.
+    // The page takes the first row's row, and the first row takes it back,
+    // with the segment where the page's context stood.
     page = true;
     window.invalidate();
     try window.frame();

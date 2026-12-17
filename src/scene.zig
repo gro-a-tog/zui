@@ -7427,7 +7427,9 @@ const Flipping = struct {
 };
 
 /// A page that covers the window, a view with a 3D context, or in its place
-/// rows of text, each a view of its own, as `page` says.
+/// rows of text, each a view of its own, as `page` says. The page has the
+/// key of the first row, so each unmounts the other where it mounts and
+/// takes its row.
 const Covered = struct {
     pub const Props = struct { page: *const bool };
 
@@ -7437,7 +7439,7 @@ const Covered = struct {
         const root = ui.open(.{ .width = .fill, .height = .fill });
         defer ui.close(root);
         if (props.page.*) {
-            _ = ui.mount(Flipping, .{ .turned = &always }, .{ .width = .fill, .height = .fill });
+            _ = ui.mount(Flipping, .{ .turned = &always }, .{ .id = .index(0), .width = .fill, .height = .fill });
             return;
         }
         for (0..3) |i| _ = ui.mount(Listed, .{}, .{ .id = .index(i), .width = .fill, .height = .{ .fixed = 20 } });
@@ -7476,15 +7478,20 @@ test "a view that paints in the segment of a view with a 3D context holds none o
     defer window.deinit();
     try window.frame();
     try testing.expectEqual(0, try countContexts(&window.core.scene));
-    // The page unmounts the rows, and takes the row of one of them.
     page = true;
     window.invalidate();
     try window.frame();
     try testing.expectEqual(1, try countContexts(&window.core.scene));
-    // The rows mount again, and one of them takes the page's row.
+    const page_segment = window.core.views.items(.segment)[window.core.views.items(.children)[0].items[0]];
+    // The rows mount again, and the first takes the page's row.
     page = false;
     window.invalidate();
     try window.frame();
+    const rows = window.core.views.items(.children)[0].items;
+    const has_page_segment = for (rows) |row| {
+        if (window.core.views.items(.segment)[row] == page_segment) break true;
+    } else false;
+    try testing.expect(has_page_segment);
     try testing.expectEqual(0, try countContexts(&window.core.scene));
 }
 
