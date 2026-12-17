@@ -467,10 +467,18 @@ fn containingBlock(scratch: *const Scratch, tape: *const Tape, nodes: std.MultiA
         }
     }
     // The window's viewport is the initial containing block of a nested
-    // view's `fixed` element, which the root places against the window,
-    // and of an anchored one that stands against the window.
-    if (position == .fixed or position == .anchored) if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
+    // view's `fixed` element, which the root places against the window.
+    if (position == .fixed) if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
     return initialBlock(space, nodes.items(.rect)[0]);
+}
+
+/// The containing block of an element of the top layer that stands against
+/// the window, whatever stands around it (css-position-4 §2): the window's
+/// viewport, as `containingBlock` gives a nested view's `fixed` element,
+/// or the initial containing block of the root's tape.
+fn topBlock(scratch: *const Scratch, space: layout.Space, root: Rect) Rect {
+    if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
+    return initialBlock(space, root);
 }
 
 /// The element around `n`, which is `absolute` or `fixed` by `position`,
@@ -585,7 +593,7 @@ pub fn run(
         try gather(scratch, tape, 0);
         size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
         moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
-        for (scratch.outs.items) |n| try placeOut(Error, scratch, tape, n, space, context, leafSize);
+        for (scratch.outs.items) |n| try placeOut(false, Error, scratch, tape, n, space, context, leafSize);
         try hideCutAway(scratch, tape);
     }
     try keepStickies(scratch, tape);
@@ -1010,8 +1018,11 @@ fn topAlong(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lea
 }
 
 /// Lays out element `n`, which is out of flow, after its containing block
-/// and its parent, and puts it in place.
+/// and its parent, and puts it in place. With `is_top`, `n` is an element
+/// of the top layer that stands against the window, which `placeTop` lays
+/// out.
 fn placeOut(
+    comptime is_top: bool,
     comptime Error: type,
     scratch: *Scratch,
     tape: *Tape,
@@ -1021,22 +1032,22 @@ fn placeOut(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!void {
     const record = scratch.recordOf(n).?;
-    switch (record.position) {
-        // One that stands against the window lays out as a `fixed` one,
-        // and the top layer places it.
-        .anchored => |anchored| if (!anchored.is_fixed) return placeAnchored(Error, scratch, tape, n, anchored, space, context, leafSize),
+    if (!is_top) switch (record.position) {
+        .anchored => |anchored| return if (anchored.is_fixed)
+            placeTop(Error, scratch, tape, n, space, context, leafSize)
+        else
+            placeAnchored(Error, scratch, tape, n, anchored, space, context, leafSize),
         else => {},
-    }
+    };
     const nodes = tape.nodes.slice();
     if (isPlainLeaf(tape, nodes, n)) return placeLeaf(scratch, tape, nodes, n, space);
     try gather(scratch, tape, n);
-    const cb = containingBlock(scratch, tape, nodes, n, record.position, space);
+    const cb = if (is_top) topBlock(scratch, space, nodes.items(.rect)[0]) else containingBlock(scratch, tape, nodes, n, record.position, space);
     const rects = nodes.items(.rect);
     const flexbox = rareLayoutOf(tape, n);
 
-    // An element of the top layer that stands against the window takes a
-    // modal dialog's look where it left its fields as they come.
-    const is_top = record.position == .anchored;
+    // An element of the top layer takes a modal dialog's look where it
+    // left its fields as they come.
     const inset = if (is_top) topInset(record.inset) else record.inset;
     const margin = if (is_top) topMargin(flexbox.margin) else flexbox.margin;
     const offsets = lengthsOf(tape, &flexbox).inset;
@@ -1105,6 +1116,25 @@ fn placeOut(
     const scale = space.scale;
     copyBack(scratch, tape, .{ .x = @round((x - placed.x) * scale) / scale, .y = @round((y - placed.y) * scale) / scale });
     moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
+}
+
+/// Lays out element `n`, which is anchored and stands against the window,
+/// as `placeOut` lays out a `fixed` element against the window's viewport,
+/// with a modal dialog's look where it left its fields as they come, and
+/// the top layer places it. Out of line, as `findStacked` of `src/hit.zig`
+/// is, so that the frame of an element that no top layer holds pays
+/// nothing for it: inside `placeOut`, which `run` inlines, a frame of
+/// 1,000 absolute boxes cost about one instruction a box more.
+noinline fn placeTop(
+    comptime Error: type,
+    scratch: *Scratch,
+    tape: *Tape,
+    n: u32,
+    space: layout.Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!void {
+    return placeOut(true, Error, scratch, tape, n, space, context, leafSize);
 }
 
 /// Lays out element `n`, which is anchored, as `placeOut` lays out a
