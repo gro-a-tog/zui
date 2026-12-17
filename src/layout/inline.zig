@@ -5404,8 +5404,11 @@ const AddressPage = struct {
 
 /// What every page of `AddressPage` sets first: a block whose text takes
 /// its width, in the 16 pixel font whose glyphs the testing stack makes 8
-/// wide, with its white space collapsed as on the web.
-const address_block = ".p { display: block; font-size: 16px; white-space: normal }\n";
+/// wide. It sets no `white-space`, which would give the text a spacing: a
+/// test whose sheet adds nothing takes the path of a text and a paragraph
+/// that set no wrapping, and one that sets `overflow-wrap` or `word-break`
+/// takes the path of a styled one.
+const address_block = ".p { display: block; font-size: 16px }\n";
 
 /// The words of the chat message that showed where a web address breaks,
 /// shortened: 22 characters before the address, which is 31 long, with
