@@ -88,10 +88,11 @@ gpa: Allocator,
 size: [2]u32,
 /// The image, row by row, four bytes a pixel. `pixels` gives it out.
 image: []u8,
-/// The texels of each atlas, a page at a time, each page its rows from the
-/// top down to the lowest that an upload reached. A row past those reads
-/// as zero, as a texel that no upload reached does.
-pages: std.EnumArray(AtlasFormat, [atlas_max_pages][]u8),
+/// The texels of each atlas, a page at a time. A page holds room for the
+/// whole page from its first upload on, and its items are its rows from the
+/// top down to the lowest that an upload reached, which alone are written.
+/// A row past those reads as zero, as a texel that no upload reached does.
+pages: std.EnumArray(AtlasFormat, [atlas_max_pages]std.ArrayList(u8)),
 /// Whether the image holds the last frame, so that a draw needs to draw
 /// only the damage.
 is_kept: bool = false,
@@ -149,13 +150,13 @@ pub fn init(gpa: Allocator, io: std.Io, surface: backend.Surface, size: [2]u32) 
         .gpa = gpa,
         .size = size,
         .image = image,
-        .pages = .initFill(@splat(&.{})),
+        .pages = .initFill(@splat(.empty)),
     };
 }
 
 pub fn deinit(renderer: *Renderer) void {
     for (&renderer.pages.values) |*format_pages| {
-        for (format_pages) |page| renderer.gpa.free(page);
+        for (format_pages) |*page| page.deinit(renderer.gpa);
     }
     renderer.half_planes.deinit(renderer.gpa);
     for (renderer.kept.items) |*kept| kept.deinit(renderer.gpa);
@@ -833,8 +834,12 @@ fn texelLength(format: AtlasFormat) usize {
 
 /// Copies the scene's uploads into the atlas pages, each page first grown
 /// to the lowest row that an upload of the scene reaches, once. The atlas
-/// packs a page from its top down (`text/Atlas.zig`), so a page holds the
-/// rows its texels use.
+/// packs a page from its top down (`text/Atlas.zig`), so a page writes the
+/// rows its texels use. A page takes room for all its rows at its first
+/// upload, as `ensureTotalCapacityPrecise` of std's `array_list.zig` does,
+/// and never grows its memory: memory that is never written takes none of
+/// the system's, and a page grown a few rows at a time by `realloc` lands
+/// in glibc's heap, which keeps it once it is freed.
 fn copyUploads(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     var reached: std.EnumArray(AtlasFormat, [atlas_max_pages]usize) = .initFill(@splat(0));
     for (scene.uploads.items) |upload| {
@@ -849,17 +854,16 @@ fn copyUploads(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     while (it.next()) |entry| {
         for (entry.value, reached.get(entry.key)) |*page, rows| {
             const bytes = rows * atlas_page_size * texelLength(entry.key);
-            if (bytes <= page.len) continue;
-            const had = page.len;
-            page.* = try renderer.gpa.realloc(page.*, bytes);
-            @memset(page.*[had..], 0);
+            if (bytes <= page.items.len) continue;
+            try page.ensureTotalCapacityPrecise(renderer.gpa, atlas_page_size * atlas_page_size * texelLength(entry.key));
+            @memset(page.addManyAsSliceAssumeCapacity(bytes - page.items.len), 0);
         }
     }
 
     for (scene.uploads.items) |upload| {
         const rect = upload.rect;
         const texel_len = texelLength(upload.format);
-        const page = renderer.pages.get(upload.format)[upload.page];
+        const page = renderer.pages.get(upload.format)[upload.page].items;
         const row_len = rect.w * texel_len;
         for (0..rect.h) |row| {
             const source = scene.upload_bytes.items[upload.start + row * row_len ..][0..row_len];
@@ -896,7 +900,7 @@ fn texel(renderer: *const Renderer, format: AtlasFormat, page: u16, position: Ve
     assert(page < atlas_max_pages);
 
     var bytes: [4]u8 = @splat(0);
-    const texels = renderer.pages.get(format)[page];
+    const texels = renderer.pages.get(format)[page].items;
     const inside = std.math.clamp(position, zero2, @as(Vec2, @splat(atlas_page_size - 1)));
     const column: usize = @trunc(inside[0]);
     const row: usize = @trunc(inside[1]);
@@ -3818,12 +3822,17 @@ test "a frame with a backdrop blur holds its group's layer, the ring of its blur
     var lowest: usize = 0;
     for (frame.window.core.scene.uploads.items) |upload| lowest = @max(lowest, @as(usize, upload.rect.y) + upload.rect.h);
     try testing.expect(lowest > 0 and lowest < atlas_page_size / 8);
-    try testing.expectEqual(lowest * atlas_page_size, frame.renderer.pages.get(.a8)[0].len);
-    try testing.expectEqual(0, frame.renderer.pages.get(.rgba8)[0].len);
-    // Nothing else.
-    try testing.expectEqual(listBytes(&frame.renderer) + lowest * atlas_page_size, held);
+    try testing.expectEqual(lowest * atlas_page_size, frame.renderer.pages.get(.a8)[0].items.len);
+    try testing.expectEqual(0, frame.renderer.pages.get(.rgba8)[0].capacity);
+    // Nothing else. The text's page has room for all its rows, but the
+    // frame wrote only those its glyphs reached, and memory that is never
+    // written takes none of the system's.
+    const page_bytes = atlas_page_size * atlas_page_size;
+    try testing.expectEqual(page_bytes, frame.renderer.pages.get(.a8)[0].capacity);
+    try testing.expectEqual(listBytes(&frame.renderer) + page_bytes, held);
+    const written = held - (page_bytes - lowest * atlas_page_size);
     // Less than the layer and a plane of what is behind the glass.
-    try testing.expect(held < (kept.pixels.capacity + width * height) * @sizeOf(effects.Color));
+    try testing.expect(written < (kept.pixels.capacity + width * height) * @sizeOf(effects.Color));
 }
 
 test "a warm frame of a backdrop, a mask and a filter allocates nothing" {
@@ -3854,13 +3863,17 @@ test "an atlas page grows to the rows its uploads reach, and keeps what they hel
     defer renderer.deinit();
     try addTexels(&scene, .a8, 1, .{ .x = 3, .y = 5, .w = 2, .h = 2 }, &.{ 10, 20, 30, 40 });
     try renderer.draw(&scene);
-    try testing.expectEqual(7 * atlas_page_size, renderer.pages.get(.a8)[1].len);
-    try testing.expectEqual(0, renderer.pages.get(.a8)[0].len);
+    try testing.expectEqual(7 * atlas_page_size, renderer.pages.get(.a8)[1].items.len);
+    try testing.expectEqual(0, renderer.pages.get(.a8)[0].capacity);
+    const room = renderer.pages.get(.a8)[1].allocatedSlice();
     scene.uploads.clearRetainingCapacity();
     scene.upload_bytes.clearRetainingCapacity();
     try addTexels(&scene, .a8, 1, .{ .x = 0, .y = 40, .w = 1, .h = 1 }, &.{50});
     try renderer.draw(&scene);
-    try testing.expectEqual(41 * atlas_page_size, renderer.pages.get(.a8)[1].len);
+    try testing.expectEqual(41 * atlas_page_size, renderer.pages.get(.a8)[1].items.len);
+    // The page grew in the room it took at its first upload.
+    try testing.expectEqual(room.ptr, renderer.pages.get(.a8)[1].allocatedSlice().ptr);
+    try testing.expectEqual(atlas_page_size * atlas_page_size, room.len);
     try testing.expectEqual(40, renderer.texel(.a8, 1, .{ 4, 6 })[0]);
     try testing.expectEqual(50, renderer.texel(.a8, 1, .{ 0, 40 })[0]);
     // A row no upload reached reads as zero, past the page's rows as well.
