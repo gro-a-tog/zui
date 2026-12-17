@@ -516,6 +516,9 @@ pub fn time(ui: *Ui, player: *Player) void {
                 .text = @intCast(shown),
                 .second = @intCast(@divFloor(place.nanoseconds, std.time.ns_per_s)),
                 .has_hours = has_hours,
+                .from = place,
+                .since = ui.now(),
+                .rate = player.rate(),
             }) catch |err| {
                 ui.err = err;
             };
@@ -536,14 +539,22 @@ fn runAtNextSecond(ui: *Ui, player: *const Player, place: Io.Duration) void {
     ui.runAfter(id, ui.now().durationTo(due));
 }
 
+/// How far a video may be from where the seek bar's motion has it before
+/// the turn of a second runs the body, which starts the motion again from
+/// where the video is: about a pixel of a bar 300 wide over 20 seconds,
+/// and less than a picture of a file of 25 a second.
+const drift_limit: Io.Duration = .fromMilliseconds(30);
+
 /// Writes anew each clock of the window's videos whose video plays and
 /// reached another second than its text says, with no body run, and marks
 /// its view and the views around it to lay out again, as an animation of
-/// a size marks them. A text that the new second makes longer or shorter,
-/// as at ten minutes, runs the view's body instead. Forgets a clock whose
-/// view went or rendered since, which declared its clocks anew. The window
-/// calls this when the platform takes a frame, after the videos stepped,
-/// and only while its table has an entry. Allocates nothing.
+/// a size marks them. It runs the view's body instead when the video is
+/// no longer where the seek bar's motion has it, as after a loop, a stall
+/// or a clock that the sound set anew, and when the new second makes the
+/// text longer or shorter, as at ten minutes. Forgets a clock whose view went or rendered since, which
+/// declared its clocks anew. The window calls this when the platform takes
+/// a frame, after the videos stepped, and only while its table has an
+/// entry. Allocates nothing.
 pub fn tickClocks(core: *Core) void {
     const table = &core.scene.videos;
     var at: usize = 0;
@@ -560,6 +571,16 @@ pub fn tickClocks(core: *Core) void {
         if (player.state != .playing) continue;
         const place = player.wanted_place orelse player.clock.placeAt(core.now);
         const whole = player.duration() orelse place;
+        // Through 64 bits, as `Clock.scaled` goes: the compiler's own
+        // backend has no float of 96 bits.
+        const ran: i64 = @intCast(clock.since.durationTo(core.now).nanoseconds);
+        const moved: i64 = @intFromFloat(@as(f64, @floatFromInt(ran)) * clock.rate);
+        const expected = @min(clock.from.nanoseconds + moved, whole.nanoseconds);
+        if (@abs(std.math.clamp(place.nanoseconds, 0, whole.nanoseconds) - expected) > drift_limit.nanoseconds) {
+            // The body declares the clock anew, so this runs it once.
+            core.invalidate(clock.view);
+            continue;
+        }
         const second: i64 = @intCast(@divFloor(std.math.clamp(place.nanoseconds, 0, whole.nanoseconds), std.time.ns_per_s));
         if (second == clock.second) continue;
         clock.second = second;

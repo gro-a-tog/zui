@@ -91,6 +91,13 @@ pub const Clock = struct {
     /// The whole second the text says, and whether it says the hours.
     second: i64,
     has_hours: bool,
+    /// Where the video was when the body declared the text, the time on
+    /// the window's clock then, and the video's rate: the seek bar's
+    /// motion runs from there at that rate, and a clock that a loop, a
+    /// stall or the sound set elsewhere leaves it behind.
+    from: Io.Duration,
+    since: Io.Timestamp,
+    rate: f32,
 };
 
 /// Forgets every player. The players are the app's, and stay.

@@ -892,3 +892,35 @@ test "the end of the video runs the controls' body, which shows the state and wa
     try testing.expectEqual(@as(?Io.Timestamp, null), window.nextDeadline());
     try testing.expect(!window.hasFrameTimers());
 }
+
+test "a video that loops runs the body around the controls once each time it starts again, which starts the seek bar's motion again, and none between" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    // Two seconds of pictures, 25 a second.
+    const player = try Player.createMade(gpa, io, .{ .width = 40, .height = 20, .count = 50 });
+    defer player.destroy();
+    player.setLooping(true);
+    var log: Log = .{};
+    var queue: Wake = .init(notify);
+    var window: DrawnWindow = try .init(gpa, io, Stage, .{ .player = player, .log = &log }, .{ .size = window_size, .background = .rgb(0xffffff), .wake = &queue });
+    defer window.deinit();
+    try frameAt(&window, at(0));
+    player.play();
+    window.invalidate();
+    var tokens: [Wake.capacity]Wake.Token = undefined;
+    var ran_at: [4]i64 = undefined;
+    var ran: std.ArrayList(i64) = .initBuffer(&ran_at);
+    var now: i64 = 0;
+    while (now < 5000) : (now += 20) {
+        player.waitQueued(1);
+        const runs = log.stage;
+        try frameAt(&window, at(now));
+        if (log.stage != runs) try ran.appendBounded(now);
+        try window.wake(queue.drain(io, &tokens));
+    }
+    // To render the click's play, and then at each start of the file,
+    // where the video is no longer where the motion has it.
+    try testing.expectEqualSlices(i64, &.{ 0, 2000, 4000 }, ran.items);
+    try testing.expectEqual(0, log.stage_events);
+    try testing.expectEqual(1, log.beside);
+}
