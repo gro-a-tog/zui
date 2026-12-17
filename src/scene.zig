@@ -7495,6 +7495,32 @@ test "a view that paints in the segment of a view with a 3D context holds none o
     try testing.expectEqual(0, try countContexts(&window.core.scene));
 }
 
+/// A view with a 3D context while `shown` says so, and nothing in its place.
+const Going = struct {
+    pub const Props = struct { shown: *const bool };
+
+    const always = true;
+
+    pub fn render(_: *Going, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        if (props.shown.*) _ = ui.mount(Flipping, .{ .turned = &always }, .{ .width = .fill, .height = .fill });
+    }
+};
+
+test "a view that goes leaves no 3D context in its row" {
+    var shown = true;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Going, .{ .shown = &shown }, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(1, try countContexts(&window.core.scene));
+    shown = false;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, window.core.free_views.items.len);
+    try testing.expectEqual(0, try countContexts(&window.core.scene));
+}
+
 test "a view whose box stops turning holds no 3D context" {
     var turned = true;
     var window: TestWindow = try .init(testing.allocator, testing.io, Flipping, .{ .turned = &turned }, .{ .size = .{ .w = 200, .h = 100 } });
