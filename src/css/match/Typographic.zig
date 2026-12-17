@@ -3,7 +3,9 @@
 //! filed by a key of their subject compound as `Generated` files the
 //! entries of `::before` and `::after`. Neither names an element, and
 //! neither makes one: the cascade asks it for the rules of the first line
-//! and the first letter of a block, which match against the block.
+//! and the first letter of a block, which match against the block. So
+//! with `::placeholder` and `::selection`, and with `::backdrop`, whose
+//! rules match against the modal dialog it lies under.
 //!
 //! An entry inside `@scope`, or whose selector holds a part that matches
 //! nothing, is not filed.
@@ -27,9 +29,11 @@ filings: []const Filing = &.{},
 pub const empty: Typographic = .{};
 
 /// Which pseudo-element an entry styles: the typographic ones of
-/// css-pseudo-4 §2, or the placeholder or the selection of a text field
-/// (§4.1 and §3.1), which `field` asks the cascade for.
-pub const Which = enum(u8) { first_line, first_letter, placeholder, selection };
+/// css-pseudo-4 §2, the placeholder or the selection of a text field
+/// (§4.1 and §3.1), which `field` asks the cascade for, or the backdrop of
+/// a modal dialog (css-position-4 §4), which `Matched` gives the element
+/// that src/modal.zig declares for it.
+pub const Which = enum(u8) { first_line, first_letter, placeholder, selection, backdrop };
 
 /// An entry of the index that styles a first line or a first letter, and
 /// where it is filed.

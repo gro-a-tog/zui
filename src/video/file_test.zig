@@ -1059,3 +1059,88 @@ test "a file whose pictures change their size gives each picture its own" {
     try testing.expect(small >= 20);
     try testing.expect(large >= 20);
 }
+
+const Ui = @import("../Ui.zig");
+const TestWindow = @import("../testing.zig").Window;
+
+/// A body that shows one player at its own size, which is nothing for a
+/// file with only sound.
+const Shown = struct {
+    pub const Props = struct { player: *Player };
+
+    pub fn render(_: *Shown, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.video(props.player, .{}, .{});
+    }
+};
+
+test "a window plays a file with only sound through its output, and its clock stops at the file's end" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var dir = try Io.Dir.cwd().openDir(io, compat_dir, .{});
+    defer dir.close(io);
+    for ([_][]const u8{ "only-sound.opus", "only-sound.mp3" }) |name| {
+        const player = try Player.openPath(gpa, io, dir, name, .{ .sound = .{} });
+        defer player.destroy();
+        var window: TestWindow = try .init(gpa, io, Shown, .{ .player = player }, .{ .size = .{ .w = 100, .h = 60 } });
+        defer window.deinit();
+        player.play();
+        // What the platform does at each frame it takes: the clock, the
+        // frame timers, and a frame when the window needs one. The
+        // decoding task, once it runs, is given the time to decode.
+        var now: i64 = 0;
+        var flowed_at: ?i64 = null;
+        var ended_at: ?i64 = null;
+        while (now <= 3000) : (now += 50) {
+            try window.runTimers(at(now));
+            try window.runFrameTimers();
+            if (window.needsFrame()) try window.frame();
+            if (player.task != null) player.waitQueued(1);
+            _ = window.nextDeadline();
+            if (flowed_at == null and player.stats.flows != 0) flowed_at = now;
+            if (ended_at == null and player.state == .ended) ended_at = now;
+        }
+        errdefer std.debug.print("{s}: the sound flowed at {?d} ms and the player ended at {?d} ms, at {d} ms\n", .{ name, flowed_at, ended_at, player.position().toMilliseconds() });
+        // The sound flows into the output from the first frames on.
+        try testing.expect((flowed_at orelse 3000) <= 200);
+        try testing.expectEqual(.ending, player.flow);
+        try testing.expectEqual(.ending, (player.output orelse return error.TestUnexpectedResult).mode);
+        // The file is two seconds long, and the clock stops there.
+        try testing.expect(ended_at != null and ended_at.? >= 2000 and ended_at.? <= 2400);
+        try testing.expectApproxEqAbs(2000.0, @as(f64, @floatFromInt(player.position().toMilliseconds())), 60);
+        try testing.expectEqual(1, player.stats.ends);
+    }
+}
+
+test "a player of a video in memory seeks to its middle and back to its start" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    for ([_][]const u8{ "clip.mp4", "clip.mkv", "clip.webm" }) |name| {
+        var dir = try Io.Dir.cwd().openDir(io, samples_dir, .{});
+        defer dir.close(io);
+        const bytes = try dir.readFileAlloc(io, name, gpa, .unlimited);
+        defer gpa.free(bytes);
+        const player = try Player.openBytes(gpa, io, bytes, .{ .sound = .{} });
+        defer player.destroy();
+        try testing.expectApproxEqAbs(4.0, @as(f64, @floatFromInt(player.duration().?.nanoseconds)) / std.time.ns_per_s, 0.05);
+        player.begin(.{});
+        player.waitQueued(1);
+        try testing.expect(player.step(at(0)));
+        try testing.expectEqual(0, try numberOf(player.showing().?));
+
+        // The middle, 2 seconds, is picture 50, a key frame.
+        player.seek(.fromSeconds(2));
+        player.waitQueued(1);
+        try testing.expect(player.step(at(10)));
+        errdefer std.debug.print("{s}: sought to 2 s, it shows picture {d} at {d} ms\n", .{ name, numberOf(player.showing().?) catch 0, player.showing().?.time.toMilliseconds() });
+        try testing.expectEqual(50, try numberOf(player.showing().?));
+
+        // And back to the start.
+        player.seek(.zero);
+        player.waitQueued(1);
+        try testing.expect(player.step(at(20)));
+        try testing.expectEqual(0, try numberOf(player.showing().?));
+        try testing.expectEqual(null, player.failed());
+    }
+}

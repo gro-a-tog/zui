@@ -846,7 +846,8 @@ const Builder = struct {
     }
 
     /// The pseudo-element that `last`, the last part of a complex selector,
-    /// names: `::first-line` or `::first-letter`, written bare, or null.
+    /// names: `::first-line`, `::first-letter`, `::placeholder`,
+    /// `::selection` or `::backdrop`, written bare, or null.
     fn typographicOf(last: selector.Part) ?Typographic.Which {
         if (last != .pseudo_element) return null;
         return switch (last.pseudo_element.kind) {
@@ -854,6 +855,7 @@ const Builder = struct {
             .first_letter => .first_letter,
             .placeholder => .placeholder,
             .selection => .selection,
+            .backdrop => .backdrop,
             else => null,
         };
     }

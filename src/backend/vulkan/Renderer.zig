@@ -1070,6 +1070,7 @@ fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !vo
     if (plan.draws.items.len == 0) return;
     try renderer.plane_vectors.appendSlice(gpa, plan.shapes.items);
     try renderer.placeGroupContexts(frame);
+    if (Video.is_enabled and drawn.videos.entries.items.len != 0) placeGroupVideos(frame);
     const vectors = std.mem.sliceAsBytes(renderer.plane_vectors.items);
     try ensureCapacity(&frame.planes, renderer.device, vectors.len, .storage);
     @memcpy(frame.planes.bytes[0..vectors.len], vectors);
@@ -1136,6 +1137,20 @@ fn placeGroupContexts(renderer: *Renderer, frame: *Frame) Allocator.Error!void {
         };
         run.first = first;
         run.end = @intCast(snapshot.runs.items.len);
+    }
+}
+
+/// Names in each run of the plan for a video inside a group the video's
+/// draw among the frame's, which `placeVideos` listed, or `Video.none`
+/// when the frame draws no picture of it.
+fn placeGroupVideos(frame: *Frame) void {
+    for (frame.plan.runs.items) |*run| {
+        if (run.part != .video) continue;
+        const found = for (frame.video.draws.items, 0..) |shown, index| {
+            if (shown.item == run.item and shown.record == run.first) break index;
+        } else null;
+        run.first = if (found) |index| @intCast(index) else Video.none;
+        run.end = run.first +% 1;
     }
 }
 
@@ -1946,6 +1961,20 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
         commands.setScissor(shown);
         if (run.part == .context) {
             renderer.recordGroupContext(commands, frame, drawn, run, viewport, placement.opacity);
+            continue;
+        }
+        if (run.part == .video) {
+            if (run.first == Video.none) continue;
+            Video.record(renderer.video.pipeline, commands, &frame.video, run.first, .{
+                .size = layer_size,
+                .offset = .{
+                    .x = placement.offset.x + @as(f32, @floatFromInt(shift[0])) / drawn.scale,
+                    .y = placement.offset.y + @as(f32, @floatFromInt(shift[1])) / drawn.scale,
+                },
+                .scale = drawn.scale,
+                .opacity = placement.opacity,
+            });
+            commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
             continue;
         }
         const cuts = drawn.runCutsOf(run_index);

@@ -359,6 +359,17 @@ pub fn forget(core: *Core, index: u32) void {
     if (index < check.shown.items.len) check.shown.items[index].is_set = false;
 }
 
+/// Writes `bytes` over text `text` of what view `index` shows, as
+/// `Tape.rewriteText` wrote them over the window's tape with no body run,
+/// so that the body that now declares them is not taken for stale.
+pub fn noteRewrite(core: *Core, index: u32, text: u32, bytes: []const u8) void {
+    const check = &core.stale_check;
+    if (!check.is_on or index >= check.shown.items.len) return;
+    const shown = &check.shown.items[index];
+    if (!shown.is_set or text >= shown.tape.texts.items.len) return;
+    _ = shown.tape.rewriteText(text, bytes);
+}
+
 /// Notes that view `index` was marked to render.
 pub fn noteMark(core: *Core, index: u32) void {
     const check = &core.stale_check;

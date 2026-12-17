@@ -16,6 +16,13 @@
 //! such as the sheet that sizes a replaced element, finds the video's size
 //! there.
 //!
+//! An entry's video may also have clocks: texts of the controls that say
+//! where the video is, in whole seconds. When the video reaches another
+//! second, `video.controls.tickClocks` writes the text anew in its view's
+//! tape and lays the view out again, and no body runs for it either. The
+//! window also wakes for the next second of a clock, which a file with
+//! only sound has no picture to wake it for.
+//!
 //! The table follows `image.Store` beside it, and its lists
 //! std/array_list.zig: `.empty`, and the allocator on each call that needs
 //! one.
@@ -25,11 +32,15 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const image = @import("../image.zig");
 const scene = @import("../scene.zig");
+const Tape = @import("../Tape.zig");
 const Wake = @import("../input/Wake.zig");
 const Player = @import("Player.zig");
 const Table = @This();
 
 entries: std.ArrayList(Entry) = .empty,
+/// The texts that say where a video is, which `video.controls.tickClocks`
+/// writes anew with no body.
+clocks: std.ArrayList(Clock) = .empty,
 /// Whether the last `step` showed a new picture, which is whether the
 /// window has a frame to draw with nothing else changed.
 has_moved: bool = false,
@@ -63,6 +74,32 @@ pub const Place = struct {
     record: u32,
 };
 
+/// A text of a view's tape that says where the video of an entry is, in
+/// whole seconds, as the body that declared it wrote it or as
+/// `video.controls.tickClocks` wrote it since.
+pub const Clock = struct {
+    /// The entry of the video.
+    entry: u32,
+    /// The view by its row and its key, and its `renders` when its body
+    /// declared the text, which name the tape the text is in until the
+    /// view renders again.
+    view: u32,
+    view_key: Tape.Key,
+    renders: u32,
+    /// The text, by its index among the tape's texts.
+    text: u32,
+    /// The whole second the text says, and whether it says the hours.
+    second: i64,
+    has_hours: bool,
+    /// Where the video was when the body declared the text, the time on
+    /// the window's clock then, and the video's rate: the seek bar's
+    /// motion runs from there at that rate, and a clock that a loop, a
+    /// stall or the sound set elsewhere leaves it behind.
+    from: Io.Duration,
+    since: Io.Timestamp,
+    rate: f32,
+};
+
 /// Forgets every player. The players are the app's, and stay.
 pub fn deinit(table: *Table, gpa: Allocator) void {
     for (table.entries.items) |*entry| {
@@ -70,6 +107,7 @@ pub fn deinit(table: *Table, gpa: Allocator) void {
         entry.places.deinit(gpa);
     }
     table.entries.deinit(gpa);
+    table.clocks.deinit(gpa);
     table.* = undefined;
 }
 
@@ -133,8 +171,26 @@ pub fn noteDrawn(table: *Table, gpa: Allocator, index: u32, segment: u32, record
     try places.append(gpa, .{ .segment = segment, .record = record });
 }
 
-/// When the first playing video has a picture to show, on the window's
-/// clock, or null when none has after `now`.
+/// Keeps `clock` in place of one that names the same text of the same
+/// view, and forgets the clocks that an earlier render of the view
+/// declared. A body declares each clock in each render, so a render that
+/// declares the same clocks keeps the list as long as it was, and
+/// allocates nothing.
+pub fn noteClock(table: *Table, gpa: Allocator, clock: Clock) Allocator.Error!void {
+    var at: usize = 0;
+    while (at < table.clocks.items.len) {
+        const kept = table.clocks.items[at];
+        if (kept.view_key == clock.view_key and (kept.renders != clock.renders or kept.text == clock.text)) {
+            _ = table.clocks.swapRemove(at);
+            continue;
+        }
+        at += 1;
+    }
+    try table.clocks.append(gpa, clock);
+}
+
+/// When the first playing video has a picture to show or a clock to turn,
+/// on the window's clock, or null when none has after `now`.
 pub fn nextDue(table: *const Table, now: Io.Timestamp) ?Io.Timestamp {
     var first: ?Io.Timestamp = null;
     for (table.entries.items) |entry| {
@@ -142,7 +198,24 @@ pub fn nextDue(table: *const Table, now: Io.Timestamp) ?Io.Timestamp {
         const due = player.nextDue(now) orelse continue;
         if (first == null or due.nanoseconds < first.?.nanoseconds) first = due;
     }
+    for (table.clocks.items) |clock| {
+        const player = table.playerAt(clock.entry) orelse continue;
+        const due = nextSecond(player, now) orelse continue;
+        if (first == null or due.nanoseconds < first.?.nanoseconds) first = due;
+    }
     return first;
+}
+
+/// When `player` next reaches a whole second of its file, on the window's
+/// clock, or null when it does not play, waits for a seek or a rate, or
+/// reaches its end first, which wakes the window itself.
+fn nextSecond(player: *const Player, now: Io.Timestamp) ?Io.Timestamp {
+    if (player.state != .playing or player.wanted_place != null or player.wanted_rate != null) return null;
+    const place = player.clock.placeAt(now);
+    const next: Io.Duration = .fromNanoseconds((@divFloor(place.nanoseconds, std.time.ns_per_s) + 1) * std.time.ns_per_s);
+    if (player.duration()) |whole| if (next.nanoseconds > whole.nanoseconds) return null;
+    const due = player.clock.timeOf(next) orelse return null;
+    return if (due.nanoseconds > now.nanoseconds) due else null;
 }
 
 /// Shows, for each video that plays or waits for its picture, the picture
@@ -152,7 +225,8 @@ pub fn nextDue(table: *const Table, now: Io.Timestamp) ?Io.Timestamp {
 /// frame, and only while the table has an entry.
 ///
 /// A window that works out no damage cannot tell where a record shows, so
-/// there a video moves on while any record draws it.
+/// there a video moves on while any record draws it. A file with only
+/// sound has no record, and plays while it is in the table.
 ///
 /// Allocates nothing.
 pub fn step(table: *Table, target: *scene.Scene, now: Io.Timestamp) void {
@@ -163,7 +237,7 @@ pub fn step(table: *Table, target: *scene.Scene, now: Io.Timestamp) void {
         // After its own step, which may end it.
         defer table.is_playing = table.is_playing or player.state == .playing;
         if (!player.isActive()) continue;
-        if (!findShown(entry, @intCast(index), target, false)) continue;
+        if (player.hasPicture() and !findShown(entry, @intCast(index), target, false)) continue;
         if (!player.step(now)) continue;
         _ = findShown(entry, @intCast(index), target, true);
         table.has_moved = true;

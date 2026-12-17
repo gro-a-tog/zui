@@ -667,7 +667,7 @@ test "a tool that reads the window is told each control's role and name, and the
     _ = try driver.findAccessible(.{ .role = .button, .name = "Speed, 1.25 times" });
 }
 
-test "ten seconds of playing run the controls' body once a second and the body around it, and no other, and the seek bar moves between with no body" {
+test "ten seconds of playing run no body: the time turns each second and the seek bar moves between, with no body" {
     const player = try Player.createMade(testing.allocator, testing.io, .{ .width = 40, .height = 20, .count = 500 });
     defer player.destroy();
     var log: Log = .{};
@@ -688,43 +688,46 @@ test "ten seconds of playing run the controls' body once a second and the body a
     const stage_runs = log.stage;
     const stage_events = log.stage_events;
     var bodies: u32 = 0;
-    var frames_with_bodies: u32 = 0;
+    var text_buffer: [8]u8 = undefined;
     // A frame each 40 milliseconds, as a screen of 25 hertz takes them.
     for (1..251) |frame| {
         try harness.advance(.fromMilliseconds(40));
-        const ran = driver.lastFrame().stats.views_rendered;
-        bodies += ran;
-        if (ran != 0) frames_with_bodies += 1;
+        bodies += driver.lastFrame().stats.views_rendered;
         if (frame % 25 != 12) continue;
-        // Half way through a second no body ran for a while, and the fill
-        // is where the video is.
+        // Half way through a second the time says the second, and the
+        // fill is where the video is. The fill's motion moves a width,
+        // which marks the controls' view and every view around it to lay
+        // out with no size kept, so each frame lays out the page's tape,
+        // and the controls' twice: once as the page measures them and
+        // once in their slot.
+        try testing.expectEqual(3, driver.lastFrame().stats.layouts);
         const place: f32 = @floatCast(seconds(player));
         try testing.expectApproxEqAbs(@as(f32, @floatFromInt(frame)) * 0.04, place, 0.001);
+        try driver.expectText(try std.mem.print(&text_buffer, "0:{d:0>2}", .{frame / 25}));
         try testing.expectApproxEqAbs(on.w * place / 20, (try rectOf(driver, seek_fill)).w, 1.5);
     }
-    // The body of the controls and the body that declares their slot, once
-    // for each second of the video: each runs for the timer, as for any
-    // event, and then to render.
-    try testing.expectEqual(10, frames_with_bodies);
-    try testing.expectEqual(20, bodies);
-    try testing.expectEqual(stage_runs + 10, log.stage);
-    try testing.expectEqual(stage_events + 10, log.stage_events);
+    // No body ran, for an event or to render: not the controls', not the
+    // one that declares their slot, and not the one beside.
+    try testing.expectEqual(0, bodies);
+    try testing.expectEqual(stage_runs, log.stage);
+    try testing.expectEqual(stage_events, log.stage_events);
     try testing.expectEqual(1, log.beside);
     try driver.expectText("0:10");
 
-    // At twice the rate the time changes twice in a second.
+    // At twice the rate the time turns twice in a second.
     player.setRate(2);
     driver.window.invalidate();
     try driver.settle();
     // The frame after it gives the clock the rate.
     try harness.advance(.zero);
-    frames_with_bodies = 0;
+    bodies = 0;
     for (0..50) |_| {
         try harness.advance(.fromMilliseconds(40));
-        if (driver.lastFrame().stats.views_rendered != 0) frames_with_bodies += 1;
+        bodies += driver.lastFrame().stats.views_rendered;
     }
-    try testing.expectEqual(4, frames_with_bodies);
+    try testing.expectEqual(0, bodies);
     try testing.expectApproxEqAbs(14, seconds(player), 0.1);
+    try driver.expectText("0:14");
     try testing.expectApproxEqAbs(on.w * 14 / 20, (try rectOf(driver, seek_fill)).w, 1.5);
 
     // Paused again, nothing is left to wait for.
@@ -737,6 +740,31 @@ test "ten seconds of playing run the controls' body once a second and the body a
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
     try testing.expectEqual(fill, (try rectOf(driver, seek_fill)).w);
     try testing.expectEqual(1, log.beside);
+}
+
+test "a window that a tool reads runs the controls' body once a second, and the body around it, so that the seek bar's name says the place" {
+    const player = try Player.createMade(testing.allocator, testing.io, .{ .width = 40, .height = 20, .count = 500 });
+    defer player.destroy();
+    var log: Log = .{};
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const driver = try harness.openWindow(Stage, .{ .player = player, .log = &log }, .{ .size = window_size });
+    try driver.enableAccessibility();
+    try driver.click(play);
+    try harness.advance(.zero);
+    const stage_events = log.stage_events;
+    // A tool that starts to read the window runs every body once.
+    const beside = log.beside;
+    var frames_with_bodies: u32 = 0;
+    for (0..50) |_| {
+        try harness.advance(.fromMilliseconds(40));
+        if (driver.lastFrame().stats.views_rendered != 0) frames_with_bodies += 1;
+    }
+    // Each runs for the timer, as for any event, and then to render.
+    try testing.expectEqual(2, frames_with_bodies);
+    try testing.expectEqual(stage_events + 2, log.stage_events);
+    _ = try driver.findAccessible(.{ .role = .slider, .name = "Seek, 0:02 of 0:20" });
+    try testing.expectEqual(beside, log.beside);
 }
 
 test "a video that takes longer than `Options.glide_under` steps its seek bar once a second, with the time" {
@@ -788,7 +816,8 @@ test "a playing player's frames allocate nothing, the turns of the seconds among
         const before = harness.counter.allocations;
         const runs = log.stage;
         for (0..125) |_| try harness.advance(.fromMilliseconds(40));
-        try testing.expectEqual(runs + 5, log.stage);
+        try driver.expectText("0:05");
+        try testing.expectEqual(runs, log.stage);
         if (round == 1) try testing.expectEqual(before, harness.counter.allocations);
         player.seek(.zero);
         driver.window.invalidate();
@@ -862,4 +891,36 @@ test "the end of the video runs the controls' body, which shows the state and wa
     try testing.expectEqual(1, log.beside);
     try testing.expectEqual(@as(?Io.Timestamp, null), window.nextDeadline());
     try testing.expect(!window.hasFrameTimers());
+}
+
+test "a video that loops runs the body around the controls once each time it starts again, which starts the seek bar's motion again, and none between" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    // Two seconds of pictures, 25 a second.
+    const player = try Player.createMade(gpa, io, .{ .width = 40, .height = 20, .count = 50 });
+    defer player.destroy();
+    player.setLooping(true);
+    var log: Log = .{};
+    var queue: Wake = .init(notify);
+    var window: DrawnWindow = try .init(gpa, io, Stage, .{ .player = player, .log = &log }, .{ .size = window_size, .background = .rgb(0xffffff), .wake = &queue });
+    defer window.deinit();
+    try frameAt(&window, at(0));
+    player.play();
+    window.invalidate();
+    var tokens: [Wake.capacity]Wake.Token = undefined;
+    var ran_at: [4]i64 = undefined;
+    var ran: std.ArrayList(i64) = .initBuffer(&ran_at);
+    var now: i64 = 0;
+    while (now < 5000) : (now += 20) {
+        player.waitQueued(1);
+        const runs = log.stage;
+        try frameAt(&window, at(now));
+        if (log.stage != runs) try ran.appendBounded(now);
+        try window.wake(queue.drain(io, &tokens));
+    }
+    // To render the click's play, and then at each start of the file,
+    // where the video is no longer where the motion has it.
+    try testing.expectEqualSlices(i64, &.{ 0, 2000, 4000 }, ran.items);
+    try testing.expectEqual(0, log.stage_events);
+    try testing.expectEqual(1, log.beside);
 }
