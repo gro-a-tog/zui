@@ -106,6 +106,22 @@ const Grouped = struct {
     }
 };
 
+/// A sheet rounded by 16 that clips a square whose backdrop blurs what is
+/// behind it: the sheet's paper and, outside the sheet's top-left curve,
+/// the root's stripes, with no group around the sheet. The root's padding
+/// keeps what the blur reads inside the window.
+const Frosted = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Frosted, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(16), .backgrounds = &stripes });
+        defer ui.close(root);
+        const sheet = ui.open(.{ .width = .fill, .height = .fill, .clip = true, .radius = .all(16), .background = paper });
+        defer ui.close(sheet);
+        ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .backdrop_filter = &frost }));
+    }
+};
+
 const Difference = struct {
     largest: u8 = 0,
     x: usize = 0,
@@ -214,6 +230,23 @@ test "a group inside a rounded clip is cut by its curve as it composites, as the
         failed = failed or difference.isFailure();
     }
     try finish(report.written(), "round-clip-grouped-vs-software.txt", failed);
+}
+
+test "a backdrop filter inside a rounded clip is cut by its curve, as the software renderer cuts it" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    for ([_]f32{ 1, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Frosted, .{}, .{ .size = .{ .w = 120, .h = 90 }, .scale = scale, .background = .rgb(0xffffff) });
+        defer window.deinit();
+        try window.frame();
+        var vulkan: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, window.core.scene.pixelSize());
+        defer vulkan.deinit();
+        var name_buffer: [32]u8 = undefined;
+        const difference = try compare(&window, &vulkan, try std.mem.print(&name_buffer, "frosted-scale-{d}", .{scale}), null, &report.writer);
+        failed = failed or difference.isFailure();
+    }
+    try finish(report.written(), "round-clip-frosted-vs-software.txt", failed);
 }
 
 test "rounded clips and groups nested in each other cut as the software renderer cuts them" {
