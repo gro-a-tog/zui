@@ -237,9 +237,9 @@ const Views = struct {
 /// elements, or its slot hands it a hidden visibility, and the test passes
 /// over them, as `findHidden` asks. With `curves`, a clip of the tape may
 /// round its padding edge, and a point past the curve reaches nothing
-/// inside the clip, as `findInline` and `findHidden` ask for a tape that
-/// `Tape.markRoundClip` marked. Every other such tape is hit by
-/// `findStacked`, whose clips cut by their curves.
+/// inside the clip, as `findInline`, `findHidden` and `findStacked` ask for
+/// a tape that `Tape.markRoundClip` marked, which they have already taken
+/// out of the walk of every other tape.
 fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool, comptime curves: bool, noalias views: *const Views, noalias drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     // A tape that changed since its layout has no rectangles yet.
     if (views.dirty[index].layout) return null;
@@ -248,7 +248,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
     // tape with neither pays for one test. So does a tape with a paragraph.
     // A view drawn flat inside a plane is hit in the order of its stacking
     // contexts too, but none of its own 3D contexts is drawn.
-    if (!inlined and !hiding and tape.transforms != null) {
+    if (!inlined and !hiding and !curves and tape.transforms != null) {
         if (!is_flat) {
             const segment = views.segment[index];
             if (segment < drawn.spatial.items.len and drawn.spatial.items[segment].planes.items.len != 0) {
@@ -256,7 +256,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
             }
         }
         if (visibility.hasHidden(tape)) return findHidden(views, drawn, index, point, wanted, scale);
-        if (isStacked(tape)) return findStacked(views, drawn, index, point, wanted, scale);
+        if (isStacked(tape)) return findStacked(is_flat, views, drawn, index, point, wanted, scale);
         if (!is_flat and tape.declaredParagraphs().len != 0) return findInline(views, drawn, index, point, wanted, scale);
     }
     const nodes = tape.nodes.slice();
@@ -353,9 +353,25 @@ noinline fn findHidden(views: *const Views, drawn: *const scene.Scene, index: u3
 /// element hit is the one with the highest place in the order of that
 /// paint, and a view mounted in a slot stands at the slot's place. Out of
 /// line, as `findSpatial` is, so that a view with no positioned element pays
-/// for none of it.
-noinline fn findStacked(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+/// for none of it. With `is_flat`, as `findIn` says.
+noinline fn findStacked(comptime is_flat: bool, views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+    // That order is declaration order for a tape that its curves alone took
+    // to it, which `findIn` hits as it hits any other, cut by the curves,
+    // at a cost that ends with the first element it hits.
+    if (isRoundOnly(&views.tape[index])) return findIn(is_flat, false, false, true, views, drawn, index, point, wanted, scale);
     return findAmong(views, drawn, index, position.none, point, wanted, scale);
+}
+
+/// Whether `tape` paints in the order of its stacking contexts only since a
+/// clip of it rounded its padding edge, as `Tape.markRoundClip` says: it
+/// positions, floats and orders nothing, no view in its slots hands it an
+/// element, and it hands its own view none, so that `position.plan`
+/// walked it in declaration order.
+fn isRoundOnly(tape: *const Tape) bool {
+    if (!tape.hasRoundClip()) return false;
+    const scratch = tape.positionScratch().?;
+    return scratch.records.items.len == 0 and scratch.proxies.items.len == 0 and scratch.lifts.items.len == 0 and
+        !position.hasFloat(tape) and !position.isOrdered(tape);
 }
 
 /// `findStacked` among the elements of view `index` that paint in what it

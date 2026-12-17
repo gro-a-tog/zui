@@ -13,8 +13,10 @@ const testing = std.testing;
 const geometry = @import("../geometry.zig");
 const scene = @import("../scene.zig");
 const style = @import("../style.zig");
+const Harness = @import("../testing.zig").Harness;
 const Ui = @import("../Ui.zig");
 const Color = geometry.Color;
+const Point = geometry.Point;
 
 const Software = struct {
     pub const Platform = @import("../testing/Platform.zig");
@@ -248,4 +250,33 @@ test "a scroll moves what a rounded container holds and not its curve" {
     try expectPixel(&window, 1, 1, white);
     try expectPixel(&window, 38, 38, white);
     try testing.expectEqual(geometry.Rect{ .w = 40, .h = 40 }, window.core.scene.curves.items[0].rect);
+}
+
+/// A scroll container 60 square at the window's top-left corner, rounded
+/// by 12, which holds ten rows 20 high.
+const RoundedRows = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *RoundedRows, ui: *Ui, _: Props) !void {
+        const list = ui.scrollList(.named("list"), .{
+            .count = 50,
+            .row_height = 20,
+            .box = .{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 }, .border = .{ .widths = .all(2) }, .radius = .all(8) },
+        });
+        for (list.first..list.end) |i| {
+            const row = ui.open(.{ .id = .index(i), .width = .fill, .height = .{ .fixed = 20 } });
+            ui.print("Row {d}", .{i + 1}, .{ .size = 16 });
+            ui.close(row);
+        }
+        ui.close(list.node);
+    }
+};
+
+test "a wheel over a rounded scroll container scrolls it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(RoundedRows, .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    const list: Harness.Target = .{ .id = .named("list") };
+    try driver.scroll(list, .{ .y = 20 });
+    try testing.expectEqual(Point{ .y = 20 }, try driver.scrollOffset(list));
 }
