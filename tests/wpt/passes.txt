@@ -8697,7 +8697,6 @@ css/css-transforms/transform-stresstest-001.html
 css/css-transforms/transform-style-stacking-context.html
 css/css-transforms/transform-table-001.html
 css/css-transforms/transform-table-002.html
-css/css-transforms/transform-table-003.html
 css/css-transforms/transform-table-004.html
 css/css-transforms/transform-table-005.html
 css/css-transforms/transform-table-009.html

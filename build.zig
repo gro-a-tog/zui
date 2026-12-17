@@ -1,5 +1,9 @@
 const std = @import("std");
 
+/// A package that depends on zui converts a directory of its own SVG icons
+/// into zui icons with this, from its `build.zig` as `@import("zui").Icons`.
+pub const Icons = @import("build/icons.zig").Icons;
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
