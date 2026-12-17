@@ -5018,7 +5018,10 @@ inline fn measureClip(scene: *Scene, tape: *Tape, index: u32) Rect {
         // So does an absolute box placed against the container or against
         // a box inside it (css-overflow-3 section 2.2).
         if (tape.positionScratch()) |positions| {
-            if (positions.outs.items.len != 0) {
+            // A tape whose render declared no position keeps the boxes the
+            // layout before it placed, since `position.run` lays out only
+            // a tape that declares one.
+            if (positions.records.items.len != 0 and positions.outs.items.len != 0) {
                 if (position.farCornerOut(positions, tape, n)) |far| {
                     right = @max(right, far.x);
                     bottom = @max(bottom, far.y);
@@ -7628,4 +7631,39 @@ test "a layer that blends paints in a group of its own inside a group that holds
     try testing.expectEqual(.close, records[i].groupOf().?.part);
     try testing.expectEqual(outer.index, records[i + 1].groupOf().?.index);
     try testing.expectEqual(.close, records[i + 1].groupOf().?.part);
+}
+
+/// A button that takes the box away, over a scroll container 100 high with
+/// five rows of 30, among which an absolute box stands while `shows`.
+const Dropped = struct {
+    pub const Props = struct { shows: *bool };
+
+    pub fn render(_: *Dropped, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const drop = ui.open(.{ .id = .named("drop"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .background = gray, .clickable = true });
+        ui.close(drop);
+        if (ui.wasClicked(drop)) props.shows.* = false;
+        const list = ui.scroll(.{ .id = .named("list"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 100 } });
+        defer ui.close(list);
+        for (0..5) |i| {
+            if (i == 2 and props.shows.*) ui.close(ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 } }, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = red }));
+            ui.close(ui.open(.{ .id = .index(i), .width = .fill, .height = .{ .fixed = 30 }, .background = blue }));
+        }
+    }
+};
+
+test "a scroll container's view that no longer positions an element paints, and its rows scroll as far as they reach" {
+    const Harness = @import("testing.zig").Harness;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var shows = true;
+    const driver = try harness.openWindow(Dropped, .{ .shows = &shows }, .{ .size = .{ .w = 200, .h = 200 } });
+    // The layout before kept the box among its elements out of flow, at
+    // the place the third row has now.
+    try driver.click(.{ .id = .named("drop") });
+    try testing.expect(!shows);
+    const list: @import("testing.zig").Harness.Target = .{ .id = .named("list") };
+    try driver.scroll(list, .{ .y = 1000 });
+    try testing.expectEqual(50, (try driver.scrollOffset(list)).y);
 }

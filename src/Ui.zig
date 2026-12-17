@@ -30,6 +30,7 @@ const animation = @import("animation.zig");
 const view_transition = @import("view_transition.zig");
 const desktop = @import("desktop.zig");
 const dialogs = @import("dialog.zig");
+const modals = @import("modal.zig");
 const edit = @import("edit.zig");
 const element_rect = @import("element_rect.zig");
 const element_state = @import("element_state.zig");
@@ -2632,6 +2633,36 @@ pub fn fileChosen(ui: *const Ui, id: Tape.Id) ?desktop.Answer {
     return answered.answer;
 }
 
+/// Opens a modal dialog over the window with the fields of `box`, as HTML's
+/// `<dialog>` shows with `showModal()`, and returns its element, which the
+/// body closes with `close` once it has declared what the dialog holds,
+/// and whether the event this pass runs for asks to close it. The dialog
+/// is open while a body declares it, from a render or an event pass, and
+/// it closes when the body no longer declares it.
+///
+/// It shows in the top layer, over a backdrop that covers the window,
+/// centered unless `box` or a sheet places it by its insets and margins,
+/// and a sheet styles it by the tag `dialog` and `:modal`, and the
+/// backdrop by `::backdrop`. While it is open, nothing outside it takes the
+/// pointer, the keyboard or a tool's request, the focus moves into it, to
+/// the element `autofocus` names or the first that takes the focus, Tab
+/// stays inside it, and the focus goes back where it was when it closes.
+/// Escape, the action `dismiss` and a press on the backdrop make
+/// `was_cancelled` true, and the body decides whether it closes.
+/// src/modal.zig says how.
+pub fn openModal(ui: *Ui, box: style.Box, options: modals.Options) modals.Result {
+    return modals.declare(ui, box, options);
+}
+
+/// Names `node`, an element that the running body declared inside a modal
+/// dialog it has open, as the one that takes the focus when that dialog
+/// opens, as HTML's `autofocus` attribute names one. A body names it each
+/// time it renders the dialog. It does nothing in an event pass.
+pub fn autofocus(ui: *Ui, node: Node) void {
+    if (ui.mode != .render or ui.err != null) return;
+    modals.nameFocus(ui, node);
+}
+
 /// Asks the user `question` in a modal dialog over the window, in an event
 /// pass such as that of a click. The answer comes back in an event pass of
 /// this view's own, as a wake does, where `answerChosen(id)` returns it. A
@@ -3145,14 +3176,16 @@ noinline fn appendTransform(ui: *Ui, transform: Tape.Transform) Allocator.Error!
 
 /// Keeps what an element declares of positioning and stacking, and tells
 /// the window's top layer of an anchored element, which `dismiss` and
-/// `autofocus` are for. Out of line for the reason `appendTarget` is.
-noinline fn appendPosition(ui: *Ui, record: Tape.Position, dismiss: style.Dismiss, autofocus: bool) Allocator.Error!void {
+/// `takes_focus`, its box's `autofocus`, are for. Out of line for the
+/// reason `appendTarget` is.
+noinline fn appendPosition(ui: *Ui, record: Tape.Position, dismiss: style.Dismiss, takes_focus: bool) Allocator.Error!void {
     // An event pass lays nothing out and paints nothing.
     if (ui.mode == .event) return;
     try ui.tape.appendPosition(ui.core.gpa, record);
     if (record.position != .anchored) return;
-    try Layer.declare(ui.core, ui.current, record.node, dismiss, autofocus);
-    try ui.tape.declarePopoverOpen(ui.core.gpa, record.node);
+    try Layer.declare(ui.core, ui.current, record.node, dismiss, takes_focus);
+    // A modal dialog and its backdrop are no popover.
+    if (!record.position.anchored.is_fixed) try ui.tape.declarePopoverOpen(ui.core.gpa, record.node);
 }
 
 /// Keeps the shadow, the gradient and the opacity of an element. Out of

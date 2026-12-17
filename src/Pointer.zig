@@ -67,6 +67,7 @@ const scrolling = @import("scroll.zig");
 const selection = @import("selection.zig");
 const Tape = @import("Tape.zig");
 const Core = @import("Window.zig");
+const Layer = @import("overlay/Layer.zig");
 const Point = geometry.Point;
 const Pointer = @This();
 
@@ -836,6 +837,7 @@ pub fn refresh(core: *Core) Allocator.Error!void {
                     .handle = if (target.flags.handle) hit.handleOf(tape, target.node) else .{},
                 });
             }
+            if (core.overlays.has_backdrop) cutAtModal(core, &pointer.spare);
         }
     }
     // The list that is about to be the spare gets as much room, so that
@@ -870,6 +872,21 @@ pub fn refresh(core: *Core) Allocator.Error!void {
         // A drag that the system runs finds its target as each of its
         // events places the pointer.
         if (is_dragging) findDropTarget(core);
+    }
+}
+
+/// Leaves out of `overs`, the elements under the pointer from the
+/// innermost out, those outside the modal dialog that src/modal.zig
+/// declares last, which HTML makes inert: a press on the dialog presses
+/// no element around it, and no element around it shows the pointer over
+/// it. A window that shows no such dialog never calls this.
+fn cutAtModal(core: *const Core, overs: *std.ArrayList(Over)) void {
+    const modal = Layer.modalOf(core) orelse return;
+    for (overs.items, 0..) |over, i| {
+        if (over.ref.view == modal.view_key and over.ref.element == modal.key) {
+            overs.items.len = i + 1;
+            return;
+        }
     }
 }
 
