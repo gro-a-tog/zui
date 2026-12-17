@@ -1966,7 +1966,8 @@ noinline fn paintPositioned(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    // A view that painted planes before and declares none now.
+    // A view that painted planes before and declares none now, or the next
+    // view of the row of one that did.
     if (index < scene.spatial.items.len) dropSpatial(scene, index);
     try paintPositionedTape(scene, gpa, system, frame, tape, index, segments);
     if (tape.bullets != null) try paintBullets(scene, gpa, system, tape, index);
@@ -6697,9 +6698,12 @@ pub fn sortPlanes(scene: *Scene, index: u32) Allocator.Error!void {
 /// `index`, and empties its plane segment, each list keeping its capacity
 /// for the next view of its row that paints a plane. A renderer draws each
 /// context in place of the record it names, so one left behind would take
-/// the place of a record of the next view that paints in the segment. For
-/// a view the window destroys, and for one that paints no plane any more.
-pub fn dropSpatial(scene: *Scene, index: u32) void {
+/// the place of a record of the view that paints in the segment now. For a
+/// view that paints no plane: the one that painted them, or the next view
+/// of its row, whose tape keeps the list of transforms of the view before
+/// it, so that its paint comes through `paintPositioned` too. A row that no
+/// view takes again keeps them, and nothing reads them there.
+fn dropSpatial(scene: *Scene, index: u32) void {
     if (index >= scene.spatial.items.len) return;
     const spatial = &scene.spatial.items[index];
     if (spatial.planes.items.len == 0 and spatial.contexts.items.len == 0) return;
@@ -7492,32 +7496,6 @@ test "a view that paints in the segment of a view with a 3D context holds none o
         if (window.core.views.items(.segment)[row] == page_segment) break true;
     } else false;
     try testing.expect(has_page_segment);
-    try testing.expectEqual(0, try countContexts(&window.core.scene));
-}
-
-/// A view with a 3D context while `shown` says so, and nothing in its place.
-const Going = struct {
-    pub const Props = struct { shown: *const bool };
-
-    const always = true;
-
-    pub fn render(_: *Going, ui: *Ui, props: Props) !void {
-        const root = ui.open(.{ .width = .fill, .height = .fill });
-        defer ui.close(root);
-        if (props.shown.*) _ = ui.mount(Flipping, .{ .turned = &always }, .{ .width = .fill, .height = .fill });
-    }
-};
-
-test "a view that goes leaves no 3D context in its row" {
-    var shown = true;
-    var window: TestWindow = try .init(testing.allocator, testing.io, Going, .{ .shown = &shown }, .{ .size = .{ .w = 200, .h = 100 } });
-    defer window.deinit();
-    try window.frame();
-    try testing.expectEqual(1, try countContexts(&window.core.scene));
-    shown = false;
-    window.invalidate();
-    try window.frame();
-    try testing.expectEqual(1, window.core.free_views.items.len);
     try testing.expectEqual(0, try countContexts(&window.core.scene));
 }
 
