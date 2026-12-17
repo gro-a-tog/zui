@@ -62,7 +62,7 @@ const Gallery = struct {
             if (props.shown) |out| out.* = shown;
             switch (shown) {
                 .shown => {},
-                .loading => ui.write("loading", .{}),
+                .loading, .missing => ui.write("loading", .{}),
                 .failed => ui.write("failed", .{}),
             }
         }

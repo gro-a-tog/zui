@@ -122,7 +122,7 @@ fn labelled(ui: *zui.Ui, label: []const u8, source: zui.image.Source, look: zui.
 fn show(ui: *zui.Ui, source: zui.image.Source, box: zui.style.Box, look: zui.image.Look) void {
     const message = switch (ui.image(source, box, look)) {
         .shown => return,
-        .loading => "loading",
+        .loading, .missing => "loading",
         .failed => "could not decode",
     };
     var stand_in = box;

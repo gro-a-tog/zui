@@ -95,7 +95,7 @@ fn labelled(ui: *zui.Ui, label: []const u8, file: []const u8, box: zui.style.Box
     defer ui.close(cell);
     switch (ui.image(.{ .bytes = file }, box, look)) {
         .shown => {},
-        .loading, .failed => {
+        .loading, .failed, .missing => {
             var stand_in = box;
             stand_in.align_main = .center;
             stand_in.align_cross = .center;
