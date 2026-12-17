@@ -375,7 +375,7 @@ fn declareParts(ui: *Ui, asked: *const Asked) ?Answer {
         }
     }
     if (ui.mode == .render and ui.err == null) {
-        Layer.makeModal(core, ui.current, @backingInt(backdrop), .{ .focus = default_key, .serial = asked.serial });
+        Layer.makeModal(core, ui.current, @backingInt(backdrop), .{ .focus = default_key, .serial = asked.serial, .is_question = true });
     }
     return picked;
 }

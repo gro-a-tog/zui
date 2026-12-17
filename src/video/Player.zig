@@ -634,10 +634,24 @@ pub fn openPath(gpa: Allocator, io: Io, dir: Io.Dir, sub_path: []const u8, file_
 
 /// Makes a player of the video that `reader` gives, which outlives the
 /// player. A video read this way cannot seek, since a reader only goes
-/// forward.
+/// forward. One in memory plays with `openBytes`, which seeks.
 pub fn openReader(gpa: Allocator, io: Io, reader: *Io.Reader, file_options: File.Options) OpenError!*Player {
     if (!has_files) @compileError("a player of a file needs zui built with -Dvideo");
     var file = try File.openReader(gpa, io, reader, file_options);
+    errdefer file.deinit(gpa);
+    const player = try create(gpa, io, .{ .file = file });
+    player.sound = file.sound;
+    return player;
+}
+
+/// Makes a player of the video whose bytes are `bytes`, which outlive the
+/// player. It seeks as a player of a file does, and the bytes go only to
+/// the decoder: a program that holds a video decrypted in memory plays it
+/// so, and writes none of it to a file. The start of the video is read
+/// before this returns, as `openPath` reads a file's.
+pub fn openBytes(gpa: Allocator, io: Io, bytes: []const u8, file_options: File.Options) OpenError!*Player {
+    if (!has_files) @compileError("a player of a file needs zui built with -Dvideo");
+    var file = try File.openBytes(gpa, io, bytes, file_options);
     errdefer file.deinit(gpa);
     const player = try create(gpa, io, .{ .file = file });
     player.sound = file.sound;
@@ -689,6 +703,13 @@ fn free(player: *Player) void {
 pub fn size(player: *const Player) [2]u32 {
     const width, const height = player.info.shownSize();
     return if (player.info.turns % 2 == 1) .{ height, width } else .{ width, height };
+}
+
+/// Whether it has pictures to show. A file with only sound has none, so
+/// its element draws no record and no renderer starts its decoding:
+/// `step` starts it, and `Table.step` steps it wherever its element is.
+pub fn hasPicture(player: *const Player) bool {
+    return player.info.width != 0 and player.info.height != 0;
 }
 
 /// One sound track of a file. The strings are the file's, and live as
@@ -1174,6 +1195,7 @@ fn failSound(player: *Player, err: SoundError) void {
 /// and returns whether the picture changed. At the end of the file it
 /// starts again when it loops, and otherwise ends and wakes its view.
 pub fn step(player: *Player, now: Io.Timestamp) bool {
+    if (player.task == null and !player.hasPicture() and player.isActive()) player.begin(.{});
     player.sync(now);
     if (player.task == null) return false;
     const io = player.io;

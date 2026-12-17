@@ -41,14 +41,23 @@
 //! player or a part of it has the focus. A focused slider keeps its own
 //! arrows, and Enter presses a focused button.
 //!
-//! A playing video runs no body for its picture, and little for its
-//! controls. The seek bar's fill and thumb run by the slider's motion, an
-//! animation that `animation.zig` steps, from the place the video is at to
-//! its end over the time the rest takes at the player's rate. The time
-//! declares a timer for the moment the video reaches its next whole
-//! second, and the body runs then, and at a click, a key and the end. Each
+//! A playing video runs no body for its picture, nor for its controls. The
+//! seek bar's fill and thumb run by the slider's motion, an animation that
+//! `animation.zig` steps, from the place the video is at to its end over
+//! the time the rest takes at the player's rate. The time is a clock of
+//! the window's videos (`Table.Clock`): when the video reaches its next
+//! whole second, `tickClocks` writes the time anew in the view's tape and
+//! lays the view out again, as the motion moves the fill, with no body. So
+//! a click, a key and the end run the body, and the seconds do not. Each
 //! run starts the motion again from where the video is. A paused video
-//! declares no timer and no motion, and wakes nothing.
+//! declares no clock and no motion, and wakes nothing.
+//!
+//! Two run the body once a second still, by a timer, which runs the
+//! bodies on the way to it as any event does. A window that a tool reads
+//! hears the place in the seek bar's name, which a body declares. And a
+//! video that takes `Options.glide_under` or longer steps its seek bar with
+//! the time, since a step of the bar's fill is a value of its layout that
+//! only a body or an animation declares.
 //!
 //! The actions and the keymap follow `field.zig`, and `Options` is an
 //! options struct with its defaults in place, as `std.json.ParseOptions`
@@ -62,6 +71,9 @@ const sliders = @import("../slider.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const Ui = @import("../Ui.zig");
+const Core = @import("../Window.zig");
+const inherit = @import("../inherit.zig");
+const stale_views = @import("../debug/stale.zig");
 const videos = @import("../video.zig");
 const glyphs = @import("controls/glyphs.zig");
 const plain = @import("controls/look.zig");
@@ -169,7 +181,8 @@ pub const Options = struct {
     /// between the seconds, by an animation that draws a frame for each
     /// frame of the screen. One that takes longer steps its bar once a
     /// second, with the time, which on a wide bar is a pixel or two, and
-    /// draws no frame for it but the video's own.
+    /// draws no frame for it but the video's own: the step runs the body
+    /// of the controls and the bodies on the way to it.
     glide_under: Io.Duration = .fromSeconds(600),
     /// How much of the whole volume the up and down arrows change.
     volume_step: f32 = 0.1,
@@ -178,8 +191,8 @@ pub const Options = struct {
 };
 
 /// The picture of a player with its controls, or the controls alone, as a
-/// view of their own: their clicks, their keys and their timer run this
-/// body and the bodies on the way to it, and no other.
+/// view of their own: their clicks, their keys and their timer, when they
+/// have one, run this body and the bodies on the way to it, and no other.
 pub const View = struct {
     pub const Props = struct {
         player: *Player,
@@ -428,6 +441,8 @@ pub fn seekBar(ui: *Ui, player: *Player, options: Options) void {
         .motion = if (runs) .{ .to = length, .duration = .fromNanoseconds(@intFromFloat((length - place) / rate * std.time.ns_per_s)) } else null,
     });
     if (result.changed) |seconds| player.seek(.fromNanoseconds(@intFromFloat(@as(f64, seconds) * std.time.ns_per_s)));
+    // A bar that does not run steps with the body, once a second.
+    if (player.state == .playing and !runs) runAtNextSecond(ui, player, placeNow(ui, player));
 }
 
 /// The least the time waits before its body runs again when no clock says
@@ -462,8 +477,9 @@ fn nextSecond(ui: *const Ui, player: *const Player, place: Io.Duration) ?Io.Time
 /// Declares the time of `player`: `.video-time`, the place the video is at
 /// in `.video-place`, a stroke and the file's length in `.video-length`,
 /// each as minutes and seconds, with the hours before them in a file that has an
-/// hour. While the video plays, the body that declares it runs again when
-/// the video reaches its next whole second.
+/// hour. While the video plays, the place turns with it, once a second:
+/// with no body when the window shows the video (`Ui.video`) and no tool
+/// reads the window, and otherwise by running the body that declares it.
 pub fn time(ui: *Ui, player: *Player) void {
     const is_plain = !look.offer(ui);
     var box: style.Box = if (is_plain) plain.time() else .{};
@@ -475,11 +491,12 @@ pub fn time(ui: *Ui, player: *Player) void {
     const place = placeNow(ui, player);
     const whole = player.duration();
     const has_hours = if (whole) |duration| duration.nanoseconds >= std.time.ns_per_hour else place.nanoseconds >= std.time.ns_per_hour;
-    {
+    const shown = shown: {
         const part = ui.open(.{ .classes = &.{classes.place} });
         defer ui.close(part);
         printClock(ui, secondsOf(place), has_hours);
-    }
+        break :shown ui.tape.texts.items.len -% 1;
+    };
     if (whole) |duration| {
         ui.write("/", .{});
         const part = ui.open(.{ .classes = &.{classes.length} });
@@ -488,12 +505,94 @@ pub fn time(ui: *Ui, player: *Player) void {
     }
 
     if (player.state != .playing) return;
+    if (ui.mode == .render and ui.err == null and !ui.core.is_accessible) if (player.attachment) |attachment| {
+        const table = &ui.core.scene.videos;
+        if (attachment.table == table) {
+            table.noteClock(ui.core.gpa, .{
+                .entry = attachment.index,
+                .view = ui.current,
+                .view_key = ui.key,
+                .renders = ui.core.views.items(.renders)[ui.current],
+                .text = @intCast(shown),
+                .second = @intCast(@divFloor(place.nanoseconds, std.time.ns_per_s)),
+                .has_hours = has_hours,
+                .from = place,
+                .since = ui.now(),
+                .rate = player.rate(),
+            }) catch |err| {
+                ui.err = err;
+            };
+            return;
+        }
+    };
+    runAtNextSecond(ui, player, place);
+}
+
+/// Asks to run the body that declares the controls of `player`, which
+/// plays and is at `place`, when it reaches its next whole second.
+fn runAtNextSecond(ui: *Ui, player: *const Player, place: Io.Duration) void {
     const due = nextSecond(ui, player, place) orelse return;
     // A timer keeps the deadline it was first declared with, so the timer
     // is named by its deadline: after a seek or at another rate the next
     // second comes at another time, and that is another timer.
     const id: Tape.Id = .index(@truncate(@as(u96, @bitCast(due.nanoseconds))));
     ui.runAfter(id, ui.now().durationTo(due));
+}
+
+/// How far a video may be from where the seek bar's motion has it before
+/// the turn of a second runs the body, which starts the motion again from
+/// where the video is: about a pixel of a bar 300 wide over 20 seconds,
+/// and less than a picture of a file of 25 a second.
+const drift_limit: Io.Duration = .fromMilliseconds(30);
+
+/// Writes anew each clock of the window's videos whose video plays and
+/// reached another second than its text says, with no body run, and marks
+/// its view and the views around it to lay out again, as an animation of
+/// a size marks them. It runs the view's body instead when the video is
+/// no longer where the seek bar's motion has it, as after a loop, a stall
+/// or a clock that the sound set anew, and when the new second makes the
+/// text longer or shorter, as at ten minutes. Forgets a clock whose view went or rendered since, which
+/// declared its clocks anew. The window calls this when the platform takes
+/// a frame, after the videos stepped, and only while its table has an
+/// entry. Allocates nothing.
+pub fn tickClocks(core: *Core) void {
+    const table = &core.scene.videos;
+    var at: usize = 0;
+    while (at < table.clocks.items.len) {
+        const clock = &table.clocks.items[at];
+        const views = core.views.slice();
+        const is_live = clock.view < views.len and views.items(.key)[clock.view] == clock.view_key and
+            views.items(.renders)[clock.view] == clock.renders;
+        const player = (if (is_live) table.playerAt(clock.entry) else null) orelse {
+            _ = table.clocks.swapRemove(at);
+            continue;
+        };
+        at += 1;
+        if (player.state != .playing) continue;
+        const place = player.wanted_place orelse player.clock.placeAt(core.now);
+        const whole = player.duration() orelse place;
+        // Through 64 bits, as `Clock.scaled` goes: the compiler's own
+        // backend has no float of 96 bits.
+        const ran: i64 = @intCast(clock.since.durationTo(core.now).nanoseconds);
+        const moved: i64 = @intFromFloat(@as(f64, @floatFromInt(ran)) * clock.rate);
+        const expected = @min(clock.from.nanoseconds + moved, whole.nanoseconds);
+        if (@abs(std.math.clamp(place.nanoseconds, 0, whole.nanoseconds) - expected) > drift_limit.nanoseconds) {
+            // The body declares the clock anew, so this runs it once.
+            core.invalidate(clock.view);
+            continue;
+        }
+        const second: i64 = @intCast(@divFloor(std.math.clamp(place.nanoseconds, 0, whole.nanoseconds), std.time.ns_per_s));
+        if (second == clock.second) continue;
+        clock.second = second;
+        var buffer: [24]u8 = undefined;
+        var writer: Io.Writer = .fixed(&buffer);
+        writeClockWith(&writer, @floatFromInt(second), clock.has_hours) catch continue;
+        const tape = &views.items(.tape)[clock.view];
+        if (clock.text < tape.texts.items.len and tape.rewriteText(clock.text, writer.buffered())) {
+            if (stale_views.is_compiled) stale_views.noteRewrite(core, clock.view, clock.text, writer.buffered());
+            inherit.markLayout(core, clock.view);
+        } else core.invalidate(clock.view);
+    }
 }
 
 fn printClock(ui: *Ui, seconds: f32, has_hours: bool) void {

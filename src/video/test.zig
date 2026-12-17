@@ -416,3 +416,63 @@ test "a playing video keeps the screen awake, and a paused or ended one lets it 
     try testing.expectEqual(false, shell.asked.awake);
     try testing.expectEqual(0, shell.awake_holds);
 }
+
+const frost = [_]style.Filter{.{ .blur = 4 }};
+const kept_colors = [_]style.Filter{.{ .opacity = 1 }};
+const whole: style.ClipPath = .{ .inset = .{} };
+
+/// A video inside an element whose look makes an effect group.
+const Grouped = struct {
+    pub const Props = struct {
+        player: *Player,
+        around: *const style.Box,
+    };
+
+    pub fn render(_: *Grouped, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(20) });
+        defer ui.close(page);
+        const around = ui.open(props.around.*);
+        defer ui.close(around);
+        ui.video(props.player, .{}, .{});
+    }
+};
+
+/// Expects the pixel at 25, 25, inside the video of `Grouped`, to show
+/// the left half of picture `index`, within a step in each channel, as a
+/// group's texture rounds a color it composites.
+fn expectLeftOf(renderer: *const software.Renderer, index: u32) !void {
+    const got = pixelAt(renderer, 25, 25);
+    for (got, left(index)) |a, b| {
+        if (@max(a, b) - @min(a, b) <= 1) continue;
+        std.debug.print("the video shows {any} where picture {d} is {any}\n", .{ got, index, left(index) });
+        return error.TestUnexpectedResult;
+    }
+}
+
+test "a video inside an effect group shows each new picture as it comes" {
+    const gpa = testing.allocator;
+    const looks = [_]style.Box{
+        .{ .backdrop_filter = &frost },
+        .{ .filter = &kept_colors },
+        .{ .clip_path = &whole },
+    };
+    for (&looks) |*look| {
+        const player = try Player.createMade(gpa, testing.io, .{ .width = 20, .height = 10, .count = 50 });
+        defer player.destroy();
+        var window: DrawnWindow = try .init(gpa, testing.io, Grouped, .{ .player = player, .around = look }, .{ .size = .{ .w = 100, .h = 60 }, .background = .rgb(0xffffff) });
+        defer window.deinit();
+        try testing.expect(try frameAt(&window, at(0)));
+        player.waitQueued(1);
+        try testing.expect(try frameAt(&window, at(10)));
+        try expectLeftOf(&window.renderer, 0);
+        // The clock starts at the frame after the play.
+        player.play();
+        try testing.expect(!try frameAt(&window, at(10)));
+        for (1..4) |turn| {
+            const index: u32 = @intCast(turn);
+            player.waitQueued(1);
+            try testing.expect(try frameAt(&window, at(10 + 40 * @as(i64, index))));
+            try expectLeftOf(&window.renderer, index);
+        }
+    }
+}

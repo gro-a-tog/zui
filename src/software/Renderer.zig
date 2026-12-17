@@ -397,6 +397,7 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
     var stack: [32]u32 = undefined;
     var hashers: [32]std.hash.Wyhash = undefined;
     var depth: usize = 0;
+    const has_videos = scene.videos.entries.items.len != 0;
     for (items) |item| {
         const records = scene.segments.items[item.segment].records.items[item.first..][0..item.len];
         const generation = scene.segments.items[item.segment].generation;
@@ -407,6 +408,10 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                 for (hashers[0..depth]) |*hasher| hashPlanes(hasher, scene, item.segment);
                 continue;
             }
+            if (has_videos and depth != 0) if (record.videoIndex()) |video_index| {
+                for (hashers[0..depth]) |*hasher| hashVideo(hasher, scene, video_index);
+                continue;
+            };
             const mark = record.groupOf() orelse continue;
             switch (mark.part) {
                 .open => {
@@ -489,6 +494,15 @@ fn hashPlanes(hasher: *std.hash.Wyhash, scene: *const Scene, segment: u32) void 
         hasher.update(std.mem.asBytes(&plane.transform));
         hasher.update(std.mem.asBytes(&plane.placed));
     }
+}
+
+/// Adds to `hasher` the picture that entry `index` of the scene's videos
+/// shows. A new picture changes no record, so the texture of a group
+/// around a video is kept only while the video shows the same picture.
+fn hashVideo(hasher: *std.hash.Wyhash, scene: *const Scene, index: u32) void {
+    const player = scene.videos.playerAt(index) orelse return;
+    const shown = player.showing() orelse return;
+    hasher.update(std.mem.asBytes(&shown.stamp));
 }
 
 /// Whether any rectangle of `areas` overlaps `rect`.
