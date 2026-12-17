@@ -29,6 +29,13 @@ pub const Break = struct {
     /// language let it break under `hyphens: auto` (css-text-3 §5.4), so
     /// that a line that ends here shows a hyphen.
     is_hyphen: bool = false,
+    /// Whether the place follows a solidus, which UAX #14 allows as "an
+    /// additional, limited break opportunity to improve layout of Web
+    /// addresses". css-text-3 §5.1 asks a user agent that breaks there to
+    /// rank the break below the others, so a line ends here only where no
+    /// other soft wrap opportunity since its start keeps it within its
+    /// width.
+    is_after_solidus: bool = false,
 };
 
 /// Appends, in rising order, each byte offset in `text` where a new line may
@@ -42,13 +49,18 @@ pub const Break = struct {
 /// counts as one code point that allows no break before or after it, as a
 /// word joiner does.
 ///
+/// Returns whether a place follows a solidus, as `Break.is_after_solidus`
+/// marks it, so that a caller ranks the breaks of only a text that holds
+/// one, as `hyphenate` says whether it added any.
+///
 /// Asserts that `text` is no longer than a `u32` can count.
-pub fn opportunities(gpa: Allocator, text: []const u8, out: *std.ArrayList(Break)) Allocator.Error!void {
+pub fn opportunities(gpa: Allocator, text: []const u8, out: *std.ArrayList(Break)) Allocator.Error!bool {
     assert(text.len <= std.math.maxInt(u32));
+    const first = out.items.len;
     var units: Units = .init(text);
     var state: State = .start_of_text;
     // LB2: never break at the start of text.
-    state.advance(units.next() orelse return);
+    state.advance(units.next() orelse return false);
     while (units.next()) |unit| {
         switch (state.decide(unit, &units)) {
             .prohibited => {},
@@ -62,6 +74,36 @@ pub fn opportunities(gpa: Allocator, text: []const u8, out: *std.ArrayList(Break
     if (hard_breaks.contains(state.before.properties.class)) {
         try appendPlace(gpa, out, .{ .offset = @intCast(text.len), .mandatory = true });
     }
+    // The solidus is the one character of class SY, and its byte stands in
+    // no other character's UTF-8, so a text without that byte, which is
+    // most, pays one search for it and leaves the loop above as it was: a
+    // test of each place in the loop cost a paragraph of 1,000 words 0.3%
+    // more instructions as `zig build bench-check` counted them.
+    if (std.mem.findScalar(u8, text, '/') == null) return false;
+    return markAfterSolidus(text, out.items[first..]);
+}
+
+/// Marks each place in `places` that follows a solidus, with the combining
+/// marks and joiners that LB9 folds into it, and returns whether it marked
+/// any. Out of line, as few texts hold a solidus.
+noinline fn markAfterSolidus(text: []const u8, places: []Break) bool {
+    var has_any = false;
+    for (places) |*place| {
+        if (place.mandatory) continue;
+        var end: usize = place.offset;
+        const is_after_solidus = while (end > 0) {
+            const last = utf8.decodeLast(text[0..end]);
+            if (last.value == '/') break true;
+            const class = lookup(last.value).class;
+            if (class != .cm and class != .zwj) break false;
+            end -= last.len;
+        } else false;
+        if (is_after_solidus) {
+            place.is_after_solidus = true;
+            has_any = true;
+        }
+    }
+    return has_any;
 }
 
 /// Appends `place` to `out` as `std.ArrayList.append` in std/array_list.zig
@@ -105,14 +147,24 @@ pub const Rules = bitpack struct(u8) {
     is_space_breaking: bool = false,
     /// Whether a line may start only where it must.
     is_nowrap: bool = false,
+
+    /// Whether a place after a solidus keeps the rank that
+    /// `Break.is_after_solidus` gives it: not under `word-break:
+    /// break-all`, where css-text-3 §5.1 expects no break ranked below
+    /// another, and not under `line-break: anywhere`, which forbids it.
+    pub fn isRanked(rules: Rules) bool {
+        return rules.word_break != .break_all and !rules.is_any;
+    }
 };
 
 /// Appends each place where a new line may start, as `opportunities` does,
-/// with `rules` applied to them.
-pub fn opportunitiesUnder(gpa: Allocator, text: []const u8, rules: Rules, out: *std.ArrayList(Break)) Allocator.Error!void {
+/// with `rules` applied to them, and returns whether a place follows a
+/// solidus and keeps its rank.
+pub fn opportunitiesUnder(gpa: Allocator, text: []const u8, rules: Rules, out: *std.ArrayList(Break)) Allocator.Error!bool {
     const first = out.items.len;
-    try opportunities(gpa, text, out);
+    const has_after_solidus = try opportunities(gpa, text, out);
     if (rules != Rules{}) try tailor(gpa, text, 0, @intCast(text.len), rules, out, first);
+    return has_after_solidus and rules.isRanked() and !rules.is_nowrap;
 }
 
 /// Applies `rules` to the places in `out`, from index `first` on, that
@@ -148,21 +200,23 @@ pub fn tailor(gpa: Allocator, text: []const u8, start: u32, end: u32, rules: Rul
             continue;
         };
         if (boundary >= text.len) continue;
-        if (decided(text, boundary, given != null, rules)) |opportunity| try made.append(gpa, opportunity);
+        if (decided(text, boundary, given, rules)) |opportunity| try made.append(gpa, opportunity);
     }
     while (next < to) : (next += 1) try made.append(gpa, out.items[next]);
     try out.replaceRange(gpa, from, to - from, made.items);
 }
 
 /// The place to break at byte `offset` of `text`, between two grapheme
-/// clusters, that `rules` leave, where Unicode's rules allow one when
-/// `is_allowed`, or null for none.
-fn decided(text: []const u8, offset: u32, is_allowed: bool, rules: Rules) ?Break {
+/// clusters, that `rules` leave, where Unicode's rules allow `given` there,
+/// or null for none. A place after a solidus keeps its rank, but under
+/// `word-break: break-all`, which css-text-3 §5.1 expects to rank no
+/// break below another, and `line-break: anywhere`, which forbids it.
+fn decided(text: []const u8, offset: u32, given: ?Break, rules: Rules) ?Break {
     if (rules.is_nowrap) return null;
     const before = lookup(utf8.decodeLast(text[0..offset]).value).class;
     const after_point = utf8.decodeFirst(text[offset..]).value;
     const after = lookup(after_point).class;
-    var is_soft = is_allowed;
+    var is_soft = given != null;
     const is_letters = word_letters.contains(before) and word_letters.contains(after);
     if (rules.word_break == .keep_all and is_letters) is_soft = false;
     if (rules.word_break == .break_all and is_letters) is_soft = true;
@@ -171,7 +225,10 @@ fn decided(text: []const u8, offset: u32, is_allowed: bool, rules: Rules) ?Break
     // A tab is a preserved white space as a space is (css-text-4 §4.1),
     // and Unicode's rules give it a class of its own.
     if (rules.is_space_breaking and (before == .sp or text[offset - 1] == '\t')) is_soft = true;
-    if (is_soft) return .{ .offset = offset, .mandatory = false };
+    if (is_soft) {
+        const is_after_solidus = if (given) |found| found.is_after_solidus and rules.isRanked() else false;
+        return .{ .offset = offset, .mandatory = false, .is_after_solidus = is_after_solidus };
+    }
     if (rules.emergency == .none or before == .sp or after == .sp or hard_breaks.contains(after)) return null;
     return .{ .offset = offset, .mandatory = false, .is_emergency = true };
 }
@@ -683,8 +740,12 @@ fn expectBreaks(text: []const u8, expected: []const Break) !void {
     const gpa = std.testing.allocator;
     var breaks: std.ArrayList(Break) = .empty;
     defer breaks.deinit(gpa);
-    try opportunities(gpa, text, &breaks);
+    const has_after_solidus = try opportunities(gpa, text, &breaks);
     try std.testing.expectEqualSlices(Break, expected, breaks.items);
+    const is_expected = for (expected) |b| {
+        if (b.is_after_solidus) break true;
+    } else false;
+    try std.testing.expectEqual(is_expected, has_after_solidus);
 }
 
 test opportunities {
@@ -703,8 +764,12 @@ fn expectTailored(text: []const u8, rules: Rules, expected: []const Break) !void
     const gpa = std.testing.allocator;
     var breaks: std.ArrayList(Break) = .empty;
     defer breaks.deinit(gpa);
-    try opportunitiesUnder(gpa, text, rules, &breaks);
+    const has_after_solidus = try opportunitiesUnder(gpa, text, rules, &breaks);
     try std.testing.expectEqualSlices(Break, expected, breaks.items);
+    const is_expected = for (expected) |b| {
+        if (b.is_after_solidus) break true;
+    } else false;
+    try std.testing.expectEqual(is_expected, has_after_solidus);
 }
 
 test opportunitiesUnder {
@@ -748,8 +813,8 @@ test "opportunities appends to what the list holds" {
     const gpa = std.testing.allocator;
     var breaks: std.ArrayList(Break) = .empty;
     defer breaks.deinit(gpa);
-    try opportunities(gpa, "a b", &breaks);
-    try opportunities(gpa, "c\nd e", &breaks);
+    _ = try opportunities(gpa, "a b", &breaks);
+    _ = try opportunities(gpa, "c\nd e", &breaks);
     try std.testing.expectEqualSlices(Break, &.{
         .{ .offset = 2, .mandatory = false },
         .{ .offset = 2, .mandatory = true },
@@ -792,7 +857,41 @@ test "spaces, punctuation and numbers" {
     });
     // A hyphen before a digit does not break, and a path breaks after a slash.
     try expectBreaks("a-1", &.{});
-    try expectBreaks("usr/lib", &.{.{ .offset = 4, .mandatory = false }});
+    try expectBreaks("usr/lib", &.{.{ .offset = 4, .mandatory = false, .is_after_solidus = true }});
+}
+
+test "a web address breaks after each slash but the two of its scheme, and each such break ranks below the others" {
+    // UAX #14 keeps "://" with the scheme by LB13, "example.org" whole by
+    // LB15d and LB29, and "412" whole by LB25, and breaks after a slash
+    // before a letter, and before a digit that no number comes before,
+    // by LB31.
+    try expectBreaks("see https://example.org/patches/412", &.{
+        .{ .offset = 4, .mandatory = false },
+        .{ .offset = 12, .mandatory = false, .is_after_solidus = true },
+        .{ .offset = 24, .mandatory = false, .is_after_solidus = true },
+        .{ .offset = 32, .mandatory = false, .is_after_solidus = true },
+    });
+    // A combining mark joins the slash before it (LB9), so the break
+    // after the mark follows the slash.
+    try expectBreaks("a/\u{301}b", &.{.{ .offset = 4, .mandatory = false, .is_after_solidus = true }});
+    // A date breaks nowhere (LB25).
+    try expectBreaks("06/07/99", &.{});
+}
+
+test "a break after a slash keeps its rank under overflow-wrap and loses it under break-all and line-break: anywhere" {
+    const slash: Break = .{ .offset = 2, .mandatory = false, .is_after_solidus = true };
+    try expectTailored("a/b", .{ .emergency = .anywhere }, &.{
+        .{ .offset = 1, .mandatory = false, .is_emergency = true },
+        slash,
+    });
+    try expectTailored("a/b", .{ .word_break = .keep_all }, &.{slash});
+    // css-text-3 §5.1 expects no rank under `break-all` and forbids one
+    // under `line-break: anywhere`.
+    try expectTailored("a/b", .{ .word_break = .break_all }, &.{.{ .offset = 2, .mandatory = false }});
+    try expectTailored("a/b", .{ .is_any = true }, &.{
+        .{ .offset = 1, .mandatory = false },
+        .{ .offset = 2, .mandatory = false },
+    });
 }
 
 test "ideographs, marks and emoji" {
@@ -850,7 +949,7 @@ test "any bytes give rising offsets inside the text" {
             }
         }
         breaks.clearRetainingCapacity();
-        try opportunities(gpa, text, &breaks);
+        _ = try opportunities(gpa, text, &breaks);
         var last: u32 = 0;
         for (breaks.items) |found| {
             try std.testing.expect(found.offset > last);
@@ -865,7 +964,7 @@ test "allocation failure" {
         fn run(gpa: Allocator) !void {
             var breaks: std.ArrayList(Break) = .empty;
             defer breaks.deinit(gpa);
-            try opportunities(gpa, "one two\nthree four five six seven eight nine ten", &breaks);
+            _ = try opportunities(gpa, "one two\nthree four five six seven eight nine ten", &breaks);
         }
     }.run, .{});
 }
@@ -932,9 +1031,10 @@ test "LineBreakTest.txt" {
         if (is_after_hard_break) try expected.append(gpa, .{ .offset = @intCast(text.items.len), .mandatory = true });
 
         breaks.clearRetainingCapacity();
-        try opportunities(gpa, text.items, &breaks);
+        _ = try opportunities(gpa, text.items, &breaks);
+        // The file says where a line may break and not how a break ranks.
         const is_equal = breaks.items.len == expected.items.len and for (breaks.items, expected.items) |found, wanted| {
-            if (!std.meta.eql(found, wanted)) break false;
+            if (found.offset != wanted.offset or found.mandatory != wanted.mandatory) break false;
         } else true;
         if (!is_equal) {
             failures += 1;
@@ -973,7 +1073,7 @@ test hyphenate {
     // place the patterns give and at no other, and the places between the
     // words stay.
     const sentence = "A hyphenation is extraordinary.";
-    try opportunities(gpa, sentence, &places);
+    _ = try opportunities(gpa, sentence, &places);
     const before = places.items.len;
     try std.testing.expect(try hyphenate(gpa, sentence, 0, sentence.len, american, .auto, &places, 0));
     try std.testing.expectEqualSlices(u32, &.{ 4, 8, 19, 22, 24, 26 }, hyphenOffsets(places.items, &buffer));
@@ -982,19 +1082,19 @@ test hyphenate {
 
     // Only the stretch asked for breaks.
     places.clearRetainingCapacity();
-    try opportunities(gpa, sentence, &places);
+    _ = try opportunities(gpa, sentence, &places);
     try std.testing.expect(try hyphenate(gpa, sentence, 14, sentence.len, american, .auto, &places, 0));
     try std.testing.expectEqualSlices(u32, &.{ 19, 22, 24, 26 }, hyphenOffsets(places.items, &buffer));
 
     // The limits of `hyphenate-limit-chars` reach the patterns.
     places.clearRetainingCapacity();
-    try opportunities(gpa, sentence, &places);
+    _ = try opportunities(gpa, sentence, &places);
     try std.testing.expect(try hyphenate(gpa, sentence, 0, sentence.len, american, .{ .word = 13 }, &places, 0));
     try std.testing.expectEqualSlices(u32, &.{ 19, 22, 24, 26 }, hyphenOffsets(places.items, &buffer));
 
     // A text with nothing to break stays as it is.
     places.clearRetainingCapacity();
-    try opportunities(gpa, "an old cat", &places);
+    _ = try opportunities(gpa, "an old cat", &places);
     try std.testing.expect(!try hyphenate(gpa, "an old cat", 0, 10, american, .auto, &places, 0));
     try std.testing.expectEqual(2, places.items.len);
 }
@@ -1011,7 +1111,7 @@ test "a word with a soft hyphen or a hyphen breaks only there" {
     // breaks as ever.
     for ([_][]const u8{ "fragilistic\u{ad}expiali hyphenation", "expiali\u{2010}fragilistic hyphenation" }) |text| {
         places.clearRetainingCapacity();
-        try opportunities(gpa, text, &places);
+        _ = try opportunities(gpa, text, &places);
         try std.testing.expect(try hyphenate(gpa, text, 0, @intCast(text.len), american, .auto, &places, 0));
         const word: u32 = @intCast(std.mem.find(u8, text, "hyphenation").?);
         try std.testing.expectEqualSlices(u32, &.{ word + 2, word + 6 }, hyphenOffsets(places.items, &buffer));
@@ -1024,7 +1124,7 @@ test "a break by the patterns ranks before one that overflow-wrap makes" {
     if (american == .none) return error.SkipZigTest;
     var places: std.ArrayList(Break) = .empty;
     defer places.deinit(gpa);
-    try opportunitiesUnder(gpa, "hyphenation", .{ .emergency = .anywhere }, &places);
+    _ = try opportunitiesUnder(gpa, "hyphenation", .{ .emergency = .anywhere }, &places);
     try std.testing.expectEqual(10, places.items.len);
     try std.testing.expect(try hyphenate(gpa, "hyphenation", 0, 11, american, .auto, &places, 0));
     try std.testing.expectEqual(10, places.items.len);

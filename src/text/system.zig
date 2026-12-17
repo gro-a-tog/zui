@@ -195,15 +195,20 @@ pub fn System(comptime Stack: type) type {
             // Two sizes that share a key must shape alike.
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
             const fallbacks_before = system.fallbacks();
-            try system.shape(gpa, bytes, face, shaped_px, properties);
-            if (row_distance == LineCache.font_line_height and system.fallbacks() != fallbacks_before) return system.insertFallback(gpa, key, bytes, face, shaped_px, .{}, true);
-            return system.lines.insert(gpa, key, bytes, .{
+            const has_after_solidus = try system.shape(gpa, bytes, face, shaped_px, properties);
+            const breaking: wrap.Breaking = if (has_after_solidus) (wrap.Breaking{}).withAfterSolidus() else .{};
+            if (row_distance == LineCache.font_line_height and system.fallbacks() != fallbacks_before) return system.insertFallback(gpa, key, bytes, face, shaped_px, breaking, true);
+            const inserted = try system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
                 .metrics = system.stack.metrics(face, shaped_px),
                 .levels = system.glyph_levels.items,
                 .base_level = system.base_level,
             });
+            // Set after, so that `insert` stores only constants into the
+            // way the line breaks, as `spacedLine` sets its flags.
+            if (has_after_solidus) system.lines.at(inserted).breaking = breaking;
+            return inserted;
         }
 
         /// Finds or shapes a text as `line` does, with its glyphs moved apart
@@ -232,14 +237,15 @@ pub fn System(comptime Stack: type) type {
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
             const space: spacing.Space = if (spacing.needsSpace(bytes, device)) try system.spaceOf(gpa, face, shaped_px) else .{};
             system.opportunities.clearRetainingCapacity();
-            try line_break.opportunitiesUnder(gpa, bytes, device.breaks, &system.opportunities);
+            const has_after_solidus = try line_break.opportunitiesUnder(gpa, bytes, device.breaks, &system.opportunities);
             const language = device.hyphenation.language;
             const has_patterns = language != .none and !device.breaks.is_nowrap and
                 try line_break.hyphenate(gpa, bytes, 0, @intCast(bytes.len), language, device.hyphenation.limits, &system.opportunities, 0);
             const fallbacks_before = system.fallbacks();
-            try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .resolve = properties }, .{ .device = device, .space = space, .has_patterns = has_patterns });
+            try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .resolve = properties }, .{ .device = device, .space = space, .has_patterns = has_patterns, .has_after_solidus = has_after_solidus });
             var breaking: wrap.Breaking = .{ .emergency = device.breaks.emergency, .style = device.style };
             if (has_patterns) breaking = breaking.withPatterns();
+            if (has_after_solidus) breaking = breaking.withAfterSolidus();
             const inserted = if (key.line_height == LineCache.font_line_height and system.fallbacks() != fallbacks_before)
                 try system.insertFallback(gpa, key, bytes, face, shaped_px, breaking, true)
             else
@@ -802,11 +808,15 @@ pub fn System(comptime Stack: type) type {
             system.lines.clearRetainingCapacity(gpa);
         }
 
-        /// Shapes a text into `glyphs`, `breaks` and `glyph_levels`.
-        fn shape(system: *Self, gpa: Allocator, bytes: []const u8, face: text.FontId, px: f32, properties: bidi.Properties) !void {
+        /// Shapes a text into `glyphs`, `breaks` and `glyph_levels`, and
+        /// returns whether a break follows a solidus, which it marks as
+        /// `wrap.markAfterSolidus` does.
+        fn shape(system: *Self, gpa: Allocator, bytes: []const u8, face: text.FontId, px: f32, properties: bidi.Properties) !bool {
             system.opportunities.clearRetainingCapacity();
-            try line_break.opportunities(gpa, bytes, &system.opportunities);
+            const has_after_solidus = try line_break.opportunities(gpa, bytes, &system.opportunities);
             try system.shapeSegments(gpa, bytes, face, px, .{ .resolve = properties }, null);
+            if (!has_after_solidus) return false;
+            return wrap.markAfterSolidus(system.opportunities.items, system.glyphs.items, system.breaks.items);
         }
 
         /// Where the levels of a text's bytes come from: UAX #9 over each of
@@ -827,6 +837,9 @@ pub fn System(comptime Stack: type) type {
             /// Whether `opportunities` holds a place that the patterns of
             /// the text's language gave, as `line_break.hyphenate` says.
             has_patterns: bool = false,
+            /// Whether `opportunities` holds a place after a solidus that
+            /// keeps its rank, as `line_break.opportunitiesUnder` says.
+            has_after_solidus: bool = false,
         };
 
         /// Shapes a text into `glyphs`, `breaks` and `glyph_levels`, with the
@@ -875,6 +888,7 @@ pub fn System(comptime Stack: type) type {
                 if (spaced) |found| {
                     if (found.device.breaks.emergency != .none) wrap.markEmergency(segment.opportunities, system.glyphs.items, system.breaks.items[breaks_before..]);
                     if (found.has_patterns) _ = wrap.markHyphenated(segment.opportunities, system.glyphs.items, system.breaks.items[breaks_before..]);
+                    if (found.has_after_solidus) _ = wrap.markAfterSolidus(segment.opportunities, system.glyphs.items, system.breaks.items[breaks_before..]);
                 }
             }
         }

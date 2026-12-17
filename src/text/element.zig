@@ -1480,10 +1480,14 @@ fn buildParagraph(
 
     const opportunities = &paragraphs.opportunities;
     opportunities.clearRetainingCapacity();
-    if (kept.floats.items.len == 0) {
-        try line_break.opportunities(own_gpa, shaped.text.items, opportunities);
-    } else try floatOpportunities(own_gpa, shaped, opportunities);
+    const has_after_solidus = if (kept.floats.items.len == 0)
+        try line_break.opportunities(own_gpa, shaped.text.items, opportunities)
+    else
+        try floatOpportunities(own_gpa, shaped, opportunities);
     if (tape.spacings != null) try tailorBreaks(tape, paragraphs, p);
+    // After `tailorBreaks`, which starts the marks from none. Its rules
+    // may take the rank away again, which `markBreaks` then finds.
+    shaped.tailored.after_solidus = has_after_solidus;
     var builder: inline_layout.Builder = .{
         .shaped = shaped,
         .edges = edges.items,
@@ -1653,9 +1657,9 @@ fn flowingEnd(shaped: *const inline_layout.Shaped) usize {
 /// start of a paragraph leaves no place to break before the first word.
 /// A place where a float stood comes after it, so that the float stays on
 /// the line before, where a line that ends there places it. `shaped`
-/// holds the text and the units. Out of line, as few paragraphs hold a
-/// float.
-noinline fn floatOpportunities(gpa: Allocator, shaped: *const inline_layout.Shaped, out: *std.ArrayList(line_break.Break)) Allocator.Error!void {
+/// holds the text and the units. Returns what `line_break.opportunities`
+/// returns. Out of line, as few paragraphs hold a float.
+noinline fn floatOpportunities(gpa: Allocator, shaped: *const inline_layout.Shaped, out: *std.ArrayList(line_break.Break)) Allocator.Error!bool {
     const text_bytes = shaped.text.items;
     var flowing: std.ArrayList(u8) = .empty;
     defer flowing.deinit(gpa);
@@ -1674,13 +1678,14 @@ noinline fn floatOpportunities(gpa: Allocator, shaped: *const inline_layout.Shap
     }
     try flowing.appendSlice(gpa, text_bytes[from..]);
     const first = out.items.len;
-    try line_break.opportunities(gpa, flowing.items, out);
+    const has_after_solidus = try line_break.opportunities(gpa, flowing.items, out);
     var hole: usize = 0;
     var shift: u32 = 0;
     for (out.items[first..]) |*opportunity| {
         while (hole < holes.items.len and holes.items[hole][0] <= opportunity.offset) : (hole += 1) shift = holes.items[hole][1];
         opportunity.offset += shift;
     }
+    return has_after_solidus;
 }
 
 /// Applies to the places a line of paragraph `p` may break what each of
@@ -1732,12 +1737,13 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
 }
 
 /// Marks on the breaks of `shaped` the places among `opportunities` that
-/// the wrapping of its runs marked, as `shaped.tailored` says, and keeps in
-/// it whether any break is one by the patterns. Out of line, as most
-/// paragraphs mark none.
+/// the wrapping of its runs marked, and those after a solidus, as
+/// `shaped.tailored` says, and keeps in it whether any break is one by the
+/// patterns or after a solidus. Out of line, as most paragraphs mark none.
 noinline fn markBreaks(opportunities: []const line_break.Break, shaped: *inline_layout.Shaped) void {
     if (shaped.tailored.emergency) wrap.markEmergency(opportunities, shaped.glyphs.items, shaped.breaks.items);
     if (shaped.tailored.patterns) shaped.tailored.patterns = wrap.markHyphenated(opportunities, shaped.glyphs.items, shaped.breaks.items);
+    if (shaped.tailored.after_solidus) shaped.tailored.after_solidus = wrap.markAfterSolidus(opportunities, shaped.glyphs.items, shaped.breaks.items);
 }
 
 /// A stretch of a paragraph's text whose runs break their words by the
@@ -1974,6 +1980,10 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
         // lines grow to that face.
         kept.lines.is_rare = kept.shaped.fallbacks.items.len != 0;
     }
+    // Content with a break after a solidus takes the rare path, whose
+    // cutters rank it below the others.
+    kept.lines.has_after_solidus = kept.shaped.tailored.after_solidus;
+    if (kept.lines.has_after_solidus) kept.lines.is_rare = true;
     kept.spacing = anchor_spacing;
     const content_view = kept.shaped.content();
     if (kept.floats.items.len != 0 or kept.lines.float_sizes.items.len != 0) try setFloatSizes(own_gpa, kept, scale);

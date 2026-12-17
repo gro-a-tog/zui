@@ -18,7 +18,7 @@
         .{ .name = "grid large scroll plain", .instructions_per_frame = 1708 },
         .{ .name = "table inside", .instructions_per_frame = 26816 },
         .{ .name = "table past", .instructions_per_frame = 109675 },
-        .{ .name = "paragraph cold", .instructions_per_frame = 4174219 },
+        .{ .name = "paragraph cold", .instructions_per_frame = 4168946 },
         .{ .name = "paragraph warm", .instructions_per_frame = 1073413 },
         .{ .name = "paragraph unchanged", .instructions_per_frame = 148298 },
         .{ .name = "sheet apply", .instructions_per_frame = 87333212 },

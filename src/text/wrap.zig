@@ -47,6 +47,11 @@ pub const Break = struct {
         /// stands before it in a text that shows one, so that a row that
         /// ends here shows a hyphen.
         hyphen,
+        /// A soft wrap opportunity after a solidus, as
+        /// `line_break.Break.is_after_solidus` says, which ranks below the
+        /// others: a row ends here only where no break of the kind `soft`
+        /// or `hyphen` since it started keeps it within the limit.
+        after_solidus,
     };
 };
 
@@ -402,6 +407,17 @@ pub const Breaking = struct {
         if (result.style == .auto) result.style = .stable;
         return result;
     }
+
+    /// `breaking` for a line that holds a break of the kind
+    /// `after_solidus`, which `rows` takes as any other. Such a line has
+    /// the style `stable` where its wrapping asks for `auto`, as a line
+    /// with breaks by the patterns has, so that `cutRows` hands it to the
+    /// walk that ranks breaks by the test it makes of every line.
+    pub fn withAfterSolidus(breaking: Breaking) Breaking {
+        var result = breaking;
+        if (result.style == .auto) result.style = .stable;
+        return result;
+    }
 };
 
 /// Cuts a line into rows as `rows` does, as `breaking` asks: at the breaks
@@ -429,12 +445,13 @@ noinline fn styledRows(breaks: []const Break, limit: f32, breaking: Breaking, hy
     };
 }
 
-/// Cuts a line into rows as `rows` does, ending a row at an emergency
-/// break, where `uses_emergency`, only when no other break since the row
-/// started keeps it within `limit`, and at a break by the patterns only
-/// where a hyphen `hyphen_width` wide fits after it too or the row has
-/// nowhere else to end, as a paragraph's `cutWrapped` in
-/// `layout/inline.zig` cuts its lines.
+/// Cuts a line into rows as `rows` does, ending a row at a break after a
+/// solidus only when no break of higher rank since the row started keeps
+/// it within `limit`, at an emergency break, where `uses_emergency`, only
+/// when no other break does, and at a break by the patterns only where a
+/// hyphen `hyphen_width` wide fits after it too or the row has nowhere
+/// else to end, as a paragraph's `cutWrapped` in `layout/inline.zig` cuts
+/// its lines.
 fn greedyRows(breaks: []const Break, limit: f32, uses_emergency: bool, hyphen_width: f32, out: []Row) []Row {
     assert(breaks[breaks.len - 1].mandatory);
     assert(out.len >= breaks.len);
@@ -442,6 +459,7 @@ fn greedyRows(breaks: []const Break, limit: f32, uses_emergency: bool, hyphen_wi
     var first: u32 = 0;
     var x: f32 = 0;
     var candidate: ?usize = null;
+    var after_solidus: ?usize = null;
     var emergency: ?usize = null;
     var i: usize = 0;
     while (i < breaks.len) : (i += 1) {
@@ -449,7 +467,7 @@ fn greedyRows(breaks: []const Break, limit: f32, uses_emergency: bool, hyphen_wi
         if (b.kind == .emergency and !uses_emergency) continue;
         const mark: f32 = if (b.kind == .hyphen) hyphen_width else 0;
         if (b.content_end + mark - x > limit + tolerance) {
-            if (candidate orelse emergency) |at| {
+            if (candidate orelse after_solidus orelse emergency) |at| {
                 // The content after a break by the patterns may fit where
                 // its hyphen does not.
                 if (mark != 0 and b.content_end - x <= limit + tolerance) continue;
@@ -459,9 +477,10 @@ fn greedyRows(breaks: []const Break, limit: f32, uses_emergency: bool, hyphen_wi
                 first = cut.glyph;
                 x = cut.x;
                 candidate = null;
+                after_solidus = null;
                 emergency = null;
                 // The word that moved to the new row may need its own
-                // emergency breaks, so the walk goes on from the cut.
+                // breaks of lower rank, so the walk goes on from the cut.
                 i = at;
                 continue;
             }
@@ -472,9 +491,12 @@ fn greedyRows(breaks: []const Break, limit: f32, uses_emergency: bool, hyphen_wi
             first = b.glyph;
             x = b.x;
             candidate = null;
+            after_solidus = null;
             emergency = null;
         } else if (b.kind == .emergency) {
             emergency = i;
+        } else if (b.kind == .after_solidus) {
+            after_solidus = i;
         } else {
             candidate = i;
         }
@@ -674,6 +696,26 @@ pub fn markHyphenated(opportunities: []const line_break.Break, glyphs: []const t
     return has_any;
 }
 
+/// Marks each break in `breaks` whose place is one that
+/// `line_break.Break.is_after_solidus` marks, as `markHyphenated` marks
+/// the breaks by the patterns, and returns whether it marked any. Only a
+/// line whose text `line_break.opportunities` says holds such a place runs
+/// it.
+pub fn markAfterSolidus(opportunities: []const line_break.Break, glyphs: []const text.ShapedGlyph, breaks: []Break) bool {
+    var has_any = false;
+    var next: usize = 0;
+    for (breaks) |*b| {
+        if (b.mandatory or b.glyph >= glyphs.len) continue;
+        const cluster = glyphs[b.glyph].cluster;
+        while (next < opportunities.len and opportunities[next].offset < cluster) next += 1;
+        if (next < opportunities.len and opportunities[next].offset == cluster and opportunities[next].is_after_solidus) {
+            b.kind = .after_solidus;
+            has_any = true;
+        }
+    }
+    return has_any;
+}
+
 /// Marks each break in `breaks` that follows a soft hyphen as
 /// `markHyphenated` marks the breaks by the patterns, so that a row ends
 /// there only where its hyphen fits after it, and returns whether it
@@ -812,6 +854,19 @@ test markHyphenated {
     try std.testing.expect(!markHyphenated(opportunities[0..1], &glyphs, breaks[0..1]));
 }
 
+test markAfterSolidus {
+    const opportunities = [_]line_break.Break{
+        .{ .offset = 4, .mandatory = false },
+        .{ .offset = 6, .mandatory = false, .is_after_solidus = true },
+    };
+    var glyphs: [8]text.ShapedGlyph = @splat(.{ .glyph = 1, .font = @fromBackingInt(0), .x = 0, .y = 0, .advance = 8, .cluster = 0 });
+    for (&glyphs, 0..) |*glyph, index| glyph.cluster = @intCast(index);
+    var breaks = comptime testBreaks(8, &.{ .{ 4, 1 }, .{ 6, 0 } }, 8);
+    try std.testing.expect(markAfterSolidus(&opportunities, &glyphs, &breaks));
+    try std.testing.expectEqualSlices(Break.Kind, &.{ .soft, .after_solidus, .soft }, &.{ breaks[0].kind, breaks[1].kind, breaks[2].kind });
+    try std.testing.expect(!markAfterSolidus(opportunities[0..1], &glyphs, breaks[0..1]));
+}
+
 test markSoftHyphens {
     // "aa", a soft hyphen, "bb cc": a glyph for each character, of which
     // the soft hyphen takes two bytes. A row may start at "bb" and at "cc".
@@ -880,6 +935,36 @@ test "a mandatory break ends a row, and blanks before it stay in its width" {
     try std.testing.expectEqual(2, rows(&breaks, 20, &buffer).len);
 }
 
+test "a row ends after a solidus only where no other break keeps it within the limit" {
+    // "aaa b/cc/dd" with glyphs 8 wide: a row may start at "b/cc/dd", and
+    // after each solidus in it, which css-text-3 §5.1 ranks lower.
+    var breaks = comptime testBreaks(8, &.{ .{ 4, 1 }, .{ 6, 0 }, .{ 9, 0 } }, 11);
+    breaks[1].kind = .after_solidus;
+    breaks[2].kind = .after_solidus;
+    var buffer: [4]Row = undefined;
+    // Eight glyphs hold "aaa b/" but the space ranks higher, and
+    // "b/cc/dd" fits a row of its own.
+    const moved = [_]Row{
+        .{ .first = 0, .end = 4, .x = 0, .width = 24 },
+        .{ .first = 4, .end = 11, .x = 32, .width = 56 },
+    };
+    const ranked = (Breaking{}).withAfterSolidus();
+    try std.testing.expectEqualSlices(Row, &moved, cutRows(&breaks, 64, ranked, 0, &buffer));
+    try std.testing.expectEqualSlices(Row, &moved, cutRows(&breaks, 64, .{ .emergency = .anywhere }, 0, &buffer));
+    // Where the word fits no row alone, it breaks after a solidus.
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 4, .x = 0, .width = 24 },
+        .{ .first = 4, .end = 9, .x = 32, .width = 40 },
+        .{ .first = 9, .end = 11, .x = 72, .width = 16 },
+    }, cutRows(&breaks, 40, ranked, 0, &buffer));
+    // `rows`, which cuts a line that holds no such break, ends the row at
+    // the last break that fits.
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 6, .x = 0, .width = 48 },
+        .{ .first = 6, .end = 11, .x = 48, .width = 40 },
+    }, rows(&breaks, 64, &buffer));
+}
+
 /// Shapes as the testing stack does, one glyph of `advance` for each byte.
 fn testShape(gpa: Allocator, segment_bytes: []const u8, advance: f32, out: *std.ArrayList(text.ShapedGlyph)) !void {
     for (segment_bytes, 0..) |byte, offset| {
@@ -897,7 +982,7 @@ fn testShape(gpa: Allocator, segment_bytes: []const u8, advance: f32, out: *std.
 fn testPlace(gpa: Allocator, bytes: []const u8, glyphs: *std.ArrayList(text.ShapedGlyph), breaks: *std.ArrayList(Break)) !void {
     var opportunities: std.ArrayList(line_break.Break) = .empty;
     defer opportunities.deinit(gpa);
-    try line_break.opportunities(gpa, bytes, &opportunities);
+    _ = try line_break.opportunities(gpa, bytes, &opportunities);
     var segments: SegmentIterator = .{ .bytes = bytes, .opportunities = opportunities.items };
     var pen: f32 = 0;
     while (segments.next()) |segment| {
@@ -974,7 +1059,7 @@ test SegmentIterator {
     try std.testing.expectEqual(null, empty.next());
 
     const bytes = "one two\u{2028}three\n\nfour";
-    try line_break.opportunities(gpa, bytes, &opportunities);
+    _ = try line_break.opportunities(gpa, bytes, &opportunities);
     var segments: SegmentIterator = .{ .bytes = bytes, .opportunities = opportunities.items };
     const expected = [_][]const u8{ "one two", "three", "", "four" };
     const soft_breaks = [_]usize{ 1, 0, 0, 0 };
