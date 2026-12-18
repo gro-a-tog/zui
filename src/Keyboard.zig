@@ -114,6 +114,15 @@ layout_keycaps: std.ArrayList(input.Layout.Keycap) = .empty,
 /// Typing into a text field hid the pointer, which shows again when it
 /// moves.
 is_pointer_hidden: bool = false,
+/// Whether the window shows where the focus is, as the heuristics of
+/// Selectors 4 for `:focus-visible` decide it from how the user last acted
+/// (§9.4): a keystroke turns it on, a press of the pointer that moves the
+/// focus turns it off, and a move that neither made, by a body or by the
+/// top layer, leaves it as it is. It is on before any input, as WebKit
+/// shows a focus that a page's script gives before any. src/focus.zig sets
+/// and clears it, as std/Progress.zig sets and clears `need_clear`, and
+/// src/css/match/Input.zig reads it.
+is_focus_shown: bool = true,
 /// The actions that bodies started with `Ui.dispatchAction` and that have
 /// not run, in the order they were started, each with its own copy of its
 /// data.
@@ -198,6 +207,9 @@ pub fn takePress(keyboard: *Keyboard) Press {
 pub fn keyDown(core: *Core, keystroke: input.Keystroke, is_repeat: bool) Allocator.Error!void {
     focus.setModifiers(core, keystroke.mods);
     const keyboard = &core.keyboard;
+    // Tested here and done out of line, as std/Io/Writer.zig's `writeByte`
+    // tests its buffer and drains it only when it is full.
+    if (!keyboard.is_focus_shown and isInteraction(keystroke)) focus.showFocus(core);
     keyboard.press = .passed;
     if (keyboard.waiting_len != 0) {
         if (!std.meta.eql(keyboard.waiting_focus, core.focused)) {
@@ -223,6 +235,15 @@ pub fn keyDown(core: *Core, keystroke: input.Keystroke, is_repeat: bool) Allocat
     keyboard.dropWaiting();
     try take(core, typed[0..count], true);
     try focus.settle(core);
+}
+
+/// Whether `keystroke` is one by which the user interacts with the window,
+/// which shows where the focus is: a key that is no modifier, held with no
+/// modifier but Shift and the locks. WebKit leaves out a modifier alone and
+/// a key held with Ctrl, Alt or Super in the same way.
+fn isInteraction(keystroke: input.Keystroke) bool {
+    const mods = keystroke.mods;
+    return keystroke.key != input.Key.unidentified and !mods.ctrl and !mods.alt and !mods.super;
 }
 
 /// Text that a key committed, which follows the key it came with: to the
