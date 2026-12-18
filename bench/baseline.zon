@@ -27,5 +27,9 @@
         .{ .name = "gradients radius", .instructions_per_frame = 444038 },
         .{ .name = "boxes resize", .instructions_per_frame = 1362842 },
         .{ .name = "pictures advance", .instructions_per_frame = 82932 },
+        .{ .name = "seek glide 1", .instructions_per_frame = 100803 },
+        .{ .name = "seek glide 6", .instructions_per_frame = 157397 },
+        .{ .name = "seek transform 1", .instructions_per_frame = 6144 },
+        .{ .name = "seek transform 6", .instructions_per_frame = 6792 },
     },
 }
