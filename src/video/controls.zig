@@ -1,7 +1,8 @@
 //! The controls of a video player: a button that plays and pauses, a seek
-//! bar over the file's length, the time, a button that mutes, a volume, and
-//! a button that steps through rates. `Ui.videoPlayer` declares a player's
-//! picture with them, and `Ui.videoControls` the controls alone.
+//! bar over the file's length, the time, a button that mutes, a volume, a
+//! button that steps through rates, and a button that asks for fullscreen,
+//! which a program lists among the parts. `Ui.videoPlayer` declares a
+//! player's picture with them, and `Ui.videoControls` the controls alone.
 //!
 //! Either mounts a `View`, so that what the controls do runs their body
 //! and not the body of the program's view. A sheet styles each part by its
@@ -17,6 +18,8 @@
 //!         .video-mute          a button
 //!         .video-volume        a slider, also `.slider`
 //!         .video-speed         a button
+//!         .video-fullscreen    a button, :state(fullscreen) while the
+//!                              window is fullscreen
 //!
 //!     :state(playing) :state(paused) :state(ended)
 //!     :state(muted)   :state(silent), a video with no sound
@@ -34,11 +37,21 @@
 //! program that wants its own elements among them calls the part functions
 //! below in a view of its own.
 //!
+//! The fullscreen part does nothing to the window itself, since only the
+//! program knows what fullscreen shows. A press of it, or its key, starts
+//! the action `Fullscreen` from the controls' body with `Ui.dispatchAction`,
+//! and the body of the program's view that mounts the player reads it with
+//! `ui.actionData(zui.video.controls.Fullscreen)`, shows the player over
+//! the window and asks for fullscreen with `windowing.setFullscreen`. The
+//! part shows whether the window is fullscreen, and only a player that
+//! lists it reads the window's state.
+//!
 //! The keys are the actions of `actions`, bound in `keymap` in the key
 //! context `context`, which a window takes in its keymap beside
 //! `slider.keymap`: Space plays and pauses, the left and right arrows
-//! seek, the up and down arrows change the volume, and M mutes, while the
-//! player or a part of it has the focus. A focused slider keeps its own
+//! seek, the up and down arrows change the volume, M mutes, and F presses
+//! the fullscreen part where the parts have it, while the player or a part
+//! of it has the focus. A focused slider keeps its own
 //! arrows, and Enter presses a focused button.
 //!
 //! A playing video runs no body for its picture, nor for its controls. The
@@ -61,7 +74,9 @@
 //!
 //! The actions and the keymap follow `field.zig`, and `Options` is an
 //! options struct with its defaults in place, as `std.json.ParseOptions`
-//! is (std/json/static.zig).
+//! is (std/json/static.zig). `Fullscreen` names its action by a declaration
+//! that `input.Action.of` reads, as std/json/static.zig finds a type's own
+//! `jsonParse`.
 
 const std = @import("std");
 const Io = std.Io;
@@ -75,6 +90,7 @@ const Core = @import("../Window.zig");
 const inherit = @import("../inherit.zig");
 const stale_views = @import("../debug/stale.zig");
 const videos = @import("../video.zig");
+const windowing = @import("../windowing.zig");
 const glyphs = @import("controls/glyphs.zig");
 const plain = @import("controls/look.zig");
 const Player = @import("Player.zig");
@@ -98,6 +114,22 @@ pub const actions = struct {
     pub const quieter: input.Action = .named(context_name ++ ".quieter");
     /// Mutes the sound, or lets it sound again.
     pub const mute: input.Action = .named(context_name ++ ".mute");
+    /// Presses the fullscreen part, where the parts have it.
+    pub const fullscreen: input.Action = .named(context_name ++ ".fullscreen");
+};
+
+/// What a press of the fullscreen part, or its key, starts: an action that
+/// runs once the event pass ends, on the way to the focused element, which
+/// is in the player, so that the body of the program's view that mounts the
+/// player reads it with `ui.actionData(Fullscreen)`. Only the program knows
+/// what fullscreen shows, and asks the window with
+/// `windowing.setFullscreen`.
+pub const Fullscreen = struct {
+    pub const action_name = context_name ++ ".fullscreen_pressed";
+
+    /// The player whose part was pressed, which tells a view that mounts
+    /// two players which one.
+    player: *Player,
 };
 
 /// The keys of a video player, bound in `context`.
@@ -108,6 +140,7 @@ pub const keymap = input.keymap(.{
     .{ "up", actions.louder, context_name },
     .{ "down", actions.quieter, context_name },
     .{ "m", actions.mute, context_name },
+    .{ "f", actions.fullscreen, context_name },
 });
 
 /// zui's own look of a player and its controls: rules of the user agent
@@ -133,6 +166,7 @@ pub const classes = struct {
     pub const mute: Tape.Class = .named("video-mute");
     pub const volume: Tape.Class = .named("video-volume");
     pub const speed: Tape.Class = .named("video-speed");
+    pub const fullscreen: Tape.Class = .named("video-fullscreen");
 };
 
 /// The custom states of a player and of its controls, which `:state()`
@@ -143,6 +177,8 @@ pub const states = struct {
     pub const ended: Tape.Class = Tape.custom_state.named("ended");
     pub const muted: Tape.Class = Tape.custom_state.named("muted");
     pub const silent: Tape.Class = Tape.custom_state.named("silent");
+    /// On the fullscreen part, while the window is fullscreen.
+    pub const fullscreen: Tape.Class = Tape.custom_state.named("fullscreen");
 };
 
 /// The ids of the parts, by which a test or a tool finds one inside a
@@ -157,12 +193,26 @@ pub const ids = struct {
     pub const mute: Tape.Id = .named("video-mute");
     pub const volume: Tape.Id = .named("video-volume");
     pub const speed: Tape.Id = .named("video-speed");
+    pub const fullscreen: Tape.Id = .named("video-fullscreen");
 };
 
 /// A part of the control set.
-pub const Part = enum { play, seek, time, mute, volume, speed };
+pub const Part = enum {
+    play,
+    seek,
+    time,
+    mute,
+    volume,
+    speed,
+    /// The button that asks the program for fullscreen, as `Fullscreen`
+    /// says. `all_parts` leaves it out, so a program that names no parts
+    /// gets none it must answer. The players of the web put it last, as
+    /// Firefox's controls of `<video>` do.
+    fullscreen,
+};
 
-/// Every part, in the order a player of the web has them.
+/// Every part a player has unless the program names its parts, in the
+/// order a player of the web has them: all but `fullscreen`.
 pub const all_parts = [_]Part{ .play, .seek, .time, .mute, .volume, .speed };
 
 /// The rates the speed button steps through, from the file's own.
@@ -320,6 +370,7 @@ pub fn controlSet(ui: *Ui, player: *Player, options: Options, takes_keys: bool) 
         .mute => muteButton(ui, player),
         .volume => volume(ui, player, options),
         .speed => speedButton(ui, player, options),
+        .fullscreen => fullscreenButton(ui, player),
     };
 }
 
@@ -339,6 +390,8 @@ fn takeKeys(ui: *Ui, node: Ui.Node, player: *Player, options: Options) void {
         setVolume(player, player.volume() - options.volume_step);
     } else if (action == actions.mute) {
         player.setMuted(!player.isMuted());
+    } else if (action == actions.fullscreen) {
+        if (std.mem.findScalar(Part, options.parts, .fullscreen) != null) ui.dispatchAction(Fullscreen{ .player = player });
     }
 }
 
@@ -373,13 +426,13 @@ fn secondsOf(duration: Io.Duration) f32 {
     return @floatCast(@as(f64, @floatFromInt(duration.nanoseconds)) / std.time.ns_per_s);
 }
 
-/// Opens a button of the controls with `id` and `class`, which a tool
-/// that reads the window calls `name`.
-fn openButton(ui: *Ui, id: Tape.Id, class: Tape.Class, name: []const u8, is_disabled: bool) Ui.Node {
+/// Opens a button of the controls with `id` and `button_classes`, which a
+/// tool that reads the window calls `name`.
+fn openButton(ui: *Ui, id: Tape.Id, button_classes: []const Tape.Class, name: []const u8, is_disabled: bool) Ui.Node {
     const is_plain = !look.offer(ui);
     var box: style.Box = if (is_plain) plain.button(is_disabled) else .{};
     box.id = id;
-    box.classes = &.{class};
+    box.classes = button_classes;
     box.states = .init(.{ .disabled = is_disabled });
     box.clickable = true;
     box.focusable = true;
@@ -399,7 +452,7 @@ fn glyphLook(ui: *const Ui) style.Icon {
 /// with the glyph of what a click does.
 pub fn playButton(ui: *Ui, player: *Player) void {
     const plays = player.state == .playing;
-    const node = openButton(ui, ids.play, classes.play, if (plays) "Pause" else "Play", false);
+    const node = openButton(ui, ids.play, &.{classes.play}, if (plays) "Pause" else "Play", false);
     defer ui.close(node);
     ui.icon(if (plays) glyphs.pause else glyphs.play, glyphLook(ui));
     if (ui.wasClicked(node)) toggle(player);
@@ -623,7 +676,7 @@ fn writeClockWith(writer: *Io.Writer, seconds: f32, has_hours: bool) Io.Writer.E
 /// video with no sound.
 pub fn muteButton(ui: *Ui, player: *Player) void {
     const is_muted = player.isMuted();
-    const node = openButton(ui, ids.mute, classes.mute, if (is_muted) "Unmute" else "Mute", player.sound == null);
+    const node = openButton(ui, ids.mute, &.{classes.mute}, if (is_muted) "Unmute" else "Mute", player.sound == null);
     defer ui.close(node);
     ui.icon(if (is_muted) glyphs.muted else glyphs.sound, glyphLook(ui));
     if (ui.wasClicked(node)) player.setMuted(!is_muted);
@@ -644,6 +697,21 @@ pub fn volume(ui: *Ui, player: *Player, options: Options) void {
     if (result.changed) |level| setVolume(player, level);
 }
 
+/// Declares the button that asks the program for fullscreen:
+/// `.video-fullscreen`, with corners that point out, or in while the window
+/// is fullscreen, when it also has `:state(fullscreen)`. A click starts
+/// `Fullscreen`. It reads the window's state, so the body that declares it
+/// runs again when that changes.
+pub fn fullscreenButton(ui: *Ui, player: *Player) void {
+    const is_fullscreen = windowing.state(ui).fullscreen;
+    const node = openButton(ui, ids.fullscreen, if (is_fullscreen) &fullscreen_states else &.{classes.fullscreen}, if (is_fullscreen) "Leave fullscreen" else "Fullscreen", false);
+    defer ui.close(node);
+    ui.icon(if (is_fullscreen) glyphs.leave_fullscreen else glyphs.enter_fullscreen, glyphLook(ui));
+    if (ui.wasClicked(node)) ui.dispatchAction(Fullscreen{ .player = player });
+}
+
+const fullscreen_states = [_]Tape.Class{ classes.fullscreen, states.fullscreen };
+
 /// Declares the button that steps `player` through `options.rates`:
 /// `.video-speed`, which reads the rate, as `1.5×`.
 pub fn speedButton(ui: *Ui, player: *Player, options: Options) void {
@@ -654,7 +722,7 @@ pub fn speedButton(ui: *Ui, player: *Player, options: Options) void {
     var name_buffer: [40]u8 = undefined;
     var name: Io.Writer = .fixed(&name_buffer);
     name.print("Speed, {d} times", .{rate}) catch {};
-    const node = openButton(ui, ids.speed, classes.speed, name.buffered(), options.rates.len == 0);
+    const node = openButton(ui, ids.speed, &.{classes.speed}, name.buffered(), options.rates.len == 0);
     defer ui.close(node);
     ui.write(writer.buffered(), .{});
     if (!ui.wasClicked(node)) return;

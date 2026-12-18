@@ -487,6 +487,11 @@ pub fn setTitle(ui: *Ui, text: []const u8) void {
     };
 }
 
+/// Asks the compositor to show the window over the whole screen, or to
+/// take it out of fullscreen, once the event under way is over. The
+/// compositor answers through the window's state, which may not be what
+/// was asked, so a body reads `state` to know, and runs again when it
+/// changes. A later request in the same event replaces this one.
 pub fn setFullscreen(ui: *Ui, is_fullscreen: bool) void {
     ui.core.shell.asked.fullscreen = is_fullscreen;
 }

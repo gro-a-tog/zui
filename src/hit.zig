@@ -1657,3 +1657,115 @@ test "a slot that clips with rounded corners lets the pointer into its view only
     try testing.expectEqual(null, keyAt(core, 52, 2));
     try testing.expectEqual(null, keyAt(core, 88, 38));
 }
+
+/// A page that mounts a view whose top element, the frame, is positioned
+/// relative and makes no stacking context, as a video's message is. In the
+/// frame a view in a slot lays a bar, positioned absolute, over the
+/// frame's foot, and after the slot a corner, positioned absolute, holds a
+/// tool over the bar's end. With `is_raised` the tool is a plane, as the
+/// press motion of a sheet makes one, `corner_level` and `bar_level` are
+/// the z-index of the corner and of the bar, and with `is_faded` the bar
+/// has an opacity under one.
+const Covered = struct {
+    pub const Props = struct {
+        is_raised: bool,
+        is_faded: bool = false,
+        corner_level: ?i32 = null,
+        bar_level: ?i32 = null,
+    };
+
+    const corner_inset: style.Inset = .{ .right = .{ .fixed = 10 }, .bottom = .{ .fixed = 10 } };
+    const bar_inset: style.Inset = .{ .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 }, .bottom = .{ .fixed = 0 } };
+    const bar_color: geometry.Color = .rgb(0x204060);
+    const tool_color: geometry.Color = .rgb(0xc08020);
+    /// CSS's `perspective(180px) translateZ(0)`.
+    const raised = space.Mat4.perspective(180);
+
+    pub fn render(_: *Covered, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(page);
+        _ = ui.mount(Frame, .{ .props = props }, .{ .id = .named("message") });
+    }
+
+    const Frame = struct {
+        pub const Props = struct { props: Covered.Props };
+
+        pub fn render(_: *Frame, ui: *Ui, outer: Frame.Props) !void {
+            const props = outer.props;
+            const frame = ui.open(.{ .id = .named("frame"), .width = .{ .fixed = 200 }, .height = .{ .fixed = 100 }, .position = .relative });
+            defer ui.close(frame);
+            _ = ui.mount(Bar, .{ .props = props }, .{ .id = .named("player"), .width = .fill, .height = .fill });
+            const corner = ui.open(.{ .id = .named("corner"), .position = .absolute, .inset = &corner_inset, .z_index = props.corner_level });
+            defer ui.close(corner);
+            ui.close(ui.open(.{ .id = .named("tool"), .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = tool_color, .clickable = true, .transform = if (props.is_raised) raised else null }));
+        }
+    };
+
+    const Bar = struct {
+        pub const Props = struct { props: Covered.Props };
+
+        pub fn render(_: *Bar, ui: *Ui, outer: Bar.Props) !void {
+            const props = outer.props;
+            const cover = ui.open(.{ .width = .fill, .height = .fill });
+            defer ui.close(cover);
+            ui.close(ui.open(.{
+                .id = .named("bar"),
+                .position = .absolute,
+                .inset = &bar_inset,
+                .z_index = props.bar_level,
+                .height = .{ .fixed = 40 },
+                .background = bar_color,
+                .opacity = if (props.is_faded) 0.5 else 1,
+                .clickable = true,
+            }));
+        }
+    };
+};
+
+/// A window that the software renderer draws, so that a test reads what
+/// paint drew where it reads what the pointer hits.
+const DrawnWindow = Core.Window(struct {
+    pub const Platform = @import("testing/Platform.zig");
+    pub const Renderer = @import("software/Renderer.zig");
+    pub const Text = @import("testing/Text.zig");
+});
+
+/// The color the last frame of `window` drew at `x`, `y`.
+fn colorAt(window: *const DrawnWindow, x: usize, y: usize) geometry.Color {
+    const renderer = &window.renderer;
+    const bytes = renderer.pixels()[(y * renderer.size[0] + x) * 4 ..][0..4];
+    return .rgb((@as(u24, bytes[0]) << 16) | (@as(u24, bytes[1]) << 8) | bytes[2]);
+}
+
+test "a positioned element that a view declares after a slot takes the pointer over what the slot's view positions there, and paints over it, though it holds a plane" {
+    // CSS 2.2 Appendix E: the bar and the corner belong to the stacking
+    // context around the frame, which makes none, and paint by level, then
+    // in tree order, at step 8 for a level of zero and step 9 above it.
+    inline for (.{
+        .{ Covered.Props{ .is_raised = false }, true },
+        .{ Covered.Props{ .is_raised = true }, true },
+        .{ Covered.Props{ .is_raised = true, .is_faded = true }, true },
+        .{ Covered.Props{ .is_raised = true, .corner_level = 1 }, true },
+        .{ Covered.Props{ .is_raised = true, .bar_level = 2 }, false },
+    }) |case| {
+        const props = case[0];
+        const is_tool_on_top = case[1];
+        var window: DrawnWindow = try .init(testing.allocator, testing.io, Covered, props, .{ .size = .{ .w = 240, .h = 140 }, .background = .rgb(0xffffff) });
+        defer window.deinit();
+        try window.frame();
+        const core = &window.core;
+        // The frame is at 10, 10, 200 by 100. The bar covers its foot, from
+        // y = 70, and the tool stands from 180, 80 to 200, 100.
+        const frame = named(named(top, "message"), "frame");
+        const tool = named(named(frame, "corner"), "tool");
+        const bar = named(Tape.hashKey(named(frame, "player"), .none, 0), "bar");
+        try testing.expectEqual(if (is_tool_on_top) tool else bar, keyAt(core, 190, 90));
+        try testing.expectEqual(bar, keyAt(core, 100, 90));
+        if (!props.is_faded) {
+            try testing.expectEqual(if (is_tool_on_top) Covered.tool_color else Covered.bar_color, colorAt(&window, 190, 90));
+            try testing.expectEqual(Covered.bar_color, colorAt(&window, 100, 90));
+        } else {
+            try testing.expectEqual(Covered.tool_color, colorAt(&window, 190, 90));
+        }
+    }
+}

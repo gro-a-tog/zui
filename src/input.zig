@@ -333,6 +333,9 @@ pub const actions = struct {
     /// Copies what is selected and deletes it.
     pub const cut: Action = .named("zui.cut");
     pub const paste: Action = .named("zui.paste");
+    /// Pastes the text of the clipboard alone, whatever else it holds, as
+    /// Ctrl+Shift+V does in browsers and GNOME's text views.
+    pub const paste_text: Action = .named("zui.paste_text");
     /// Scrolls by a page the container around the focused element, or
     /// else the one under the pointer.
     pub const scroll_page_up: Action = .named("zui.scroll_page_up");
@@ -341,7 +344,7 @@ pub const actions = struct {
     /// zui's own actions as the list of a window's actions names them. An
     /// app that has actions of its own appends them:
     /// `actions.known ++ Known.list(.{ GoToLine, "doc.save" })`.
-    pub const known = Known.list(.{ "zui.dismiss", "zui.activate", "zui.focus_next", "zui.focus_prev", "zui.copy", "zui.cut", "zui.paste", "zui.scroll_page_up", "zui.scroll_page_down" });
+    pub const known = Known.list(.{ "zui.dismiss", "zui.activate", "zui.focus_next", "zui.focus_prev", "zui.copy", "zui.cut", "zui.paste", "zui.paste_text", "zui.scroll_page_up", "zui.scroll_page_down" });
 };
 
 /// An action as the list of a window's actions names it: what a command
