@@ -949,10 +949,14 @@ pub noinline fn retire(core: *Core, index: u32) void {
     for (store.states.keys(), store.states.values()) |key, *state| {
         if (state.went != null or state.view != index) continue;
         store.keepGone(state);
+        const at = tape.clipByKey(key) orelse continue;
+        // A scroll that stayed inside the rows declared ran no body, so the
+        // anchor still says where the last render stood: follow the clip,
+        // as `replaceRows` does, before keeping it.
+        state.followScroll(tape.clips.items[at].offset.y);
         // A list at its end comes back at its end, and one no paint placed
         // starts as a new one does.
         if (state.anchor.is_end or state.is_new) continue;
-        const at = tape.clipByKey(key) orelse continue;
         var rows: RowIterator = .init(tape, at);
         while (rows.next()) |row| {
             if (row.index != state.anchor.row) continue;
@@ -1524,6 +1528,49 @@ test "a measured list whose view goes and comes back under its key shows the row
     try rooms.settle();
     try testing.expectEqual(left, try topRow(rooms, &logs[0], 40));
     try testing.expectEqual(0, barsShown(rooms));
+}
+
+test "a measured list whose view goes after a scroll that ran no body comes back where that scroll left it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var logs: [2]Log.Data = .{ try .init(testing.allocator, 1000), try .init(testing.allocator, 1000) };
+    defer for (&logs) |*log| log.deinit(testing.allocator);
+    var shown: usize = 0;
+    var edit: Rooms.Edit = .{};
+    const rooms = try openRooms(&harness, &logs, &shown, &edit);
+    try rooms.scroll(log_target, .{ .y = 7005 });
+    // Two rows on, inside the rows declared: no body runs, so the anchor
+    // the last render took lags the offset.
+    const runs = logs[0].runs;
+    try rooms.scroll(log_target, .{ .y = 40 });
+    try testing.expectEqual(runs, logs[0].runs);
+    const left = try topRow(rooms, &logs[0], 40);
+
+    try show(rooms, &shown, 1);
+    try rooms.settle();
+    try show(rooms, &shown, 0);
+    try testing.expectEqual(left, try topRow(rooms, &logs[0], 40));
+}
+
+test "a measured list that follows its end and goes after a scroll up from it that ran no body comes back where that scroll left it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var logs: [2]Log.Data = .{ try .init(testing.allocator, 50), try .init(testing.allocator, 50) };
+    defer for (&logs) |*log| log.deinit(testing.allocator);
+    logs[0].follow = .end;
+    var shown: usize = 0;
+    var edit: Rooms.Edit = .{};
+    const rooms = try openRooms(&harness, &logs, &shown, &edit);
+    try testing.expectEqual(140, bottomOf(try rowRect(rooms, 49)));
+    const runs = logs[0].runs;
+    try rooms.scroll(log_target, .{ .y = -45 });
+    try testing.expectEqual(runs, logs[0].runs);
+    const left = try topRow(rooms, &logs[0], 40);
+
+    try show(rooms, &shown, 1);
+    try rooms.settle();
+    try show(rooms, &shown, 0);
+    try testing.expectEqual(left, try topRow(rooms, &logs[0], 40));
 }
 
 test "a measured list that went at its end comes back at its end with the rows that came while it was gone, and follows the rows that come after" {
