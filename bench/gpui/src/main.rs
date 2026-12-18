@@ -6,6 +6,7 @@ mod grid;
 mod notes;
 mod paragraph;
 mod pictures;
+mod seek;
 mod table;
 mod window;
 
@@ -25,6 +26,7 @@ const USAGE: &str = "usage: gpui-bench <small|large> <rebuild|one-cell|text|scro
                      \x20      gpui-bench paragraph <cold|warm|unchanged> <frames> <warmup>\n\
                      \x20      gpui-bench gradients <frames> <warmup>\n\
                      \x20      gpui-bench pictures <frames> <warmup> [<pictures> <side> <frames of each>]\n\
+                     \x20      gpui-bench seek <glide|step|transform|paused> <depth> <frames> <warmup>\n\
                      \x20      gpui-bench blocks <frames> <warmup>\n\
                      \x20      gpui-bench window <grid-small|grid-large|table>\n\
                      \x20      gpui-bench click\n\
@@ -639,6 +641,127 @@ fn run_pictures(shape: pictures::Shape, frames: usize, warmup: usize, cx: &mut A
     exit(0)
 }
 
+/// Times the seek scene of `scenes.md`: each frame sets the place of the
+/// frame in the player's view, notifies it, and draws, so that every view
+/// on the path renders again and the seek bar's fill takes the place's
+/// share of its track. The frames at which the place turns a second, which
+/// shape the new time, are counted apart, as zui's side counts them.
+fn run_seek(depth: usize, frames: usize, warmup: usize, cx: &mut App) {
+    let renders = Rc::new(std::cell::Cell::new(0));
+    let mut built = None;
+    let (window, _root) = open(cx, |cx| {
+        let (root, player) = seek::build(depth, renders.clone(), cx);
+        built = Some(player);
+        root
+    });
+    let player = built.unwrap();
+    cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap_or_else(|error| fail(format!("update_window: {error:#}")));
+    renders.set(0);
+
+    let mut between_ns = Vec::with_capacity(frames);
+    let mut turn_ns = Vec::new();
+    let mut clear_ns = Vec::with_capacity(frames);
+    let mut stats = SceneStats::default();
+    let share = std::cell::Cell::new(None);
+
+    for frame in 0..warmup + frames {
+        cx.update_window(window, |_, window, cx| {
+            player.update(cx, |view, cx| view.advance(frame + 1, cx));
+
+            let start = Instant::now();
+            let arena = window.draw(cx);
+            let drawn = Instant::now();
+            arena.clear(cx);
+            let cleared = Instant::now();
+
+            let rendered = renders.replace(0);
+            if rendered != depth + 1 {
+                fail(format!("frame {frame} rendered {rendered} views, not {}", depth + 1));
+            }
+            if frame < warmup {
+                return;
+            }
+            let is_turn = seek::place_at(frame + 1).floor() != seek::place_at(frame).floor();
+            if is_turn {
+                turn_ns.push((drawn - start).as_nanos() as u64);
+            } else {
+                between_ns.push((drawn - start).as_nanos() as u64);
+            }
+            clear_ns.push((cleared - drawn).as_nanos() as u64);
+            if frame + 1 == warmup + frames {
+                let expected = seek::place_at(frame + 1) / seek::SECONDS;
+                stats = scene_stats(window, |quads| {
+                    let shown = seek::bar_share(quads);
+                    share.set(shown);
+                    shown.is_some_and(|shown| (shown - expected).abs() <= 0.002)
+                });
+            }
+        })
+        .unwrap_or_else(|error| fail(format!("update_window: {error:#}")));
+    }
+
+    let place = player.read(cx).place();
+    if place != seek::place_at(warmup + frames) {
+        fail(format!("the player is at {place} s, not {}", seek::place_at(warmup + frames)));
+    }
+    if stats.colors_match == Some(false) {
+        fail(format!("the seek bar shows {:?} of its track, not {}", share.get(), place / seek::SECONDS));
+    }
+
+    between_ns.sort_unstable();
+    turn_ns.sort_unstable();
+    clear_ns.sort_unstable();
+    let turn_median = if turn_ns.is_empty() { None } else { Some(percentile(&turn_ns, 50)) };
+    println!(
+        "{{\"lib\":\"gpui\",\"scene\":\"seek\",\"size\":\"{}\",\"variant\":\"glide\",\"style\":\"-\",\"frames\":{},\"warmup\":{},\
+         \"median_ns\":{},\"p10_ns\":{},\"p90_ns\":{},\"min_ns\":{},\"max_ns\":{},\
+         \"elements\":{},\"views\":{},\"quads\":{},\"rows_rendered_per_frame\":{},\
+         \"turn_frames\":{},\"turn_median_ns\":{},\
+         \"place\":{},\"bar\":{},\"bar_matches\":{},\
+         \"arena_clear_median_ns\":{},\"scene_access\":\"{}\"}}",
+        depth,
+        frames,
+        warmup,
+        percentile(&between_ns, 50),
+        percentile(&between_ns, 10),
+        percentile(&between_ns, 90),
+        between_ns[0],
+        between_ns[between_ns.len() - 1],
+        depth * seek::LAYER_ELEMENTS + seek::PLAYER_ELEMENTS,
+        depth + 1,
+        json(stats.quads),
+        depth + 1,
+        turn_ns.len(),
+        json(turn_median),
+        place,
+        json(share.get()),
+        json(stats.colors_match),
+        percentile(&clear_ns, 50),
+        SCENE_ACCESS,
+    );
+    exit(0)
+}
+
+/// Reads `<glide|transform|paused> <depth> <frames> <warmup>`, the seek
+/// scene's arguments. Only `glide` has a gpui side: gpui moves no div by a
+/// transform and reads no sheet, and an app whose bar steps or whose video
+/// is paused draws no frame between two turns of a second, so the other
+/// three exit with the code of a variant that is not implemented.
+fn parse_seek(mut args: impl Iterator<Item = String>) -> Option<(String, usize, usize, usize)> {
+    let variant = args.next()?;
+    if !matches!(variant.as_str(), "glide" | "step" | "transform" | "paused") {
+        return None;
+    }
+    let depth = args.next()?.parse().ok().filter(|&depth| (1..=64).contains(&depth))?;
+    let frames = args.next()?.parse().ok().filter(|&frames| frames > 0)?;
+    let warmup = args.next()?.parse().ok()?;
+    if (warmup + frames) / seek::RATE >= seek::SECONDS as usize {
+        return None;
+    }
+    args.next().is_none().then_some((variant, depth, frames, warmup))
+}
+
 /// Times the blocks scene of `scenes.md`: each frame sets the width of the
 /// container, notifies the view, and draws, so that the view renders its
 /// thousand blocks again and Taffy lays them out as blocks in the new
@@ -800,6 +923,17 @@ fn main() {
             fail(USAGE)
         };
         gpui_platform::headless().run(move |cx| run_pictures(shape, frames, warmup, cx));
+        return;
+    }
+    if args.peek().map(String::as_str) == Some("seek") {
+        let Some((variant, depth, frames, warmup)) = parse_seek(args.skip(1)) else {
+            fail(USAGE)
+        };
+        if variant != "glide" {
+            eprintln!("gpui-bench: the {variant} variant of the seek scene is not implemented");
+            exit(3)
+        }
+        gpui_platform::headless().run(move |cx| run_seek(depth, frames, warmup, cx));
         return;
     }
     if args.peek().map(String::as_str) == Some("paragraph") {

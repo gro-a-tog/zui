@@ -135,6 +135,15 @@ while [ "$round" -lt "$rounds" ]; do
     for lib in $order; do
         run_one "$lib" pictures 300 30
     done
+    # The seek scene, whose player's bar glides, steps, scales or rests at
+    # the bottom of one view and of six.
+    for depth in 1 6; do
+        for variant in glide step transform paused; do
+            for lib in $order; do
+                run_one "$lib" seek "$variant" "$depth" 300 30
+            done
+        done
+    done
     # The blocks scene, whose thousand blocks are laid out again as the
     # width changes at every frame.
     for lib in $order; do

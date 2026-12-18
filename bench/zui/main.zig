@@ -24,6 +24,7 @@ const gradients = @import("gradients.zig");
 const grid = @import("grid.zig");
 const paragraph = @import("paragraph.zig");
 const pictures = @import("pictures.zig");
+const seek = @import("seek.zig");
 const sheet = @import("sheet.zig");
 const steady = @import("steady.zig");
 const table = @import("table.zig");
@@ -36,6 +37,7 @@ const usage = "usage: zui-bench <small|large> <rebuild|one-cell|text|scroll> <fr
     "       zui-bench boxes <frames> <warmup>\n" ++
     "       zui-bench blocks <frames> <warmup>\n" ++
     "       zui-bench pictures <frames> <warmup> [<pictures> <side> <frames of each>]\n" ++
+    "       zui-bench seek <glide|step|transform|paused> <depth> <frames> <warmup>\n" ++
     "       zui-bench check <baseline> [<new baseline> [all|gains]]\n" ++
     "       zui-bench count <scene>";
 
@@ -157,6 +159,15 @@ pub fn main(init: std.process.Init) !void {
             if (shape.pictures == 0 or shape.side == 0 or shape.frames < 2) fail("{s}", .{usage});
         }
         return pictures.run(gpa, io, shape, frames, warmup, counter);
+    }
+    if (argv.len > 1 and std.mem.eql(u8, argv[1], "seek")) {
+        if (argv.len != 6) fail("{s}", .{usage});
+        const variant = std.meta.stringToEnum(seek.Variant, argv[2]) orelse fail("{s}", .{usage});
+        const depth = std.fmt.parseInt(u32, argv[3], 10) catch fail("{s}", .{usage});
+        const frames = std.fmt.parseInt(usize, argv[4], 10) catch fail("{s}", .{usage});
+        const warmup = std.fmt.parseInt(usize, argv[5], 10) catch fail("{s}", .{usage});
+        if (frames == 0 or depth == 0 or depth > seek.max_depth) fail("{s}", .{usage});
+        return seek.run(gpa, io, variant, depth, frames, warmup, counter);
     }
     const args = Args.parse(argv[1..]) catch |err| switch (err) {
         error.Usage => fail("{s}", .{usage}),
@@ -285,10 +296,10 @@ fn measureGrid(gpa: std.mem.Allocator, io: Io, args: Args, meter: Samples.Meter)
 }
 
 /// The frames `check` times of each size of the grid, of the table, of the
-/// paragraph, of the gradients, of the boxes, of the pictures and of the
-/// blocks, after a tenth as many to warm up. The grid's are the ones
-/// `bench/run.sh` gives it.
-const check_frames: std.StaticStringMap(usize) = .initComptime(.{ .{ "small", 300 }, .{ "large", 100 }, .{ "table", 300 }, .{ "paragraph", 50 }, .{ "gradients", 300 }, .{ "boxes", 100 }, .{ "pictures", 300 }, .{ "blocks", 100 } });
+/// paragraph, of the gradients, of the boxes, of the pictures, of the
+/// seek bar and of the blocks, after a tenth as many to warm up. The
+/// grid's are the ones `bench/run.sh` gives it.
+const check_frames: std.StaticStringMap(usize) = .initComptime(.{ .{ "small", 300 }, .{ "large", 100 }, .{ "table", 300 }, .{ "paragraph", 50 }, .{ "gradients", 300 }, .{ "boxes", 100 }, .{ "pictures", 300 }, .{ "seek", 300 }, .{ "blocks", 100 } });
 
 /// What `check` writes as the new baseline: every count it measured, for a
 /// cost a commit means, or each scene's lower count, for a gain, so that a
@@ -310,7 +321,14 @@ const check_units: []const []const []const u8 = units: {
     units = units ++ .{&.{"table"}};
     for (.{ "cold", "warm", "unchanged" }) |variant| units = units ++ .{&.{ "paragraph", variant }};
     for (.{ "apply", "class", "hover" }) |variant| units = units ++ .{&.{ "sheet", variant }};
-    break :units units ++ .{ &.{"gradients"}, &.{"boxes"}, &.{"pictures"}, &.{"blocks"} };
+    units = units ++ .{ &.{"gradients"}, &.{"boxes"}, &.{"pictures"} };
+    // A bar that steps or rests costs a few hundred instructions a frame,
+    // which a tolerance of 0.1% cannot hold, so the check counts the two
+    // glides.
+    for (.{ "glide", "transform" }) |variant| {
+        for (seek.depths) |depth| units = units ++ .{&.{ "seek", variant, std.fmt.comptimePrint("{d}", .{depth}) }};
+    }
+    break :units units ++ .{&.{"blocks"}};
 };
 
 /// How many processes of `count` the check runs at once. A count of
@@ -374,6 +392,12 @@ fn count(gpa: std.mem.Allocator, io: Io, words: []const []const u8) !void {
         const frames = check_frames.get("pictures").?;
         const moved = try pictures.measure(gpa, io, .{}, frames, frames / 10, meter);
         try out.print("{d} pictures advance\n", .{moved.instructions.?.median});
+    } else if (std.mem.eql(u8, kind, "seek") and words.len == 3) {
+        const variant = std.meta.stringToEnum(seek.Variant, words[1]) orelse fail("{s}", .{usage});
+        const depth = std.fmt.parseInt(u32, words[2], 10) catch fail("{s}", .{usage});
+        const frames = check_frames.get("seek").?;
+        const measured = try seek.measure(gpa, io, variant, depth, frames, frames / 10, meter);
+        try out.print("{d} seek {t} {d}\n", .{ measured.between.instructions.?.median, variant, depth });
     } else if (std.mem.eql(u8, kind, "blocks") and words.len == 1) {
         const frames = check_frames.get("blocks").?;
         const placed = try blocks.measure(gpa, io, frames, frames / 10, meter);
@@ -522,6 +546,7 @@ test {
     _ = grid;
     _ = paragraph;
     _ = pictures;
+    _ = seek;
     _ = sheet;
     _ = steady;
     _ = table;

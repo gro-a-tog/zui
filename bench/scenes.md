@@ -288,6 +288,70 @@ most memory the process held, which is how
 `.audit/probes/animated-images/memory.sh` sets one sticker and one avatar
 on zui beside the same on gpui.
 
+## The seek scene
+
+A path of views whose innermost holds a playing video with zui's controls,
+where every frame moves the window's clock by a sixtieth of a second and
+the seek bar moves with the video, with no change to the app's state.
+
+| Element | Count | Layout | Paint |
+|---|---|---|---|
+| Layer | `depth` | Column. Fills the window, or the rest of the layer around it. Padding 8, gap 8. | `#111318`. |
+| Header | `depth` | Row at the top of each layer. Height 24. | `#1C1F26`. |
+| Player | 1 | 640 by 400 in the innermost layer: the picture over a row of controls. | The picture, and the controls after `examples/player.css`. |
+
+`depth` is the number of the app's views on the path, the root counted,
+and the player's controls are one view more. `run.sh` runs depths 1 and 6:
+a root that holds the player, and a path one deeper than a chat client's,
+whose player sits under five views. The video is 500 made-up pictures of
+640 by 360, one every 40 ms, so 20 seconds, and frame `f` shows it at
+`f / 60` seconds.
+
+zui's side is `bench/zui/seek.zig`. A sample is what the platform does at
+a frame: the clock moved, the window's timers and frame timers, and the
+frame. The time of the controls turns once a second, which lays out the
+path once, and a frame in which it turns or a body runs is a turn frame,
+counted apart from the samples and printed as `turn_*`. `second_ns` and
+`second_instructions` are what a second of playing costs, every measured
+frame summed over the seconds they span. The variant says how the bar
+moves:
+
+- `glide`: as the controls ship for a video shorter than ten minutes, by
+  the slider's animation of the fill's width, which lays out every view on
+  the path at every frame. The run fails when a sample lays out fewer
+  tapes than there are views on the path, or runs a body.
+- `step`: once a second, as the controls move the bar of a longer video
+  (`glide_under` of zero), which runs the bodies of the controls and of
+  the views around them at the turn and nothing between.
+- `transform`: by a transform from the sheet. The fill is hidden, and the
+  thumb, stretched over the track, grows by an animation of `scaleX()` over
+  the video's length while the player is playing. The bar steps under it
+  as in `step`, since a sheet cannot stop the fill's own animation of its
+  width, which lays out the path even under `display: none`.
+- `paused`: the video paused, which moves nothing and is the floor.
+
+Each run checks the place the bar shows after the last frame against the
+video's, within a frame and a pixel: the fill's width over the track's from
+the records, or the scale of the thumb's plane for `transform`.
+
+gpui has no video player and no style sheets. Its side,
+`bench/gpui/src/seek.rs`, builds the same nesting of views around a view
+that draws the player's box, an empty slot where the picture would be, and
+a row of controls like zui's, a square standing for each glyph. Each
+frame sets the place and notifies the player's view, as gradients.rs moves
+its radius. gpui renders a notified view's ancestors again, so every view
+on the path renders at every frame, and the run fails when one did not.
+It implements `glide` alone: a gpui app whose bar steps or rests draws no
+frame between turns, and gpui moves no div by a transform. Both sides
+check the share of the track the bar shows after the last frame, gpui
+from the scene's quads when it is built with `scene-stats`.
+
+`zig-out/bin/zui-bench seek <variant> <depth> <frames> <warmup>` and
+`bench/gpui/target/release/gpui-bench seek glide <depth> <frames> <warmup>`
+run it, `run.sh` runs both with 300 frames after 30, and
+`zig build bench-check` counts zui's. `.audit/probes/seek-cost/` holds what
+it found.
+
 ## The blocks scene
 
 A thousand blocks in block flow, laid out again at every frame because the
