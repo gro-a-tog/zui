@@ -24,8 +24,12 @@
         .{ .name = "sheet apply", .instructions_per_frame = 90357821 },
         .{ .name = "sheet class", .instructions_per_frame = 1537570 },
         .{ .name = "sheet hover", .instructions_per_frame = 10024 },
-        .{ .name = "gradients radius", .instructions_per_frame = 448322 },
+        .{ .name = "gradients radius", .instructions_per_frame = 450118 },
         .{ .name = "boxes resize", .instructions_per_frame = 1383989 },
         .{ .name = "pictures advance", .instructions_per_frame = 82918 },
+        .{ .name = "seek glide 1", .instructions_per_frame = 106334 },
+        .{ .name = "seek glide 6", .instructions_per_frame = 166579 },
+        .{ .name = "seek transform 1", .instructions_per_frame = 6511 },
+        .{ .name = "seek transform 6", .instructions_per_frame = 7159 },
     },
 }

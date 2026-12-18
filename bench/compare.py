@@ -13,7 +13,7 @@ against itself with a change on top that no commit holds.
 
 A scene is named as bench-check names it, such as "sheet hover", "grid
 small one-cell styled", "paragraph cold", "gradients radius", "boxes
-resize" or "pictures advance", and "table" for both kinds of the table's frames together. Quote
+resize", "pictures advance" or "seek glide 6", and "table" for both kinds of the table's frames together. Quote
 a name of more than one word.
 
 The count per frame is the difference between two runs of the same scene
@@ -60,6 +60,7 @@ FRAMES = {
     "gradients": (100, 30),
     "boxes": (50, 10),
     "pictures": (100, 30),
+    "seek": (100, 30),
 }
 
 # Parts of a function's name that differ from one build to the next: the
@@ -123,6 +124,8 @@ def arguments(scene, frames, warmup):
         return ["boxes", str(frames), str(warmup)]
     if kind == "pictures" and len(words) <= 2:
         return ["pictures", str(frames), str(warmup)]
+    if kind == "seek" and len(words) == 3:
+        return ["seek", words[1], words[2], str(frames), str(warmup)]
     raise SystemExit(f"compare.py: no scene is named {scene!r}")
 
 
