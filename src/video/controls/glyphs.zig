@@ -1,6 +1,7 @@
-//! The glyphs of the controls' buttons: play, pause, a speaker and a muted
-//! speaker, each a TinyVG document that `Ui.icon` draws in the text color
-//! of the button around it, so a sheet's `color` colors it.
+//! The glyphs of the controls' buttons: play, pause, a speaker, a muted
+//! speaker, and four corners that point out or in for fullscreen, each a
+//! TinyVG document that `Ui.icon` draws in the text color of the button
+//! around it, so a sheet's `color` colors it.
 //!
 //! The shapes are zui's own, drawn on a grid of 24 by 24 as the icons of
 //! `zui.icon.set` are, from polygons, rectangles and lines. The compiler
@@ -48,6 +49,32 @@ pub const muted: Icon = make(struct {
     }
 }.draw);
 
+/// Four corners at the edges of the grid, which point out: the window
+/// grows to the screen.
+pub const enter_fullscreen: Icon = make(struct {
+    fn draw(builder: anytype) !void {
+        try builder.writeFillRectangles(ink, &.{
+            tvg.rectangle(3, 3, 7, 2),   tvg.rectangle(3, 3, 2, 7),
+            tvg.rectangle(14, 3, 7, 2),  tvg.rectangle(19, 3, 2, 7),
+            tvg.rectangle(19, 14, 2, 7), tvg.rectangle(14, 19, 7, 2),
+            tvg.rectangle(3, 19, 7, 2),  tvg.rectangle(3, 14, 2, 7),
+        });
+    }
+}.draw);
+
+/// Four corners that point in, toward the middle: the screen goes back to
+/// the window.
+pub const leave_fullscreen: Icon = make(struct {
+    fn draw(builder: anytype) !void {
+        try builder.writeFillRectangles(ink, &.{
+            tvg.rectangle(8, 3, 2, 7),   tvg.rectangle(3, 8, 7, 2),
+            tvg.rectangle(14, 3, 2, 7),  tvg.rectangle(14, 8, 7, 2),
+            tvg.rectangle(14, 14, 2, 7), tvg.rectangle(14, 14, 7, 2),
+            tvg.rectangle(8, 14, 2, 7),  tvg.rectangle(3, 14, 7, 2),
+        });
+    }
+}.draw);
+
 const speaker = [_]tvg.Point{ at(3, 9), at(7, 9), at(12, 5), at(12, 19), at(7, 15), at(3, 15) };
 
 /// The one color of a glyph's table, which the record's color replaces.
@@ -78,7 +105,7 @@ fn make(comptime draw: anytype) Icon {
 
 test "each glyph is a TinyVG document that an icon reads, on the grid" {
     const gpa = std.testing.allocator;
-    for ([_]Icon{ play, pause, sound, muted }) |glyph| {
+    for ([_]Icon{ play, pause, sound, muted, enter_fullscreen, leave_fullscreen }) |glyph| {
         const read: Icon = try .init(gpa, glyph.tvg);
         try std.testing.expectEqual(grid, read.width);
         try std.testing.expectEqual(grid, read.height);
@@ -86,4 +113,5 @@ test "each glyph is a TinyVG document that an icon reads, on the grid" {
     }
     try std.testing.expect(play.id != pause.id);
     try std.testing.expect(sound.id != muted.id);
+    try std.testing.expect(enter_fullscreen.id != leave_fullscreen.id);
 }

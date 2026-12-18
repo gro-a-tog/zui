@@ -992,3 +992,116 @@ test "a tool in 3D that a view declares after the player takes a click over the 
     try testing.expectEqual(3, clicks);
     try testing.expectEqual(.playing, player.state);
 }
+
+/// What the page heard of the fullscreen part.
+const Heard = struct {
+    presses: u32 = 0,
+    player: ?*Player = null,
+};
+
+/// A page with a view beside a player whose parts are `parts`, which hears
+/// the fullscreen part as a program that shows the player over the window
+/// does.
+const Listening = struct {
+    pub const Props = struct {
+        player: *Player,
+        log: *Log,
+        heard: *Heard,
+        parts: []const controls.Part,
+    };
+
+    pub fn render(_: *Listening, ui: *Ui, props: Props) !void {
+        if (ui.mode == .render) props.log.stage += 1 else props.log.stage_events += 1;
+        if (ui.actionData(controls.Fullscreen)) |pressed| {
+            props.heard.presses += 1;
+            props.heard.player = pressed.player;
+        }
+        const page = ui.open(.{ .id = .named("page"), .width = .fill, .height = .fill });
+        defer ui.close(page);
+        _ = ui.mount(Beside, .{ .log = props.log }, .{ .id = .named("beside") });
+        ui.videoPlayer(props.player, .{ .id = .named("film"), .width = .fill, .height = .{ .fixed = 240 } }, .{ .parts = props.parts });
+    }
+};
+
+const fullscreen_part = part(controls.ids.fullscreen);
+
+test "a press of the fullscreen part and its key reach the program's view, which shows what fullscreen does, and no view beside it" {
+    const player = try tenSeconds();
+    defer player.destroy();
+    var log: Log = .{};
+    var heard: Heard = .{};
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const parts = [_]controls.Part{ .play, .seek, .time, .fullscreen };
+    const driver = try harness.openWindow(Listening, .{ .player = player, .log = &log, .heard = &heard, .parts = &parts }, .{ .size = window_size });
+    try driver.enableAccessibility();
+    const beside_runs = log.beside;
+
+    // The part stands last in the bar, after the time.
+    const time = try rectOf(driver, part(controls.ids.time));
+    const pressed = try rectOf(driver, fullscreen_part);
+    try testing.expect(pressed.x >= time.x + time.w);
+    _ = try driver.findAccessible(.{ .role = .button, .name = "Fullscreen" });
+    try driver.click(fullscreen_part);
+    try testing.expectEqual(1, heard.presses);
+    try testing.expectEqual(player, heard.player.?);
+    // It neither plays nor pauses, as a click on the picture would.
+    try testing.expectEqual(.paused, player.state);
+    // F, while the part or the player has the focus.
+    try driver.key("f");
+    try testing.expectEqual(2, heard.presses);
+    try driver.click(picture);
+    try driver.click(picture);
+    try driver.key("f");
+    try testing.expectEqual(3, heard.presses);
+    try testing.expectEqual(beside_runs, log.beside);
+
+    // The program asked the window, and the compositor made it fullscreen.
+    try driver.act(&.{.{ .state = .{ .fullscreen = true } }});
+    _ = try driver.findAccessible(.{ .role = .button, .name = "Leave fullscreen" });
+    try driver.click(fullscreen_part);
+    try testing.expectEqual(4, heard.presses);
+    try driver.act(&.{.{ .state = .{} }});
+    _ = try driver.findAccessible(.{ .role = .button, .name = "Fullscreen" });
+    try testing.expectEqual(beside_runs, log.beside);
+}
+
+test "a player whose program names no parts has no fullscreen part, and F asks for nothing" {
+    const player = try tenSeconds();
+    defer player.destroy();
+    var log: Log = .{};
+    var heard: Heard = .{};
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const driver = try harness.openWindow(Listening, .{ .player = player, .log = &log, .heard = &heard, .parts = &controls.all_parts }, .{ .size = window_size });
+    try testing.expectError(error.TargetNotFound, driver.find(fullscreen_part));
+    try driver.click(play);
+    try driver.key("f");
+    try testing.expectEqual(0, heard.presses);
+    // The window's state runs no body of the controls, which do not read it.
+    const stage_runs = log.stage;
+    try driver.act(&.{.{ .state = .{ .fullscreen = true } }});
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try testing.expectEqual(stage_runs, log.stage);
+}
+
+/// A sheet that colors the fullscreen part by its state.
+const fullscreen_sheet =
+    \\.video-fullscreen { width: 30px; height: 30px; background-color: #102030; }
+    \\.video-fullscreen:state(fullscreen) { background-color: #302010; }
+    \\
+;
+
+test "a sheet styles the fullscreen part by whether the window is fullscreen" {
+    const player = try tenSeconds();
+    defer player.destroy();
+    var log: Log = .{};
+    var heard: Heard = .{};
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const parts = [_]controls.Part{ .play, .fullscreen };
+    const driver = try harness.openWindow(Listening, .{ .player = player, .log = &log, .heard = &heard, .parts = &parts }, .{ .size = window_size, .sheet = fullscreen_sheet });
+    try testing.expectEqual(Color.rgb(0x102030), (try colorOf(driver, try rectOf(driver, fullscreen_part))).?);
+    try driver.act(&.{.{ .state = .{ .fullscreen = true } }});
+    try testing.expectEqual(Color.rgb(0x302010), (try colorOf(driver, try rectOf(driver, fullscreen_part))).?);
+}
