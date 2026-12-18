@@ -328,8 +328,10 @@ pub const MeasuredListOptions = measured_list.Options;
 /// the row's index, as one does whose rows have no `id`. A body whose rows
 /// moved otherwise tells the list with `replaceRows`, through the `List` it
 /// kept, which reaches a list that went as it reaches any; shows the row it
-/// wants with `scrollToRow`; or declares the list under another `id`, which
-/// starts a new list at its top or its end.
+/// wants with `scrollToRow`, or the offset it wants with `scrollTo` in the
+/// render that brings the list back, which wins over the place it kept; or
+/// declares the list under another `id`, which starts a new list at its top
+/// or its end.
 pub fn measuredList(ui: *Ui, id: Tape.Id, options: MeasuredListOptions) List {
     return measured_list.declare(ui, id, options);
 }

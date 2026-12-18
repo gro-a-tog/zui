@@ -898,9 +898,19 @@ pub fn revealRow(core: *Core, key: Tape.Key, row: usize, behavior: scroll.Behavi
 }
 
 /// Moves the measured list `key` so that the point `offset` of its content
-/// shows at its top, as a body's `Ui.scrollTo` asks while it renders.
+/// shows at its top, as a body's `Ui.scrollTo` asks while it renders. A
+/// list that came back and no paint has placed takes its anchor from the
+/// heights it kept, and the body's scroll wins over the place it kept.
 pub fn scrollTo(core: *Core, key: Tape.Key, offset: f32) void {
     const state = core.lists.states.getPtr(key) orelse return;
+    if (state.is_back) {
+        const tape = core.tapeOf(state.view);
+        const at = tape.clipByKey(key) orelse return;
+        const lead = if (tape.clips.items[at].list) |list| list.lead else 0;
+        state.anchor = state.heights.locate(offset - lead);
+        state.kept = null;
+        return;
+    }
     state.followScroll(offset);
 }
 
@@ -980,7 +990,7 @@ fn findKept(core: *Core, key: Tape.Key, state: *State) void {
     } else if (!state.anchor.is_end and count > kept.count) {
         const came = count - kept.count;
         state.heights.shift(came);
-        state.anchor.row += came;
+        state.anchor = .{ .row = kept.row + came, .within = kept.within };
         state.kept = .{ .key = kept.key, .row = kept.row + came, .within = kept.within, .count = count };
     } else {
         state.kept = null;
@@ -1005,7 +1015,7 @@ const RowIterator = struct {
 
     fn init(tape: *const Tape, at: u32) RowIterator {
         const clip = tape.clips.items[at];
-        const declared = if (clip.list) |list| list.rows else Tape.List.Rows{};
+        const declared: Tape.List.Rows = if (clip.list) |list| list.rows else .{};
         const nodes = tape.nodes.slice();
         const ends = nodes.items(.end);
         const n = clip.node;
@@ -1101,6 +1111,8 @@ const Log = struct {
         /// The list the body last declared, by which a body of another
         /// view tells it of rows it replaced.
         list: ?Ui.List = null,
+        /// Where the next render scrolls the list, as `Ui.scrollTo` does.
+        scroll_to: ?f32 = null,
         /// Times the log's body ran, to render and for events.
         runs: u32 = 0,
 
@@ -1158,6 +1170,8 @@ const Log = struct {
         });
         defer ui.close(list.node);
         state.list = list;
+        if (state.scroll_to) |y| ui.scrollTo(list.node, .{ .y = y });
+        state.scroll_to = null;
         if (is_clicked) switch (state.edit) {
             .none => {},
             .replace => |replace| {
@@ -1679,6 +1693,35 @@ test "a measured list whose rows all went while its view was gone shows its end 
         try testing.expectEqual(140, bottomOf(try rowRect(rooms, last)));
         try rooms.scroll(log_target, .{ .y = -1e6 });
     }
+}
+
+test "a body that scrolls a measured list in the render that brings it back shows where it scrolled, not the place the list kept" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var logs: [2]Log.Data = .{ try .init(testing.allocator, 1000), try .init(testing.allocator, 1000) };
+    defer for (&logs) |*log| log.deinit(testing.allocator);
+    var shown: usize = 0;
+    var edit: Rooms.Edit = .{};
+    const rooms = try openRooms(&harness, &logs, &shown, &edit);
+    try rooms.scroll(log_target, .{ .y = 7005 });
+
+    // To its end, as a chat that opens a room at its newest message asks.
+    try show(rooms, &shown, 1);
+    try rooms.settle();
+    logs[0].scroll_to = std.math.floatMax(f32);
+    try show(rooms, &shown, 0);
+    try testing.expectEqual(140, bottomOf(try rowRect(rooms, 999)));
+    try rooms.settle();
+    try testing.expectEqual(140, bottomOf(try rowRect(rooms, 999)));
+
+    // To a row's top: row 3 starts 20 + 30 + 10 down the content.
+    try show(rooms, &shown, 1);
+    try rooms.settle();
+    logs[0].scroll_to = 60;
+    try show(rooms, &shown, 0);
+    try testing.expectEqual(Placed{ .id = 3, .y = 40 }, try topRow(rooms, &logs[0], 40));
+    try rooms.settle();
+    try testing.expectEqual(Placed{ .id = 3, .y = 40 }, try topRow(rooms, &logs[0], 40));
 }
 
 test "a window keeps the places of the measured lists that went last, as many as `most_gone`" {
