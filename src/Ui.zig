@@ -307,9 +307,29 @@ pub const MeasuredListOptions = measured_list.Options;
 ///
 /// Rows that arrive or leave at the end need no word: the count says so.
 /// Rows replaced anywhere else are told with `replaceRows`, and
-/// `scrollToRow` brings a row whole into view. zui keeps the rows' heights
-/// and where the list is scrolled under `id`, as it keeps a scroll
-/// container's offset.
+/// `scrollToRow` brings a row whole into view.
+///
+/// zui keeps the rows' heights and where the list is scrolled under the
+/// list's key, which `id` makes in its view, and keeps them when the list
+/// goes: when its view goes, or when a render of its view leaves it out.
+/// The next list declared under that key shows the row that stood at its
+/// top where it stood, or its end when it was at its end, from its first
+/// frame, as gpui's list does from the `ListState` its view keeps. The
+/// window keeps the places of the `measured_list.most_gone` lists that went
+/// last, and each costs 16 bytes for each of its rows.
+///
+/// A list that went with its view finds its row again by the `id` the body
+/// gave the row's element, so that rows that came in front of it while it
+/// was gone, which no body could tell it of, move it with them: it looks
+/// among the rows it declares around the place it left, then where the row
+/// stands if every row that came while it was gone came in front of it. A
+/// list that finds the row in neither place shows its end, as one does
+/// whose rows all went. A list that a render of its view left out keeps
+/// the row's index, as one does whose rows have no `id`. A body whose rows
+/// moved otherwise tells the list with `replaceRows`, through the `List` it
+/// kept, which reaches a list that went as it reaches any; shows the row it
+/// wants with `scrollToRow`; or declares the list under another `id`, which
+/// starts a new list at its top or its end.
 pub fn measuredList(ui: *Ui, id: Tape.Id, options: MeasuredListOptions) List {
     return measured_list.declare(ui, id, options);
 }
