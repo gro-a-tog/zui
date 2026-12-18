@@ -149,8 +149,9 @@ pub fn open(ui: *Ui, trigger: Ui.Node, options: Options) ?Ui.Node {
     };
     switch (ui.mode) {
         .event => {
-            // A wait whose element the pointer left with no list that
-            // `follow` could tell it from ends here.
+            // The pointer may have left the element while the list of the
+            // elements under it said nothing (`isLost`), so the tooltip
+            // shows only over its element.
             if (ui.isDue(showId(key))) tip.phase = if (core.pointer.isOver(key) or isLost(core)) .shown else .idle;
             if (ui.isDue(hideId(key))) tip.phase = .idle;
         },

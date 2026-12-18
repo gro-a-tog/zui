@@ -873,8 +873,8 @@ pub fn refresh(core: *Core) Allocator.Error!void {
         // A drag that the system runs finds its target as each of its
         // events places the pointer.
         if (is_dragging) findDropTarget(core);
-        // So does a tooltip, which stops once its element is no longer
-        // under the pointer, as when a modal dialog covers it.
+        // A tooltip whose element is no longer under the pointer stops,
+        // as when a modal dialog covers it.
         try tooltip.refresh(core);
     }
 }
