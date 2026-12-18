@@ -499,9 +499,9 @@ fn runAs(
     const nodes = tape.nodes.slice();
     if (nodes.len == 0) return .{};
     const scratch: *Tape.LayoutScratch = if (flexible) tape.layout_scratch.? else undefined;
-    var has_block = false;
-    var has_table = false;
+    var displays: Displays = .empty;
     var has_share = false;
+    var has_contain = false;
     if (flexible) {
         const index = &scratch.flexbox_index;
         try index.resize(scratch.gpa, nodes.len);
@@ -509,10 +509,10 @@ fn runAs(
         var has_order = false;
         for (tape.rare_layouts.items, 0..) |flexbox, i| {
             index.items[flexbox.node] = @intCast(i);
-            has_block = has_block or flexbox.display != .flex;
-            has_table = has_table or flexbox.display.isTableKind();
+            displays.insert(flexbox.display);
             has_order = has_order or flexbox.order != 0;
             has_share = has_share or flexbox.has_padding_share;
+            has_contain = has_contain or flexbox.contain != .none;
         }
         scratch.is_ordered = has_order;
         scratch.has_padding_share = has_share;
@@ -548,11 +548,12 @@ fn runAs(
         .scratch = scratch,
         .tables = if (flexible) null else {},
         .has_padding_share = if (flexible) has_share else {},
+        .has_contain = if (flexible) has_contain else {},
         .corner_column = if (corners == .column) try context.corners() else {},
     };
-    if (flexible and has_table) pass.tables = try prepareTables(scratch, tape, pass.columns, space.scale);
+    if (flexible and !displays.intersectWith(table_displays).eql(.empty)) pass.tables = try prepareTables(scratch, tape, pass.columns, space.scale);
     if (gridded) try prepareGrids(scratch, tape.grids.items, pass.columns);
-    if (has_block) try prepareBlocks(scratch, tape.rare_layouts.items, pass.columns, nodes.items(.parent));
+    if (!displays.subsetOf(.initOne(.flex))) try prepareBlocks(scratch, tape.rare_layouts.items, pass.columns, nodes.items(.parent));
 
     var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, nodes.len, context });
     try pass.placeRoot(.horizontal, space.width, content, space.width);
@@ -564,6 +565,23 @@ fn runAs(
 
     return pass.rootSize(space.width);
 }
+
+/// The kinds of `display` that the records of a tape declare, which `runAs`
+/// gathers with one `or` for each record and then asks once what the tape
+/// has of blocks and of tables, where a test of each kind in each record
+/// cost about ten instructions a record.
+const Displays = std.EnumSet(style.Display);
+
+/// The kinds of `display` that make a tape lay out tables, as
+/// `style.Display.isTableKind` tells them.
+const table_displays: Displays = displays: {
+    var set: Displays = .empty;
+    for (@typeInfo(style.Display).@"enum".field_names) |name| {
+        const display = @field(style.Display, name);
+        if (display.isTableKind()) set.insert(display);
+    }
+    break :displays set;
+};
 
 /// The columns that layout touches.
 const Columns = struct {
@@ -1120,6 +1138,10 @@ fn Pass(
         /// Whether an element's padding has a share of its containing
         /// block's width, which the pass across resolves.
         has_padding_share: if (flexible) bool else void,
+        /// Whether an element's size is contained, so that the pass going
+        /// up asks each element whether its content counts. A tape with
+        /// none, which is most, asks no element.
+        has_contain: if (flexible) bool else void,
         /// Where each leaf's corner goes, by its node, in passes that
         /// write them into the context's column.
         corner_column: if (corners == .column) []LineCache.Corner else void = if (corners == .column) undefined else {},
@@ -1157,8 +1179,9 @@ fn Pass(
                     .slot, .text => try pass.leafContent(axis, i, context),
                 };
                 // A grid still places its items, and a leaf still sizes
-                // itself, inside an element whose size is contained.
-                const content = if (has_flexbox and columns.isContained(axis, i)) 0 else measured;
+                // itself, inside an element whose size is contained. Only a
+                // tape with such an element looks for one.
+                const content = if (has_flexbox and pass.has_contain and columns.isContained(axis, i)) 0 else measured;
                 const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
                 padded = content + padding;
                 const extent: f32 = switch (axis.sizing(layout)) {
@@ -4911,6 +4934,7 @@ fn leastOf(
     if (nodes.len == 0) return 0;
     const scratch: *Tape.LayoutScratch = if (flexible) tape.layout_scratch.? else undefined;
     var has_table = false;
+    var has_contain = false;
     if (flexible) {
         const index = &scratch.flexbox_index;
         try index.resize(scratch.gpa, nodes.len);
@@ -4918,6 +4942,7 @@ fn leastOf(
         for (tape.rare_layouts.items, 0..) |flexbox, i| {
             index.items[flexbox.node] = @intCast(i);
             has_table = has_table or flexbox.display.isTableKind();
+            has_contain = has_contain or flexbox.contain != .none;
         }
     }
     if (gridded) {
@@ -4944,6 +4969,7 @@ fn leastOf(
         .scratch = scratch,
         .tables = if (flexible) null else {},
         .has_padding_share = if (flexible) false else {},
+        .has_contain = if (flexible) has_contain else {},
     };
     if (flexible and has_table) pass.tables = try prepareTables(scratch, tape, pass.columns, space.scale);
     if (gridded) try prepareGrids(scratch, tape.grids.items, pass.columns);
@@ -5072,7 +5098,8 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, rare_layouts: []const Tape.RareLa
     for (rare_layouts) |flexbox| {
         has_float = has_float or flexbox.float != .none;
         const n = flexbox.node;
-        if (!columns.isBlock(n)) continue;
+        // An element with no children has none to mark, and asks no more.
+        if (columns.end[n] == n + 1 or !columns.isBlock(n)) continue;
         var c = n + 1;
         while (c < columns.end[n]) : (c = columns.end[c]) entries.items[c].is_in_flow = true;
     }
