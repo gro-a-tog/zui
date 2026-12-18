@@ -1872,7 +1872,11 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     } else {
         std.mem.sort(u32, scratch.order.items, @as([]const Stacked, scratch.stacked.items), lessStacked);
     }
-    if (scratch.hands and transforms.len != 0) keepAroundKept(scratch);
+    // The length comes from the tape and not from `transforms`. Keeping that
+    // slice alive past the sort made the loop that gathers the stacked
+    // elements cost a frame of 1,000 absolute boxes about 800 instructions
+    // more (bench/compare.py).
+    if (scratch.hands and tape.declaredTransforms().len != 0) keepAroundKept(scratch);
     // Where each stacking context's members start in the order, which
     // `Planner.context` reads where two binary searches of the order for
     // each context cost a frame of 1,000 absolute boxes about 176
