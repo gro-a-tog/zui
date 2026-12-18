@@ -139,13 +139,13 @@ pub fn copy(selections: *Selections, selection: input.Selection, content: Conten
     }
 }
 
-/// Asks for what is on `selection` for `window`, of the best kind among
-/// `accepted` that it has. A paste event of that kind follows, or one of
-/// empty text when the selection holds none of them.
-pub fn requestPaste(selections: *Selections, window: input.WindowId, selection: input.Selection, accepted: Contents) void {
+/// Asks for what is on `selection` for `window`, of the kind among
+/// `accepted` that it has and `order` takes. A paste event of that kind
+/// follows, or one of empty text when the selection holds none of them.
+pub fn requestPaste(selections: *Selections, window: input.WindowId, selection: input.Selection, accepted: Contents, order: zui.desktop.PasteOrder) void {
     switch (selection) {
-        .clipboard => selections.clipboard.requestPaste(window, accepted),
-        .primary => selections.primary.requestPaste(window, accepted),
+        .clipboard => selections.clipboard.requestPaste(window, accepted, order),
+        .primary => selections.primary.requestPaste(window, accepted, order),
     }
 }
 
@@ -255,13 +255,13 @@ fn Selection(comptime protocol: Protocol) type {
             selection.source = source;
         }
 
-        fn requestPaste(selection: *Self, window: input.WindowId, accepted: Contents) void {
+        fn requestPaste(selection: *Self, window: input.WindowId, accepted: Contents, order: zui.desktop.PasteOrder) void {
             const owner = selection.connection;
             const nothing: Transfers.Arrival = .{ .window = window, .purpose = .{ .paste = kind }, .text = "" };
             const offer = selection.current orelse return owner.arrive(nothing);
             var offered = offer.contents;
             if (offer.mime != null) offered.insert(.text);
-            const content = zui.desktop.bestContent(accepted, offered) orelse return owner.arrive(nothing);
+            const content = zui.desktop.bestContent(accepted, offered, order) orelse return owner.arrive(nothing);
             const purpose: Transfers.Purpose = if (content == .text)
                 .{ .paste = kind }
             else
@@ -545,17 +545,23 @@ test "a picture pastes back as its bytes and its kind, to a paste that takes pic
     try window.copyContent(.clipboard, .png, picture);
     try display_test.roundtrip(&platform);
 
-    window.requestPasteOf(.clipboard, .full);
+    window.requestPasteOf(.clipboard, .full, .best);
     const pasted = try display_test.expectEvent(&platform, window, .paste);
     try testing.expectEqual(.png, pasted.content);
     try testing.expectEqualSlices(u8, picture, pasted.text);
+    // A paste that takes text first takes the picture of a selection that
+    // holds no text, as Ctrl+Shift+V does.
+    window.requestPasteOf(.clipboard, .full, .text_first);
+    const first = try display_test.expectEvent(&platform, window, .paste);
+    try testing.expectEqual(.png, first.content);
+    try testing.expectEqualSlices(u8, picture, first.text);
 
     // A paste of text finds none, and one of another format finds none.
     window.requestPaste(.clipboard);
     const text = try display_test.expectEvent(&platform, window, .paste);
     try testing.expectEqual(.text, text.content);
     try testing.expectEqualStrings("", text.text);
-    window.requestPasteOf(.clipboard, .initMany(&.{ .jpeg, .files }));
+    window.requestPasteOf(.clipboard, .initMany(&.{ .jpeg, .files }), .best);
     const other = try display_test.expectEvent(&platform, window, .paste);
     try testing.expectEqualStrings("", other.text);
     try testing.expectEqual(0, platform.connection.transfers.pipes.items.len);
@@ -570,13 +576,18 @@ test "a paste that takes pictures takes text where the selection holds only text
 
     try window.copy(.clipboard, "only words");
     try display_test.roundtrip(&platform);
-    window.requestPasteOf(.clipboard, .full);
+    window.requestPasteOf(.clipboard, .full, .best);
     const pasted = try display_test.expectEvent(&platform, window, .paste);
     try testing.expectEqual(.text, pasted.content);
     try testing.expectEqualStrings("only words", pasted.text);
 
+    window.requestPasteOf(.clipboard, .full, .text_first);
+    const first = try display_test.expectEvent(&platform, window, .paste);
+    try testing.expectEqual(.text, first.content);
+    try testing.expectEqualStrings("only words", first.text);
+
     // A paste that takes no text gets none of it.
-    window.requestPasteOf(.clipboard, zui.desktop.pictures);
+    window.requestPasteOf(.clipboard, zui.desktop.pictures, .best);
     const nothing = try display_test.expectEvent(&platform, window, .paste);
     try testing.expectEqualStrings("", nothing.text);
 }
@@ -592,7 +603,7 @@ test "files paste as their paths, from a list of URIs" {
     try window.copyContent(.clipboard, .files, paths);
     try testing.expectEqualStrings("file:///tmp/a%20b.png\r\nfile:///tmp/caf%C3%A9\r\n", platform.connection.selections.clipboard.text.items);
     try display_test.roundtrip(&platform);
-    window.requestPasteOf(.clipboard, .full);
+    window.requestPasteOf(.clipboard, .full, .best);
     const pasted = try display_test.expectEvent(&platform, window, .paste);
     try testing.expectEqual(.files, pasted.content);
     try testing.expectEqualStrings(paths, pasted.text);

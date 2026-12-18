@@ -28,8 +28,8 @@
 //!
 //! Copy, cut and paste go through the clipboard, with `Ui.copy` and
 //! `Ui.requestPaste`, and a paste arrives later, as `Ui.pastedText`.
-//! Ctrl+Shift+V pastes the clipboard's text alone, whatever `pastes`
-//! accepts, as browsers and GNOME's text views do. A
+//! Ctrl+Shift+V pastes the clipboard's text alone where it holds text, and
+//! else what Ctrl+V would, so a picture copied with no text still pastes. A
 //! selection that a click, a drag or a key settles goes on the primary
 //! selection too, and a click of the middle button pastes that at the
 //! pointer, while the field has the focus. Pasted text, and text an input
@@ -1409,8 +1409,8 @@ fn run(ui: *Ui, model: *Model, options: Options, action: input.Action, lines: Li
             ui.copy(.clipboard, selected);
             if (action == input.actions.cut) return .{ .changed = model.delete(list, .forward) };
         },
-        input.actions.paste => ui.requestPasteOf(.clipboard, options.pastes),
-        input.actions.paste_text => ui.requestPaste(.clipboard),
+        input.actions.paste => ui.requestPasteOf(.clipboard, options.pastes, .best),
+        input.actions.paste_text => ui.requestPasteOf(.clipboard, options.pastes, .text_first),
         else => {},
     }
     return .{};
@@ -4330,12 +4330,13 @@ test "a paste brings an area that takes them a picture or files in its result, a
 }
 
 /// Answers the paste that the window last asked for, as a platform whose
-/// clipboard holds a picture and text answers it: with the best kind of
-/// what the paste accepts, by `desktop.bestContent`.
-fn pasteFromClipboard(window: *Harness.Driver, picture: []const u8, words: []const u8) !void {
-    const accepted = window.window.core.text_input.accepted.get(.clipboard);
-    const offered: desktop.Contents = .init(.{ .png = true, .text = true });
-    const content = desktop.bestContent(accepted, offered).?;
+/// clipboard holds `offered`, a picture or text or both, answers it: with
+/// the kind of what the paste accepts that its order takes, by
+/// `desktop.bestContent`, or with empty text where it takes none.
+fn pasteFromClipboard(window: *Harness.Driver, offered: desktop.Contents, picture: []const u8, words: []const u8) !void {
+    const asked = &window.window.core.text_input;
+    const content = desktop.bestContent(asked.accepted.get(.clipboard), offered, asked.orders.get(.clipboard)) orelse
+        return window.act(&.{.{ .paste = .{ .selection = .clipboard, .text = "" } }});
     try window.act(&.{.{ .paste = .{ .selection = .clipboard, .text = if (content == .text) words else picture, .content = content } }});
 }
 
@@ -4348,14 +4349,16 @@ test "Ctrl+Shift+V pastes the clipboard's text alone into a field that takes pic
     try window.click(message);
     try window.typeText("look");
 
+    const both: desktop.Contents = .init(.{ .png = true, .text = true });
     try window.key("ctrl+shift+v");
-    try testing.expect(window.window.core.text_input.accepted.get(.clipboard).eql(.initOne(.text)));
-    try pasteFromClipboard(window, "\x89PNG\x00\xff", " here");
+    try testing.expectEqual(.text_first, window.window.core.text_input.orders.get(.clipboard));
+    try pasteFromClipboard(window, both, "\x89PNG\x00\xff", " here");
     try testing.expectEqualStrings("look here", log.text.items);
     try testing.expectEqual(null, log.picture_format);
 
     try window.key("ctrl+v");
-    try pasteFromClipboard(window, "\x89PNG\x00\xff", " here");
+    try testing.expectEqual(.best, window.window.core.text_input.orders.get(.clipboard));
+    try pasteFromClipboard(window, both, "\x89PNG\x00\xff", " here");
     try testing.expectEqual(.png, log.picture_format.?);
     try testing.expectEqualSlices(u8, "\x89PNG\x00\xff", log.picture.items);
     try testing.expectEqualStrings("look here", log.text.items);
@@ -4369,8 +4372,24 @@ test "Ctrl+Shift+V pastes text into a field of one line, as Ctrl+V does" {
     const window = try openForm(&harness, &log);
     try window.click(name_field);
     try window.key("ctrl+shift+v");
-    try pasteFromClipboard(window, "\x89PNG", "Ada");
+    try pasteFromClipboard(window, .init(.{ .png = true, .text = true }), "\x89PNG", "Ada");
     try testing.expectEqualStrings("Ada", log.text.items);
+}
+
+test "Ctrl+Shift+V pastes the picture of a clipboard that holds no text into a field that takes pictures" {
+    var log: Log = .{ .gpa = testing.allocator, .pastes = .full };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try openChat(&harness, &log);
+    try window.click(message);
+    try window.typeText("look");
+
+    try window.key("ctrl+shift+v");
+    try pasteFromClipboard(window, .initOne(.png), "\x89PNG\x00\xff", "");
+    try testing.expectEqual(.png, log.picture_format);
+    try testing.expectEqualSlices(u8, "\x89PNG\x00\xff", log.picture.items);
+    try testing.expectEqualStrings("look", log.text.items);
 }
 
 test "an area that takes text alone asks a paste for text alone" {

@@ -19,8 +19,9 @@
 //!
 //! Under the message a text area takes text and pictures from the
 //! clipboard. Ctrl+V pastes the best of what the clipboard holds, a
-//! picture where it holds one, and Ctrl+Shift+V pastes its text alone.
-//! The line under the area gives the length of the last picture pasted.
+//! picture where it holds one, and Ctrl+Shift+V pastes its text alone
+//! where it holds text, and else its picture. The line under the area
+//! counts the pictures pasted and gives the length of the last.
 //!
 //! A build with `-Dvideo` plays `examples/video/hd.mp4`, so run it from
 //! the repository's root. A build with no `-Dvideo` has no FFmpeg and
@@ -106,8 +107,10 @@ const Watch = struct {
     was_window_full: bool = false,
     text: std.ArrayList(u8) = .empty,
     field: zui.edit.Field = .{},
+    /// How many pictures pastes brought.
+    pictures: u32 = 0,
     /// The length of the last picture a paste brought.
-    picture_length: ?usize = null,
+    picture_length: usize = 0,
 
     fn deinit(watch: *Watch, gpa: Allocator) void {
         watch.text.deinit(gpa);
@@ -150,9 +153,12 @@ const Screen = struct {
             .width = .{ .fixed = 480 },
             .pastes = .initMany(&.{ .text, .png }),
         });
-        if (area.picture) |picture| watch.picture_length = picture.bytes.len;
-        if (watch.picture_length) |length| {
-            ui.print("Pasted a picture of {d} bytes", .{length}, .{});
+        if (area.picture) |picture| {
+            watch.pictures += 1;
+            watch.picture_length = picture.bytes.len;
+        }
+        if (watch.pictures != 0) {
+            ui.print("Pictures pasted: {d}, the last of {d} bytes", .{ watch.pictures, watch.picture_length }, .{});
         } else {
             ui.write("No picture pasted", .{});
         }

@@ -464,13 +464,15 @@ pub fn copyPicture(ui: *Ui, selection: input.Selection, picture: desktop.Picture
 }
 
 /// Asks the platform for what is on `selection`, for the focused element,
-/// as `requestPaste` does for text: of the kinds in `accepted`, the paste
-/// brings the first that the selection has, in the order of
-/// `desktop.paste_order`. Text arrives as `pastedText`, a picture as
-/// `pastedPicture`, and files as `pastedFiles`.
-pub fn requestPasteOf(ui: *Ui, selection: input.Selection, accepted: desktop.Contents) void {
+/// as `requestPaste` does for text: of the kinds in `accepted` that the
+/// selection has, the paste brings the one `order` takes, which for
+/// `.best` is the first in `desktop.paste_order`, as Ctrl+V pastes, and for
+/// `.text_first` is text where the selection has text, as Ctrl+Shift+V
+/// pastes. Text arrives as `pastedText`, a picture as `pastedPicture`, and
+/// files as `pastedFiles`.
+pub fn requestPasteOf(ui: *Ui, selection: input.Selection, accepted: desktop.Contents, order: desktop.PasteOrder) void {
     if (ui.mode != .event or ui.err != null) return;
-    TextInput.requestPasteOf(ui.core, selection, accepted);
+    TextInput.requestPasteOf(ui.core, selection, accepted, order);
 }
 
 /// The picture that a paste brought `node`, which asked for one with

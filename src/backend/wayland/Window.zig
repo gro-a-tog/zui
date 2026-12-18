@@ -392,7 +392,7 @@ pub fn copy(window: *Window, selection: input.Selection, text: []const u8) Alloc
 /// once the other client has written all of it, with empty text when the
 /// selection holds none or the compositor lacks it.
 pub fn requestPaste(window: *Window, selection: input.Selection) void {
-    window.requestPasteOf(selection, .initOne(.text));
+    window.requestPasteOf(selection, .initOne(.text), .best);
 }
 
 /// Puts a copy of `bytes`, a picture or files as `content` says, on
@@ -402,12 +402,12 @@ pub fn copyContent(window: *Window, selection: input.Selection, content: zui.des
     try connection.selections.copy(selection, content, bytes, connection.seat.serial);
 }
 
-/// Asks for what is on `selection`, of the best kind among `accepted` that
-/// it has, as `zui.desktop.bestContent` chooses. A `paste` event of that
-/// kind follows, or one of empty text when the selection holds none of
-/// them.
-pub fn requestPasteOf(window: *Window, selection: input.Selection, accepted: zui.desktop.Contents) void {
-    window.connection.selections.requestPaste(window.number, selection, accepted);
+/// Asks for what is on `selection`, of the kind among `accepted` that it
+/// has and `order` takes, as `zui.desktop.bestContent` chooses. A `paste`
+/// event of that kind follows, or one of empty text when the selection
+/// holds none of them.
+pub fn requestPasteOf(window: *Window, selection: input.Selection, accepted: zui.desktop.Contents, order: zui.desktop.PasteOrder) void {
+    window.connection.selections.requestPaste(window.number, selection, accepted, order);
 }
 
 /// Hands the compositor a drag of `bytes`, files or text as `offer` says,
