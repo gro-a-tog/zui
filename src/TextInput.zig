@@ -407,6 +407,7 @@ fn field(ui: *Ui, log: *Log, id: Tape.Id, takes_text: bool) void {
             if (log.picture) |picture| ui.copyPicture(.clipboard, picture) else ui.copy(.clipboard, log.selected);
         }
         if (ui.wasAction(input.actions.paste)) ui.requestPasteOf(.clipboard, log.accepts);
+        if (ui.wasAction(input.actions.paste_text)) ui.requestPaste(.clipboard);
     }
     if (ui.pastedPicture(node)) |picture| {
         log.pastes += 1;

@@ -27,7 +27,9 @@
 //! end that moves in view. The pointer shows an I-beam over the field.
 //!
 //! Copy, cut and paste go through the clipboard, with `Ui.copy` and
-//! `Ui.requestPaste`, and a paste arrives later, as `Ui.pastedText`. A
+//! `Ui.requestPaste`, and a paste arrives later, as `Ui.pastedText`.
+//! Ctrl+Shift+V pastes the clipboard's text alone, whatever `pastes`
+//! accepts, as browsers and GNOME's text views do. A
 //! selection that a click, a drag or a key settles goes on the primary
 //! selection too, and a click of the middle button pastes that at the
 //! pointer, while the field has the focus. Pasted text, and text an input
@@ -255,10 +257,11 @@ fn editingKeys(comptime where: []const u8) [editing_key_count]input.Binding {
         .{ "ctrl+x", input.actions.cut, where },
         .{ "shift+insert", input.actions.paste, where },
         .{ "ctrl+v", input.actions.paste, where },
+        .{ "ctrl+shift+v", input.actions.paste_text, where },
     });
 }
 
-const editing_key_count = 28;
+const editing_key_count = 29;
 
 /// How a field looks. The defaults suit a light page.
 ///
@@ -1407,6 +1410,7 @@ fn run(ui: *Ui, model: *Model, options: Options, action: input.Action, lines: Li
             if (action == input.actions.cut) return .{ .changed = model.delete(list, .forward) };
         },
         input.actions.paste => ui.requestPasteOf(.clipboard, options.pastes),
+        input.actions.paste_text => ui.requestPaste(.clipboard),
         else => {},
     }
     return .{};
@@ -4323,6 +4327,50 @@ test "a paste brings an area that takes them a picture or files in its result, a
         .{ .pointer_button = .{ .position = .{ .x = 30, .y = 20 }, .button = .middle, .pressed = false } },
     });
     try testing.expect(asked.accepted.get(.primary).eql(.initOne(.text)));
+}
+
+/// Answers the paste that the window last asked for, as a platform whose
+/// clipboard holds a picture and text answers it: with the best kind of
+/// what the paste accepts, by `desktop.bestContent`.
+fn pasteFromClipboard(window: *Harness.Driver, picture: []const u8, words: []const u8) !void {
+    const accepted = window.window.core.text_input.accepted.get(.clipboard);
+    const offered: desktop.Contents = .init(.{ .png = true, .text = true });
+    const content = desktop.bestContent(accepted, offered).?;
+    try window.act(&.{.{ .paste = .{ .selection = .clipboard, .text = if (content == .text) words else picture, .content = content } }});
+}
+
+test "Ctrl+Shift+V pastes the clipboard's text alone into a field that takes pictures, and Ctrl+V the picture" {
+    var log: Log = .{ .gpa = testing.allocator, .pastes = .full };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try openChat(&harness, &log);
+    try window.click(message);
+    try window.typeText("look");
+
+    try window.key("ctrl+shift+v");
+    try testing.expect(window.window.core.text_input.accepted.get(.clipboard).eql(.initOne(.text)));
+    try pasteFromClipboard(window, "\x89PNG\x00\xff", " here");
+    try testing.expectEqualStrings("look here", log.text.items);
+    try testing.expectEqual(null, log.picture_format);
+
+    try window.key("ctrl+v");
+    try pasteFromClipboard(window, "\x89PNG\x00\xff", " here");
+    try testing.expectEqual(.png, log.picture_format.?);
+    try testing.expectEqualSlices(u8, "\x89PNG\x00\xff", log.picture.items);
+    try testing.expectEqualStrings("look here", log.text.items);
+}
+
+test "Ctrl+Shift+V pastes text into a field of one line, as Ctrl+V does" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    try window.click(name_field);
+    try window.key("ctrl+shift+v");
+    try pasteFromClipboard(window, "\x89PNG", "Ada");
+    try testing.expectEqualStrings("Ada", log.text.items);
 }
 
 test "an area that takes text alone asks a paste for text alone" {
