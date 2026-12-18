@@ -287,3 +287,45 @@ give the window other pictures, and each line prints `peak_rss_kb`, the
 most memory the process held, which is how
 `.audit/probes/animated-images/memory.sh` sets one sticker and one avatar
 on zui beside the same on gpui.
+
+## The blocks scene
+
+A thousand blocks in block flow, laid out again at every frame because the
+width they lay out in changes, with no change to the app's state.
+
+| Element | Count | Layout | Paint |
+|---|---|---|---|
+| Container | 1 | A block, 800 wide in an even frame and 801 in an odd one. Its height is its content. | Nothing. |
+| Block | 1000 | A block 20 high, with a top margin of 10 and a bottom margin of 6, which collapse between siblings. Every third, from the third on, is half as wide as the container and centered by `auto` margins, and the others fill it. | Nothing. |
+
+A block stands 30 below the one before it, since the margins between two
+blocks collapse into the larger, 10. A half block of an odd width puts its
+edges on whole pixels, so at 801 it is 401 wide and starts at 200. The
+page is the one `.audit/probes/layout-block/cost.zig` lays out, and
+`.audit/probes/block-cost-history/` traces what a layout of it cost from
+2026-12-01 on: no scene laid out block flow until this one, and the cost
+rose by 57% with no check to see it.
+
+zui's side is `bench/zui/blocks.zig`. The container is the view's root, in
+a window whose width the sample sets to the frame's before it draws the
+frame. A sample is the new width and the frame: layout, paint and compose,
+and no body, which the run fails on, as it fails on a frame that laid
+nothing out. After the last frame it checks that every block stands where
+the table says, and prints `places_match`.
+
+gpui's headless window keeps the size it opened with, so its side,
+`bench/gpui/src/blocks.rs`, keeps the container's width in the view, and
+each frame sets the next width and notifies the view, which renders the
+thousand blocks again, as gpui renders a window's views again when it
+resizes. Each element is a `div` that `Styled::block` makes a block, so
+Taffy lays them out with collapsing margins, as
+`.audit/probes/layout-block/taffy/` drives Taffy alone. gpui's sample holds
+the render of the view, Taffy's layout and the paint. One more frame after
+the measured ones, in the last one's width, keeps where the blocks went
+with `on_children_prepainted`, so that the measured frames carry no
+listener, and gpui prints `places_match` from it too.
+
+`zig-out/bin/zui-bench blocks <frames> <warmup>` and
+`bench/gpui/target/release/gpui-bench blocks <frames> <warmup>` run it,
+`run.sh` runs both with 300 frames after 30, and `zig build bench-check`
+counts zui's as `blocks resize`.

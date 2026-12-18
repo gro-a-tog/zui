@@ -18,6 +18,7 @@ const zui = @import("zui");
 const Baseline = @import("Baseline.zig");
 const Counter = @import("Counter.zig");
 const Samples = @import("Samples.zig");
+const blocks = @import("blocks.zig");
 const boxes = @import("boxes.zig");
 const gradients = @import("gradients.zig");
 const grid = @import("grid.zig");
@@ -33,6 +34,7 @@ const usage = "usage: zui-bench <small|large> <rebuild|one-cell|text|scroll> <fr
     "       zui-bench sheet <apply|class|hover> <frames> <warmup>\n" ++
     "       zui-bench gradients <frames> <warmup>\n" ++
     "       zui-bench boxes <frames> <warmup>\n" ++
+    "       zui-bench blocks <frames> <warmup>\n" ++
     "       zui-bench pictures <frames> <warmup> [<pictures> <side> <frames of each>]\n" ++
     "       zui-bench check <baseline> [<new baseline> [all|gains]]\n" ++
     "       zui-bench count <scene>";
@@ -134,6 +136,13 @@ pub fn main(init: std.process.Init) !void {
         const warmup = std.fmt.parseInt(usize, argv[3], 10) catch fail("{s}", .{usage});
         if (frames == 0) fail("{s}", .{usage});
         return boxes.run(gpa, io, frames, warmup, counter);
+    }
+    if (argv.len > 1 and std.mem.eql(u8, argv[1], "blocks")) {
+        if (argv.len != 4) fail("{s}", .{usage});
+        const frames = std.fmt.parseInt(usize, argv[2], 10) catch fail("{s}", .{usage});
+        const warmup = std.fmt.parseInt(usize, argv[3], 10) catch fail("{s}", .{usage});
+        if (frames == 0) fail("{s}", .{usage});
+        return blocks.run(gpa, io, frames, warmup, counter);
     }
     if (argv.len > 1 and std.mem.eql(u8, argv[1], "pictures")) {
         if (argv.len != 4 and argv.len != 7) fail("{s}", .{usage});
@@ -276,10 +285,10 @@ fn measureGrid(gpa: std.mem.Allocator, io: Io, args: Args, meter: Samples.Meter)
 }
 
 /// The frames `check` times of each size of the grid, of the table, of the
-/// paragraph, of the gradients, of the boxes and of the pictures, after a
-/// tenth as many to
-/// warm up. The grid's are the ones `bench/run.sh` gives it.
-const check_frames: std.StaticStringMap(usize) = .initComptime(.{ .{ "small", 300 }, .{ "large", 100 }, .{ "table", 300 }, .{ "paragraph", 50 }, .{ "gradients", 300 }, .{ "boxes", 100 }, .{ "pictures", 300 } });
+/// paragraph, of the gradients, of the boxes, of the pictures and of the
+/// blocks, after a tenth as many to warm up. The grid's are the ones
+/// `bench/run.sh` gives it.
+const check_frames: std.StaticStringMap(usize) = .initComptime(.{ .{ "small", 300 }, .{ "large", 100 }, .{ "table", 300 }, .{ "paragraph", 50 }, .{ "gradients", 300 }, .{ "boxes", 100 }, .{ "pictures", 300 }, .{ "blocks", 100 } });
 
 /// What `check` writes as the new baseline: every count it measured, for a
 /// cost a commit means, or each scene's lower count, for a gain, so that a
@@ -301,7 +310,7 @@ const check_units: []const []const []const u8 = units: {
     units = units ++ .{&.{"table"}};
     for (.{ "cold", "warm", "unchanged" }) |variant| units = units ++ .{&.{ "paragraph", variant }};
     for (.{ "apply", "class", "hover" }) |variant| units = units ++ .{&.{ "sheet", variant }};
-    break :units units ++ .{ &.{"gradients"}, &.{"boxes"}, &.{"pictures"} };
+    break :units units ++ .{ &.{"gradients"}, &.{"boxes"}, &.{"pictures"}, &.{"blocks"} };
 };
 
 /// How many processes of `count` the check runs at once. A count of
@@ -365,6 +374,10 @@ fn count(gpa: std.mem.Allocator, io: Io, words: []const []const u8) !void {
         const frames = check_frames.get("pictures").?;
         const moved = try pictures.measure(gpa, io, .{}, frames, frames / 10, meter);
         try out.print("{d} pictures advance\n", .{moved.instructions.?.median});
+    } else if (std.mem.eql(u8, kind, "blocks") and words.len == 1) {
+        const frames = check_frames.get("blocks").?;
+        const placed = try blocks.measure(gpa, io, frames, frames / 10, meter);
+        try out.print("{d} blocks resize\n", .{placed.instructions.?.median});
     } else fail("{s}", .{usage});
     try out.flush();
 }
@@ -501,6 +514,7 @@ const TextWork = struct {
 
 test {
     _ = Baseline;
+    _ = blocks;
     _ = boxes;
     _ = Counter;
     _ = Samples;

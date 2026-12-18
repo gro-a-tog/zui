@@ -135,6 +135,11 @@ while [ "$round" -lt "$rounds" ]; do
     for lib in $order; do
         run_one "$lib" pictures 300 30
     done
+    # The blocks scene, whose thousand blocks are laid out again as the
+    # width changes at every frame.
+    for lib in $order; do
+        run_one "$lib" blocks 300 30
+    done
     round=$((round + 1))
 done
 uptime >&2
