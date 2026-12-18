@@ -49,6 +49,8 @@ copies: std.EnumSet(input.Selection) = .empty,
 paste_targets: std.EnumArray(input.Selection, ?Ref) = .initFill(null),
 /// The kinds of data that element takes.
 accepted: std.EnumArray(input.Selection, desktop.Contents) = .initFill(.initOne(.text)),
+/// Which of those kinds it takes when the selection has several.
+orders: std.EnumArray(input.Selection, desktop.PasteOrder) = .initFill(.best),
 /// The pastes the owner has not asked the platform for yet.
 pastes: std.EnumSet(input.Selection) = .empty,
 /// What an input method composes, in the element `composing`.
@@ -120,10 +122,11 @@ pub fn takeCopied(text_input: *TextInput, selection: input.Selection) ?Data {
 /// One that also reads and writes the other kinds declares
 ///
 ///     copyContent(window: *Window, selection: input.Selection, content: desktop.Content, bytes: []const u8) Allocator.Error!void
-///     requestPasteOf(window: *Window, selection: input.Selection, accepted: desktop.Contents) void
+///     requestPasteOf(window: *Window, selection: input.Selection, accepted: desktop.Contents, order: desktop.PasteOrder) void
 ///
-/// and answers `requestPasteOf` with a `paste` event of the best kind of
-/// `accepted` that the selection has, by `desktop.bestContent`. On a window
+/// and answers `requestPasteOf` with a `paste` event of the kind of
+/// `accepted` that the selection has and `order` takes, by
+/// `desktop.bestContent`. On a window
 /// that does not, a picture a body copies goes nowhere and a paste brings
 /// text, as backend.zig calls `isSuspended` only where a window declares
 /// it.
@@ -140,7 +143,7 @@ pub fn handOver(text_input: *TextInput, window: anytype) Allocator.Error!void {
         if (text_input.takePasteRequest(selection)) {
             const accepted = text_input.accepted.get(selection);
             if (comptime std.meta.hasFn(Window, "requestPasteOf")) {
-                window.requestPasteOf(selection, accepted);
+                window.requestPasteOf(selection, accepted, text_input.orders.get(selection));
             } else if (accepted.contains(.text)) {
                 window.requestPaste(selection);
             }
@@ -212,15 +215,16 @@ pub fn pastedData(core: *const Core, key: Tape.Key) ?Data {
 /// Asks for a paste of the text on `selection` for the focused element.
 /// Nothing happens while no element has the focus.
 pub fn requestPaste(core: *Core, selection: input.Selection) void {
-    requestPasteOf(core, selection, .initOne(.text));
+    requestPasteOf(core, selection, .initOne(.text), .best);
 }
 
-/// Asks for a paste of `selection` for the focused element, of the best
-/// kind among `accepted` that the selection has.
-pub fn requestPasteOf(core: *Core, selection: input.Selection, accepted: desktop.Contents) void {
+/// Asks for a paste of `selection` for the focused element, of the kind
+/// among `accepted` that the selection has and `order` takes.
+pub fn requestPasteOf(core: *Core, selection: input.Selection, accepted: desktop.Contents, order: desktop.PasteOrder) void {
     const focused = core.focused orelse return;
     core.text_input.paste_targets.set(selection, focused);
     core.text_input.accepted.set(selection, accepted);
+    core.text_input.orders.set(selection, order);
     core.text_input.pastes.insert(selection);
 }
 
@@ -406,8 +410,8 @@ fn field(ui: *Ui, log: *Log, id: Tape.Id, takes_text: bool) void {
         if (ui.wasAction(input.actions.copy)) {
             if (log.picture) |picture| ui.copyPicture(.clipboard, picture) else ui.copy(.clipboard, log.selected);
         }
-        if (ui.wasAction(input.actions.paste)) ui.requestPasteOf(.clipboard, log.accepts);
-        if (ui.wasAction(input.actions.paste_text)) ui.requestPaste(.clipboard);
+        if (ui.wasAction(input.actions.paste)) ui.requestPasteOf(.clipboard, log.accepts, .best);
+        if (ui.wasAction(input.actions.paste_text)) ui.requestPasteOf(.clipboard, log.accepts, .text_first);
     }
     if (ui.pastedPicture(node)) |picture| {
         log.pastes += 1;
@@ -630,6 +634,7 @@ const ContentWindow = struct {
     text: TextWindow = .{},
     copied: ?Data = null,
     accepted: ?desktop.Contents = null,
+    order: ?desktop.PasteOrder = null,
 
     pub fn copy(window: *ContentWindow, selection: input.Selection, text: []const u8) Allocator.Error!void {
         return window.text.copy(selection, text);
@@ -643,8 +648,9 @@ const ContentWindow = struct {
         window.copied = .{ .content = content, .bytes = bytes };
     }
 
-    pub fn requestPasteOf(window: *ContentWindow, _: input.Selection, accepted: desktop.Contents) void {
+    pub fn requestPasteOf(window: *ContentWindow, _: input.Selection, accepted: desktop.Contents, order: desktop.PasteOrder) void {
         window.accepted = accepted;
+        window.order = order;
     }
 };
 

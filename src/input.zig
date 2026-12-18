@@ -333,8 +333,9 @@ pub const actions = struct {
     /// Copies what is selected and deletes it.
     pub const cut: Action = .named("zui.cut");
     pub const paste: Action = .named("zui.paste");
-    /// Pastes the text of the clipboard alone, whatever else it holds, as
-    /// Ctrl+Shift+V does in browsers and GNOME's text views.
+    /// Pastes the text of the clipboard alone where it holds text, and else
+    /// what `paste` would, so that a picture copied with no text still
+    /// pastes, by `desktop.PasteOrder.text_first`.
     pub const paste_text: Action = .named("zui.paste_text");
     /// Scrolls by a page the container around the focused element, or
     /// else the one under the pointer.

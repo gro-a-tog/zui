@@ -90,9 +90,22 @@ pub const Contents = std.EnumSet(Content);
 /// and a format that loses nothing before one that does.
 pub const paste_order = [_]Content{ .files, .png, .webp, .gif, .jpeg, .text };
 
-/// The first kind of `paste_order` that is in both `accepted` and
-/// `offered`, or null when they share none.
-pub fn bestContent(accepted: Contents, offered: Contents) ?Content {
+/// Which kind a paste takes of those that both it accepts and the
+/// selection has.
+pub const PasteOrder = enum {
+    /// The first of `paste_order`, as Ctrl+V takes it.
+    best,
+    /// Text where the selection has text, and else the first of
+    /// `paste_order`, as Ctrl+Shift+V takes it: the text alone of a
+    /// selection that holds text beside a picture, and the picture of one
+    /// that holds a picture alone.
+    text_first,
+};
+
+/// The kind of both `accepted` and `offered` that `order` takes, or null
+/// when they share none.
+pub fn bestContent(accepted: Contents, offered: Contents, order: PasteOrder) ?Content {
+    if (order == .text_first and accepted.contains(.text) and offered.contains(.text)) return .text;
     for (paste_order) |content| {
         if (accepted.contains(content) and offered.contains(content)) return content;
     }
@@ -122,10 +135,15 @@ test Content {
 
 test bestContent {
     const all: Contents = .full;
-    try std.testing.expectEqual(.files, bestContent(all, all));
-    try std.testing.expectEqual(.png, bestContent(all, .initMany(&.{ .text, .jpeg, .png })));
-    try std.testing.expectEqual(.text, bestContent(.initOne(.text), all));
-    try std.testing.expectEqual(null, bestContent(pictures, .initMany(&.{ .text, .files })));
+    try std.testing.expectEqual(.files, bestContent(all, all, .best));
+    try std.testing.expectEqual(.png, bestContent(all, .initMany(&.{ .text, .jpeg, .png }), .best));
+    try std.testing.expectEqual(.text, bestContent(.initOne(.text), all, .best));
+    try std.testing.expectEqual(null, bestContent(pictures, .initMany(&.{ .text, .files }), .best));
+    // Text first takes text where both have it, and else what `best` takes.
+    try std.testing.expectEqual(.text, bestContent(all, all, .text_first));
+    try std.testing.expectEqual(.png, bestContent(all, .initMany(&.{ .jpeg, .png }), .text_first));
+    try std.testing.expectEqual(.files, bestContent(pictures.unionWith(.initOne(.files)), all, .text_first));
+    try std.testing.expectEqual(null, bestContent(.initOne(.text), pictures, .text_first));
 }
 
 /// A dialog that asks the user for a file to open, a place to save one, or
