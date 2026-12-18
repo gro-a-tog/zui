@@ -168,8 +168,9 @@ fn findTop(core: *const Core, views: *const Views, point: Point, wanted: Tape.Ta
 /// Anchored element `node` of view `index` and what is inside it at
 /// `point`, in the view's coordinates: the element drawn on top there in
 /// the order of the last paint, as `findStacked` finds it, among its own
-/// elements and the views mounted inside it. No clip around the anchored
-/// element cuts it.
+/// elements, the views mounted inside it, and what those views hand the
+/// view, as `findAmong` walks them. No clip around the anchored element
+/// cuts it.
 fn findAnchored(views: *const Views, drawn: *const scene.Scene, index: u32, node: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) Topped {
     const tape = &views.tape[index];
     const nodes = tape.nodes.slice();
@@ -208,6 +209,21 @@ fn findAnchored(views: *const Views, drawn: *const scene.Scene, index: u32, node
         if (findIn(false, false, false, false, views, drawn, child, inside, wanted, scale)) |found| {
             under = found;
             best = place;
+        }
+    }
+    // A positioned element of a view inside it whose stacking context is
+    // the view's, such as a player's bar in a dialog, paints where the
+    // view places it, after the slot's own view where declaration order
+    // stands in for the order of paint.
+    if (tape.positionScratch()) |scratch| {
+        for (scratch.proxies.items, 0..) |proxy, p| {
+            if (proxy.node < node or proxy.node >= end) continue;
+            const place = if (ranks != null) scratch.proxy_rank.items[p] else proxy.node;
+            if (place == position.none or ((own != null or under != null) and place < best)) continue;
+            if (findProxy(views, drawn, index, @intCast(p), point, wanted, scale)) |found| {
+                under = found;
+                best = place;
+            }
         }
     }
     if (under) |found| return .{ .hit = found };
@@ -1767,5 +1783,59 @@ test "a positioned element that a view declares after a slot takes the pointer o
         } else {
             try testing.expectEqual(Covered.tool_color, colorAt(&window, 190, 90));
         }
+    }
+}
+
+/// A modal dialog over the whole window that mounts a player: a clickable
+/// element as large as the dialog and a bar over its foot with a button,
+/// as `zui.video.controls` declares them. The bar is `absolute` and the
+/// player makes no stacking context, so the player's view hands the bar to
+/// the dialog's view. With `is_raised`, a tool of the dialog's own beside
+/// the player is a plane, as a sheet's press motion makes one.
+const Theater = struct {
+    pub const Props = struct { clicks: *[2]u32, is_raised: bool };
+
+    const raised = space.Mat4.perspective(180);
+    const bar_inset: style.Inset = .{ .left = .{ .fixed = 24 }, .right = .{ .fixed = 24 }, .bottom = .{ .fixed = 24 } };
+
+    pub fn render(_: *Theater, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const dialog = ui.openModal(.{ .id = .named("dialog"), .width = .{ .percent = 1 }, .height = .{ .percent = 1 }, .position = .relative }, .{ .name = "Video" });
+        defer ui.close(dialog.node);
+        _ = ui.mount(Player, .{ .clicks = props.clicks }, .{ .id = .named("player"), .width = .fill, .height = .fill });
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .transform = if (props.is_raised) raised else null }));
+    }
+
+    const Player = struct {
+        pub const Props = struct { clicks: *[2]u32 };
+
+        pub fn render(_: *Player, ui: *Ui, props: Player.Props) !void {
+            const picture = ui.open(.{ .id = .named("picture"), .width = .fill, .height = .fill, .clickable = true });
+            defer ui.close(picture);
+            if (ui.wasClicked(picture)) props.clicks[0] += 1;
+            const bar = ui.open(.{ .id = .named("bar"), .position = .absolute, .inset = &bar_inset, .height = .{ .fixed = 46 } });
+            defer ui.close(bar);
+            const button = ui.open(.{ .id = .named("button"), .width = .{ .fixed = 30 }, .height = .{ .fixed = 28 }, .clickable = true });
+            defer ui.close(button);
+            if (ui.wasClicked(button)) props.clicks[1] += 1;
+        }
+    };
+};
+
+test "a positioned element that a view in a modal dialog hands to the dialog takes the pointer over what the view lays out under it" {
+    inline for (.{ false, true }) |is_raised| {
+        var clicks: [2]u32 = @splat(0);
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Theater, .{ .clicks = &clicks, .is_raised = is_raised }, .{ .size = .{ .w = 600, .h = 400 } });
+        // The player is 600 by 380 over the tool. Its bar stands from
+        // 24, 310 to 576, 356, and the button at the bar's left end, from
+        // 24, 310 to 54, 338.
+        try clickAt(driver, .{ .x = 39, .y = 324 });
+        try testing.expectEqual([2]u32{ 0, 1 }, clicks);
+        // Past the bar the picture takes the click.
+        try clickAt(driver, .{ .x = 300, .y = 100 });
+        try testing.expectEqual([2]u32{ 1, 1 }, clicks);
     }
 }
