@@ -200,8 +200,10 @@ pub const Options = struct {
     /// share and the device decodes the file's codec. Without, FFmpeg
     /// decodes in software.
     decodes_on_gpu: bool = true,
-    /// The threads a software decoder may start. Null leaves the number to
-    /// FFmpeg, which starts one for each core.
+    /// The threads the decoder of the pictures may start. Null gives a
+    /// decoder on the GPU `gpu_thread_count`, and leaves the number of a
+    /// decoder in software to FFmpeg, which starts one for each core, up
+    /// to 16.
     thread_count: ?u32 = null,
     /// The format an output of sound takes. Null decodes no sound. With a
     /// format, a file that has sound gives the player a `Sound`, which
@@ -609,11 +611,10 @@ pub fn begin(file: *File, gpa: Allocator, target: Player.Target) BeginError!void
     // so the device stays until `deinit`, also when no decoder uses it.
     // Every stream counts its times from the start of the file, so that
     // the pictures and the sound share the player's clock.
+    const device: ?*const ffmpeg.vulkan.Device = if (shares) if (file.device) |*device| device else null else null;
     if (file.stream) |stream| file.decoder = try .init(&file.demuxer, stream, .{
-        // A decoder with a thread for each picture gives the first once
-        // it has had some more, and a cover is the only one.
-        .thread_count = if (file.is_cover) 1 else file.options.thread_count,
-        .vulkan = if (shares) if (file.device) |*device| device else null else null,
+        .thread_count = file.threadCount(device),
+        .vulkan = device,
         .origin = .file,
     });
     file.is_shared = shares;
@@ -629,6 +630,45 @@ pub fn begin(file: *File, gpa: Allocator, target: Player.Target) BeginError!void
     file.has_reported = false;
     file.has_picture = false;
     file.faults = 0;
+}
+
+/// The threads that the decoder of the pictures starts when the GPU decodes
+/// them and `Options.thread_count` is null. FFmpeg's threads then parse
+/// the slices' headers and record the GPU's work, while the GPU decodes
+/// the pictures, and each thread keeps a copy of the decoder's state and
+/// an arena of glibc's that stays when the thread ends: about 2 MiB a
+/// thread for H.264 of 1280 by 720, which FFmpeg would start 16 of
+/// (`.audit/probes/video-memory/`).
+pub const gpu_thread_count = 1;
+
+/// How many threads the decoder of the pictures starts, for a decoder on
+/// `device` or in software: the number the options give, or one for a
+/// picture the GPU decodes, or null, which leaves it to FFmpeg. A cover
+/// has one, since a decoder with a thread for each picture gives the
+/// first once it has had some more, and a cover is the only one.
+fn threadCount(file: *const File, device: ?*const ffmpeg.vulkan.Device) ?u32 {
+    if (file.is_cover) return 1;
+    if (file.options.thread_count) |count| return count;
+    const on = device orelse return null;
+    const video = file.video orelse return null;
+    return if (decodesOnGpu(on, file.codec, video.pixel_format)) gpu_thread_count else null;
+}
+
+/// Whether the GPU of `device` decodes pictures of `codec` that the file
+/// stores as `format`: the device decodes the codec, and the decoders of
+/// Vulkan take the format, which is 4:2:0 of 8 bits, or of 10 for any
+/// codec but H.264. A picture of another format, such as H.264 of 10
+/// bits, comes out of FFmpeg's decoder in software, which needs its
+/// threads.
+fn decodesOnGpu(device: *const ffmpeg.vulkan.Device, codec: ffmpeg.Codec, format: ffmpeg.PixelFormat) bool {
+    if (!device.canDecode(codec) or format.isRgb()) return false;
+    const shift = format.chromaShift();
+    if (shift[0] != 1 or shift[1] != 1) return false;
+    return switch (format.depth()) {
+        8 => true,
+        10 => codec != .h264,
+        else => false,
+    };
 }
 
 /// Moves to the last key frame at or before `place`, so that the pictures

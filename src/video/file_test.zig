@@ -1244,3 +1244,56 @@ test "a player of bytes destroyed while a frame holds its picture reads none of 
     if (threads_left) |count| try testing.expectEqual(0, count);
     try testing.expect(is_kept);
 }
+
+const glibc = @import("ffi/glibc.zig");
+
+/// The memory that glibc's arenas other than the main one keep resident,
+/// in KiB: the mappings of `/proc/self/smaps` that are anonymous, writable
+/// and private and start at a multiple of 64 MiB, the size glibc reserves
+/// for each heap of such an arena. The decoder's threads each take one.
+fn arenasResident(io: Io) !u64 {
+    var file = try Io.Dir.openFileAbsolute(io, "/proc/self/smaps", .{});
+    defer file.close(io);
+    var buffer: [4096]u8 = undefined;
+    var reader = file.readerStreaming(io, &buffer);
+    var total: u64 = 0;
+    var is_arena = false;
+    while (try reader.interface.takeDelimiter('\n')) |line| {
+        var fields = std.mem.tokenizeScalar(u8, line, ' ');
+        const first = fields.next() orelse continue;
+        if (std.mem.eql(u8, first, "Rss:")) {
+            if (is_arena) total += try std.fmt.parseInt(u64, fields.next() orelse continue, 10);
+            continue;
+        }
+        // Another line of a mapping's, which ends its key with a colon.
+        if (std.mem.endsWith(u8, first, ":")) continue;
+        const dash = std.mem.findScalar(u8, first, '-') orelse continue;
+        const start = try std.fmt.parseInt(u64, first[0..dash], 16);
+        const perms = fields.next() orelse continue;
+        // The offset, the device and the inode, and no path after them.
+        for (0..3) |_| _ = fields.next();
+        is_arena = std.mem.eql(u8, perms, "rw-p") and fields.next() == null and start % (64 << 20) == 0;
+    }
+    return total;
+}
+
+test "destroying the last player gives back to the system what the threads of its decoder left in glibc's arenas" {
+    if (!glibc.is_linked or builtin.os.tag != .linux) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var dir = try Io.Dir.cwd().openDir(io, samples_dir, .{});
+    defer dir.close(io);
+    const bytes = try dir.readFileAlloc(io, "hd.mp4", gpa, .unlimited);
+    defer gpa.free(bytes);
+    // In software each of the decoder's threads keeps a copy of its state
+    // in an arena of its own.
+    const player = try Player.openBytes(gpa, io, bytes, .{ .decodes_on_gpu = false, .thread_count = 8 });
+    player.begin(.{});
+    player.waitQueued(Player.queue_len);
+    const playing = try arenasResident(io);
+    // The player is no window's, so no other player shows beside it.
+    player.destroy();
+    const closed = try arenasResident(io);
+    errdefer std.debug.print("glibc's arenas kept {d} KiB resident while the video played and {d} KiB once its player was destroyed\n", .{ playing, closed });
+    try testing.expect(closed + 4096 <= playing);
+}

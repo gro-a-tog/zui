@@ -10,6 +10,7 @@
 //! renderers.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const testing = std.testing;
 const gpa = testing.allocator;
@@ -832,4 +833,60 @@ fn expectGroupedAsSoftware(scale: f32, frames: []const i64) !void {
 
 test "a video inside an effect group draws on the GPU as the software renderer draws it, at scales 1 and 2" {
     for ([_]f32{ 1, 2 }) |scale| try expectGroupedAsSoftware(scale, &.{ 10, 50, 90, 130 });
+}
+
+/// How many threads of this process belong to an FFmpeg decoder, which
+/// names each of its threads `av:<codec>:df<n>`, as `src/video/file_test.zig`
+/// counts them.
+fn decoderThreads(io: Io) !usize {
+    var tasks = try Io.Dir.openDirAbsolute(io, "/proc/self/task", .{ .iterate = true });
+    defer tasks.close(io);
+    var count: usize = 0;
+    var entries = tasks.iterate();
+    while (try entries.next(io)) |entry| {
+        var path: [64]u8 = undefined;
+        var name: [32]u8 = undefined;
+        const comm = tasks.readFile(io, try std.mem.print(&path, "{s}/comm", .{entry.name}), &name) catch |err| switch (err) {
+            // The thread ended since the directory was read.
+            error.FileNotFound => continue,
+            else => |e| return e,
+        };
+        if (std.mem.startsWith(u8, comm, "av:")) count += 1;
+    }
+    return count;
+}
+
+test "a decoder on the GPU starts the threads that gpu_thread_count names, where a decoder in software starts one for each core" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const io = testing.io;
+    var renderer: Renderer = try .init(gpa, io, try test_context.get(), .headless, .{ 640, 180 });
+    defer renderer.deinit();
+    if (renderer.device.decoding == null) return error.SkipZigTest;
+
+    const samples = try Io.Dir.cwd().openDir(io, "examples/video", .{});
+    defer samples.close(io);
+    const on_gpu = try Player.openPath(gpa, io, samples, "clip.mp4", .{});
+    const players: [2]?*Player = .{ on_gpu, null };
+    var window: zui.testing.Window = try .init(gpa, io, Pair, .{ .players = &players }, .{ .size = .{ .w = 640, .h = 180 }, .background = paper });
+    defer window.deinit();
+    try window.frame();
+    try renderer.draw(&window.core.scene);
+    on_gpu.waitQueued(Player.queue_len);
+    try testing.expectEqual(.vulkan, on_gpu.source.file.acceleration().?);
+    // A decoder of one thread decodes on the thread that calls it, and
+    // FFmpeg starts none of its own.
+    const count = Player.File.gpu_thread_count;
+    const on_gpu_threads = try decoderThreads(io);
+    try renderer.waitIdle();
+    on_gpu.destroy();
+
+    const in_software = try Player.openPath(gpa, io, samples, "clip.mp4", .{ .decodes_on_gpu = false });
+    defer in_software.destroy();
+    in_software.begin(.{});
+    in_software.waitQueued(1);
+    const in_software_threads = try decoderThreads(io);
+    errdefer std.debug.print("the decoder on the GPU had {d} threads, and the decoder in software {d}\n", .{ on_gpu_threads, in_software_threads });
+    try testing.expectEqual(if (count == 1) 0 else count, on_gpu_threads);
+    // FFmpeg starts one more than the cores, and two on one core.
+    try testing.expect(in_software_threads >= 2);
 }
