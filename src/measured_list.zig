@@ -17,6 +17,18 @@
 //! gpui's `ListState::splice` is told; rows that arrive or leave at the end
 //! need no call, since the count the body declares says so.
 //!
+//! A list that goes, with its view or because its view's render left it
+//! out, keeps its place for the next list declared under its key, as
+//! gpui's `ListState` keeps it for as long as its view holds it. zui holds
+//! no handle of the view's, so it keeps the places of the `most_gone` lists
+//! that went last, and drops the one that went first. A list that goes
+//! with its view keeps, too, the key of the row at its top, and when it
+//! comes back finds that row among those its body declares (`findKept`),
+//! so that rows that came in front of it while no view could tell the list
+//! move its place with them. A list that comes back, and one that is new,
+//! has its clip placed at its anchor before its first paint, so that paint
+//! draws the rows where they stand and nothing scrolls to put them there.
+//!
 //! The heights are a Fenwick tree, so that the height above a row, and the
 //! row at a height, cost a step for each bit of the count, as gpui's
 //! `SumTree` does. Rows that arrive in a crowd cost one pass over the tree,
@@ -124,6 +136,10 @@ pub const Reveal = struct {
 /// The most rows a list counts as showing, so that rows of no height make
 /// a walk that ends.
 const most_shown = 4096;
+
+/// The most lists that went whose places a window keeps. When one more
+/// goes, the list that went first is dropped, with its heights.
+pub const most_gone = 64;
 
 /// The heights of a list's rows, the sum of every run from the first row,
 /// and the row at each height. A row whose height no frame has measured
@@ -274,6 +290,31 @@ pub const Heights = struct {
         heights.rebuild();
     }
 
+    /// Moves every row `by` places down the list, or up when `by` is
+    /// negative, as rows that came in front of them or went from there
+    /// would, and keeps how many rows there are: rows moved past an end go,
+    /// and those left at the other end are unknown. It moves the rows with
+    /// `@memmove`, as `replaceRangeAssumeCapacity` of std/array_list.zig
+    /// moves the tail, and so allocates nothing.
+    pub fn shift(heights: *Heights, by: i64) void {
+        const items = heights.rows.items;
+        const moved: usize = @intCast(@min(@abs(by), items.len));
+        const kept = items.len - moved;
+        for (if (by > 0) items[kept..] else items[0..moved]) |row| {
+            if (row.height == unknown) continue;
+            heights.known_sum -= row.height;
+            heights.known_count -= 1;
+        }
+        if (by > 0) {
+            @memmove(items[moved..], items[0..kept]);
+            @memset(items[0..moved], .blank);
+        } else {
+            @memmove(items[0..kept], items[moved..]);
+            @memset(items[kept..], .blank);
+        }
+        heights.rebuild();
+    }
+
     /// Builds every node again from the rows' own heights, in one pass.
     fn rebuild(heights: *Heights) void {
         const nodes = heights.rows.items;
@@ -337,9 +378,16 @@ pub const Heights = struct {
     }
 };
 
-/// What zui keeps for each measured list of a window, by the list's key.
+/// What zui keeps for each measured list of a window, by the list's key:
+/// the lists that show, and the places of the `most_gone` lists that went
+/// last, for the next list declared under each key.
 pub const Store = struct {
     states: std.array_hash_map.Auto(Tape.Key, State) = .empty,
+    /// How many of `states` are of lists that went.
+    gone: u32 = 0,
+    /// How many times a list of the window went, which numbers each going,
+    /// so that the list that went first is the first dropped.
+    goings: u64 = 0,
 
     pub const empty: Store = .{};
 
@@ -347,6 +395,44 @@ pub const Store = struct {
         for (store.states.values()) |*state| state.heights.deinit(gpa);
         store.states.deinit(gpa);
         store.* = undefined;
+    }
+
+    /// Keeps `state`, of a list that went, until a list is declared under
+    /// its key again or `most_gone` others went after it.
+    fn keepGone(store: *Store, state: *State) void {
+        state.went = store.goings;
+        state.kept = null;
+        store.goings += 1;
+        store.gone += 1;
+    }
+
+    /// Takes back `state`, of a list that went, for the list declared under
+    /// its key. Its clip is new and stands at 0, which says nothing of where
+    /// the list is, so no scroll is read from it until a paint places the
+    /// rows.
+    fn takeBack(store: *Store, state: *State) void {
+        state.went = null;
+        store.gone -= 1;
+        state.is_placed = false;
+        state.is_back = true;
+    }
+
+    /// Drops the lists that went first while more than `most_gone` went.
+    fn dropFirstGone(store: *Store, gpa: Allocator) void {
+        while (store.gone > most_gone) {
+            const states = store.states.values();
+            var first: usize = 0;
+            var first_went: u64 = std.math.maxInt(u64);
+            for (states, 0..) |state, at| {
+                const went = state.went orelse continue;
+                if (went >= first_went) continue;
+                first = at;
+                first_went = went;
+            }
+            states[first].heights.deinit(gpa);
+            store.states.swapRemoveAt(first);
+            store.gone -= 1;
+        }
     }
 };
 
@@ -383,6 +469,30 @@ pub const State = struct {
     is_placed: bool = false,
     /// Whether no paint has measured the list.
     is_new: bool = true,
+    /// The number of its going, while no render declares the list: since
+    /// its view went, or since a render of its view left it out.
+    went: ?u64 = null,
+    /// The anchor's row as the list's view left it when it went, which the
+    /// list looks for among the rows it declares when it comes back.
+    kept: ?Kept = null,
+    /// Whether the list came back and no paint has placed it since, so
+    /// that each render puts its clip at the anchor.
+    is_back: bool = false,
+
+    /// The row at the top of a list whose view went, by the key its body
+    /// gave the row's element, as `Ui.mount` and `Ui.open` give one.
+    pub const Kept = struct {
+        key: Tape.Key,
+        /// Where `heights` holds the row's height: its place when the list
+        /// went, moved by `replaceRows` and by rows the list took to have
+        /// come in front of it.
+        row: u32,
+        /// How far down the row the list's top stood.
+        within: f32,
+        /// How many rows the list had then, or after the last `replaceRows`
+        /// since: more when it comes back are rows nobody told it of.
+        count: u32,
+    };
 
     /// The rows that show when the list scrolls to `anchor` in a clip whose
     /// rows have `room` to stand in, and the rows a body declares for that,
@@ -434,6 +544,18 @@ pub const State = struct {
         if (!state.is_placed or offset == state.anchored_at) return;
         state.anchor = anchorAt(state, offset, state.limit);
         state.anchored_at = offset;
+    }
+
+    /// The offset that shows the anchor, by the heights known now, when row
+    /// `first` stands `top` down the clip's content and `bottom` of padding
+    /// follows the last row: the top of the anchor's row and `within`, or
+    /// for the end the content's height, which paint cuts to the most the
+    /// content allows.
+    fn offsetOf(state: *const State, first: u32, top: f32, bottom: f32) f32 {
+        const heights = &state.heights;
+        const before = heights.prefix(first);
+        if (state.anchor.is_end) return top + @as(f32, @floatCast(heights.total() - before)) + bottom;
+        return @max(top + @as(f32, @floatCast(heights.prefix(state.anchor.row) - before)) + state.anchor.within, 0);
     }
 };
 
@@ -497,6 +619,8 @@ fn render(ui: *Ui, key: Tape.Key, options: Options, box: style.Box) Allocator.Er
     const entry = try core.lists.states.getOrPut(core.gpa, key);
     if (!entry.found_existing) entry.value_ptr.* = .{ .view = ui.current, .view_key = ui.key, .renders = 0 };
     const state = entry.value_ptr;
+    // A list that went and is declared again stands where it was.
+    if (state.went != null) core.lists.takeBack(state);
     const views = core.views.slice();
     state.view = ui.current;
     state.view_key = views.items(.key)[ui.current];
@@ -539,6 +663,14 @@ fn render(ui: *Ui, key: Tape.Key, options: Options, box: style.Box) Allocator.Er
         const all: f32 = @floatCast(state.heights.total());
         if (all < room) space = room - all;
     }
+    // On a device pixel, as layout/position.zig puts every box, so that the
+    // rows stand where the heights put them, and where the offset below
+    // expects them, when rows above count at the estimate.
+    const scale = core.scene.scale;
+    space = @round(space * scale) / scale;
+    // A clip new to the tape stands at 0. Put where the anchor stands, paint
+    // draws the rows there, and nothing scrolls to put them there.
+    if (state.is_back or state.is_new) clip.offset.y = state.offsetOf(declared.first, box.padding.top + space, box.padding.bottom);
     // A render that declares the rows it declared before keeps what paint
     // found of them, so that it declares what it did and keeps its tape.
     const is_same = state.rows.first == declared.first and state.rows.end == declared.end;
@@ -625,6 +757,7 @@ fn settle(core: *Core, index: u32, at: u32) void {
     list.reach_bottom = state.reach_bottom;
     state.is_placed = true;
     state.is_new = false;
+    state.is_back = false;
 
     // Rows at the bottom that fall short of it, or reach past it, by heights
     // that paint just measured: the body declares the room above them again.
@@ -715,8 +848,12 @@ fn anchorAt(state: *const State, offset: f32, limit: f32) Anchor {
 /// `replaceRows`.
 pub fn replaceRows(core: *Core, key: Tape.Key, start: usize, length: usize, count: usize) Allocator.Error!void {
     const state = core.lists.states.getPtr(key) orelse return;
-    const tape = core.tapeOf(state.view);
-    if (tape.clipByKey(key)) |clip| state.followScroll(tape.clips.items[clip].offset.y);
+    // A list that went has no clip, and no view to run.
+    const is_shown = state.went == null;
+    if (is_shown) {
+        const tape = core.tapeOf(state.view);
+        if (tape.clipByKey(key)) |clip| state.followScroll(tape.clips.items[clip].offset.y);
+    }
     const old = state.heights.len();
     const from: u32 = @intCast(@min(start, old));
     const gone: u32 = @intCast(@min(length, old - from));
@@ -727,8 +864,14 @@ pub fn replaceRows(core: *Core, key: Tape.Key, start: usize, length: usize, coun
         if (anchor.row >= from + gone) {
             anchor.row = anchor.row - gone + added;
         } else if (anchor.row >= from) {
+            // The row went, and the first new one takes its place.
             anchor.* = .{ .row = from };
+            state.kept = null;
         }
+    }
+    if (state.kept) |*kept| {
+        kept.row = anchor.row;
+        kept.count = state.heights.len();
     }
     const rows = &state.rows;
     if (from + gone <= rows.first) {
@@ -741,7 +884,7 @@ pub fn replaceRows(core: *Core, key: Tape.Key, start: usize, length: usize, coun
     if (state.reveal) |*reveal| if (reveal.row >= from) {
         reveal.row = if (reveal.row >= from + gone) reveal.row - gone + added else from;
     };
-    core.invalidate(state.view);
+    if (is_shown) core.invalidate(state.view);
 }
 
 /// Asks the next paint of the measured list `key` to scroll row `row` whole
@@ -750,34 +893,145 @@ pub fn replaceRows(core: *Core, key: Tape.Key, start: usize, length: usize, coun
 pub fn revealRow(core: *Core, key: Tape.Key, row: usize, behavior: scroll.Behavior) void {
     const state = core.lists.states.getPtr(key) orelse return;
     state.reveal = .{ .row = @intCast(row), .behavior = behavior };
-    core.invalidate(state.view);
+    state.kept = null;
+    if (state.went == null) core.invalidate(state.view);
 }
 
 /// Moves the measured list `key` so that the point `offset` of its content
-/// shows at its top, as a body's `Ui.scrollTo` asks while it renders.
+/// shows at its top, as a body's `Ui.scrollTo` asks while it renders. A
+/// list that came back and no paint has placed takes its anchor from the
+/// heights it kept, and the body's scroll wins over the place it kept.
 pub fn scrollTo(core: *Core, key: Tape.Key, offset: f32) void {
     const state = core.lists.states.getPtr(key) orelse return;
+    if (state.is_back) {
+        const tape = core.tapeOf(state.view);
+        const at = tape.clipByKey(key) orelse return;
+        const lead = if (tape.clips.items[at].list) |list| list.lead else 0;
+        state.anchor = state.heights.locate(offset - lead);
+        state.kept = null;
+        return;
+    }
     state.followScroll(offset);
 }
 
-/// Forgets the lists of view `index` that the render ending now did not
-/// declare, and those of views that are gone. `Window` calls it at the end
-/// of each render of a window that has a list. Out of line, as `hashLong`
-/// is in std/hash/xxhash.zig, so that the render of a window with none pays
-/// only for that test.
-pub noinline fn sweep(core: *Core, index: u32) void {
-    const states = &core.lists.states;
-    const views = core.views.slice();
-    var i = states.count();
-    while (i > 0) {
-        i -= 1;
-        const state = &states.values()[i];
-        const is_gone = state.view >= views.len or views.items(.key)[state.view] != state.view_key;
-        if (!is_gone and (state.view != index or state.renders == views.items(.renders)[index])) continue;
-        state.heights.deinit(core.gpa);
-        states.swapRemoveAt(i);
+/// Keeps the places of the lists that the renders of this pass left out,
+/// as those of lists that went; finds the row of each list that came back
+/// with its view (`findKept`); and drops the lists that went first while
+/// more than `most_gone` went. `Window` calls it after each pass of the
+/// bodies of a window that has a list, once every view mounted in the pass
+/// declared its lists, so that a list that comes back in the frame that
+/// another goes is not the one dropped, and a list whose row moved runs
+/// its view again in the same frame. Out of line, as `hashLong` is in
+/// std/hash/xxhash.zig, so that the render of a window with none pays only
+/// for that test.
+pub noinline fn sweep(core: *Core) void {
+    const store = &core.lists;
+    const renders = core.views.items(.renders);
+    for (store.states.keys(), store.states.values()) |key, *state| {
+        if (state.went != null) continue;
+        if (state.renders != renders[state.view]) {
+            store.keepGone(state);
+        } else if (state.kept != null) {
+            findKept(core, key, state);
+        }
+    }
+    store.dropFirstGone(core.gpa);
+}
+
+/// Keeps the places of the lists of view `index`, which is going, each with
+/// the key of the row at its top, from the view's tape before `Window`
+/// clears it. `Window` calls it as it destroys a view of a window that has
+/// a list, and `sweep` drops those beyond `most_gone` after the pass. Out of
+/// line for the reason `sweep` is.
+pub noinline fn retire(core: *Core, index: u32) void {
+    const store = &core.lists;
+    const tape = core.tapeOf(index);
+    for (store.states.keys(), store.states.values()) |key, *state| {
+        if (state.went != null or state.view != index) continue;
+        store.keepGone(state);
+        // A list at its end comes back at its end, and one no paint placed
+        // starts as a new one does.
+        if (state.anchor.is_end or state.is_new) continue;
+        const at = tape.clipByKey(key) orelse continue;
+        var rows: RowIterator = .init(tape, at);
+        while (rows.next()) |row| {
+            if (row.index != state.anchor.row) continue;
+            state.kept = .{ .key = row.key, .row = row.index, .within = state.anchor.within, .count = state.heights.len() };
+            break;
+        }
     }
 }
+
+/// Finds the row that stood at the top of a list when its view went, among
+/// the rows the list's body declared around the anchor, by the key the
+/// body gave it, and puts the anchor there, and the heights the list kept
+/// with the rows they belong to. When none has it and rows came while the
+/// list was gone, nobody told it where, so it looks once more where the
+/// row stands if they all came in front of it, as a page of older messages
+/// does; and when it finds the row in neither place, the row went, and the
+/// list shows its end. A list whose anchor or heights moved runs its view
+/// again, in the same frame.
+fn findKept(core: *Core, key: Tape.Key, state: *State) void {
+    const kept = state.kept.?;
+    const tape = core.tapeOf(state.view);
+    const found: ?u32 = if (tape.clipByKey(key)) |at| find: {
+        var rows: RowIterator = .init(tape, at);
+        while (rows.next()) |row| {
+            if (row.key == kept.key) break :find row.index;
+        }
+        break :find null;
+    } else null;
+    const count = state.heights.len();
+    if (found) |row| {
+        state.kept = null;
+        if (row == kept.row and !state.anchor.is_end and state.anchor.row == row) return;
+        if (row != kept.row) state.heights.shift(@as(i64, row) - kept.row);
+        state.anchor = .{ .row = row, .within = kept.within };
+    } else if (!state.anchor.is_end and count > kept.count) {
+        const came = count - kept.count;
+        state.heights.shift(came);
+        state.anchor = .{ .row = kept.row + came, .within = kept.within };
+        state.kept = .{ .key = kept.key, .row = kept.row + came, .within = kept.within, .count = count };
+    } else {
+        state.kept = null;
+        state.anchor = .{ .is_end = true };
+    }
+    core.invalidate(state.view);
+}
+
+/// The rows a render declared in a measured list's clip, in order, each
+/// with its number and its element's key, as std/mem.zig's iterators hand
+/// out their items with `next`.
+const RowIterator = struct {
+    ends: []const u32,
+    keys: []const Tape.Key,
+    /// The list's element, and the row's element and its number.
+    list: u32,
+    child: u32,
+    index: u32,
+    end: u32,
+
+    const Row = struct { index: u32, key: Tape.Key };
+
+    fn init(tape: *const Tape, at: u32) RowIterator {
+        const clip = tape.clips.items[at];
+        const declared: Tape.List.Rows = if (clip.list) |list| list.rows else .{};
+        const nodes = tape.nodes.slice();
+        const ends = nodes.items(.end);
+        const n = clip.node;
+        // The first child stands for the rows before those declared.
+        const first = if (n + 1 < ends[n]) ends[n + 1] else ends[n];
+        return .{ .ends = ends, .keys = nodes.items(.key), .list = n, .child = first, .index = declared.first, .end = declared.end };
+    }
+
+    fn next(rows: *RowIterator) ?Row {
+        if (rows.child >= rows.ends[rows.list] or rows.index >= rows.end) return null;
+        const row: Row = .{ .index = rows.index, .key = rows.keys[rows.child] };
+        rows.child = rows.ends[rows.child];
+        rows.index += 1;
+        return row;
+    }
+};
 
 const testing = std.testing;
 
@@ -852,6 +1106,13 @@ const Log = struct {
         alignment: Alignment = .top,
         follow: Follow = .none,
         edit: Edit = .none,
+        /// Whether the body leaves the list out.
+        is_hidden: bool = false,
+        /// The list the body last declared, by which a body of another
+        /// view tells it of rows it replaced.
+        list: ?Ui.List = null,
+        /// Where the next render scrolls the list, as `Ui.scrollTo` does.
+        scroll_to: ?f32 = null,
         /// Times the log's body ran, to render and for events.
         runs: u32 = 0,
 
@@ -899,6 +1160,7 @@ const Log = struct {
         const bar = ui.open(.{ .id = .named("bar"), .width = .fill, .height = .{ .fixed = 20 }, .clickable = true });
         const is_clicked = ui.wasClicked(bar);
         ui.close(bar);
+        if (state.is_hidden) return;
         const list = ui.measuredList(.named("log"), .{
             .count = state.ids.items.len,
             .estimate = state.estimate,
@@ -907,6 +1169,9 @@ const Log = struct {
             .follow = state.follow,
         });
         defer ui.close(list.node);
+        state.list = list;
+        if (state.scroll_to) |y| ui.scrollTo(list.node, .{ .y = y });
+        state.scroll_to = null;
         if (is_clicked) switch (state.edit) {
             .none => {},
             .replace => |replace| {
@@ -935,9 +1200,9 @@ fn logClip(driver: *Harness.Driver) Tape.Clip {
     return core.tapeOf(Core.root).clips.items[0];
 }
 
-/// Where row `id` stands in the window.
+/// Where row `id` of the log stands in the window.
 fn rowRect(driver: *const Harness.Driver, id: u32) !geometry.Rect {
-    return (try driver.find(.{ .id = .index(id) })).rect;
+    return (try driver.find(.{ .id = .index(id), .in = .named("log") })).rect;
 }
 
 test "a measured list declares the rows that fill it by their heights, and counts the others at the mean of those it laid out" {
@@ -1148,4 +1413,350 @@ test "a measured list allocates nothing in a frame that declares no more than on
         if (trip == 1) try testing.expectEqual(0, log.lastFrame().allocations);
     }
     try testing.expect(state.runs > 3);
+}
+
+/// A window that shows one of `logs` at a time, each a `Log` mounted under
+/// a key of its own, as a chat shows one room: showing another destroys
+/// the view of the one it showed. Its bar, 20 high above the log's, makes
+/// the change `edit` names when clicked, to any log, shown or gone.
+const Rooms = struct {
+    pub const Props = struct {
+        logs: []Log.Data,
+        shown: *const usize,
+        edit: *const Edit,
+    };
+
+    /// Puts `count` new rows in place of the `len` from `start` of log
+    /// `log`, and tells its list, through the list its view last declared.
+    const Edit = struct { log: usize = 0, start: usize = 0, len: usize = 0, count: usize = 0 };
+
+    pub fn render(_: *Rooms, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const bar = ui.open(.{ .id = .named("rooms"), .width = .fill, .height = .{ .fixed = 20 }, .clickable = true });
+        if (ui.wasClicked(bar)) {
+            const edit = props.edit.*;
+            const log = &props.logs[edit.log];
+            log.ids.replaceRangeAssumeCapacity(edit.start, edit.len, &.{});
+            for (0..edit.count) |i| log.newRow(testing.allocator, edit.start + i) catch {};
+            ui.replaceRows(log.list.?, edit.start, edit.len, edit.count);
+        }
+        ui.close(bar);
+        const shown = props.shown.*;
+        _ = ui.mount(Log, .{ .state = &props.logs[shown] }, .{ .id = .index(shown), .width = .fill, .height = .fill });
+    }
+};
+
+/// Opens a window of 200 by 140 that shows log `shown.*` of `logs`, whose
+/// list has the 100 from 40 down to the window's bottom.
+fn openRooms(harness: *Harness, logs: []Log.Data, shown: *usize, edit: *Rooms.Edit) !*Harness.Driver {
+    return harness.openWindow(Rooms, .{ .logs = logs, .shown = shown, .edit = edit }, .{ .size = .{ .w = 200, .h = 140 } });
+}
+
+/// Shows log `log` in place of the one shown, in one frame.
+fn show(driver: *Harness.Driver, shown: *usize, log: usize) !void {
+    shown.* = log;
+    driver.window.invalidate();
+    try driver.window.frame();
+}
+
+/// Runs the body of the log shown, as a wake would, and the frames after.
+fn wakeShown(driver: *Harness.Driver) !void {
+    const core = &driver.window.core;
+    core.invalidate(core.by_key.get((try driver.find(log_target)).view).?);
+    try driver.settle();
+}
+
+/// The clip of the log's list, from the tape of the view that shows it.
+fn listClip(driver: *const Harness.Driver) !Tape.Clip {
+    const key = (try driver.find(log_target)).key;
+    for (driver.window.core.views.items(.tape)) |*tape| {
+        const at = tape.clipByKey(key) orelse continue;
+        return tape.clips.items[at];
+    }
+    return error.TargetNotFound;
+}
+
+/// A row of a log, by its id, and where its top stands in the window.
+const Placed = struct { id: u32, y: f32 };
+
+/// The row of `log` that its list, whose top is `top` down the window,
+/// shows at its top.
+fn topRow(driver: *const Harness.Driver, log: *const Log.Data, top: f32) !Placed {
+    const rows = (try listClip(driver)).list.?.rows;
+    for (rows.first..rows.end) |row| {
+        const id = log.ids.items[row];
+        const rect = try rowRect(driver, id);
+        if (rect.y + rect.h > top) return .{ .id = id, .y = rect.y };
+    }
+    return error.TargetNotFound;
+}
+
+/// How many scrollbars show in the window.
+fn barsShown(driver: *const Harness.Driver) usize {
+    return driver.window.core.scrollbars.bars.count();
+}
+
+test "a measured list whose view goes and comes back under its key shows the row it showed, where it showed it, from its first frame" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var logs: [2]Log.Data = .{ try .init(testing.allocator, 1000), try .init(testing.allocator, 1000) };
+    defer for (&logs) |*log| log.deinit(testing.allocator);
+    var shown: usize = 0;
+    var edit: Rooms.Edit = .{};
+    const rooms = try openRooms(&harness, &logs, &shown, &edit);
+    // Far down the first log, a row stands across the list's top.
+    try rooms.scroll(log_target, .{ .y = 7005 });
+    const left = try topRow(rooms, &logs[0], 40);
+    try testing.expect(left.id > 100);
+
+    // The second log takes its place, and the bar the scroll showed fades.
+    try show(rooms, &shown, 1);
+    try rooms.settle();
+    try harness.advance(.fromSeconds(2));
+    try testing.expectEqual(0, barsShown(rooms));
+
+    // Shown again, the first log shows that row where it stood, in the
+    // frame that mounts it. Nothing scrolled to put it there, so no bar
+    // shows.
+    try show(rooms, &shown, 0);
+    try testing.expectEqual(left, try topRow(rooms, &logs[0], 40));
+    try rooms.settle();
+    try testing.expectEqual(left, try topRow(rooms, &logs[0], 40));
+    try testing.expectEqual(0, barsShown(rooms));
+}
+
+test "a measured list that went at its end comes back at its end with the rows that came while it was gone, and follows the rows that come after" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var logs: [2]Log.Data = .{ try .init(testing.allocator, 50), try .init(testing.allocator, 50) };
+    defer for (&logs) |*log| log.deinit(testing.allocator);
+    logs[0].follow = .end;
+    var shown: usize = 0;
+    var edit: Rooms.Edit = .{};
+    const rooms = try openRooms(&harness, &logs, &shown, &edit);
+    try testing.expectEqual(140, bottomOf(try rowRect(rooms, 49)));
+
+    // Seven rows come while the second log shows.
+    try show(rooms, &shown, 1);
+    try rooms.settle();
+    try logs[0].add(testing.allocator, 7);
+    try show(rooms, &shown, 0);
+    try testing.expectEqual(140, bottomOf(try rowRect(rooms, 56)));
+    try rooms.settle();
+    try testing.expectEqual(140, bottomOf(try rowRect(rooms, 56)));
+
+    // It follows its end again.
+    try logs[0].add(testing.allocator, 3);
+    try wakeShown(rooms);
+    try testing.expectEqual(140, bottomOf(try rowRect(rooms, 59)));
+}
+
+test "a measured list never shown starts at its top or at its end, as its alignment and its following say, with no scroll" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var logs: [3]Log.Data = .{ try .init(testing.allocator, 50), try .init(testing.allocator, 50), try .init(testing.allocator, 50) };
+    defer for (&logs) |*log| log.deinit(testing.allocator);
+    logs[1].alignment = .bottom;
+    logs[2].follow = .end;
+    var shown: usize = 0;
+    var edit: Rooms.Edit = .{};
+    const rooms = try openRooms(&harness, &logs, &shown, &edit);
+    try testing.expectEqual(40, (try rowRect(rooms, 0)).y);
+    try testing.expectEqual(0, barsShown(rooms));
+    for (1..3) |log| {
+        try show(rooms, &shown, log);
+        try testing.expectEqual(140, bottomOf(try rowRect(rooms, 49)));
+        try rooms.settle();
+        try testing.expectEqual(140, bottomOf(try rowRect(rooms, 49)));
+        try testing.expectEqual(0, barsShown(rooms));
+    }
+}
+
+test "a measured list that its body leaves out and declares again stands where it was" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Log.Data = try .init(testing.allocator, 1000);
+    defer state.deinit(testing.allocator);
+    const log = try openLog(&harness, &state);
+    try log.scroll(log_target, .{ .y = 4005 });
+    const left = try topRow(log, &state, 20);
+    try testing.expect(left.id > 100);
+
+    state.is_hidden = true;
+    log.window.invalidate();
+    try log.settle();
+    try testing.expectError(error.TargetNotFound, log.find(log_target));
+    state.is_hidden = false;
+    log.window.invalidate();
+    try log.settle();
+    try testing.expectEqual(left, try topRow(log, &state, 20));
+}
+
+test "a measured list that comes back with fewer rows than the row it showed shows its end" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var logs: [2]Log.Data = .{ try .init(testing.allocator, 1000), try .init(testing.allocator, 1000) };
+    defer for (&logs) |*log| log.deinit(testing.allocator);
+    var shown: usize = 0;
+    var edit: Rooms.Edit = .{};
+    const rooms = try openRooms(&harness, &logs, &shown, &edit);
+    try rooms.scroll(log_target, .{ .y = 10000 });
+    try testing.expect((try topRow(rooms, &logs[0], 40)).id > 100);
+
+    try show(rooms, &shown, 1);
+    try rooms.settle();
+    logs[0].ids.shrinkRetainingCapacity(100);
+    try show(rooms, &shown, 0);
+    try rooms.settle();
+    try testing.expectEqual(140, bottomOf(try rowRect(rooms, 99)));
+}
+
+test "rows replaced while a measured list is gone leave the row it showed in place" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var logs: [2]Log.Data = .{ try .init(testing.allocator, 300), try .init(testing.allocator, 300) };
+    defer for (&logs) |*log| log.deinit(testing.allocator);
+    try logs[0].ids.ensureTotalCapacity(testing.allocator, 400);
+    @memset(logs[0].heights.items, 20);
+    var shown: usize = 0;
+    var edit: Rooms.Edit = .{};
+    const rooms = try openRooms(&harness, &logs, &shown, &edit);
+    try rooms.scroll(log_target, .{ .y = 2000 });
+    try testing.expectEqual(Placed{ .id = 100, .y = 40 }, try topRow(rooms, &logs[0], 40));
+
+    // Five rows go in at the start of the first log while the second shows,
+    // and a body tells its list.
+    try show(rooms, &shown, 1);
+    try rooms.settle();
+    edit = .{ .log = 0, .start = 0, .len = 0, .count = 5 };
+    try rooms.click(.{ .id = .named("rooms") });
+    try testing.expectEqual(305, logs[0].ids.items.len);
+    try show(rooms, &shown, 0);
+    try rooms.settle();
+    try testing.expectEqual(Placed{ .id = 100, .y = 40 }, try topRow(rooms, &logs[0], 40));
+}
+
+test "rows put in front of a measured list while its view is gone, of which nobody tells it, leave the row it showed where it showed it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var logs: [2]Log.Data = .{ try .init(testing.allocator, 1000), try .init(testing.allocator, 1000) };
+    defer for (&logs) |*log| log.deinit(testing.allocator);
+    var shown: usize = 0;
+    var edit: Rooms.Edit = .{};
+    const rooms = try openRooms(&harness, &logs, &shown, &edit);
+    try rooms.scroll(log_target, .{ .y = 7005 });
+    const left = try topRow(rooms, &logs[0], 40);
+
+    // Three rows, fewer than the list declares past its top; a page of
+    // fifty, more than it declares, as a chat's older messages come; and a
+    // page with two rows at the end, as messages come while a room is
+    // away. Each time the rows come while the second log shows, and no body
+    // tells the first log's list.
+    for ([_][2]usize{ .{ 3, 0 }, .{ 50, 0 }, .{ 50, 2 } }) |came| {
+        try show(rooms, &shown, 1);
+        try rooms.settle();
+        try harness.advance(.fromSeconds(2));
+        for (0..came[0]) |row| try logs[0].newRow(testing.allocator, row);
+        try logs[0].add(testing.allocator, came[1]);
+        try show(rooms, &shown, 0);
+        try testing.expectEqual(left, try topRow(rooms, &logs[0], 40));
+        try rooms.settle();
+        try testing.expectEqual(left, try topRow(rooms, &logs[0], 40));
+        try testing.expectEqual(0, barsShown(rooms));
+    }
+}
+
+test "a measured list whose rows all went while its view was gone shows its end when it comes back" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var logs: [2]Log.Data = .{ try .init(testing.allocator, 1000), try .init(testing.allocator, 1000) };
+    defer for (&logs) |*log| log.deinit(testing.allocator);
+    var shown: usize = 0;
+    var edit: Rooms.Edit = .{};
+    const rooms = try openRooms(&harness, &logs, &shown, &edit);
+
+    // Each time, in the middle of the log, which then starts over while
+    // the second log shows: with fewer rows than the row it showed, and
+    // with more rows than it had.
+    for ([_]usize{ 40, 1200 }) |count| {
+        try rooms.scroll(log_target, .{ .y = 7005 });
+        try testing.expect((try topRow(rooms, &logs[0], 40)).id > 100);
+        try show(rooms, &shown, 1);
+        try rooms.settle();
+        logs[0].ids.clearRetainingCapacity();
+        try logs[0].add(testing.allocator, count);
+        try show(rooms, &shown, 0);
+        const last = logs[0].ids.items[count - 1];
+        try testing.expectEqual(140, bottomOf(try rowRect(rooms, last)));
+        try rooms.settle();
+        try testing.expectEqual(140, bottomOf(try rowRect(rooms, last)));
+        try rooms.scroll(log_target, .{ .y = -1e6 });
+    }
+}
+
+test "a body that scrolls a measured list in the render that brings it back shows where it scrolled, not the place the list kept" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var logs: [2]Log.Data = .{ try .init(testing.allocator, 1000), try .init(testing.allocator, 1000) };
+    defer for (&logs) |*log| log.deinit(testing.allocator);
+    var shown: usize = 0;
+    var edit: Rooms.Edit = .{};
+    const rooms = try openRooms(&harness, &logs, &shown, &edit);
+    try rooms.scroll(log_target, .{ .y = 7005 });
+
+    // To its end, as a chat that opens a room at its newest message asks.
+    try show(rooms, &shown, 1);
+    try rooms.settle();
+    logs[0].scroll_to = std.math.floatMax(f32);
+    try show(rooms, &shown, 0);
+    try testing.expectEqual(140, bottomOf(try rowRect(rooms, 999)));
+    try rooms.settle();
+    try testing.expectEqual(140, bottomOf(try rowRect(rooms, 999)));
+
+    // To a row's top: row 3 starts 20 + 30 + 10 down the content.
+    try show(rooms, &shown, 1);
+    try rooms.settle();
+    logs[0].scroll_to = 60;
+    try show(rooms, &shown, 0);
+    try testing.expectEqual(Placed{ .id = 3, .y = 40 }, try topRow(rooms, &logs[0], 40));
+    try rooms.settle();
+    try testing.expectEqual(Placed{ .id = 3, .y = 40 }, try topRow(rooms, &logs[0], 40));
+}
+
+test "a window keeps the places of the measured lists that went last, as many as `most_gone`" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var logs: [most_gone + 2]Log.Data = undefined;
+    for (&logs) |*log| {
+        log.* = try .init(testing.allocator, 300);
+        @memset(log.heights.items, 20);
+    }
+    defer for (&logs) |*log| log.deinit(testing.allocator);
+    var shown: usize = 0;
+    var edit: Rooms.Edit = .{};
+    const rooms = try openRooms(&harness, &logs, &shown, &edit);
+    // The first two logs stand at their row 100.
+    try rooms.scroll(log_target, .{ .y = 2000 });
+    try show(rooms, &shown, 1);
+    try rooms.settle();
+    try rooms.scroll(log_target, .{ .y = 2000 });
+    try testing.expectEqual(Placed{ .id = 100, .y = 40 }, try topRow(rooms, &logs[1], 40));
+
+    // Each log after them shows in turn, which makes one more go. Once the
+    // last shows, one more than `most_gone` went, and the first went
+    // first.
+    for (2..logs.len) |log| {
+        try show(rooms, &shown, log);
+        try rooms.settle();
+    }
+    // The second comes back where it was, though the last goes in the same
+    // frame and it went before every other kept.
+    try show(rooms, &shown, 1);
+    try rooms.settle();
+    try testing.expectEqual(Placed{ .id = 100, .y = 40 }, try topRow(rooms, &logs[1], 40));
+    // The first comes back new, at its top.
+    try show(rooms, &shown, 0);
+    try rooms.settle();
+    try testing.expectEqual(Placed{ .id = 0, .y = 40 }, try topRow(rooms, &logs[0], 40));
 }
