@@ -46,8 +46,10 @@
 //!
 //! The queue and its locks follow std/Io.zig's `Queue`: a ring of a fixed
 //! length behind an `Io.Mutex`, with an `Io.Condition` for the side that
-//! waits. The task is an `Io.Future`, canceled when the player goes, as
-//! std/Io.zig's `Future.cancel` describes. `create` and `destroy` are as
+//! waits. The task is an `Io.Future`, canceled by `destroy`, as
+//! std/Io.zig's `Future.cancel` describes, before `destroy` returns, also
+//! while a frame in flight holds a picture: the picture alone waits for
+//! the frame. `create` and `destroy` are as
 //! `std.heap.ArenaAllocator` and `std.Thread.Pool` name what allocates
 //! itself.
 
@@ -154,7 +156,9 @@ is_starved: bool = false,
 retarget: ?Target = null,
 /// How many holds a renderer has on its pictures, over every slot.
 held: u32 = 0,
-/// Whether `destroy` was called while a renderer held a picture.
+/// Whether `destroy` was called while a renderer held a picture. The task
+/// and the source are closed, and the release of the last hold frees the
+/// player.
 is_destroyed: bool = false,
 /// Why the source stopped, when it failed.
 failure: ?anyerror = null,
@@ -282,6 +286,9 @@ const NoFile = struct {
         unreachable;
     }
     pub fn chosenTrack(_: *const NoFile) ?usize {
+        unreachable;
+    }
+    pub fn close(_: *NoFile, _: Allocator) void {
         unreachable;
     }
     pub fn deinit(_: *NoFile, _: Allocator) void {
@@ -644,11 +651,13 @@ pub fn openReader(gpa: Allocator, io: Io, reader: *Io.Reader, file_options: File
     return player;
 }
 
-/// Makes a player of the video whose bytes are `bytes`, which outlive the
-/// player. It seeks as a player of a file does, and the bytes go only to
-/// the decoder: a program that holds a video decrypted in memory plays it
-/// so, and writes none of it to a file. The start of the video is read
-/// before this returns, as `openPath` reads a file's.
+/// Makes a player of the video whose bytes are `bytes`, which must stay
+/// until `destroy` returns and may be freed once it has, also while a
+/// frame in flight still draws one of the player's pictures. It seeks as a
+/// player of a file does, and the bytes go only to the decoder: a program
+/// that holds a video decrypted in memory plays it so, and writes none of
+/// it to a file. The start of the video is read before this returns, as
+/// `openPath` reads a file's.
 pub fn openBytes(gpa: Allocator, io: Io, bytes: []const u8, file_options: File.Options) OpenError!*Player {
     if (!has_files) @compileError("a player of a file needs zui built with -Dvideo");
     var file = try File.openBytes(gpa, io, bytes, file_options);
@@ -658,9 +667,15 @@ pub fn openBytes(gpa: Allocator, io: Io, bytes: []const u8, file_options: File.O
     return player;
 }
 
-/// Stops the decoding and the sound, and frees the player and its
-/// pictures. The window that showed it draws nothing in its place from
-/// then on.
+/// Stops the decoding and the sound, closes the file or lets go of the
+/// bytes the player was opened from, and frees the player and its
+/// pictures. Once it returns nothing of the player reads the file or the
+/// bytes, and nothing decodes. The window that showed it draws nothing in
+/// its place from then on.
+///
+/// A picture that a frame in flight still draws, which a renderer keeps
+/// with `hold`, stays as it is until the renderer's `release`, and the
+/// release of the last such picture frees what is left of the player.
 pub fn destroy(player: *Player) void {
     if (player.attachment) |attachment| attachment.table.detach(player);
     // The sound stops now, also when a frame in flight keeps the pictures
@@ -669,6 +684,7 @@ pub fn destroy(player: *Player) void {
         output.destroy();
         player.output = null;
     };
+    player.close();
     {
         player.mutex.lockUncancelable(player.io);
         defer player.mutex.unlock(player.io);
@@ -682,19 +698,40 @@ pub fn destroy(player: *Player) void {
     player.free();
 }
 
-fn free(player: *Player) void {
+/// Ends the decoding task, frees each picture that no renderer holds, and
+/// closes the source, so that nothing reads it or decodes. What a held
+/// picture needs stays for `free`.
+fn close(player: *Player) void {
     const gpa = player.gpa;
     if (player.task) |*task| {
         // A source that failed has returned already, and the cancel gives
         // back what it returned.
         _ = task.cancel(player.io) catch {};
+        player.task = null;
     }
-    for (&player.slots) |*slot| slot.picture.deinit(gpa);
+    // With the task gone, only this thread reads the slots.
+    for (&player.slots) |*slot| {
+        if (slot.holds != 0) continue;
+        slot.picture.deinit(gpa);
+        slot.picture = .{};
+    }
+    // The file owns the sound.
+    player.sound = null;
     switch (player.source) {
         .made => {},
-        .file => |*file| file.deinit(gpa),
+        .file => |*file| file.close(gpa),
     }
-    gpa.destroy(player);
+}
+
+/// Frees what `close` left and the player, once no renderer holds a
+/// picture.
+fn free(player: *Player) void {
+    player.close();
+    switch (player.source) {
+        .made => {},
+        .file => |*file| file.deinit(player.gpa),
+    }
+    player.gpa.destroy(player);
 }
 
 /// The size its picture shows at, in logical pixels: its pictures' size,
@@ -912,8 +949,8 @@ pub fn hold(player: *Player) ?u8 {
 }
 
 /// Gives back what `hold` returned, on the thread that commands the
-/// player. A player that was destroyed while a picture of its was held is
-/// freed by the release of the last.
+/// player, once no frame draws the picture. A player that was destroyed
+/// while a picture of its was held is freed by the release of the last.
 pub fn release(player: *Player, index: u8) void {
     const is_last = last: {
         player.mutex.lockUncancelable(player.io);
@@ -1360,6 +1397,11 @@ fn decode(player: *Player) Io.Cancelable!void {
     // `Sound` empties.
     var has_sound_left = false;
     while (true) {
+        // An uncontended lock is no cancelation point, and a task with room
+        // in its queue meets no other until the queue is full: after a seek,
+        // that is every picture from the key frame on, which `destroy`
+        // would wait for.
+        try io.checkCancel();
         try player.mutex.lock(io);
         var tops_up = false;
         while (player.sought == null and player.stretch == stretch and (player.is_drained or player.queue_count == queue_len or player.freeSlot() == null)) {
