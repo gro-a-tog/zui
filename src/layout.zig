@@ -1141,7 +1141,7 @@ fn Pass(
                         try pass.gridContent(axis, i)
                     else if (is_table)
                         try pass.tableContent(axis, i)
-                    else if (has_flexbox) try pass.ownContent(axis, i) else contentExtent(flexible, axis, columns, i) orelse pass.flexContent(axis, i),
+                    else if (has_flexbox) (if (columns.end[i] == i + 1) pass.childlessContent(axis, i) else try pass.ownContent(axis, i)) else contentExtent(flexible, axis, columns, i) orelse pass.flexContent(axis, i),
                     .slot, .text => try pass.leafContent(axis, i, context),
                 };
                 // A grid still places its items, and a leaf still sizes
@@ -1390,6 +1390,37 @@ fn Pass(
         /// flex items otherwise.
         fn ownContent(pass: Self, comptime axis: Axis, n: usize) Error!f32 {
             return if (pass.columns.isBlock(n)) try pass.blockContent(axis, n) else pass.flexContent(axis, n);
+        }
+
+        /// `ownContent` of element `n`, which has no children: nothing,
+        /// as a block or as a flex container. Down, a block still offers
+        /// its parent's stack whether its margins collapse through it, as
+        /// `blockHeight` would have left in its entry. Most such blocks
+        /// have a height that no margin collapses through, which one test
+        /// of it finds, so that a page of empty blocks walks no stack and
+        /// reads no record for them, as `std.sort.pdq` sorts a short range
+        /// by insertion without choosing a pivot.
+        inline fn childlessContent(pass: Self, comptime axis: Axis, n: usize) f32 {
+            if (axis == .vertical) {
+                switch (pass.columns.layout[n].height) {
+                    .fixed => |length| if (length > 0) return 0,
+                    .fit => |fit| if (fit.min > 0) return 0,
+                    .percent => return 0,
+                    .grow, .min_content, .max_content, .fit_content => {},
+                }
+                pass.markThrough(n);
+            }
+            return 0;
+        }
+
+        /// Notes in the entry of block `n`, which has no children and a
+        /// height that lets margins collapse through it, that they do,
+        /// where `blockJoins` says nothing stands at its edges. Out of
+        /// line, as few blocks are empty.
+        noinline fn markThrough(pass: Self, n: usize) void {
+            if (!pass.columns.isBlock(n)) return;
+            const joins = pass.blockJoins(n);
+            pass.scratch.block.entries.items[n].margins = .{ .is_through = joins.top and joins.through };
         }
 
         /// What the children of block container `n` need along `axis`.
