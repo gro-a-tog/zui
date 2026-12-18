@@ -64,6 +64,11 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // marks the stages it times with zui.trace in the source instead.
     lint_step.dependOn(&script(b, "lint/checks/probe-patches.sh").step);
 
+    // A probe that builds zui by hand names none of zui's imports and stops
+    // compiling when the core takes one, so it builds through the package
+    // of .audit/probes/probe-builds/.
+    lint_step.dependOn(&script(b, "lint/checks/probe-builds.sh").step);
+
     // The owner takes no Rust software into zui, so Rust lives only as a
     // rival that the benchmark or a probe measures.
     lint_step.dependOn(&script(b, "lint/checks/no-rust.sh").step);
