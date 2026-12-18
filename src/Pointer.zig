@@ -68,6 +68,7 @@ const selection = @import("selection.zig");
 const Tape = @import("Tape.zig");
 const Core = @import("Window.zig");
 const Layer = @import("overlay/Layer.zig");
+const tooltip = @import("overlay/tooltip.zig");
 const Point = geometry.Point;
 const Pointer = @This();
 
@@ -872,6 +873,9 @@ pub fn refresh(core: *Core) Allocator.Error!void {
         // A drag that the system runs finds its target as each of its
         // events places the pointer.
         if (is_dragging) findDropTarget(core);
+        // A tooltip whose element is no longer under the pointer stops,
+        // as when a modal dialog covers it.
+        try tooltip.refresh(core);
     }
 }
 
