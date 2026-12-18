@@ -645,6 +645,18 @@ const Columns = struct {
         return clampLimitsOf(axis, flexbox, columns.lengthsOf(flexbox), extra, basis, value);
     }
 
+    /// The limit `field` of `flexbox` across, `min_width` or `max_width`,
+    /// as `resolveLimit` resolves it in a containing block `basis` wide.
+    /// Only a percent adds what its lengths hold, so only one looks for
+    /// them.
+    fn limitAcross(columns: Columns, flexbox: *const Tape.RareLayout, comptime field: enum { min_width, max_width }, extra: f32, basis: ?f32, otherwise: f32) f32 {
+        const length = @field(flexbox, @tagName(field));
+        return switch (length) {
+            .percent => resolveLimit(length, @field(columns.lengthsOf(flexbox), @tagName(field)), extra, basis, otherwise),
+            .auto, .fixed, .min_content, .max_content, .fit_content => resolveLimit(length, 0, extra, basis, otherwise),
+        };
+    }
+
     /// The rare layout record of element `i`, or one of defaults when it
     /// declared none.
     fn rareLayoutOf(columns: Columns, i: usize) *const Tape.RareLayout {
@@ -1649,7 +1661,10 @@ fn Pass(
                     const entries = pass.scratch.block.entries.items;
                     var c = n + 1;
                     while (c < columns.end[n]) : (c = columns.end[c]) {
-                        const used = block.widths(inner, try pass.declaredAcross(c, inner));
+                        // Inlined, what a child declares stays in registers
+                        // on its way to the width equation: called, it
+                        // cost every block about 50 instructions more.
+                        const used = block.widths(inner, try @call(.always_inline, Self.declaredAcross, .{ pass, c, inner }));
                         columns.rect[c].x = start + used.margin_left;
                         columns.rect[c].w = used.width;
                         entries[c].width = used.width;
@@ -1716,7 +1731,10 @@ fn Pass(
         /// What child `c` of a block container declares across a content
         /// box `inner` wide, in the terms of `block.widths`: a `fit` or
         /// `grow` width is `auto`, and a `fit` width's own bounds join its
-        /// minimum and maximum.
+        /// minimum and maximum. Each margin is resolved once, a limit
+        /// looks for its lengths only when it is a percent, and an aspect
+        /// ratio's work is out of line behind one test, since every block
+        /// of a block container comes here in every layout.
         fn declaredAcross(pass: Self, c: usize, inner: f32) Error!block.Declared {
             const columns = pass.columns;
             const layout = &columns.layout[c];
@@ -1724,9 +1742,11 @@ fn Pass(
             const floor = layout.padding.left + layout.padding.right;
             const extra = boxExtra(flexbox, floor);
             const margin = flexbox.margin;
-            const room = inner - columns.marginOn(flexbox, .left, inner, 0) - columns.marginOn(flexbox, .right, inner, 0);
+            const left = columns.marginOn(flexbox, .left, inner, 0);
+            const right = columns.marginOn(flexbox, .right, inner, 0);
+            const room = inner - left - right;
             var declared: block.Declared = .{
-                .margin_left = if (margin.left == .auto) null else columns.marginOn(flexbox, .left, inner, 0),
+                .margin_left = if (margin.left == .auto) null else left,
                 .width = switch (layout.width) {
                     .fit, .grow => null,
                     .fixed => |length| @max(length, 0) + extra,
@@ -1735,10 +1755,10 @@ fn Pass(
                     .min_content, .max_content => columns.rect[c].w,
                     .fit_content => |limit| try pass.fitContentWidth(c, limit, inner, room),
                 },
-                .margin_right = if (margin.right == .auto) null else columns.marginOn(flexbox, .right, inner, 0),
+                .margin_right = if (margin.right == .auto) null else right,
                 .floor = floor,
-                .least = resolveLimit(flexbox.min_width, columns.lengthsOf(flexbox).min_width, extra, inner, 0),
-                .most = resolveLimit(flexbox.max_width, columns.lengthsOf(flexbox).max_width, extra, inner, std.math.inf(f32)),
+                .least = columns.limitAcross(flexbox, .min_width, extra, inner, 0),
+                .most = columns.limitAcross(flexbox, .max_width, extra, inner, std.math.inf(f32)),
             };
             if (isContentLimit(flexbox.min_width)) declared.least = try pass.contentLimit(.horizontal, c, flexbox.min_width, room);
             if (isContentLimit(flexbox.max_width)) declared.most = try pass.contentLimit(.horizontal, c, flexbox.max_width, room);
@@ -1747,22 +1767,29 @@ fn Pass(
                     declared.least = @max(declared.least, fit.min);
                     declared.most = @min(declared.most, fit.max);
                     if (flexible and pass.tables != null) pass.shrinkTable(c, inner, &declared);
-                    // A width of `auto` with an aspect ratio takes the width
-                    // its definite height gives it (css-sizing-4 §5.1).
-                    // It is no narrower than its min-content width where
-                    // its minimum is automatic ("Automatic content-based
-                    // minimum sizes"). That minimum gives way to its own
-                    // maximum width, and wins over a maximum that a limit
-                    // of the height transfers.
-                    if (pass.transferred(.horizontal, c)) |width| {
-                        declared.width = width;
-                        if (pass.hasContentFloor(.horizontal, c)) declared.least = @max(declared.least, @min(try pass.minContent(c), declared.most));
-                    }
                 },
                 .grow, .fixed, .percent, .min_content, .max_content, .fit_content => {},
             }
-            if (flexbox.aspect_ratio > 0) pass.transferLimits(c, &declared);
+            if (flexbox.aspect_ratio > 0) try pass.ratioAcross(c, &declared);
             return declared;
+        }
+
+        /// What the aspect ratio of block `c` makes of `declared`. A width
+        /// of `auto` takes the width its definite height gives it
+        /// (css-sizing-4 §5.1), no narrower than its min-content width
+        /// where its minimum is automatic ("Automatic content-based minimum
+        /// sizes"). That minimum gives way to its own maximum width, and
+        /// wins over a maximum that a limit of the height transfers, which
+        /// `transferLimits` gives it after. Out of line, as few boxes have
+        /// a ratio.
+        noinline fn ratioAcross(pass: Self, c: usize, declared: *block.Declared) Error!void {
+            if (pass.columns.layout[c].width == .fit) {
+                if (pass.transferred(.horizontal, c)) |width| {
+                    declared.width = width;
+                    if (pass.hasContentFloor(.horizontal, c)) declared.least = @max(declared.least, @min(try pass.minContent(c), declared.most));
+                }
+            }
+            pass.transferLimits(c, declared);
         }
 
         /// Gives the automatic width of block `c`, which has an aspect
