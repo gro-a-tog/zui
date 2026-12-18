@@ -623,22 +623,41 @@ const Window = struct {
     }
 };
 
+/// A window's target before the renderer's first draw, which makes its
+/// swapchain on the thread that draws. A driver that presents with explicit
+/// sync ties the surface to the swapchain when it is made, and the
+/// compositor then refuses every buffer committed without a sync point, as
+/// one in shared memory is. The native renderer builds a window's renderer
+/// on another thread while it still shows the window's first frames from
+/// shared memory, so a swapchain made there ended the window's connection
+/// at its next such frame on a compositor that offers explicit sync
+/// (`.audit/probes/explicit-sync/`).
+const Unshown = struct {
+    /// The format the swapchain will have, which the pipelines are made for.
+    format: vk.Format,
+    size: [2]u32,
+};
+
 const Target = union(enum) {
     headless: Headless,
     window: Window,
+    unshown: Unshown,
 
     fn format(target: Target) vk.Format {
         return switch (target) {
             .headless => Headless.format,
             .window => |window| window.swapchain.format,
+            .unshown => |unshown| unshown.format,
         };
     }
 
-    /// The image a frame draws into, which keeps the last frame.
+    /// The image a frame draws into, which keeps the last frame. A window's
+    /// has one once the first draw made the swapchain.
     fn canvas(target: Target) vk.ImageView {
         return switch (target) {
             .headless => |headless| headless.image.view,
             .window => |window| window.canvas.view,
+            .unshown => unreachable,
         };
     }
 
@@ -647,6 +666,7 @@ const Target = union(enum) {
         return switch (target) {
             .headless => |headless| headless.size,
             .window => |window| window.swapchain.size,
+            .unshown => |unshown| unshown.size,
         };
     }
 
@@ -654,6 +674,7 @@ const Target = union(enum) {
         switch (target.*) {
             .headless => |*headless| headless.deinit(device),
             .window => |*window| window.deinit(gpa, device),
+            .unshown => {},
         }
     }
 };
@@ -665,7 +686,9 @@ const Target = union(enum) {
 ///
 /// The first draw starts the worker on `io`, which points at the renderer,
 /// so the renderer keeps its address from its first draw until `deinit`.
-/// On a window, the worker makes the swapchain again with `gpa` when the
+/// On a window, the first draw makes the swapchain, so a renderer may be
+/// made on another thread while the window still shows frames from shared
+/// memory. The worker makes the swapchain again with `gpa` when the
 /// surface says it is out of date, so there `gpa` must be threadsafe, as
 /// `std.process.Init.gpa` is. Everything else allocates on the caller's
 /// thread.
@@ -694,9 +717,11 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
 
     var target: Target = switch (surface) {
         .headless => .{ .headless = try .init(context, io, setup, size) },
-        .wayland => .{ .window = try .init(gpa, device, window_surface.?, size, null) },
+        .wayland => .{ .unshown = .{ .format = try vk.Swapchain.formatOf(device, window_surface.?), .size = size } },
     };
     errdefer target.deinit(gpa, device);
+    // The probes of start-up time the pipelines from this mark, which came
+    // after the swapchain when `init` made it.
     zui.trace.mark("build/surface-swapchain");
 
     const sampler = try device.createSampler();
@@ -767,7 +792,7 @@ fn nameObjects(context: *Context, atlases: *const [atlas_count]vk.Image, pipelin
     const device = context.device;
     names.name(device, pipeline, "zui record pipeline", .{});
     for (atlases, 0..) |atlas, index| names.name(device, atlas, "zui atlas {d}", .{index});
-    names.name(device, target.canvas(), "zui canvas", .{});
+    if (target != .unshown) names.name(device, target.canvas(), "zui canvas", .{});
     for (frames, 0..) |frame, index| {
         names.name(device, frame.commands, "zui frame {d} commands", .{index});
         names.name(device, frame.instances, "zui frame {d} records", .{index});
@@ -866,7 +891,35 @@ pub fn resize(renderer: *Renderer, size: [2]u32) !void {
             try renderer.replaceSwapchain(window, size);
             renderer.must_present = true;
         },
+        .unshown => |*unshown| {
+            if (std.mem.eql(u32, &unshown.size, &size)) return;
+            unshown.size = size;
+            try renderer.resizeEffects();
+        },
     }
+}
+
+/// Makes the swapchain of a window's target, at the first draw and on the
+/// thread that draws, after which the window's surface takes buffers from
+/// the swapchain alone.
+fn makeSwapchain(renderer: *Renderer) !void {
+    const unshown = renderer.target.unshown;
+    const device = renderer.device;
+    {
+        var window: Window = try .init(renderer.gpa, device, renderer.surface.?, unshown.size, null);
+        errdefer window.deinit(renderer.gpa, device);
+        if (window.swapchain.format != unshown.format) {
+            const pipeline = try createPipeline(renderer.context, window.swapchain.format, renderer.atlases, renderer.sampler, renderer.effects.blank);
+            renderer.pipeline.deinit(device);
+            renderer.pipeline = pipeline;
+        }
+        renderer.target = .{ .window = window };
+    }
+    const names = renderer.context.names;
+    if (names.isActive()) names.name(device, renderer.target.canvas(), "zui canvas", .{});
+    zui.trace.mark("gpu/swapchain");
+    const window = &renderer.target.window;
+    if (window.swapchain.format != unshown.format or !std.mem.eql(u32, &window.swapchain.size, &unshown.size)) try renderer.resizeEffects();
 }
 
 /// Makes the swapchain again, from the worker when the surface says it is out
@@ -905,6 +958,7 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     const zone = zui.trace.Zone.begin(.{ .src = @src(), .name = "vulkan draw" });
     defer zone.end();
     const device = renderer.device;
+    if (renderer.target == .unshown) try renderer.makeSwapchain();
     try renderer.waitForWorker(frame_count - 1);
     const frame = &renderer.frames[renderer.handed % frame_count];
     try device.waitForFence(frame.finished);
@@ -1296,6 +1350,8 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
         // The caller's thread commits the surface itself when no present
         // will, so a frame it was told presents nothing must not.
         .window => drawn.presents,
+        // `draw` made the swapchain before it handed the frame over.
+        .unshown => unreachable,
     };
     if (!is_drawn) {
         // Nothing shows another pixel, but the textures take what the
@@ -1324,6 +1380,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
                 return false;
             };
         },
+        .unshown => unreachable,
     };
     // A swapchain made again just now holds nothing, and neither does its
     // image to draw into. A frame that presents shows all of the target
@@ -1386,6 +1443,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
             try renderer.replaceSwapchain(window, window.swapchain.size);
             return false;
         },
+        .unshown => unreachable,
     }
 }
 

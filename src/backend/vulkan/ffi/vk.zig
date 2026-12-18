@@ -1405,20 +1405,29 @@ pub const Swapchain = struct {
     /// One for each image, in the order `acquire` numbers them.
     views: []ImageView,
 
-    /// Creates a swapchain for `surface` with images `size` pixels large, or
-    /// as close to that as the surface allows. `old`, when given, is the
-    /// swapchain this one replaces, and the caller still deinits it.
-    pub fn init(gpa: Allocator, device: Device, surface: Surface, size: [2]u32, old: ?*const Swapchain) (Error || Allocator.Error)!Swapchain {
-        var capabilities: c.VkSurfaceCapabilitiesKHR = undefined;
-        try check(c.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device.physical, surface.handle, &capabilities));
-
+    /// The format a swapchain for `surface` would have, which a renderer's
+    /// pipelines need before the swapchain is made. The query sets nothing
+    /// up on the surface, unlike `init`: a driver that presents with
+    /// explicit sync ties the surface to it when the swapchain is made, and
+    /// a compositor then refuses any buffer committed without a sync point,
+    /// as one in shared memory is.
+    pub fn formatOf(device: Device, surface: Surface) Error!Format {
         var formats: [128]c.VkSurfaceFormatKHR = undefined;
         var format_count: u32 = formats.len;
         switch (c.vkGetPhysicalDeviceSurfaceFormatsKHR(device.physical, surface.handle, &format_count, &formats)) {
             c.VK_SUCCESS, c.VK_INCOMPLETE => {},
             else => |result| try check(result),
         }
-        const format = chooseFormat(formats[0..format_count]) orelse return error.NoSuitableFormat;
+        return chooseFormat(formats[0..format_count]) orelse error.NoSuitableFormat;
+    }
+
+    /// Creates a swapchain for `surface` with images `size` pixels large, or
+    /// as close to that as the surface allows. `old`, when given, is the
+    /// swapchain this one replaces, and the caller still deinits it.
+    pub fn init(gpa: Allocator, device: Device, surface: Surface, size: [2]u32, old: ?*const Swapchain) (Error || Allocator.Error)!Swapchain {
+        var capabilities: c.VkSurfaceCapabilitiesKHR = undefined;
+        try check(c.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device.physical, surface.handle, &capabilities));
+        const format = try formatOf(device, surface);
 
         // A Wayland surface has no size of its own, and says so with the
         // largest number.

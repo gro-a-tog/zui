@@ -27,6 +27,15 @@
 //! comes after the context is up makes its Vulkan renderer on its loop, as
 //! a window opened then does, which the pipeline cache makes quick.
 //!
+//! The context's thread makes no swapchain: the Vulkan renderer takes the
+//! format from the surface and makes the swapchain at its first draw, which
+//! is the loop's, after the last frame from shared memory. A driver that
+//! presents with explicit sync ties the surface to the swapchain when it is
+//! made, and a compositor that offers explicit sync then refuses a buffer in
+//! shared memory on that surface and ends the connection. With the
+//! swapchain made on the context's thread, a window on such a compositor
+//! died at its second frame (`.audit/probes/explicit-sync/`).
+//!
 //! The GPU takes over at the first frame after the renderer is built. When
 //! nothing changes, the app's loop asks for that frame itself: the context's
 //! thread wakes the window's loop through the wake that `setWake` handed
@@ -194,7 +203,7 @@ pub const Context = struct {
             const built: *Built = @fieldParentPtr("node", node);
             built.vulkan = if (shared.vulkan) |*made| Vulkan.init(gpa, io, made, built.surface, built.size) else |err| err;
             zui.trace.mark("build/vk-renderer");
-            if (comptime zui.trace.marks or zui.trace.enabled) if (built.vulkan) |*made| zui.trace.print("zui-cache {s} format {t}", .{ if (made.effects.reading[0].is_cached) "hit" else "miss", made.target.window.swapchain.format }) else |_| {};
+            if (comptime zui.trace.marks or zui.trace.enabled) if (built.vulkan) |*made| zui.trace.print("zui-cache {s} format {t}", .{ if (made.effects.reading[0].is_cached) "hit" else "miss", made.target.unshown.format }) else |_| {};
             if (built.vulkan) |_| {
                 is_any_built = true;
             } else |_| {}
