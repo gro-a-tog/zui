@@ -49,9 +49,15 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     const draw_step = b.step("wpt-draw", "Draw one page of web-platform-tests as the wpt step does: zig build wpt-draw -- <page> <out.png> [<root of the page>]");
 
     // The build fetches the XML reader only when one of the two steps
-    // runs, as `dependencyStep` of std/Build.zig describes.
+    // runs, as `dependencyStep` of std/Build.zig describes. It comes from a
+    // namespace of its own, as build/icons.zig takes svg2tvg, whose own XML
+    // reader is the same package: a program that builds two copies of zui
+    // for two targets, as one does that takes zui and a package that takes
+    // zui for a test of its own, met this one from the namespace of the
+    // other's svg2tvg, and std refused the package with two sets of options
+    // (.audit/probes/two-copies/).
     b.declareDependencyStep(draw_step, "xml");
-    const xml = b.dependencyStep(step, "xml", .{ .target = target, .optimize = .safe }) orelse return;
+    const xml = b.createNamespace().dependencyStep(step, "xml", .{ .target = target, .optimize = .safe }) orelse return;
 
     // A frame of 800 by 600 pixels on the software renderer is slow in a
     // debug build, so the runner takes a copy of zui in the safe mode, as
