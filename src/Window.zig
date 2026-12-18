@@ -1079,6 +1079,8 @@ pub fn render(core: *Self) Allocator.Error!void {
             try inherit.restyleQueued(core);
         }
         is_forgetting = false;
+        // A list that came back and found its row moved runs its view again.
+        if (core.lists.states.count() != 0) measured_list.sweep(core);
         if (!core.views.items(.dirty)[root].render) break;
     }
     const animations = &core.scene.animations;
@@ -1330,7 +1332,6 @@ pub fn endRender(core: *Self, index: u32) void {
         }
     }
     if (core.timers.count() != 0) timer.sweep(core, index);
-    if (core.lists.states.count() != 0) measured_list.sweep(core, index);
     if (core.removed_keys > core.by_key.capacity() / 2) {
         core.by_key.rehash();
         core.removed_keys = 0;
@@ -2007,6 +2008,7 @@ fn destroyView(core: *Self, index: u32) void {
     children.clearRetainingCapacity();
 
     if (core.timers.count() != 0) timer.drop(core, index);
+    if (core.lists.states.count() != 0) measured_list.retire(core, index);
     if (core.scene.animations.entries.count() != 0) animation.drop(&core.scene.animations, views.items(.segment)[index]);
     if (core.styles) |styles| styles.forget(index);
     // The memory waits in the row for the next view of the same type.
