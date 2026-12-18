@@ -31,5 +31,6 @@
         .{ .name = "seek glide 6", .instructions_per_frame = 166579 },
         .{ .name = "seek transform 1", .instructions_per_frame = 6511 },
         .{ .name = "seek transform 6", .instructions_per_frame = 7159 },
+        .{ .name = "blocks resize", .instructions_per_frame = 1311294 },
     },
 }
