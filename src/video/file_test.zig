@@ -1294,6 +1294,11 @@ test "destroying the last player gives back to the system what the threads of it
     // The player is no window's, so no other player shows beside it.
     player.destroy();
     const closed = try arenasResident(io);
-    errdefer std.debug.print("glibc's arenas kept {d} KiB resident while the video played and {d} KiB once its player was destroyed\n", .{ playing, closed });
-    try testing.expect(closed + 4096 <= playing);
+    // glibc shrinks an arena by itself when it frees a large block at the
+    // arena's top, so the arenas may hold less after a close without a
+    // trim. What destroy leaves is to be nothing a trim still gives back.
+    _ = glibc.trim();
+    const trimmed = try arenasResident(io);
+    errdefer std.debug.print("glibc's arenas kept {d} KiB resident while the video played, {d} KiB once its player was destroyed, and {d} KiB after a trim\n", .{ playing, closed, trimmed });
+    try testing.expect(closed <= trimmed + 1024);
 }
