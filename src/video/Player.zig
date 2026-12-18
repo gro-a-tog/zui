@@ -63,6 +63,7 @@ const Clock = @import("Clock.zig");
 const Made = @import("Made.zig");
 const Sound = @import("Sound.zig");
 const Table = @import("Table.zig");
+const glibc = @import("ffi/glibc.zig");
 const Player = @This();
 
 const log = std.log.scoped(.video);
@@ -676,15 +677,23 @@ pub fn openBytes(gpa: Allocator, io: Io, bytes: []const u8, file_options: File.O
 /// A picture that a frame in flight still draws, which a renderer keeps
 /// with `hold`, stays as it is until the renderer's `release`, and the
 /// release of the last such picture frees what is left of the player.
+///
+/// The last player of a window that decoded a file gives back to the
+/// system what glibc keeps free once the decoder's threads end, which
+/// they leave in arenas of their own.
 pub fn destroy(player: *Player) void {
-    if (player.attachment) |attachment| attachment.table.detach(player);
+    const table = if (player.attachment) |attachment| attachment.table else null;
+    if (table) |shown| shown.detach(player);
     // The sound stops now, also when a frame in flight keeps the pictures
     // a while longer.
     if (has_output) if (player.output) |output| {
         output.destroy();
         player.output = null;
     };
+    const has_decoded = player.task != null and player.source == .file;
     player.close();
+    // Another player of the window would take that memory again.
+    if (has_decoded and !hasPlayers(table)) _ = glibc.trim();
     {
         player.mutex.lockUncancelable(player.io);
         defer player.mutex.unlock(player.io);
@@ -696,6 +705,15 @@ pub fn destroy(player: *Player) void {
         }
     }
     player.free();
+}
+
+/// Whether `table` shows a player, or null when there is no table.
+fn hasPlayers(table: ?*const Table) bool {
+    const shown = table orelse return false;
+    for (shown.entries.items) |entry| {
+        if (entry.player != null) return true;
+    }
+    return false;
 }
 
 /// Ends the decoding task, frees each picture that no renderer holds, and
