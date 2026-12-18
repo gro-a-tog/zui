@@ -221,8 +221,20 @@ pub fn move(core: *Core, direction: Direction) void {
         .prev => if (walk.place != null) walk.before orelse walk.last else walk.last,
     };
     const ref = (to orelse return).ref;
+    // The keyboard's walk shows the focus, whatever modifiers its binding
+    // names.
+    if (!core.keyboard.is_focus_shown) showFocus(core);
     set(core, ref);
     if (Pointer.locate(core, ref)) |at| reveal(core, at);
+}
+
+/// Shows where the focus is from now on, as a keystroke does, and gives the
+/// focused element its look again, which a sheet's `:focus-visible` may
+/// change. Out of line, so that a key press in a window that shows the
+/// focus already pays one test for it.
+pub noinline fn showFocus(core: *Core) void {
+    core.keyboard.is_focus_shown = true;
+    if (core.focused) |ref| looks.refresh(core, ref);
 }
 
 /// The innermost element around the element at `at`, itself included,
@@ -411,6 +423,9 @@ pub fn pointerPressed(core: *Core) Allocator.Error!void {
     } else null;
     // A modal dialog keeps the focus inside it.
     if (to == null and core.overlays.open.items.len != 0 and Layer.modalOf(core) != null) return settle(core);
+    // A press that moves the focus stops showing it, and a press on the
+    // focused element leaves it shown, as in WebKit.
+    if (!std.meta.eql(core.focused, to)) core.keyboard.is_focus_shown = false;
     set(core, to);
     try settle(core);
 }

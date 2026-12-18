@@ -2693,11 +2693,11 @@ pub fn noteInput(styles: *Styles, core: *Core) void {
 /// again the elements that the sets of the user action states that changed
 /// reach, and restyles alone those whose rules changed and those whose
 /// columns follow a state that changed, with no body, and marks their views
-/// to lay out or paint. A focus that moved while a button is down moved
-/// by the pointer, and any other by the keyboard.
+/// to lay out or paint. Whether the focus is visible follows how the user
+/// last acted, as `Input.noteFocus` says, and not what moved it.
 pub fn followInput(styles: *Styles, core: *Core) Allocator.Error!void {
     const input = &styles.matched.input;
-    input.noteFocus(core, if (core.pointer.held != null) .pointer else .keyboard);
+    input.noteFocus(core);
     if (!styles.has_input_change and styles.seen.isSame(core, input)) return;
     styles.has_input_change = false;
     const gpa = core.gpa;

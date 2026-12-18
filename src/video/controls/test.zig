@@ -528,10 +528,11 @@ test "controls that a sheet shows under :has(:focus-visible) show while a key ga
     try testing.expect(try driver.isFocused(play));
     try testing.expectEqual(.playing, player.state);
     try testing.expectEqual(0, try opacityOf(driver, bar));
-    // Space pauses, and moves no focus: a key that gives none shows none.
+    // Space pauses and moves no focus, but a key shows the focus the click
+    // gave, as WebKit shows it (.audit/probes/focus-visible/).
     try driver.key("space");
     try testing.expectEqual(.paused, player.state);
-    try testing.expectEqual(0, try opacityOf(driver, bar));
+    try testing.expectEqual(1, try opacityOf(driver, bar));
 
     // Tab moves the focus on by a key, and the controls are back, with no
     // body run.
