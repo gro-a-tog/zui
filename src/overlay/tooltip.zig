@@ -15,6 +15,12 @@
 //! goes a while after the pointer leaves both, so that the pointer can
 //! cross the gap between them, as gpui's does.
 //!
+//! Only a move of the pointer onto the element starts the wait, as only a
+//! mouse move schedules a show in gpui. The tooltip follows the elements
+//! under the pointer as `Pointer.refresh` finds them after each frame too,
+//! so that one whose element a modal dialog covered, or a frame moved
+//! from under a still pointer, stops as it does when the pointer leaves.
+//!
 //! A tooltip takes its colors, its text size and its corners from the
 //! theme of the window's color scheme, `theme.Schemes.default` unless the
 //! body names another, and carries the tag `tooltip`, by which a sheet
@@ -29,6 +35,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const hit = @import("../hit.zig");
 const input = @import("../input.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -74,7 +81,8 @@ pub const hide_delay: Io.Duration = .fromMilliseconds(500);
 
 /// What a tooltip is doing.
 pub const Phase = enum {
-    /// Nothing: the pointer is elsewhere.
+    /// Nothing: the pointer is elsewhere, or came to rest on the element
+    /// with no move of its own, as when a dialog over it closed.
     idle,
     /// The pointer rests on the element, and the show timer runs.
     waiting,
@@ -141,7 +149,10 @@ pub fn open(ui: *Ui, trigger: Ui.Node, options: Options) ?Ui.Node {
     };
     switch (ui.mode) {
         .event => {
-            if (ui.isDue(showId(key))) tip.phase = .shown;
+            // The pointer may have left the element while the list of the
+            // elements under it said nothing (`isLost`), so the tooltip
+            // shows only over its element.
+            if (ui.isDue(showId(key))) tip.phase = if (core.pointer.isOver(key) or isLost(core)) .shown else .idle;
             if (ui.isDue(hideId(key))) tip.phase = .idle;
         },
         // A timer lasts while each render declares it, and keeps the
@@ -202,27 +213,45 @@ fn keep(ui: *Ui, key: Tape.Key, options: Options) Allocator.Error!*Tip {
 }
 
 /// Starts, stops, shows and hides tooltips for `event`, which the window
-/// just took: by where the pointer is now, and on a press or Escape.
-/// `Window.dispatch` calls this after each pointer and key event, which no
-/// scroll is, so that a scroll pays nothing for it.
+/// just took: by where the pointer is now, and on a press or Escape. Only
+/// a move starts a wait. `Window.dispatch` calls this after each pointer
+/// and key event, which no scroll is, so that a scroll pays nothing for it.
 ///
-/// Inline, and the work out of line, as `hashLong` is in
-/// std/hash/xxhash.zig, so that a window with no tooltip pays one test of a
-/// count for it.
+/// Inline, and the work out of line, as `hash` calls `hashLong` in
+/// std/hash/xxhash.zig, so that a window with no tooltip pays one test of
+/// a count for it.
 pub inline fn follow(core: *Core, event: input.Event) Allocator.Error!void {
     if (core.overlays.tooltips.tips.count() != 0) try followAll(core, event);
 }
 
-noinline fn followAll(core: *Core, event: input.Event) Allocator.Error!void {
+/// Stops and hides tooltips by the elements under the pointer that
+/// `Pointer.refresh` just found, which changed with no event for `follow`:
+/// a frame moved elements under a still pointer, a scroll moved them, or a
+/// modal dialog covered them. A tooltip whose element is no longer among
+/// them stops waiting, hides, or holds off no more, as a move off the
+/// element does. A refresh starts no wait.
+///
+/// Inline, and the work out of line, as `follow`: `Pointer.refresh` calls
+/// this only when the elements under the pointer changed, so a window with
+/// no tooltip pays one test of a count for it then, and a steady frame
+/// nothing.
+pub inline fn refresh(core: *Core) Allocator.Error!void {
+    if (core.overlays.tooltips.tips.count() != 0) try followAll(core, null);
+}
+
+/// Follows `event`, or the elements under a still pointer when it is null.
+noinline fn followAll(core: *Core, event: ?input.Event) Allocator.Error!void {
     sweep(core);
-    const is_press = switch (event) {
-        .pointer_button => |button| button.pressed,
-        else => false,
+    var is_move = false;
+    var is_press = false;
+    var is_escape = false;
+    if (event) |taken| switch (taken) {
+        .pointer_move => is_move = true,
+        .pointer_button => |button| is_press = button.pressed,
+        .key => |key| is_escape = key.pressed and key.keystroke.key == .escape,
+        else => {},
     };
-    const is_escape = switch (event) {
-        .key => |key| key.pressed and key.keystroke.key == .escape,
-        else => false,
-    };
+    const is_lost = isLost(core);
     const tips = core.overlays.tooltips.tips.values();
     for (core.overlays.tooltips.tips.keys(), tips) |key, *tip| {
         const is_on_trigger = core.pointer.isOver(key);
@@ -232,15 +261,31 @@ noinline fn followAll(core: *Core, event: input.Event) Allocator.Error!void {
             try change(core, key, tip, if (is_on_trigger) .held_off else .idle);
             continue;
         }
+        // The frame that lays the view out finds the elements again and
+        // follows them.
+        if (is_lost) continue;
         const is_on = is_on_trigger or is_on_box;
         const next: Phase = switch (tip.phase) {
-            .idle => if (is_on_trigger) .waiting else .idle,
+            // A key press, a release or a frame under a still pointer is
+            // no move onto the element.
+            .idle => if (is_on_trigger and is_move) .waiting else .idle,
             .waiting => if (is_on_trigger) .waiting else .idle,
             .shown, .leaving => if (is_on) .shown else if (tip.is_hoverable) .leaving else .idle,
             .held_off => if (is_on_trigger) .held_off else .idle,
         };
         try change(core, key, tip, next);
     }
+}
+
+/// Whether the elements under the pointer, as `Pointer.refresh` last found
+/// them, say nothing of where it is: it is in the window, no element is
+/// under it, and the root waits for its layout. Until a frame lays the
+/// root out the hit test finds nothing in any view (`hit.isBlind`), as
+/// after a press whose look while pressed lays its element out again, so
+/// that the release finds nothing under a pointer that never left.
+fn isLost(core: *const Core) bool {
+    const pointer = &core.pointer;
+    return pointer.position != null and pointer.hovered.items.len == 0 and hit.isBlind(core);
 }
 
 /// Moves the tooltip of `key` to `next`, with the timers each phase runs,
@@ -293,7 +338,8 @@ const testing = std.testing;
 const Harness = @import("../testing.zig").Harness;
 
 /// A button `save` 60 by 20 at the window's corner with a tooltip under
-/// it, and a button `other` further down, in a window 200 by 100.
+/// it, and a button `other` further down, in a window 200 by 100. `save`
+/// carries the class `tool`, which a sheet may give a look.
 const Bar = struct {
     pub const Props = struct { state: *State };
 
@@ -309,7 +355,7 @@ const Bar = struct {
         state.runs += 1;
         const root = ui.open(.{ .width = .fill, .height = .fill, .gap = 40 });
         defer ui.close(root);
-        const save = ui.open(.{ .id = .named("save"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .clickable = true });
+        const save = ui.open(.{ .id = .named("save"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .clickable = true, .classes = &.{.named("tool")} });
         ui.close(save);
         if (ui.wasClicked(save)) state.clicks += 1;
         ui.tooltip(save, "Save the file", .{ .is_hoverable = state.is_hoverable });
@@ -445,4 +491,159 @@ test "a tooltip that shows and hides again allocates nothing" {
         if (is_warm) try testing.expectEqual(0, bar.lastFrame().allocations);
     }
     try bar.expectNoText("Save the file");
+}
+
+test "a click on an element whose look while pressed or hovered lays it out again holds its tooltip off" {
+    // The client's tools recede while pressed, with a transform that lays
+    // them out again: the release then hit tests before any frame has laid
+    // the button out, and finds nothing under the pointer.
+    const sheets = [_][:0]const u8{ ".tool:active { padding: 2px; }", ".tool:hover { padding: 2px; }" };
+    for (sheets) |sheet| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var state: Bar.State = .{};
+        const bar = try harness.openWindow(Bar, .{ .state = &state }, .{ .size = .{ .w = 200, .h = 100 }, .sheet = sheet });
+        // The move, the press and the release in one batch, as a platform
+        // reports a click.
+        try bar.click(.{ .id = .named("save") });
+        try testing.expectEqual(1, state.clicks);
+        try bar.moveTo(.{ .x = 50, .y = 12 });
+        try harness.advance(.fromMilliseconds(1000));
+        try bar.expectNoText("Save the file");
+        try bar.hover(.{ .id = .named("other") });
+        try show(&harness, bar);
+    }
+}
+
+test "a tooltip whose element the pointer left before any frame laid it out again does not show" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Bar.State = .{};
+    const bar = try harness.openWindow(Bar, .{ .state = &state }, .{ .size = .{ .w = 200, .h = 100 }, .sheet = ".tool:hover { padding: 2px; }" });
+    // The hover lays `save` out again, so the second move finds nothing
+    // under the pointer, which the frame after it finds again.
+    try bar.act(&.{
+        .{ .pointer_move = .{ .x = 30, .y = 10 } },
+        .{ .pointer_move = .{ .x = 150, .y = 90 } },
+    });
+    try harness.advance(.fromMilliseconds(1000));
+    try bar.expectNoText("Save the file");
+}
+
+/// A window 200 by 100 whose root mounts the view `Tools`, which holds
+/// the button `save` with a tooltip, and holds the button `open` under it.
+/// A click on `open`, or Enter while it has the focus, opens a modal
+/// dialog over the window with the button `help` and its own tooltip, and
+/// Escape closes it.
+const Covered = struct {
+    pub const Props = struct { state: *State };
+
+    const State = struct {
+        is_open: bool = false,
+        /// Times the body of `Tools` ran, to render and for events.
+        tools_runs: u32 = 0,
+    };
+
+    pub fn render(_: *Covered, ui: *Ui, props: Props) !void {
+        const state = props.state;
+        const root = ui.open(.{ .width = .fill, .height = .fill, .gap = 40 });
+        defer ui.close(root);
+        _ = ui.mount(Tools, .{ .state = state }, .{ .id = .named("tools") });
+        const open_button = ui.open(.{ .id = .named("open"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .clickable = true, .focusable = true });
+        ui.close(open_button);
+        if (ui.wasClicked(open_button)) state.is_open = true;
+        if (!state.is_open) return;
+        const dialog = ui.openModal(.{ .id = .named("dialog"), .padding = .all(8) }, .{});
+        defer ui.close(dialog.node);
+        if (dialog.was_cancelled) state.is_open = false;
+        const help = ui.open(.{ .id = .named("help"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .clickable = true });
+        ui.close(help);
+        ui.tooltip(help, "Get help", .{});
+    }
+};
+
+const Tools = struct {
+    pub const Props = struct { state: *Covered.State };
+
+    pub fn render(_: *Tools, ui: *Ui, props: Props) !void {
+        props.state.tools_runs += 1;
+        const root = ui.open(.{});
+        defer ui.close(root);
+        const save = ui.open(.{ .id = .named("save"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .clickable = true });
+        ui.close(save);
+        ui.tooltip(save, "Save the file", .{});
+    }
+};
+
+fn openCovered(harness: *Harness, state: *Covered.State) !*Harness.Driver {
+    const driver = try harness.openWindow(Covered, .{ .state = state }, .{ .size = .{ .w = 200, .h = 100 } });
+    try driver.focus(.{ .id = .named("open") });
+    return driver;
+}
+
+test "a tooltip that waits stops when a key opens a modal dialog over its element under a still pointer" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Covered.State = .{};
+    const window = try openCovered(&harness, &state);
+    const runs = state.tools_runs;
+    try window.hover(.{ .id = .named("save") });
+    try harness.advance(.fromMilliseconds(300));
+    try window.key("enter");
+    try testing.expect(state.is_open);
+    try harness.advance(.fromMilliseconds(1000));
+    try window.expectNoText("Save the file");
+    // The wait stops with no body run.
+    try testing.expectEqual(runs, state.tools_runs);
+}
+
+test "a tooltip that shows hides when a key opens a modal dialog over its element, with one render of its own view" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Covered.State = .{};
+    const window = try openCovered(&harness, &state);
+    try window.hover(.{ .id = .named("save") });
+    try harness.advance(.fromMilliseconds(500));
+    try window.expectText("Save the file");
+    const runs = state.tools_runs;
+    try window.key("enter");
+    try testing.expect(state.is_open);
+    try window.expectNoText("Save the file");
+    try testing.expectEqual(runs + 1, state.tools_runs);
+    try harness.advance(.fromMilliseconds(1000));
+    try window.expectNoText("Save the file");
+}
+
+test "a tooltip of an element inside a modal dialog shows, and one of an element under it does not" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Covered.State = .{};
+    const window = try openCovered(&harness, &state);
+    try window.key("enter");
+    try window.hover(.{ .id = .named("help") });
+    try harness.advance(.fromMilliseconds(500));
+    try window.expectText("Get help");
+    try window.hover(.{ .id = .named("save") });
+    try window.expectNoText("Get help");
+    try harness.advance(.fromMilliseconds(1000));
+    try window.expectNoText("Save the file");
+}
+
+test "a key press with the pointer resting on an element starts no wait for its tooltip, and a move does" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Covered.State = .{};
+    const window = try openCovered(&harness, &state);
+    // The dialog closes under the pointer, which rests where `save` is.
+    try window.key("enter");
+    try window.hover(.{ .id = .named("save") });
+    try window.key("escape");
+    try testing.expect(!state.is_open);
+    try window.key("x");
+    try harness.advance(.fromMilliseconds(1000));
+    try window.expectNoText("Save the file");
+    const save = try window.find(.{ .id = .named("save") });
+    try window.moveTo(.{ .x = save.rect.x + 10, .y = save.rect.y + 10 });
+    try harness.advance(.fromMilliseconds(500));
+    try window.expectText("Save the file");
 }
