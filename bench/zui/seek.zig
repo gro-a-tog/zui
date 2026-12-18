@@ -199,13 +199,12 @@ pub const Measurement = struct {
 /// Measures `frames` frames with `meter` after `warmup` more, and counts
 /// the frames at the turn of a second apart. A sample is what the platform
 /// does at a frame: the clock moved by a sixtieth of a second, the
-/// window's timers and its frame timers, and the frame. A frame at a turn is one in which
-/// the video reached another whole second or a body ran. It returns
-/// `error.SceneFailed` when a frame between two turns ran a body or did
-/// other work than the first of them, when one of `glide` laid out fewer
-/// tapes than the path's views lay out when each is measured and placed,
-/// or one of another variant laid out any, and when the bar does not end
-/// where the video is.
+/// window's timers and its frame timers, and the frame. A frame at a turn
+/// is one in which the video reached another whole second or a body ran.
+/// It returns `error.SceneFailed` when a frame between two turns ran a
+/// body or did other work than the first of them, when one of `glide` laid
+/// out fewer tapes than there are views on the path, or one of another
+/// variant laid out any, and when the bar does not end where the video is.
 pub fn measure(gpa: std.mem.Allocator, io: Io, variant: Variant, depth: u32, frames: usize, warmup: usize, meter: Samples.Meter) !Measurement {
     if (depth == 0 or depth > max_depth) return fail("a depth of {d} is not from 1 to {d}", .{ depth, max_depth });
     if ((warmup + frames) / rate >= video_seconds) return fail("{d} frames run past the video of {d} seconds", .{ warmup + frames, video_seconds });
@@ -231,9 +230,11 @@ pub fn measure(gpa: std.mem.Allocator, io: Io, variant: Variant, depth: u32, fra
     var turn_most: ?Window.FrameStats = null;
     var sum_ns: u64 = 0;
     var sum_instructions: u64 = 0;
-    // A path of N views lays out 2N - 1 tapes when each is measured and
-    // then placed: the player's controls are one view more than the app's.
-    const path_layouts = (2 * (depth + 1)) - 1;
+    // The views on the path: the player's controls are one view more than
+    // the app's. Today each is measured and then placed, which lays out
+    // more tapes than views, and a design that keeps the measure lays out
+    // each once (`.audit/probes/seek-cost/keep-measure.patch`).
+    const path_views = depth + 1;
     var second = secondOf(player, &window);
     for (1..warmup + frames + 1) |frame| {
         const now: Io.Timestamp = .fromNanoseconds(@intCast(@divFloor(frame * std.time.ns_per_s, rate)));
@@ -258,7 +259,7 @@ pub fn measure(gpa: std.mem.Allocator, io: Io, variant: Variant, depth: u32, fra
         if (between_stats) |kept| {
             if (!std.meta.eql(kept, stats)) return fail("frame {d} did other work than the first between two turns: {any} then {any}", .{ frame, kept, stats });
         } else between_stats = stats;
-        const is_laid_out = if (variant == .glide) stats.layouts >= path_layouts else stats.layouts == 0;
+        const is_laid_out = if (variant == .glide) stats.layouts >= path_views else stats.layouts == 0;
         if (!is_laid_out) return fail("frame {d} of {t} laid out {d} tapes", .{ frame, variant, stats.layouts });
     }
     if (between_stats == null) return fail("no frame came between two turns of a second", .{});
@@ -407,7 +408,7 @@ test "a gliding bar lays out the path each frame and runs no body, and ends wher
     for (depths) |depth| {
         const measurement = try measure(testing.allocator, testing.io, .glide, depth, 70, 2, meter);
         try testing.expect(measurement.bar_matches);
-        try testing.expect(measurement.between.stats.layouts >= (2 * depth) + 1);
+        try testing.expect(measurement.between.stats.layouts >= depth + 1);
         try testing.expectEqual(0, measurement.between.stats.views_rendered);
         try testing.expectEqual(depth + 1, measurement.views);
         try testing.expectEqual(1, measurement.turn.?.frames);

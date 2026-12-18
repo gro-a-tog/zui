@@ -319,7 +319,7 @@ moves:
 - `glide`: as the controls ship for a video shorter than ten minutes, by
   the slider's animation of the fill's width, which lays out every view on
   the path at every frame. The run fails when a sample lays out fewer
-  tapes than the path measures and places, or runs a body.
+  tapes than there are views on the path, or runs a body.
 - `step`: once a second, as the controls move the bar of a longer video
   (`glide_under` of zero), which runs the bodies of the controls and of
   the views around them at the turn and nothing between.
