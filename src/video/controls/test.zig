@@ -924,3 +924,71 @@ test "a video that loops runs the body around the controls once each time it sta
     try testing.expectEqual(0, log.stage_events);
     try testing.expectEqual(1, log.beside);
 }
+
+/// A sheet as a chat's video has it: the control bar floats over the foot
+/// of the picture and fades in while the pointer is over the frame, and a
+/// tool at the frame's corner, over the bar's end, recedes when pressed by
+/// a 3D transform, which makes it a plane.
+const corner_sheet =
+    \\.video .video-picture { width: 100%; height: 100%; }
+    \\.video .video-controls { position: absolute; right: 8px; bottom: 8px; left: 8px; width: auto; height: 38px; opacity: 0; transition: opacity 250ms ease-out; }
+    \\.video:hover .video-controls, .video .video-controls:state(paused) { opacity: 1; }
+    \\.corner { right: 8px; bottom: 8px; }
+    \\.tool { width: 38px; height: 38px; transform: perspective(180px) translateZ(0); }
+    \\
+;
+
+/// A message's view, which holds a video in a frame positioned relative
+/// and, after the player, a tool in a corner positioned absolute.
+const Message = struct {
+    pub const Props = struct { player: *Player, clicks: *u32 };
+
+    pub fn render(_: *Message, ui: *Ui, props: Props) !void {
+        const frame = ui.open(.{ .id = .named("frame"), .width = .{ .fixed = 480 }, .height = .{ .fixed = 270 }, .position = .relative, .classes = comptime &.{.named("video")} });
+        defer ui.close(frame);
+        ui.videoPlayer(props.player, .{ .id = .named("film"), .width = .fill, .height = .fill }, .{});
+        const corner = ui.open(.{ .position = .absolute, .classes = comptime &.{.named("corner")} });
+        defer ui.close(corner);
+        const tool = ui.open(.{ .id = .named("tool"), .clickable = true, .classes = comptime &.{.named("tool")} });
+        ui.close(tool);
+        if (ui.wasClicked(tool)) props.clicks.* += 1;
+    }
+};
+
+/// A page that mounts the message, as a timeline mounts each of its own.
+const Timeline = struct {
+    pub const Props = struct { player: *Player, clicks: *u32 };
+
+    pub fn render(_: *Timeline, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(20) });
+        defer ui.close(page);
+        _ = ui.mount(Message, .{ .player = props.player, .clicks = props.clicks }, .{ .id = .named("message") });
+    }
+};
+
+test "a tool in 3D that a view declares after the player takes a click over the end of the fading bar, as CSS paints it on top" {
+    const player = try tenSeconds();
+    defer player.destroy();
+    var clicks: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const driver = try harness.openWindow(Timeline, .{ .player = player, .clicks = &clicks }, .{ .size = .{ .w = 600, .h = 400 }, .sheet = corner_sheet });
+    const tool: Harness.Target = .{ .id = .named("tool") };
+    // The bar runs under the whole tool.
+    const shown = try rectOf(driver, bar);
+    const corner = try rectOf(driver, tool);
+    try testing.expect(shown.x + shown.w >= corner.x + corner.w and shown.y <= corner.y);
+    // At once, and once the bar has faded in.
+    try driver.click(tool);
+    try testing.expectEqual(1, clicks);
+    try harness.advance(.fromMilliseconds(300));
+    try driver.click(tool);
+    try testing.expectEqual(2, clicks);
+    // While the video plays, the bar shows under the pointer.
+    try driver.click(play);
+    try testing.expectEqual(.playing, player.state);
+    try harness.advance(.fromMilliseconds(300));
+    try driver.click(tool);
+    try testing.expectEqual(3, clicks);
+    try testing.expectEqual(.playing, player.state);
+}

@@ -37,7 +37,10 @@
 //! root's context to the view around it, as `Lift`s, and `plan` of that
 //! view orders each among its own as a `Proxy`, so that one `z-index`
 //! orders them all, as CSS orders the positioned elements of an element
-//! that makes no stacking context. A view that makes one keeps them. A
+//! that makes no stacking context. A view that makes one keeps them. So
+//! does one that hands them, for an element that touches a plane, which the
+//! view around places only as a flat segment, and for each element whose
+//! order against such a one a hand would turn. A
 //! `fixed` element goes on up to the root, which places it against the
 //! window, the initial containing block of css-position-3 section 2.1. A stacking context
 //! comes from a `z-index` on a positioned element or on a flex or grid
@@ -78,6 +81,10 @@
 //!   between fades it. Along an axis where both its insets are `auto` it
 //!   keeps the static position that layout gave it in its view, where the
 //!   view's slot stands, and no scroll container around the slot moves it.
+//! - What a view keeps of its root's stacking context, as an element
+//!   that touches a plane, paints where the view's slot does among the
+//!   elements of the view around it, and not at its own place in that
+//!   context. The order inside the view is the order of the context.
 //! - A text color that a look gives a text does not reach text that a
 //!   view hands to the view around it.
 //! - A tape with a transform paints in declaration order. An anchored
@@ -1865,6 +1872,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     } else {
         std.mem.sort(u32, scratch.order.items, @as([]const Stacked, scratch.stacked.items), lessStacked);
     }
+    if (scratch.hands and transforms.len != 0) keepAroundKept(scratch);
     // Where each stacking context's members start in the order, which
     // `Planner.context` reads where two binary searches of the order for
     // each context cost a frame of 1,000 absolute boxes about 176
@@ -1911,6 +1919,39 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         try planner.step(.top, stacked.node);
         try planner.context(stacked.node, 1);
         try planner.step(.close, 0);
+    }
+}
+
+/// Keeps in a view that hands the stacked elements of its root's stacking
+/// context, beside each one that `isLiftable` keeps there, every one of
+/// that context whose order against a kept one a hand would turn, by the
+/// order of CSS 2.2 Appendix E that `Scratch.order` holds. What the view
+/// keeps paints at its slot's place in the view around it, so of what it
+/// hands, what has a negative level paints under all of it and the rest
+/// over all of it: one with a negative level goes only from before the
+/// first element kept, and one with a level of zero or more only from
+/// after the last. A `fixed` element goes to the root wherever it paints.
+/// The two kept elements are found as `findScalar` and `findScalarLast`
+/// find a value in std/mem.zig.
+fn keepAroundKept(scratch: *Scratch) void {
+    const stacked = scratch.stacked.items;
+    const order = scratch.order.items;
+    // The root's context is 0, the least, so its members sort first.
+    var end: usize = 0;
+    while (end < order.len and stacked[order[end]].context == 0) end += 1;
+    const members = order[0..end];
+    const first = for (members, 0..) |index, i| {
+        if (!stacked[index].is_lifted) break i;
+    } else return;
+    var last = members.len;
+    while (last != 0) {
+        last -= 1;
+        if (!stacked[members[last]].is_lifted) break;
+    }
+    for (members, 0..) |index, i| {
+        const member = &stacked[index];
+        if (!member.is_lifted or member.position == .fixed) continue;
+        if (if (member.z < 0) i > first else i < last) member.is_lifted = false;
     }
 }
 
