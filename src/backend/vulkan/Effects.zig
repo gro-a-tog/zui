@@ -4,25 +4,48 @@
 //! while the group's records do not change, as `scene.Group` asks and as
 //! the software renderer does.
 //!
-//! Three layer images hold the textures, each in the target's format, as
-//! wide as the target and twice as tall. Each group has a home in the first
-//! two, a rectangle as large as what it draws that no other group's home
-//! overlaps, packed in shelves in the order of the items, so that a frame
-//! whose groups are those of the frame before gives each the home it had,
-//! and its texture there stays from one frame to the next. A backdrop
-//! filter's steps have a home too. The third layer holds what is behind a
-//! group, copied from the target where the group stands, and its mask, at
-//! its home, each only for the steps of one group. A pass is
-//! a quad that reads one texture and draws into another: a step of a blur
-//! across or down, a color function, the clip path and the mask, the
-//! composite with the blend mode, and the backdrop filter's picture. The
-//! record shader draws each, by kinds past those of `scene.Record`, which
-//! only this file writes.
+//! Three layer images hold the textures, each in the target's format. Each
+//! group has a home in the first two, a rectangle as large as what it draws
+//! that no other group's home overlaps, packed in shelves in the order of
+//! the items, so that a frame whose groups are those of the frame before
+//! gives each the home it had, and its texture there stays from one frame
+//! to the next. A group's records draw at its home in one of the two, and
+//! each step of its filters from one into the other at the same home. A
+//! backdrop filter's steps have a home too, and so do a drop shadow and a
+//! mask that folds its layers, each a second one. The shelves span the
+//! target's width and twice its height, since a group as large as the
+//! window takes a home as large as the window, and its backdrop filter
+//! another. A group that composites into the target places its backdrop
+//! filter's home before its own, so that the filter's steps, which draw
+//! into both layers, draw at the top of them, and a group over all of the
+//! window with such a filter needs the second layer only as tall as the
+//! window. The third layer holds what is behind a group, copied from the
+//! target where the group stands, its mask at its home, and a drop
+//! shadow's alpha at its second home, each only for the steps of one
+//! group, so it reaches as far down as the homes do.
+//!
+//! A layer is made by the first frame whose plan draws into it or reads
+//! it, as large as the rectangles the plan reaches there, which
+//! `Plan.extents` finds, and made again larger by a frame that reaches
+//! further, twice as large on each side or as large as that frame
+//! reaches, and no larger than the target bounds it. A window that draws
+//! no effect makes none. The renderer makes each image, so that a GPU with
+//! no room left fails the draw that needed it, and the layers take it with
+//! `useLayer`. They go with `release` once `release_after` draws in a row
+//! planned no group, and when the target's size or format changes.
+//!
+//! A pass is a quad that reads one texture and draws into another: a step
+//! of a blur across or down, a color function, the clip path and the mask,
+//! the composite with the blend mode, and the backdrop filter's picture.
+//! The record shader draws each, by kinds past those of `scene.Record`,
+//! which only this file writes.
 //!
 //! An image a pass reads must not be the one it draws into, so each pass
 //! takes a pipeline whose textures hold only the images it reads. The
-//! renderer's own pipeline binds a texture of one texel in place of the
-//! layers, which it never reads.
+//! renderer's own pipeline binds a texture of one texel, `blank`, in place
+//! of the layers, which it never reads, and each pipeline binds it in
+//! place of a layer that is not made. A shader measures a texel by the
+//! size of the texture it reads, so a layer of any size reads right.
 //!
 //! `plan` runs on the caller's thread, while `draw` copies the scene: it
 //! finds the groups the items draw and writes their passes into the frame's
@@ -51,11 +74,11 @@
 //! the first two layers.
 //!
 //! The picture of a backdrop filter that no group is around stays from one
-//! frame to the next in a texture of its own, `Layer.kept`, as large as the
-//! target, at the pixels of its element's border box: the filter's last
-//! pass draws there, and the picture reads it there. `Backdrops` holds the
-//! texture, which the first frame that keeps a picture makes, so a
-//! renderer that draws no backdrop filter makes none. The renderer then
+//! frame to the next in a texture of its own, `Layer.kept`, at the pixels
+//! of the window of its element's border box: the filter's last pass draws
+//! there, and the picture reads it there. `Backdrops` holds the texture,
+//! which the first frame that keeps a picture makes as a layer is made, so
+//! a renderer that draws no backdrop filter makes none. The renderer then
 //! filters what is behind the element only where something behind it
 //! changed, as `Backdrop.Mode` says, and draws the picture again from the
 //! texture wherever the frame draws. Two pictures whose boxes overlap
@@ -76,24 +99,47 @@ const scene = zui.scene;
 const style = zui.style;
 const vk = @import("ffi/vk.zig");
 
-/// The first three layers, as `Layer` names them.
-layers: [3]vk.Image,
+/// The first three layers, as `Layer` names them, each null until a frame
+/// draws into it.
+layers: [3]?Image = @splat(null),
 /// A texture of one transparent texel, which a pipeline binds where it
-/// reads no layer.
+/// reads no layer, and in place of a layer that is not made.
 blank: vk.Image,
-/// The size of the target the layers were made for, in device pixels.
+/// The size of the target, in device pixels, which bounds the layers: each
+/// is at most as wide and twice as tall, and the texture of the backdrops
+/// at most as large.
 size: [2]u32,
 format: vk.Format,
+/// What the pipelines read a layer through.
+sampler: vk.Sampler,
 /// A pipeline that reads each layer alone, by `Layer`.
 reading: [3]vk.Pipeline,
 /// A pipeline that reads the first or the second layer, and the third as a
 /// mask and as a backdrop.
 compositing: [2]vk.Pipeline,
 /// What the worker's layers hold: a group's texture, by the group, and the
-/// stamp of what drew it. Only the worker reads and writes it.
+/// stamp of what drew it. Only the worker reads and writes it, but for
+/// `useLayer` and `release`, which run while no frame in flight draws a
+/// group.
 kept: std.ArrayList(Kept) = .empty,
 /// The texture of the kept pictures of backdrop filters, and what it holds.
 backdrops: Backdrops = .{},
+/// How many draws in a row planned no group, up to `release_after`.
+idle_draws: u32 = 0,
+
+/// The draws in a row that plan no group, after which the renderer
+/// releases the layers. A group drawn now and then, such as a menu's
+/// blurred backdrop, keeps them between its showings, while a window that
+/// went on for a few seconds of frames without one gives back their memory.
+/// Making them again costs the next frame with a group the allocations and
+/// the first drawing of each group's texture.
+pub const release_after = 120;
+
+/// The image of a layer, and its size in device pixels.
+pub const Image = struct {
+    image: vk.Image,
+    size: [2]u32,
+};
 
 pub const Layer = enum(u2) {
     first,
@@ -105,20 +151,19 @@ pub const Layer = enum(u2) {
 };
 
 /// The texture that keeps the pictures of backdrop filters between frames,
-/// and what it holds. Only the worker reads and writes it.
+/// and what it holds. The caller's thread makes the texture and its
+/// pipeline, as it makes a layer, and only the worker reads and writes
+/// `held` otherwise.
 pub const Backdrops = struct {
-    /// Made by the first frame that keeps a picture, and gone with the
-    /// layers when the target's size or format changes.
-    texture: ?Texture = null,
+    /// Made by the first frame that keeps a picture, as a layer is, and
+    /// gone with the layers.
+    texture: ?Image = null,
+    /// A pipeline that reads the texture alone, as `reading` reads a
+    /// layer, made with the first texture, and reading `blank` while there
+    /// is none. It goes when the target's format changes.
+    pipeline: ?vk.Pipeline = null,
     /// The pictures the texture holds.
     held: std.ArrayList(Held) = .empty,
-
-    pub const Texture = struct {
-        image: vk.Image,
-        /// A pipeline that reads the texture alone, as `reading` reads a
-        /// layer.
-        pipeline: vk.Pipeline,
-    };
 
     /// A picture the texture holds: a group's, by its segment and its
     /// open record, drawn as `Backdrop.stamp` says, at `box`.
@@ -382,78 +427,85 @@ const Kept = struct {
     rect: scene.PixelRect,
 };
 
+/// Makes the pipelines of the effect groups for a target of `size` in
+/// `format`, each reading `blank` in place of the layers, which the first
+/// frame that draws a group makes, and records the first clear of `blank`
+/// into `commands`.
 pub fn init(device: vk.Device, commands: vk.CommandBuffer, format: vk.Format, size: [2]u32, options: Options) !Effects {
     var blank: vk.Image = try .init(device, .{ .format = format, .size = .{ 1, 1 }, .layers = 1, .usage = .{ .sampled = true, .transfer_destination = true } });
     errdefer blank.deinit(device);
     commands.transition(blank.view, .undefined, .transfer_destination);
     commands.clear(blank.view, @splat(0));
     commands.transition(blank.view, .transfer_destination, .shader_read);
-    var effects: Effects = .{ .layers = undefined, .blank = blank, .size = undefined, .format = format, .reading = undefined, .compositing = undefined };
-    try effects.makeLayers(device, commands, format, size, options);
+    var effects: Effects = .{ .blank = blank, .size = targetSize(size), .format = format, .sampler = options.sampler, .reading = undefined, .compositing = undefined };
+    try makePipelines(device, format, options, blank, &effects.reading, &effects.compositing);
     return effects;
 }
 
 pub fn deinit(effects: *Effects, gpa: Allocator, device: vk.Device) void {
-    effects.freeLayers(device);
+    for (&effects.layers) |*layer| if (layer.*) |*made| made.image.deinit(device);
+    if (effects.backdrops.texture) |*made| made.image.deinit(device);
+    effects.freePipelines(device);
     effects.blank.deinit(device);
     effects.kept.deinit(gpa);
     effects.backdrops.held.deinit(gpa);
     effects.* = undefined;
 }
 
-/// Makes the layers again for a target of `size` in `format`, with their
-/// pipelines, and forgets what they kept. The texture of the backdrops goes
-/// with them, until a frame keeps a picture again. The GPU must have
-/// finished with them.
-pub fn resize(effects: *Effects, device: vk.Device, commands: vk.CommandBuffer, format: vk.Format, size: [2]u32, options: Options) !void {
-    effects.freeLayers(device);
-    effects.kept.clearRetainingCapacity();
-    effects.backdrops.held.clearRetainingCapacity();
-    try effects.makeLayers(device, commands, format, size, options);
+/// Forgets the layers for a target of `size` in `format`, which the next
+/// frame that draws a group makes again, and makes the pipelines again when
+/// the format changes. The GPU must have finished with the layers and the
+/// pipelines.
+pub fn resize(effects: *Effects, device: vk.Device, format: vk.Format, size: [2]u32, options: Options) !void {
+    effects.release(device);
+    effects.size = targetSize(size);
+    if (format == effects.format) return;
+    // The new ones first, so that a failure leaves the old.
+    var reading: [3]vk.Pipeline = undefined;
+    var compositing: [2]vk.Pipeline = undefined;
+    try makePipelines(device, format, options, effects.blank, &reading, &compositing);
+    effects.freePipelines(device);
+    effects.reading = reading;
+    effects.compositing = compositing;
+    effects.format = format;
 }
 
-fn makeLayers(effects: *Effects, device: vk.Device, commands: vk.CommandBuffer, format: vk.Format, size: [2]u32, options: Options) !void {
-    const layer_size: [2]u32 = .{ @max(size[0], 1), 2 * @max(size[1], 1) };
+/// A target's size as the layers measure it, with no side of zero pixels,
+/// which Vulkan has no image of.
+fn targetSize(size: [2]u32) [2]u32 {
+    return .{ @max(size[0], 1), @max(size[1], 1) };
+}
+
+/// Makes the pipelines of `reading` and `compositing`, each reading `blank`
+/// in place of every layer.
+fn makePipelines(device: vk.Device, format: vk.Format, options: Options, blank: vk.Image, reading: *[3]vk.Pipeline, compositing: *[2]vk.Pipeline) !void {
+    const views: [4]vk.ImageView = @splat(blank.view);
     var made: usize = 0;
-    errdefer for (effects.layers[0..made]) |*layer| layer.deinit(device);
-    for (&effects.layers) |*layer| {
-        layer.* = try .init(device, .{
-            .format = format,
-            .size = layer_size,
-            .layers = 1,
-            .usage = .{ .color_attachment = true, .sampled = true, .transfer_source = true, .transfer_destination = true },
-        });
+    errdefer for (reading[0..@min(made, 3)]) |*pipeline| pipeline.deinit(device);
+    for (reading) |*pipeline| {
+        pipeline.* = try makePipeline(device, format, options, views);
         made += 1;
-        commands.transition(layer.view, .undefined, .transfer_destination);
-        commands.clear(layer.view, @splat(0));
-        commands.transition(layer.view, .transfer_destination, .shader_read);
-    }
-    effects.size = .{ @max(size[0], 1), @max(size[1], 1) };
-    effects.format = format;
-    var pipelines: usize = 0;
-    errdefer for (effects.reading[0..@min(pipelines, 3)]) |*pipeline| pipeline.deinit(device);
-    for (&effects.reading, effects.layers) |*pipeline, layer| {
-        pipeline.* = try makePipeline(device, format, options, .{ layer.view, effects.blank.view, effects.blank.view, effects.blank.view });
-        pipelines += 1;
     }
     var composites: usize = 0;
-    errdefer for (effects.compositing[0..composites]) |*pipeline| pipeline.deinit(device);
-    for (&effects.compositing, effects.layers[0..2]) |*pipeline, layer| {
-        const third = effects.layers[2].view;
-        pipeline.* = try makePipeline(device, format, options, .{ layer.view, effects.blank.view, third, third });
+    errdefer for (compositing[0..composites]) |*pipeline| pipeline.deinit(device);
+    for (compositing) |*pipeline| {
+        pipeline.* = try makePipeline(device, format, options, views);
         composites += 1;
     }
 }
 
-fn freeLayers(effects: *Effects, device: vk.Device) void {
-    if (effects.backdrops.texture) |*texture| {
-        texture.pipeline.deinit(device);
-        texture.image.deinit(device);
-        effects.backdrops.texture = null;
-    }
+fn freePipelines(effects: *Effects, device: vk.Device) void {
+    if (effects.backdrops.pipeline) |*pipeline| pipeline.deinit(device);
+    effects.backdrops.pipeline = null;
     for (&effects.compositing) |*pipeline| pipeline.deinit(device);
     for (&effects.reading) |*pipeline| pipeline.deinit(device);
-    for (&effects.layers) |*layer| layer.deinit(device);
+}
+
+/// Makes the pipeline that reads the texture of the backdrops, reading
+/// `blank` until `useLayer` gives it the texture, unless it is made.
+pub fn makeBackdropPipeline(effects: *Effects, device: vk.Device, options: Options) !void {
+    if (effects.backdrops.pipeline != null) return;
+    effects.backdrops.pipeline = try makePipeline(device, effects.format, options, @splat(effects.blank.view));
 }
 
 fn makePipeline(device: vk.Device, format: vk.Format, options: Options, views: [4]vk.ImageView) !vk.Pipeline {
@@ -472,33 +524,123 @@ fn makePipeline(device: vk.Device, format: vk.Format, options: Options, views: [
     });
 }
 
+/// The size to make `layer` at for a frame whose plan reaches `extent` of
+/// it, as `Plan.extents` measures, or null when the image it has holds
+/// that much, or it reaches none. A layer not made is made as large as
+/// `extent`. One too small is made twice as large on each side that is
+/// too short, or as long as `extent` where that is longer, and never
+/// larger than the target bounds it.
+pub fn growthOf(effects: *const Effects, layer: Layer, extent: [2]u32) ?[2]u32 {
+    if (extent[0] == 0 or extent[1] == 0) return null;
+    const has = effects.sizeOf(layer);
+    if (extent[0] <= has[0] and extent[1] <= has[1]) return null;
+    const bound: [2]u32 = if (layer == .kept) effects.size else .{ effects.size[0], 2 * effects.size[1] };
+    var grown: [2]u32 = undefined;
+    for (&grown, extent, has, bound) |*side, reach, had, most| {
+        side.* = if (reach <= had) had else @min(most, @max(reach, 2 * had));
+    }
+    return grown;
+}
+
+/// Takes `made` as layer `layer` in place of the image it had, which it
+/// destroys, makes the pipelines read it, and forgets what the layers kept.
+/// A frame clears the image before anything reads it. No frame in flight
+/// may draw a group, and the worker may record none. The texture of the
+/// backdrops is read through the pipeline that `makeBackdropPipeline`
+/// makes.
+pub fn useLayer(effects: *Effects, device: vk.Device, layer: Layer, made: Image) void {
+    effects.bindLayer(device, layer, made.image.view);
+    const held = switch (layer) {
+        .first, .second, .third => &effects.layers[@backingInt(layer)],
+        .kept => &effects.backdrops.texture,
+    };
+    if (held.*) |*old| old.image.deinit(device);
+    held.* = made;
+    effects.kept.clearRetainingCapacity();
+    if (layer == .kept) effects.backdrops.held.clearRetainingCapacity();
+}
+
+/// Destroys the layers and the texture of the backdrops, and forgets what
+/// they kept. The pipelines read `blank` until a frame makes the layers
+/// again. No frame in flight may draw a group, and the worker may record
+/// none.
+pub fn release(effects: *Effects, device: vk.Device) void {
+    for (&effects.layers, 0..) |*layer, index| {
+        var made = layer.* orelse continue;
+        effects.bindLayer(device, @fromBackingInt(@as(u2, @intCast(index))), effects.blank.view);
+        made.image.deinit(device);
+        layer.* = null;
+    }
+    if (effects.backdrops.texture) |*made| {
+        effects.bindLayer(device, .kept, effects.blank.view);
+        made.image.deinit(device);
+        effects.backdrops.texture = null;
+    }
+    effects.kept.clearRetainingCapacity();
+    effects.backdrops.held.clearRetainingCapacity();
+}
+
+/// Whether a layer or the texture of the backdrops is made.
+pub fn holdsLayers(effects: *const Effects) bool {
+    for (effects.layers) |layer| {
+        if (layer != null) return true;
+    }
+    return effects.backdrops.texture != null;
+}
+
+/// Makes every pipeline that reads `layer` read `view` in its place.
+fn bindLayer(effects: *Effects, device: vk.Device, layer: Layer, view: vk.ImageView) void {
+    const texture: vk.Pipeline.Texture = .{ .view = view, .sampler = effects.sampler };
+    for (0..effects.reading[0].set_count) |set_index| {
+        const set: u32 = @intCast(set_index);
+        switch (layer) {
+            .first, .second => {
+                effects.reading[@backingInt(layer)].useTexture(device, set, 0, texture);
+                effects.compositing[@backingInt(layer)].useTexture(device, set, 0, texture);
+            },
+            .third => {
+                effects.reading[2].useTexture(device, set, 0, texture);
+                for (&effects.compositing) |*pipeline| {
+                    pipeline.useTexture(device, set, 2, texture);
+                    pipeline.useTexture(device, set, 3, texture);
+                }
+            },
+            .kept => if (effects.backdrops.pipeline) |*pipeline| pipeline.useTexture(device, set, 0, texture),
+        }
+    }
+}
+
 /// The pipeline a step draws with.
 pub fn pipelineOf(effects: *const Effects, step: Step) vk.Pipeline {
-    if (step.from == .kept) return effects.backdrops.texture.?.pipeline;
+    if (step.from == .kept) return effects.backdrops.pipeline.?;
     if (step.composites) return effects.compositing[@backingInt(step.from) & 1];
     return effects.reading[@backingInt(step.from)];
 }
 
-/// The image of `layer`.
+/// The image of `layer`, which is made.
 pub fn viewOf(effects: *const Effects, layer: Layer) vk.ImageView {
     return switch (layer) {
-        .first, .second, .third => effects.layers[@backingInt(layer)].view,
+        .first, .second, .third => effects.layers[@backingInt(layer)].?.image.view,
         .kept => effects.backdrops.texture.?.image.view,
     };
 }
 
-/// The size of `layer` in pixels: the target's for the texture of the
-/// backdrops, and twice as tall for the others.
+/// The size of `layer` in pixels, or zero for one that is not made.
 pub fn sizeOf(effects: *const Effects, layer: Layer) [2]u32 {
-    return if (layer == .kept) effects.size else .{ effects.size[0], 2 * effects.size[1] };
+    const held = switch (layer) {
+        .first, .second, .third => effects.layers[@backingInt(layer)],
+        .kept => effects.backdrops.texture,
+    };
+    return if (held) |made| made.size else .{ 0, 0 };
 }
 
-/// Readies the texture of the backdrops for the frame of plan `out`, whose
-/// target holds nothing it drew before when `is_whole`: makes it when the
-/// frame keeps a picture and it is not made yet, recording its first clear
-/// into `commands`, and turns the mode of each kept backdrop that it does
-/// not hold into `whole`. Each such picture is then the texture's, and so
-/// no other it overlaps. A frame that keeps no picture does nothing here.
+/// Readies the pictures of the texture of the backdrops for the frame of
+/// plan `out`, whose target holds nothing it drew before when `is_whole`:
+/// turns the mode of each kept backdrop that the texture does not hold
+/// into `whole`. Each such picture is then the texture's, and so no other
+/// it overlaps. The renderer made the texture before it handed over a
+/// frame that keeps a picture. A frame that keeps no picture does nothing
+/// here.
 ///
 /// `whole` filters all that the picture reads from the target, which is
 /// right only where the frame draws, since elsewhere the target holds the
@@ -507,24 +649,10 @@ pub fn sizeOf(effects: *const Effects, layer: Layer) [2]u32 {
 /// `Renderer.backdrops` follows what this texture holds. Only a frame that
 /// draws all of the target, which `is_whole` says, turns a picture the
 /// caller planned to keep into `whole`, and that frame draws everywhere.
-pub fn prepareBackdrops(effects: *Effects, gpa: Allocator, device: vk.Device, commands: vk.CommandBuffer, options: Options, out: *Plan, is_whole: bool) !void {
+pub fn prepareBackdrops(effects: *Effects, gpa: Allocator, out: *Plan, is_whole: bool) Allocator.Error!void {
     if (!out.has_kept_backdrop) return;
     const backdrops = &effects.backdrops;
-    if (backdrops.texture == null) {
-        var image: vk.Image = try .init(device, .{
-            .format = effects.format,
-            .size = effects.size,
-            .layers = 1,
-            .usage = .{ .color_attachment = true, .sampled = true, .transfer_destination = true },
-        });
-        errdefer image.deinit(device);
-        const pipeline = try makePipeline(device, effects.format, options, .{ image.view, effects.blank.view, effects.blank.view, effects.blank.view });
-        commands.transition(image.view, .undefined, .transfer_destination);
-        commands.clear(image.view, @splat(0));
-        commands.transition(image.view, .transfer_destination, .shader_read);
-        backdrops.texture = .{ .image = image, .pipeline = pipeline };
-        backdrops.held.clearRetainingCapacity();
-    }
+    std.lang.assert(backdrops.texture != null);
     // A target that holds nothing was drawn by no frame that this
     // texture's pictures followed.
     if (is_whole) backdrops.held.clearRetainingCapacity();
@@ -641,6 +769,40 @@ pub const Plan = struct {
         planned.shapes.deinit(gpa);
         planned.* = undefined;
     }
+
+    /// How large each layer, by `Layer`, must be for the frame of the plan:
+    /// as wide and as tall as the farthest corner of what its groups and
+    /// its steps draw or read there, or zero for a layer it does not use.
+    /// A group draws its records at its home, and its mask at its home in
+    /// the third layer, a copy draws into the third layer what it reads at
+    /// the same pixels, and a pass draws at its step's rectangle and reads
+    /// the rectangle `a` of its pass.
+    pub fn extents(planned: *const Plan) [4][2]u32 {
+        var reach: [4][2]u32 = @splat(.{ 0, 0 });
+        for (planned.draws.items) |draw| {
+            extend(&reach, draw.records, draw.home);
+            if (draw.has_mask) extend(&reach, .third, draw.home);
+        }
+        for (planned.steps.items) |step| switch (step.what) {
+            .copy_behind => {
+                extend(&reach, .third, step.rect);
+                if (step.to) |from| extend(&reach, from, step.rect);
+            },
+            .pass => {
+                if (step.to) |to| extend(&reach, to, step.rect);
+                const a = planned.passes.items[step.pass].a;
+                extend(&reach, step.from, .{ .x = a[0], .y = a[1], .w = a[2], .h = a[3] });
+            },
+        };
+        return reach;
+    }
+
+    fn extend(reach: *[4][2]u32, layer: Layer, rect: scene.PixelRect) void {
+        if (rect.isEmpty()) return;
+        const extent = &reach[@backingInt(layer)];
+        extent[0] = @max(extent[0], rect.x + rect.w);
+        extent[1] = @max(extent[1], rect.y + rect.h);
+    }
 };
 
 /// Finds the groups the items of `drawn` draw, those inside others too,
@@ -707,12 +869,17 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     const parent: u32 = if (depth == 0) none else open[depth - 1];
                     var rect = scene.PixelRect.of(scene.intersect(placed, placement.clip), drawn.scale, size).intersect(whole);
                     if (parent != none) rect = rect.intersect(out.draws.items[parent].rect);
+                    const group = &drawn.effects.items[item.segment].groups.items[mark.?.index];
+                    // A group that composites into the target places its
+                    // home after its backdrop filter's, so that the
+                    // filter's steps, which draw into both of the first two
+                    // layers, draw at the top of them.
+                    const is_backdrop_first = parent == none and group.backdrop_filter.len != 0;
                     // A home that does not fit is the group's own
                     // rectangle, whose texture the next group there takes
                     // over, as `keep` says. A group inside another has no
                     // such place, and draws with no effect.
-                    const home, const is_own = if (rect.isEmpty()) .{ rect, false } else shelves.place(rect);
-                    const group = &drawn.effects.items[item.segment].groups.items[mark.?.index];
+                    const home, const is_own = if (rect.isEmpty() or is_backdrop_first) .{ rect, false } else shelves.place(rect);
                     // A picture has no step that draws into the layer of
                     // the group around it, so its own rectangle in the
                     // other layer serves it inside a group too. Its
@@ -757,6 +924,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                         .records = if (parent == none) .first else recordsLayer(group, drawn.filters, out.draws.items[parent].records),
                     };
                     try planBackdrop(gpa, out, drawn, group, placement, size, shapes_base, &shelves, &draw);
+                    if (is_backdrop_first) draw.home = shelves.place(rect)[0];
                     try out.draws.append(gpa, draw);
                     open[depth] = draw_index;
                     hashers[depth] = hasher;

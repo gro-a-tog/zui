@@ -1,0 +1,418 @@
+//! Tests of what the renderer holds on the GPU. An atlas holds only the
+//! pages and the rows that the uploads reached, and grows in the draw
+//! that reaches past it, keeping what it held. The layers of the effect
+//! groups exist only while the window draws a group, as large as its
+//! groups reach, and go after `Effects.release_after` draws without one.
+//! An image the GPU has no room for comes out of `draw` as an error, and
+//! the next draw makes it. Each test names what it found, so that a
+//! failure says what was held.
+//!
+//! The first test writes what it measured, the sizes and the GPU time of
+//! the frames that grew an atlas, to `gpu-memory.txt` under the images
+//! directory, as `backdrop_test.zig` writes its report.
+//!
+//! Modelled on `test.zig`, whose stage draws a scene filled by hand, and
+//! on `backdrop_test.zig`, which draws a window's scene of glass.
+
+const std = @import("std");
+const testing = std.testing;
+const gpa = testing.allocator;
+const zui = @import("zui");
+const Color = zui.geometry.Color;
+const Rect = zui.geometry.Rect;
+const scene = zui.scene;
+const style = zui.style;
+const Ui = zui.Ui;
+const build_options = @import("build_options");
+const Renderer = @import("Renderer.zig");
+const Effects = @import("Effects.zig");
+const test_context = @import("test_context.zig");
+
+const everything: Rect = .{ .w = 4096, .h = 4096 };
+const black: Color = .rgb(0x000000);
+const white: Color = .rgb(0xffffff);
+
+/// A headless renderer and a scene to fill by hand, as in `test.zig`.
+const Stage = struct {
+    renderer: Renderer,
+    drawn: scene.Scene = .empty,
+
+    fn init(size: [2]u32) !Stage {
+        var stage: Stage = .{ .renderer = try .init(gpa, testing.io, try test_context.get(), .headless, size) };
+        stage.drawn.viewport = .{ .w = @floatFromInt(size[0]), .h = @floatFromInt(size[1]) };
+        return stage;
+    }
+
+    fn deinit(stage: *Stage) void {
+        stage.drawn.deinit(gpa);
+        stage.renderer.deinit();
+    }
+
+    /// Adds a segment of `records` and an item that draws all of it.
+    fn add(stage: *Stage, records: []const scene.Record) !void {
+        var segment: scene.Segment = .{};
+        errdefer segment.records.deinit(gpa);
+        try segment.records.appendSlice(gpa, records);
+        try stage.drawn.segments.append(gpa, segment);
+        errdefer _ = stage.drawn.segments.pop();
+        try stage.drawn.placements.append(gpa, .{ .clip = everything });
+        errdefer _ = stage.drawn.placements.pop();
+        try stage.drawn.items.append(gpa, .{
+            .segment = @intCast(stage.drawn.segments.items.len - 1),
+            .first = 0,
+            .len = @intCast(records.len),
+            .placement = @intCast(stage.drawn.placements.items.len - 1),
+        });
+    }
+
+    fn upload(stage: *Stage, format: scene.AtlasFormat, page: u16, rect: scene.AtlasRect, texels: []const u8) !void {
+        try stage.drawn.uploads.append(gpa, .{
+            .format = format,
+            .page = page,
+            .rect = rect,
+            .start = @intCast(stage.drawn.upload_bytes.items.len),
+        });
+        errdefer _ = stage.drawn.uploads.pop();
+        try stage.drawn.upload_bytes.appendSlice(gpa, texels);
+    }
+
+    /// Draws all of the scene and reads the picture back. The uploads go
+    /// only once a draw took them, as the core keeps them after a draw that
+    /// failed.
+    fn draw(stage: *Stage) ![]u8 {
+        stage.drawn.damageAll();
+        try stage.renderer.draw(&stage.drawn);
+        stage.drawn.uploads.clearRetainingCapacity();
+        stage.drawn.upload_bytes.clearRetainingCapacity();
+        return stage.renderer.readPixels(gpa);
+    }
+};
+
+/// Fails unless a draw of `stage` fails as a GPU with no room for an
+/// image fails it.
+fn expectNoRoom(stage: *Stage, when: []const u8) !void {
+    const pixels = stage.draw() catch |err| return testing.expectEqual(error.OutOfDeviceMemory, err);
+    gpa.free(pixels);
+    std.debug.print("{s}: the draw drew, though the GPU had no room for an image\n", .{when});
+    return error.TestUnexpectedResult;
+}
+
+/// Fails, naming the atlas and what it holds, unless the atlas of `format`
+/// holds `pages` pages of `rows` rows, and an image only when it holds a
+/// page.
+fn expectAtlas(renderer: *const Renderer, when: []const u8, format: scene.AtlasFormat, pages: u32, rows: u32) !void {
+    const atlas = renderer.atlases[@backingInt(format)];
+    if (atlas.pages == pages and atlas.rows == rows and (atlas.image != null) == (pages != 0)) return;
+    std.debug.print("{s}: the {t} atlas holds {d} pages of {d} rows, with {s} image, where {d} of {d} were expected\n", .{ when, format, atlas.pages, atlas.rows, if (atlas.image != null) "an" else "no", pages, rows });
+    return error.TestUnexpectedResult;
+}
+
+/// Fails unless the pixel at `x` and `y` is `expected`.
+fn expectPixel(pixels: []const u8, width: u32, x: u32, y: u32, expected: Color) !void {
+    const at = pixels[(@as(usize, y) * width + x) * 4 ..][0..4];
+    const found: Color = .{ .r = at[0], .g = at[1], .b = at[2], .a = at[3] };
+    if (std.meta.eql(found, expected)) return;
+    std.debug.print("pixel ({d}, {d}): expected {any}, found {any}\n", .{ x, y, expected, found });
+    return error.TestExpectedEqual;
+}
+
+/// Sixteen coverages, no two equal, starting from `first`.
+fn coverage(first: u8) [16]u8 {
+    var texels: [16]u8 = undefined;
+    for (&texels, 0..) |*texel, index| texel.* = first +% @as(u8, @intCast(index * 15));
+    return texels;
+}
+
+/// Fails unless the glyph at `x` and `y` shows `texels` in white over black.
+fn expectGlyph(pixels: []const u8, width: u32, x: u32, y: u32, texels: [16]u8) !void {
+    for (texels, 0..) |texel, index| {
+        try expectPixel(pixels, width, x + @as(u32, @intCast(index % 4)), y + @as(u32, @intCast(index / 4)), .{ .r = texel, .g = texel, .b = texel, .a = 255 });
+    }
+}
+
+test "an atlas holds nothing before its first upload and grows by what the uploads reach, keeping what it held" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var stage: Stage = try .init(.{ 64, 16 });
+    defer stage.deinit();
+    stage.drawn.background = black;
+    const renderer = &stage.renderer;
+    try expectAtlas(renderer, "before the first draw", .a8, 0, 0);
+    try expectAtlas(renderer, "before the first draw", .rgba8, 0, 0);
+
+    try stage.add(&.{.quad(.{ .rect = .{ .x = 1, .y = 1, .w = 2, .h = 2 }, .background = white })});
+    gpa.free(try stage.draw());
+    try expectAtlas(renderer, "after a draw with no upload", .a8, 0, 0);
+    try expectAtlas(renderer, "after a draw with no upload", .rgba8, 0, 0);
+
+    // A few glyphs on the first rows of the first page, as a window's
+    // first text lays them out.
+    const first: scene.AtlasRect = .{ .x = 100, .y = 50, .w = 4, .h = 4 };
+    try stage.upload(.a8, 0, first, &coverage(0));
+    try stage.add(&.{.glyph(.{ .x = 4, .y = 4, .w = 4, .h = 4 }, first, 0, white)});
+    {
+        const pixels = try stage.draw();
+        defer gpa.free(pixels);
+        try expectAtlas(renderer, "after a few glyphs", .a8, 1, 256);
+        try expectAtlas(renderer, "after a few glyphs", .rgba8, 0, 0);
+        try expectGlyph(pixels, 64, 4, 4, coverage(0));
+    }
+
+    // Each step reaches past what the atlas holds, and every glyph drawn
+    // before shows what it showed.
+    const Growth = struct { name: []const u8, page: u16, rect: scene.AtlasRect, pages: u32, rows: u32 };
+    const growths = [_]Growth{
+        .{ .name = "a glyph past the first rows", .page = 0, .rect = .{ .x = 8, .y = 300, .w = 4, .h = 4 }, .pages = 1, .rows = 512 },
+        .{ .name = "a glyph on the third page", .page = 2, .rect = .{ .x = 2000, .y = 100, .w = 4, .h = 4 }, .pages = 3, .rows = 512 },
+        .{ .name = "a glyph at the foot of the fourth page", .page = 3, .rect = .{ .x = 2044, .y = 2044, .w = 4, .h = 4 }, .pages = 4, .rows = 2048 },
+    };
+    var shown: [growths.len + 1]scene.AtlasRect = undefined;
+    var pages: [growths.len + 1]u16 = undefined;
+    shown[0] = first;
+    pages[0] = 0;
+    for (growths, 1..) |growth, index| {
+        try stage.upload(.a8, growth.page, growth.rect, &coverage(@intCast(index * 50)));
+        try stage.add(&.{.glyph(.{ .x = @floatFromInt(4 + 12 * index), .y = 4, .w = 4, .h = 4 }, growth.rect, growth.page, white)});
+        shown[index] = growth.rect;
+        pages[index] = growth.page;
+        const pixels = try stage.draw();
+        defer gpa.free(pixels);
+        const grown_ns = try renderer.gpuNanoseconds();
+        try expectAtlas(renderer, growth.name, .a8, growth.pages, growth.rows);
+        try expectAtlas(renderer, growth.name, .rgba8, 0, 0);
+        for (0..index + 1) |at| try expectGlyph(pixels, 64, @intCast(4 + 12 * at), 4, coverage(@intCast(at * 50)));
+        // The same scene again, which grows nothing, for the GPU time of a
+        // frame that only draws.
+        gpa.free(try stage.draw());
+        const steady_ns = try renderer.gpuNanoseconds();
+        try report.writer.print("{s}: a8 grew to {d} pages of {d} rows; the frame that grew took {?d} ns on the GPU, the same frame again {?d} ns\n", .{ growth.name, growth.pages, growth.rows, grown_ns, steady_ns });
+    }
+
+    // A picture reaches the other atlas, which starts as small.
+    try stage.upload(.rgba8, 0, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, &.{ 255, 0, 0, 255 });
+    gpa.free(try stage.draw());
+    try expectAtlas(renderer, "after a picture", .rgba8, 1, 256);
+    try expectAtlas(renderer, "after a picture", .a8, 4, 2048);
+
+    const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(testing.io, build_options.images_dir);
+    try cwd.writeFile(testing.io, .{ .sub_path = build_options.images_dir ++ "/gpu-memory.txt", .data = report.written() });
+}
+
+test "a GPU with no room for an atlas fails the draw, which draws the next time" {
+    var stage: Stage = try .init(.{ 16, 16 });
+    defer stage.deinit();
+    stage.drawn.background = black;
+    const renderer = &stage.renderer;
+    const source: scene.AtlasRect = .{ .x = 100, .y = 50, .w = 4, .h = 4 };
+    try stage.upload(.a8, 0, source, &coverage(0));
+    try stage.add(&.{.glyph(.{ .x = 4, .y = 4, .w = 4, .h = 4 }, source, 0, white)});
+    renderer.image_fail_index = renderer.images_made;
+    try expectNoRoom(&stage, "a first glyph");
+    try expectAtlas(renderer, "after the draw that failed", .a8, 0, 0);
+
+    renderer.image_fail_index = std.math.maxInt(u32);
+    const pixels = try stage.draw();
+    defer gpa.free(pixels);
+    try expectAtlas(renderer, "after the draw that followed", .a8, 1, 256);
+    try expectGlyph(pixels, 16, 4, 4, coverage(0));
+
+    // An atlas that grows past what it held fails the same way, and keeps
+    // what it held.
+    const later: scene.AtlasRect = .{ .x = 8, .y = 300, .w = 4, .h = 4 };
+    try stage.upload(.a8, 0, later, &coverage(100));
+    try stage.add(&.{.glyph(.{ .x = 10, .y = 4, .w = 4, .h = 4 }, later, 0, white)});
+    renderer.image_fail_index = renderer.images_made;
+    try expectNoRoom(&stage, "a glyph past the first rows");
+    try expectAtlas(renderer, "after the growth that failed", .a8, 1, 256);
+    renderer.image_fail_index = std.math.maxInt(u32);
+    const grown = try stage.draw();
+    defer gpa.free(grown);
+    try expectAtlas(renderer, "after the growth that followed", .a8, 1, 512);
+    try expectGlyph(grown, 16, 4, 4, coverage(0));
+    try expectGlyph(grown, 16, 10, 4, coverage(100));
+}
+
+/// Stripes, and over them an element that may draw an effect group: a
+/// backdrop filter over all of the window, or a small blurred box.
+const Pane = struct {
+    pub const Props = struct { state: *const State };
+
+    const State = struct { look: Look = .backdrop };
+    const Look = enum { none, backdrop, small_filter };
+
+    const stripes = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 60, .repeating = true, .stops = &.{
+        .{ .color = .rgb(0x1d4ed8), .at = .pixels(0) },  .{ .color = .rgb(0x1d4ed8), .at = .pixels(14) },
+        .{ .color = .rgb(0xf59e0b), .at = .pixels(14) }, .{ .color = .rgb(0xf59e0b), .at = .pixels(28) },
+    } } } }};
+    /// The chat client's shell's filter.
+    const shell_filter = [_]style.Filter{ .{ .blur = 23 }, .{ .saturate = 1.25 } };
+    const small_filter = [_]style.Filter{.{ .blur = 2 }};
+    const all: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 }, .bottom = .{ .fixed = 0 } };
+
+    pub fn render(_: *Pane, ui: *Ui, props: Props) !void {
+        const look = props.state.look;
+        const root = ui.open(.{ .width = .fill, .height = .fill, .backgrounds = &stripes });
+        defer ui.close(root);
+        if (look == .small_filter) {
+            ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 30 }, .background = .rgb(0x16a34a), .filter = &small_filter }));
+            return;
+        }
+        const pane = ui.open(.{
+            .position = .absolute,
+            .inset = &all,
+            .background = .rgba(0xffffff40),
+            .backdrop_filter = if (look == .backdrop) &shell_filter else &.{},
+        });
+        defer ui.close(pane);
+        ui.close(ui.open(.{ .width = .{ .fixed = 120 }, .height = .{ .fixed = 20 }, .background = .rgb(0x334155) }));
+    }
+};
+
+const pane_size: zui.geometry.Size = .{ .w = 320, .h = 200 };
+
+/// A window of `Pane` and a headless renderer of its size.
+const PaneStage = struct {
+    state: *Pane.State,
+    window: zui.testing.Window,
+    renderer: Renderer,
+
+    /// Made in place, since the window keeps pointers into itself once it
+    /// laid out a frame.
+    fn init(stage: *PaneStage, state: *Pane.State) !void {
+        stage.state = state;
+        stage.window = try .init(gpa, testing.io, Pane, .{ .state = state }, .{ .size = pane_size, .background = .rgb(0xffffff), .has_damage = true });
+        errdefer stage.window.deinit();
+        try stage.window.frame();
+        stage.renderer = try .init(gpa, testing.io, try test_context.get(), .headless, stage.window.core.scene.pixelSize());
+    }
+
+    fn deinit(stage: *PaneStage) void {
+        stage.renderer.deinit();
+        stage.window.deinit();
+    }
+
+    /// Lays the window out again with the state as it is and draws it.
+    fn draw(stage: *PaneStage) !void {
+        stage.window.invalidate();
+        try stage.window.frame();
+        try stage.renderer.draw(&stage.window.core.scene);
+        stage.window.core.scene.damage.clear();
+    }
+
+    /// The picture of the scene as it is, drawn whole by a renderer of its
+    /// own.
+    fn drawnWhole(stage: *PaneStage) ![]u8 {
+        var whole: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, stage.window.core.scene.pixelSize());
+        defer whole.deinit();
+        try whole.draw(&stage.window.core.scene);
+        return whole.readPixels(gpa);
+    }
+};
+
+/// Fails, naming the layer and its size, unless `layer` is `expected`
+/// large, where zero is a layer not made.
+fn expectLayer(renderer: *const Renderer, when: []const u8, layer: Effects.Layer, expected: [2]u32) !void {
+    const size = renderer.effects.sizeOf(layer);
+    if (std.mem.eql(u32, &size, &expected)) return;
+    std.debug.print("{s}: the {t} layer is {d}x{d}, where {d}x{d} was expected\n", .{ when, layer, size[0], size[1], expected[0], expected[1] });
+    return error.TestUnexpectedResult;
+}
+
+test "a window that draws no effect group makes no layer for one" {
+    var state: Pane.State = .{ .look = .none };
+    var stage: PaneStage = undefined;
+    try stage.init(&state);
+    defer stage.deinit();
+    for (0..3) |_| try stage.draw();
+    try stage.renderer.waitIdle();
+    for (std.enums.values(Effects.Layer)) |layer| try expectLayer(&stage.renderer, "a window with no group", layer, .{ 0, 0 });
+}
+
+test "a backdrop filter over all of the window holds five window-sized images of layers" {
+    var state: Pane.State = .{ .look = .backdrop };
+    var stage: PaneStage = undefined;
+    try stage.init(&state);
+    defer stage.deinit();
+    try stage.draw();
+    try stage.renderer.waitIdle();
+    const w: u32 = @intFromFloat(pane_size.w);
+    const h: u32 = @intFromFloat(pane_size.h);
+    // What the filter reads and filters, at the first home, over the
+    // pane's own records, at the second; the filter's other side; what is
+    // behind; and the kept picture.
+    const when = "a backdrop filter over all of the window";
+    try expectLayer(&stage.renderer, when, .first, .{ w, 2 * h });
+    try expectLayer(&stage.renderer, when, .second, .{ w, h });
+    try expectLayer(&stage.renderer, when, .third, .{ w, h });
+    try expectLayer(&stage.renderer, when, .kept, .{ w, h });
+}
+
+test "a small filtered box makes layers as small as the box" {
+    var state: Pane.State = .{ .look = .small_filter };
+    var stage: PaneStage = undefined;
+    try stage.init(&state);
+    defer stage.deinit();
+    try stage.draw();
+    try stage.renderer.waitIdle();
+    const first = stage.renderer.effects.sizeOf(.first);
+    // The box and the blur's reach around it.
+    if (first[0] == 0 or first[0] > 64 or first[1] > 64) {
+        std.debug.print("a 40x30 box blurred by 2 pixels: the first layer is {d}x{d}\n", .{ first[0], first[1] });
+        return error.TestUnexpectedResult;
+    }
+    try expectLayer(&stage.renderer, "a small filtered box", .kept, .{ 0, 0 });
+}
+
+test "the layers go after release_after draws without a group, and come back for the next" {
+    var state: Pane.State = .{ .look = .backdrop };
+    var stage: PaneStage = undefined;
+    try stage.init(&state);
+    defer stage.deinit();
+    try stage.draw();
+    state.look = .none;
+    try stage.draw();
+    for (1..Effects.release_after - 1) |_| try stage.renderer.draw(&stage.window.core.scene);
+    try stage.renderer.waitIdle();
+    if (!stage.renderer.effects.holdsLayers()) {
+        std.debug.print("the layers went after {d} draws without a group, before {d}\n", .{ Effects.release_after - 1, Effects.release_after });
+        return error.TestUnexpectedResult;
+    }
+    try stage.renderer.draw(&stage.window.core.scene);
+    try stage.renderer.waitIdle();
+    for (std.enums.values(Effects.Layer)) |layer| try expectLayer(&stage.renderer, "after release_after draws without a group", layer, .{ 0, 0 });
+
+    state.look = .backdrop;
+    try stage.draw();
+    const pixels = try stage.renderer.readPixels(gpa);
+    defer gpa.free(pixels);
+    const expected = try stage.drawnWhole();
+    defer gpa.free(expected);
+    if (std.mem.findDiff(u8, expected, pixels)) |at| {
+        std.debug.print("the backdrop drawn after the layers went differs from a new renderer's at byte {d}\n", .{at});
+        return error.TestUnexpectedResult;
+    }
+}
+
+test "a GPU with no room for a layer fails the draw, which draws the next time" {
+    var state: Pane.State = .{ .look = .backdrop };
+    var stage: PaneStage = undefined;
+    try stage.init(&state);
+    defer stage.deinit();
+    // The first layer is made, and the second refused.
+    stage.renderer.image_fail_index = stage.renderer.images_made + 1;
+    try testing.expectError(error.OutOfDeviceMemory, stage.draw());
+    try stage.renderer.waitIdle();
+    for (std.enums.values(Effects.Layer)) |layer| try expectLayer(&stage.renderer, "after the draw that failed", layer, .{ 0, 0 });
+
+    stage.renderer.image_fail_index = std.math.maxInt(u32);
+    try stage.renderer.draw(&stage.window.core.scene);
+    const pixels = try stage.renderer.readPixels(gpa);
+    defer gpa.free(pixels);
+    const expected = try stage.drawnWhole();
+    defer gpa.free(expected);
+    if (std.mem.findDiff(u8, expected, pixels)) |at| {
+        std.debug.print("the backdrop drawn after a draw that failed differs from a new renderer's at byte {d}\n", .{at});
+        return error.TestUnexpectedResult;
+    }
+}

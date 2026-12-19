@@ -8,6 +8,21 @@
 //! for each record of the item. Colors are sRGB bytes blended as they are,
 //! premultiplied, on a `UNORM` target.
 //!
+//! An atlas texture holds only the pages that the uploads have reached, and
+//! of each page only the rows they reached on any page, from an eighth of a
+//! page up, so a window whose text fits a few shelves holds an eighth of a
+//! page of `a8` and none of `rgba8`. A draw whose uploads reach past an
+//! atlas makes it again on the caller's thread, with the pages they reach
+//! and the rows doubled until they hold what they reach, so that a GPU
+//! with no room for it fails that draw, and the frame clears the new image
+//! and copies the old one's pages into it before its uploads. One array
+//! texture for each format keeps the shaders as they were, which read a
+//! page as a layer and measure a texel by the texture's size, where an
+//! image for each page would need a texture for each in every pipeline.
+//! Growing is rare: three pages more and three doublings of the rows at
+//! most in a renderer's life, each a wait for the frames in flight, whose
+//! descriptor sets name the atlas, and a copy on the GPU of what it held.
+//!
 //! The records stay in a mapped instance buffer from one draw to the next,
 //! one run of the buffer for each segment, as `scene.Segment` invites. A draw
 //! copies a segment again only when its `generation` or its length differs
@@ -145,7 +160,7 @@ pool: vk.CommandPool,
 setup: Setup,
 sampler: vk.Sampler,
 /// The `a8` and the `rgba8` atlas, in the order of `scene.AtlasFormat`.
-atlases: [atlas_count]vk.Image,
+atlases: [atlas_count]Atlas = @splat(.{}),
 pipeline: vk.Pipeline,
 /// The layers and pipelines of the effect groups, and what the layers keep.
 effects: Effects,
@@ -217,6 +232,19 @@ plane_vectors: std.ArrayList([4]f32) = .empty,
 /// starts in `plane_vectors`, by the curve's index in `Scene.curves`. Only
 /// the caller's thread uses it.
 curve_cuts: std.ArrayList(Snapshot.Cuts) = .empty,
+/// Whether the swapchain was made again at another size or in another
+/// format since the effect groups' layers were made for it, so that the
+/// next `draw` makes them again. The worker may set it while the caller's
+/// thread plans, so it is atomic, as `initialized` of std/Io/Threaded.zig
+/// is.
+is_effects_stale: std.atomic.Value(bool) = .init(false),
+/// How many images `makeImage` made for the atlases and the layers.
+images_made: u32 = 0,
+/// For a test of a GPU with no room left: when `images_made` reaches it,
+/// `makeImage` refuses the next image with `error.OutOfDeviceMemory`, as
+/// `std.testing.FailingAllocator` refuses an allocation at its
+/// `fail_index`.
+image_fail_index: u32 = std.math.maxInt(u32),
 
 /// A group as the caller's thread last planned it, with `Effects.Draw.look`
 /// of a local one.
@@ -246,6 +274,40 @@ pub const Stats = struct {
 
 const frame_count = 2;
 const atlas_count = @typeInfo(scene.AtlasFormat).@"enum".field_names.len;
+/// The format of each atlas's texture, in the order of `scene.AtlasFormat`.
+const atlas_formats = [atlas_count]vk.Format{ .r8_unorm, .r8g8b8a8_unorm };
+
+/// The texture of one atlas: an array texture as wide as a page, of the
+/// pages the uploads reached, each with the rows they reached on any page.
+/// No image before the first upload of its format, while the pipeline reads
+/// `Effects.blank` in its place.
+const Atlas = struct {
+    image: ?vk.Image = null,
+    pages: u32 = 0,
+    rows: u32 = 0,
+
+    /// The rows an atlas starts with. A window's text takes a few shelves
+    /// of a page, so an eighth of one holds it in 512 KiB of `a8`, and the
+    /// rows double from there.
+    const first_rows = scene.atlas_page_size / 8;
+
+    /// The pages and the rows to make the atlas with so that it holds
+    /// `pages` pages and `rows` rows of each, or null when it does.
+    fn growthTo(atlas: Atlas, pages: u32, rows: u32) ?[2]u32 {
+        if (pages <= atlas.pages and rows <= atlas.rows) return null;
+        const grown_rows = if (rows <= atlas.rows) atlas.rows else @min(scene.atlas_page_size, std.math.ceilPowerOfTwoAssert(u32, @max(rows, first_rows)));
+        return .{ @max(pages, atlas.pages), grown_rows };
+    }
+};
+
+/// What an atlas held before `draw` made it again larger for a frame, which
+/// the frame copies into the new image after it clears it.
+const Growth = struct {
+    /// Null for an atlas that had no image.
+    old: ?vk.Image,
+    pages: u32,
+    rows: u32,
+};
 
 const vertex_shader: [@embedFile("record.vert.spv").len]u8 align(4) = @embedFile("record.vert.spv").*;
 const fragment_shader: [@embedFile("record.frag.spv").len]u8 align(4) = @embedFile("record.frag.spv").*;
@@ -358,6 +420,17 @@ const Frame = struct {
     pixels_filtered: u64 = 0,
     /// What the frame draws of the target, which `pixels_drawn` counts.
     drawing: scene.Damage = .{},
+    /// For each atlas that `draw` made again for the frame, what it held,
+    /// which the frame copies into the new image after it clears it.
+    growths: [atlas_count]?Growth = @splat(null),
+    /// Each layer, by `Effects.Layer`, that `draw` made for the frame, which
+    /// the frame clears before anything draws into it.
+    fresh_layers: [4]bool = @splat(false),
+    /// Whether `growths` or `fresh_layers` holds anything.
+    has_fresh: bool = false,
+    /// The atlases the frame copied from, which go once the GPU has
+    /// finished it.
+    retired: [atlas_count]?vk.Image = @splat(null),
 
     /// The copy of one segment.
     const Slot = struct {
@@ -407,7 +480,20 @@ const Frame = struct {
         };
     }
 
+    /// Destroys the atlases the frame copied from. The GPU must have
+    /// finished the frame.
+    fn releaseRetired(frame: *Frame, device: vk.Device) void {
+        for (&frame.retired) |*retired| {
+            if (retired.*) |*image| image.deinit(device);
+            retired.* = null;
+        }
+    }
+
     fn deinit(frame: *Frame, gpa: Allocator, device: vk.Device) void {
+        frame.releaseRetired(device);
+        for (&frame.growths) |*growth| {
+            if (growth.*) |*pending| if (pending.old) |*old| old.deinit(device);
+        }
         frame.snapshot.deinit(gpa);
         frame.video.deinit(gpa, device);
         frame.plan.deinit(gpa);
@@ -743,26 +829,9 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
     const sampler = try device.createSampler();
     errdefer device.destroySampler(sampler);
 
-    var atlases: [atlas_count]vk.Image = undefined;
-    var atlases_created: usize = 0;
-    errdefer for (atlases[0..atlases_created]) |*atlas| atlas.deinit(device);
-    for (&atlases, [atlas_count]vk.Format{ .r8_unorm, .r8g8b8a8_unorm }) |*atlas, atlas_format| {
-        atlas.* = try .init(device, .{
-            .format = atlas_format,
-            .size = @splat(scene.atlas_page_size),
-            .layers = scene.atlas_max_pages,
-            .usage = .{ .sampled = true, .transfer_destination = true },
-        });
-        atlases_created += 1;
-    }
-    // A texel nothing was uploaded to reads as zero, and not as whatever
-    // the memory held.
+    // The atlases are made by the first draw that uploads to them.
+    const atlases: [atlas_count]Atlas = @splat(.{});
     const commands = try setup.begin();
-    for (atlases) |atlas| {
-        commands.transition(atlas.view, .undefined, .transfer_destination);
-        commands.clear(atlas.view, @splat(0));
-        commands.transition(atlas.view, .transfer_destination, .shader_read);
-    }
     var effects: Effects = try .init(device, commands, target.format(), target.size(), effectOptions(context, sampler));
     errdefer effects.deinit(gpa, device);
     zui.trace.mark("build/effects-pipelines");
@@ -780,7 +849,7 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
         frame.* = try .init(device, pool, @intCast(index));
         frames_created += 1;
     }
-    nameObjects(context, &atlases, pipeline, &frames, target);
+    nameObjects(context, pipeline, &frames, target);
 
     return .{
         .gpa = gpa,
@@ -791,7 +860,6 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
         .pool = pool,
         .setup = setup,
         .sampler = sampler,
-        .atlases = atlases,
         .pipeline = pipeline,
         .effects = effects,
         .target = target,
@@ -801,13 +869,13 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
 }
 
 /// Names what `init` made, for a RenderDoc capture and the validation
-/// layer's messages. A buffer that a frame grows later goes unnamed.
-fn nameObjects(context: *Context, atlases: *const [atlas_count]vk.Image, pipeline: vk.Pipeline, frames: *const [frame_count]Frame, target: Target) void {
+/// layer's messages. A buffer that a frame grows later goes unnamed, and
+/// `growAtlases` names an atlas when it makes one.
+fn nameObjects(context: *Context, pipeline: vk.Pipeline, frames: *const [frame_count]Frame, target: Target) void {
     const names = context.names;
     if (!names.isActive()) return;
     const device = context.device;
     names.name(device, pipeline, "zui record pipeline", .{});
-    for (atlases, 0..) |atlas, index| names.name(device, atlas, "zui atlas {d}", .{index});
     if (target != .unshown) names.name(device, target.canvas(), "zui canvas", .{});
     for (frames, 0..) |frame, index| {
         names.name(device, frame.commands, "zui frame {d} commands", .{index});
@@ -834,7 +902,7 @@ pub fn deinit(renderer: *Renderer) void {
     renderer.effects.deinit(renderer.gpa, device);
     renderer.planned.deinit(renderer.gpa);
     renderer.backdrops.deinit(renderer.gpa);
-    for (&renderer.atlases) |*atlas| atlas.deinit(device);
+    for (&renderer.atlases) |*atlas| if (atlas.image) |*image| image.deinit(device);
     device.destroySampler(renderer.sampler);
     renderer.target.deinit(renderer.gpa, device);
     renderer.setup.deinit(device);
@@ -847,10 +915,13 @@ pub fn deinit(renderer: *Renderer) void {
 }
 
 /// The renderer's pipeline, which reads the atlases, and in place of the
-/// layers of the effect groups, which only their passes read, `blank`.
-fn createPipeline(context: *Context, target_format: vk.Format, atlases: [atlas_count]vk.Image, sampler: vk.Sampler, blank: vk.Image) !vk.Pipeline {
+/// layers of the effect groups, which only their passes read, `blank`, as
+/// it does in place of an atlas that has no image yet.
+fn createPipeline(context: *Context, target_format: vk.Format, atlases: [atlas_count]Atlas, sampler: vk.Sampler, blank: vk.Image) !vk.Pipeline {
     var textures: [4]vk.Pipeline.Texture = undefined;
-    for (textures[0..atlas_count], atlases) |*texture, atlas| texture.* = .{ .view = atlas.view, .sampler = sampler };
+    for (textures[0..atlas_count], atlases) |*texture, atlas| {
+        texture.* = .{ .view = if (atlas.image) |image| image.view else blank.view, .sampler = sampler };
+    }
     for (textures[atlas_count..]) |*texture| texture.* = .{ .view = blank.view, .sampler = sampler };
     return .init(context.device, .{
         .vertex = &vertex_shader,
@@ -880,11 +951,11 @@ fn effectOptions(context: *Context, sampler: vk.Sampler) Effects.Options {
     };
 }
 
-/// Makes the layers of the effect groups again for the target as it is.
+/// Forgets the layers of the effect groups, which the next frame with a
+/// group makes for the target as it is, and makes their pipelines again for
+/// its format. The GPU must have finished every frame.
 fn resizeEffects(renderer: *Renderer) !void {
-    const commands = try renderer.setup.begin();
-    try renderer.effects.resize(renderer.device, commands, renderer.target.format(), renderer.target.size(), effectOptions(renderer.context, renderer.sampler));
-    try renderer.setup.finish(renderer.context, renderer.io);
+    try renderer.effects.resize(renderer.device, renderer.target.format(), renderer.target.size(), effectOptions(renderer.context, renderer.sampler));
 }
 
 /// Makes the target `size` device pixels large. What it showed is gone until
@@ -940,7 +1011,12 @@ fn makeSwapchain(renderer: *Renderer) !void {
 }
 
 /// Makes the swapchain again, from the worker when the surface says it is out
-/// of date and from `resize` once the worker has finished.
+/// of date and from `resize` once the worker has finished. A swapchain of
+/// another size or format leaves the layers of the effect groups to the next
+/// `draw`, since the caller's thread may be making them while the worker
+/// runs; a frame planned for the old swapchain draws its groups in the old
+/// layers. `vk.Swapchain.formatOf` picks the same format for the same
+/// surface, so the worker never meets a new one.
 fn replaceSwapchain(renderer: *Renderer, window: *Window, size: [2]u32) !void {
     const device = renderer.device;
     renderer.context.waitIdle(renderer.io);
@@ -951,10 +1027,11 @@ fn replaceSwapchain(renderer: *Renderer, window: *Window, size: [2]u32) !void {
         renderer.pipeline.deinit(device);
         renderer.pipeline = pipeline;
     }
+    const is_changed = replacement.swapchain.format != window.swapchain.format or !std.mem.eql(u32, &replacement.swapchain.size, &window.swapchain.size);
     window.deinit(renderer.gpa, device);
     window.* = replacement;
     renderer.is_kept = false;
-    try renderer.resizeEffects();
+    if (is_changed) renderer.is_effects_stale.store(true, .release);
 }
 
 /// Copies the scene's atlas uploads into the textures, draws the scene's
@@ -977,8 +1054,14 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     const device = renderer.device;
     if (renderer.target == .unshown) try renderer.makeSwapchain();
     try renderer.waitForWorker(frame_count - 1);
+    if (renderer.is_effects_stale.load(.acquire)) {
+        try renderer.waitIdle();
+        try renderer.resizeEffects();
+        renderer.is_effects_stale.store(false, .monotonic);
+    }
     const frame = &renderer.frames[renderer.handed % frame_count];
     try device.waitForFence(frame.finished);
+    frame.releaseRetired(device);
 
     // Everything that can fail for want of memory happens before an image
     // is acquired, since an acquired image has to be presented. A scene
@@ -986,6 +1069,7 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     // place.
     if (drawn.spatial.items.len != 0 or frame.snapshot.contexts.items.len != 0) try renderer.placeContexts(frame, drawn);
     if (Video.is_enabled and (drawn.videos.entries.items.len != 0 or !frame.video.isIdle())) try renderer.placeVideos(frame, drawn);
+    if (drawn.uploads.items.len != 0) try renderer.growAtlases(frame, drawn);
     try renderer.copySegments(frame, drawn);
     var staged_size: usize = 0;
     for (drawn.uploads.items) |upload| staged_size = stagedOffset(staged_size) + texelBytes(upload);
@@ -996,6 +1080,129 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     if (drawn.curves.items.len != 0 or frame.snapshot.placement_cuts.items.len != 0) try renderer.placeCurves(frame, drawn);
     frame.snapshot.presents = renderer.decidePresent(drawn);
     try renderer.handOff(frame);
+}
+
+/// Makes again, larger, each atlas that the uploads of `drawn` reach past,
+/// as `Atlas.growthTo` sizes it, and leaves in `frame` what it held, which
+/// the frame copies into the new image. Every frame's descriptor set names
+/// the atlases, so the GPU finishes every frame first, which is rare, as
+/// growing is. A failure leaves the atlases as they were.
+fn growAtlases(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
+    var reach: [atlas_count][2]u32 = @splat(.{ 0, 0 });
+    for (drawn.uploads.items) |upload| {
+        if (texelBytes(upload) == 0) continue;
+        const pages_rows = &reach[@backingInt(upload.format)];
+        pages_rows[0] = @max(pages_rows[0], @as(u32, upload.page) + 1);
+        pages_rows[1] = @max(pages_rows[1], @as(u32, upload.rect.y) + upload.rect.h);
+    }
+    var growths: [atlas_count]?[2]u32 = undefined;
+    var is_growing = false;
+    for (&growths, renderer.atlases, reach) |*growth, atlas, pages_rows| {
+        growth.* = if (pages_rows[0] == 0) null else atlas.growthTo(pages_rows[0], pages_rows[1]);
+        if (growth.* != null) is_growing = true;
+    }
+    if (!is_growing) return;
+    try renderer.waitIdle();
+    const device = renderer.device;
+    var made: [atlas_count]?vk.Image = @splat(null);
+    errdefer for (&made) |*image| if (image.*) |*held| held.deinit(device);
+    for (&made, growths, atlas_formats) |*image, growth, format| {
+        const pages_rows = growth orelse continue;
+        image.* = try renderer.makeImage(.{
+            .format = format,
+            .size = .{ scene.atlas_page_size, pages_rows[1] },
+            .layers = pages_rows[0],
+            .usage = .{ .sampled = true, .transfer_source = true, .transfer_destination = true },
+        });
+    }
+    const names = renderer.context.names;
+    for (&renderer.atlases, &frame.growths, made, growths, 0..) |*atlas, *pending, image, growth, index| {
+        const pages_rows = growth orelse continue;
+        if (pending.* == null) {
+            pending.* = .{ .old = atlas.image, .pages = atlas.pages, .rows = atlas.rows };
+        } else {
+            // A draw of this frame that failed made the atlas already, and
+            // no frame drew with it.
+            atlas.image.?.deinit(device);
+        }
+        atlas.* = .{ .image = image, .pages = pages_rows[0], .rows = pages_rows[1] };
+        for (0..frame_count) |set| {
+            renderer.pipeline.useTexture(device, @intCast(set), @intCast(index), .{ .view = image.?.view, .sampler = renderer.sampler });
+        }
+        if (names.isActive()) names.name(device, image.?, "zui atlas {d}", .{index});
+    }
+    frame.has_fresh = true;
+}
+
+/// Makes an image for an atlas or a layer, or refuses it as a GPU with no
+/// room left would, once `images_made` reaches `image_fail_index`.
+fn makeImage(renderer: *Renderer, options: vk.Image.Options) vk.Error!vk.Image {
+    if (renderer.images_made == renderer.image_fail_index) return error.OutOfDeviceMemory;
+    const image: vk.Image = try .init(renderer.device, options);
+    renderer.images_made += 1;
+    return image;
+}
+
+/// Makes each layer of the effect groups that the plan of `frame` reaches
+/// past, as `Effects.growthOf` sizes it, and the pipeline of the texture of
+/// the backdrops with the texture. A layer made again holds nothing of what
+/// the groups drew, and `Effects.useLayer` forgets what it kept, so the
+/// worker draws each group's texture whole. The frame clears each new
+/// layer before it draws. A frame in flight that draws a group reads the
+/// layers through the descriptor sets that this changes, so the GPU
+/// finishes it first. A failure leaves the layers as they were.
+fn makeLayers(renderer: *Renderer, frame: *Frame) !void {
+    const effects = &renderer.effects;
+    const extents = frame.plan.extents();
+    var sizes: [4]?[2]u32 = undefined;
+    var is_growing = false;
+    for (&sizes, extents, 0..) |*size, extent, index| {
+        size.* = effects.growthOf(@fromBackingInt(@intCast(index)), extent);
+        if (size.* != null) is_growing = true;
+    }
+    if (!is_growing) return;
+    const other = &renderer.frames[(renderer.handed +% 1) % frame_count];
+    if (other.plan.draws.items.len != 0) try renderer.waitIdle();
+    const device = renderer.device;
+    var made: [4]?vk.Image = @splat(null);
+    errdefer for (&made) |*image| if (image.*) |*held| held.deinit(device);
+    for (&made, sizes, 0..) |*image, size, index| {
+        const extent = size orelse continue;
+        image.* = try renderer.makeImage(.{
+            .format = effects.format,
+            .size = extent,
+            .layers = 1,
+            .usage = .{
+                .color_attachment = true,
+                .sampled = true,
+                // The first three are copied from, the texture of the
+                // backdrops never.
+                .transfer_source = index != @backingInt(Effects.Layer.kept),
+                .transfer_destination = true,
+            },
+        });
+    }
+    if (sizes[@backingInt(Effects.Layer.kept)] != null) try effects.makeBackdropPipeline(device, effectOptions(renderer.context, renderer.sampler));
+    const names = renderer.context.names;
+    for (made, sizes, 0..) |image, size, index| {
+        const layer: Effects.Layer = @fromBackingInt(@intCast(index));
+        effects.useLayer(device, layer, .{ .image = image orelse continue, .size = size.? });
+        frame.fresh_layers[index] = true;
+        if (names.isActive()) names.name(device, image.?, "zui layer {t}", .{layer});
+    }
+    frame.has_fresh = true;
+}
+
+/// Counts a draw that planned no group, and after `Effects.release_after`
+/// of them in a row gives back the layers of the effect groups, once the
+/// frame in flight draws no group either: a draw that failed counts too,
+/// and handed over no frame.
+fn noteNoGroup(renderer: *Renderer) void {
+    const effects = &renderer.effects;
+    if (effects.idle_draws < Effects.release_after) effects.idle_draws += 1;
+    if (effects.idle_draws < Effects.release_after or !effects.holdsLayers()) return;
+    const other = &renderer.frames[(renderer.handed +% 1) % frame_count];
+    if (other.plan.draws.items.len == 0) effects.release(renderer.device);
 }
 
 /// Writes the curves of the rounded clips that cut the placements of
@@ -1132,15 +1339,20 @@ fn placeVideos(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
 /// change inside any other stays where the damage holds it already. A
 /// backdrop filter reads what is behind it, which `planBackdrops` weighs.
 /// A scene with no group, drawn into a frame that planned none, does
-/// nothing here.
+/// nothing here but count the draw, after enough of which the layers go.
 fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
-    if (drawn.effects.items.len == 0 and frame.plan.draws.items.len == 0) return;
+    if (drawn.effects.items.len == 0 and frame.plan.draws.items.len == 0) return renderer.noteNoGroup();
     const gpa = renderer.gpa;
     if (drawn.spatial.items.len == 0) renderer.plane_vectors.clearRetainingCapacity();
     const shapes_base: u32 = @intCast(renderer.plane_vectors.items.len);
     try Effects.plan(gpa, &frame.plan, drawn, renderer.target.size(), shapes_base);
     const plan = &frame.plan;
-    if (plan.draws.items.len == 0) return;
+    if (plan.draws.items.len == 0) return renderer.noteNoGroup();
+    renderer.effects.idle_draws = 0;
+    try renderer.makeLayers(frame);
+    // A texture of the backdrops that the frame makes holds no picture, so
+    // each kept backdrop filters all it reads, which the damage must hold.
+    if (frame.fresh_layers[@backingInt(Effects.Layer.kept)]) renderer.backdrops.clearRetainingCapacity();
     try renderer.plane_vectors.appendSlice(gpa, plan.shapes.items);
     try renderer.placeGroupContexts(frame);
     if (Video.is_enabled and drawn.videos.entries.items.len != 0) placeGroupVideos(frame);
@@ -1429,18 +1641,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
         // `draw` made the swapchain before it handed the frame over.
         .unshown => unreachable,
     };
-    if (!is_drawn) {
-        // Nothing shows another pixel, but the textures take what the
-        // scene added to the atlases, which the core forgets after `draw`.
-        if (drawn.uploads.items.len == 0 and frame.video.uploads.items.len == 0) return false;
-        try commands.begin();
-        renderer.recordUploads(commands, frame, drawn);
-        Video.recordUploads(commands, &frame.video);
-        try commands.end();
-        try device.resetFence(frame.finished);
-        try renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished, .timelines = frame.video.timelines.items });
-        return false;
-    }
+    if (!is_drawn) return renderer.recordUnseen(frame);
     const is_captured = renderer.context.capture.begin();
     defer if (is_captured) renderer.context.capture.end();
 
@@ -1453,7 +1654,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
                 // Its damage never reached the image, so the next frame
                 // draws all of it.
                 renderer.is_kept = false;
-                return false;
+                return renderer.recordUnseen(frame);
             };
         },
         .unshown => unreachable,
@@ -1475,9 +1676,10 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     try commands.begin();
     commands.resetTimestamps(frame.timestamps);
     commands.writeTimestamp(frame.timestamps, .start);
+    renderer.recordFresh(commands, frame);
     renderer.recordUploads(commands, frame, drawn);
     Video.recordUploads(commands, &frame.video);
-    try renderer.effects.prepareBackdrops(renderer.gpa, device, commands, effectOptions(renderer.context, renderer.sampler), &frame.plan, is_whole);
+    try renderer.effects.prepareBackdrops(renderer.gpa, &frame.plan, is_whole);
     commands.transition(canvas, if (is_whole) .undefined else .transfer_source, .color_attachment);
     renderer.context.names.beginLabel(commands, "zui records");
     commands.beginRendering(canvas, size, .keep);
@@ -1487,7 +1689,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     if (frame.plan.draws.items.len != 0) {
         for (&renderer.effects.reading) |*pipeline| pipeline.useBuffer(device, frame.set, frame.planes);
         for (&renderer.effects.compositing) |*pipeline| pipeline.useBuffer(device, frame.set, frame.planes);
-        if (renderer.effects.backdrops.texture) |*texture| texture.pipeline.useBuffer(device, frame.set, frame.planes);
+        if (renderer.effects.backdrops.pipeline) |*pipeline| pipeline.useBuffer(device, frame.set, frame.planes);
     }
     commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
     const background = premultiply(drawn.background);
@@ -1524,6 +1726,64 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
             return false;
         },
         .unshown => unreachable,
+    }
+}
+
+/// Records and submits what a frame that shows no pixel still owes the
+/// textures: the texels the scene added to the atlases, which the core
+/// forgets after `draw`, and the atlases and the layers that `draw` made
+/// for it. Returns false, since nothing reached the window's surface.
+fn recordUnseen(renderer: *Renderer, frame: *Frame) vk.Error!bool {
+    const drawn = &frame.snapshot;
+    if (drawn.uploads.items.len == 0 and frame.video.uploads.items.len == 0 and !frame.has_fresh) return false;
+    const commands = frame.commands;
+    try commands.begin();
+    renderer.recordFresh(commands, frame);
+    renderer.recordUploads(commands, frame, drawn);
+    Video.recordUploads(commands, &frame.video);
+    try commands.end();
+    try renderer.device.resetFence(frame.finished);
+    try renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished, .timelines = frame.video.timelines.items });
+    return false;
+}
+
+/// Records what `draw` made for the frame: clears each atlas it made
+/// again and copies into it the pages that the old one held, which goes
+/// once the GPU has finished the frame, and clears each layer it made, so
+/// that a texel nothing drew reads as zero.
+fn recordFresh(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame) void {
+    if (!frame.has_fresh) return;
+    frame.has_fresh = false;
+    renderer.context.names.beginLabel(commands, "zui new textures");
+    defer renderer.context.names.endLabel(commands);
+    for (&frame.growths, renderer.atlases, &frame.retired) |*growth, atlas, *retired| {
+        const grown = growth.* orelse continue;
+        growth.* = null;
+        const view = atlas.image.?.view;
+        commands.transition(view, .undefined, .transfer_destination);
+        commands.clear(view, @splat(0));
+        if (grown.old) |old| {
+            // The copy writes over what the clear wrote.
+            commands.transition(view, .transfer_destination, .transfer_destination);
+            commands.transition(old.view, .shader_read, .transfer_source);
+            commands.copyLayers(old.view, view, .{ scene.atlas_page_size, grown.rows }, grown.pages);
+            assert(retired.* == null);
+            retired.* = old;
+        }
+        commands.transition(view, .transfer_destination, .shader_read);
+    }
+    const effects = &renderer.effects;
+    for (&frame.fresh_layers, 0..) |*is_fresh, index| {
+        if (!is_fresh.*) continue;
+        is_fresh.* = false;
+        const layer: Effects.Layer = @fromBackingInt(@intCast(index));
+        // A draw that failed after it made the layer may have been followed
+        // by enough without a group to release it.
+        if (effects.sizeOf(layer)[0] == 0) continue;
+        const view = effects.viewOf(layer);
+        commands.transition(view, .undefined, .transfer_destination);
+        commands.clear(view, @splat(0));
+        commands.transition(view, .transfer_destination, .shader_read);
     }
 }
 
@@ -1850,7 +2110,8 @@ fn recordUploads(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *
     var end: usize = 0;
     for (renderer.atlases, has_uploads, 0..) |atlas, has_upload, atlas_index| {
         if (!has_upload) continue;
-        commands.transition(atlas.view, .shader_read, .transfer_destination);
+        const view = atlas.image.?.view;
+        commands.transition(view, .shader_read, .transfer_destination);
         end = 0;
         for (drawn.uploads.items) |upload| {
             const size = texelBytes(upload);
@@ -1858,17 +2119,18 @@ fn recordUploads(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *
             const start = stagedOffset(end);
             end = start + size;
             if (@backingInt(upload.format) != atlas_index) continue;
-            assert(upload.page < scene.atlas_max_pages);
+            // `growAtlases` made the atlas large enough.
+            assert(upload.page < atlas.pages);
             assert(@as(u32, upload.rect.x) + upload.rect.w <= scene.atlas_page_size);
-            assert(@as(u32, upload.rect.y) + upload.rect.h <= scene.atlas_page_size);
-            commands.copyBufferToImage(frame.staging, start, atlas.view, upload.page, .{
+            assert(@as(u32, upload.rect.y) + upload.rect.h <= atlas.rows);
+            commands.copyBufferToImage(frame.staging, start, view, upload.page, .{
                 .x = upload.rect.x,
                 .y = upload.rect.y,
                 .w = upload.rect.w,
                 .h = upload.rect.h,
             });
         }
-        commands.transition(atlas.view, .transfer_destination, .shader_read);
+        commands.transition(view, .transfer_destination, .shader_read);
     }
 }
 
@@ -2144,20 +2406,14 @@ fn rectOf(area: vk.Area) scene.PixelRect {
 /// plan's runs say. With `patch`, a part of the home, the records draw
 /// only there, over what the layer holds around it.
 fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, index: u32, size: [2]u32, area: vk.Area, patch: ?vk.Area) Allocator.Error!void {
-    const effects = &renderer.effects;
     const group = frame.plan.draws.items[index];
-    const layer_size: [2]u32 = .{ effects.size[0], 2 * effects.size[1] };
-    const viewport: geometry.Size = .{
-        .w = @as(f32, @floatFromInt(layer_size[0])) / drawn.scale,
-        .h = @as(f32, @floatFromInt(layer_size[1])) / drawn.scale,
-    };
     const home = group.home;
     const region = patch orelse areaOf(home);
     const shift: [2]i64 = .{ @as(i64, home.x) - group.rect.x, @as(i64, home.y) - group.rect.y };
     // The layer being drawn into, and whether the mask's home is clear.
     var drawing: ?Effects.Layer = group.records;
     var is_mask_clear = false;
-    renderer.beginLayer(commands, frame, group.records, layer_size);
+    renderer.beginLayer(commands, frame, group.records);
     commands.setScissor(region);
     commands.clearArea(region, @splat(0));
     for (frame.plan.runs.items[group.first_run..group.end_run], group.first_run..) |run, run_index| {
@@ -2174,7 +2430,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
             if (!is_mask_clear) {
                 if (drawing != .third) {
                     if (drawing) |open| renderer.endLayer(commands, open);
-                    renderer.beginLayer(commands, frame, .third, layer_size);
+                    renderer.beginLayer(commands, frame, .third);
                 }
                 commands.setScissor(areaOf(home));
                 commands.clearArea(areaOf(home), @splat(0));
@@ -2191,7 +2447,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
         const layer: Effects.Layer = if (run.part == .mask) .third else group.records;
         if (drawing != layer) {
             if (drawing) |open| renderer.endLayer(commands, open);
-            renderer.beginLayer(commands, frame, layer, layer_size);
+            renderer.beginLayer(commands, frame, layer);
             drawing = layer;
         }
         if (layer == .third and !is_mask_clear) {
@@ -2210,6 +2466,13 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
         const moved: vk.Area = .{ .x = left, .y = top, .w = @intCast(moved_x + cut.w - left), .h = @intCast(moved_y + cut.h - top) };
         const shown = meetArea(moved, region) orelse continue;
         commands.setScissor(shown);
+        // Each layer is as large as the plan reached in it, and the
+        // vertex stage measures it by the viewport.
+        const layer_size = renderer.effects.sizeOf(layer);
+        const viewport: geometry.Size = .{
+            .w = @as(f32, @floatFromInt(layer_size[0])) / drawn.scale,
+            .h = @as(f32, @floatFromInt(layer_size[1])) / drawn.scale,
+        };
         if (run.part == .context) {
             renderer.recordGroupContext(commands, frame, drawn, run, viewport, placement.opacity);
             continue;
@@ -2246,7 +2509,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
     if (group.has_mask and !is_mask_clear) {
         if (drawing != .third) {
             if (drawing) |open| renderer.endLayer(commands, open);
-            renderer.beginLayer(commands, frame, .third, layer_size);
+            renderer.beginLayer(commands, frame, .third);
             drawing = .third;
         }
         commands.setScissor(areaOf(home));
@@ -2276,13 +2539,13 @@ fn recordGroupContext(renderer: *const Renderer, commands: vk.CommandBuffer, fra
     commands.bindVariant(renderer.pipeline, .flat);
 }
 
-/// Starts drawing records into `layer`, whose size is `layer_size`, with the
+/// Starts drawing records into `layer`, at the size it was made, with the
 /// renderer's pipeline.
-fn beginLayer(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, layer: Effects.Layer, layer_size: [2]u32) void {
+fn beginLayer(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, layer: Effects.Layer) void {
     const view = renderer.effects.viewOf(layer);
     renderer.context.names.beginLabel(commands, "zui effect layer");
     commands.transition(view, .shader_read, .color_attachment);
-    commands.beginRendering(view, layer_size, .keep);
+    commands.beginRendering(view, renderer.effects.sizeOf(layer), .keep);
     commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
 }
 
@@ -2482,5 +2745,6 @@ test {
     _ = @import("round_clip_test.zig");
     _ = @import("gradient_test.zig");
     _ = @import("paint_modes_test.zig");
+    _ = @import("memory_test.zig");
     if (Video.is_enabled) _ = @import("video_test.zig");
 }
