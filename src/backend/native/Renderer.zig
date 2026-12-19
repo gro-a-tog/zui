@@ -60,6 +60,15 @@
 //! the context met, and every other error, reaches the app as before, since
 //! no wait clears it.
 //!
+//! Once the GPU has taken over, the Vulkan renderer makes an atlas page or
+//! an effect group's layer when a frame first needs it, and holds a frame
+//! that the GPU has no room for: the window keeps its last picture and goes
+//! on taking input, and a try after a wait draws every frame held. This
+//! renderer hands it the window's wake and passes `needsRedraw` and
+//! `redraw` on to it. A first draw that the Vulkan renderer held counts as
+//! one that failed, so that the window stays on the CPU, whose frames are
+//! live, until a retry takes it over.
+//!
 //! A wrapper that forwards to the renderer it holds once there is one, as
 //! `std.testing.FailingAllocator` forwards to its `internal_allocator`
 //! (std/testing/FailingAllocator.zig). A renderer built on the context's
@@ -184,25 +193,33 @@ pub const Context = struct {
         /// How many of the next first draws at a taking over fail, each
         /// once its draw is done, so that the window's swapchain exists.
         first_draws: u32 = 0,
+        /// How many of the next images that the Vulkan renderers make as
+        /// they draw, an atlas page or an effect group's layer, the GPU has
+        /// no room for, so that a window holds its frames until a try has
+        /// room.
+        images: u32 = 0,
         /// What each of them fails with.
         err: BuildError = error.OutOfDeviceMemory,
     };
 
     /// Makes the next builds of a window's Vulkan renderer, and the next
-    /// first draws at a taking over, fail with `failures.err`, as
+    /// first draws at a taking over, fail with `failures.err`, and the next
+    /// images its draws make fail with `error.OutOfDeviceMemory`, as
     /// `std.testing.FailingAllocator` (std/testing/FailingAllocator.zig)
     /// fails allocations, so that a test shows what a window does when the
-    /// GPU has no memory for it. A program built with `-Dgpu-failures` or
-    /// `-Dgpu-draw-failures` starts with those counts. Only a test or such
-    /// a program can call it: any other build holds no count and checks
-    /// none. Call it with another `err` only while no build runs.
+    /// GPU has no memory for it. A program built with `-Dgpu-failures`,
+    /// `-Dgpu-draw-failures` or `-Dgpu-image-failures` starts with those
+    /// counts. Only a test or such a program can call it: any other build
+    /// holds no count and checks none. Call it with another `err` only
+    /// while no build runs.
     pub fn injectFailures(context: *Context, failures: Failures) void {
-        comptime if (!Injected.is_compiled) @compileError("only a test, or a build with -Dgpu-failures or -Dgpu-draw-failures, injects failures");
+        comptime if (!Injected.is_compiled) @compileError("only a test, or a build with -Dgpu-failures, -Dgpu-draw-failures or -Dgpu-image-failures, injects failures");
         const injected = &context.shared.injected;
         // A build may read it, so it changes only when asked to.
         if (injected.err != failures.err) injected.err = failures.err;
         injected.builds.store(failures.builds, .release);
         injected.first_draws.store(failures.first_draws, .release);
+        injected.images.store(failures.images, .release);
     }
 
     pub fn init(gpa: Allocator, io: Io) Allocator.Error!Context {
@@ -305,7 +322,9 @@ pub const Context = struct {
 fn buildVulkan(gpa: Allocator, io: Io, shared: *Context.Shared, surface: zui.backend.Surface, size: [2]u32) Context.BuildError!Vulkan {
     const context = if (shared.vulkan) |*made| made else |err| return err;
     if (shared.injected.take(.builds)) |err| return err;
-    return Vulkan.init(gpa, io, context, surface, size);
+    var vulkan: Vulkan = try .init(gpa, io, context, surface, size);
+    if (Injected.is_compiled) vulkan.image_failures = &shared.injected.images;
+    return vulkan;
 }
 
 /// The failures that `Context.injectFailures` and the build's options
@@ -314,11 +333,14 @@ fn buildVulkan(gpa: Allocator, io: Io, shared: *Context.Shared, surface: zui.bac
 const Injected = struct {
     builds: Count = .init(options.gpu_failures),
     first_draws: Count = .init(options.gpu_draw_failures),
+    /// The Vulkan renderers count these down themselves, through
+    /// `image_failures`.
+    images: Count = .init(options.gpu_image_failures),
     err: if (is_compiled) Context.BuildError else void = if (is_compiled) error.OutOfDeviceMemory else {},
 
     /// Whether the build can inject a failure: a test, or a program built
     /// with one of the options. Any other holds no count and checks none.
-    const is_compiled = builtin.is_test or options.gpu_failures != 0 or options.gpu_draw_failures != 0;
+    const is_compiled = builtin.is_test or options.gpu_failures != 0 or options.gpu_draw_failures != 0 or options.gpu_image_failures != 0;
 
     const Count = if (is_compiled) std.atomic.Value(u32) else struct {
         fn init(_: u32) @This() {
@@ -469,10 +491,12 @@ pub fn deinit(renderer: *Renderer) void {
 
 /// Hands the renderer the wake of its window's loop, so that frames before
 /// the Vulkan renderer is built are drawn on the CPU, and the context's
-/// thread can ask for the frame that the GPU draws. The app calls it
-/// once the renderer is at the address it keeps, before the window's first
-/// frame. `wake` outlives the renderer.
+/// thread can ask for the frame that the GPU draws. The Vulkan renderer
+/// gets it once it has taken over, to ask for a try at the frames it held.
+/// The app calls it once the renderer is at the address it keeps, before
+/// the window's first frame. `wake` outlives the renderer.
 pub fn setWake(renderer: *Renderer, wake: *zui.input.Wake) void {
+    if (renderer.vulkan) |*vulkan| return vulkan.setWake(wake);
     const stand_in = &(renderer.stand_in orelse return);
     stand_in.wake = wake;
 }
@@ -531,8 +555,11 @@ pub fn draw(renderer: *Renderer, drawn: *const Scene) !void {
 }
 
 /// Whether the last frame was drawn on the CPU and the Vulkan renderer is
-/// built, so that `redraw` draws it with the GPU. It does not wait.
+/// built, so that `redraw` draws it with the GPU, or the Vulkan renderer
+/// holds frames that the GPU had no room for and may try them. It does not
+/// wait.
 pub fn needsRedraw(renderer: *Renderer) bool {
+    if (renderer.vulkan) |*vulkan| return vulkan.needsRedraw();
     const stand_in = &(renderer.stand_in orelse return false);
     return stand_in.last != null and renderer.isBuilt();
 }
@@ -542,8 +569,14 @@ pub fn needsRedraw(renderer: *Renderer) bool {
 /// again with whatever it laid over the scene for the draw on the CPU laid
 /// over it again, since it took that off after the draw. When the GPU has
 /// no memory for the renderer or for the frame, the window keeps showing
-/// the frame the CPU drew, and nothing is drawn.
+/// the frame the CPU drew, and nothing is drawn. Once the GPU has taken
+/// over, the Vulkan renderer tries the frames it held with `drawn`.
 pub fn redraw(renderer: *Renderer, drawn: *const Scene) !void {
+    if (renderer.vulkan) |*vulkan| {
+        try vulkan.redraw(drawn);
+        renderer.stats = vulkan.stats;
+        return;
+    }
     std.lang.assert(drawn == renderer.stand_in.?.last.?);
     _ = try renderer.takeOver(drawn);
 }
@@ -651,6 +684,7 @@ fn takeOver(renderer: *Renderer, drawn: *const Scene) !bool {
     };
     renderer.stats = vulkan.stats;
     if (renderer.failures != 0) log.info("the GPU took a window over after {d} tries that it had no memory for", .{renderer.failures});
+    if (renderer.stand_in.?.wake) |wake| vulkan.setWake(wake);
     renderer.stand_in.?.deinit(renderer.gpa);
     renderer.stand_in = null;
     zui.trace.mark("gpu/takeover-end");
@@ -680,6 +714,9 @@ fn drawFirst(renderer: *Renderer, vulkan: *Vulkan, drawn: *const Scene) !void {
         all.upload_bytes = stand_in.upload_bytes;
         try vulkan.draw(&all);
     }
+    // A first frame that the GPU had no room for showed nothing, as one
+    // that failed did, and the CPU's frames go on until a retry.
+    if (vulkan.isHolding()) return error.OutOfDeviceMemory;
     if (renderer.context.shared.injected.take(.first_draws)) |err| return err;
 }
 

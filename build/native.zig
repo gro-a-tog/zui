@@ -184,15 +184,18 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
 }
 
 /// Returns the module of the native backend's options, which inject
-/// failures into the build of a window's Vulkan renderer so that a program
-/// shows what a window does when the GPU has no memory for it. `module`
+/// failures into the build of a window's Vulkan renderer and into the
+/// images its draws make, so that a program shows what a window does when
+/// the GPU has no memory for it. `module`
 /// calls it once, as `optionsModule` in `tracy.zig` declares the options
 /// of the trace once.
 fn optionsModule(b: *std.Build) *std.Build.Module {
     const builds = b.option(u32, "gpu-failures", "Fail the first N builds of a window's Vulkan renderer with error.OutOfDeviceMemory, so that the window draws on the CPU until a later try builds it (see src/backend/native/Renderer.zig)") orelse 0;
     const first_draws = b.option(u32, "gpu-draw-failures", "Fail the first N first draws of a window's Vulkan renderer with error.OutOfDeviceMemory once they are done, so that the window goes back to the CPU after its swapchain exists") orelse 0;
+    const images = b.option(u32, "gpu-image-failures", "Refuse the first N atlas pages and effect layers that a window's Vulkan renderer makes as it draws, as a GPU with no room refuses them, so that the window holds its frames until a try has room (see src/backend/vulkan/Renderer.zig)") orelse 0;
     const options = b.addOptions();
     options.addOption(u32, "gpu_failures", builds);
     options.addOption(u32, "gpu_draw_failures", first_draws);
+    options.addOption(u32, "gpu_image_failures", images);
     return options.createModule();
 }
