@@ -50,6 +50,18 @@
 //! and down, and then the shadow and the texture over it into the other of
 //! the first two layers.
 //!
+//! The picture of a backdrop filter that no group is around stays from one
+//! frame to the next in a texture of its own, `Layer.kept`, as large as the
+//! target, at the pixels of its element's border box: the filter's last
+//! pass draws there, and the picture reads it there. `Backdrops` holds the
+//! texture, which the first frame that keeps a picture makes, so a
+//! renderer that draws no backdrop filter makes none. The renderer then
+//! filters what is behind the element only where something behind it
+//! changed, as `Backdrop.Mode` says, and draws the picture again from the
+//! texture wherever the frame draws. Two pictures whose boxes overlap
+//! cannot share the texture, so the second filters all of what is behind
+//! it each frame, as every backdrop inside a group does.
+//!
 //! Raw Vulkan stays in `ffi/`. The shape, a file that is a struct with
 //! `init` and `deinit`, follows std/heap/ArenaAllocator.zig, as
 //! `Renderer.zig` does.
@@ -64,7 +76,7 @@ const scene = zui.scene;
 const style = zui.style;
 const vk = @import("ffi/vk.zig");
 
-/// The layers, as `Layer` names them.
+/// The first three layers, as `Layer` names them.
 layers: [3]vk.Image,
 /// A texture of one transparent texel, which a pipeline binds where it
 /// reads no layer.
@@ -80,8 +92,99 @@ compositing: [2]vk.Pipeline,
 /// What the worker's layers hold: a group's texture, by the group, and the
 /// stamp of what drew it. Only the worker reads and writes it.
 kept: std.ArrayList(Kept) = .empty,
+/// The texture of the kept pictures of backdrop filters, and what it holds.
+backdrops: Backdrops = .{},
 
-pub const Layer = enum(u2) { first, second, third };
+pub const Layer = enum(u2) {
+    first,
+    second,
+    third,
+    /// The texture of `Backdrops`, as large as the target, which a kept
+    /// backdrop's last filter draws into and its picture reads.
+    kept,
+};
+
+/// The texture that keeps the pictures of backdrop filters between frames,
+/// and what it holds. Only the worker reads and writes it.
+pub const Backdrops = struct {
+    /// Made by the first frame that keeps a picture, and gone with the
+    /// layers when the target's size or format changes.
+    texture: ?Texture = null,
+    /// The pictures the texture holds.
+    held: std.ArrayList(Held) = .empty,
+
+    pub const Texture = struct {
+        image: vk.Image,
+        /// A pipeline that reads the texture alone, as `reading` reads a
+        /// layer.
+        pipeline: vk.Pipeline,
+    };
+
+    /// A picture the texture holds: a group's, by its segment and its
+    /// open record, drawn as `Backdrop.stamp` says, at `box`.
+    pub const Held = struct { segment: u32, record: u32, stamp: u64, box: scene.PixelRect };
+};
+
+/// A backdrop filter whose picture the texture of `Backdrops` keeps.
+pub const Backdrop = struct {
+    mode: Mode = .none,
+    /// What its filters read of the target, its element's border box grown
+    /// by their reach, and that border box, where its picture shows, in
+    /// device pixels of the window.
+    reads: scene.PixelRect = .{},
+    box: scene.PixelRect = .{},
+    /// Where its filters draw in the first two layers, but for the last.
+    home: scene.PixelRect = .{},
+    /// How far a pixel of the picture reads across and down, in device
+    /// pixels: the radii of the blurs of its filters, as the shader takes
+    /// them, added up.
+    reach: [2]u32 = .{ 0, 0 },
+    /// A hash of how its filters draw the picture: what they read, where
+    /// they draw, and the passes with their amounts.
+    stamp: u64 = 0,
+
+    /// What a frame filters of what is behind the element. Each frame draws
+    /// the picture from the texture where it draws.
+    pub const Mode = enum {
+        /// The texture keeps no picture of it: each frame filters all of
+        /// what is behind it, as for a backdrop inside a group.
+        none,
+        /// Nothing behind it changed, so the frame filters nothing.
+        keep,
+        /// Something behind it changed, and the frame's damage holds the
+        /// change grown by twice the reach. Each area that the frame draws
+        /// filters the pixels whose reads it holds, which take in every
+        /// pixel the change reaches.
+        patch,
+        /// The texture does not hold the picture, and the frame's damage
+        /// holds all of what the filters read, so the frame filters it all.
+        whole,
+    };
+
+    /// The pixels of the picture that an area `area` of the target can
+    /// filter exactly when it holds what is behind the element and the
+    /// texture holds the rest: those that read nothing of `reads` outside
+    /// `area`. A filter reads nothing outside `reads`.
+    pub fn exactIn(backdrop: Backdrop, area: scene.PixelRect) scene.PixelRect {
+        const reads = backdrop.reads;
+        const left = if (area.x <= reads.x) reads.x else area.x + backdrop.reach[0];
+        const top = if (area.y <= reads.y) reads.y else area.y + backdrop.reach[1];
+        const right = if (area.x + area.w >= reads.x + reads.w) reads.x + reads.w else (area.x + area.w) -| backdrop.reach[0];
+        const bottom = if (area.y + area.h >= reads.y + reads.h) reads.y + reads.h else (area.y + area.h) -| backdrop.reach[1];
+        if (right <= left or bottom <= top) return .{};
+        return (scene.PixelRect{ .x = left, .y = top, .w = right - left, .h = bottom - top }).intersect(backdrop.box);
+    }
+
+    /// `rect` grown by `times` the reach on every side, inside `reads`.
+    pub fn grow(backdrop: Backdrop, rect: scene.PixelRect, times: u32) scene.PixelRect {
+        const across = times * backdrop.reach[0];
+        const down = times * backdrop.reach[1];
+        const left = rect.x -| across;
+        const top = rect.y -| down;
+        const grown: scene.PixelRect = .{ .x = left, .y = top, .w = rect.x + rect.w + across - left, .h = rect.y + rect.h + down - top };
+        return grown.intersect(backdrop.reads);
+    }
+};
 
 /// What the pipelines are made from, as `vk.Pipeline.Options` takes it.
 pub const Options = struct {
@@ -220,6 +323,16 @@ pub const Draw = struct {
     /// The group around it, as an index into the plan's draws, or `none`
     /// when it composites into the target.
     parent: u32 = none,
+    /// Whether a change of its records changes only the pixels where they
+    /// draw: it has no filter, mask, blend mode or picture, each of which
+    /// reads past a pixel or moves it. A clip path cuts each pixel alone.
+    is_local: bool = false,
+    /// For a local group, a hash of its own effects and the box they are
+    /// measured in, which change what it draws though no record changes.
+    look: u64 = 0,
+    /// Its backdrop filter, when the texture of `Backdrops` keeps its
+    /// picture.
+    backdrop: Backdrop = .{},
     /// The layer its records draw into, at its home.
     records: Layer = .first,
     /// How the layer of its mask that the walk is in meets the layers
@@ -284,15 +397,18 @@ pub fn deinit(effects: *Effects, gpa: Allocator, device: vk.Device) void {
     effects.freeLayers(device);
     effects.blank.deinit(device);
     effects.kept.deinit(gpa);
+    effects.backdrops.held.deinit(gpa);
     effects.* = undefined;
 }
 
 /// Makes the layers again for a target of `size` in `format`, with their
-/// pipelines, and forgets what they kept. The GPU must have finished with
-/// them.
+/// pipelines, and forgets what they kept. The texture of the backdrops goes
+/// with them, until a frame keeps a picture again. The GPU must have
+/// finished with them.
 pub fn resize(effects: *Effects, device: vk.Device, commands: vk.CommandBuffer, format: vk.Format, size: [2]u32, options: Options) !void {
     effects.freeLayers(device);
     effects.kept.clearRetainingCapacity();
+    effects.backdrops.held.clearRetainingCapacity();
     try effects.makeLayers(device, commands, format, size, options);
 }
 
@@ -330,6 +446,11 @@ fn makeLayers(effects: *Effects, device: vk.Device, commands: vk.CommandBuffer, 
 }
 
 fn freeLayers(effects: *Effects, device: vk.Device) void {
+    if (effects.backdrops.texture) |*texture| {
+        texture.pipeline.deinit(device);
+        texture.image.deinit(device);
+        effects.backdrops.texture = null;
+    }
     for (&effects.compositing) |*pipeline| pipeline.deinit(device);
     for (&effects.reading) |*pipeline| pipeline.deinit(device);
     for (&effects.layers) |*layer| layer.deinit(device);
@@ -353,8 +474,71 @@ fn makePipeline(device: vk.Device, format: vk.Format, options: Options, views: [
 
 /// The pipeline a step draws with.
 pub fn pipelineOf(effects: *const Effects, step: Step) vk.Pipeline {
+    if (step.from == .kept) return effects.backdrops.texture.?.pipeline;
     if (step.composites) return effects.compositing[@backingInt(step.from) & 1];
     return effects.reading[@backingInt(step.from)];
+}
+
+/// The image of `layer`.
+pub fn viewOf(effects: *const Effects, layer: Layer) vk.ImageView {
+    return switch (layer) {
+        .first, .second, .third => effects.layers[@backingInt(layer)].view,
+        .kept => effects.backdrops.texture.?.image.view,
+    };
+}
+
+/// The size of `layer` in pixels: the target's for the texture of the
+/// backdrops, and twice as tall for the others.
+pub fn sizeOf(effects: *const Effects, layer: Layer) [2]u32 {
+    return if (layer == .kept) effects.size else .{ effects.size[0], 2 * effects.size[1] };
+}
+
+/// Readies the texture of the backdrops for the frame of `plan`, whose
+/// target holds nothing it drew before when `is_whole`: makes it when the
+/// frame keeps a picture and it is not made yet, recording its first clear
+/// into `commands`, and turns the mode of each kept backdrop that it does
+/// not hold into `whole`. Each such picture is then the texture's, and so
+/// no other it overlaps. A frame that keeps no picture does nothing here.
+pub fn prepareBackdrops(effects: *Effects, gpa: Allocator, device: vk.Device, commands: vk.CommandBuffer, options: Options, out: *Plan, is_whole: bool) !void {
+    if (!out.has_kept_backdrop) return;
+    const backdrops = &effects.backdrops;
+    if (backdrops.texture == null) {
+        var image: vk.Image = try .init(device, .{
+            .format = effects.format,
+            .size = effects.size,
+            .layers = 1,
+            .usage = .{ .color_attachment = true, .sampled = true, .transfer_destination = true },
+        });
+        errdefer image.deinit(device);
+        const pipeline = try makePipeline(device, effects.format, options, .{ image.view, effects.blank.view, effects.blank.view, effects.blank.view });
+        commands.transition(image.view, .undefined, .transfer_destination);
+        commands.clear(image.view, @splat(0));
+        commands.transition(image.view, .transfer_destination, .shader_read);
+        backdrops.texture = .{ .image = image, .pipeline = pipeline };
+        backdrops.held.clearRetainingCapacity();
+    }
+    // A target that holds nothing was drawn by no frame that this
+    // texture's pictures followed.
+    if (is_whole) backdrops.held.clearRetainingCapacity();
+    for (out.draws.items) |*draw| {
+        const backdrop = &draw.backdrop;
+        if (backdrop.mode == .none) continue;
+        const found = for (backdrops.held.items) |held| {
+            if (held.segment == draw.segment and held.record == draw.open_record) break held;
+        } else null;
+        if (found) |held| if (held.stamp == backdrop.stamp and backdrop.mode != .whole) continue;
+        backdrop.mode = .whole;
+        var i: usize = 0;
+        while (i < backdrops.held.items.len) {
+            const held = backdrops.held.items[i];
+            if ((held.segment == draw.segment and held.record == draw.open_record) or held.box.overlaps(backdrop.box)) {
+                _ = backdrops.held.swapRemove(i);
+                continue;
+            }
+            i += 1;
+        }
+        try backdrops.held.append(gpa, .{ .segment = draw.segment, .record = draw.open_record, .stamp = backdrop.stamp, .box = backdrop.box });
+    }
 }
 
 /// Whether the layers keep the texture of `draw` as its stamp says.
@@ -362,6 +546,17 @@ pub fn isKept(effects: *const Effects, draw: Draw) bool {
     for (effects.kept.items) |kept| {
         if (kept.segment == draw.segment and kept.record == draw.open_record) {
             return kept.stamp == draw.stamp and std.meta.eql(kept.rect, draw.home) and kept.layer == draw.layer;
+        }
+    }
+    return false;
+}
+
+/// Whether the layers hold a texture of `draw` at its home, in its layer,
+/// though perhaps one that records of another stamp drew.
+pub fn holdsHome(effects: *const Effects, draw: Draw) bool {
+    for (effects.kept.items) |kept| {
+        if (kept.segment == draw.segment and kept.record == draw.open_record) {
+            return std.meta.eql(kept.rect, draw.home) and kept.layer == draw.layer;
         }
     }
     return false;
@@ -418,8 +613,11 @@ pub const Plan = struct {
     /// `record.frag` reads them from the buffer of planes, each from its
     /// first vector on.
     shapes: std.ArrayList([4]f32) = .empty,
+    /// Whether a draw keeps the picture of its backdrop filter.
+    has_kept_backdrop: bool = false,
 
     pub fn clear(planned: *Plan) void {
+        planned.has_kept_backdrop = false;
         planned.draws.clearRetainingCapacity();
         planned.runs.clearRetainingCapacity();
         planned.steps.clearRetainingCapacity();
@@ -603,6 +801,12 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     const open_item = items[draw.open_item];
                     const record_at = drawn.segments.items[open_item.segment].records.items[draw.open_record];
                     const group = &drawn.effects.items[open_item.segment].groups.items[record_at.groupOf().?.index];
+                    draw.is_local = group.filter.len == 0 and group.blend == .normal and group.picture == null and !draw.has_mask;
+                    if (draw.is_local) {
+                        var hasher: std.hash.Wyhash = .init(0);
+                        hashGroup(&hasher, group);
+                        draw.look = hasher.final();
+                    }
                     try planSteps(gpa, out, drawn, group, drawn.placements.items[open_item.placement], size, shapes_base, &shelves, draw_index);
                 },
             }
@@ -700,6 +904,115 @@ fn hashVideo(hasher: *std.hash.Wyhash, drawn: *const scene.Scene, index: u32) vo
     const player = drawn.videos.playerAt(index) orelse return;
     const shown = player.showing() orelse return;
     hasher.update(std.mem.asBytes(&shown.stamp));
+}
+
+/// A hash of what the target holds behind `draw`, a group with a kept
+/// backdrop and no group around it, where its filters read, in a target
+/// `size` large: the window's background, and each item that draws before
+/// its open record and reaches those pixels, with its placement and the
+/// curve that cuts it. An item of another segment than the group's counts
+/// by its segment's generation, as `hashItem` counts it. One of the
+/// group's own segment counts by its records and the groups they open,
+/// since a change inside the group moves that segment's generation on too,
+/// and such a change is not behind it. The planes and the pictures of videos
+/// count as they count for a group's stamp.
+pub fn behindStamp(drawn: *const scene.Scene, draw: Draw, size: [2]u32) u64 {
+    var hasher: std.hash.Wyhash = .init(0);
+    hasher.update(std.mem.asBytes(&drawn.background));
+    const reads = draw.backdrop.reads;
+    const has_extras = drawn.videos.entries.items.len != 0 or drawn.spatial.items.len != 0;
+    for (drawn.items.items[0 .. draw.open_item + 1], 0..) |item, index| {
+        const end = if (index == draw.open_item) draw.open_record else item.first + item.len;
+        if (end <= item.first) continue;
+        const segment = &drawn.segments.items[item.segment];
+        const placement = drawn.placements.items[item.placement];
+        // A segment draws inside its bounds, and one made by hand that
+        // leaves them empty may draw anywhere.
+        const bounds = segment.bounds;
+        if (bounds.w > 0 and bounds.h > 0) {
+            const placed: geometry.Rect = .{ .x = placement.offset.x + bounds.x, .y = placement.offset.y + bounds.y, .w = bounds.w, .h = bounds.h };
+            if (!scene.PixelRect.of(scene.intersect(placed, placement.clip), drawn.scale, size).overlaps(reads)) continue;
+        }
+        hasher.update(std.mem.asBytes(&item.segment));
+        hasher.update(std.mem.asBytes(&item.first));
+        hasher.update(std.mem.asBytes(&end));
+        hasher.update(std.mem.asBytes(&placement));
+        const curve = drawn.curveOf(item.placement);
+        if (curve != scene.Curve.none) hasher.update(std.mem.asBytes(&drawn.curves.items[curve]));
+        const records = segment.records.items[item.first..end];
+        if (item.segment == draw.segment) {
+            hasher.update(std.mem.sliceAsBytes(records));
+            for (records) |record| {
+                const mark = record.groupOf() orelse continue;
+                if (mark.part == .open) hashGroup(&hasher, &drawn.effects.items[item.segment].groups.items[mark.index]);
+            }
+        } else {
+            hasher.update(std.mem.asBytes(&segment.generation));
+        }
+        if (has_extras) for (records) |record| {
+            if (record.contextIndex() != null) hashPlanes(&hasher, drawn, item.segment);
+            if (record.videoIndex()) |video| hashVideo(&hasher, drawn, video);
+        };
+    }
+    return hasher.final();
+}
+
+/// Adds to `hasher` everything of `group` that draws, field by field, since
+/// a float or a union may leave bytes between its fields that are not part
+/// of its value, as std/hash/auto_hash.zig says of an integer's.
+fn hashGroup(hasher: *std.hash.Wyhash, group: *const scene.Group) void {
+    hasher.update(std.mem.asBytes(&group.box));
+    hasher.update(std.mem.asBytes(&group.radii));
+    hashFilters(hasher, group.filter);
+    hashFilters(hasher, group.backdrop_filter);
+    if (group.clip_path) |clip| hashClipPath(hasher, clip);
+    hasher.update(std.mem.asBytes(&@backingInt(group.blend)));
+    if (group.picture) |shown| {
+        hasher.update(std.mem.asBytes(&shown.from));
+        hasher.update(std.mem.asBytes(&shown.to));
+        hasher.update(std.mem.asBytes(&shown.opacity));
+        hasher.update(std.mem.asBytes(&@backingInt(shown.blend)));
+    }
+}
+
+/// Adds `clip` to `hasher` by what it holds, not where, since whoever
+/// declared it may write a new shape over the old.
+fn hashClipPath(hasher: *std.hash.Wyhash, clip: *const style.ClipPath) void {
+    hasher.update(std.mem.asBytes(&@backingInt(std.meta.activeTag(clip.*))));
+    switch (clip.*) {
+        .inset => |inset| hasher.update(std.mem.asBytes(&inset)),
+        .circle => |circle| {
+            hashShapeRadius(hasher, circle.radius);
+            hasher.update(std.mem.asBytes(&circle.center));
+        },
+        .ellipse => |ellipse| {
+            hashShapeRadius(hasher, ellipse.x);
+            hashShapeRadius(hasher, ellipse.y);
+            hasher.update(std.mem.asBytes(&ellipse.center));
+        },
+        .polygon => |points| hasher.update(std.mem.sliceAsBytes(points)),
+    }
+}
+
+fn hashShapeRadius(hasher: *std.hash.Wyhash, radius: style.paint.ShapeRadius) void {
+    hasher.update(std.mem.asBytes(&@backingInt(std.meta.activeTag(radius))));
+    if (radius == .length) hasher.update(std.mem.asBytes(&radius.length));
+}
+
+fn hashFilters(hasher: *std.hash.Wyhash, filters: []const style.Filter) void {
+    for (filters) |filter| {
+        hasher.update(std.mem.asBytes(&@backingInt(std.meta.activeTag(filter))));
+        switch (filter) {
+            .blur, .brightness, .contrast, .grayscale, .hue_rotate, .invert, .opacity, .saturate, .sepia => |amount| hasher.update(std.mem.asBytes(&amount)),
+            .drop_shadow => |cast| {
+                hasher.update(std.mem.asBytes(&cast.offset));
+                hasher.update(std.mem.asBytes(&cast.blur));
+                hasher.update(std.mem.asBytes(&cast.color));
+            },
+            .color_matrix => |matrix| hasher.update(std.mem.asBytes(matrix)),
+            .url => |id| hasher.update(id),
+        }
+    }
 }
 
 /// The rectangle of `rect` in logical pixels of a scene at `scale`.
@@ -906,7 +1219,9 @@ fn shapeRadius(radius: style.paint.ShapeRadius, closest: f32, farthest: f32, ext
 /// box, grown by the filters' reach, into the third layer, the filters at a
 /// home of their own, and the picture's pass, cut to the box's rounded
 /// corners, into the target, or into the texture of the group around it,
-/// where what is behind it is what that group drew so far.
+/// where what is behind it is what that group drew so far. One that the
+/// texture of `Backdrops` can keep draws its last filter into that texture
+/// and its picture from there, as `keepBackdrop` says.
 fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *const scene.Group, placement: scene.Placement, size: [2]u32, shapes_base: u32, shelves: *Shelves, draw: *Draw) Allocator.Error!void {
     draw.first_backdrop = @intCast(out.steps.items.len);
     defer draw.end_backdrop = @intCast(out.steps.items.len);
@@ -924,18 +1239,71 @@ fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *c
     const into: ?Layer = if (around) |outer| outer.records else null;
     const behind = if (around) |outer| shifted(rect, outer) else rect;
     try out.steps.append(gpa, .{ .what = .copy_behind, .to = into, .rect = behind });
+    const first_filter: u32 = @intCast(out.steps.items.len);
+    const first_shape = out.shapes.items.len;
     var result, const holds = try appendFilters(gpa, out, group.backdrop_filter, drawn.filters, drawn.scale, behind, .third, home, shapes_base, shelves);
     if (into) |layer| if (result == layer) {
         result = try appendCopy(gpa, out, drawn.scale, result, holds);
     };
+    const end_shape = out.shapes.items.len;
     const shape = try appendShape(gpa, out, null, box, group.radii, drawn.scale, shapes_base, shiftOf(around));
     const box_pixels = scene.PixelRect.of(box, drawn.scale, size).intersect(whole);
     if (box_pixels.isEmpty()) return;
+    if (around == null) if (keepBackdrop(out, drawn.scale, first_filter, out.shapes.items[first_shape..end_shape], rect, box_pixels, home)) |backdrop| {
+        var pass: Pass = .{ .rect = logical(box_pixels, drawn.scale), .a = texels(box_pixels, 0), .kind = .backdrop };
+        pass.b[1] = shape;
+        try appendPass(gpa, out, pass, .{ .what = .pass, .from = .kept, .keeps = true, .rect = box_pixels });
+        draw.backdrop = backdrop;
+        out.has_kept_backdrop = true;
+        return;
+    };
     const source: scene.PixelRect = .{ .x = holds.x + (box_pixels.x - rect.x), .y = holds.y + (box_pixels.y - rect.y), .w = box_pixels.w, .h = box_pixels.h };
     const target = if (around) |outer| shifted(box_pixels, outer) else box_pixels;
     var pass: Pass = .{ .rect = logical(target, drawn.scale), .a = texels(source, 0), .kind = .backdrop };
     pass.b[1] = shape;
     try appendPass(gpa, out, pass, .{ .what = .pass, .from = result, .to = into, .keeps = true, .rect = target });
+}
+
+/// Turns the filters of a backdrop that the steps from `first_filter` on
+/// draw into those of one whose picture the texture of `Backdrops` keeps,
+/// when they can be: the last pass draws what `reads` holds into the
+/// texture at the pixels of the window, cut to `box`, where the pass of
+/// the picture, which the caller appends, reads it. Returns the backdrop,
+/// in mode `whole`, or null and changes nothing when the filters are not
+/// blurs and color functions alone, or when the picture of another kept
+/// backdrop of the plan overlaps `box`. A drop shadow takes a home of its
+/// own, and a backdrop with no filter that draws draws only a copy, so
+/// neither is kept.
+fn keepBackdrop(out: *Plan, scale: f32, first_filter: u32, shapes: []const [4]f32, reads: scene.PixelRect, box: scene.PixelRect, home: scene.PixelRect) ?Backdrop {
+    const filters = out.steps.items[first_filter..];
+    if (filters.len == 0) return null;
+    var reach: [2]u32 = .{ 0, 0 };
+    var hasher: std.hash.Wyhash = .init(0);
+    for (filters) |step| {
+        if (step.what != .pass) return null;
+        const pass = out.passes.items[step.pass];
+        switch (pass.kind) {
+            // `record.frag` reads three standard deviations each way,
+            // rounded up, and a pass holds one in 64ths of a pixel.
+            .blur_across => reach[0] += std.math.divCeil(u32, 3 * @as(u32, pass.b[0]), 64) catch unreachable,
+            .blur_down => reach[1] += std.math.divCeil(u32, 3 * @as(u32, pass.b[0]), 64) catch unreachable,
+            .color => {},
+            else => return null,
+        }
+        hasher.update(std.mem.asBytes(&pass));
+    }
+    for (out.draws.items) |draw| {
+        if (draw.backdrop.mode != .none and draw.backdrop.box.overlaps(box)) return null;
+    }
+    hasher.update(std.mem.sliceAsBytes(shapes));
+    hasher.update(std.mem.asBytes(&reads));
+    hasher.update(std.mem.asBytes(&box));
+    hasher.update(std.mem.asBytes(&scale));
+    const last = &out.steps.items[out.steps.items.len - 1];
+    last.to = .kept;
+    last.rect = box;
+    out.passes.items[last.pass].rect = logical(reads, scale);
+    return .{ .mode = .whole, .reads = reads, .box = box, .home = home, .reach = reach, .stamp = hasher.final() };
 }
 
 /// Plans the composite of a group that shows as a picture: the part of
