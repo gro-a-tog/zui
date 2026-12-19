@@ -110,7 +110,10 @@ failures: u32 = 0,
 retry: ?Io.Future(void) = null,
 /// When the loop may build the Vulkan renderer again, while `build` is
 /// `here` after a failure, with an `io` that runs no task beside the loop.
-retry_at: ?Io.Clock.Timestamp = null,
+/// Aligned as a pointer, and not as its `i96`, so that the renderer, and
+/// the app's window that holds it, keep the alignment of the window's wake,
+/// from which the app's `@fieldParentPtr` finds the window.
+retry_at: ?Io.Clock.Timestamp align(@alignOf(usize)) = null,
 /// The Vulkan renderer's statistics of the last draw. A draw on the CPU
 /// uploads no record.
 stats: Vulkan.Stats = .{},
@@ -146,8 +149,9 @@ pub const Context = struct {
     shared: *Shared,
     /// How long a window waits before it builds its Vulkan renderer again
     /// after the GPU had no memory for it, which doubles with each failure
-    /// in a row up to 32 times this. A test makes it short.
-    first_retry: Io.Duration = .fromSeconds(1),
+    /// in a row up to 32 times this. A test makes it short. Aligned as a
+    /// pointer, and not as its `i96`, for the reason `retry_at` gives.
+    first_retry: Io.Duration align(@alignOf(usize)) = .fromSeconds(1),
 
     pub const MakeError = @typeInfo(@typeInfo(@TypeOf(Vulkan.Context.initOptions)).@"fn".return_type.?).error_union.error_set;
 
