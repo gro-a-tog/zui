@@ -1015,6 +1015,29 @@ pub const Pipeline = struct {
         pipeline.set_buffers[set] = buffer.handle;
     }
 
+    /// Makes binding `binding` of descriptor set `set`, one of the
+    /// textures the pipeline was made with, hold `texture`. The GPU must
+    /// have finished every draw that bound the set, and no command buffer
+    /// that is recording may have bound it.
+    pub fn useTexture(pipeline: *Pipeline, device: Device, set: u32, binding: u32, texture: Texture) void {
+        assert(set < pipeline.set_count);
+        assert(binding < pipeline.buffer_binding);
+        const info: c.VkDescriptorImageInfo = .{
+            .sampler = texture.sampler.handle,
+            .imageView = texture.view.handle,
+            .imageLayout = c.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+        const write: c.VkWriteDescriptorSet = .{
+            .sType = c.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = pipeline.sets[set],
+            .dstBinding = binding,
+            .descriptorCount = 1,
+            .descriptorType = c.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = &info,
+        };
+        c.vkUpdateDescriptorSets(device.handle, 1, &write, 0, null);
+    }
+
     pub fn deinit(pipeline: *Pipeline, device: Device) void {
         c.vkDestroyPipeline(device.handle, pipeline.projective, null);
         c.vkDestroyPipeline(device.handle, pipeline.handle, null);
@@ -1325,6 +1348,20 @@ pub const CommandBuffer = struct {
             };
         }
         c.vkCmdCopyImage(commands.handle, source.image, c.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination.image, c.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, @intCast(areas.len), &regions);
+    }
+
+    /// Copies the first `layers` layers of `source`, in the layout
+    /// `transfer_source`, `size` pixels of each from the top left, to the
+    /// same layers and pixels of `destination`, in the layout
+    /// `transfer_destination`. The two have the same format.
+    pub fn copyLayers(commands: CommandBuffer, source: ImageView, destination: ImageView, size: [2]u32, layers: u32) void {
+        const subresource: c.VkImageSubresourceLayers = .{ .aspectMask = c.VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = layers };
+        const region: c.VkImageCopy = .{
+            .srcSubresource = subresource,
+            .dstSubresource = subresource,
+            .extent = .{ .width = size[0], .height = size[1], .depth = 1 },
+        };
+        c.vkCmdCopyImage(commands.handle, source.image, c.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination.image, c.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     }
 
     /// Sets both timestamps of `timestamps` back to unwritten, outside

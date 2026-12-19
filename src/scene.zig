@@ -40,8 +40,8 @@ const Size = geometry.Size;
 /// The width and height of an atlas page, in texels.
 pub const atlas_page_size = 2048;
 
-/// The number of pages an atlas can hold. A renderer creates each atlas as
-/// one array texture with this many layers.
+/// The number of pages an atlas can hold. A renderer holds only the pages
+/// that the uploads reached, and so at most this many.
 pub const atlas_max_pages = 4;
 
 /// The two atlases. Glyph bitmaps are coverage in `a8`. Color glyphs and

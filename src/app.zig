@@ -69,14 +69,16 @@
 //!
 //! A renderer may draw a window's first frames on a stand-in while its own
 //! device starts, as the native one draws on the CPU while the GPU's driver
-//! loads. Such a renderer declares
+//! loads, or hold frames that its device has no room for, as the Vulkan
+//! one does. Such a renderer declares
 //!
 //!     setWake(renderer: *Renderer, wake: *input.Wake) void
 //!     needsRedraw(renderer: *Renderer) bool
 //!     redraw(renderer: *Renderer, scene: *const Scene) !void
 //!
 //! The app hands it the window's wake once the window's content is in
-//! place, and the renderer wakes the loop with it when its device is up. A
+//! place, and the renderer wakes the loop with it when its device is up, or
+//! when it may try the frames it held. A
 //! window that needs no frame then is drawn again by `redraw` when the
 //! platform takes a frame and `needsRedraw` says so, which runs no view and
 //! counts no frame. The app hands `redraw` the window's scene through the
@@ -1049,7 +1051,8 @@ pub fn App(comptime Backend: type) type {
 
         /// Draws the last frame of `window` again, with nothing changed,
         /// when its renderer drew it on a stand-in and can now draw it on
-        /// its own device. The platform takes a frame of the window.
+        /// its own device, or held it and may now try it. The platform
+        /// takes a frame of the window.
         fn redraw(window: *Window) !void {
             if (!window.content.renderer.needsRedraw()) return;
             const is_on_present = backend.requestFrameOnPresent(window.platform);

@@ -1,7 +1,9 @@
 //! A window whose GPU has no memory for its Vulkan renderer, made so by
 //! the failures that `Renderer.Context.injectFailures` injects into the
-//! renderer's build, and never by filling the GPU's memory, which the
-//! owner's desktop and games share.
+//! renderer's build, and a window that the GPU has taken over whose GPU
+//! has no room for an atlas page or a layer, made so by the failures it
+//! injects into the images that the renderer's draws make. Never by
+//! filling the GPU's memory, which the owner's desktop and games share.
 //!
 //! Each window is headless: its frames drawn on the CPU stay in the CPU's
 //! image, where a test reads them, as the window's shared buffer would
@@ -37,6 +39,9 @@ const State = struct {
     /// Which of the four boxes is red. A frame that changes only this
     /// uploads nothing.
     lit: u32 = 0,
+    /// Whether the row of boxes is inverted by a filter, which makes an
+    /// effect group and so needs a layer.
+    is_inverted: bool = false,
 };
 
 /// A page of text and boxes, with a color glyph, so that its frames upload
@@ -50,7 +55,7 @@ const Page = struct {
         defer ui.close(root);
         ui.print("frame {d}", .{state.number}, .{ .size = 14, .color = .rgb(0x1f2933) });
         ui.write("\u{1F600} hello", .{ .size = 12, .color = .rgb(0x334155) });
-        const row = ui.open(.{ .direction = .row, .gap = 4 });
+        const row = ui.open(.{ .direction = .row, .gap = 4, .filter = if (state.is_inverted) &invert else &.{} });
         defer ui.close(row);
         for (0..4) |index| ui.close(ui.open(.{
             .width = .{ .fixed = 18 },
@@ -60,6 +65,8 @@ const Page = struct {
         }));
     }
 };
+
+const invert = [_]zui.style.Filter{.{ .invert = 1 }};
 
 /// How large the window is, in logical pixels.
 const window_size: zui.geometry.Size = .{ .w = 120, .h = 80 };
@@ -556,4 +563,81 @@ test "a window that goes while its retry waits stops the retry" {
     renderer.deinit();
     is_gone = true;
     try testing.expect(start.untilNow(io).raw.nanoseconds < std.time.ns_per_s);
+}
+
+/// The most a channel of the GPU's picture of an effect group may differ
+/// from the CPU's, as `src/backend/vulkan/effects_test.zig` allows: the GPU
+/// keeps a group's texture in bytes, and the CPU in floats.
+const group_tolerance = 2;
+
+test "a window the GPU took over keeps its last picture while the GPU has no room for a layer, and a try after the wake draws what it declared" {
+    // The Vulkan renderer warns that the GPU has no room, as the test
+    // means it to.
+    testing.log_level = .err;
+    defer testing.log_level = .warn;
+    var context = try initContext();
+    defer context.deinit();
+    var frames: Frames = undefined;
+    try frames.init();
+    defer frames.deinit();
+    var renderer = try startWindow(&frames, &context);
+    defer renderer.deinit();
+    renderer.setWake(&frames.loop.wake);
+    try frames.draw(&renderer);
+    try frames.loop.untilTakenOver(&renderer, frames.scene());
+    try frames.advance();
+    try frames.draw(&renderer);
+    try frames.expectShown(&renderer, .gpu);
+    const last = try shown(&renderer);
+    defer gpa.free(last);
+    renderer.vulkan.?.first_retry = .fromMilliseconds(1);
+
+    // The filter's group needs a layer, which the GPU has no room for at
+    // the draw and at the first try.
+    context.injectFailures(.{ .images = 2 });
+    frames.state.is_inverted = true;
+    try frames.advance();
+    try frames.draw(&renderer);
+    try testing.expect(renderer.vulkan.?.isHolding());
+    const held = try shown(&renderer);
+    defer gpa.free(held);
+    try testing.expectEqualSlices(u8, last, held);
+    // A frame with glyphs that no frame had before is held with it.
+    try frames.advance();
+    try frames.draw(&renderer);
+
+    // The app's loop, woken by the renderer, tries until there is room.
+    while (renderer.vulkan.?.isHolding()) {
+        try frames.loop.waitForWake();
+        if (renderer.needsRedraw()) try renderer.redraw(frames.scene());
+    }
+    try testing.expectEqual(0, context.shared.injected.images.load(.monotonic));
+    const pixels = try shown(&renderer);
+    defer gpa.free(pixels);
+    try testing.expect(largestDifference(frames.reference.pixels(), pixels) <= group_tolerance);
+}
+
+test "a first draw that the GPU has no room for an atlas keeps the window on the CPU, and a retry takes it over" {
+    // The window warns that it falls back to the CPU, as the test means it
+    // to.
+    testing.log_level = .err;
+    defer testing.log_level = .warn;
+    var context = try initContext();
+    defer context.deinit();
+    context.injectFailures(.{ .images = 1 });
+    var frames: Frames = undefined;
+    try frames.init();
+    defer frames.deinit();
+    var renderer = try startWindow(&frames, &context);
+    defer renderer.deinit();
+    renderer.setWake(&frames.loop.wake);
+
+    try frames.draw(&renderer);
+    try frames.loop.waitForWake();
+    try testing.expect(renderer.needsRedraw());
+    try renderer.redraw(frames.scene());
+    try frames.expectShown(&renderer, .cpu);
+    try testing.expectEqual(1, renderer.failures);
+    try frames.loop.untilTakenOver(&renderer, frames.scene());
+    try frames.expectShown(&renderer, .gpu);
 }
