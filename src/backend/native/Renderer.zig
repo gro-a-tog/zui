@@ -53,9 +53,11 @@
 const Renderer = @This();
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
+const options = @import("native_options");
 const zui = @import("zui");
 const Scene = zui.scene.Scene;
 const Software = zui.software.Renderer;
@@ -118,6 +120,10 @@ pub const Context = struct {
 
     pub const MakeError = @typeInfo(@typeInfo(@TypeOf(Vulkan.Context.initOptions)).@"fn".return_type.?).error_union.error_set;
 
+    /// What building a window's Vulkan renderer fails with: what making the
+    /// Vulkan context met, or what the build met.
+    pub const BuildError = MakeError || InitError;
+
     /// What the task that makes the Vulkan context shares with the windows.
     /// It stays at one address, since the app moves its context and the
     /// renderers point at the Vulkan context.
@@ -132,7 +138,36 @@ pub const Context = struct {
         /// The windows whose Vulkan renderer the task builds once the
         /// context is made.
         builds: std.DoublyLinkedList = .{},
+        /// The failures that the builds take, from any thread.
+        injected: Injected = .{},
     };
+
+    /// What `injectFailures` makes fail.
+    pub const Failures = struct {
+        /// How many of the next builds of a window's Vulkan renderer fail.
+        builds: u32 = 0,
+        /// How many of the next first draws at a taking over fail, each
+        /// once its draw is done, so that the window's swapchain exists.
+        first_draws: u32 = 0,
+        /// What each of them fails with.
+        err: BuildError = error.OutOfDeviceMemory,
+    };
+
+    /// Makes the next builds of a window's Vulkan renderer, and the next
+    /// first draws at a taking over, fail with `failures.err`, as
+    /// `std.testing.FailingAllocator` (std/testing/FailingAllocator.zig)
+    /// fails allocations, so that a test shows what a window does when the
+    /// GPU has no memory for it. A program built with `-Dgpu-failures` or
+    /// `-Dgpu-draw-failures` starts with those counts. Only a test or such
+    /// a program can call it: any other build holds no count and checks
+    /// none. Call it while no build runs.
+    pub fn injectFailures(context: *Context, failures: Failures) void {
+        comptime if (!Injected.is_compiled) @compileError("only a test, or a build with -Dgpu-failures or -Dgpu-draw-failures, injects failures");
+        const injected = &context.shared.injected;
+        injected.err = failures.err;
+        injected.builds.store(failures.builds, .release);
+        injected.first_draws.store(failures.first_draws, .release);
+    }
 
     pub fn init(gpa: Allocator, io: Io) Allocator.Error!Context {
         const shared = try gpa.create(Shared);
@@ -179,8 +214,9 @@ pub const Context = struct {
     fn make(gpa: Allocator, io: Io, shared: *Shared) void {
         zui.trace.setThreadName("vulkan context");
         // Without the directory, which only memory running out takes away,
-        // the cache lives in memory.
-        const dir = Vulkan.PipelineCache.userDir(gpa) catch null;
+        // the cache lives in memory. A test keeps it there, as the Vulkan
+        // renderer's tests do, and writes none of the user's files.
+        const dir = if (builtin.is_test) null else Vulkan.PipelineCache.userDir(gpa) catch null;
         defer if (dir) |owned| gpa.free(owned);
         shared.vulkan = Vulkan.Context.initOptions(gpa, io, .{ .pipeline_cache_dir = dir });
         zui.trace.mark("context/pipeline-cache");
@@ -201,7 +237,7 @@ pub const Context = struct {
         var is_any_built = false;
         while (queued.popFirst()) |node| {
             const built: *Built = @fieldParentPtr("node", node);
-            built.vulkan = if (shared.vulkan) |*made| Vulkan.init(gpa, io, made, built.surface, built.size) else |err| err;
+            built.vulkan = buildVulkan(gpa, io, shared, built.surface, built.size);
             zui.trace.mark("build/vk-renderer");
             if (comptime zui.trace.marks or zui.trace.enabled) if (built.vulkan) |*made| zui.trace.print("zui-cache {s} format {t}", .{ if (made.effects.reading[0].is_cached) "hit" else "miss", made.target.unshown.format }) else |_| {};
             if (built.vulkan) |_| {
@@ -218,6 +254,44 @@ pub const Context = struct {
         const context = if (shared.vulkan) |*made| made else |_| unreachable;
         context.savePipelineCache(io) catch |err| log.info("the pipeline cache is not saved: {t}", .{err});
         zui.trace.mark("build/saved");
+    }
+};
+
+/// Builds a window's Vulkan renderer on the context that `shared` made, or
+/// fails with what making the context met, or with a failure injected.
+/// Call it once `shared.is_made` is set.
+fn buildVulkan(gpa: Allocator, io: Io, shared: *Context.Shared, surface: zui.backend.Surface, size: [2]u32) Context.BuildError!Vulkan {
+    const context = if (shared.vulkan) |*made| made else |err| return err;
+    if (shared.injected.take(.builds)) |err| return err;
+    return Vulkan.init(gpa, io, context, surface, size);
+}
+
+/// The failures that `Context.injectFailures` and the build's options
+/// inject, which the builds take one at a time from any thread, as
+/// `std.testing.FailingAllocator` counts down to its `fail_index`.
+const Injected = struct {
+    builds: Count = .init(options.gpu_failures),
+    first_draws: Count = .init(options.gpu_draw_failures),
+    err: if (is_compiled) Context.BuildError else void = if (is_compiled) error.OutOfDeviceMemory else {},
+
+    /// Whether the build can inject a failure: a test, or a program built
+    /// with one of the options. Any other holds no count and checks none.
+    const is_compiled = builtin.is_test or options.gpu_failures != 0 or options.gpu_draw_failures != 0;
+
+    const Count = if (is_compiled) std.atomic.Value(u32) else struct {
+        fn init(_: u32) @This() {
+            return .{};
+        }
+    };
+
+    /// The error that the next of `which` fails with, which uses one up,
+    /// or null when none is left.
+    fn take(injected: *Injected, comptime which: enum { builds, first_draws }) ?Context.BuildError {
+        if (!is_compiled) return null;
+        const count = &@field(injected, @tagName(which));
+        var left = count.load(.monotonic);
+        while (left != 0) left = count.cmpxchgWeak(left, left - 1, .acquire, .monotonic) orelse return injected.err;
+        return null;
     }
 };
 
@@ -285,25 +359,24 @@ const Built = struct {
     /// Set once `vulkan` holds the renderer, or the error that making it or
     /// the context met.
     is_done: Io.Event = .unset,
-    vulkan: (Context.MakeError || InitError)!Vulkan = undefined,
+    vulkan: Context.BuildError!Vulkan = undefined,
     /// Whether `takeOver` took `vulkan`, which is then the renderer's.
     is_taken: bool = false,
 };
 
-/// Makes the Vulkan renderer at once on a headless surface, or when the
-/// context is already up. Otherwise draws on the CPU until it is built,
-/// from the first frame after `setWake`, which starts the context.
+/// Makes the Vulkan renderer at once when the context is already up.
+/// Otherwise draws on the CPU until it is built, from the first frame after
+/// `setWake`, which starts the context. On a headless surface, which
+/// nothing shows, the frames drawn on the CPU stay in the CPU's image.
 pub fn init(gpa: Allocator, io: Io, context: *Context, surface: zui.backend.Surface, size: [2]u32) !Renderer {
     var renderer: Renderer = .{ .gpa = gpa, .io = io, .context = context, .surface = surface, .size = size, .stand_in = null };
-    switch (surface) {
-        .wayland => if (!context.isDone()) {
-            renderer.stand_in = .{ .software = try .init(gpa, io, .headless, size) };
-            zui.trace.mark("software-init");
-            return renderer;
-        },
-        .headless => {},
+    if (!context.isDone()) {
+        renderer.stand_in = .{ .software = try .init(gpa, io, .headless, size) };
+        zui.trace.mark("software-init");
+        return renderer;
     }
-    renderer.vulkan = try .init(gpa, io, try context.get(), surface, size);
+    _ = try context.get();
+    renderer.vulkan = try buildVulkan(gpa, io, context.shared, surface, size);
     return renderer;
 }
 
@@ -364,7 +437,7 @@ pub fn draw(renderer: *Renderer, drawn: *const Scene) !void {
     const stand_in = &renderer.stand_in.?;
     if (stand_in.wake == null or stand_in.software == null or renderer.isBuilt()) return renderer.takeOver(drawn);
     const software = &stand_in.software.?;
-    if (stand_in.image == null) {
+    if (renderer.surface == .wayland and stand_in.image == null) {
         stand_in.image = Wayland.SharedImage.init(renderer.io, renderer.surface) catch |err| switch (err) {
             // Waiting for the GPU then is all there is to do.
             error.ShmUnsupported => return renderer.takeOver(drawn),
@@ -375,14 +448,16 @@ pub fn draw(renderer: *Renderer, drawn: *const Scene) !void {
     try software.draw(drawn);
     if (stand_in.last == null) zui.trace.mark("software-draw");
     try stand_in.keepUploads(renderer.gpa, drawn);
-    // A first frame shows on a surface that showed nothing.
-    const whole = [1]zui.scene.PixelRect{.{ .w = software.size[0], .h = software.size[1] }};
-    const changed = if (stand_in.last == null) &whole else drawn.damage.rects();
-    try stand_in.image.?.show(software.pixels(), software.size, changed);
-    zui.trace.frameMark();
-    if (stand_in.last == null) zui.trace.mark("shown");
+    if (stand_in.image) |*image| {
+        // A first frame shows on a surface that showed nothing.
+        const whole = [1]zui.scene.PixelRect{.{ .w = software.size[0], .h = software.size[1] }};
+        const changed = if (stand_in.last == null) &whole else drawn.damage.rects();
+        try image.show(software.pixels(), software.size, changed);
+        zui.trace.frameMark();
+        if (stand_in.last == null) zui.trace.mark("shown");
+        renderer.has_present = true;
+    }
     stand_in.last = drawn;
-    renderer.has_present = true;
     renderer.startBuild();
 }
 
@@ -459,6 +534,7 @@ fn takeOver(renderer: *Renderer, drawn: *const Scene) !void {
         all.upload_bytes = stand_in.upload_bytes;
         try vulkan.draw(&all);
     }
+    if (renderer.context.shared.injected.take(.first_draws)) |err| return err;
     renderer.stats = vulkan.stats;
     stand_in.deinit(gpa);
     renderer.stand_in = null;
@@ -471,7 +547,8 @@ fn takeOver(renderer: *Renderer, drawn: *const Scene) !void {
 fn takeBuilt(renderer: *Renderer) !Vulkan {
     const built = &renderer.built;
     if (renderer.build != .queued or built.is_taken) {
-        return .init(renderer.gpa, renderer.io, try renderer.context.get(), renderer.surface, renderer.size);
+        _ = try renderer.context.get();
+        return buildVulkan(renderer.gpa, renderer.io, renderer.context.shared, renderer.surface, renderer.size);
     }
     built.is_done.waitUncancelable(renderer.io);
     built.is_taken = true;
