@@ -293,7 +293,7 @@ test "when the injected failures stop, the GPU takes the window over, and the pi
     }
 }
 
-test "a window whose Vulkan renderer never fails takes over at the first frame after it is built, as before" {
+test "a window whose Vulkan renderer never fails takes over at the first frame after it is built" {
     var context = try initContext();
     defer context.deinit();
     var frames: Frames = undefined;
@@ -322,7 +322,7 @@ test "a window whose Vulkan renderer never fails takes over at the first frame a
     try testing.expectEqual(.gpu, drawerOf(&second));
 }
 
-test "a window whose first frame comes before the build takes over at its next frame, as before" {
+test "a window whose first frame comes before the build takes over at its next frame" {
     var context = try initContext();
     defer context.deinit();
     var frames: Frames = undefined;
@@ -479,7 +479,7 @@ test "a renderer with no wake, as a pop-up's, draws on the CPU while its Vulkan 
     try frames.expectShown(&renderer, .gpu);
 }
 
-test "an error that no wait clears reaches the app, as before" {
+test "an error that no wait clears reaches the app" {
     var context = try initContext();
     defer context.deinit();
     context.injectFailures(.{ .builds = 1, .err = error.DeviceLost });
