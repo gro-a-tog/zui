@@ -1193,16 +1193,23 @@ fn makeLayers(renderer: *Renderer, frame: *Frame) !void {
     frame.has_fresh = true;
 }
 
-/// Counts a draw that planned no group, and after `Effects.release_after`
-/// of them in a row gives back the layers of the effect groups, once the
-/// frame in flight draws no group either: a draw that failed counts too,
-/// and handed over no frame.
+/// Counts a draw that planned no group, and at the `Effects.release_after`th
+/// in a row gives back the layers of the effect groups, once the frame in
+/// flight draws no group either: a draw that failed counts too, and handed
+/// over no frame. Past it, until a draw plans a group, a draw does nothing
+/// here.
 fn noteNoGroup(renderer: *Renderer) void {
     const effects = &renderer.effects;
-    if (effects.idle_draws < Effects.release_after) effects.idle_draws += 1;
-    if (effects.idle_draws < Effects.release_after or !effects.holdsLayers()) return;
+    if (effects.idle_draws > Effects.release_after) return;
+    effects.idle_draws += 1;
+    if (effects.idle_draws < Effects.release_after) return;
     const other = &renderer.frames[(renderer.handed +% 1) % frame_count];
-    if (other.plan.draws.items.len == 0) effects.release(renderer.device);
+    if (other.plan.draws.items.len != 0) {
+        effects.idle_draws -= 1;
+        return;
+    }
+    effects.release(renderer.device);
+    effects.idle_draws += 1;
 }
 
 /// Writes the curves of the rounded clips that cut the placements of

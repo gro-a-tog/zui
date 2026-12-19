@@ -124,7 +124,8 @@ compositing: [2]vk.Pipeline,
 kept: std.ArrayList(Kept) = .empty,
 /// The texture of the kept pictures of backdrop filters, and what it holds.
 backdrops: Backdrops = .{},
-/// How many draws in a row planned no group, up to `release_after`.
+/// How many draws in a row planned no group, up to `release_after`, and
+/// one past it once the renderer released the layers.
 idle_draws: u32 = 0,
 
 /// The draws in a row that plan no group, after which the renderer
@@ -772,11 +773,13 @@ pub const Plan = struct {
 
     /// How large each layer, by `Layer`, must be for the frame of the plan:
     /// as wide and as tall as the farthest corner of what its groups and
-    /// its steps draw or read there, or zero for a layer it does not use.
-    /// A group draws its records at its home, and its mask at its home in
-    /// the third layer, a copy draws into the third layer what it reads at
-    /// the same pixels, and a pass draws at its step's rectangle and reads
-    /// the rectangle `a` of its pass.
+    /// its steps draw there, or zero for a layer it does not use. A group
+    /// draws its records at its home, and its mask at its home in the third
+    /// layer, a copy draws into the third layer what it reads at the same
+    /// pixels, and a pass draws at its step's rectangle. What a pass reads,
+    /// a group or a step of the plan drew there first, so the reads need no
+    /// look of their own, which would cost a frame of a backdrop filter
+    /// a load of each pass.
     pub fn extents(planned: *const Plan) [4][2]u32 {
         var reach: [4][2]u32 = @splat(.{ 0, 0 });
         for (planned.draws.items) |draw| {
@@ -788,11 +791,7 @@ pub const Plan = struct {
                 extend(&reach, .third, step.rect);
                 if (step.to) |from| extend(&reach, from, step.rect);
             },
-            .pass => {
-                if (step.to) |to| extend(&reach, to, step.rect);
-                const a = planned.passes.items[step.pass].a;
-                extend(&reach, step.from, .{ .x = a[0], .y = a[1], .w = a[2], .h = a[3] });
-            },
+            .pass => if (step.to) |to| extend(&reach, to, step.rect),
         };
         return reach;
     }
