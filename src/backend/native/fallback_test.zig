@@ -479,6 +479,41 @@ test "a renderer with no wake, as a pop-up's, draws on the CPU while its Vulkan 
     try frames.expectShown(&renderer, .gpu);
 }
 
+test "with an io that runs no task beside the loop, a window builds its Vulkan renderer itself at a frame after the wait" {
+    // The window warns that it falls back to the CPU, as the test means it
+    // to.
+    testing.log_level = .err;
+    defer testing.log_level = .warn;
+    var context = try initContext();
+    defer context.deinit();
+    context.injectFailures(.{ .builds = 1 });
+    // The window's `io`, whose `concurrent` fails each time, as that of a
+    // program with no thread beside its loop. The context keeps its own.
+    var alone: Io.Threaded = .init(gpa, .{ .concurrent_limit = .nothing });
+    defer alone.deinit();
+    var frames: Frames = undefined;
+    try frames.init();
+    defer frames.deinit();
+    var renderer: Renderer = try .init(gpa, alone.io(), &context, .headless, frames.size());
+    defer renderer.deinit();
+    renderer.setWake(&frames.loop.wake);
+
+    try frames.draw(&renderer);
+    try frames.loop.waitForWake();
+    try renderer.redraw(frames.scene());
+    try frames.expectShown(&renderer, .cpu);
+    // No task builds the renderer, so nothing wakes the window: a frame
+    // after the wait builds it and takes over.
+    var tries: u32 = 0;
+    while (drawerOf(&renderer) == .cpu) : (tries += 1) {
+        try testing.expect(tries < 1000);
+        try io.sleep(.fromMilliseconds(5), .awake);
+        try frames.light();
+        try frames.draw(&renderer);
+    }
+    try frames.expectShown(&renderer, .gpu);
+}
+
 test "an error that no wait clears reaches the app" {
     var context = try initContext();
     defer context.deinit();
