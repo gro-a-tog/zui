@@ -1,9 +1,9 @@
-//! Times the Vulkan renderer over the benchmark's large grid, or over a wall
-//! of 1,000 planes in 3D, and prints one JSON object with the median and the
-//! spread of a turn and of its `draw`, and the fewest and the most records a
-//! measured draw copied to the GPU.
+//! Times the Vulkan renderer over the benchmark's large grid, over a wall
+//! of 1,000 planes in 3D, or over a window behind glass, and prints one
+//! JSON object with the median and the spread of a turn and of its `draw`,
+//! and the fewest and the most records a measured draw copied to the GPU.
 //!
-//!     vulkan-bench <rebuild|one-cell|still|wall> <frames> <warmup> [whole]
+//!     vulkan-bench <rebuild|one-cell|still|wall|backdrop> <frames> <warmup> [whole]
 //!
 //! A turn is what an app's thread spends on a frame: the change to the
 //! state, the frame the core builds on the testing backend, as `zui-bench`
@@ -17,7 +17,10 @@
 //! `rebuild` changes every cell each frame, `one-cell` one cell, and `still`
 //! nothing at all. `wall` turns each tile of `wall.zig` a little further
 //! through its wave each frame, 300 frames to a wave, so the core sorts the
-//! wall again and every piece of it draws through its plane.
+//! wall again and every piece of it draws through its plane. `backdrop`
+//! draws `Shell`, an element that fills a window of 1280 by 720 and blurs
+//! what is behind it as the chat client's shell does, with the pointer
+//! over another of its rows each frame.
 //!
 //! The GPU's own time for each draw comes from two Vulkan timestamps around
 //! its commands, and the object gives its median and spread as well. A draw
@@ -40,9 +43,41 @@ const grid = @import("grid");
 const Renderer = @import("vulkan");
 const wall = @import("wall.zig");
 
-const usage = "usage: vulkan-bench <rebuild|one-cell|still|wall> <frames> <warmup> [whole]";
+const usage = "usage: vulkan-bench <rebuild|one-cell|still|wall|backdrop> <frames> <warmup> [whole]";
 
-const Variant = enum { rebuild, one_cell, still, wall };
+const Variant = enum { rebuild, one_cell, still, wall, backdrop };
+
+/// The chat client's shell over a wallpaper: an element that fills the
+/// window and carries `backdrop-filter: blur(23px) saturate(125%)` over
+/// stripes, and holds a list whose row under the pointer shows a lighter
+/// background, as a hover does. A frame moves the pointer to another row,
+/// which changes two rows inside the shell and nothing behind it.
+const Shell = struct {
+    pub const Props = struct { hovered: *const usize };
+
+    pub const size: zui.geometry.Size = .{ .w = 1280, .h = 720 };
+    pub const rows = 16;
+
+    const blur = [_]zui.style.Filter{ .{ .blur = 23 }, .{ .saturate = 1.25 } };
+    const stripes = [_]zui.style.Background{.{ .image = .{ .linear = .{ .angle = 60, .repeating = true, .stops = &.{
+        .{ .color = .rgb(0x1d4ed8), .at = .pixels(0) },  .{ .color = .rgb(0x1d4ed8), .at = .pixels(40) },
+        .{ .color = .rgb(0xf59e0b), .at = .pixels(40) }, .{ .color = .rgb(0xf59e0b), .at = .pixels(80) },
+    } } } }};
+
+    pub fn render(_: *Shell, ui: *zui.Ui, props: Props) !void {
+        const wallpaper = ui.open(.{ .width = .fill, .height = .fill, .backgrounds = &stripes });
+        defer ui.close(wallpaper);
+        const shell = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(24), .gap = 4, .background = .rgba(0xffffff40), .backdrop_filter = &blur });
+        defer ui.close(shell);
+        for (0..rows) |row| {
+            const is_hovered = row == props.hovered.*;
+            const line = ui.open(.{ .direction = .row, .gap = 12, .padding = .all(6), .width = .{ .fixed = 420 }, .radius = .all(8), .background = if (is_hovered) .rgba(0xffffff80) else .rgba(0xffffff1a) });
+            defer ui.close(line);
+            ui.close(ui.open(.{ .width = .{ .fixed = 24 }, .height = .{ .fixed = 24 }, .radius = .all(12), .background = .rgb(0x334155) }));
+            ui.close(ui.open(.{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 10 }, .radius = .all(5), .background = .rgba(0x0f172ab0) }));
+        }
+    }
+};
 
 /// A hardware counter of the instructions this thread retires in user
 /// space, as `bench/zui/Counter.zig` opens one.
@@ -86,7 +121,7 @@ pub fn main(init: std.process.Init) !void {
     if (argv.len != 4 and argv.len != 5) std.process.fatal("{s}", .{usage});
     if (argv.len == 5 and !std.mem.eql(u8, argv[4], "whole")) std.process.fatal("{s}", .{usage});
     const is_whole = argv.len == 5;
-    const variants: std.StaticStringMap(Variant) = .initComptime(.{ .{ "rebuild", .rebuild }, .{ "one-cell", .one_cell }, .{ "still", .still }, .{ "wall", .wall } });
+    const variants: std.StaticStringMap(Variant) = .initComptime(.{ .{ "rebuild", .rebuild }, .{ "one-cell", .one_cell }, .{ "still", .still }, .{ "wall", .wall }, .{ "backdrop", .backdrop } });
     const variant = variants.get(argv[1]) orelse std.process.fatal("{s}", .{usage});
     const frames = std.fmt.parseInt(usize, argv[2], 10) catch std.process.fatal("{s}", .{usage});
     const warmup = std.fmt.parseInt(usize, argv[3], 10) catch std.process.fatal("{s}", .{usage});
@@ -106,11 +141,14 @@ pub fn main(init: std.process.Init) !void {
         options.size = wall.size;
         options.background = wall.background;
     }
+    if (variant == .backdrop) options.size = Shell.size;
     var turn: f32 = 0;
+    var hovered: usize = 0;
     var window: Window = switch (variant) {
         .rebuild => try .init(gpa, io, grid.Whole, .{ .state = &state }, options),
         .one_cell, .still => try .init(gpa, io, grid.ByRow, .{ .state = &state }, options),
         .wall => try .init(gpa, io, wall.Wall, .{ .turn = &turn }, options),
+        .backdrop => try .init(gpa, io, Shell, .{ .hovered = &hovered }, options),
     };
     defer window.deinit();
     try window.frame();
@@ -141,6 +179,7 @@ pub fn main(init: std.process.Init) !void {
             .one_cell => state.advance(.one_cell, frame),
             .still => {},
             .wall => turn = @as(f32, @floatFromInt(frame % 300)) / 300,
+            .backdrop => hovered = frame % Shell.rows,
         }
         window.invalidate();
         try window.frame();
@@ -179,6 +218,11 @@ pub fn main(init: std.process.Init) !void {
     std.mem.sort(u64, turns, {}, std.sort.asc(u64));
     std.mem.sort(u64, gpu_samples, {}, std.sort.asc(u64));
     std.mem.sort(u64, instructions, {}, std.sort.asc(u64));
+    const scene_name: []const u8, const size_name: []const u8 = switch (variant) {
+        .rebuild, .one_cell, .still => .{ "grid", "large" },
+        .wall => .{ "wall", "probe" },
+        .backdrop => .{ "shell", "window" },
+    };
     var buffer: [1024]u8 = undefined;
     // Streaming, so that the runs of a loop redirected to one file follow
     // one another instead of each writing at its start.
@@ -191,19 +235,19 @@ pub fn main(init: std.process.Init) !void {
             "\"pixels_drawn_max\":{d},\"records\":{d},\"records_uploaded_min\":{d},\"records_uploaded_max\":{d}," ++
             "\"instructions_median\":{d},\"instructions_min\":{d},\"instructions_max\":{d}}}\n",
         .{
-            if (variant == .wall) "wall" else "grid", if (variant == .wall) "probe" else "large",
-            argv[1],                                  if (is_whole) "whole" else "damage",
-            frames,                                   warmup,
-            percentile(samples, 50),                  percentile(samples, 10),
-            percentile(samples, 90),                  samples[0],
-            samples[samples.len - 1],                 percentile(turns, 50),
-            percentile(turns, 10),                    percentile(turns, 90),
-            percentile(gpu_samples, 50),              percentile(gpu_samples, 10),
-            percentile(gpu_samples, 90),              gpu_samples[0],
-            gpu_samples[gpu_samples.len - 1],         pixels_drawn,
-            records_drawn,                            fewest_uploaded,
-            most_uploaded,                            percentile(instructions, 50),
-            instructions[0],                          instructions[instructions.len - 1],
+            scene_name,                       size_name,
+            argv[1],                          if (is_whole) "whole" else "damage",
+            frames,                           warmup,
+            percentile(samples, 50),          percentile(samples, 10),
+            percentile(samples, 90),          samples[0],
+            samples[samples.len - 1],         percentile(turns, 50),
+            percentile(turns, 10),            percentile(turns, 90),
+            percentile(gpu_samples, 50),      percentile(gpu_samples, 10),
+            percentile(gpu_samples, 90),      gpu_samples[0],
+            gpu_samples[gpu_samples.len - 1], pixels_drawn,
+            records_drawn,                    fewest_uploaded,
+            most_uploaded,                    percentile(instructions, 50),
+            instructions[0],                  instructions[instructions.len - 1],
         },
     );
     try stdout.interface.flush();

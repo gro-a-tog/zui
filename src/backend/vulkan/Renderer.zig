@@ -153,6 +153,11 @@ effects: Effects,
 /// and its open record, so that `draw` widens the damage of a group that
 /// will draw again. Only the caller's thread reads and writes it.
 planned: std.ArrayList(Planned) = .empty,
+/// Each backdrop whose picture the caller's thread last planned to keep,
+/// so that `draw` knows whether the texture of the backdrops holds it and
+/// whether what is behind it changed. Only the caller's thread reads and
+/// writes it.
+backdrops: std.ArrayList(PlannedBackdrop) = .empty,
 target: Target,
 frames: [frame_count]Frame,
 /// Counts draws, so that a slot can say which draw last looked at it.
@@ -213,8 +218,14 @@ plane_vectors: std.ArrayList([4]f32) = .empty,
 /// the caller's thread uses it.
 curve_cuts: std.ArrayList(Snapshot.Cuts) = .empty,
 
-/// A group as the caller's thread last planned it.
-const Planned = struct { segment: u32, record: u32, stamp: u64 };
+/// A group as the caller's thread last planned it, with `Effects.Draw.look`
+/// of a local one.
+const Planned = struct { segment: u32, record: u32, stamp: u64, look: u64 };
+
+/// A kept backdrop as the caller's thread last planned it: its group, the
+/// stamp of how its filters draw, and `Effects.behindStamp` of what was
+/// behind it.
+const PlannedBackdrop = struct { segment: u32, record: u32, stamp: u64, behind: u64 };
 
 /// Whether the worker runs.
 const Worker = union(enum) {
@@ -342,6 +353,11 @@ const Frame = struct {
     /// The device pixels the frame drew: the damage, or all of the target
     /// when its image held nothing to keep.
     pixels_drawn: u64 = 0,
+    /// The pixels the passes of its backdrop filters drew, in the layers
+    /// and in the texture of the backdrops.
+    pixels_filtered: u64 = 0,
+    /// What the frame draws of the target, which `pixels_drawn` counts.
+    drawing: scene.Damage = .{},
 
     /// The copy of one segment.
     const Slot = struct {
@@ -817,6 +833,7 @@ pub fn deinit(renderer: *Renderer) void {
     renderer.pipeline.deinit(device);
     renderer.effects.deinit(renderer.gpa, device);
     renderer.planned.deinit(renderer.gpa);
+    renderer.backdrops.deinit(renderer.gpa);
     for (&renderer.atlases) |*atlas| atlas.deinit(device);
     device.destroySampler(renderer.sampler);
     renderer.target.deinit(renderer.gpa, device);
@@ -1109,11 +1126,13 @@ fn placeVideos(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
 
 /// Plans the effect groups that the items of `drawn` draw, writes their
 /// passes into the frame's buffer and their shapes after the planes, and
-/// widens the snapshot's damage by all of each group that will draw again,
-/// since its filter or its blend spreads a change past the records that
-/// changed, and of each group with a backdrop filter that the damage
-/// reaches, since it reads what is behind it. A scene with no group, drawn
-/// into a frame that planned none, does nothing here.
+/// widens the snapshot's damage by what each group draws again past the
+/// records that changed: all of a new group, and of one whose filter,
+/// mask, blend mode or picture spreads a change of its records, while the
+/// change inside any other stays where the damage holds it already. A
+/// backdrop filter reads what is behind it, which `planBackdrops` weighs.
+/// A scene with no group, drawn into a frame that planned none, does
+/// nothing here.
 fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
     if (drawn.effects.items.len == 0 and frame.plan.draws.items.len == 0) return;
     const gpa = renderer.gpa;
@@ -1133,26 +1152,83 @@ fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !vo
     @memcpy(frame.passes.bytes[0..passes.len], passes);
 
     const damage = &frame.snapshot.damage;
-    const before = damage.*;
     for (plan.draws.items) |group| {
         const found = for (renderer.planned.items) |*planned| {
             if (planned.segment == group.segment and planned.record == group.open_record) break planned;
         } else null;
-        const is_new = if (found) |planned| planned.stamp != group.stamp else true;
-        if (is_new) damage.add(group.rect);
-        // A backdrop inside another group reads that group's texture.
-        if (group.end_backdrop != group.first_backdrop and group.parent == Effects.none) {
-            const behind = plan.steps.items[group.first_backdrop].rect;
-            for (before.rects()) |rect| {
-                if (rect.overlaps(behind)) {
-                    damage.add(behind);
-                    break;
+        const is_spread = if (found) |planned| planned.stamp != group.stamp and (!group.is_local or planned.look != group.look) else true;
+        if (is_spread) damage.add(group.rect);
+    }
+    renderer.planned.clearRetainingCapacity();
+    for (plan.draws.items) |group| try renderer.planned.append(gpa, .{ .segment = group.segment, .record = group.open_record, .stamp = group.stamp, .look = group.look });
+    try renderer.planBackdrops(frame, drawn);
+}
+
+/// Decides what the frame filters of each backdrop the groups of its plan
+/// draw, and widens its damage by what that filtering reads, since it reads
+/// the target as the frame draws it. A kept backdrop that the texture does
+/// not hold filters all of what it reads. One whose reads the damage
+/// reaches compares a hash of what is behind it with the last frame's, and
+/// only when they differ widens each rectangle of the damage it meets by
+/// twice its reach, which `Effects.Backdrop.exactIn` then filters. A
+/// backdrop the texture cannot keep filters all it reads in a frame whose
+/// damage reaches it, as one inside a group does in that group's texture.
+fn planBackdrops(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) Allocator.Error!void {
+    const plan = &frame.plan;
+    const damage = &frame.snapshot.damage;
+    const size = renderer.target.size();
+    const kept = &renderer.backdrops;
+    const last_len = kept.items.len;
+    if (plan.has_kept_backdrop) for (plan.draws.items) |*group| {
+        const backdrop = &group.backdrop;
+        if (backdrop.mode == .none) continue;
+        const found = for (kept.items[0..last_len]) |planned| {
+            if (planned.segment == group.segment and planned.record == group.open_record) break planned;
+        } else null;
+        var behind: u64 = undefined;
+        if (found == null or found.?.stamp != backdrop.stamp) {
+            backdrop.mode = .whole;
+            damage.add(backdrop.reads);
+            behind = Effects.behindStamp(drawn, group.*, size);
+        } else if (!touches(damage, backdrop.reads)) {
+            backdrop.mode = .keep;
+            behind = found.?.behind;
+        } else {
+            behind = Effects.behindStamp(drawn, group.*, size);
+            backdrop.mode = if (behind == found.?.behind) .keep else .patch;
+            if (backdrop.mode == .patch) {
+                const changed = damage.*;
+                for (changed.rects()) |rect| {
+                    if (rect.overlaps(backdrop.reads)) damage.add(backdrop.grow(rect, 2));
                 }
             }
         }
+        try kept.append(renderer.gpa, .{ .segment = group.segment, .record = group.open_record, .stamp = backdrop.stamp, .behind = behind });
+    };
+    std.mem.copyForwards(PlannedBackdrop, kept.items, kept.items[last_len..]);
+    kept.shrinkRetainingCapacity(kept.items.len - last_len);
+    // A backdrop inside another group reads that group's texture. One that
+    // reads all it reads again may reach another, so this goes on until
+    // none adds to the damage.
+    var is_widened = true;
+    while (is_widened) {
+        is_widened = false;
+        for (plan.draws.items) |group| {
+            if (group.end_backdrop == group.first_backdrop or group.parent != Effects.none or group.backdrop.mode != .none) continue;
+            const behind = plan.steps.items[group.first_backdrop].rect;
+            if (!touches(damage, behind) or damage.holds(behind)) continue;
+            damage.add(behind);
+            is_widened = true;
+        }
     }
-    renderer.planned.clearRetainingCapacity();
-    for (plan.draws.items) |group| try renderer.planned.append(gpa, .{ .segment = group.segment, .record = group.open_record, .stamp = group.stamp });
+}
+
+/// Whether any rectangle of `damage` overlaps `rect`.
+fn touches(damage: *const scene.Damage, rect: scene.PixelRect) bool {
+    for (damage.rects()) |held| {
+        if (held.overlaps(rect)) return true;
+    }
+    return false;
 }
 
 /// Gives each 3D context that draws into a group's texture maps of its
@@ -1391,6 +1467,8 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     const is_whole = !renderer.is_kept;
     renderer.is_kept = false;
     for (drawing.rects()) |rect| frame.pixels_drawn += rect.pixels();
+    frame.drawing = drawing;
+    frame.pixels_filtered = 0;
 
     const canvas = renderer.target.canvas();
     const size = renderer.target.size();
@@ -1399,6 +1477,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     commands.writeTimestamp(frame.timestamps, .start);
     renderer.recordUploads(commands, frame, drawn);
     Video.recordUploads(commands, &frame.video);
+    try renderer.effects.prepareBackdrops(renderer.gpa, device, commands, effectOptions(renderer.context, renderer.sampler), &frame.plan, is_whole);
     commands.transition(canvas, if (is_whole) .undefined else .transfer_source, .color_attachment);
     renderer.context.names.beginLabel(commands, "zui records");
     commands.beginRendering(canvas, size, .keep);
@@ -1408,6 +1487,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     if (frame.plan.draws.items.len != 0) {
         for (&renderer.effects.reading) |*pipeline| pipeline.useBuffer(device, frame.set, frame.planes);
         for (&renderer.effects.compositing) |*pipeline| pipeline.useBuffer(device, frame.set, frame.planes);
+        if (renderer.effects.backdrops.texture) |*texture| texture.pipeline.useBuffer(device, frame.set, frame.planes);
     }
     commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
     const background = premultiply(drawn.background);
@@ -1508,6 +1588,15 @@ pub fn pixelsDrawn(renderer: *Renderer) !u64 {
     try renderer.waitForWorker(0);
     const frame = renderer.submitted orelse return 0;
     return frame.pixels_drawn;
+}
+
+/// The pixels the passes of the backdrop filters of the last frame drew,
+/// which a frame that keeps the picture of each draws only where something
+/// behind it changed. Waits for the worker to finish that frame.
+pub fn pixelsFiltered(renderer: *Renderer) !u64 {
+    try renderer.waitForWorker(0);
+    const frame = renderer.submitted orelse return 0;
+    return frame.pixels_filtered;
 }
 
 fn areaOf(rect: scene.PixelRect) vk.Area {
@@ -1909,11 +1998,16 @@ fn recordGroup(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, d
     const group = frame.plan.draws.items[index];
     const steps = frame.plan.steps.items;
     const canvas = renderer.target.canvas();
-    // A kept texture with no backdrop to read composites inside the
-    // target's drawing as it goes on, which ends and begins nothing.
+    // A kept texture, under no backdrop or one whose kept picture the area
+    // filters nothing of, composites inside the target's drawing as it
+    // goes on, after the picture, which ends and begins nothing.
     const composites = steps[group.first_composite..group.end_composite];
-    if (group.end_backdrop == group.first_backdrop and composites.len == 1 and effects.isKept(group)) {
-        renderer.recordStepInto(commands, frame, drawn, composites[0], drawn.compositeCutsOf(index), size, area);
+    const has_backdrop = group.end_backdrop != group.first_backdrop;
+    const is_backdrop_kept = !has_backdrop or (group.backdrop.mode != .none and !filtersIn(group.backdrop, rectOf(area)));
+    if (is_backdrop_kept and composites.len == 1 and effects.isKept(group)) {
+        const cuts = drawn.compositeCutsOf(index);
+        if (has_backdrop) renderer.recordStepInto(commands, frame, drawn, steps[group.end_backdrop - 1], cuts, size, area);
+        renderer.recordStepInto(commands, frame, drawn, composites[0], cuts, size, area);
         return;
     }
     commands.endRendering();
@@ -1921,10 +2015,22 @@ fn recordGroup(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, d
     commands.beginRendering(canvas, size, .keep);
 }
 
+/// Whether a kept backdrop filters anything in area `area` of the target.
+fn filtersIn(backdrop: Effects.Backdrop, area: scene.PixelRect) bool {
+    return switch (backdrop.mode) {
+        .none => unreachable,
+        .keep => false,
+        .whole => area.overlaps(backdrop.box),
+        .patch => !backdrop.exactIn(area).isEmpty(),
+    };
+}
+
 /// Records the steps of effect group `index` of the frame's plan, while
 /// nothing is being drawn into: its backdrop filter, its records into its
 /// texture and its filters, unless its layer keeps the texture, and its
 /// composite into the target or into the texture of the group around it.
+/// A texture whose records changed only where they draw, which `isPatched`
+/// says, is drawn again only inside what the frame draws.
 fn recordGroupSteps(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, index: u32, size: [2]u32, area: vk.Area) Allocator.Error!void {
     const effects = &renderer.effects;
     const group = frame.plan.draws.items[index];
@@ -1932,15 +2038,100 @@ fn recordGroupSteps(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Fra
     // The backdrop's picture, its last step, draws where the composite
     // does, and the curves around the group cut both.
     const cuts = drawn.compositeCutsOf(index);
-    for (steps[group.first_backdrop..group.end_backdrop], group.first_backdrop + 1..) |step, end| {
-        renderer.recordStep(commands, frame, drawn, step, if (end == group.end_backdrop) cuts else .{}, size, area);
+    const backdrop = steps[group.first_backdrop..group.end_backdrop];
+    if (group.backdrop.mode != .none) {
+        renderer.recordKeptBackdrop(commands, frame, drawn, index, size, area);
+    } else if (backdrop.len != 0 and (backdrop[backdrop.len - 1].to != null or meetArea(areaOf(backdrop[backdrop.len - 1].rect), area) != null)) {
+        // A picture into the target that the area does not meet draws
+        // nothing there, and nothing else reads what its filters draw.
+        for (backdrop, 1..) |step, n| {
+            renderer.recordStep(commands, frame, drawn, step, if (n == backdrop.len) cuts else .{}, size, area);
+            if (step.what == .pass and n != backdrop.len) frame.pixels_filtered += step.rect.pixels();
+        }
     }
     if (!effects.isKept(group)) {
-        try renderer.recordGroupRecords(commands, frame, drawn, index, size, area);
-        for (steps[group.first_step..group.end_step]) |step| renderer.recordStep(commands, frame, drawn, step, .{}, size, area);
+        if (renderer.isPatched(frame, index)) {
+            // Every area of the frame at once, since the texture is then
+            // kept for the areas after this one.
+            for (frame.drawing.rects()) |rect| {
+                const inside = rect.intersect(group.rect);
+                if (inside.isEmpty()) continue;
+                const patch: vk.Area = .{ .x = inside.x - group.rect.x + group.home.x, .y = inside.y - group.rect.y + group.home.y, .w = inside.w, .h = inside.h };
+                try renderer.recordGroupRecords(commands, frame, drawn, index, size, area, patch);
+                for (steps[group.first_step..group.end_step]) |step| {
+                    if (meetArea(areaOf(step.rect), patch)) |cut| renderer.recordLayerPass(commands, frame, drawn, step, .{}, cut);
+                }
+            }
+        } else {
+            try renderer.recordGroupRecords(commands, frame, drawn, index, size, area, null);
+            for (steps[group.first_step..group.end_step]) |step| renderer.recordStep(commands, frame, drawn, step, .{}, size, area);
+        }
         try effects.keep(renderer.gpa, group);
     }
     for (steps[group.first_composite..group.end_composite]) |step| renderer.recordStep(commands, frame, drawn, step, cuts, size, area);
+}
+
+/// Whether the texture of group `index`, whose records changed, is drawn
+/// again only inside what the frame draws: the group is local, as
+/// `Effects.Draw.is_local` says, so the damage holds each pixel its change
+/// reaches, its layer holds its texture at its home from an earlier
+/// frame, and no group inside it composites over what that texture holds.
+fn isPatched(renderer: *const Renderer, frame: *const Frame, index: u32) bool {
+    const group = frame.plan.draws.items[index];
+    if (!group.is_local or group.parent != Effects.none or !renderer.effects.holdsHome(group)) return false;
+    for (frame.plan.runs.items[group.first_run..group.end_run]) |run| {
+        if (run.owner == index and run.part != .records and run.part != .context and run.part != .video) return false;
+    }
+    return true;
+}
+
+/// Records the backdrop filter of group `index`, whose picture the texture
+/// of the backdrops keeps, inside area `area` of the target, while nothing
+/// is being drawn into: the filters of what is behind it, as much of them
+/// as its mode asks of the area, and the picture from the texture.
+fn recordKeptBackdrop(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, index: u32, size: [2]u32, area: vk.Area) void {
+    const group = &frame.plan.draws.items[index];
+    const backdrop = &group.backdrop;
+    const target = rectOf(area);
+    if (!target.overlaps(backdrop.box)) return;
+    switch (backdrop.mode) {
+        .none => unreachable,
+        .keep => {},
+        .whole => {
+            renderer.recordBackdropFilters(commands, frame, drawn, group.*, backdrop.reads, backdrop.box);
+            // The other areas of the frame draw the picture this one
+            // filtered.
+            backdrop.mode = .keep;
+        },
+        .patch => {
+            const out = backdrop.exactIn(target);
+            if (!out.isEmpty()) renderer.recordBackdropFilters(commands, frame, drawn, group.*, backdrop.grow(out, 1), out);
+        },
+    }
+    renderer.recordStep(commands, frame, drawn, frame.plan.steps.items[group.end_backdrop - 1], drawn.compositeCutsOf(index), size, area);
+}
+
+/// Records the filters of the kept backdrop of `group` over what the
+/// target holds in `reads`, which holds every pixel that a pixel of `out`
+/// reads, into the texture of the backdrops at `out`: the copy of `reads`
+/// into the third layer, each pass but the last over the same pixels of
+/// the backdrop's home, and the last over `out`. A pass reads what the one
+/// before drew, and what it reads past `reads` it draws only outside `out`.
+fn recordBackdropFilters(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, group: Effects.Draw, reads: scene.PixelRect, out: scene.PixelRect) void {
+    const backdrop = group.backdrop;
+    const steps = frame.plan.steps.items[group.first_backdrop..group.end_backdrop];
+    renderer.copyBehind(commands, steps[0].to, reads);
+    const at_home: scene.PixelRect = .{ .x = reads.x - backdrop.reads.x + backdrop.home.x, .y = reads.y - backdrop.reads.y + backdrop.home.y, .w = reads.w, .h = reads.h };
+    for (steps[1 .. steps.len - 1]) |step| {
+        const cut = if (step.to == .kept) out else at_home;
+        renderer.recordLayerPass(commands, frame, drawn, step, .{}, areaOf(cut));
+        frame.pixels_filtered += cut.pixels();
+    }
+}
+
+/// The pixels of the target that `area` names.
+fn rectOf(area: vk.Area) scene.PixelRect {
+    return .{ .x = area.x, .y = area.y, .w = area.w, .h = area.h };
 }
 
 /// Draws the records of effect group `index` at its home in its layer of
@@ -1950,8 +2141,9 @@ fn recordGroupSteps(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Fra
 /// mask's home is cleared when the mask begins, since a group inside may
 /// copy what is behind it into the third layer before. A mask that folds
 /// its layers clears its home for each layer, and folds each where the
-/// plan's runs say.
-fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, index: u32, size: [2]u32, area: vk.Area) Allocator.Error!void {
+/// plan's runs say. With `patch`, a part of the home, the records draw
+/// only there, over what the layer holds around it.
+fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, index: u32, size: [2]u32, area: vk.Area, patch: ?vk.Area) Allocator.Error!void {
     const effects = &renderer.effects;
     const group = frame.plan.draws.items[index];
     const layer_size: [2]u32 = .{ effects.size[0], 2 * effects.size[1] };
@@ -1960,13 +2152,14 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
         .h = @as(f32, @floatFromInt(layer_size[1])) / drawn.scale,
     };
     const home = group.home;
+    const region = patch orelse areaOf(home);
     const shift: [2]i64 = .{ @as(i64, home.x) - group.rect.x, @as(i64, home.y) - group.rect.y };
     // The layer being drawn into, and whether the mask's home is clear.
     var drawing: ?Effects.Layer = group.records;
     var is_mask_clear = false;
     renderer.beginLayer(commands, frame, group.records, layer_size);
-    commands.setScissor(areaOf(home));
-    commands.clearArea(areaOf(home), @splat(0));
+    commands.setScissor(region);
+    commands.clearArea(region, @splat(0));
     for (frame.plan.runs.items[group.first_run..group.end_run], group.first_run..) |run, run_index| {
         if (run.owner != index) continue;
         if (run.part == .nested) {
@@ -2015,7 +2208,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
         const left: u32 = @intCast(@max(moved_x, 0));
         const top: u32 = @intCast(@max(moved_y, 0));
         const moved: vk.Area = .{ .x = left, .y = top, .w = @intCast(moved_x + cut.w - left), .h = @intCast(moved_y + cut.h - top) };
-        const shown = meetArea(moved, areaOf(home)) orelse continue;
+        const shown = meetArea(moved, region) orelse continue;
         commands.setScissor(shown);
         if (run.part == .context) {
             renderer.recordGroupContext(commands, frame, drawn, run, viewport, placement.opacity);
@@ -2086,7 +2279,7 @@ fn recordGroupContext(renderer: *const Renderer, commands: vk.CommandBuffer, fra
 /// Starts drawing records into `layer`, whose size is `layer_size`, with the
 /// renderer's pipeline.
 fn beginLayer(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, layer: Effects.Layer, layer_size: [2]u32) void {
-    const view = renderer.effects.layers[@backingInt(layer)].view;
+    const view = renderer.effects.viewOf(layer);
     renderer.context.names.beginLabel(commands, "zui effect layer");
     commands.transition(view, .shader_read, .color_attachment);
     commands.beginRendering(view, layer_size, .keep);
@@ -2096,7 +2289,7 @@ fn beginLayer(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, la
 /// Ends drawing into `layer`, which the passes may then read.
 fn endLayer(renderer: *Renderer, commands: vk.CommandBuffer, layer: Effects.Layer) void {
     commands.endRendering();
-    commands.transition(renderer.effects.layers[@backingInt(layer)].view, .color_attachment, .shader_read);
+    commands.transition(renderer.effects.viewOf(layer), .color_attachment, .shader_read);
     renderer.context.names.endLabel(commands);
 }
 
@@ -2106,32 +2299,12 @@ fn endLayer(renderer: *Renderer, commands: vk.CommandBuffer, layer: Effects.Laye
 fn recordStep(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, step: Effects.Step, cuts: Snapshot.Cuts, size: [2]u32, area: vk.Area) void {
     const effects = &renderer.effects;
     const canvas = renderer.target.canvas();
-    const third = effects.layers[2].view;
     switch (step.what) {
-        .copy_behind => {
-            // From the target, or from the texture of the group around.
-            const source = if (step.to) |layer| effects.layers[@backingInt(layer)].view else canvas;
-            const held: vk.Layout = if (step.to != null) .shader_read else .color_attachment;
-            commands.transition(source, held, .transfer_source);
-            commands.transition(third, .shader_read, .transfer_destination);
-            commands.copyImage(source, third, &.{areaOf(step.rect)});
-            commands.transition(third, .transfer_destination, .shader_read);
-            commands.transition(source, .transfer_source, held);
-        },
+        .copy_behind => renderer.copyBehind(commands, step.to, step.rect),
         .pass => {
             const pipeline = effects.pipelineOf(step);
-            if (step.to) |layer| {
-                const view = effects.layers[@backingInt(layer)].view;
-                const layer_size: [2]u32 = .{ effects.size[0], 2 * effects.size[1] };
-                commands.transition(view, .shader_read, .color_attachment);
-                commands.beginRendering(view, layer_size, .keep);
-                commands.setScissor(areaOf(step.rect));
-                if (!step.keeps) commands.clearArea(areaOf(step.rect), @splat(0));
-                commands.bindPipeline(pipeline, frame.set, frame.passes);
-                pushPass(commands, pipeline, layer_size, drawn.scale, cuts);
-                commands.draw(4, 1, step.pass);
-                commands.endRendering();
-                commands.transition(view, .color_attachment, .shader_read);
+            if (step.to != null) {
+                renderer.recordLayerPass(commands, frame, drawn, step, cuts, areaOf(step.rect));
             } else {
                 const shown = meetArea(areaOf(step.rect), area) orelse return;
                 commands.beginRendering(canvas, size, .keep);
@@ -2143,6 +2316,38 @@ fn recordStep(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, dr
             }
         },
     }
+}
+
+/// Records the copy of `rect` of the target, or of layer `from`, into the
+/// same pixels of the third layer.
+fn copyBehind(renderer: *Renderer, commands: vk.CommandBuffer, from: ?Effects.Layer, rect: scene.PixelRect) void {
+    const third = renderer.effects.viewOf(.third);
+    // From the target, or from the texture of the group around.
+    const source = if (from) |layer| renderer.effects.viewOf(layer) else renderer.target.canvas();
+    const held: vk.Layout = if (from != null) .shader_read else .color_attachment;
+    commands.transition(source, held, .transfer_source);
+    commands.transition(third, .shader_read, .transfer_destination);
+    commands.copyImage(source, third, &.{areaOf(rect)});
+    commands.transition(third, .transfer_destination, .shader_read);
+    commands.transition(source, .transfer_source, held);
+}
+
+/// Records a step's pass into its layer, cut to `cut` and by the curves of
+/// `cuts`, which it clears first unless the step keeps what is there.
+fn recordLayerPass(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, step: Effects.Step, cuts: Snapshot.Cuts, cut: vk.Area) void {
+    const effects = &renderer.effects;
+    const pipeline = effects.pipelineOf(step);
+    const view = effects.viewOf(step.to.?);
+    const layer_size = effects.sizeOf(step.to.?);
+    commands.transition(view, .shader_read, .color_attachment);
+    commands.beginRendering(view, layer_size, .keep);
+    commands.setScissor(cut);
+    if (!step.keeps) commands.clearArea(cut, @splat(0));
+    commands.bindPipeline(pipeline, frame.set, frame.passes);
+    pushPass(commands, pipeline, layer_size, drawn.scale, cuts);
+    commands.draw(4, 1, step.pass);
+    commands.endRendering();
+    commands.transition(view, .color_attachment, .shader_read);
 }
 
 /// Records a step's pass into the target while the target is being drawn
@@ -2273,6 +2478,7 @@ test {
     _ = @import("software_test.zig");
     _ = @import("space_test.zig");
     _ = @import("effects_test.zig");
+    _ = @import("backdrop_test.zig");
     _ = @import("round_clip_test.zig");
     _ = @import("gradient_test.zig");
     _ = @import("paint_modes_test.zig");
