@@ -9,6 +9,20 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     addScreenReader(b, zui, test_step);
     @import("portal.zig").add(b, zui, test_step);
 
+    // A window whose GPU has no memory for its renderer, with the failures
+    // injected. The tests draw with the GPU, so they have a step of their
+    // own.
+    const fallback_tests = b.addTest(.{ .name = "gpu-fallback", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/backend/native/fallback_test.zig"),
+        .target = native.resolved_target,
+        .optimize = native.optimize,
+        .imports = &.{
+            .{ .name = "zui", .module = zui },
+            .{ .name = "native", .module = native },
+        },
+    }) });
+    b.step("test-gpu-fallback", "Run the tests of a window that draws on the CPU while the GPU has no memory for its renderer, which need a GPU").dependOn(&@import("tests.zig").run(b, fallback_tests).step);
+
     // A project that fetches zui has no examples/, since .paths of
     // build.zig.zon leaves it out, and gets no example steps.
     for (exampleNames(b, "examples") orelse &.{}) |name| {
@@ -164,6 +178,21 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
             .{ .name = "text", .module = @import("text.zig").module(b, zui) },
             .{ .name = "atspi", .module = atspiModule(b, zui) },
             .{ .name = "portal", .module = @import("portal.zig").module(b, zui) },
+            .{ .name = "native_options", .module = optionsModule(b) },
         },
     });
+}
+
+/// Returns the module of the native backend's options, which inject
+/// failures into the build of a window's Vulkan renderer so that a program
+/// shows what a window does when the GPU has no memory for it. `module`
+/// calls it once, as `optionsModule` in `tracy.zig` declares the options
+/// of the trace once.
+fn optionsModule(b: *std.Build) *std.Build.Module {
+    const builds = b.option(u32, "gpu-failures", "Fail the first N builds of a window's Vulkan renderer with error.OutOfDeviceMemory, so that the window draws on the CPU until a later try builds it (see src/backend/native/Renderer.zig)") orelse 0;
+    const first_draws = b.option(u32, "gpu-draw-failures", "Fail the first N first draws of a window's Vulkan renderer with error.OutOfDeviceMemory once they are done, so that the window goes back to the CPU after its swapchain exists") orelse 0;
+    const options = b.addOptions();
+    options.addOption(u32, "gpu_failures", builds);
+    options.addOption(u32, "gpu_draw_failures", first_draws);
+    return options.createModule();
 }
