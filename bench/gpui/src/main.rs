@@ -1,3 +1,4 @@
+mod blocks;
 mod click;
 mod fit;
 mod gradients;
@@ -26,6 +27,7 @@ const USAGE: &str = "usage: gpui-bench <small|large> <rebuild|one-cell|text|scro
                      \x20      gpui-bench gradients <frames> <warmup>\n\
                      \x20      gpui-bench pictures <frames> <warmup> [<pictures> <side> <frames of each>]\n\
                      \x20      gpui-bench seek <glide|step|transform|paused> <depth> <frames> <warmup>\n\
+                     \x20      gpui-bench blocks <frames> <warmup>\n\
                      \x20      gpui-bench window <grid-small|grid-large|table>\n\
                      \x20      gpui-bench click\n\
                      \x20      gpui-bench notes <startup|edits | search|select|edit <frames> <warmup>>\n\
@@ -760,6 +762,78 @@ fn parse_seek(mut args: impl Iterator<Item = String>) -> Option<(String, usize, 
     args.next().is_none().then_some((variant, depth, frames, warmup))
 }
 
+/// Times the blocks scene of `scenes.md`: each frame sets the width of the
+/// container, notifies the view, and draws, so that the view renders its
+/// thousand blocks again and Taffy lays them out as blocks in the new
+/// width. One more frame after the measured ones, in the last one's width,
+/// keeps where the blocks went, which the measured frames do not.
+fn run_blocks(frames: usize, warmup: usize, cx: &mut App) {
+    let renders = Rc::new(std::cell::Cell::new(0));
+    let (window, view) = open(cx, |cx| cx.new(|_| blocks::BlocksView::new(renders.clone())));
+    renders.set(0);
+
+    let mut draw_ns = Vec::with_capacity(frames);
+    let mut clear_ns = Vec::with_capacity(frames);
+
+    for frame in 0..warmup + frames {
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |view, cx| view.advance(frame + 1, cx));
+
+            let start = Instant::now();
+            let arena = window.draw(cx);
+            let drawn = Instant::now();
+            arena.clear(cx);
+            let cleared = Instant::now();
+
+            let rendered = renders.replace(0);
+            if rendered != 1 {
+                fail(format!("frame {frame} rendered the view {rendered} times, not once"));
+            }
+            if frame < warmup {
+                return;
+            }
+            draw_ns.push((drawn - start).as_nanos() as u64);
+            clear_ns.push((cleared - drawn).as_nanos() as u64);
+        })
+        .unwrap_or_else(|error| fail(format!("update_window: {error:#}")));
+    }
+
+    let width = view.read(cx).width();
+    if width != blocks::width_at(warmup + frames) {
+        fail(format!("the container is {width} wide, not {}", blocks::width_at(warmup + frames)));
+    }
+    let placed = cx
+        .update_window(window, |_, window, cx| {
+            let placed = view.update(cx, |view, cx| view.watch(cx));
+            window.draw(cx).clear(cx);
+            placed
+        })
+        .unwrap_or_else(|error| fail(format!("update_window: {error:#}")));
+    let places_match = blocks::places_match(&placed.borrow(), width);
+
+    draw_ns.sort_unstable();
+    clear_ns.sort_unstable();
+    println!(
+        "{{\"lib\":\"gpui\",\"scene\":\"blocks\",\"size\":\"-\",\"variant\":\"resize\",\"style\":\"-\",\"frames\":{},\"warmup\":{},\
+         \"median_ns\":{},\"p10_ns\":{},\"p90_ns\":{},\"min_ns\":{},\"max_ns\":{},\
+         \"elements\":{},\"width\":{},\"places_match\":{},\
+         \"arena_clear_median_ns\":{},\"scene_access\":\"{}\"}}",
+        frames,
+        warmup,
+        percentile(&draw_ns, 50),
+        percentile(&draw_ns, 10),
+        percentile(&draw_ns, 90),
+        draw_ns[0],
+        draw_ns[draw_ns.len() - 1],
+        1 + blocks::COUNT,
+        width,
+        places_match,
+        percentile(&clear_ns, 50),
+        SCENE_ACCESS,
+    );
+    exit(0)
+}
+
 /// The most memory the process has held, in kibibytes, from the `VmHWM`
 /// line of `/proc/self/status`.
 fn peak_rss_kb() -> Option<u64> {
@@ -792,8 +866,8 @@ fn parse_paragraph(mut args: impl Iterator<Item = String>) -> Option<(String, pa
     args.next().is_none().then_some((name, variant, frames, warmup))
 }
 
-/// Reads `<frames> <warmup>`, the arguments of the table scene and of the
-/// gradients scene.
+/// Reads `<frames> <warmup>`, the arguments of the table scene, of the
+/// gradients scene and of the blocks scene.
 fn parse_table(mut args: impl Iterator<Item = String>) -> Option<(usize, usize)> {
     let frames = args.next()?.parse().ok().filter(|&frames| frames > 0)?;
     let warmup = args.next()?.parse().ok()?;
@@ -835,6 +909,13 @@ fn main() {
             fail(USAGE)
         };
         gpui_platform::headless().run(move |cx| run_gradients(frames, warmup, cx));
+        return;
+    }
+    if args.peek().map(String::as_str) == Some("blocks") {
+        let Some((frames, warmup)) = parse_table(args.skip(1)) else {
+            fail(USAGE)
+        };
+        gpui_platform::headless().run(move |cx| run_blocks(frames, warmup, cx));
         return;
     }
     if args.peek().map(String::as_str) == Some("pictures") {
