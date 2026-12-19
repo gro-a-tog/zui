@@ -3,9 +3,12 @@
 //! that reaches past it, keeping what it held. The layers of the effect
 //! groups exist only while the window draws a group, as large as its
 //! groups reach, and go after `Effects.release_after` draws without one.
-//! An image the GPU has no room for comes out of `draw` as an error, and
-//! the next draw makes it. Each test names what it found, so that a
-//! failure says what was held.
+//! A frame that needs an image the GPU has no room for is held, the
+//! picture stays the last one drawn, and a try once the wait is over draws
+//! every frame held. The GPU's lack of room is injected through
+//! `Renderer.image_failures`, never caused by filling its memory, which the
+//! owner's desktop and games share. Each test names what it found, so
+//! that a failure says what was held.
 //!
 //! The first test writes what it measured, the sizes and the GPU time of
 //! the frames that grew an atlas, to `gpu-memory.txt` under the images
@@ -88,13 +91,30 @@ const Stage = struct {
     }
 };
 
-/// Fails unless a draw of `stage` fails as a GPU with no room for an
-/// image fails it.
-fn expectNoRoom(stage: *Stage, when: []const u8) !void {
-    const pixels = stage.draw() catch |err| return testing.expectEqual(error.OutOfDeviceMemory, err);
-    gpa.free(pixels);
-    std.debug.print("{s}: the draw drew, though the GPU had no room for an image\n", .{when});
+/// Draws `stage`, and fails, naming what it found, unless the renderer
+/// then holds the frame after `tries` tries and the picture is still
+/// `shown`, the last one drawn.
+fn expectHeld(stage: *Stage, shown: []const u8, when: []const u8, tries: u32) !void {
+    const pixels = try stage.draw();
+    defer gpa.free(pixels);
+    try expectTries(&stage.renderer, when, tries);
+    if (std.mem.findDiff(u8, shown, pixels)) |at| {
+        std.debug.print("{s}: the picture changed at byte {d}, though the frame was held\n", .{ when, at });
+        return error.TestUnexpectedResult;
+    }
+}
+
+/// Fails, naming what it found, unless the renderer holds frames after
+/// `tries` tries, where zero is holding none.
+fn expectTries(renderer: *const Renderer, when: []const u8, tries: u32) !void {
+    if (renderer.held.tries == tries) return;
+    std.debug.print("{s}: the renderer holds its frames after {d} tries, where {d} were expected\n", .{ when, renderer.held.tries, tries });
     return error.TestUnexpectedResult;
+}
+
+/// Ends the wait for the next try, as time passing would.
+fn endWait(renderer: *Renderer) void {
+    renderer.held.retry_at = .now(testing.io, .awake);
 }
 
 /// Fails, naming the atlas and what it holds, unless the atlas of `format`
@@ -199,38 +219,114 @@ test "an atlas holds nothing before its first upload and grows by what the uploa
     try cwd.writeFile(testing.io, .{ .sub_path = build_options.images_dir ++ "/gpu-memory.txt", .data = report.written() });
 }
 
-test "a GPU with no room for an atlas fails the draw, which draws the next time" {
+test "a GPU with no room for an atlas holds the frames until a try after the wait draws them all" {
+    // The renderer warns of the GPU's lack of room, which is what the test
+    // asks for.
+    testing.log_level = .err;
+    defer testing.log_level = .warn;
+    var stage: Stage = try .init(.{ 32, 16 });
+    defer stage.deinit();
+    stage.drawn.background = black;
+    const renderer = &stage.renderer;
+    // No wait ends but by `endWait`.
+    renderer.first_retry = .fromSeconds(3600);
+    var failures: std.atomic.Value(u32) = .init(0);
+    renderer.image_failures = &failures;
+    try stage.add(&.{.quad(.{ .rect = .{ .x = 0, .y = 0, .w = 2, .h = 2 }, .background = white })});
+    const before = try stage.draw();
+    defer gpa.free(before);
+
+    failures.store(1, .monotonic);
+    const first: scene.AtlasRect = .{ .x = 100, .y = 50, .w = 4, .h = 4 };
+    try stage.upload(.a8, 0, first, &coverage(0));
+    try stage.add(&.{.glyph(.{ .x = 4, .y = 4, .w = 4, .h = 4 }, first, 0, white)});
+    try expectHeld(&stage, before, "a first glyph", 1);
+    try expectAtlas(renderer, "after the draw that had no room", .a8, 0, 0);
+    // A frame before the wait is over holds its glyph too, and tries
+    // nothing, so the GPU would have had room for it.
+    const second: scene.AtlasRect = .{ .x = 120, .y = 50, .w = 4, .h = 4 };
+    try stage.upload(.a8, 0, second, &coverage(100));
+    try stage.add(&.{.glyph(.{ .x = 10, .y = 4, .w = 4, .h = 4 }, second, 0, white)});
+    try expectHeld(&stage, before, "a glyph while the first waits", 1);
+    if (renderer.needsRedraw()) {
+        std.debug.print("the renderer asked for a try before the wait was over\n", .{});
+        return error.TestUnexpectedResult;
+    }
+
+    // The loop's try, with the scene as the last frame left it, whose
+    // uploads the core forgot, draws both glyphs.
+    endWait(renderer);
+    if (!renderer.needsRedraw()) {
+        std.debug.print("the renderer asked for no try once the wait was over\n", .{});
+        return error.TestUnexpectedResult;
+    }
+    try renderer.redraw(&stage.drawn);
+    try expectTries(renderer, "after the try that had room", 0);
+    {
+        const pixels = try renderer.readPixels(gpa);
+        defer gpa.free(pixels);
+        try expectAtlas(renderer, "after the try that had room", .a8, 1, 256);
+        try expectGlyph(pixels, 32, 4, 4, coverage(0));
+        try expectGlyph(pixels, 32, 10, 4, coverage(100));
+    }
+
+    // An atlas that grows past what it held keeps it through two tries
+    // that have no room, the second after a longer wait.
+    const shown = try stage.draw();
+    defer gpa.free(shown);
+    failures.store(2, .monotonic);
+    const later: scene.AtlasRect = .{ .x = 8, .y = 300, .w = 4, .h = 4 };
+    try stage.upload(.a8, 0, later, &coverage(200));
+    try stage.add(&.{.glyph(.{ .x = 16, .y = 4, .w = 4, .h = 4 }, later, 0, white)});
+    try expectHeld(&stage, shown, "a glyph past the first rows", 1);
+    const first_wait = renderer.held.retry_at;
+    endWait(renderer);
+    try renderer.redraw(&stage.drawn);
+    try expectTries(renderer, "after a try that had no room", 2);
+    try expectAtlas(renderer, "after a try that had no room", .a8, 1, 256);
+    if (!renderer.held.retry_at.compare(.gt, first_wait)) {
+        std.debug.print("the second wait ended no later than the first\n", .{});
+        return error.TestUnexpectedResult;
+    }
+    endWait(renderer);
+    try renderer.redraw(&stage.drawn);
+    try expectTries(renderer, "after the try that had room", 0);
+    const grown = try renderer.readPixels(gpa);
+    defer gpa.free(grown);
+    try expectAtlas(renderer, "after the growth that had room", .a8, 1, 512);
+    try expectGlyph(grown, 32, 4, 4, coverage(0));
+    try expectGlyph(grown, 32, 10, 4, coverage(100));
+    try expectGlyph(grown, 32, 16, 4, coverage(200));
+}
+
+test "frames held upload to one place once, as an animated picture's do" {
+    // The renderer warns of the GPU's lack of room, which is what the test
+    // asks for.
+    testing.log_level = .err;
+    defer testing.log_level = .warn;
     var stage: Stage = try .init(.{ 16, 16 });
     defer stage.deinit();
     stage.drawn.background = black;
     const renderer = &stage.renderer;
-    const source: scene.AtlasRect = .{ .x = 100, .y = 50, .w = 4, .h = 4 };
-    try stage.upload(.a8, 0, source, &coverage(0));
-    try stage.add(&.{.glyph(.{ .x = 4, .y = 4, .w = 4, .h = 4 }, source, 0, white)});
-    renderer.image_fail_index = renderer.images_made;
-    try expectNoRoom(&stage, "a first glyph");
-    try expectAtlas(renderer, "after the draw that failed", .a8, 0, 0);
-
-    renderer.image_fail_index = std.math.maxInt(u32);
-    const pixels = try stage.draw();
+    renderer.first_retry = .fromSeconds(3600);
+    var failures: std.atomic.Value(u32) = .init(1);
+    renderer.image_failures = &failures;
+    const place: scene.AtlasRect = .{ .x = 0, .y = 0, .w = 4, .h = 4 };
+    try stage.add(&.{.glyph(.{ .x = 4, .y = 4, .w = 4, .h = 4 }, place, 0, white)});
+    for (0..10) |index| {
+        try stage.upload(.a8, 0, place, &coverage(@intCast(index * 20)));
+        gpa.free(try stage.draw());
+    }
+    try expectTries(renderer, "ten frames of an animated glyph", 1);
+    if (renderer.held.uploads.items.len != 1 or renderer.held.upload_bytes.items.len != 16) {
+        std.debug.print("ten frames uploading to one place hold {d} uploads of {d} bytes, where 1 of 16 were expected\n", .{ renderer.held.uploads.items.len, renderer.held.upload_bytes.items.len });
+        return error.TestUnexpectedResult;
+    }
+    endWait(renderer);
+    try renderer.redraw(&stage.drawn);
+    const pixels = try renderer.readPixels(gpa);
     defer gpa.free(pixels);
-    try expectAtlas(renderer, "after the draw that followed", .a8, 1, 256);
-    try expectGlyph(pixels, 16, 4, 4, coverage(0));
-
-    // An atlas that grows past what it held fails the same way, and keeps
-    // what it held.
-    const later: scene.AtlasRect = .{ .x = 8, .y = 300, .w = 4, .h = 4 };
-    try stage.upload(.a8, 0, later, &coverage(100));
-    try stage.add(&.{.glyph(.{ .x = 10, .y = 4, .w = 4, .h = 4 }, later, 0, white)});
-    renderer.image_fail_index = renderer.images_made;
-    try expectNoRoom(&stage, "a glyph past the first rows");
-    try expectAtlas(renderer, "after the growth that failed", .a8, 1, 256);
-    renderer.image_fail_index = std.math.maxInt(u32);
-    const grown = try stage.draw();
-    defer gpa.free(grown);
-    try expectAtlas(renderer, "after the growth that followed", .a8, 1, 512);
-    try expectGlyph(grown, 16, 4, 4, coverage(0));
-    try expectGlyph(grown, 16, 10, 4, coverage(100));
+    try expectGlyph(pixels, 16, 4, 4, coverage(9 * 20));
 }
 
 /// Stripes, and over them an element that may draw an effect group: a
@@ -394,25 +490,88 @@ test "the layers go after release_after draws without a group, and come back for
     }
 }
 
-test "a GPU with no room for a layer fails the draw, which draws the next time" {
-    var state: Pane.State = .{ .look = .backdrop };
+test "a GPU with no room for a layer keeps the last picture, and a try draws what a new renderer draws" {
+    // The renderer warns of the GPU's lack of room, which is what the test
+    // asks for.
+    testing.log_level = .err;
+    defer testing.log_level = .warn;
+    var state: Pane.State = .{ .look = .none };
     var stage: PaneStage = undefined;
     try stage.init(&state);
     defer stage.deinit();
-    // The first layer is made, and the second refused.
-    stage.renderer.image_fail_index = stage.renderer.images_made + 1;
-    try testing.expectError(error.OutOfDeviceMemory, stage.draw());
-    try stage.renderer.waitIdle();
-    for (std.enums.values(Effects.Layer)) |layer| try expectLayer(&stage.renderer, "after the draw that failed", layer, .{ 0, 0 });
+    const renderer = &stage.renderer;
+    renderer.first_retry = .fromSeconds(3600);
+    var failures: std.atomic.Value(u32) = .init(0);
+    renderer.image_failures = &failures;
+    try stage.draw();
+    const before = try renderer.readPixels(gpa);
+    defer gpa.free(before);
 
-    stage.renderer.image_fail_index = std.math.maxInt(u32);
-    try stage.renderer.draw(&stage.window.core.scene);
-    const pixels = try stage.renderer.readPixels(gpa);
+    // The pane's backdrop filter needs four layers, and the GPU has room
+    // for none of them, nor for them at the first try.
+    failures.store(2, .monotonic);
+    state.look = .backdrop;
+    try stage.draw();
+    try expectTries(renderer, "a backdrop filter with no room for its layers", 1);
+    endWait(renderer);
+    try renderer.redraw(&stage.window.core.scene);
+    try expectTries(renderer, "a try with no room", 2);
+    const held = try renderer.readPixels(gpa);
+    defer gpa.free(held);
+    if (std.mem.findDiff(u8, before, held)) |at| {
+        std.debug.print("the picture changed at byte {d}, though the frames were held\n", .{at});
+        return error.TestUnexpectedResult;
+    }
+    for (std.enums.values(Effects.Layer)) |layer| try expectLayer(renderer, "after the tries with no room", layer, .{ 0, 0 });
+
+    endWait(renderer);
+    try renderer.redraw(&stage.window.core.scene);
+    try expectTries(renderer, "after the try that had room", 0);
+    const pixels = try renderer.readPixels(gpa);
     defer gpa.free(pixels);
     const expected = try stage.drawnWhole();
     defer gpa.free(expected);
     if (std.mem.findDiff(u8, expected, pixels)) |at| {
-        std.debug.print("the backdrop drawn after a draw that failed differs from a new renderer's at byte {d}\n", .{at});
+        std.debug.print("the backdrop drawn after the tries with no room differs from a new renderer's at byte {d}\n", .{at});
         return error.TestUnexpectedResult;
     }
+}
+
+/// The loop of a window, which waits for the renderer's wake, as the
+/// loop of `src/backend/native/fallback_test.zig` does.
+const Loop = struct {
+    wake: zui.input.Wake = .init(notify),
+    is_woken: std.Io.Event = .unset,
+
+    fn notify(wake: *zui.input.Wake, woken_io: std.Io) void {
+        const loop: *Loop = @fieldParentPtr("wake", wake);
+        loop.is_woken.set(woken_io);
+    }
+};
+
+test "the renderer wakes the window's loop once the wait for a try is over" {
+    // The renderer warns of the GPU's lack of room, which is what the test
+    // asks for.
+    testing.log_level = .err;
+    defer testing.log_level = .warn;
+    var state: Pane.State = .{ .look = .backdrop };
+    var stage: PaneStage = undefined;
+    try stage.init(&state);
+    defer stage.deinit();
+    const renderer = &stage.renderer;
+    var loop: Loop = .{};
+    renderer.setWake(&loop.wake);
+    renderer.first_retry = .fromMilliseconds(20);
+    var failures: std.atomic.Value(u32) = .init(1);
+    renderer.image_failures = &failures;
+    try stage.draw();
+    try expectTries(renderer, "a backdrop filter with no room for its layers", 1);
+    try loop.is_woken.waitTimeout(testing.io, .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } });
+    if (!renderer.needsRedraw()) {
+        std.debug.print("the renderer woke the loop and asked for no try\n", .{});
+        return error.TestUnexpectedResult;
+    }
+    try renderer.redraw(&stage.window.core.scene);
+    try expectTries(renderer, "after the try the wake asked for", 0);
+    try expectLayer(renderer, "after the try the wake asked for", .kept, .{ @intFromFloat(pane_size.w), @intFromFloat(pane_size.h) });
 }

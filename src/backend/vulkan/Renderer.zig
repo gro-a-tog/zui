@@ -238,13 +238,26 @@ curve_cuts: std.ArrayList(Snapshot.Cuts) = .empty,
 /// thread plans, so it is atomic, as `initialized` of std/Io/Threaded.zig
 /// is.
 is_effects_stale: std.atomic.Value(bool) = .init(false),
-/// How many images `makeImage` made for the atlases and the layers.
-images_made: u32 = 0,
-/// For a test of a GPU with no room left: when `images_made` reaches it,
-/// `makeImage` refuses the next image with `error.OutOfDeviceMemory`, as
-/// `std.testing.FailingAllocator` refuses an allocation at its
-/// `fail_index`.
-image_fail_index: u32 = std.math.maxInt(u32),
+/// How many of the next images that `makeImage` makes for the atlases and
+/// the layers it refuses with `error.OutOfDeviceMemory`, as a GPU with no
+/// room left refuses them, counted down from any thread. A test, or
+/// `Context.injectFailures` of the native renderer, points it at a count
+/// of its own, as `std.testing.FailingAllocator` fails allocations, and
+/// null checks none.
+image_failures: ?*std.atomic.Value(u32) = null,
+/// The draws that the GPU had no room for, which the renderer holds until
+/// a try draws them.
+held: Held = .{},
+/// Wakes the window's loop once the wait for the next try is over, when
+/// the app handed the renderer one with `setWake`.
+wake: ?*zui.input.Wake = null,
+/// The task that waits for the next try and then wakes the loop.
+retry: ?std.Io.Future(void) = null,
+/// How long the renderer waits before the first try after a draw that the
+/// GPU had no room for, which doubles with each try that fails in a row,
+/// up to 16 times this. A test makes it short or long. Aligned as a
+/// pointer, for the reason `Held.retry_at` gives.
+first_retry: std.Io.Duration align(@alignOf(usize)) = .fromMilliseconds(250),
 
 /// A group as the caller's thread last planned it, with `Effects.Draw.look`
 /// of a local one.
@@ -262,6 +275,79 @@ const Worker = union(enum) {
     /// `io` runs nothing concurrently, so `draw` records each frame itself.
     unavailable,
     running: std.Io.Future(std.Io.Cancelable!void),
+};
+
+/// What the draws that the GPU had no room for brought, which the core
+/// forgets once `draw` returns: every texel they uploaded, in order, and
+/// every pixel they changed. The next try draws them with its own scene,
+/// so that the picture is the one the window declared once there is room.
+/// The lists keep their capacity, as a frame's do.
+const Held = struct {
+    /// The tries in a row that the GPU had no room for, or zero when the
+    /// renderer holds nothing.
+    tries: u32 = 0,
+    /// When the next try may come, once `tries` is not zero. Aligned as a
+    /// pointer, and not as its `i96`, so that the renderer, and the app's
+    /// window that holds it, keep the alignment of the window's wake, from
+    /// which the app's `@fieldParentPtr` finds the window, as `retry_at` of
+    /// the native renderer is.
+    retry_at: std.Io.Clock.Timestamp align(@alignOf(usize)) = undefined,
+    uploads: std.ArrayList(scene.AtlasUpload) = .empty,
+    upload_bytes: std.ArrayList(u8) = .empty,
+    damage: scene.Damage = .{},
+
+    fn deinit(held: *Held, gpa: Allocator) void {
+        held.uploads.deinit(gpa);
+        held.upload_bytes.deinit(gpa);
+        held.* = undefined;
+    }
+
+    /// Adds what `drawn` uploads and the pixels it changed. An upload to
+    /// the place of one held takes that one's texels, so that an animated
+    /// picture, whose frames upload to one place, holds one frame however
+    /// long the GPU stays full. Modelled on `StandIn.keepUploads` of the
+    /// native renderer.
+    fn keep(held: *Held, gpa: Allocator, drawn: *const scene.Scene) Allocator.Error!void {
+        held.damage.addAll(&drawn.damage);
+        for (drawn.uploads.items) |upload| {
+            const texels = drawn.upload_bytes.items[upload.start..][0..texelBytes(upload)];
+            if (held.findPlace(upload)) |kept| {
+                @memcpy(held.upload_bytes.items[kept.start..][0..texels.len], texels);
+                continue;
+            }
+            const start = std.math.cast(u32, held.upload_bytes.items.len) orelse return error.OutOfMemory;
+            try held.uploads.ensureUnusedCapacity(gpa, 1);
+            try held.upload_bytes.appendSlice(gpa, texels);
+            var kept = upload;
+            kept.start = start;
+            held.uploads.appendAssumeCapacity(kept);
+        }
+    }
+
+    /// The held upload to the very place of `upload`, unless an upload held
+    /// after it reaches into that place, which `upload` would then draw
+    /// under instead of over.
+    fn findPlace(held: *const Held, upload: scene.AtlasUpload) ?scene.AtlasUpload {
+        var index = held.uploads.items.len;
+        while (index > 0) {
+            index -= 1;
+            const kept = held.uploads.items[index];
+            if (kept.format != upload.format or kept.page != upload.page) continue;
+            if (std.meta.eql(kept.rect, upload.rect)) return kept;
+            const a = kept.rect;
+            const b = upload.rect;
+            if (a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h) return null;
+        }
+        return null;
+    }
+
+    /// Forgets what it held, once a try drew it.
+    fn clear(held: *Held) void {
+        held.tries = 0;
+        held.uploads.clearRetainingCapacity();
+        held.upload_bytes.clearRetainingCapacity();
+        held.damage.clear();
+    }
 };
 
 /// What one draw did, for a test or a benchmark to read.
@@ -887,6 +973,7 @@ fn nameObjects(context: *Context, pipeline: vk.Pipeline, frames: *const [frame_c
 /// Stops the worker once it has finished the frames it was handed, and
 /// destroys what the renderer made.
 pub fn deinit(renderer: *Renderer) void {
+    if (renderer.retry) |*retry| retry.cancel(renderer.io);
     switch (renderer.worker) {
         // The worker returns `error.Canceled`, which is what was asked.
         .running => |*future| future.cancel(renderer.io) catch {},
@@ -911,6 +998,7 @@ pub fn deinit(renderer: *Renderer) void {
     renderer.half_planes.deinit(renderer.gpa);
     renderer.curve_cuts.deinit(renderer.gpa);
     renderer.plane_vectors.deinit(renderer.gpa);
+    renderer.held.deinit(renderer.gpa);
     renderer.* = undefined;
 }
 
@@ -1048,9 +1136,25 @@ fn replaceSwapchain(renderer: *Renderer, window: *Window, size: [2]u32) !void {
 /// On a window, `draw` decides whether the frame presents, and `takePresent`
 /// tells the caller. A present commits the window's surface, so it carries
 /// what the platform asked of the next commit before the draw.
+///
+/// When the GPU has no room for an atlas or a layer that the frame needs,
+/// `draw` holds the frame, presents nothing, and returns, so that the
+/// window keeps the last frame it showed and goes on taking input. The
+/// draws after it hold theirs too until the wait for a try is over, which
+/// `needsRedraw` says and the wake of `setWake` asks for. A try draws every
+/// frame held as one frame, whose picture is the one the window declared.
 pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     const zone = zui.trace.Zone.begin(.{ .src = @src(), .name = "vulkan draw" });
     defer zone.end();
+    if (renderer.held.tries != 0) return renderer.drawHeld(drawn);
+    if (!try renderer.drawFrame(drawn)) try renderer.hold(drawn);
+}
+
+/// Draws `drawn` as `draw` says, or returns false, having handed the
+/// worker nothing, when the GPU has no room for an atlas or a layer that
+/// it needs. A draw that returned false changed nothing that the next one
+/// does not set right.
+fn drawFrame(renderer: *Renderer, drawn: *const scene.Scene) !bool {
     const device = renderer.device;
     if (renderer.target == .unshown) try renderer.makeSwapchain();
     try renderer.waitForWorker(frame_count - 1);
@@ -1069,17 +1173,122 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     // place.
     if (drawn.spatial.items.len != 0 or frame.snapshot.contexts.items.len != 0) try renderer.placeContexts(frame, drawn);
     if (Video.is_enabled and (drawn.videos.entries.items.len != 0 or !frame.video.isIdle())) try renderer.placeVideos(frame, drawn);
-    if (drawn.uploads.items.len != 0) try renderer.growAtlases(frame, drawn);
+    if (drawn.uploads.items.len != 0) renderer.growAtlases(frame, drawn) catch |err| switch (err) {
+        error.OutOfDeviceMemory => return false,
+        else => |other| return other,
+    };
     try renderer.copySegments(frame, drawn);
     var staged_size: usize = 0;
     for (drawn.uploads.items) |upload| staged_size = stagedOffset(staged_size) + texelBytes(upload);
     try ensureCapacity(&frame.staging, device, staged_size, .transfer_source);
     stageUploads(frame, drawn);
     try frame.snapshot.copy(renderer.gpa, drawn);
-    try renderer.planGroups(frame, drawn);
+    renderer.planGroups(frame, drawn) catch |err| switch (err) {
+        error.OutOfDeviceMemory => return false,
+        else => |other| return other,
+    };
     if (drawn.curves.items.len != 0 or frame.snapshot.placement_cuts.items.len != 0) try renderer.placeCurves(frame, drawn);
     frame.snapshot.presents = renderer.decidePresent(drawn);
     try renderer.handOff(frame);
+    return true;
+}
+
+/// Holds `drawn`, which the GPU had no room to draw, and starts the wait
+/// for a try.
+fn hold(renderer: *Renderer, drawn: *const scene.Scene) !void {
+    try renderer.held.keep(renderer.gpa, drawn);
+    renderer.noteNoRoom();
+}
+
+/// Adds `drawn` to the frames held, and once the wait for a try is over,
+/// draws them all with its scene. A try that the GPU has no room for
+/// either starts a longer wait.
+fn drawHeld(renderer: *Renderer, drawn: *const scene.Scene) !void {
+    const held = &renderer.held;
+    try held.keep(renderer.gpa, drawn);
+    if (!renderer.isRetryDue()) return;
+    // The scene's lists are read and not changed, so a copy that points at
+    // the held ones draws them, as the native renderer's first draw on the
+    // GPU draws the uploads of the frames the CPU drew.
+    var all = drawn.*;
+    all.uploads = held.uploads;
+    all.upload_bytes = held.upload_bytes;
+    all.damage = held.damage;
+    if (!try renderer.drawFrame(&all)) return renderer.noteNoRoom();
+    log.info("the GPU had room for a window's frame after {d} tries that it had none for", .{held.tries});
+    held.clear();
+}
+
+/// Counts a try that the GPU had no room for, and starts the wait for the
+/// next.
+fn noteNoRoom(renderer: *Renderer) void {
+    const held = &renderer.held;
+    held.tries +|= 1;
+    const wait = retryWait(renderer.first_retry, held.tries);
+    held.retry_at = .fromNow(renderer.io, .{ .raw = wait, .clock = .awake });
+    const wait_ms = @divFloor(wait.nanoseconds, std.time.ns_per_ms);
+    if (held.tries == 1) {
+        log.warn("the GPU has no room for what a window's frame needs, so the window keeps its last frame and tries again in {d} ms", .{wait_ms});
+    } else {
+        log.debug("the GPU still has no room for a window's frame, try {d}, next in {d} ms", .{ held.tries, wait_ms });
+    }
+    const wake = renderer.wake orelse return;
+    if (renderer.retry) |*retry| retry.cancel(renderer.io);
+    renderer.retry = renderer.io.concurrent(wakeAt, .{ renderer.io, wake, held.retry_at }) catch |err| switch (err) {
+        // The next draw after the wait tries, as the loop draws one.
+        error.ConcurrencyUnavailable => null,
+    };
+}
+
+/// How long the renderer waits for a try after `tries` tries in a row that
+/// the GPU had no room for: `first` after one, twice as long after each one
+/// more, and 16 times `first` at most. A try costs a wait for the frames in
+/// flight and an allocation that fails, so a GPU that stays full costs a
+/// window one every four seconds, and a window draws within four seconds of
+/// the room coming back. Modelled on `retryWait` of the native renderer,
+/// whose try builds a whole renderer and so waits longer.
+fn retryWait(first: std.Io.Duration, tries: u32) std.Io.Duration {
+    const doublings: u7 = @intCast(@min(tries -| 1, 4));
+    return .{ .nanoseconds = first.nanoseconds << doublings };
+}
+
+/// Waits until `at`, then wakes the window's loop, which asks
+/// `needsRedraw`. Only `deinit` and the next wait cancel it, in its wait.
+fn wakeAt(io: std.Io, wake: *zui.input.Wake, at: std.Io.Clock.Timestamp) void {
+    at.wait(io) catch |err| switch (err) {
+        error.Canceled => return,
+    };
+    wake.notifyFn(wake, io);
+}
+
+/// Whether the wait for the next try is over.
+fn isRetryDue(renderer: *const Renderer) bool {
+    const at = renderer.held.retry_at;
+    return std.Io.Clock.Timestamp.now(renderer.io, at.clock).compare(.gte, at);
+}
+
+/// Whether the renderer holds frames that the GPU had no room for and the
+/// wait for a try is over, so that `redraw` tries. It does not wait.
+pub fn needsRedraw(renderer: *const Renderer) bool {
+    return renderer.held.tries != 0 and renderer.isRetryDue();
+}
+
+/// Tries to draw the frames held, with `drawn`, the window's scene as the
+/// last draw left it, once `needsRedraw` said so.
+pub fn redraw(renderer: *Renderer, drawn: *const scene.Scene) !void {
+    return renderer.draw(drawn);
+}
+
+/// Whether the renderer holds frames that the GPU had no room for.
+pub fn isHolding(renderer: *const Renderer) bool {
+    return renderer.held.tries != 0;
+}
+
+/// Hands the renderer the wake of its window's loop, with which it asks
+/// for a try once the wait after a frame that the GPU had no room for is
+/// over. `wake` outlives the renderer.
+pub fn setWake(renderer: *Renderer, wake: *zui.input.Wake) void {
+    renderer.wake = wake;
 }
 
 /// Makes again, larger, each atlas that the uploads of `drawn` reach past,
@@ -1135,12 +1344,13 @@ fn growAtlases(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
 }
 
 /// Makes an image for an atlas or a layer, or refuses it as a GPU with no
-/// room left would, once `images_made` reaches `image_fail_index`.
+/// room left would while `image_failures` counts one.
 fn makeImage(renderer: *Renderer, options: vk.Image.Options) vk.Error!vk.Image {
-    if (renderer.images_made == renderer.image_fail_index) return error.OutOfDeviceMemory;
-    const image: vk.Image = try .init(renderer.device, options);
-    renderer.images_made += 1;
-    return image;
+    if (renderer.image_failures) |failures| {
+        var left = failures.load(.monotonic);
+        while (left != 0) left = failures.cmpxchgWeak(left, left - 1, .acquire, .monotonic) orelse return error.OutOfDeviceMemory;
+    }
+    return .init(renderer.device, options);
 }
 
 /// Makes each layer of the effect groups that the plan of `frame` reaches
