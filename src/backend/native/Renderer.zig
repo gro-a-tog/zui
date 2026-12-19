@@ -41,14 +41,32 @@
 //! thread wakes the window's loop through the wake that `setWake` handed
 //! over, and `needsRedraw` says that the last frame should be drawn again.
 //! The Vulkan renderer then takes every texel the atlases gained so far and
-//! draws the whole scene, and the CPU's renderer and its buffer go.
+//! draws the whole scene, and once that draw is done, the CPU's renderer
+//! and its buffer go.
+//!
+//! When the GPU has no memory for the Vulkan renderer, or for its first
+//! frame, as when a game holds most of it, the window keeps drawing on the
+//! CPU, and a task builds the renderer again later, off the loop, and wakes
+//! the window as the context's thread does. Before, the window's draw
+//! returned the error, which ended the app's `poll` and the program (entry
+//! 30 of the Matrix client's `.audit/probes/app-frontend/zui-gaps.md`). The
+//! task waits a second before the first try, and twice as long before each
+//! next one, up to 32 seconds: a GPU that stays full costs the window a
+//! failed build about twice a minute, and a window takes over within half a
+//! minute once the game lets go of the memory. A first draw that fails
+//! takes the Vulkan renderer down with its swapchain, after which the
+//! surface takes buffers in shared memory again
+//! (`.audit/probes/gpu-fallback/`). Only a lack of memory waits: what making
+//! the context met, and every other error, reaches the app as before, since
+//! no wait clears it.
 //!
 //! A wrapper that forwards to the renderer it holds once there is one, as
 //! `std.testing.FailingAllocator` forwards to its `internal_allocator`
 //! (std/testing/FailingAllocator.zig). A renderer built on the context's
 //! thread is handed over through an `Io.Event`, as `std.Io.Event`
 //! (std/Io.zig) releases what was written before its `set` to the thread
-//! its `wait` returns on.
+//! its `wait` returns on. A retry is a task that `io.concurrent` runs and
+//! `cancel` stops in its wait, as the Vulkan renderer runs its worker.
 
 const Renderer = @This();
 
@@ -77,13 +95,22 @@ size: [2]u32,
 /// The renderer that draws once the GPU has taken over.
 vulkan: ?Vulkan = null,
 /// What draws the frames before that, or null once the Vulkan renderer has
-/// taken over or when there is none, as on a headless surface.
+/// taken over.
 stand_in: ?StandIn,
 /// Where the Vulkan renderer comes from, once the first frame drawn on the
 /// CPU has asked for it. Only the loop's thread reads and writes it.
 build: Build = .unstarted,
-/// What the context's thread built, when `build` is `queued`.
+/// What the context's thread or a retry built, when `build` is `queued` or
+/// `retrying`.
 built: Built = .{},
+/// How many builds and first draws in a row the GPU had no memory for,
+/// which sets how long the next retry waits.
+failures: u32 = 0,
+/// The task of the retry, while `build` is `retrying`.
+retry: ?Io.Future(void) = null,
+/// When the loop may build the Vulkan renderer again, while `build` is
+/// `here` after a failure, with an `io` that runs no task beside the loop.
+retry_at: ?Io.Clock.Timestamp = null,
 /// The Vulkan renderer's statistics of the last draw. A draw on the CPU
 /// uploads no record.
 stats: Vulkan.Stats = .{},
@@ -117,6 +144,10 @@ pub const Context = struct {
     /// Makes the Vulkan context, once a renderer started it.
     future: ?Io.Future(void) = null,
     shared: *Shared,
+    /// How long a window waits before it builds its Vulkan renderer again
+    /// after the GPU had no memory for it, which doubles with each failure
+    /// in a row up to 32 times this. A test makes it short.
+    first_retry: Io.Duration = .fromSeconds(1),
 
     pub const MakeError = @typeInfo(@typeInfo(@TypeOf(Vulkan.Context.initOptions)).@"fn".return_type.?).error_union.error_set;
 
@@ -160,11 +191,12 @@ pub const Context = struct {
     /// GPU has no memory for it. A program built with `-Dgpu-failures` or
     /// `-Dgpu-draw-failures` starts with those counts. Only a test or such
     /// a program can call it: any other build holds no count and checks
-    /// none. Call it while no build runs.
+    /// none. Call it with another `err` only while no build runs.
     pub fn injectFailures(context: *Context, failures: Failures) void {
         comptime if (!Injected.is_compiled) @compileError("only a test, or a build with -Dgpu-failures or -Dgpu-draw-failures, injects failures");
         const injected = &context.shared.injected;
-        injected.err = failures.err;
+        // A build may read it, so it changes only when asked to.
+        if (injected.err != failures.err) injected.err = failures.err;
         injected.builds.store(failures.builds, .release);
         injected.first_draws.store(failures.first_draws, .release);
     }
@@ -208,6 +240,12 @@ pub const Context = struct {
         return context.future != null and context.shared.is_made.isSet();
     }
 
+    /// Whether the Vulkan context is made and did not fail. Call it once
+    /// `isDone`.
+    fn isMade(context: *const Context) bool {
+        return if (context.shared.vulkan) |_| true else |_| false;
+    }
+
     /// Makes the Vulkan context, then the Vulkan renderer of each window
     /// that queued its build before, and then saves the pipelines it
     /// compiled to the pipeline cache's file.
@@ -248,7 +286,7 @@ pub const Context = struct {
             shared.mutex.lockUncancelable(io);
             defer shared.mutex.unlock(io);
             built.is_done.set(io);
-            built.wake.notifyFn(built.wake, io);
+            if (built.wake) |wake| wake.notifyFn(wake, io);
         }
         if (!is_any_built) return;
         const context = if (shared.vulkan) |*made| made else |_| unreachable;
@@ -298,14 +336,13 @@ const Injected = struct {
 /// The CPU's renderer of a window's first frames, and what the Vulkan
 /// renderer needs from it to take over.
 const StandIn = struct {
-    /// Null once the Vulkan renderer is taking over.
-    software: ?Software,
+    software: Software,
     /// Shows what `software` drew on the window's surface, once the first
-    /// frame has made it.
+    /// frame has made it. A headless surface has none.
     image: ?Wayland.SharedImage = null,
     /// Wakes the window's loop once the Vulkan renderer is built. Without
     /// one nothing is drawn on the CPU, since nothing would ask for the
-    /// frame that the GPU draws.
+    /// frame that the GPU draws, unless the GPU had no memory for it.
     wake: ?*zui.input.Wake = null,
     /// Every texel the atlases gained in the frames drawn on the CPU, in
     /// order, which the Vulkan renderer takes in its first draw.
@@ -319,7 +356,7 @@ const StandIn = struct {
         if (stand_in.image) |*image| image.deinit();
         stand_in.uploads.deinit(gpa);
         stand_in.upload_bytes.deinit(gpa);
-        if (stand_in.software) |*software| software.deinit();
+        stand_in.software.deinit();
         stand_in.* = undefined;
     }
 
@@ -338,15 +375,21 @@ const StandIn = struct {
 
 /// Where a renderer's Vulkan renderer comes from.
 const Build = enum {
-    /// No frame has been drawn on the CPU yet.
+    /// Nothing builds it: no frame has been drawn on the CPU yet, or the
+    /// last build was taken.
     unstarted,
     /// The context's thread builds it once the context is made, in `built`.
     queued,
-    /// The loop makes it in `takeOver`, once the context is made.
+    /// The loop makes it in `takeOver`, once the context is made, and after
+    /// a failure once `retry_at` has come.
     here,
+    /// The task of `retry` builds it in `built` once its wait is over,
+    /// since the GPU had no memory for the last build or first draw.
+    retrying,
 };
 
-/// A window's Vulkan renderer, as the context's thread builds it.
+/// A window's Vulkan renderer, as the context's thread or a retry builds
+/// it.
 const Built = struct {
     /// In `Context.Shared.builds` while `is_queued`. Both are the shared
     /// mutex's.
@@ -355,51 +398,65 @@ const Built = struct {
     /// What the renderer is built with, set when it is queued.
     surface: zui.backend.Surface = .headless,
     size: [2]u32 = .{ 0, 0 },
-    wake: *zui.input.Wake = undefined,
+    /// The window's wake, or null for a renderer that has none.
+    wake: ?*zui.input.Wake = null,
     /// Set once `vulkan` holds the renderer, or the error that making it or
     /// the context met.
     is_done: Io.Event = .unset,
     vulkan: Context.BuildError!Vulkan = undefined,
-    /// Whether `takeOver` took `vulkan`, which is then the renderer's.
-    is_taken: bool = false,
 };
 
 /// Makes the Vulkan renderer at once when the context is already up.
-/// Otherwise draws on the CPU until it is built, from the first frame after
-/// `setWake`, which starts the context. On a headless surface, which
-/// nothing shows, the frames drawn on the CPU stay in the CPU's image.
+/// Otherwise, or when the GPU has no memory for it, draws on the CPU until
+/// it is built, from the first frame after `setWake`, which starts the
+/// context or the wait for a retry. On a headless surface, which nothing
+/// shows, the frames drawn on the CPU stay in the CPU's image.
 pub fn init(gpa: Allocator, io: Io, context: *Context, surface: zui.backend.Surface, size: [2]u32) !Renderer {
     var renderer: Renderer = .{ .gpa = gpa, .io = io, .context = context, .surface = surface, .size = size, .stand_in = null };
-    if (!context.isDone()) {
-        renderer.stand_in = .{ .software = try .init(gpa, io, .headless, size) };
-        zui.trace.mark("software-init");
-        return renderer;
+    if (context.isDone()) {
+        _ = try context.get();
+        if (buildVulkan(gpa, io, context.shared, surface, size)) |vulkan| {
+            renderer.vulkan = vulkan;
+            return renderer;
+        } else |err| {
+            // The retry starts with the first frame, once the renderer is
+            // at the address it keeps.
+            try renderer.noteFailure(err);
+        }
     }
-    _ = try context.get();
-    renderer.vulkan = try buildVulkan(gpa, io, context.shared, surface, size);
+    renderer.stand_in = .{ .software = try .init(gpa, io, .headless, size) };
+    zui.trace.mark("software-init");
     return renderer;
 }
 
 /// Takes the window's build out of the context's queue, or waits for the
-/// context's thread to finish it when it has started.
+/// context's thread to finish it when it has started, and stops a retry in
+/// its wait, or waits for the build after it.
 pub fn deinit(renderer: *Renderer) void {
-    if (renderer.build == .queued) {
-        const built = &renderer.built;
-        const shared = renderer.context.shared;
-        shared.mutex.lockUncancelable(renderer.io);
-        const was_queued = built.is_queued;
-        if (was_queued) shared.builds.remove(&built.node);
-        shared.mutex.unlock(renderer.io);
-        if (!was_queued) {
-            built.is_done.waitUncancelable(renderer.io);
-            // The context's thread wakes the window under the mutex after
-            // it set `is_done`.
+    const built = &renderer.built;
+    switch (renderer.build) {
+        .unstarted, .here => {},
+        .queued => {
+            const shared = renderer.context.shared;
             shared.mutex.lockUncancelable(renderer.io);
+            const was_queued = built.is_queued;
+            if (was_queued) shared.builds.remove(&built.node);
             shared.mutex.unlock(renderer.io);
-            if (!built.is_taken) {
+            if (!was_queued) {
+                built.is_done.waitUncancelable(renderer.io);
+                // The context's thread wakes the window under the mutex
+                // after it set `is_done`.
+                shared.mutex.lockUncancelable(renderer.io);
+                shared.mutex.unlock(renderer.io);
                 if (built.vulkan) |*vulkan| vulkan.deinit() else |_| {}
             }
-        }
+        },
+        .retrying => {
+            renderer.retry.?.cancel(renderer.io);
+            if (built.is_done.isSet()) {
+                if (built.vulkan) |*vulkan| vulkan.deinit() else |_| {}
+            }
+        },
     }
     if (renderer.stand_in) |*stand_in| stand_in.deinit(renderer.gpa);
     if (renderer.vulkan) |*vulkan| vulkan.deinit();
@@ -420,14 +477,14 @@ pub fn resize(renderer: *Renderer, size: [2]u32) !void {
     renderer.size = size;
     if (renderer.vulkan) |*vulkan| return vulkan.resize(size);
     if (renderer.stand_in) |*stand_in| {
-        const software = &(stand_in.software orelse return);
+        const software = &stand_in.software;
         if (!std.mem.eql(u32, &software.size, &size)) try software.resize(size);
     }
 }
 
 /// Draws `drawn` with the Vulkan renderer, taking it over first when it has
-/// been built since the last frame. Before that, draws it on the CPU
-/// and shows it in the window.
+/// been built since the last frame. Before that, and while the GPU has no
+/// memory for it, draws it on the CPU and shows it in the window.
 pub fn draw(renderer: *Renderer, drawn: *const Scene) !void {
     if (renderer.vulkan) |*vulkan| {
         try vulkan.draw(drawn);
@@ -435,18 +492,26 @@ pub fn draw(renderer: *Renderer, drawn: *const Scene) !void {
         return;
     }
     const stand_in = &renderer.stand_in.?;
-    if (stand_in.wake == null or stand_in.software == null or renderer.isBuilt()) return renderer.takeOver(drawn);
-    const software = &stand_in.software.?;
+    if (renderer.isBuilt() or (stand_in.wake == null and renderer.failures == 0)) {
+        if (try renderer.takeOver(drawn)) return;
+    }
     if (renderer.surface == .wayland and stand_in.image == null) {
         stand_in.image = Wayland.SharedImage.init(renderer.io, renderer.surface) catch |err| switch (err) {
-            // Waiting for the GPU then is all there is to do.
-            error.ShmUnsupported => return renderer.takeOver(drawn),
+            // Waiting for the GPU then is all there is to do, and a window
+            // whose GPU has no memory for it shows nothing until a retry
+            // takes over.
+            error.ShmUnsupported => {
+                if (renderer.failures == 0) _ = try renderer.takeOver(drawn);
+                return;
+            },
             error.OutOfMemory, error.NoSurface, error.ConnectionLost => |other| return other,
         };
         zui.trace.mark("shared-image");
     }
+    const software = &stand_in.software;
     try software.draw(drawn);
     if (stand_in.last == null) zui.trace.mark("software-draw");
+    zui.trace.mark("cpu/frame");
     try stand_in.keepUploads(renderer.gpa, drawn);
     if (stand_in.image) |*image| {
         // A first frame shows on a surface that showed nothing.
@@ -471,17 +536,20 @@ pub fn needsRedraw(renderer: *Renderer) bool {
 /// Draws the last frame again with the Vulkan renderer, which `needsRedraw`
 /// said may. `drawn` is the scene of that frame, which the window hands
 /// again with whatever it laid over the scene for the draw on the CPU laid
-/// over it again, since it took that off after the draw.
+/// over it again, since it took that off after the draw. When the GPU has
+/// no memory for the renderer or for the frame, the window keeps showing
+/// the frame the CPU drew, and nothing is drawn.
 pub fn redraw(renderer: *Renderer, drawn: *const Scene) !void {
     std.lang.assert(drawn == renderer.stand_in.?.last.?);
-    return renderer.takeOver(drawn);
+    _ = try renderer.takeOver(drawn);
 }
 
 /// Queues the build of the Vulkan renderer at the renderer's size for the
 /// context's thread, unless the context is made, and starts the context,
-/// unless they have started.
+/// unless they have started. After a failure, starts a retry instead.
 fn startBuild(renderer: *Renderer) void {
     if (renderer.build != .unstarted) return;
+    if (renderer.failures != 0) return renderer.startRetry();
     const shared = renderer.context.shared;
     const built = &renderer.built;
     shared.mutex.lockUncancelable(renderer.io);
@@ -491,7 +559,7 @@ fn startBuild(renderer: *Renderer) void {
         renderer.build = .queued;
         built.surface = renderer.surface;
         built.size = renderer.size;
-        built.wake = renderer.stand_in.?.wake.?;
+        built.wake = renderer.stand_in.?.wake;
         built.is_queued = true;
         shared.builds.append(&built.node);
     }
@@ -499,59 +567,171 @@ fn startBuild(renderer: *Renderer) void {
     renderer.context.start();
 }
 
+/// Starts a task that waits, the longer the more builds failed in a row,
+/// then builds the Vulkan renderer at the renderer's size, off the loop,
+/// and wakes the window, as the context's thread does for a first build.
+/// With an `io` that runs no task beside the loop, the loop builds it at
+/// the first frame after the wait instead.
+fn startRetry(renderer: *Renderer) void {
+    const wait: Io.Clock.Duration = .{ .raw = retryWait(renderer.context.first_retry, renderer.failures), .clock = .awake };
+    renderer.built = .{ .surface = renderer.surface, .size = renderer.size, .wake = renderer.stand_in.?.wake };
+    // The context's allocator, which takes allocations from any thread, as
+    // the context's thread builds with it.
+    if (renderer.io.concurrent(rebuild, .{ renderer.context.gpa, renderer.io, renderer.context.shared, &renderer.built, wait })) |future| {
+        renderer.retry = future;
+        renderer.build = .retrying;
+    } else |err| switch (err) {
+        error.ConcurrencyUnavailable => {
+            renderer.retry_at = .fromNow(renderer.io, wait);
+            renderer.build = .here;
+        },
+    }
+}
+
+/// Waits `wait`, then builds a window's Vulkan renderer into `built` and
+/// wakes the window. Only the window's `deinit` cancels it: in the wait,
+/// and the build never starts, or in the build, which then runs to its end,
+/// so that the window frees what it made.
+fn rebuild(gpa: Allocator, io: Io, shared: *Context.Shared, built: *Built, wait: Io.Clock.Duration) void {
+    wait.sleep(io) catch |err| switch (err) {
+        error.Canceled => return,
+    };
+    const protection = io.swapCancelProtection(.blocked);
+    defer _ = io.swapCancelProtection(protection);
+    zui.trace.mark("gpu/retry");
+    built.vulkan = buildVulkan(gpa, io, shared, built.surface, built.size);
+    built.is_done.set(io);
+    if (built.wake) |wake| wake.notifyFn(wake, io);
+}
+
+/// How long a window waits before it builds its Vulkan renderer again
+/// after `failures` builds or first draws in a row that the GPU had no
+/// memory for: `first` after one, twice as long after each one more, and
+/// 32 times `first` at most.
+fn retryWait(first: Io.Duration, failures: u32) Io.Duration {
+    const doublings: u7 = @intCast(@min(failures -| 1, 5));
+    return .{ .nanoseconds = first.nanoseconds << doublings };
+}
+
 /// Whether the Vulkan renderer is built, or failed to be, or can be made
 /// here, so that `takeOver` takes over at once.
 fn isBuilt(renderer: *const Renderer) bool {
     return switch (renderer.build) {
         .unstarted => false,
-        .queued => !renderer.built.is_taken and renderer.built.is_done.isSet(),
-        .here => renderer.context.isDone(),
+        .queued, .retrying => renderer.built.is_done.isSet(),
+        .here => renderer.context.isDone() and renderer.isRetryDue(),
     };
 }
 
+/// Whether the wait for a retry on the loop is over, or there is none.
+fn isRetryDue(renderer: *const Renderer) bool {
+    const at = renderer.retry_at orelse return true;
+    return Io.Clock.Timestamp.now(renderer.io, at.clock).compare(.gte, at);
+}
+
 /// Takes over from the CPU with the Vulkan renderer that the context's
-/// thread built, waiting for it, or makes one here, and draws all of
-/// `drawn` with it, after every texel the atlases gained in the frames
-/// drawn on the CPU. The CPU's renderer and its buffer go.
-fn takeOver(renderer: *Renderer, drawn: *const Scene) !void {
-    const gpa = renderer.gpa;
-    const stand_in = &renderer.stand_in.?;
-    // The CPU's image and atlases go first, and the window shows what the
-    // compositor kept until the GPU's frame replaces it.
-    if (stand_in.software) |*software| software.deinit();
-    stand_in.software = null;
-    renderer.vulkan = try renderer.takeBuilt();
+/// thread or a retry built, waiting for it, or makes one here, and draws
+/// all of `drawn` with it, after every texel the atlases gained in the
+/// frames drawn on the CPU. Once that draw is done, the CPU's renderer and
+/// its buffer go. Returns false when the GPU had no memory for the renderer
+/// or for that draw: the window then stays on the CPU, and a retry starts.
+fn takeOver(renderer: *Renderer, drawn: *const Scene) !bool {
+    renderer.vulkan = renderer.takeBuilt() catch |err| return renderer.fallBack(err);
     const vulkan = &renderer.vulkan.?;
-    // The window may have changed its size while the context's thread
-    // built it.
+    renderer.drawFirst(vulkan, drawn) catch |err| {
+        // Its swapchain goes with it, after which the surface takes buffers
+        // in shared memory again.
+        vulkan.deinit();
+        renderer.vulkan = null;
+        return renderer.fallBack(err);
+    };
+    renderer.stats = vulkan.stats;
+    if (renderer.failures != 0) log.info("the GPU took a window over after {d} tries that it had no memory for", .{renderer.failures});
+    renderer.stand_in.?.deinit(renderer.gpa);
+    renderer.stand_in = null;
+    zui.trace.mark("gpu/takeover-end");
+    return true;
+}
+
+/// Draws all of `drawn` with `vulkan` at the window's size, after every
+/// texel the atlases gained in the frames drawn on the CPU.
+fn drawFirst(renderer: *Renderer, vulkan: *Vulkan, drawn: *const Scene) !void {
+    // The window may have changed its size while the renderer was built.
     try vulkan.resize(renderer.size);
+    const stand_in = &renderer.stand_in.?;
     if (stand_in.uploads.items.len == 0) {
         try vulkan.draw(drawn);
     } else {
-        try stand_in.keepUploads(gpa, drawn);
+        // The uploads kept stay those of the frames the CPU drew, should
+        // the CPU draw this one after all.
+        const kept = stand_in.uploads.items.len;
+        const kept_bytes = stand_in.upload_bytes.items.len;
+        defer {
+            stand_in.uploads.shrinkRetainingCapacity(kept);
+            stand_in.upload_bytes.shrinkRetainingCapacity(kept_bytes);
+        }
+        try stand_in.keepUploads(renderer.gpa, drawn);
         var all = drawn.*;
         all.uploads = stand_in.uploads;
         all.upload_bytes = stand_in.upload_bytes;
         try vulkan.draw(&all);
     }
     if (renderer.context.shared.injected.take(.first_draws)) |err| return err;
-    renderer.stats = vulkan.stats;
-    stand_in.deinit(gpa);
-    renderer.stand_in = null;
-    zui.trace.mark("gpu/takeover-end");
 }
 
-/// The Vulkan renderer the context's thread built, or one made here when
-/// that thread builds none, or when what it built failed and this is
-/// another try.
-fn takeBuilt(renderer: *Renderer) !Vulkan {
-    const built = &renderer.built;
-    if (renderer.build != .queued or built.is_taken) {
-        _ = try renderer.context.get();
-        return buildVulkan(renderer.gpa, renderer.io, renderer.context.shared, renderer.surface, renderer.size);
+/// Keeps the window on the CPU after the GPU had no memory for its Vulkan
+/// renderer or for that renderer's first draw, and starts a retry. Returns
+/// false, or `err` when waiting would not clear it.
+fn fallBack(renderer: *Renderer, err: anytype) @TypeOf(err)!bool {
+    try renderer.noteFailure(err);
+    renderer.startRetry();
+    return false;
+}
+
+/// Counts a build or first draw that the GPU had no memory for, or returns
+/// `err` when it is another error, or what making the context met, which
+/// the context keeps: no wait clears those.
+fn noteFailure(renderer: *Renderer, err: anytype) @TypeOf(err)!void {
+    switch (err) {
+        error.OutOfDeviceMemory, error.OutOfMemory => if (!renderer.context.isMade()) return err,
+        else => return err,
     }
-    built.is_done.waitUncancelable(renderer.io);
-    built.is_taken = true;
+    renderer.failures +|= 1;
+    zui.trace.mark("gpu/fallback");
+    const wait_ms = @divFloor(retryWait(renderer.context.first_retry, renderer.failures).nanoseconds, std.time.ns_per_ms);
+    if (renderer.failures == 1) {
+        log.warn("the GPU has no memory for a window's renderer ({t}), so the window draws on the CPU and tries again in {d} ms", .{ err, wait_ms });
+    } else {
+        log.debug("the GPU still has no memory for a window's renderer ({t}), try {d}, next in {d} ms", .{ err, renderer.failures, wait_ms });
+    }
+}
+
+/// The Vulkan renderer the context's thread or a retry built, waiting for
+/// it, or one made here when nothing else builds one.
+fn takeBuilt(renderer: *Renderer) Context.BuildError!Vulkan {
+    const build = renderer.build;
+    renderer.build = .unstarted;
+    renderer.retry_at = null;
+    const built = &renderer.built;
+    switch (build) {
+        .unstarted, .here => {
+            _ = try renderer.context.get();
+            return buildVulkan(renderer.gpa, renderer.io, renderer.context.shared, renderer.surface, renderer.size);
+        },
+        .queued => {
+            built.is_done.waitUncancelable(renderer.io);
+            // The context's thread wakes the window under the mutex after it
+            // set `is_done`, and is done with `built` once it lets go.
+            const shared = renderer.context.shared;
+            shared.mutex.lockUncancelable(renderer.io);
+            shared.mutex.unlock(renderer.io);
+        },
+        .retrying => {
+            // The task ends with the wake, after `is_done`.
+            renderer.retry.?.await(renderer.io);
+            renderer.retry = null;
+        },
+    }
     return built.vulkan;
 }
 

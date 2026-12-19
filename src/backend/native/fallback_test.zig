@@ -8,10 +8,14 @@
 //! show them, and those the GPU draws stay in an image of the Vulkan
 //! renderer's own, which `readPixels` reads back. A software renderer of
 //! the test's own draws every frame too, and is what both are held to, as
-//! `src/backend/vulkan/software_test.zig` holds the Vulkan renderer to it.
+//! `src/backend/vulkan/software_test.zig` holds the Vulkan renderer to it:
+//! the CPU's frames byte for byte, and the GPU's within one step of a
+//! channel.
 //!
 //! Modelled on `src/backend/vulkan/backdrop_test.zig`, which draws a
-//! window's frames with two renderers and compares the pictures.
+//! window's frames with two renderers and compares the pictures, and on the
+//! test "a warm frame allocates nothing" of `src/Window.zig`, which counts
+//! a frame's allocations with `std.testing.FailingAllocator`.
 
 const std = @import("std");
 const testing = std.testing;
@@ -29,7 +33,10 @@ const Software: type = zui.software.Renderer;
 const State = struct {
     /// The frame's number, written out, so that a later frame uploads
     /// glyphs that no frame before it did.
-    count: u32 = 0,
+    number: u32 = 0,
+    /// Which of the four boxes is red. A frame that changes only this
+    /// uploads nothing.
+    lit: u32 = 0,
 };
 
 /// A page of text and boxes, with a color glyph, so that its frames upload
@@ -38,10 +45,10 @@ const Page = struct {
     pub const Props = struct { state: *const State };
 
     pub fn render(_: *Page, ui: *Ui, props: Props) !void {
-        const count = props.state.count;
+        const state = props.state;
         const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10), .gap = 6, .background = .rgb(0xf4f1ea) });
         defer ui.close(root);
-        ui.print("frame {d}", .{count}, .{ .size = 14, .color = .rgb(0x1f2933) });
+        ui.print("frame {d}", .{state.number}, .{ .size = 14, .color = .rgb(0x1f2933) });
         ui.write("\u{1F600} hello", .{ .size = 12, .color = .rgb(0x334155) });
         const row = ui.open(.{ .direction = .row, .gap = 4 });
         defer ui.close(row);
@@ -49,7 +56,7 @@ const Page = struct {
             .width = .{ .fixed = 18 },
             .height = .{ .fixed = 12 },
             .radius = .all(4),
-            .background = if (index == count % 4) .rgb(0xdc2626) else .rgb(0x2563eb),
+            .background = if (index == state.lit % 4) .rgb(0xdc2626) else .rgb(0x2563eb),
         }));
     }
 };
@@ -57,8 +64,13 @@ const Page = struct {
 /// How large the window is, in logical pixels.
 const window_size: zui.geometry.Size = .{ .w = 120, .h = 80 };
 
+/// The most a channel of the GPU's picture may differ from the CPU's, as
+/// `src/backend/vulkan/software_test.zig` allows.
+const tolerance = 1;
+
 /// The loop of a window, which waits for the wake that the renderer hands
-/// over once the context's thread has built the Vulkan renderer.
+/// over once the context's thread or a retry has built the Vulkan
+/// renderer.
 const Loop = struct {
     wake: zui.input.Wake = .init(notify),
     is_woken: Io.Event = .unset,
@@ -72,6 +84,16 @@ const Loop = struct {
     fn waitForWake(loop: *Loop) !void {
         try loop.is_woken.waitTimeout(io, .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } });
         loop.is_woken.reset();
+    }
+
+    /// Draws the window's last frame again whenever the renderer says the
+    /// GPU can, as the app's loop does after a wake, until the GPU has
+    /// taken the window over.
+    fn untilTakenOver(loop: *Loop, renderer: *Renderer, drawn: *const zui.scene.Scene) !void {
+        while (renderer.vulkan == null) {
+            try loop.waitForWake();
+            if (renderer.needsRedraw()) try renderer.redraw(drawn);
+        }
     }
 };
 
@@ -119,22 +141,384 @@ const Frames = struct {
         drawn.upload_bytes.clearRetainingCapacity();
         drawn.damage.clear();
     }
+
+    /// Lays out the next frame, with the next number and the next box lit.
+    fn advance(frames: *Frames) !void {
+        frames.state.number += 1;
+        try frames.light();
+    }
+
+    /// Lays out the next frame with only the next box lit.
+    fn light(frames: *Frames) !void {
+        frames.state.lit += 1;
+        frames.window.invalidate();
+        _ = try frames.window.core.update(&frames.window.text);
+    }
+
+    /// Holds what `renderer` shows to what the reference drew: byte for
+    /// byte while `drawer` is the CPU, and within `tolerance` once it is
+    /// the GPU.
+    fn expectShown(frames: *Frames, renderer: *Renderer, drawer: Drawer) !void {
+        try testing.expectEqual(drawer, drawerOf(renderer));
+        const pixels = try shown(renderer);
+        defer gpa.free(pixels);
+        const expected = frames.reference.pixels();
+        switch (drawer) {
+            .cpu => try testing.expectEqualSlices(u8, expected, pixels),
+            .gpu => try testing.expect(largestDifference(expected, pixels) <= tolerance),
+        }
+    }
 };
 
-test "today a window whose Vulkan renderer fails to build ends with the build's error, its CPU's renderer gone" {
+/// Which renderer draws a window's frames.
+const Drawer = enum { cpu, gpu };
+
+fn drawerOf(renderer: *const Renderer) Drawer {
+    return if (renderer.vulkan != null) .gpu else .cpu;
+}
+
+/// What the window shows, row by row from the top, with straight alpha:
+/// the CPU's image, or what the GPU drew. The caller frees it.
+fn shown(renderer: *Renderer) ![]u8 {
+    if (renderer.vulkan) |*vulkan| {
+        const pixels = try vulkan.readPixels(gpa);
+        @TypeOf(vulkan.*).unpremultiply(pixels);
+        return pixels;
+    }
+    return gpa.dupe(u8, renderer.stand_in.?.software.pixels());
+}
+
+/// The most that a channel of `a` differs from the same channel of `b`.
+fn largestDifference(a: []const u8, b: []const u8) u8 {
+    var largest: u8 = 0;
+    for (a, b) |x, y| largest = @max(largest, @max(x, y) - @min(x, y));
+    return largest;
+}
+
+/// A context whose retries wait a millisecond, and twice as long after
+/// each failure, so that a test waits for no seconds.
+fn initContext() !Renderer.Context {
     var context: Renderer.Context = try .init(gpa, io);
+    context.first_retry = .fromMilliseconds(1);
+    return context;
+}
+
+/// Starts a window on `context`, draws its first frame on the CPU, and
+/// lets the context's thread build its Vulkan renderer and wake it.
+fn startWindow(frames: *Frames, context: *Renderer.Context) !Renderer {
+    var renderer: Renderer = try .init(gpa, io, context, .headless, frames.size());
+    errdefer renderer.deinit();
+    try testing.expectEqual(.cpu, drawerOf(&renderer));
+    return renderer;
+}
+
+test "a window whose Vulkan renderer fails to build keeps drawing on the CPU, and its frames stay the CPU's renderer's" {
+    // The window warns that it falls back to the CPU, as the test means it
+    // to.
+    testing.log_level = .err;
+    defer testing.log_level = .warn;
+    var context = try initContext();
     defer context.deinit();
-    context.injectFailures(.{ .builds = 1 });
+    context.injectFailures(.{ .builds = std.math.maxInt(u32) });
     var frames: Frames = undefined;
     try frames.init();
     defer frames.deinit();
-    var renderer: Renderer = try .init(gpa, io, &context, .headless, frames.size());
+    var renderer = try startWindow(&frames, &context);
+    defer renderer.deinit();
+    renderer.setWake(&frames.loop.wake);
+
+    try frames.draw(&renderer);
+    try frames.expectShown(&renderer, .cpu);
+    // The context's thread fails the build and wakes the window, which
+    // keeps the frame the CPU drew.
+    try frames.loop.waitForWake();
+    try testing.expect(renderer.needsRedraw());
+    try renderer.redraw(frames.scene());
+    try frames.expectShown(&renderer, .cpu);
+
+    // Each retry fails too. Its frames, with glyphs no frame had before,
+    // are the CPU's, whether a retry fails at a redraw or at a draw.
+    for (0..5) |_| {
+        try frames.loop.waitForWake();
+        if (renderer.needsRedraw()) try renderer.redraw(frames.scene());
+        try frames.expectShown(&renderer, .cpu);
+        try frames.advance();
+        try frames.draw(&renderer);
+        try frames.expectShown(&renderer, .cpu);
+    }
+    try testing.expect(renderer.failures >= 3);
+}
+
+test "when the injected failures stop, the GPU takes the window over, and the picture stays the CPU's within one step" {
+    // The window warns that it falls back to the CPU, as the test means it
+    // to.
+    testing.log_level = .err;
+    defer testing.log_level = .warn;
+    var context = try initContext();
+    defer context.deinit();
+    context.injectFailures(.{ .builds = std.math.maxInt(u32) });
+    var frames: Frames = undefined;
+    try frames.init();
+    defer frames.deinit();
+    var renderer = try startWindow(&frames, &context);
     defer renderer.deinit();
     renderer.setWake(&frames.loop.wake);
 
     try frames.draw(&renderer);
     try frames.loop.waitForWake();
+    try renderer.redraw(frames.scene());
+    // Glyphs that the first frame did not have, which the GPU takes from
+    // what the CPU's frames kept.
+    for (0..3) |_| {
+        try frames.advance();
+        try frames.draw(&renderer);
+    }
+    try frames.expectShown(&renderer, .cpu);
+    const on_cpu = try shown(&renderer);
+    defer gpa.free(on_cpu);
+
+    context.injectFailures(.{});
+    try frames.loop.untilTakenOver(&renderer, frames.scene());
+    try frames.expectShown(&renderer, .gpu);
+    const on_gpu = try shown(&renderer);
+    defer gpa.free(on_gpu);
+    try testing.expect(largestDifference(on_cpu, on_gpu) <= tolerance);
+    try testing.expectEqual(null, renderer.stand_in);
+
+    // The frames after it are the GPU's.
+    for (0..2) |_| {
+        try frames.advance();
+        try frames.draw(&renderer);
+        try frames.expectShown(&renderer, .gpu);
+    }
+}
+
+test "a window whose Vulkan renderer never fails takes over at the first frame after it is built, as before" {
+    var context = try initContext();
+    defer context.deinit();
+    var frames: Frames = undefined;
+    try frames.init();
+    defer frames.deinit();
+    var renderer = try startWindow(&frames, &context);
+    defer renderer.deinit();
+    renderer.setWake(&frames.loop.wake);
+
+    try frames.draw(&renderer);
+    try frames.expectShown(&renderer, .cpu);
+    try frames.loop.waitForWake();
     try testing.expect(renderer.needsRedraw());
-    try testing.expectError(error.OutOfDeviceMemory, renderer.redraw(frames.scene()));
-    try testing.expect(renderer.stand_in.?.software == null);
+    try renderer.redraw(frames.scene());
+    try frames.expectShown(&renderer, .gpu);
+    try testing.expectEqual(null, renderer.stand_in);
+    try testing.expectEqual(0, renderer.failures);
+
+    // A window opened once the context is up makes its Vulkan renderer at
+    // once and draws no frame on the CPU.
+    var second_frames: Frames = undefined;
+    try second_frames.init();
+    defer second_frames.deinit();
+    var second = try Renderer.init(gpa, io, &context, .headless, second_frames.size());
+    defer second.deinit();
+    try testing.expectEqual(.gpu, drawerOf(&second));
+}
+
+test "a window whose first frame comes before the build takes over at its next frame, as before" {
+    var context = try initContext();
+    defer context.deinit();
+    var frames: Frames = undefined;
+    try frames.init();
+    defer frames.deinit();
+    var renderer = try startWindow(&frames, &context);
+    defer renderer.deinit();
+    renderer.setWake(&frames.loop.wake);
+
+    try frames.draw(&renderer);
+    try frames.loop.waitForWake();
+    try frames.advance();
+    try frames.draw(&renderer);
+    try frames.expectShown(&renderer, .gpu);
+    try testing.expectEqual(null, renderer.stand_in);
+}
+
+test "a steady frame allocates nothing, on the CPU while the GPU fails and on the GPU after" {
+    // The window warns that it falls back to the CPU, as the test means it
+    // to.
+    testing.log_level = .err;
+    defer testing.log_level = .warn;
+    var context = try initContext();
+    defer context.deinit();
+    // The retry waits for as long as the test runs, and the window's
+    // `deinit` stops it in its wait.
+    context.first_retry = .fromSeconds(3600);
+    context.injectFailures(.{ .builds = 1 });
+
+    var on_cpu: testing.FailingAllocator = .init(gpa, .{});
+    var frames: Frames = undefined;
+    try frames.init();
+    defer frames.deinit();
+    var renderer: Renderer = try .init(on_cpu.allocator(), io, &context, .headless, frames.size());
+    defer renderer.deinit();
+    renderer.setWake(&frames.loop.wake);
+    try frames.draw(&renderer);
+    try frames.loop.waitForWake();
+    try renderer.redraw(frames.scene());
+    try expectSteady(&frames, &renderer, &on_cpu, .cpu);
+
+    // The context is up, so the second window's renderer is made at once,
+    // with the allocator that counts.
+    var on_gpu: testing.FailingAllocator = .init(gpa, .{});
+    var second_frames: Frames = undefined;
+    try second_frames.init();
+    defer second_frames.deinit();
+    var second: Renderer = try .init(on_gpu.allocator(), io, &context, .headless, second_frames.size());
+    defer second.deinit();
+    try expectSteady(&second_frames, &second, &on_gpu, .gpu);
+}
+
+/// Draws frames that change only which box is lit until they are warm,
+/// then holds each next one to allocating nothing.
+fn expectSteady(frames: *Frames, renderer: *Renderer, counting: *testing.FailingAllocator, drawer: Drawer) !void {
+    for (0..4) |_| {
+        try frames.light();
+        try frames.draw(renderer);
+    }
+    for (0..3) |_| {
+        try frames.light();
+        const before = counting.*;
+        try frames.draw(renderer);
+        try frames.expectShown(renderer, drawer);
+        try testing.expectEqual(before.allocations, counting.allocations);
+        try testing.expectEqual(before.deallocations, counting.deallocations);
+        try testing.expectEqual(before.allocated_bytes, counting.allocated_bytes);
+        try testing.expectEqual(before.freed_bytes, counting.freed_bytes);
+    }
+}
+
+test "a first draw that fails once the swapchain exists puts the window back on the CPU, and a retry takes it over" {
+    // The window warns that it falls back to the CPU, as the test means it
+    // to.
+    testing.log_level = .err;
+    defer testing.log_level = .warn;
+    var context = try initContext();
+    defer context.deinit();
+    context.injectFailures(.{ .first_draws = 1 });
+    var frames: Frames = undefined;
+    try frames.init();
+    defer frames.deinit();
+    var renderer = try startWindow(&frames, &context);
+    defer renderer.deinit();
+    renderer.setWake(&frames.loop.wake);
+
+    try frames.draw(&renderer);
+    try frames.loop.waitForWake();
+    try renderer.redraw(frames.scene());
+    try frames.expectShown(&renderer, .cpu);
+    try testing.expectEqual(1, renderer.failures);
+    try frames.advance();
+    try frames.draw(&renderer);
+    try frames.expectShown(&renderer, .cpu);
+
+    try frames.loop.untilTakenOver(&renderer, frames.scene());
+    try frames.expectShown(&renderer, .gpu);
+}
+
+test "a window opened once the context is up draws on the CPU when its Vulkan renderer fails to build, and a retry takes it over" {
+    // The window warns that it falls back to the CPU, as the test means it
+    // to.
+    testing.log_level = .err;
+    defer testing.log_level = .warn;
+    var context = try initContext();
+    defer context.deinit();
+    var first_frames: Frames = undefined;
+    try first_frames.init();
+    defer first_frames.deinit();
+    var first = try startWindow(&first_frames, &context);
+    defer first.deinit();
+    first.setWake(&first_frames.loop.wake);
+    try first_frames.draw(&first);
+    try first_frames.loop.untilTakenOver(&first, first_frames.scene());
+
+    context.injectFailures(.{ .builds = 1 });
+    var frames: Frames = undefined;
+    try frames.init();
+    defer frames.deinit();
+    var renderer = try startWindow(&frames, &context);
+    defer renderer.deinit();
+    renderer.setWake(&frames.loop.wake);
+    try frames.draw(&renderer);
+    try frames.expectShown(&renderer, .cpu);
+    try frames.loop.untilTakenOver(&renderer, frames.scene());
+    try frames.expectShown(&renderer, .gpu);
+}
+
+test "a renderer with no wake, as a pop-up's, draws on the CPU while its Vulkan renderer fails, and takes over at a frame after a retry" {
+    // The window warns that it falls back to the CPU, as the test means it
+    // to.
+    testing.log_level = .err;
+    defer testing.log_level = .warn;
+    var context = try initContext();
+    defer context.deinit();
+    context.injectFailures(.{ .builds = 1 });
+    var frames: Frames = undefined;
+    try frames.init();
+    defer frames.deinit();
+    var renderer = try startWindow(&frames, &context);
+    defer renderer.deinit();
+
+    // With no wake, the first frame waits for the build, which fails.
+    try frames.draw(&renderer);
+    try frames.expectShown(&renderer, .cpu);
+    // Nothing wakes the window: a frame after the retry takes it over.
+    var tries: u32 = 0;
+    while (drawerOf(&renderer) == .cpu) : (tries += 1) {
+        try testing.expect(tries < 1000);
+        try io.sleep(.fromMilliseconds(5), .awake);
+        try frames.advance();
+        try frames.draw(&renderer);
+    }
+    try frames.expectShown(&renderer, .gpu);
+}
+
+test "an error that no wait clears reaches the app, as before" {
+    var context = try initContext();
+    defer context.deinit();
+    context.injectFailures(.{ .builds = 1, .err = error.DeviceLost });
+    var frames: Frames = undefined;
+    try frames.init();
+    defer frames.deinit();
+    var renderer = try startWindow(&frames, &context);
+    defer renderer.deinit();
+    renderer.setWake(&frames.loop.wake);
+
+    try frames.draw(&renderer);
+    try frames.loop.waitForWake();
+    try testing.expectError(error.DeviceLost, renderer.redraw(frames.scene()));
+    try testing.expectEqual(0, renderer.failures);
+}
+
+test "a window that goes while its retry waits stops the retry" {
+    // The window warns that it falls back to the CPU, as the test means it
+    // to.
+    testing.log_level = .err;
+    defer testing.log_level = .warn;
+    var context = try initContext();
+    defer context.deinit();
+    context.first_retry = .fromSeconds(3600);
+    context.injectFailures(.{ .builds = 1 });
+    var frames: Frames = undefined;
+    try frames.init();
+    defer frames.deinit();
+    var renderer = try startWindow(&frames, &context);
+    var is_gone = false;
+    errdefer if (!is_gone) renderer.deinit();
+    renderer.setWake(&frames.loop.wake);
+
+    try frames.draw(&renderer);
+    try frames.loop.waitForWake();
+    try renderer.redraw(frames.scene());
+    try testing.expectEqual(.cpu, drawerOf(&renderer));
+    const start: Io.Clock.Timestamp = .now(io, .awake);
+    renderer.deinit();
+    is_gone = true;
+    try testing.expect(start.untilNow(io).raw.nanoseconds < std.time.ns_per_s);
 }
