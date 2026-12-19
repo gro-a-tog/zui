@@ -493,12 +493,20 @@ pub fn sizeOf(effects: *const Effects, layer: Layer) [2]u32 {
     return if (layer == .kept) effects.size else .{ effects.size[0], 2 * effects.size[1] };
 }
 
-/// Readies the texture of the backdrops for the frame of `plan`, whose
+/// Readies the texture of the backdrops for the frame of plan `out`, whose
 /// target holds nothing it drew before when `is_whole`: makes it when the
 /// frame keeps a picture and it is not made yet, recording its first clear
 /// into `commands`, and turns the mode of each kept backdrop that it does
 /// not hold into `whole`. Each such picture is then the texture's, and so
 /// no other it overlaps. A frame that keeps no picture does nothing here.
+///
+/// `whole` filters all that the picture reads from the target, which is
+/// right only where the frame draws, since elsewhere the target holds the
+/// element over what is behind it. The caller's thread planned each such
+/// picture as `whole` and widened the damage by what it reads, since
+/// `Renderer.backdrops` follows what this texture holds. Only a frame that
+/// draws all of the target, which `is_whole` says, turns a picture the
+/// caller planned to keep into `whole`, and that frame draws everywhere.
 pub fn prepareBackdrops(effects: *Effects, gpa: Allocator, device: vk.Device, commands: vk.CommandBuffer, options: Options, out: *Plan, is_whole: bool) !void {
     if (!out.has_kept_backdrop) return;
     const backdrops = &effects.backdrops;
