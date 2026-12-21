@@ -1,28 +1,9 @@
-//! A connection to a message bus over a Unix socket: the socket, the
-//! authentication, the serials of what it sends, and the messages it reads.
-//! The D-Bus Specification 0.43: "Unix Domain Sockets" for the socket,
-//! "Authentication Protocol" for the start, "Message Types" for how a reply
-//! names the call it answers, and "Message Bus Specification" for `Hello`,
-//! which a bus asks of every connection before anything else.
-//!
-//! It reads and writes through `std.Io.net.Stream` (std/Io/net.zig). The
-//! bytes it reads collect in a buffer that `next` cuts into messages, so a
-//! caller that waits on several sockets at once, with an `std.Io.Batch` as
-//! `std.Io.File.MultiReader` (std/Io/File/MultiReader.zig) does, can read
-//! into `readBuffer` itself and hand the count to `advance`. A message
-//! points into that buffer until the next read.
-//!
-//! A connection that asks for it passes file descriptors, as the
-//! specification's "Message Format" and its `UNIX_FDS` header field say:
-//! `sendFds` sends them beside a message's first byte in a control message
-//! of `SCM_RIGHTS`, through `std.Io.net.Stream.Writer.control`, and `fill`
-//! takes those that arrive with `std.Io.net.Stream.readWithControl` and
-//! hands each message the ones its header counts.
-//!
-//! One thread uses a connection at a time. Its shape, a struct with
-//! `connect` and `deinit` that the caller owns, follows the connections of
-//! `std.http.Client` (std/http/Client.zig), and so does `connectOptions`,
-//! as `connectTcpOptions` there.
+//! A connection to a message bus over a Unix socket, per the D-Bus
+//! Specification 0.43. The bytes it reads collect in a buffer that `next`
+//! cuts into messages, so a caller that waits on several sockets can read
+//! into `readBuffer` itself and hand the count to `advance`. A message points
+//! into that buffer until the next read. One thread uses a connection at a
+//! time.
 
 const Connection = @This();
 
@@ -171,9 +152,8 @@ fn openSocket(io: Io, address: *const Address) SocketError!Io.net.Stream {
 }
 
 /// Connects to a socket in Linux's abstract namespace. `std.Io.net` counts a
-/// NUL after the name into the length of the address it connects to, and in
-/// the abstract namespace that NUL becomes part of the name, so this makes
-/// the address itself, with the length that ends where the name does.
+/// NUL after the name into the address's length, which the abstract
+/// namespace takes as part of the name, so this sets the length itself.
 fn connectAbstract(name: []const u8) SocketError!Io.net.Stream {
     if (name.len + 1 > Io.net.UnixAddress.max_len) return error.NameTooLong;
     const opened = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
@@ -352,9 +332,8 @@ pub fn next(connection: *Connection) Message.ParseError!?Message {
         if (pending.len < len) return null;
         connection.consumed += len;
         var message = try Message.parse(pending[0..len]);
-        // A message's file descriptors arrived with its first byte, in
-        // the order of the messages. Those that did not arrive, as on a
-        // read that took no control data, it goes without.
+        // A message's file descriptors arrive with its first byte. A read that
+        // took no control data leaves it without them.
         const ready = connection.fds.items[connection.fds_handed..];
         message.fds = ready[0..@min(ready.len, message.unix_fds)];
         connection.fds_handed += message.fds.len;
@@ -494,7 +473,6 @@ test "a message that arrives in pieces comes out whole" {
     try encoder.writeInt(u32, 1);
     const bytes = Message.finish(&encoder);
 
-    // Eight bytes are not enough to say how long the message is.
     var buffer = try connection.readBuffer();
     @memcpy(buffer[0..8], bytes[0..8]);
     connection.advance(8);
@@ -507,7 +485,6 @@ test "a message that arrives in pieces comes out whole" {
     try testing.expect(message.isSignal("org.example.Thing", "Changed"));
     try testing.expectEqual(null, try connection.next());
 
-    // What was handed out goes when the next read makes room.
     _ = try connection.readBuffer();
     try testing.expectEqual(0, connection.input.items.len);
 }
@@ -533,7 +510,6 @@ test "a file descriptor goes with a message, and closes once the message is no l
     const took = try receiver.receive();
     try testing.expectEqual(1, took.unix_fds);
     try testing.expectEqual(1, took.fds.len);
-    // A copy of the sender's descriptor, at the start of the file.
     try testing.expect(took.fds[0] != fd);
     var read_back: [8]u8 = undefined;
     try testing.expectEqual(5, linux.pread(took.fds[0], &read_back, read_back.len, 0));
@@ -543,8 +519,6 @@ test "a file descriptor goes with a message, and closes once the message is no l
     const plain = try receiver.receive();
     try testing.expect(plain.isSignal("org.example.Thing", "Plain"));
     try testing.expectEqual(0, plain.fds.len);
-    // A read, which the second message may have needed, makes the first
-    // invalid and closes what came with it.
     _ = try receiver.readBuffer();
     try testing.expectEqual(.BADF, linux.errno(linux.fcntl(received, linux.F.GETFD, 0)));
 }

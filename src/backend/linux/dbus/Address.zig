@@ -1,14 +1,7 @@
-//! One server address that a client can connect to. The D-Bus Specification
-//! 0.43, "Server Addresses": a transport, a colon, and comma-separated keys
-//! with escaped values, several of them separated by semicolons; and "Unix
-//! Domain Sockets", whose connectable addresses name a `path` in the file
-//! system or a name in Linux's `abstract` namespace.
-//!
-//! Parsing follows `std.Uri.parse` (std/Uri.zig): text in, fields out, and
-//! the escapes decoded with `std.Uri.percentDecodeBackwards`, after a check
-//! that each is well formed, which the specification asks and `std.Uri`
-//! does not. The name is decoded into the address, so an address owns no
-//! memory.
+//! One server address a client can connect to, per the D-Bus Specification
+//! 0.43, "Server Addresses" and "Unix Domain Sockets". Parsing checks that
+//! each escape is well formed, which `std.Uri` does not, and decodes the name
+//! into the address, so an address owns no memory.
 
 const Address = @This();
 

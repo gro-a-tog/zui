@@ -1,10 +1,6 @@
-//! Type signatures: the type codes of the D-Bus type system, how each is
-//! aligned on the wire, and the rules a valid signature follows. The D-Bus
-//! Specification 0.43, "Type System", its "Valid Signatures", and the
-//! alignment column of "Summary of D-Bus marshalling".
-//!
-//! The checks follow `std.unicode.utf8ValidateSlice` (std/unicode.zig): a
-//! slice goes in and an answer comes out, with no allocation.
+//! Type signatures: the type codes of the D-Bus type system, their alignment
+//! on the wire, and the rules of a valid signature, per the D-Bus
+//! Specification 0.43, "Type System" and "Summary of D-Bus marshalling".
 
 const std = @import("std");
 
@@ -136,14 +132,10 @@ test "the signatures the specification gives as valid" {
 
 test "the signatures the specification rules out" {
     for ([_][]const u8{
-        // An array with no element type, and empty or unclosed structs.
         "a",      "()",    "(i",   "i)",
         // The type codes that bindings use and the wire does not.
         "r",      "e",     "m",    "*",
-        // A dict entry outside an array, with a container key, with one or
-        // three fields.
         "{sv}",   "a{vs}", "a{s}", "a{sss}",
-        // A NUL is not a type code.
         "i\x00i",
     }) |text| {
         try testing.expect(!isValid(text));

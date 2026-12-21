@@ -1,5 +1,4 @@
-//! The client against a real message bus, which each test starts with
-//! `dbus.testing.Bus`. The build runs these with `zig build test-atspi`,
+//! The client against a real message bus. `zig build test-atspi` runs these,
 //! since they need `dbus-daemon`.
 
 const std = @import("std");
@@ -122,7 +121,6 @@ test "a call nobody answers gets an error reply" {
     try testing.expectEqual(.@"error", reply.kind);
     try testing.expectEqualStrings(Connection.unknown_method, reply.error_name.?);
 
-    // The bus answers for a name that nobody owns.
     const lost = try client.beginCall("org.example.Nobody", "/", echo_interface, "Echo", "");
     try client.send();
     const unowned = try client.waitReply(lost, Connection.Refuse{});
@@ -141,8 +139,6 @@ test "a signal reaches the connection whose match rule takes it" {
     try listener.hello();
     try listener.addMatch("type='signal',interface='org.example.Thing',member='Changed'");
 
-    // A signal the rule does not take, then one it does. The listener must
-    // see only the second.
     try emitter.beginSignal("/org/example/thing", "org.example.Thing", "Other", "u");
     try emitter.out.writeInt(u32, 1);
     try emitter.send();
@@ -152,7 +148,6 @@ test "a signal reaches the connection whose match rule takes it" {
 
     while (true) {
         const message = try listener.receive();
-        // The bus tells each connection the name it got.
         if (message.isSignal(Connection.bus_interface, "NameAcquired")) continue;
         try testing.expect(message.isSignal("org.example.Thing", "Changed"));
         try testing.expectEqualStrings(emitter.uniqueName(), message.sender.?);
