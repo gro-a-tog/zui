@@ -33,9 +33,10 @@ The first three come from tako's lint package, so that a fix to a rule can
 travel between the two. `no_c_outside_ffi` differs in its messages alone:
 tako's name the GTK helpers of its desktop client, and zui's name an FFI
 directory. The others were rules of
-[ziglint](https://github.com/gro-a-tog/ziglint), our port of
-baskingspot's linter to Zig master, which `zig build lint` ran beside
-zlinter until they moved here, so that one linter reads each file once. Each file's tests include ziglint's own tests of the rule.
+[ziglint](https://github.com/baskingspot/ziglint), which `zig build lint`
+ran beside zlinter, in our port to Zig master, until they moved here, so
+that one linter reads each file once. Each file's tests include ziglint's
+own tests of the rule.
 
 | Rule | Was | Flags |
 |---|---|---|
