@@ -1,23 +1,9 @@
-//! A window whose GPU has no memory for its Vulkan renderer, made so by
-//! the failures that `Renderer.Context.injectFailures` injects into the
-//! renderer's build, and a window that the GPU has taken over whose GPU
-//! has no room for an atlas page or a layer, made so by the failures it
-//! injects into the images that the renderer's draws make. Never by
-//! filling the GPU's memory, which the owner's desktop and games share.
-//!
-//! Each window is headless: its frames drawn on the CPU stay in the CPU's
-//! image, where a test reads them, as the window's shared buffer would
-//! show them, and those the GPU draws stay in an image of the Vulkan
-//! renderer's own, which `readPixels` reads back. A software renderer of
-//! the test's own draws every frame too, and is what both are held to, as
-//! `src/backend/vulkan/software_test.zig` holds the Vulkan renderer to it:
-//! the CPU's frames byte for byte, and the GPU's within one step of a
-//! channel.
-//!
-//! Modelled on `src/backend/vulkan/backdrop_test.zig`, which draws a
-//! window's frames with two renderers and compares the pictures, and on the
-//! test "a warm frame allocates nothing" of `src/Window.zig`, which counts
-//! a frame's allocations with `std.testing.FailingAllocator`.
+//! A window whose GPU has no memory for its Vulkan renderer, or for an image
+//! its draws make, by the failures that `Renderer.Context.injectFailures`
+//! injects, never by filling the GPU's memory, which the desktop shares.
+//! Each window is headless, and a software renderer of the test's own is
+//! what both renderers are held to: the CPU's frames byte for byte, and the
+//! GPU's within one step of a channel.
 
 const std = @import("std");
 const testing = std.testing;
@@ -220,8 +206,7 @@ fn startWindow(frames: *Frames, context: *Renderer.Context) !Renderer {
 }
 
 test "a window whose Vulkan renderer fails to build keeps drawing on the CPU, and its frames stay the CPU's renderer's" {
-    // The window warns that it falls back to the CPU, as the test means it
-    // to.
+    // The window warns of the fallback that the test causes.
     testing.log_level = .err;
     defer testing.log_level = .warn;
     var context = try initContext();
@@ -236,15 +221,11 @@ test "a window whose Vulkan renderer fails to build keeps drawing on the CPU, an
 
     try frames.draw(&renderer);
     try frames.expectShown(&renderer, .cpu);
-    // The context's thread fails the build and wakes the window, which
-    // keeps the frame the CPU drew.
     try frames.loop.waitForWake();
     try testing.expect(renderer.needsRedraw());
     try renderer.redraw(frames.scene());
     try frames.expectShown(&renderer, .cpu);
 
-    // Each retry fails too. Its frames, with glyphs no frame had before,
-    // are the CPU's, whether a retry fails at a redraw or at a draw.
     for (0..5) |_| {
         try frames.loop.waitForWake();
         if (renderer.needsRedraw()) try renderer.redraw(frames.scene());
@@ -257,8 +238,7 @@ test "a window whose Vulkan renderer fails to build keeps drawing on the CPU, an
 }
 
 test "when the injected failures stop, the GPU takes the window over, and the picture stays the CPU's within one step" {
-    // The window warns that it falls back to the CPU, as the test means it
-    // to.
+    // The window warns of the fallback that the test causes.
     testing.log_level = .err;
     defer testing.log_level = .warn;
     var context = try initContext();
@@ -274,8 +254,6 @@ test "when the injected failures stop, the GPU takes the window over, and the pi
     try frames.draw(&renderer);
     try frames.loop.waitForWake();
     try renderer.redraw(frames.scene());
-    // Glyphs that the first frame did not have, which the GPU takes from
-    // what the CPU's frames kept.
     for (0..3) |_| {
         try frames.advance();
         try frames.draw(&renderer);
@@ -292,7 +270,6 @@ test "when the injected failures stop, the GPU takes the window over, and the pi
     try testing.expect(largestDifference(on_cpu, on_gpu) <= tolerance);
     try testing.expectEqual(null, renderer.stand_in);
 
-    // The frames after it are the GPU's.
     for (0..2) |_| {
         try frames.advance();
         try frames.draw(&renderer);
@@ -319,8 +296,6 @@ test "a window whose Vulkan renderer never fails takes over at the first frame a
     try testing.expectEqual(null, renderer.stand_in);
     try testing.expectEqual(0, renderer.failures);
 
-    // A window opened once the context is up makes its Vulkan renderer at
-    // once and draws no frame on the CPU.
     var second_frames: Frames = undefined;
     try second_frames.init();
     defer second_frames.deinit();
@@ -348,8 +323,7 @@ test "a window whose first frame comes before the build takes over at its next f
 }
 
 test "a steady frame allocates nothing, on the CPU while the GPU fails and on the GPU after" {
-    // The window warns that it falls back to the CPU, as the test means it
-    // to.
+    // The window warns of the fallback that the test causes.
     testing.log_level = .err;
     defer testing.log_level = .warn;
     var context = try initContext();
@@ -371,8 +345,6 @@ test "a steady frame allocates nothing, on the CPU while the GPU fails and on th
     try renderer.redraw(frames.scene());
     try expectSteady(&frames, &renderer, &on_cpu, .cpu);
 
-    // The context is up, so the second window's renderer is made at once,
-    // with the allocator that counts.
     var on_gpu: testing.FailingAllocator = .init(gpa, .{});
     var second_frames: Frames = undefined;
     try second_frames.init();
@@ -402,8 +374,7 @@ fn expectSteady(frames: *Frames, renderer: *Renderer, counting: *testing.Failing
 }
 
 test "a first draw that fails once the swapchain exists puts the window back on the CPU, and a retry takes it over" {
-    // The window warns that it falls back to the CPU, as the test means it
-    // to.
+    // The window warns of the fallback that the test causes.
     testing.log_level = .err;
     defer testing.log_level = .warn;
     var context = try initContext();
@@ -430,8 +401,7 @@ test "a first draw that fails once the swapchain exists puts the window back on 
 }
 
 test "a window opened once the context is up draws on the CPU when its Vulkan renderer fails to build, and a retry takes it over" {
-    // The window warns that it falls back to the CPU, as the test means it
-    // to.
+    // The window warns of the fallback that the test causes.
     testing.log_level = .err;
     defer testing.log_level = .warn;
     var context = try initContext();
@@ -459,8 +429,7 @@ test "a window opened once the context is up draws on the CPU when its Vulkan re
 }
 
 test "a renderer with no wake, as a pop-up's, draws on the CPU while its Vulkan renderer fails, and takes over at a frame after a retry" {
-    // The window warns that it falls back to the CPU, as the test means it
-    // to.
+    // The window warns of the fallback that the test causes.
     testing.log_level = .err;
     defer testing.log_level = .warn;
     var context = try initContext();
@@ -472,10 +441,8 @@ test "a renderer with no wake, as a pop-up's, draws on the CPU while its Vulkan 
     var renderer = try startWindow(&frames, &context);
     defer renderer.deinit();
 
-    // With no wake, the first frame waits for the build, which fails.
     try frames.draw(&renderer);
     try frames.expectShown(&renderer, .cpu);
-    // Nothing wakes the window: a frame after the retry takes it over.
     var tries: u32 = 0;
     while (drawerOf(&renderer) == .cpu) : (tries += 1) {
         try testing.expect(tries < 1000);
@@ -487,8 +454,7 @@ test "a renderer with no wake, as a pop-up's, draws on the CPU while its Vulkan 
 }
 
 test "with an io that runs no task beside the loop, a window builds its Vulkan renderer itself at a frame after the wait" {
-    // The window warns that it falls back to the CPU, as the test means it
-    // to.
+    // The window warns of the fallback that the test causes.
     testing.log_level = .err;
     defer testing.log_level = .warn;
     var context = try initContext();
@@ -509,8 +475,6 @@ test "with an io that runs no task beside the loop, a window builds its Vulkan r
     try frames.loop.waitForWake();
     try renderer.redraw(frames.scene());
     try frames.expectShown(&renderer, .cpu);
-    // No task builds the renderer, so nothing wakes the window: a frame
-    // after the wait builds it and takes over.
     var tries: u32 = 0;
     while (drawerOf(&renderer) == .cpu) : (tries += 1) {
         try testing.expect(tries < 1000);
@@ -539,8 +503,7 @@ test "an error that no wait clears reaches the app" {
 }
 
 test "a window that goes while its retry waits stops the retry" {
-    // The window warns that it falls back to the CPU, as the test means it
-    // to.
+    // The window warns of the fallback that the test causes.
     testing.log_level = .err;
     defer testing.log_level = .warn;
     var context = try initContext();
@@ -571,8 +534,7 @@ test "a window that goes while its retry waits stops the retry" {
 const group_tolerance = 2;
 
 test "a window the GPU took over keeps its last picture while the GPU has no room for a layer, and a try after the wake draws what it declared" {
-    // The Vulkan renderer warns that the GPU has no room, as the test
-    // means it to.
+    // The Vulkan renderer warns of the lack of room that the test causes.
     testing.log_level = .err;
     defer testing.log_level = .warn;
     var context = try initContext();
@@ -602,11 +564,9 @@ test "a window the GPU took over keeps its last picture while the GPU has no roo
     const held = try shown(&renderer);
     defer gpa.free(held);
     try testing.expectEqualSlices(u8, last, held);
-    // A frame with glyphs that no frame had before is held with it.
     try frames.advance();
     try frames.draw(&renderer);
 
-    // The app's loop, woken by the renderer, tries until there is room.
     while (renderer.vulkan.?.isHolding()) {
         try frames.loop.waitForWake();
         if (renderer.needsRedraw()) try renderer.redraw(frames.scene());
@@ -618,8 +578,7 @@ test "a window the GPU took over keeps its last picture while the GPU has no roo
 }
 
 test "a first draw that the GPU has no room for an atlas keeps the window on the CPU, and a retry takes it over" {
-    // The window warns that it falls back to the CPU, as the test means it
-    // to.
+    // The window warns of the fallback that the test causes.
     testing.log_level = .err;
     defer testing.log_level = .warn;
     var context = try initContext();
