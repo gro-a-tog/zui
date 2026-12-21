@@ -2,48 +2,14 @@
 //! the order they opened, which draw above every view and which the pointer
 //! reaches first.
 //!
-//! An element opens when a body first declares it anchored, and closes when
-//! its view's tape no longer has it. `sync` takes in what the bodies
-//! declared once layout has placed every view: it moves each open element
-//! to the side of its anchor that keeps it inside the window, gives the
-//! focus to the first focusable element of one that asks for it, and gives
-//! the focus back to where it was when one closes. `compose` then hands the
-//! runs that paint left for them to `scene.composeTop`, in the order they
-//! opened, with where each view's origin is.
-//!
-//! On a platform that opens pop-up windows, an element that does not fit
-//! inside its window, or whose body asked with `Ui.popOut`, is a pop-up:
-//! the app's `Popups` shows it in a surface of its own, which the system
-//! places past the window's edges where it must. The element stands where
-//! the system put it, in the window's coordinates, so the pointer finds it
-//! there, and the window's own top layer leaves it out.
-//!
-//! An element that a dialog marks modal with `makeModal` covers the window
-//! from its origin, at the size the layout gave it, whatever it is anchored
-//! to, as HTML's `::backdrop` of a modal dialog does, and it is never a
-//! pop-up. It takes every press, and src/focus.zig and src/Keyboard.zig
-//! keep the focus and the keys inside it. src/dialog.zig declares one,
-//! whose `dismiss` cancels its question with no event pass.
-//!
-//! An element whose anchor `is_fixed` stands against the window, as a
-//! `fixed` element of CSS's top layer does: layout sizes it against the
-//! window whatever view declares it, and `sync` places it by its insets and
-//! margins (CSS 2.2 §10.3.7 and §10.6.4), so that `auto` margins between
-//! insets of 0 center it. src/modal.zig declares two such for each modal
-//! dialog, its backdrop and then the dialog, which it marks modal.
-//!
-//! An element that `Ui.dragPreview` names shows the payload of a drag: it
-//! composes moved as far as the pointer moved since the drag started, so
-//! it follows the pointer with no body run, and it takes no pointer.
-//!
-//! zui keeps no state of the app's: whether an element is open is whatever
-//! its body declares. A press outside an element that asks for it, and the
-//! action `dismiss`, run an event pass in which `Ui.wasDismissed` names the
-//! element, and the body closes it by no longer declaring it.
-//!
-//! The lists keep their capacity, so a steady frame allocates nothing. The
-//! struct starts `empty` and frees with `deinit(gpa)`, as the unmanaged
-//! list of std/array_list.zig does.
+//! An element opens when a body first declares it anchored and closes when
+//! its view no longer declares it, so zui keeps no state of the app's. A
+//! press outside it, or the action `dismiss`, runs an event pass in which
+//! `Ui.wasDismissed` names it. On a platform with pop-up windows, one that
+//! does not fit or asks with `Ui.popOut` shows in a pop-up. A modal element
+//! covers the window and keeps the focus and the keys inside it. One whose
+//! anchor `is_fixed` stands against the window, as CSS 2.2 §10.3.7 and
+//! §10.6.4 place a `fixed` box.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -79,9 +45,8 @@ pending_popup: ?Pointer.Ref = null,
 /// since, or one is open.
 is_active: bool = false,
 /// Whether a body declared the backdrop of a modal dialog since the last
-/// `sync`, or one is open, which tells the matching of a sheet's rules
-/// that a view may hold one: src/css/match/Matched.zig gives it the rules
-/// of `::backdrop` and no other.
+/// `sync`, or one is open, so that matching gives a view the rules of
+/// `::backdrop`.
 has_backdrop: bool = false,
 /// Whether the window's platform opens pop-up windows, which the app says.
 has_popups: bool = false,
@@ -246,15 +211,10 @@ pub fn declare(core: *Core, view: u32, node: u32, dismiss: style.Dismiss, autofo
 }
 
 /// Brings the open elements up to date with what the bodies declared and
-/// layout placed. `Window` calls this before it paints, while `is_active`
-/// holds.
-///
-/// It opens each element declared for the first time, after those open,
-/// and closes each one whose view no longer declares it, from the last
-/// opened back. It moves each open element to where `anchor.place` puts it
-/// against its anchor in the window, and marks the view to paint when that
-/// moves it. Last, it gives the focus to the first focusable element of
-/// each element that opened with `autofocus`.
+/// layout placed: opens and closes elements, moves each where
+/// `anchor.place` puts it, and gives the focus to the first focusable
+/// element of each that opened with `autofocus`. `Window` calls this before
+/// it paints, while `is_active` holds.
 pub fn sync(core: *Core) Allocator.Error!void {
     const layer = &core.overlays;
     const views = core.views.slice();
@@ -433,10 +393,8 @@ fn anchorRect(core: *const Core, tape: *const Tape, entry: Open) Rect {
 }
 
 /// Where the element of `entry`, which stands against the window and is no
-/// pop-up, has its top-left corner in `window`: by its insets and margins
-/// in `tape` along each axis, as CSS 2.2 §10.3.7 and §10.6.4 place a
-/// `fixed` box of `size`, with a modal dialog's look where it left them
-/// as they come, as layout gives it.
+/// pop-up, has its top-left corner in `window`: by its insets and margins in
+/// `tape`, as CSS 2.2 §10.3.7 and §10.6.4 place a `fixed` box of `size`.
 fn fixedAt(entry: *Open, tape: *const Tape, size: geometry.Size, window: Rect) Point {
     entry.is_popup = false;
     const node = entry.node;
@@ -552,8 +510,7 @@ pub fn dismissPopup(core: *Core, view_key: Tape.Key, key: Tape.Key) Allocator.Er
 }
 
 /// Where view `index` has its origin in the window, through the slots it
-/// and the views above it are mounted in, as `viewOrigin` in src/field.zig
-/// finds it.
+/// and the views above it are mounted in.
 pub fn viewOrigin(core: *const Core, index: u32) Point {
     const views = core.views.slice();
     var origin: Point = .{};
@@ -890,7 +847,6 @@ test "a menu from a nested view draws above a later sibling of its parent and ev
     try testing.expectEqual(Rect{ .x = 10, .y = 34, .w = 50, .h = 20 }, last[1].rect);
     try testing.expectEqual(Rect{ .x = 10, .y = 54, .w = 50, .h = 20 }, last[2].rect);
 
-    // Over the page, the item takes the click, and the page never hears it.
     try press(driver, 30, 64);
     try testing.expectEqual(@as(?input.Action, .named("test.duplicate")), log.picked);
     try testing.expectEqual(0, log.page_clicks);
@@ -904,8 +860,6 @@ test "a menu whose item has a transform draws above the list that clips its view
     const driver = try harness.openWindow(Listed, .{ .log = &log }, window_options);
     try driver.click(.{ .id = .named("trigger") });
 
-    // The menu draws after the page, uncut by the list, and the record that
-    // stands for the item's plane draws with it.
     const placed = try driver.window.renderer.placed(testing.allocator);
     defer testing.allocator.free(placed);
     var page: ?usize = null;
@@ -921,8 +875,6 @@ test "a menu whose item has a transform draws above the list that clips its view
     try testing.expectEqual(Rect{ .y = 24, .w = 60, .h = 50 }, placed[menu.?].shown());
     try testing.expectEqual(Rect{ .x = 5, .y = 49, .w = 50, .h = 20 }, placed[menu.? + 1].shown());
 
-    // Below the list, over the page, the item with the plane takes the
-    // click, and the page never hears it.
     try press(driver, 30, 45);
     try testing.expectEqual(@as(?input.Action, rename), log.picked);
     try testing.expectEqual(0, log.page_clicks);
@@ -954,12 +906,9 @@ test "a press outside an open menu dismisses it, and reaches nothing under it" {
     try testing.expectEqual(@as(?input.Action, input.actions.dismiss), log.picked);
     try testing.expectEqual(0, log.page_clicks);
     try testing.expectError(error.TargetNotFound, driver.find(.{ .id = .named("menu") }));
-    // With the menu gone, the page takes a press again.
     try press(driver, 150, 150);
     try testing.expectEqual(1, log.page_clicks);
 
-    // A press on the trigger while the menu is open closes it and does not
-    // open it again: the trigger never hears the press.
     try driver.click(.{ .id = .named("trigger") });
     _ = try driver.find(.{ .id = .named("menu") });
     try driver.click(.{ .id = .named("trigger") });
@@ -976,7 +925,6 @@ test "Escape, through the menu's key context, dismisses it" {
     try driver.key("escape");
     try testing.expectEqual(1, log.dismissals);
     try testing.expectError(error.TargetNotFound, driver.find(.{ .id = .named("menu") }));
-    // With the menu closed, no binding of its context applies.
     try driver.key("escape");
     try testing.expectEqual(1, log.dismissals);
 }
@@ -1002,8 +950,6 @@ test "autofocus gives the menu's first item the focus, the arrows stay inside it
     try testing.expect(try driver.isFocused(.{ .id = .named("rename") }));
     try driver.key("down");
     try testing.expect(try driver.isFocused(.{ .id = .named("duplicate") }));
-    // Past the last item, the focus wraps to the first, and never reaches
-    // the page after the menu.
     try driver.key("down");
     try testing.expect(try driver.isFocused(.{ .id = .named("rename") }));
     try driver.key("up");
@@ -1011,7 +957,6 @@ test "autofocus gives the menu's first item the focus, the arrows stay inside it
 
     try driver.key("escape");
     try testing.expect(try driver.isFocused(.{ .id = .named("trigger") }));
-    // A menu closed by a click on an item gives it back too.
     try driver.click(.{ .id = .named("trigger") });
     try driver.click(.{ .id = .named("rename") });
     try testing.expectEqual(@as(?input.Action, rename), log.picked);
@@ -1028,7 +973,6 @@ test "a menu that would leave the window at its bottom opens above its trigger" 
     const menu = try driver.find(.{ .id = .named("menu") });
     try testing.expectEqual(Rect{ .x = 5, .y = 111, .w = 60, .h = 50 }, menu.rect);
     try testing.expectEqual(Rect{ .x = 10, .y = 116, .w = 50, .h = 20 }, (try driver.find(.{ .id = .named("rename") })).rect);
-    // It takes the pointer where it is drawn.
     try press(driver, 30, 146);
     try testing.expectEqual(@as(?input.Action, .named("test.duplicate")), log.picked);
 }
@@ -1103,7 +1047,6 @@ test "a warm frame with an open menu allocates nothing" {
     try driver.settle();
     try testing.expectEqual(1, driver.lastFrame().frames);
     try testing.expectEqual(0, driver.lastFrame().allocations);
-    // Hovering the items rewrites their records and allocates nothing.
     try driver.moveTo(.{ .x = 30, .y = 44 });
     try driver.moveTo(.{ .x = 30, .y = 64 });
     try testing.expectEqual(0, driver.lastFrame().allocations);

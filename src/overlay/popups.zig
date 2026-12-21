@@ -1,28 +1,13 @@
 //! The pop-up windows of one window: an anchored element that the window's
 //! `Layer` made a pop-up shows in a surface of its own, which the platform
-//! opens with `openPopup` and places past the window's edges where it must,
-//! and which a renderer of its own draws.
+//! opens with `openPopup` and places past the window's edges where it must.
 //!
-//! A pop-up draws the element's run of its view's segment, which paint
-//! already wrote for the top layer, with the window's segments and no copy
-//! of them: its scene takes the window's scene and puts its own lists of
-//! placements, items and uploads in place of the window's, as
-//! `std.heap.ArenaAllocator.State` hands out its own memory behind the
-//! interface of another. The texels of an atlas reach a renderer once, in
-//! the frame that adds them, so the first pop-up of a window starts the
-//! window's atlas over, which paints every text again and uploads every
-//! glyph, and from then on each pop-up takes a copy of the uploads of each
-//! frame of the window.
-//!
-//! The app keeps one `Popups` in each window and hands it each event of a
-//! pop-up's id, which say when the platform placed the pop-up, when it
-//! takes a frame, and when the system took it away, which dismisses the
-//! element as a press outside it does. A backend whose platform opens no
-//! pop-ups gets a `Popups` that does nothing, and its windows show every
-//! anchored element inside them.
-//!
-//! Each pop-up lives on the heap, at one address, because a renderer may
-//! keep a pointer to the scene it drew, as the testing renderer does.
+//! A pop-up draws its element's run of the window's scene with its own
+//! lists of placements, items and uploads, and no copy of the segments.
+//! Atlas texels reach a renderer only in the frame that adds them, so the
+//! first pop-up starts the window's atlas over, and each pop-up then takes
+//! a copy of each frame's uploads. Each pop-up stays at one address, since
+//! a renderer may keep a pointer to the scene it drew.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
