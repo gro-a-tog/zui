@@ -1,14 +1,10 @@
-//! Times a hover across 1,000 elements of a sheet with `:hover` rules on
-//! the testing backend, for the recipe of lane css-invalidate. Built with
-//! `-Doptimize=ReleaseFast`, the test moves the pointer onto each of 1,000
-//! items in turn, one round to warm up and then five, and writes one line
-//! of JSON for each round and sheet to `zig-out/css-invalidate-hover.jsonl`:
-//! the mean and the median time of a move and the frame after it. In any
-//! other mode it is skipped, since a debug build times nothing a user runs.
-//!
-//! The sheets are those of `.audit/probes/css-invalidate/look.css` and
-//! `layout.css`, which the probe's page for Electron and WebKitGTK reads,
-//! and the tree is the page's: 40 rows of 25 items.
+//! Times a hover across 1,000 elements of a sheet with `:hover` rules on the
+//! testing backend. In the fast mode the test moves the pointer onto each
+//! item in turn, one round to warm up and then five, and writes one line of
+//! JSON for each round and sheet to `zig-out/css-invalidate-hover.jsonl`: the
+//! mean and median time of a move and its frame. Other modes skip it. The
+//! sheets and the tree of 40 rows of 25 items match a browser page that times
+//! the same hover in Electron and WebKitGTK.
 
 const std = @import("std");
 const builtin = @import("builtin");

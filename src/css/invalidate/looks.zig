@@ -1,28 +1,12 @@
-//! The looks that a sheet's user action rules give an element, so that a
-//! change of hover, press or focus rewrites its record and restyles
-//! nothing, as `zui.looks` does for the looks a body declares.
-//!
-//! An element's rules may hold some that apply only while it is hovered or
-//! focused, such as `.button:hover`, as `Index.Entry.requires` says. When
-//! each of those sets only what a look can rewrite, which is a
-//! background, a border's color, the color of a shadow the element has, a
-//! gradient in place of one it has, and the color of the texts its own
-//! view declares inside it, and the looks of the states put over each
-//! other as `zui.looks.resolve` puts them give what the cascade gives in
-//! every combination of the states, the element keeps the style it has at
-//! rest in its columns and the looks in its target. A change of state then
-//! rewrites its record, with no restyle, no layout and no paint.
-//!
-//! Any other element's columns follow its state: `follows` names the
-//! states its rules read, and a change of one restyles it, with no body.
-//! So do the columns of an element whose rules read `:active`,
-//! `:focus-visible` or `:focus-within`, which no look stands for: a look's
-//! press is the pressed element's alone, where `:active` matches every
-//! element around it too.
-//!
-//! Modelled on `zui.looks.resolve`, which puts optional overrides over what
-//! an element declared with `orelse`, as `resolveTargetQuery` in
-//! std/zig/system.zig puts a `Target.Query` over the native target.
+//! The looks a sheet's user action rules give an element, so that a change of
+//! hover, press or focus rewrites its record and restyles nothing. That holds
+//! when each rule that needs a state sets only what a look can rewrite (a
+//! background, a border color, a shadow color, a gradient, the color of the
+//! view's own texts), and the looks stacked as `zui.looks.resolve` stacks
+//! them give what the cascade gives in every combination of states. Otherwise
+//! `follows` names the states that restyle the element, with no body.
+//! `:active`, `:focus-visible` and `:focus-within` always restyle, since
+//! `:active` matches every ancestor and a look's press does not.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -1,41 +1,12 @@
-//! Invalidation sets: for each thing an element can change that a selector
-//! of a sheet reads, which elements the change can make a rule match or
-//! stop matching, as Blink's `RuleInvalidationData` builds them
-//! (`blink/core/css/invalidation/rule_invalidation_data.h`) and
-//! `blink/core/css/style-invalidation.md` applies them.
-//!
-//! A feature is a class, an id, an attribute's name, a tag, a declared
-//! state, a user action pseudo-class, or `universal`, which stands for
-//! every compound with no id, class, attribute or tag, so that a change of
-//! where an element stands reaches the rules such compounds hold. Its set
-//! says where a change of it on an element reaches: the element itself,
-//! its descendants, its siblings, the descendants of its siblings, or
-//! anywhere, for a feature inside `:has()`, whose change reaches up the
-//! tree. Each reach past the element names the subjects it can restyle by
-//! a key of theirs, an id before a class before an attribute's name before
-//! a tag, as an invalidation set names them, or `is_all` for a subject with
-//! none.
-//!
-//! Where a compound stands in its selector gives its reach: a compound
-//! that a descendant or a child combinator puts left of the subject
-//! reaches descendants, one that a sibling combinator puts there reaches
-//! siblings, and so on, composed, as WebKit's `MatchElement` relations
-//! compose (`Source/WebCore/style/RuleFeature.h`). The arguments of
-//! `:is()`, `:where()` and `:not()` reach as the compound that holds them,
-//! those of `:nth-child(of S)` its siblings too, since they count, and a
-//! nested rule's `&` reaches as the rule around it.
-//!
-//! The user action pseudo-classes of an entry's subject compound, which
-//! `Index.Entry.requires` names, have no set of their own: the cascade
-//! decides them and a change of them matches nothing again. What has a set
-//! is every other place they stand, such as `.card:hover .title`, and
-//! `anchors` names the elements whose user actions any rule reads, which
-//! the window must be able to find under the pointer.
-//!
-//! Modelled on `match.Index` and std/zig/Ast.zig: lists that index each
-//! other, built by `init` and freed by `deinit`, with the keys of every
-//! reach in one list, each reach's in one run, as std/zig/Ast.zig keeps
-//! `extra_data`.
+//! Invalidation sets, as Blink's `RuleInvalidationData` builds them: for each
+//! feature a selector reads (a class, an id, an attribute's name, a tag, a
+//! state, or `universal` for a compound with none of those), where a change of
+//! it on an element can make a rule match or stop matching. A change reaches
+//! the element, its descendants, its siblings, their descendants, or anywhere
+//! for a feature inside `:has()`, and names the subjects it can restyle by
+//! key, or `is_all`. Reaches compose as WebKit's `MatchElement` relations do.
+//! A user action pseudo-class of an entry's subject compound has no set,
+//! since the cascade decides it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -595,10 +566,7 @@ const Counts = struct {
     changed: u64 = 0,
 };
 
-/// Puts in `out` the rules of `element` that matching every view of the
-/// window from nothing finds, sorted, which `fresh` holds. The tests of
-/// `Matched` hold those to what checking every rule against every element
-/// finds.
+/// Puts in `out` the rules of `element` that `fresh` holds, sorted.
 fn freshRules(gpa: Allocator, fresh: *const Matched, element: tree.Element, out: *std.ArrayList(u32)) !void {
     out.clearRetainingCapacity();
     try out.appendSlice(gpa, fresh.rulesOf(element));
@@ -672,8 +640,8 @@ fn runClassChanges(gpa: Allocator, plan: *random.Plan, source: [:0]const u8, see
         starts[count] = @intCast(before.items.len);
         const at = elements.items[e];
 
-        // The element swaps its first class, or takes one, for another, as
-        // the probe draws them: a few classes come up far more often.
+        // The element swaps its first class, or takes one, for another. A few
+        // classes come up far more often than the rest.
         const u = pick.float(f32);
         const class: u16 = @intFromFloat(@as(f32, random.class_count) * u * u);
         const old: ?u16 = if (element.class_len != 0) element.classes[0] else null;

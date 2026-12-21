@@ -1,8 +1,7 @@
-//! What a frame does when the pointer and the keyboard change what a
-//! sheet's rules match, read from the window's frame counters: a rule that
-//! only colors rewrites records, one that changes a box restyles and lays
-//! out with no body, and a rule on an element around the one the pointer
-//! or the focus is on restyles that element alone.
+//! Tests of what a frame does when the pointer and the keyboard change what a
+//! sheet's rules match: a rule that only colors rewrites records, one that
+//! changes a box restyles and lays out with no body, and a rule on an ancestor
+//! of the hovered or focused element restyles that ancestor alone.
 
 const std = @import("std");
 const testing = std.testing;
@@ -59,7 +58,6 @@ test "hover over a rule that changes only a color rewrites records with no body,
     try testing.expectEqual(0, window.core.styles.?.stats.alone);
     try testing.expectEqual(1, try colorCount(&window, .rgb(0x404040)));
 
-    // To the next button, and off the bar: each rewrites records alone.
     try moveTo(&window, 70, 20);
     try testing.expectEqual(2, window.core.stats.records_patched);
     try testing.expectEqual(0, window.core.stats.segments_painted);
@@ -154,7 +152,6 @@ test "a :focus-within rule restyles the ancestors it names, and runs no body" {
     try testing.expectEqual(8, window.core.views.items(.tape)[0].nodes.items(.layout)[0].padding.top);
     try testing.expectEqual(8, window.core.views.items(.tape)[0].nodes.items(.rect)[1].x);
 
-    // A click on nothing takes the focus away.
     try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 700, .y = 500 }, .button = .left, .pressed = true } });
     try window.frame();
     try testing.expectEqual(0, window.core.views.items(.tape)[0].nodes.items(.layout)[0].padding.top);
@@ -208,7 +205,6 @@ test "hover on an element restyles what a rule reaches from it in a view whose b
     try testing.expectEqual(5, window.core.views.items(.tape)[first].nodes.items(.layout)[0].padding.top);
     try testing.expectEqual(0, window.core.views.items(.tape)[second].nodes.items(.layout)[0].padding.top);
 
-    // To the second card: the first title goes back, and the second grows.
     try moveTo(&window, 150, 30);
     try testing.expectEqual(0, window.core.views.items(.tape)[first].nodes.items(.layout)[0].padding.top);
     try testing.expectEqual(5, window.core.views.items(.tape)[second].nodes.items(.layout)[0].padding.top);
