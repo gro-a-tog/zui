@@ -1,49 +1,10 @@
-//! The keyboard's focus, and how keys and text reach a view.
-//!
-//! A window has at most one focused element. A press of the pointer's left
-//! button focuses the innermost focusable element under the pointer, or
-//! clears the focus when there is none. The actions `focus_next` and
-//! `focus_prev` move it through the focusable elements in the order their
-//! tab indices give, as HTML's `tabindex` orders them, and in declaration
-//! order where those are equal, which is paint order: a view's elements
-//! stand at its slot among its parent's. The focus is kept by key, as the
-//! pointer keeps what it is over, and it is cleared when its element is no
-//! longer declared or no longer takes it.
-//!
-//! An element that a body made a tab group with `Ui.tabGroup`, and an open
-//! anchored element, keep the focus that is inside them: `focus_next` and `focus_prev` go through
-//! their focusable elements alone and wrap at their ends. An anchored
-//! element declared with `autofocus` gives its first focusable element the
-//! focus when it opens, through `firstInside`, and src/overlay/Layer.zig
-//! gives the focus back to where it was when it closes. The action
-//! `dismiss` dismisses the innermost open one around the focus.
-//!
-//! While a modal dialog shows, the focus stays inside it, as it stays
-//! inside a modal dialog of HTML: `focus_next` and `focus_prev` go through
-//! its elements alone, a press where nothing inside it takes the focus
-//! leaves the focus where it is, and a body's `Ui.focus` or `Ui.blur` does
-//! nothing. src/dialog.zig declares the dialog.
-//!
-//! A body moves the focus with `Ui.focus` and `Ui.blur` in an event pass,
-//! which leave a `Request` that `settle` carries out once the pass ends. A
-//! body that asked `Ui.wasFocused` or `Ui.wasBlurred` hears of each move
-//! onto or off an element of its view, in an event pass that `settle` runs,
-//! and a body that asked nothing runs no more for a move than it did
-//! before. A move that no event brought, as when a frame forgets a focused
-//! element or an anchored element gives the focus back, is heard before
-//! the next frame renders.
-//!
-//! A key press goes through the window's keymap in Keyboard.zig, which
-//! moves the focus with `move` for `focus_next` and `focus_prev`. Committed
-//! text runs an event pass for the focused element alone. Pastes and what
-//! an input method sends take the same way, through TextInput.zig. A key
-//! release reaches the focused element alone too, and only when its view's
-//! body asked `Ui.wasKeyReleased`.
-//!
-//! Finding the next element walks every tape in declaration order and keeps
-//! what it has seen, as std/mem.zig's `TokenIterator` walks its buffer. A
-//! request and a move not yet heard of are each one optional value on the
-//! window, as std/process/Child.zig keeps the `term` of a child that ended.
+//! The keyboard's focus, and how keys and text reach a view. A window has at
+//! most one focused element, kept by key. A left press focuses the innermost
+//! focusable element under the pointer, and `focus_next` and `focus_prev`
+//! move through the focusable elements in `tabindex` order, then declaration
+//! order. A tab group, an open anchored element and a modal dialog keep the
+//! focus inside them. A body moves the focus with `Ui.focus` and `Ui.blur`,
+//! which `settle` carries out once the event pass ends.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -111,8 +72,7 @@ pub noinline fn set(core: *Core, to: ?Ref) void {
 /// to hear of each move of the focus since they last heard, until neither
 /// is left or `max_rounds` have run. Called where no body runs: after an
 /// event pass, after the events that move the focus, and before a frame
-/// renders. Out of line, so that a frame that moved no focus pays one test
-/// for it where it calls this.
+/// renders. Out of line, so that a frame that moved no focus pays one test.
 pub noinline fn settle(core: *Core) Allocator.Error!void {
     for (0..max_rounds) |_| {
         if (core.focus_request != null) takeRequest(core);
@@ -124,10 +84,11 @@ pub noinline fn settle(core: *Core) Allocator.Error!void {
     core.focus_change = null;
 }
 
-/// Carries out the request a body left, if any. An element that its view
-/// did not declare when it last rendered takes the focus, which
-/// `afterPaint` takes back if the next render leaves the element out, so
-/// that a body can focus an element it declares for the first time. Out of line for the reason `settle` is.
+/// Carries out the request a body left, if any. An element that its view did
+/// not declare when it last rendered takes the focus, so that a body can
+/// focus an element it declares for the first time, and `afterPaint` takes
+/// it back if the next render leaves the element out. Out of line for the
+/// reason `settle` is.
 noinline fn takeRequest(core: *Core) void {
     const request = core.focus_request orelse return;
     core.focus_request = null;
@@ -261,11 +222,10 @@ pub fn firstInside(core: *const Core, index: u32, node: u32) ?Ref {
 }
 
 /// Scrolls each scroll container around the element at `at`, from the
-/// innermost out, the least distance that shows the element whole, as far
-/// as each container can move. A container whose sheet gives it
-/// `scroll-behavior: smooth` glides there. A virtual list that moves this way past the
-/// rows it declared runs its view, which declares the rows around the
-/// element.
+/// innermost out, the least distance that shows the element whole. A
+/// container with `scroll-behavior: smooth` glides there. A virtual list
+/// moved past the rows it declared runs its view, which declares the rows
+/// around the element.
 fn reveal(core: *Core, at: hit.Hit) void {
     var index = at.view;
     var node = core.views.items(.tape)[index].targets.items[at.target].node;
@@ -314,8 +274,8 @@ const Walk = struct {
     current: ?Tape.Key,
     /// Where the focused element stands, once a walk has found it.
     place: ?u64 = null,
-    /// Takes the elements in declaration order, whatever their tab index,
-    /// as an anchored element's `autofocus` does.
+    /// Takes the elements in declaration order, whatever their tab index, for
+    /// an anchored element's `autofocus`.
     by_declaration: bool = false,
     /// How many focusable elements the walk has met.
     seen: u32 = 0,
@@ -432,9 +392,8 @@ pub fn pointerPressed(core: *Core) Allocator.Error!void {
 
 /// A key went up. The release reaches the focused element, in an event pass
 /// where `Ui.wasKeyReleased` reports it, when the body of its view asked to
-/// hear of one. No binding takes a release. Out of line, as the other
-/// handlers of rare events here are, so that `Window.dispatch` stays small
-/// where it is inlined.
+/// hear of one. No binding takes a release. Out of line, so that
+/// `Window.dispatch` stays small where it is inlined.
 pub noinline fn keyUp(core: *Core, keystroke: input.Keystroke) Allocator.Error!void {
     setModifiers(core, keystroke.mods);
     const ref = core.focused orelse return;
@@ -607,7 +566,6 @@ test "focus_next walks the focusable elements in declaration order, through a ch
         try bench.key("shift+tab");
         try testing.expectEqual(expected, try bench.ringed());
     }
-    // Moving the focus ran no body.
     try testing.expectEqual([2]u32{ 1, 1 }, .{ bench.log.runs['f'], bench.log.runs['p'] });
 }
 
@@ -626,7 +584,6 @@ test "a focus look rewrites one record and runs no body and no layout" {
     try bench.key("tab");
     try bench.window.frame();
     try testing.expectEqual(Core.FrameStats{ .records_patched = 1 }, bench.window.core.stats);
-    // From a to b: one record goes back to rest, and one gets the ring.
     try bench.key("tab");
     try bench.window.frame();
     try testing.expectEqual(Core.FrameStats{ .records_patched = 2 }, bench.window.core.stats);
@@ -640,7 +597,6 @@ test "a press on a focusable element focuses it, and a press on nothing focusabl
     try bench.click(10, 50);
     try testing.expectEqual(2, try bench.ringed());
     try testing.expectEqual(1, bench.log.clicks['c']);
-    // From c, the next one is d.
     try bench.key("tab");
     try testing.expectEqual(3, try bench.ringed());
 
@@ -655,14 +611,11 @@ test "a key bound in the keymap reaches the bodies on the way to the focused vie
     try bench.init();
     defer bench.window.deinit();
 
-    // Nothing is focused, so the binding in the panel's context does not
-    // apply, and the one for everywhere reaches the root alone.
     try bench.key("ctrl+d");
     try bench.key("ctrl+s");
     try testing.expectEqual([3]u32{ 1, 0, 0 }, .{ bench.log.actions['f'], bench.log.actions['F'], bench.log.actions['p'] });
     try testing.expectEqual(1, bench.log.runs['p']);
 
-    // With b focused, the panel's context is on the focus path.
     try bench.window.frame();
     try bench.key("tab");
     try bench.key("tab");
@@ -671,7 +624,6 @@ test "a key bound in the keymap reaches the bodies on the way to the focused vie
     try bench.window.frame();
     try testing.expectEqual(2, bench.window.core.stats.event_views);
 
-    // With a focused, it is not.
     try bench.key("shift+tab");
     try bench.key("ctrl+d");
     try testing.expectEqual(1, bench.log.actions['p']);
@@ -695,15 +647,12 @@ test "the text a key types reaches no element when a binding took the key" {
     defer bench.window.deinit();
     const window = &bench.window;
 
-    // Space activates the focused field, and the platform then reports the
-    // space it typed.
     try bench.key("tab");
     try bench.key("space");
     try window.dispatch(.{ .text = .init(" ") });
     try testing.expectEqual(1, bench.log.clicks['a']);
     try testing.expectEqual(0, bench.log.text_len);
 
-    // Tab typed nothing here, so the text after the next key is that key's.
     try bench.key("tab");
     try bench.key("x");
     try window.dispatch(.{ .text = .init("x") });
@@ -729,7 +678,6 @@ test "a key no binding takes, and committed text, reach the focused element alon
     try testing.expectEqual(input.Key.char('x'), bench.log.keys['b']);
     try testing.expectEqual(null, bench.log.keys['a']);
     try testing.expectEqualStrings("né!", bench.log.text[0..bench.log.text_len]);
-    // A release and a key that is not pressed reach nothing.
     try window.dispatch(.{ .key = .{ .keystroke = .{ .key = .char('y') }, .pressed = false, .repeat = false } });
     try testing.expectEqual(input.Key.char('x'), bench.log.keys['b']);
 }
@@ -772,7 +720,6 @@ test "a body that asks whether an element is focused runs again when it gains or
     try window.frame();
     try testing.expectEqual(2, log.runs['q']);
     try testing.expect(log.focused);
-    // Tab wraps to the same element, which changes nothing.
     try window.dispatch(.{ .key = .{ .keystroke = .{ .key = .tab }, .pressed = true, .repeat = true } });
     try testing.expect(!window.needsFrame());
     try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 300, .y = 300 }, .button = .left, .pressed = true } });
@@ -868,7 +815,6 @@ test "a body moves the focus to an element from code where a click answered, and
     try page.click(.{ .id = .named("to_field") });
     try testing.expect(try page.isFocused(field_target));
     try testing.expectEqual(1, try ringed(page));
-    // A request for an element that takes no focus leaves it where it is.
     try page.key("ctrl+p");
     try testing.expect(try page.isFocused(field_target));
     try page.key("ctrl+b");
@@ -938,7 +884,6 @@ test "a body that asks wasFocused or wasBlurred hears each move onto or off its 
     try page.key("tab");
     try testing.expectEqual([2]u32{ 1, 0 }, .{ heard.focused['l'], heard.blurred['l'] });
     try testing.expectEqual(1, heard.event_runs['l']);
-    // From l to m, inside one view, is one event pass.
     try page.key("tab");
     try testing.expectEqual([3]u32{ 1, 1, 0 }, .{ heard.blurred['l'], heard.focused['m'], heard.blurred['m'] });
     try testing.expectEqual(2, heard.event_runs['l']);
@@ -946,14 +891,12 @@ test "a body that asks wasFocused or wasBlurred hears each move onto or off its 
     try testing.expectEqual(1, heard.blurred['m']);
     try page.key("tab");
     try testing.expectEqual(2, heard.focused['l']);
-    // A press on nothing that takes the focus takes it from l.
     try page.click(.{ .id = .named("empty") });
     try testing.expectEqual(2, heard.blurred['l']);
     try testing.expectEqual(5, heard.event_runs['l']);
     try page.key("ctrl+x");
     try testing.expectEqual(5, heard.event_runs['l']);
 
-    // The quiet view rendered once, and ran for no move of the focus.
     try testing.expectEqual(1, heard.runs['q']);
     try testing.expectEqual(0, heard.event_runs['q']);
 }
@@ -1001,7 +944,6 @@ test "a body that asks isWindowFocused runs again when the window loses or takes
     try page.setWindowFocused(false);
     try testing.expectEqual(false, heard.is_window_focused);
     try testing.expectEqual(2, heard.runs['w']);
-    // The same news again changes nothing.
     try page.setWindowFocused(false);
     try testing.expectEqual(0, page.lastFrame().frames);
     try page.setWindowFocused(true);
@@ -1064,7 +1006,6 @@ test "focus_next follows the tab indices, passes over one below zero, and a tab 
     try page.key("shift+tab");
     try testing.expectEqual('g', try focusedField(page));
 
-    // From outside the group the keys go on past it.
     try page.click(.{ .id = .named("h") });
     try page.key("tab");
     try testing.expectEqual('d', try focusedField(page));
@@ -1073,8 +1014,6 @@ test "focus_next follows the tab indices, passes over one below zero, and a tab 
     try page.key("shift+tab");
     try testing.expectEqual('g', try focusedField(page));
 
-    // An element the keys pass over takes the focus from a press, and the
-    // keys go on from where it is declared.
     try page.click(.{ .id = .named("c") });
     try testing.expectEqual('c', try focusedField(page));
     try page.key("tab");
@@ -1116,8 +1055,6 @@ test "a key's release reaches the focused element of a body that asked, and runs
     defer harness.deinit();
     const page = try harness.openWindow(Releases, .{ .heard = &heard }, .{});
 
-    // The release of the Tab that moved the focus reaches the element it
-    // moved to, as a browser sends its keyup.
     try page.key("tab");
     try testing.expectEqual(input.Keystroke{ .key = .tab }, heard.released['r']);
     heard.released['r'] = null;
@@ -1134,7 +1071,6 @@ test "a key's release reaches the focused element of a body that asked, and runs
     try testing.expectEqual(1, heard.x_releases);
     try page.setModifiers(.{});
 
-    // On the quiet view's field, a press runs its body and a release not.
     try page.key("tab");
     try page.keyDown("x");
     try testing.expectEqual(1, heard.event_runs['q']);
@@ -1185,7 +1121,6 @@ test "a body that asks which modifiers are held runs again when they change, and
     try testing.expectEqual(0, page.lastFrame().frames);
     try page.setModifiers(.{});
     try testing.expectEqual(3, heard.runs['m']);
-    // A key with a modifier holds it from its press to its release.
     try page.key("alt+z");
     try testing.expectEqual(input.Mods{}, heard.mods);
     try testing.expectEqual(4, heard.runs['m']);
@@ -1240,7 +1175,6 @@ test "focusing a sticky element that its inset holds in view scrolls nothing" {
     const scrolled = try page.scrollOffset(.{ .id = .named("list") });
     try page.focus(.{ .id = .named("head") });
     try testing.expectEqual(scrolled, try page.scrollOffset(.{ .id = .named("list") }));
-    // A row above the scrollport still scrolls into view.
     try page.focus(.{ .id = .index(0) });
     try testing.expect((try page.scrollOffset(.{ .id = .named("list") })).y < scrolled.y);
 }

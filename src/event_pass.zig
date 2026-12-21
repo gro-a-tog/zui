@@ -1,17 +1,9 @@
-//! The event pass: how an event reaches the code that reacts to it.
-//!
-//! A view's body declares its elements and handles their input in the same
-//! code. So an event runs the bodies on the path from the root view to the
-//! view the event is for, with the `Ui` in event mode. Their declarations go
-//! to scratch tapes, the views beside the path do not run, and a query such
-//! as `Ui.wasClicked` answers for the element the event names. The path is
-//! then marked, so that the next frame runs the same bodies to render and
-//! shows whatever they changed. A body that changed nothing declares what it
-//! declared before, and that frame then lays out, paints and draws nothing
-//! for its view, as `allowKeep` in Window.zig says.
-//!
-//! A `Delivery` says what happened in one tagged union with a payload for
-//! each case, as `Term` in std/process/Child.zig says how a child ended.
+//! The event pass: how an event reaches the code that reacts to it. A view's
+//! body declares its elements and handles their input in the same code, so an
+//! event runs, in event mode, the bodies on the path from the root view to the
+//! view the event is for. Their declarations go to scratch tapes, and a query
+//! such as `Ui.wasClicked` answers for the element the event names. The path
+//! is then marked to render on the next frame.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -56,21 +48,19 @@ pub const Delivery = union(enum) {
     wake: ?u32,
     /// A timer that a view declared came due.
     timer: timer.Fired,
-    /// A keystroke, for the views whose bodies watch every keystroke, as
-    /// Keyboard.zig shows them.
+    /// A keystroke, for the views whose bodies watch every keystroke.
     keystroke: input.Watched,
     /// A transition or an animation of an element started, ended or was
     /// cancelled, for the view that asked to hear of it.
     motion: *const animation.Event,
 };
 
-/// Runs the bodies on the path from the root to view `target` in event
-/// mode, with `delivery` to answer their queries from, and marks the path
-/// to render. A body that fails leaves the path marked all the same: it may
-/// have changed state before it failed. Then moves the focus where a body
-/// asked it to, and runs the bodies that asked to hear of that, and then
-/// what the pass left to run: the answers to questions of src/dialog.zig,
-/// and the actions that bodies started with `Ui.dispatchAction`.
+/// Runs the bodies on the path from the root to view `target` in event mode,
+/// with `delivery` to answer their queries from, and marks the path to
+/// render, even when a body fails, since it may have changed state first.
+/// Then moves the focus where a body asked, runs the bodies that asked to
+/// hear of that, and runs the dialog answers and the actions of
+/// `Ui.dispatchAction` that the pass left.
 pub fn run(core: *Core, target: u32, delivery: Delivery) Allocator.Error!void {
     try runPath(core, target, delivery);
     try focus.settle(core);
@@ -220,14 +210,11 @@ test "a click on a counter's button raises its count by one, and the next frame 
     defer window.deinit();
     try window.frame();
 
-    // The button is 20 below the top, under the bar and the gap.
     try click(&window, 20, 30);
     try testing.expectEqual(2, log.runs['c']);
     try testing.expect(window.needsFrame());
     try window.frame();
     try testing.expectEqual(3, log.runs['c']);
-    // The button's hover look is written when the pointer comes, and again
-    // after the paint that left it at rest.
     try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .elements_laid_out = 3, .segments_painted = 1, .placements = 1, .records_patched = 2, .event_passes = 1, .event_views = 1 }, window.core.stats);
     {
         const records = try window.renderer.records(gpa);
@@ -235,8 +222,6 @@ test "a click on a counter's button raises its count by one, and the next frame 
         try testing.expectEqual(10, records[0].rect.w);
     }
 
-    // A body runs twice for a click, and the count goes up once: a query is
-    // false whenever the body runs to render.
     try click(&window, 20, 30);
     try click(&window, 20, 30);
     try window.frame();
@@ -245,7 +230,6 @@ test "a click on a counter's button raises its count by one, and the next frame 
     defer gpa.free(records);
     try testing.expectEqual(30, records[0].rect.w);
 
-    // A click beside the button reaches no body.
     try window.dispatch(.{ .pointer_move = .{ .x = 60, .y = 30 } });
     try window.frame();
     try click(&window, 60, 30);
@@ -293,15 +277,11 @@ test "a click in a child view runs only the bodies on the path to it" {
     try testing.expectEqual([3]u32{ 2, 1, 2 }, .{ log.runs['r'], log.runs['a'], log.runs['b'] });
     try testing.expectEqual(1, log.clicks['b']);
     try window.frame();
-    // The root runs to mount the row again, and the first row's props are
-    // as they were, so it does not.
     try testing.expectEqual([3]u32{ 3, 1, 3 }, .{ log.runs['r'], log.runs['a'], log.runs['b'] });
-    // The root paints nothing, so only the rows are placed.
     try testing.expectEqual(FrameStats{ .views_rendered = 2, .layouts = 2, .elements_laid_out = 6, .segments_painted = 2, .placements = 2, .records_patched = 2, .event_passes = 1, .event_views = 2 }, window.core.stats);
 
     const records = try window.renderer.records(gpa);
     defer gpa.free(records);
-    // Each row paints its button and its bar.
     try testing.expectEqual(0, records[1].rect.w);
     try testing.expectEqual(10, records[3].rect.w);
     try testing.expectEqual(0, log.clicks['a']);
@@ -315,7 +295,6 @@ test "a press on one element and a release on another click nothing" {
 
     try press(&window, 20, 10, true);
     try press(&window, 20, 30, false);
-    // Off the button it went down on, and back: that release is a click.
     try press(&window, 20, 10, true);
     try window.dispatch(.{ .pointer_move = .{ .x = 80, .y = 10 } });
     try press(&window, 80, 10, false);
@@ -394,7 +373,6 @@ test "a body that asks whether an element is hovered or pressed runs again when 
     try testing.expect(log.hovered);
     try testing.expect(!log.pressed);
 
-    // A move inside the spot changes neither answer.
     try window.dispatch(.{ .pointer_move = .{ .x = 20, .y = 10 } });
     try testing.expect(!window.needsFrame());
 
@@ -403,7 +381,6 @@ test "a body that asks whether an element is hovered or pressed runs again when 
     try testing.expectEqual(3, log.runs['w']);
     try testing.expect(log.pressed);
 
-    // The answers hold in the event pass of the click.
     try press(&window, 20, 10, false);
     try testing.expect(log.hovered_in_event);
     try window.frame();
@@ -456,12 +433,10 @@ test "a click on a clickable slot reaches the body that mounts it, and not the v
     defer window.deinit();
     try window.frame();
 
-    // Each slot is 30 tall: the second one's padding is at y = 31.
     try click(&window, 80, 31);
     try window.frame();
     try testing.expectEqual('y', log.clicks['s']);
     try testing.expectEqual(1, log.runs['y']);
-    // On the button inside the slot, the button takes the click.
     try click(&window, 20, 40);
     try testing.expectEqual(1, log.clicks['y']);
 }
@@ -522,13 +497,11 @@ test "a scroll goes to the innermost scrollable element under the pointer, which
     try testing.expectEqual([2]f32{ 3, 0 }, deltas);
     try scrollAt(&window, 80, 60, -2);
     try testing.expectEqual([2]f32{ 3, -2 }, deltas);
-    // The button over the list does not ask for scrolling.
     try scrollAt(&window, 10, 60, 5);
     try testing.expectEqual([2]f32{ 3, 3 }, deltas);
     try window.frame();
     try testing.expectEqual(3, window.core.stats.event_passes);
 
-    // Outside the window nothing scrolls.
     try scrollAt(&window, 10, 200, 7);
     try testing.expectEqual([2]f32{ 3, 3 }, deltas);
 }
@@ -574,7 +547,6 @@ test "a wake that a worker posts runs its view in an event pass, and the next fr
     defer window.deinit();
     try window.frame();
 
-    // What a worker does with the handle the view gave it.
     const child = window.core.by_key.get(Tape.hashKey(Tape.hashKey(Core.root_key, .none, 0), .named("a"), 0)).?;
     const invalidator: input.Invalidator = .{ .wake = &inbox.wake, .token = @fromBackingInt(@backingInt(window.core.views.items(.key)[child])) };
     try testing.expectEqual(@backingInt(invalidator.token) & 0xff, log.clicks['s']);
@@ -588,13 +560,11 @@ test "a wake that a worker posts runs its view in an event pass, and the next fr
     try window.frame();
     try testing.expectEqual([2]u32{ 3, 3 }, .{ log.runs['r'], log.runs['s'] });
 
-    // A queue that overflowed wakes every view.
     try window.wake(.everything);
     try testing.expectEqual([2]u32{ 2, 1 }, .{ log.clicks['w'], log.clicks['W'] });
     try window.frame();
     try testing.expectEqual(2, window.core.stats.views_rendered);
 
-    // A wake for a view that is gone does nothing.
     const gone: input.Wake.Token = @fromBackingInt(12345);
     try window.wake(.{ .tokens = &.{gone} });
     try testing.expect(!window.needsFrame());
@@ -632,15 +602,12 @@ test "a wake whose body declares what it declared before draws no frame, and one
     try window.frame();
     try testing.expectEqual(1, window.renderer.draws);
 
-    // The post brings 7 where 0 showed.
     try postRoot(&window, &inbox);
     try window.frame();
     try testing.expectEqual(2, window.renderer.draws);
     try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .elements_laid_out = 2, .segments_painted = 1, .placements = 1, .event_passes = 1, .event_views = 1 }, window.core.stats);
     try testing.expectEqualStrings("7", window.core.tapeOf(Core.root).bytes.items);
 
-    // Nothing changed since: the body runs, declares what it declared, and
-    // the frame lays out, paints and draws nothing.
     try postRoot(&window, &inbox);
     try testing.expect(window.needsFrame());
     try window.frame();
@@ -649,8 +616,6 @@ test "a wake whose body declares what it declared before draws no frame, and one
     try testing.expectEqual(FrameStats{ .views_rendered = 1, .event_passes = 1, .event_views = 1 }, window.core.stats);
     try testing.expect(!window.needsFrame());
 
-    // The tape it kept is the one laid out and painted, and the next change
-    // draws in its place.
     source = 8;
     try postRoot(&window, &inbox);
     try window.frame();
@@ -687,14 +652,12 @@ test "a timer whose body changes nothing that shows draws no frame" {
     try window.frame();
     try testing.expectEqual(1, window.renderer.draws);
 
-    // The first count shows no bar more.
     try window.runTimers(Io.Timestamp.zero.addDuration(.fromMilliseconds(10)));
     try testing.expect(window.needsFrame());
     try window.frame();
     try testing.expectEqual(1, window.renderer.draws);
     try testing.expectEqual(FrameStats{ .views_rendered = 1, .event_passes = 1, .event_views = 1 }, window.core.stats);
 
-    // The second does.
     try window.runTimers(Io.Timestamp.zero.addDuration(.fromMilliseconds(20)));
     try window.frame();
     try testing.expectEqual(2, window.renderer.draws);
@@ -763,10 +726,7 @@ test "a change of one field of one element lays out, paints and draws, whatever 
     {
         const records = try postTwice(&window, &inbox);
         defer gpa.free(records);
-        // The event pass made the spare, so even the first post keeps the
-        // tape and draws nothing.
         try testing.expectEqual(1, window.renderer.draws);
-        // A bar, a glyph, the button and the swatch.
         try testing.expectEqual(4, records.len);
     }
 
@@ -796,8 +756,6 @@ test "a change of one field of one element lays out, paints and draws, whatever 
         break :blk records[3].rect;
     };
 
-    // The pointer on the button shows its hover look, and a new look shows
-    // in place of it.
     try window.dispatch(.{ .pointer_move = .{ .x = button_rect.x + 5, .y = button_rect.y + 5 } });
     try window.frame();
     values.hover = .rgb(0x222223);
@@ -836,6 +794,5 @@ test "a render that invalidate asks for, or that new props start, lays out as it
     try window.frame();
     try testing.expectEqual(2, window.renderer.draws);
     try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .elements_laid_out = 2, .segments_painted = 1, .placements = 1 }, window.core.stats);
-    // No view that no event pass reached has a spare tape.
     try testing.expectEqual(null, window.core.spares.items[Core.root].tape);
 }
