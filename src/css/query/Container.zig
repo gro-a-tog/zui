@@ -1,20 +1,9 @@
-//! What makes an element a query container: its `container-type` and its
+//! What makes an element a query container: `container-type` and
 //! `container-name`, which `container` sets both of (css-conditional-5
-//! §container-type, §container-name, §container-shorthand).
-//!
-//! `container-type: size` gives the element size containment and
-//! `inline-size` inline-size containment, so that a query can read its
-//! size along those axes (§size-container). Every element is a container
-//! for no size query at `normal`, and `@container name` alone, with no
-//! query, finds one by its name whatever its type.
-//!
-//! `contain` gives an element size containment without making it a query
-//! container (css-contain-3 §contain-property), and `containment` is what
-//! layout reads of both: the size containment of `contain` and that which
-//! `container-type` implies.
-//!
-//! Each `parse` function reads the tokens of one declaration's value, and
-//! returns null for a value that is not valid, as `values.zig` reads one.
+//! §container-type, §container-name, §container-shorthand). `contain` gives
+//! size containment without making a query container (css-contain-3
+//! §contain-property), and `containment` merges the two for layout.
+//! Each `parse` function returns null for an invalid value.
 
 const std = @import("std");
 const Node = @import("Node.zig");

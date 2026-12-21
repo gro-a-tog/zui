@@ -1,22 +1,12 @@
-//! The conditional group rules of a sheet read at run time. Each `@media`
-//! and `@container` rule is a gate, and a rule inside gates applies only
-//! while every gate around it is open (css-conditional-3 §processing).
-//! `@supports` is decided once, as the sheet is read, since what zui
-//! supports does not change while it runs, so it is no gate.
+//! The conditional group rules of a sheet, read at run time. Each `@media`
+//! and `@container` rule is a gate, and a rule applies only while every gate
+//! around it is open (css-conditional-3 §processing). `@supports` is decided
+//! as the sheet is read, so it is no gate.
 //!
-//! A media gate opens and shuts with the window, which `evaluateMedia`
-//! follows into a list of truths the window's styles keep. A container
-//! gate is open for one element and shut for another, by the size of the
-//! query container each finds, so `isOpen` evaluates it for the element.
-//!
-//! Each gate carries a chain, one bit for it and one for each gate around
-//! it, the bit of a gate being its index modulo 64. A set of gates that
-//! changed reaches a rule when the chain of the rule's gate shares a bit
-//! with it, which can name a rule that did not change and never misses one
-//! that did.
-//!
-//! Modelled on std/zig/Ast.zig: lists that index each other, built once
-//! by `Builder` and freed by `deinit`.
+//! A gate's chain holds its bit (its index modulo 64) and those of the gates
+//! around it. A changed set of gates reaches a rule whose chain shares a bit
+//! with it, which can name an unchanged rule but never misses a changed one.
+//! The lists index each other, as in std/zig/Ast.zig.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -29,10 +19,8 @@ const Gates = @This();
 /// The nodes of every gate's condition.
 nodes: []const Node = &.{},
 gates: []const Gate = &.{},
-/// For each rule of the sheet, the innermost gate its declarations sit
-/// behind, or `none`: the one around it, or for a `@media` or `@container`
-/// rule nested in a style rule, which applies the declarations directly
-/// inside it, its own.
+/// For each rule, the innermost gate around its declarations, or `none`. A
+/// `@media` or `@container` rule nested in a style rule is its own gate.
 of_rule: []const u32 = &.{},
 has_media: bool = false,
 has_container: bool = false,
@@ -133,8 +121,7 @@ pub const Builder = struct {
         return index;
     }
 
-    /// Parses a condition into `nodes`: once to count its nodes, and once
-    /// to write them, as `Sheet.parse` counts before it writes.
+    /// Parses a condition into `nodes`, counting its nodes before writing them.
     fn parseInto(b: *Builder, sheet: *const Sheet, prelude: Sheet.Range, comptime parseFn: fn (*const Sheet, Sheet.Range, *parse.Buffer) u32) Allocator.Error!u32 {
         const start: u32 = @intCast(b.nodes.items.len);
         var counter: parse.Buffer = .{ .items = b.nodes.items, .len = start };

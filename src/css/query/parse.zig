@@ -6,25 +6,16 @@
 //!   of §mq-min-max. A query that does not parse is `not all`, and the
 //!   others of its list stand (§error-handling).
 //! - `container`: the `<container-condition>#` of css-conditional-5
-//!   §container-rule, each a name, a query, or both: of size features,
-//!   `style()` queries of custom properties (§style-container), and
-//!   `scroll-state()` queries (§scroll-state-container).
-//! - `supports`: a `<supports-condition>` of css-conditional-3
-//!   §at-supports, with `selector()` of css-conditional-4 and `font-tech()`
-//!   and `font-format()` of css-conditional-5. A `decider` says whether zui
-//!   supports each declaration and selector, once, as the sheet is read.
+//!   §container-rule: size features, `style()` queries (§style-container)
+//!   and `scroll-state()` queries (§scroll-state-container).
+//! - `supports`: a `<supports-condition>` of css-conditional-3 §at-supports,
+//!   with `selector()` of css-conditional-4 and `font-tech()` and
+//!   `font-format()` of css-conditional-5, decided once by a `decider`.
 //!
-//! What is inside parentheses and reads as none of a condition, a feature
-//! or a declaration is a `<general-enclosed>`, whose truth is unknown in a
-//! media or container query and false in `@supports`.
-//!
-//! Modelled on std/zig/Parse.zig, a recursive descent over a list of tokens
-//! that appends nodes to a list. It departs from it in one place: a
-//! parenthesis is first read as a condition or a feature, and read again as
-//! a `<general-enclosed>` when that fails, which the grammar asks for. The
-//! nodes go to a `selector.Buffer`, which counts what it cannot hold, so
-//! that a parse into no room says how much a second one needs, as
-//! `parser.zig` writes a sheet.
+//! Parentheses that read as no condition, feature or declaration are a
+//! `<general-enclosed>`: unknown in a query, false in `@supports`.
+//! A recursive descent as in std/zig/Parse.zig. A `selector.Buffer` counts
+//! the nodes it cannot hold, so a parse into no room sizes the second one.
 
 const std = @import("std");
 const Node = @import("Node.zig");

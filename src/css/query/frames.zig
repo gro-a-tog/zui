@@ -1,9 +1,7 @@
-//! What a frame does when the window changes what a sheet's conditions
-//! say, read from the window's frame counters and its layout: crossing a
-//! breakpoint restyles alone the elements behind the queries that changed
-//! and runs no body, a resize that crosses none restyles nothing, and a
-//! container's size, known after layout, restyles its descendants for the
-//! layout that follows.
+//! Tests of how a frame follows a sheet's conditions: crossing a breakpoint
+//! restyles only the elements behind the changed queries and runs no body,
+//! a resize that crosses none restyles nothing, and a container's size,
+//! known after layout, restyles its descendants for the layout that follows.
 
 const std = @import("std");
 const testing = std.testing;
@@ -82,14 +80,12 @@ test "crossing a breakpoint on resize restyles what the query reaches and runs n
     try resize(&window, 700, 300, 1);
     try testing.expectEqual(0, window.core.stats.views_rendered);
     try testing.expectEqual(4, runs);
-    // The list and its three cards, each alone, and nothing else.
     try testing.expectEqual(4, styles.stats.conditioned);
     try testing.expectEqual(4, styles.stats.alone);
     try testing.expectEqual(0, styles.stats.views);
     try testing.expect(window.core.stats.layouts >= 4);
     try testing.expectEqual(geometry.Rect{ .x = 124, .y = 0, .w = 120, .h = 20 }, slotRect(&window, 2));
 
-    // Within the wide range, nothing; and back across, the narrow layout.
     try resize(&window, 650, 300, 1);
     try testing.expectEqual(0, styles.stats.conditioned);
     try resize(&window, 599, 300, 1);
@@ -133,7 +129,6 @@ test "declarations directly inside a @media nested in a style rule apply from a 
 
     try resize(&window, 700, 300, 1);
     try testing.expectEqual(0, window.core.stats.views_rendered);
-    // The three cards, each alone.
     try testing.expectEqual(3, window.core.styles.?.stats.conditioned);
     try testing.expectEqual(geometry.Rect{ .x = 0, .y = 34, .w = 120, .h = 30 }, slotRect(&window, 2));
 
@@ -213,11 +208,8 @@ test "a layer first named inside @media moves in the layer order as the window c
     });
     defer window.deinit();
     try window.frame();
-    // `first`, then `late`, which wins.
     try testing.expectEqual(Color.rgb(0x00ff00), swatchColor(&window));
     try resize(&window, 700, 300, 1);
-    // `late`, named first now, then `first`, which wins over both of
-    // `late`'s rules.
     try testing.expectEqual(Color.rgb(0x0000ff), swatchColor(&window));
     try testing.expectEqual(0, window.core.stats.views_rendered);
     try testing.expectEqual(1, window.core.styles.?.stats.views);
@@ -262,8 +254,6 @@ test "a dark preference, less motion and a new scale restyle what their queries 
 }
 
 test "less transparency turns a see-through background solid with no body and the same layout" {
-    // A tint that the compositor's blur shows through, and its solid
-    // fallback, which takes the same space.
     var window: TestWindow = try .init(testing.allocator, testing.io, Swatch, .{}, .{
         .sheet =
         \\.swatch { width: 10px; height: 10px; background-color: rgb(250 250 249 / 52%) }
@@ -283,7 +273,6 @@ test "less transparency turns a see-through background solid with no body and th
     try testing.expectEqual(0, window.core.stats.views_rendered);
     try testing.expectEqual(rect, window.core.views.items(.tape)[0].nodes.items(.rect)[0]);
 
-    // The desktop's preferences leave the app's choice in place.
     window.setDesktopPreferences(.{});
     try window.frame();
     try testing.expectEqual(Color.rgb(0xeceef2), swatchColor(&window));
@@ -343,8 +332,7 @@ test "a container's size, known after its layout, styles its descendants before 
     try testing.expectEqual(40, innerItemRect(&window).w);
 
     try resize(&window, 600, 300, 1);
-    // 290 is past 250: the items in the panel's view and in the view it
-    // mounts take the wide style, with no body.
+    // The items in both views take the wide style without running a body.
     try testing.expectEqual(2, runs);
     try testing.expectEqual(0, window.core.stats.views_rendered);
     try testing.expectEqual(200, itemRect(&window, 2).w);
@@ -352,7 +340,6 @@ test "a container's size, known after its layout, styles its descendants before 
     try testing.expectEqual(200, innerItemRect(&window).w);
     try testing.expectEqual(3, window.core.styles.?.stats.requeried);
 
-    // A resize that leaves the query as it was restyles nothing.
     try resize(&window, 640, 300, 1);
     try testing.expectEqual(0, window.core.styles.?.stats.requeried);
     try testing.expectEqual(0, window.core.styles.?.stats.alone);
@@ -391,11 +378,9 @@ test "a query container and an element that declares contain are sized as if the
     try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 10, .h = 10 }, itemRect(&window, 1));
     try testing.expectEqual(10, itemRect(&window, 2).h);
 
-    // Taking it away sizes the panel by its content again.
     try window.setSheet(".panel { padding: 5px; flex-direction: column } .item { width: 40px; height: 10px }", null);
     try window.frame();
     try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 50, .h = 40 }, itemRect(&window, 1));
-    // The panel's body and its item's, once each.
     try testing.expectEqual(2, runs);
 }
 
@@ -471,10 +456,8 @@ test "a style() query reads the custom property its container computes, as it in
     try window.frame();
     // An item asks the panel, its nearest ancestor, and not itself.
     try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 30, .h = 10 }, itemRect(&window, 2));
-    // So does the item of the view the panel mounts, across the views.
     try testing.expectEqual(30, innerItemRect(&window).w);
 
-    // The page declares it, and the panel inherits it.
     try window.setSheet(sheet ++ "\n.page { --theme: dark; --dense: yes }", null);
     try window.frame();
     try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 30, .h = 4 }, itemRect(&window, 2));
@@ -519,7 +502,6 @@ test "a scroll-state() query follows a scroll container's offset, with no body, 
     try window.frame();
     try testing.expectEqual(0, window.core.stats.views_rendered);
     try testing.expectEqual(5, window.core.styles.?.stats.requeried);
-    // Both ways now, and the rows are taller.
     const moved = window.core.views.items(.tape)[0].nodes.items(.rect);
     try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 20, .h = 30 }, moved[1]);
 
@@ -575,7 +557,6 @@ test "scroll-state(stuck) holds for a sticky element its inset holds in, and fol
     try testing.expectEqual(20, window.core.views.items(.tape)[0].nodes.items(.rect)[label].w);
     try testing.expectEqual(10, window.core.views.items(.tape)[0].nodes.items(.rect)[label].h);
 
-    // Back where it lies, it is stuck nowhere.
     try testing.expect(window.core.scrollTo(0, 0, .{ .y = 0 }));
     try window.frame();
     try testing.expectEqual(15, window.core.views.items(.tape)[0].nodes.items(.rect)[label].w);
@@ -634,8 +615,6 @@ test "a warm frame allocates nothing while media and container queries style the
         window.invalidate();
         for (window.core.views.items(.dirty)[1..]) |*marks| marks.render = true;
         try window.frame();
-        // And a resize inside both ranges, which lays out and queries the
-        // panel again.
         try window.dispatch(.{ .resize = .{ .size = .{ .w = 600 + @as(f32, @floatFromInt(round % 2)), .h = 300 }, .scale = 1 } });
         try window.frame();
         if (round < 2) continue;
@@ -734,16 +713,13 @@ test "crossing a condition of a compiled class runs again the body that picked i
     try testing.expectEqual([4]u32{ 2, 2, 1, 1 }, runs);
     try testing.expectEqual(120, pickedRect(&window, 1).w);
 
-    // A resize that crosses neither runs nothing.
     try resizeBare(&window, 800);
     try testing.expectEqual(0, window.core.stats.views_rendered);
 
-    // Past 1000, the note's.
     try resizeBare(&window, 1100);
     try testing.expectEqual([4]u32{ 3, 2, 1, 2 }, runs);
     try testing.expectEqual(9, pickedRect(&window, 3).h);
 
-    // Back under both.
     try resizeBare(&window, 500);
     try testing.expectEqual(3, window.core.stats.views_rendered);
     try testing.expectEqual([4]u32{ 4, 3, 1, 3 }, runs);
