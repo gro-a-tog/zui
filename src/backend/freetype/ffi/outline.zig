@@ -1,10 +1,6 @@
-//! FreeType's outline rasterizer and its stroker, which draw zui's icons.
-//! An outline of `zui.icon` is filled into a gray bitmap, or stroked first
-//! into the outline of its lines. Only this directory names the translated
-//! C, as `freetype.zig` says.
-//!
-//! The lists follow std/array_list.zig: the allocator on each call that
-//! grows one, and capacity kept between calls.
+//! FreeType's outline rasterizer and stroker, which draw zui's icons: an
+//! outline of `zui.icon` is filled into a gray bitmap, or stroked first into
+//! the outline of its lines.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

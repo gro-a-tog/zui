@@ -1,12 +1,7 @@
-//! FreeType's outline rasterizer and its stroker, which draw the paths a
-//! view's code builds. A `zui.path.Path` in device pixels is filled into a
-//! gray bitmap by its fill rule, or stroked first into the outline of its
-//! lines, contour by contour, so that a closed contour gets a join where it
-//! started and an open one a cap at each end. Only this directory names the
-//! translated C, as `freetype.zig` says.
-//!
-//! The lists follow std/array_list.zig: the allocator on each call that
-//! grows one, and capacity kept between calls.
+//! FreeType's outline rasterizer and stroker, which draw the paths a view's
+//! code builds: a `zui.path.Path` in device pixels is filled by its fill rule,
+//! or stroked contour by contour, so that a closed contour gets a join where
+//! it started and an open one a cap at each end.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

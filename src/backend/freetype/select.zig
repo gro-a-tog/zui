@@ -1,15 +1,7 @@
-//! Chooses among the faces of one family, as css-fonts-4 §5.2 matches a
-//! request's width, then its style, then its weight: the faces a sheet's
-//! `@font-face` rules offer, those of the fonts an app hands over, and the
-//! installed faces of a family, in the order Fontconfig sorted them. An
-//! italic face and an oblique one are two styles, as the section tells
-//! them apart.
-//!
-//! Each property narrows the faces to those nearest the request, in the
-//! order the section gives for it, before the next property looks. A face
-//! serves a range, so a face whose range holds what is asked for is
-//! nearest. Modelled on `std.sort.argMin` in std/sort.zig: the index of
-//! the best of a slice, by a comparison of two.
+//! Chooses among the faces of one family as css-fonts-4 §5.2 matches a
+//! request's width, then its style, then its weight: each property narrows the
+//! faces to those nearest the request before the next looks. A face whose
+//! range holds the request is nearest. Italic and oblique are two styles.
 
 const std = @import("std");
 
@@ -97,18 +89,12 @@ fn widthRank(wanted: f32, range: [2]f32) f32 {
     return if (is_first) distance else 1000 + distance;
 }
 
-/// How far down the order of styles §5.2 tries for `wanted` a face of
-/// `style` comes, as one number where less is nearer. Each step of the
-/// section is a thousand, and within a step the angles go by distance.
-///
-/// An italic request takes italic faces, then oblique ones of positive
-/// angles, those of 11deg and over first, then upright and backward
-/// faces. An oblique request takes the faces whose range holds its angle,
-/// the other positive angles in the order its size gives, italic faces,
-/// and last upright and backward ones; a negative angle goes the same way
-/// with every angle negated, which puts italic faces after the upright
-/// ones. An upright request takes upright faces and forward obliques,
-/// then italic faces, then backward obliques.
+/// How far down §5.2's order of styles for `wanted` a face of `style` comes,
+/// less being nearer: a thousand a step, by distance within one. Italic takes
+/// italic, then obliques from 11deg up, then upright and backward. Oblique
+/// takes faces whose range holds its angle, other positive angles, italic,
+/// then upright and backward; a negative angle mirrors this. Upright takes
+/// upright and forward obliques, then italic, then backward obliques.
 fn styleRank(wanted: Request.Style, style: Style) f32 {
     switch (wanted) {
         .normal => return switch (style) {
