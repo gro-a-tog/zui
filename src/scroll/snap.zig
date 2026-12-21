@@ -12,9 +12,6 @@
 //! Lengths are logical pixels along the axis. An area is measured from the
 //! start of the container's padding box with the container unscrolled, so
 //! an offset moves it toward the start by as much.
-//!
-//! Pure functions of floats with their examples beside them, as the files
-//! of std/math/ are.
 
 const std = @import("std");
 
@@ -119,10 +116,8 @@ pub fn choose(areas: []const Area, port: Port, strictness: Strictness, scroll: S
     return chooser.finish();
 }
 
-/// `choose` over areas that come one at a time, for a caller that keeps
-/// them in another form: `add` takes each with the index `finish` names it
-/// by. It keeps no list, as `std.hash.Wyhash` in std/hash/wyhash.zig takes
-/// its input in parts with `update` and answers with `final`.
+/// `choose` over areas that come one at a time: `add` takes each with the
+/// index `finish` names it by, and it keeps no list.
 pub const Chooser = struct {
     port: Port,
     strictness: Strictness,
@@ -221,9 +216,7 @@ test "a mandatory container rests on the position nearest to where the scroll me
     try testing.expectEqual(Rest{ .offset = 220, .area = 1 }, choose(&cards, row, .mandatory, .{ .from = 0, .to = 300 }));
     try testing.expectEqual(Rest{ .offset = 440, .area = 2 }, choose(&cards, row, .mandatory, .{ .from = 0, .to = 340 }));
     try testing.expectEqual(Rest{ .offset = 0, .area = 0 }, choose(&cards, row, .mandatory, .{ .from = 0, .to = 100 }));
-    // Past the end it rests on the last.
     try testing.expectEqual(Rest{ .offset = 780, .area = 4 }, choose(&cards, row, .mandatory, .{ .from = 440, .to = 5000 }));
-    // With no area it rests where it meant to.
     try testing.expectEqual(Rest{ .offset = 300 }, choose(&.{}, row, .mandatory, .{ .from = 0, .to = 300 }));
 }
 
@@ -239,7 +232,6 @@ test "a scroll with a direction rests on a position ahead of where it started" {
     // to the second.
     try testing.expectEqual(Rest{ .offset = 220, .area = 1 }, choose(&cards, row, .mandatory, .{ .from = 0, .to = 15, .is_directional = true }));
     try testing.expectEqual(Rest{ .offset = 220, .area = 1 }, choose(&cards, row, .mandatory, .{ .from = 440, .to = 425, .is_directional = true }));
-    // With none ahead it rests on the nearest.
     try testing.expectEqual(Rest{ .offset = 780, .area = 4 }, choose(&cards, row, .mandatory, .{ .from = 780, .to = 780, .is_directional = true }));
     try testing.expectEqual(Rest{ .offset = 0, .area = 0 }, choose(&cards, row, .mandatory, .{ .from = 0, .to = 0, .is_directional = true }));
 }
@@ -250,9 +242,7 @@ test "a scroll rests on the first area on its way that stops it" {
     stopping[2].stop = .always;
     try testing.expectEqual(Rest{ .offset = 220, .area = 1 }, choose(&stopping, row, .mandatory, .{ .from = 0, .to = 700 }));
     try testing.expectEqual(Rest{ .offset = 440, .area = 2 }, choose(&stopping, row, .mandatory, .{ .from = 780, .to = 0 }));
-    // One that it does not reach stops nothing.
     try testing.expectEqual(Rest{ .offset = 0, .area = 0 }, choose(&stopping, row, .mandatory, .{ .from = 0, .to = 100 }));
-    // From the area itself it goes on.
     try testing.expectEqual(Rest{ .offset = 440, .area = 2 }, choose(&stopping, row, .mandatory, .{ .from = 220, .to = 700 }));
 }
 
@@ -264,8 +254,6 @@ test "an area longer than the snapport lets the container rest wherever the area
     };
     const port: Port = .{ .length = 300, .limit = 1100 };
     try testing.expectEqual(Rest{ .offset = 600 }, choose(&pages, port, .mandatory, .{ .from = 200, .to = 600 }));
-    // Its start is a position as any other.
     try testing.expectEqual(Rest{ .offset = 200, .area = 1 }, choose(&pages, port, .mandatory, .{ .from = 0, .to = 150 }));
-    // Past where it covers the snapport, the container snaps.
     try testing.expectEqual(Rest{ .offset = 1100, .area = 2 }, choose(&pages, port, .mandatory, .{ .from = 200, .to = 1000 }));
 }

@@ -4,21 +4,12 @@
 //! A coast is how a flick slows, by GTK 4's curve, the decelerating phase
 //! of `gtk/gtkkineticscrolling.c` with the friction of
 //! `gtk/gtkscrolledwindow.c`: the speed decays by `e^(-friction * t)`, so
-//! the content rests `speed / friction` from where the fingers lifted, and
-//! has gone `1 - e^(-friction * t)` of that way by `t`. A glide is how a
-//! scroll that a program asks for goes: an ease out over a time that grows
-//! with the root of the distance.
-//!
-//! Both have a closed form, so the place at any time comes from the start
-//! in one evaluation and nothing steps from frame to frame. A frame that
-//! arrives late lands where the scroll is by then, and the scroll rests at
-//! the same place whatever the frames were.
-//!
-//! `.audit/probes/kinetic-scroll/README.md` says why GTK's curve and where
-//! this departs from it.
-//!
-//! Modelled on `std.Io.Duration` in std/Io.zig: a plain value that takes
-//! and gives time as values and reads no clock, as `motion/Spring.zig` is.
+//! the content rests `speed / friction` from where the fingers lifted. A
+//! snap needs that place at the start, and a flick carries as far as in the
+//! GTK windows beside it. A glide is how a scroll that a program asks for
+//! goes: an ease out over a time that grows with the root of the distance.
+//! Both have a closed form, so a late frame lands where the scroll is by
+//! then.
 
 const std = @import("std");
 const Duration = std.Io.Duration;
