@@ -5,11 +5,11 @@
 # lock file or a toolchain file outside the directories that hold rivals,
 # or a build file that runs cargo or rustc, or fetches a crate.
 #
-# The owner takes no Rust software into zui or its app (`docs/roadmap.md`,
-# "Decisions the owner made"). On 2026-12-01 the accessibility research
-# offered AccessKit, built from Rust, and the owner chose a provider written
-# in Zig. On 2026-12-02 an agent offered vodozemac for the Matrix client's
-# encryption, and the owner chose Olm and Megolm written in Zig. Rust lives
+# zui and its app take no Rust software (`docs/roadmap.md`, "Decisions
+# made"). On 2026-12-01 the accessibility research offered AccessKit, built
+# from Rust, and the project chose a provider written in Zig. On 2026-12-02
+# an agent offered vodozemac for the Matrix client's encryption, and the
+# project chose Olm and Megolm written in Zig. Rust lives
 # here only as a rival that zui is measured against: gpui and Tauri under
 # `bench/`, and a probe's rival under `.audit/probes/<lane>/`. No step that
 # another step depends on builds them.
@@ -51,6 +51,6 @@ if [ -n "$builds" ]; then
     status=1
 fi
 if [ "$status" -ne 0 ]; then
-    echo "zui takes no Rust software (docs/roadmap.md, \"Decisions the owner made\"). Write it in Zig, or take a Zig or C library from the forge as AGENTS.md says. A Rust rival that zui is measured against lives under bench/, or under .audit/probes/<lane>/ for a probe, and only a benchmark step builds it." >&2
+    echo "zui takes no Rust software (docs/roadmap.md, \"Decisions made\"). Write it in Zig, or take a Zig or C library from the project's repositories as AGENTS.md says. A Rust rival that zui is measured against lives under bench/, or under .audit/probes/<lane>/ for a probe, and only a benchmark step builds it." >&2
 fi
 exit "$status"
