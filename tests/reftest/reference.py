@@ -195,7 +195,7 @@ def refuse_foreign_display():
     if not isolated or not os.path.exists(socket):
         sys.exit(
             "reference.py: refusing to run outside the isolated compositor; "
-            "start it with .claude/skills/verify-zui/scripts/compositor.sh "
+            "start it with tools/compositor/compositor.sh "
             "or run `zig build reftest`"
         )
 

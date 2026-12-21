@@ -12,7 +12,7 @@ if [ $# -ne 3 ]; then
     exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
-compositor=$here/../../.claude/skills/verify-zui/scripts/compositor.sh
+compositor=$here/../../tools/compositor/compositor.sh
 out=$1
 mkdir -p "$out"
 # The build keeps this directory between runs, so a page removed or renamed

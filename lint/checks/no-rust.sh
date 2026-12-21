@@ -11,7 +11,7 @@
 # an agent offered vodozemac for the Matrix client's encryption, and the
 # project chose Olm and Megolm written in Zig. Rust lives
 # here only as a rival that zui is measured against: gpui and Tauri under
-# `bench/`, and a probe's rival under `.audit/probes/<lane>/`. No step that
+# `bench/`. No step that
 # another step depends on builds them.
 #
 # With files named, it reads those. With none, it reads every file git
@@ -19,7 +19,7 @@
 set -u
 
 # Directories where a rival may keep Rust.
-rivals='^(bench|\.audit/probes)/'
+rivals='^bench/'
 # Files that make a directory a Rust crate or toolchain.
 rust_files='(^|/)([^/]+\.rs|Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?)$'
 
@@ -51,6 +51,6 @@ if [ -n "$builds" ]; then
     status=1
 fi
 if [ "$status" -ne 0 ]; then
-    echo "zui takes no Rust software (docs/roadmap.md, \"Decisions made\"). Write it in Zig, or take a Zig or C library from the project's repositories as AGENTS.md says. A Rust rival that zui is measured against lives under bench/, or under .audit/probes/<lane>/ for a probe, and only a benchmark step builds it." >&2
+    echo "zui takes no Rust software (docs/roadmap.md, \"Decisions made\"). Write it in Zig, or take a Zig or C library from the project's repositories as AGENTS.md says. A Rust rival that zui is measured against lives under bench/, and only a benchmark step builds it." >&2
 fi
 exit "$status"
