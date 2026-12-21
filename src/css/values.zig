@@ -1,31 +1,14 @@
-//! The values of CSS Values and Units Level 4: numbers, percentages and
-//! dimensions in every unit, and the math functions, with the substitution
-//! of `var()` from CSS Custom Properties Level 1. Section names below are
-//! those of css-values-4 unless another specification is named.
+//! The values of css-values-4: numbers, percentages and dimensions in every
+//! unit, the math functions, and the substitution of `var()` and `if()`.
+//! Section names are css-values-4's unless another specification is named.
 //!
-//! A value that needs no context, such as `12pt` or `calc(1in - 2px)`,
-//! becomes a number in its canonical unit as it is parsed, in the compiler
-//! as well as at run time. A value that needs context keeps its unit until
-//! the context resolves it, and `Context` holds what each needs:
-//!
-//! - Font-relative lengths resolve at restyle, from the metrics of the
-//!   element's font and of the root's.
-//! - Viewport lengths resolve at restyle, from the size of the window.
-//! - Container lengths and percentages resolve in layout, from the query
-//!   container and from the size a percentage is of.
-//!
-//! A math function that does not simplify to one value keeps its
-//! calculation tree, simplified as far as the parse could, in a `Table`:
-//! the side table of calculations. `Value.resolve` finishes it once the
-//! context is known. The tree is flat, its nodes in an array that index each
-//! other, as `std.zig.Ast` keeps its nodes, and parsing and simplifying use a
-//! pool of fixed size, so nothing here allocates.
-//!
-//! Custom properties hold tokens, which `Substitution` puts in the place of
-//! each `var()` at computed-value time, as Appendix A of CSS Values and Units
-//! Level 5 defines it, since Custom Properties Level 1 refers to it there.
-//! It puts the value of the branch that holds in the place of each `if()`
-//! of css-values-5 §if in the same pass.
+//! A value that needs no context becomes a number in its canonical unit as
+//! it is parsed. Font-relative and viewport lengths resolve at restyle, and
+//! container lengths and percentages in layout, from what `Context` holds. A
+//! math function that does not simplify keeps its tree in a `Table`, flat as
+//! `std.zig.Ast` keeps nodes, for `Value.resolve` to finish. Parsing uses a
+//! pool of fixed size, so nothing here allocates. `Substitution` replaces
+//! each `var()` and `if()` at computed-value time (css-values-5 Appendix A).
 
 const std = @import("std");
 const tokenizer = @import("tokenizer.zig");
@@ -2024,8 +2007,7 @@ pub const Test = struct {
 const SubstitutionFunction = enum { @"var", @"if" };
 
 /// The substitution function a function token `raw`, its name and `(`,
-/// opens, or null for any other function. A name with an escape is
-/// decoded, which few are, so most cost one lookup.
+/// opens, or null for any other function.
 fn substitutionOf(raw: []const u8) ?SubstitutionFunction {
     const name = raw[0 .. raw.len - 1];
     if (std.mem.findScalar(u8, name, '\\') == null) return substitution_functions.get(name);
@@ -2049,10 +2031,8 @@ const if_tests = std.StaticStringMapWithEql(IfTest, std.static_string_map.eqlAsc
 /// `<style-feature>` in parentheses of a `<style-condition>`
 /// (css-conditional-5 §style-container).
 ///
-/// Modelled on std/zig/Parse.zig, a recursive descent over a list of
-/// tokens, as `query/parse.zig` reads the conditions of `@media`. It
-/// evaluates as it reads, with the three-valued `Truth` of
-/// `query/evaluate.zig`, since a condition here is read once.
+/// A recursive descent, as std/zig/Parse.zig is, that evaluates as it reads
+/// with the three-valued `Truth`, since a condition here is read once.
 const Condition = struct {
     s: *Substitution,
     tokens: []const Token,
@@ -2413,7 +2393,6 @@ test "min(), max() and clamp() follow §comp-func" {
     try expectNumeric(40, .px, "clamp(none, 40px, none)", .length);
     try expectInvalid("clamp(1px, 2px)", .length);
     try expectInvalid("min(1px, 2s)", .length);
-    // `max(10 * (1vw + 1vh) / 2, 12px)` needs the window.
     const context: Context = .{ .viewport = .init(.{ .width = 400, .height = 200 }) };
     try expectResolved(30, .px, "max(10 * (1vw + 1vh) / 2, 12px)", .length, context);
     try expectResolved(12, .px, "clamp(12px, 10 * (1vw + 1vh) / 2, 100px)", .length, .{ .viewport = .init(.{ .width = 100, .height = 100 }) });
@@ -2519,7 +2498,6 @@ test "a calculation that needs context keeps its tree, simplified" {
     try std.testing.expectEqual(Node.Tag.sum, value.calc.nodes(table.nodes)[0].tag);
     try std.testing.expectEqual(null, value.resolve(table.nodes[0..table.len], .{}, .length_percentage));
     try std.testing.expectEqual(Numeric.init(1, .px), value.resolve(table.nodes[0..table.len], .{ .percent_basis = 500 }, .length_percentage).?);
-    // `font-size: calc(100vw / 35)` waits for the window.
     try expectNumeric(100.0 / 35.0, .vw, "calc(100vw / 35)", .length);
     // A negative one keeps its tree, so that its range clamps it once known.
     try expectResolved(0, .px, "calc(-1em)", Accepts.length.nonNegative(), context);

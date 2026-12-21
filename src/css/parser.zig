@@ -1,42 +1,15 @@
-//! The parser of CSS Syntax Level 3, section 5, with the grammar of each
-//! at-rule over it. It reads tokens from `tokenizer.zig` and writes a
-//! `Sheet`'s lists through `Storage`, which counts what does not fit, so
-//! the same code runs in the compiler and at run time.
+//! The parser of CSS Syntax Level 3 §5, by the editor's draft's algorithms
+//! with nesting, and the grammar of each at-rule over it. It writes a
+//! `Sheet`'s lists through `Storage`, which counts what does not fit, so the
+//! same code runs in the compiler and at run time. The shape follows
+//! std/zig/Parse.zig.
 //!
-//! The algorithms are the specification's, "Consume a stylesheet's
-//! contents", "Consume an at-rule", "Consume a qualified rule", "Consume a
-//! block's contents" and "Consume a declaration", as the current editor's
-//! draft has them with nesting.
-//!
-//! It parses in one of two ways. `parse` is strict: where the
-//! specification recovers from a parse error and drops what it cannot
-//! read, it stops and reports the error, since the author of a sheet that
-//! zui compiles can fix it. It refuses too what the grammar of a rule
-//! refuses: a rule where its parent allows none, a block on `@import`, an
-//! `@import` after a style rule, a property CSS does not define. It
-//! refuses as well a sheet whose end cuts a rule, a block or a function
-//! off, which the draft closes without an error, since such a sheet is
-//! almost always cut short by mistake.
-//!
-//! `parseRecovering` does what the specification does, for a sheet whose
-//! author is not the program's: a theme, a sheet from the web, a file
-//! half saved. It never fails. Each error drops the declaration, the rule
-//! or the at-rule the specification drops for it and is listed in
-//! `Storage.errors`, and the rest of the sheet is read as if what was
-//! dropped had never stood there. The end of the sheet closes what it cuts
-//! off. It runs the strict productions, so a sheet with no error is read
-//! by the same code either way: an error unwinds to the declaration or
-//! rule it is in, which is then read again from its first token by the
-//! specification's algorithm with nothing kept, `dropAtRule`,
-//! `dropQualifiedRule` and `dropDeclaration`. So recovery costs only where
-//! an error is.
-//!
-//! The shape follows `std/zig/Parse.zig`: a struct over a token stream,
-//! one method for each production, a `fail` that records the error, and
-//! the errors of a tree that parsed with them kept beside it, as
-//! `Parse.errors` is. A declaration and a nested rule start alike, so a
-//! block's item is tried as a declaration first, from a mark the parser
-//! can go back to, as the specification says.
+//! `parse` is strict: it fails where the specification recovers, on what a
+//! rule's grammar refuses, and on a sheet whose end cuts something off.
+//! `parseRecovering` never fails. It runs the same productions, and an error
+//! unwinds to the declaration or rule it is in, which `dropAtRule` or
+//! `dropQualifiedRule` reads again with nothing kept, so recovery costs only
+//! where an error is.
 
 const std = @import("std");
 const Diagnostics = @import("Diagnostics.zig");
@@ -246,12 +219,9 @@ const Parser = struct {
     /// strict parse fails. `diagnostics` is then the parser's own, and
     /// holds the error on its way to the production that drops for it.
     is_recovering: bool = false,
-    /// Whether a `)`, a `]`, a bad string and a bad url are kept as the
-    /// tokens they are: in the prelude of an at-rule read with recovery,
-    /// whose own grammar decides what an odd token costs, as Media Queries
-    /// reads a query that holds one as `not all` and keeps the others of
-    /// its list (CSS Syntax Level 3, the note on preserved tokens in
-    /// section 5).
+    /// Whether a `)`, a `]`, a bad string and a bad url are kept as tokens: in
+    /// the prelude of an at-rule read with recovery, whose own grammar decides
+    /// what an odd token costs (CSS Syntax Level 3 §5, preserved tokens).
     keeps_stray: bool = false,
     /// One past the place of the last parse error of section 4 that
     /// `takeProblem` listed, since a block's item read again as a rule
@@ -293,14 +263,10 @@ const Parser = struct {
         return p.peeked.?;
     }
 
-    /// A parse error of section 4 at the token just read. A strict parse
-    /// fails. With recovery the token stands as the specification makes
-    /// it. A bad string or a bad url fails what holds it once it is
-    /// consumed, so nothing is listed here for one. Every other error
-    /// drops nothing and is listed: the end of the sheet closed a comment,
-    /// a string, a url or an escape (sections 4.3.2, 4.3.5, 4.3.6 and
-    /// 4.3.7), or a `\` before a newline is a delimiter (section 4.3.1),
-    /// which the grammar of what holds it then decides.
+    /// A parse error of §4 at the token just read. A strict parse fails. With
+    /// recovery the token stands as the specification makes it, and every
+    /// error but a bad string or a bad url, which fails what holds it, is
+    /// listed with nothing dropped (§4.3.1, §4.3.2, §4.3.5 to §4.3.7).
     fn takeProblem(p: *Parser, problem: tokenizer.Problem) Error!void {
         @branchHint(.cold);
         const tag: Diagnostics.Tag = switch (problem.tag) {
@@ -313,12 +279,8 @@ const Parser = struct {
         const token = p.peeked.?;
         if (token.tag == .bad_string or token.tag == .bad_url) return;
         if (problem.tag == .invalid_escape and token.tag == .delim) {
-            // The delimiter takes the newline after it into its bytes, so
-            // that a prelude or a value that ends with it, when its bytes
-            // are tokenized again, ends with the same delimiter and not
-            // with an escape that the end of the bytes closes. No grammar
-            // misses the newline, which is whitespace after a token that
-            // none of them takes.
+            // The delimiter takes the newline after it, so bytes that end with it
+            // tokenize again to the same delimiter and not to an escape the end closes.
             p.peeked.?.loc.end += 1;
             p.tokenizer.index += 1;
         }
@@ -520,16 +482,12 @@ const Parser = struct {
         p.listDrop(.at_rule, start.byte);
     }
 
-    /// Drops the qualified rule that started at `start` and failed, when
-    /// the parse recovers: reads it again by section 5.5.3 with nothing
-    /// kept. A nested one ends before the `;` or the `}` that stops its
-    /// prelude, and one whose prelude starts as a custom property's
-    /// declaration does is read to the end of that declaration. Returns
-    /// whether it had a block, which makes it the specification's "invalid
-    /// rule error", after which a block's declarations start a new run.
-    /// What ends with no block where declarations may stand is listed as a
-    /// declaration, since section 5.5.5 reads a declaration CSS refuses
-    /// again as such a rule. A strict parse fails.
+    /// Drops the qualified rule that started at `start` and failed, when the
+    /// parse recovers, by reading it again by §5.5.3 with nothing kept. A nested
+    /// one stops before a `;` or `}`. Returns whether it had a block, the
+    /// specification's "invalid rule error", after which a block's
+    /// declarations start a new run. One with no block where declarations may
+    /// stand is listed as a declaration (§5.5.5). A strict parse fails.
     fn dropQualifiedRule(p: *Parser, start: Start, nested: bool, in_declarations: bool) Error!bool {
         @branchHint(.cold);
         if (!p.is_recovering) return error.ParseCss;
@@ -679,9 +637,9 @@ const Parser = struct {
         if (name.loc.start == 0 and !isUtf8Label(label)) return p.fail(.invalid_prelude, label_token.loc);
     }
 
-    /// The `}` of a block. With recovery the end of the sheet closes the
-    /// block, section 5.5.4. Inline, since a call of its own cost a parse
-    /// of the benchmark's sheet about 570 instructions.
+    /// The `}` of a block. With recovery the end of the sheet closes the block
+    /// (§5.5.4). Inline: a call cost a parse of the benchmark's sheet about 570
+    /// instructions.
     inline fn closeBlock(p: *Parser) Error!void {
         const token = try p.peek();
         if (token.tag != .r_brace) return p.endBlock(token);
@@ -696,8 +654,8 @@ const Parser = struct {
     }
 
     /// Checks the preludes whose grammar is short. Those of `@media`,
-    /// `@supports`, `@container`, `@scope` and `@page` are kept as tokens
-    /// for the queries to come.
+    /// `@supports`, `@container`, `@scope` and `@page` are kept as tokens and
+    /// read later.
     fn checkPrelude(p: *Parser, at: AtRule, prelude: Span, has_block: bool, name: Token) Error!void {
         // An empty prelude stands where the name ends, which is where an
         // error says something is missing.

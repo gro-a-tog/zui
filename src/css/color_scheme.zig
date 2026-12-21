@@ -5,6 +5,8 @@
 //! The used scheme is the preferred one where the element offers it, else
 //! the first of light and dark it offers. `normal`, or a list with neither,
 //! is light, as in WebKit. zui never forces a scheme, so `only` does nothing.
+//!
+//! Modelled on `Token.getKeyword` of std/zig/tokenizer.zig.
 
 const std = @import("std");
 const color = @import("color.zig");

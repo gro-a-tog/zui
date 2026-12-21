@@ -1,24 +1,13 @@
-//! Every color that CSS Color Level 4 writes, and `color-mix()`, the
-//! relative color syntax, `light-dark()` and `contrast-color()` of CSS Color
-//! Level 5, parsed and converted to zui's `Color` as css-color-4 converts a
-//! color to sRGB (§color-conversion): through linear light and CIE XYZ, with
-//! the Bradford adaptation between the D50 and D65 white points, by the
-//! matrices of its sample code (§color-conversion-code). Section names
-//! below are css-color-4's unless css-color-5 is named.
+//! Every color of CSS Color Level 4, and `color-mix()`, relative colors,
+//! `light-dark()` and `contrast-color()` of Level 5, converted to zui's
+//! `Color` as css-color-4 converts a color to sRGB (§color-conversion), by
+//! the matrices of its sample code. Section names are css-color-4's unless
+//! css-color-5 is named.
 //!
-//! A color that needs what only an element knows, its `color`, its color
-//! scheme or the palette of the system colors, parses as `Parsed.context`
-//! until a `Context` gives it, and `system_colors.zig` makes the palettes.
-//!
-//! A color sRGB cannot show is mapped into its gamut by `color.Oklab.toColor`,
-//! zui's gamut mapping: the binary search of §css-gamut-mapping in Oklch,
-//! with half that section's just noticeable difference, for the reason
-//! src/color.zig gives. A color inside the gamut converts exactly.
-//!
-//! The values are shaped as `std.math.Complex` in std/math/complex.zig is,
-//! as src/color.zig's are: a value type with `init` and conversions. The
-//! components are f64, as the specification's code computes them, and all
-//! of it runs in the compiler as at run time.
+//! A color that needs the element's `color`, color scheme or system colors
+//! parses as `Parsed.context` until a `Context` gives it. A color outside
+//! sRGB is gamut-mapped by `color.Oklab.toColor` (§css-gamut-mapping). The
+//! components are f64, as the specification's code computes them.
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");
@@ -563,8 +552,7 @@ fn named(raw: []const u8) ?u24 {
 }
 
 /// The system color a keyword names, with each deprecated system color as
-/// the system color §deprecated-system-colors maps it to. A name with an
-/// escape is decoded first, which few are, so most cost one lookup.
+/// the system color §deprecated-system-colors maps it to.
 pub fn systemColor(raw: []const u8) ?SystemColor {
     if (std.mem.findScalar(u8, raw, '\\') == null) return system_names.get(raw);
     var buffer: [20]u8 = undefined;
@@ -572,7 +560,7 @@ pub fn systemColor(raw: []const u8) ?SystemColor {
 }
 
 /// The keywords of the system colors and of the deprecated ones, compared
-/// as CSS compares keywords, as `named_colors` holds the named colors.
+/// as CSS compares keywords.
 const system_names = std.StaticStringMapWithEql(SystemColor, std.static_string_map.eqlAsciiIgnoreCase).initComptime(names: {
     const deprecated = .{
         .{ "activeborder", SystemColor.button_border },      .{ "activecaption", SystemColor.canvas },         .{ "appworkspace", SystemColor.canvas },

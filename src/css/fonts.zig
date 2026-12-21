@@ -1,16 +1,15 @@
-//! What a sheet says of fonts, as css-fonts-4 writes it: the family lists
-//! of `font-family` (§2.1), the values of `font-weight` (§2.2),
-//! `font-style` (§2.3), `font-width` (§2.4), `font-synthesis` (§2.8),
-//! `font-kerning` (§6.5), the `font-variant-*` properties (§6),
-//! `font-feature-settings` (§7.1) and `font-language-override`, the parts of the `font` shorthand
-//! (§2.7), and the faces of its `@font-face` rules (§4).
+//! What a sheet says of fonts, by css-fonts-4: `font-family` (§2.1),
+//! `font-weight` (§2.2), `font-style` (§2.3), `font-width` (§2.4),
+//! `font-synthesis` (§2.8), `font-kerning` and the `font-variant-*`
+//! properties (§6), `font-feature-settings` (§7.1),
+//! `font-language-override`, the `font` shorthand (§2.7), and `@font-face`
+//! (§4).
 //!
-//! `Reader` reads the tokens of one value, past the whitespace between
-//! them, as std/zig/Parse.zig reads its tokens with `eatToken` and
-//! `peekToken`. A property's parser returns null when the value does not
-//! read, and the class that declares it then leaves it out. `find` walks a
-//! sheet once for the names a text stack must be told: each list of
-//! families its declarations name, and each face its rules offer.
+//! Each property's parser returns null when the value does not read. `find`
+//! walks a sheet once for what a text stack must be told: each family list
+//! its declarations name and each face its rules offer.
+//!
+//! Modelled on `eatToken` and `peekToken` of std/zig/Parse.zig.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -82,12 +81,10 @@ pub const Reader = struct {
         return true;
     }
 
-    /// Reads past one component value (css-syntax-3 §5.4.9) that can be a
-    /// size or a line height: an identifier, a number, a percentage, a
-    /// dimension, or a function with all it holds. Returns its tokens, or
-    /// null with nothing read for any other token. Counts the depth of the
-    /// blocks inside a function as `findNextStmt` of std/zig/Parse.zig
-    /// counts braces.
+    /// Reads past one component value (css-syntax-3 §5.4.9) that can be a size
+    /// or a line height: an identifier, a number, a percentage, a dimension, or
+    /// a function with all it holds. Returns its tokens, or null with nothing
+    /// read for any other token.
     fn component(r: *Reader) ?Sheet.Range {
         const first = r.peek() orelse return null;
         const start = r.index;
@@ -164,9 +161,8 @@ fn unquoted(raw: []const u8) ?[]const u8 {
 }
 
 /// A list of families as `font-family` gives one: its family, which the
-/// reader makes entry by entry, and its entries, which a reader keeps only
-/// when it reads into an arena, so that a list may be as long as a sheet
-/// makes it and a reader that wants only its family allocates nothing.
+/// reader makes entry by entry, and its entries, which only a reader into an
+/// arena keeps, so a reader that wants only the family allocates nothing.
 pub const FamilyList = struct {
     builder: text.Family.Builder = .{},
     /// The entries, which `readFamiliesInto` keeps with their names.
@@ -403,12 +399,10 @@ pub const Shorthand = union(enum) {
 ///     <'font-family'># ] | <system-font-family-name>
 ///
 /// A system keyword reads alone, and the reader stands at the end. Any
-/// other value leaves the reader at its first family, which
-/// `readFamilies` reads. Null when the value breaks the grammar before its
-/// families: a part given twice, more than four parts with each `normal`
-/// one of them, no size, or no family after the size. The parts are read
-/// in order and each takes its default when left out, as
-/// `std.fmt.Placeholder.parse` reads a placeholder.
+/// other value leaves the reader at its first family. Null when the value
+/// breaks the grammar before its families: a part given twice, more than
+/// four parts with each `normal` one of them, no size, or no family after
+/// the size. A part left out takes its default.
 pub fn readShorthand(r: *Reader) ?Shorthand {
     var alone = r.*;
     if (alone.keyword(System, &system_names)) |system| if (alone.isEnd()) {
@@ -1005,9 +999,8 @@ fn findFeatures(arena: Allocator, property: []const u8, value: Reader, lists: *s
 
 /// The list of features that `value` names as `font-feature-settings`
 /// writes one, added to `lists` unless they hold it, or null for a value
-/// that does not read. The descriptor of `@font-face` comes here and not
-/// to `findFeatures`, which `find` calls for every declaration of a sheet
-/// and which stays inline there while it has that one caller.
+/// that does not read. Kept apart from `findFeatures` so that one stays
+/// inline in `find`, its only caller.
 fn findSettings(arena: Allocator, value: Reader, lists: *std.ArrayList(Found.Listed)) Allocator.Error!?text.FeatureList {
     var probe = value;
     const list = readSettings(&probe) orelse return null;
@@ -1278,8 +1271,8 @@ test "a list of families keeps every family a sheet names" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    // Forty families, past what a list once kept, with more than 256
-    // bytes of names, the last of them generic.
+    // Forty families, with more than 256 bytes of names, the last of them
+    // generic.
     var source: std.ArrayList(u8) = .empty;
     for (0..39) |index| try source.print(arena, "\"A Family Of A Long Name {d}\", ", .{index});
     try source.appendSlice(arena, "serif");
@@ -1291,8 +1284,6 @@ test "a list of families keeps every family a sheet names" {
     try testing.expectEqual(40, list.slice().len);
     try testing.expectEqualStrings("A Family Of A Long Name 38", list.slice()[38].name);
     try testing.expectEqual(text.Family.serif, list.slice()[39].generic);
-    // The list falls back to the generic family at its end, and a reader
-    // that keeps nothing gets the same family.
     try testing.expectEqual(text.Family.serif, list.family().generic());
     var hashed = readerOf(sentinel, tokens);
     var only: FamilyList = .{};
@@ -1328,7 +1319,6 @@ test "the variants and the settings of a font read into their features" {
     r = readerOf("tabular-nums oldstyle-nums slashed-zero", &tokens);
     try testing.expectEqual(Numeric{ .figures = .oldstyle, .spacing = .tabular, .slashed_zero = true }, readNumeric(&r).?);
     r = readerOf("\"liga\" off, \"ss01\", \"cv05\" 3", &tokens);
-    // The entries grow in the arena, as `find` keeps them.
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     var entries: std.ArrayList(text.FeatureList.Entry) = .empty;
@@ -1393,7 +1383,6 @@ test "font-variant-alternates and font-variant-emoji read as css-fonts-4 writes 
     try testing.expectEqual(null, readAlternates(&r));
     r = readerOf("emoji", &tokens);
     try testing.expectEqual(Features.Emoji.emoji, readEmoji(&r).?);
-    // The shorthand reads both among its other parts.
     r = readerOf("small-caps styleset(fancy) text", &tokens);
     const variants = readVariants(&r).?;
     try testing.expectEqual(Features.Caps.small_caps, variants.caps);
@@ -1414,11 +1403,9 @@ test "find tells each list of features and each name of @font-feature-values" {
     var found: Found = .init(testing.allocator);
     defer found.deinit();
     try find(&sheet, &found);
-    // The first two lists are one, and so are the last two.
     try testing.expectEqual(2, found.feature_lists.items.len);
     try testing.expectEqual(2, found.feature_lists.items[0].entries.len);
     try testing.expectEqualStrings("alt-g", found.feature_lists.items[1].entries[0].alternate.name);
-    // Three names that read, for each of two families.
     try testing.expectEqual(6, found.feature_values.items.len);
     const first = found.feature_values.items[0];
     try testing.expectEqualStrings("Roboto", first.family);
@@ -1469,8 +1456,6 @@ test "find reads the font-feature-settings of a face, and tells where the face s
     try find(&sheet, &found);
     try testing.expectEqual(3, found.rules.items.len);
     try testing.expectEqual(text.FeatureList.none, found.rules.items[0].features);
-    // The descriptor reads as the property does, and the stack learns its
-    // list with those the properties name.
     const set = found.rules.items[1].features;
     try testing.expect(set != .none);
     try testing.expectEqual(1, found.feature_lists.items.len);
@@ -1481,10 +1466,7 @@ test "find reads the font-feature-settings of a face, and tells where the face s
     try testing.expectEqual(0, entries[0].setting.value);
     try testing.expectEqualStrings("ss05", &entries[1].setting.tag);
     try testing.expectEqual(1, entries[1].setting.value);
-    // A value that does not read leaves the face no features.
     try testing.expectEqual(text.FeatureList.none, found.rules.items[2].features);
-    // Each place is the rule of the face, and the two inside the group
-    // stand after the rule that holds them and before its end.
     try testing.expectEqual(3, found.places.items.len);
     for (found.places.items) |place| try testing.expectEqual(Sheet.AtRule.font_face, sheet.rules[place].at);
     try testing.expectEqual(0, found.places.items[0]);
@@ -1585,13 +1567,10 @@ test "find tells the families of font as it does those of font-family" {
 
 test readShorthand {
     var tokens: [32]Token = undefined;
-    // The size, the line height and the families alone.
     var r = readerOf("20px/1 Ahem", &tokens);
     const plain = readShorthand(&r).?.parts;
     try testing.expectEqual(Shorthand.Parts{ .size = .{ .start = 0, .end = 1 }, .line_height = .{ .start = 2, .end = 3 } }, plain);
     try testing.expectEqualStrings("Ahem", r.textOf(r.peek().?));
-    // Each part before the size in any order, `oblique` with its angle,
-    // and a size of one function.
     r = readerOf("condensed bold small-caps oblique 10deg calc(1em + 2px) serif", &tokens);
     const every = readShorthand(&r).?.parts;
     try testing.expectEqual(Slant{ .italic = true, .oblique = 10 }, every.style);
@@ -1600,7 +1579,6 @@ test readShorthand {
     try testing.expectEqual(text.Stretch.condensed, every.stretch);
     try testing.expectEqual(null, every.line_height);
     try testing.expectEqualStrings("serif", r.textOf(r.peek().?));
-    // `normal` four times, a weight of a number, and `bolder`.
     r = readerOf("normal normal normal normal 12px x", &tokens);
     try testing.expectEqual(Shorthand.Parts{ .size = .{ .start = 8, .end = 9 } }, readShorthand(&r).?.parts);
     r = readerOf("900 0 x", &tokens);
@@ -1609,16 +1587,14 @@ test readShorthand {
     try testing.expectEqual(Sheet.Range{ .start = 0, .end = 1 }, readShorthand(&r).?.parts.size);
     r = readerOf("bolder larger x", &tokens);
     try testing.expectEqual(WeightValue.bolder, readShorthand(&r).?.parts.weight);
-    // A system keyword alone, and as a family after a size.
     r = readerOf("Message-Box", &tokens);
     try testing.expectEqual(Shorthand{ .system = .message_box }, readShorthand(&r).?);
     try testing.expect(r.isEnd());
     r = readerOf("large menu", &tokens);
     try testing.expectEqualStrings("menu", r.textOf(r.tokens[readShorthand(&r).?.parts.size.end + 1]));
     // What breaks the grammar before the families, from WPT's
-    // css/css-fonts/parsing/font-invalid.html. Its `menu icon` and
-    // `italic oblique xx-small serif` give a size of no size, which the
-    // reader of `font-size` refuses.
+    // css/css-fonts/parsing/font-invalid.html. Its `menu icon` and `italic
+    // oblique xx-small serif` give a size the reader of `font-size` refuses.
     for ([_][:0]const u8{
         "small-caps small-caps medium/normal sans-serif",
         "bold bolder xx-large/1.2 cursive",

@@ -1,26 +1,14 @@
-//! Splits CSS into tokens by the algorithm of CSS Syntax Level 3, section
-//! 4, "Tokenization". The shape is `std/zig/tokenizer.zig`'s: a `Token` is
-//! a tag and a byte range, and `Tokenizer.next` walks a sentinel-terminated
-//! buffer, so it runs at compile time as well as at run time.
+//! Splits CSS into tokens by CSS Syntax Level 3 §4, in the shape of
+//! std/zig/tokenizer.zig: a `Token` is a tag and a byte range, and
+//! `Tokenizer.next` walks a sentinel-terminated buffer, at compile time or
+//! at run time.
 //!
-//! Where it departs from the specification, and why:
-//!
-//! - It does not preprocess the input. The specification first turns CR,
-//!   CR LF and FF into LF and NUL into U+FFFD. Here every test for a newline
-//!   accepts all four, and a NUL inside the buffer counts as an ident code
-//!   point, which U+FFFD is. Nothing is copied.
-//! - It does not decode UTF-8. Every code point from U+0080 up is an ident
-//!   code point, and so is the U+FFFD a decoder would make of a bad byte, so
-//!   a byte from 0x80 up is one too and the tokens come out the same.
-//! - A token keeps its byte range, not its value. A name with an escape in
-//!   it, such as `.a\:b`, is decoded by `CodePoints` when someone reads it,
-//!   and a number by `numberValue`.
-//! - A parse error does not change the tokens, as the specification says,
-//!   and the first one is kept in `Tokenizer.problem` for the parser to
-//!   report, since zui refuses a sheet that is not valid CSS.
-//! - A `unicode_range` token comes only while `has_unicode_ranges` is set,
-//!   as the specification's "unicode ranges allowed" flag. The parser sets
-//!   it for the value of a `unicode-range` descriptor, section 5.5.11.
+//! It does not preprocess or decode the input: every newline test accepts
+//! CR, CR LF, FF and LF, and NUL and every byte from 0x80 up are ident code
+//! points, as U+FFFD and every non-ASCII code point are. A token keeps its
+//! byte range, not its value: `CodePoints` decodes a name and `numberValue`
+//! a number. A parse error leaves the tokens as they are, and
+//! `Tokenizer.problem` keeps the first one.
 
 const std = @import("std");
 
