@@ -1,44 +1,16 @@
 //! View transitions (css-view-transitions-1) for one window: a body marks a
 //! change of its view as one to transition with `Ui.startViewTransition`,
-//! and zui shows the change as the tree of pseudo-elements the
-//! specification lays over the page, with its cross-fade and its move, or
-//! with what the sheet's rules for those pseudo-elements give instead.
+//! and zui shows the change as the specification's tree of pseudo-elements,
+//! with its cross-fade and its move, or what the sheet's rules give instead.
 //!
-//! A transition takes three frames to start, and no frame of a window that
-//! starts none runs a line of it:
-//!
-//! - `request` puts `holdRoot` in the place of the function that renders
-//!   the window's root view, so the next frame runs no body. After that
-//!   frame's paint, `afterPaint` has each named element painted between
-//!   the marks of an effect group.
-//! - At the frame after, `holdRoot` copies the records between the marks,
-//!   and for the root every record outside them, into the transition's own
-//!   segment of the scene, and lets the bodies run. After the paint of
-//!   what they declared, `afterPaint` marks the elements that have names
-//!   now, with a mark that hides them, and the window shows the pictures
-//!   of the old state over them.
-//! - At the next frame the platform takes, `step` copies the records of
-//!   the new state too, and the pictures start to move.
-//!
-//! The segment hangs under the root view's segment as its last child, so
-//! `scene.compose` places it as it places a view, and each picture is an
-//! effect group of it that shows as a `scene.Picture`. `step` moves the
-//! pictures on the window's clock. It changes nothing but the pictures,
-//! which no record holds, so a frame of a transition runs no body, lays
-//! out and paints nothing, and a renderer draws no record of either state
-//! again: it stretches and fades the textures it keeps.
-//!
-//! What the window pays is in places it already has: `step` runs as a
-//! frame timer of the window's own (`timer.declareOwn`), and `afterPaint`
-//! behind a bit of `Window.AfterPaint`. A window that starts no transition
-//! keeps a null pointer and a clear bit.
-//! `.audit/probes/view-transitions/README.md` has the shape and what is
-//! left out.
-//!
-//! Modelled on `animation.zig`, which moves what a sheet animates on the
-//! same clock with no body, and on `std.heap.ArenaAllocator` for what one
-//! transition keeps: everything of a transition is freed at once when the
-//! next starts.
+//! A transition takes three frames to start. The first runs no body, and
+//! `afterPaint` paints each named element between the marks of an effect
+//! group. The second copies the old state into the transition's own segment
+//! and runs the bodies. The third copies the new state and starts the
+//! pictures. The segment hangs under the root view's segment as its last
+//! child, and `step` moves only its pictures, so a frame of a transition runs
+//! no body and lays out and paints nothing. A window that starts none keeps
+//! a null pointer and a clear bit of `Window.AfterPaint`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -919,11 +891,9 @@ fn styleGroup(core: *Core, transition: *Transition, group: *Group, is_root: bool
     if (!has_both or group.old.?.is_hidden or group.new.?.is_hidden) return;
     const old = &group.old.?;
     const new = &group.new.?;
-    // The root's pictures are as large as the window. Where the sheet
-    // leaves them their cross-fade, the new state draws as it is and the
-    // old picture fades out over it, which shows the same pixels wherever
-    // the window is opaque and keeps one texture of the window's size and
-    // not three.
+    // The root's pictures are as large as the window. Where the sheet leaves
+    // their cross-fade, the new state draws as it is under the old picture as it
+    // fades out, which keeps one texture of the window's size and not three.
     if (is_root and group.moves_between and !old.is_animated and !new.is_animated and !old.has_blend and !new.has_blend and old.opacity == 1 and new.opacity == 1) {
         new.is_direct = true;
         return;
@@ -1027,11 +997,10 @@ fn write(core: *Core, transition: *Transition) Allocator.Error!void {
     segment.generation +%= 1;
 }
 
-/// Empties `list` and gives it room for `count` items. By hand and not
-/// with the list's own functions, as `ensureTotalCapacityPrecise` of
-/// std/array_list.zig makes room: the scene's paint grows these very
-/// lists, and one more caller of what it grows them with moves that out
-/// of line for every frame of every window.
+/// Empties `list` and gives it room for `count` items, by hand as
+/// `ensureTotalCapacityPrecise` does: the scene's paint grows these lists,
+/// and one more caller of its growing function would move it out of line
+/// for every frame of every window.
 fn refill(comptime T: type, list: *std.ArrayList(T), gpa: Allocator, count: usize) Allocator.Error!void {
     if (list.capacity < count) {
         const room = try gpa.alloc(T, count + count / 2);

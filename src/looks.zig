@@ -1,24 +1,11 @@
 //! Looks: what an element paints differently while the pointer is on it.
 //!
-//! A look is data. Paint leaves every element as it is at rest and tells
-//! each target where its record is. When the pointer comes, presses or goes,
-//! `apply` rewrites that one record in the segment of the element's view. No
-//! body runs and nothing is laid out, and every other record stays where it
-//! is.
-//!
-//! A `style.Look` is a set of optional overrides over what the element
-//! declared, resolved with `orelse` as `resolveTargetQuery` in
-//! std/zig/system.zig resolves a `Target.Query` over the native target.
-//!
-//! A look's `color` reaches the texts and icons inside the element, as
-//! CSS's `color` reaches what inherits it. `apply` rewrites the color of
-//! their glyph records too, each to the color it shows now: that of the
-//! innermost element around it whose look sets a color and applies, up to
-//! the element it takes its color from, or else its own.
-//!
-//! The look of a disabled element is the one look that a body changes, so
-//! `resolveDeclared` puts it over the element as the body declares it, and
-//! paint draws it at rest.
+//! A look is data. Paint leaves every element at rest and tells each target
+//! where its record is. When the pointer comes, presses or goes, `apply`
+//! rewrites that one record in the segment of the element's view, and the
+//! glyph records of the texts and icons that take their color from it. No
+//! body runs and nothing is laid out. The look of a disabled element is the
+//! one a body changes, so `resolveDeclared` puts it on as the body declares.
 
 const std = @import("std");
 const animation = @import("animation.zig");
@@ -62,17 +49,13 @@ pub fn refresh(core: *Core, ref: Pointer.Ref) void {
     if (core.styles) |styles| styles.noteInput(core);
     const at = Pointer.locate(core, ref) orelse return;
     const target = core.views.items(.tape)[at.view].targets.items[at.target];
-    // A text field's caret and selection show with its focus, which paint
-    // left at rest as it left the field's own look. A field's box always
-    // has a key context, of a field of one line or of several, and
-    // `showFocus` does nothing for an element that is no field. Under a
-    // sheet the box has no look of its own, and one whose rules follow the
-    // focus by a restyle, as `:focus-within` does, gives it none either.
+    // A text field's caret and selection show with its focus. This comes before
+    // the test for looks, since a field's box under a sheet has none, and
+    // `showFocus` does nothing for an element that is no field.
     if (target.key_context != .none) field.showFocus(core, ref.element);
     if (!target.flags.hasAny(.looks)) return;
-    // Inlined by force, as `std/hash/cityhash.zig` inlines its mixing:
-    // LLVM stopped inlining it on its own when code elsewhere grew, and
-    // each hover then cost the call.
+    // Inlined by force, as std/hash/cityhash.zig inlines its mixing: LLVM does
+    // not inline it on its own, and each hover would pay for the call.
     if (@call(.always_inline, apply, .{ core, at, stateOf(core, ref.element) })) core.pending.records_patched += 1;
 }
 
@@ -122,15 +105,10 @@ pub fn colorOf(target: Tape.Target, state: State) ?Color {
 
 /// The box that an element declared as `box` paints and takes input with,
 /// given its `states`. A disabled element paints its `disabled` look over
-/// what it declared, with `orelse` as `resolve` puts a look over an
-/// element's paint, has no other look, and takes no click, no drag and not
-/// the focus. Any other element keeps `box` as it is. The result keeps its
-/// states for selectors to read, and resolving it again changes nothing.
-///
-/// A declared state changes only when a body runs, which paints the view
-/// again, so the look resolves here, as the body declares the element, and
-/// paint draws it at rest. A target keeps no fourth look for it, and no
-/// record is patched for it.
+/// what it declared, has no other look, and takes no click, no drag and not
+/// the focus. Any other element keeps `box`. Resolving it again changes
+/// nothing. A declared state changes only when a body runs, so the look
+/// resolves here and paint draws it at rest, with no record patched.
 pub inline fn resolveDeclared(box: style.Box) style.Box {
     var resolved = box;
     // One return, and fields set in place, so that a box known to be enabled
@@ -185,16 +163,13 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha) or tinted;
 }
 
-/// `apply` for an element whose record a plane of CSS's 3D space holds, in
-/// its view's plane segment, or what its view hands to the view around it,
-/// in a segment of that, where `scene.heldLook` finds it. Damage covers
-/// where the view's 3D contexts show, since `compose` never places the
-/// plane segment, or where the handed segment showed. Returns false for an
-/// element that neither holds. Out of line, so that a look outside every
-/// plane pays nothing for it. Called from `refresh` instead, past `apply`,
-/// it made `refresh` too large for LLVM to inline what a sheet's restyle
-/// on hover calls, and a frame of the benchmark's `sheet hover` cost about
-/// 195 instructions more.
+/// `apply` for an element whose record a plane of CSS's 3D space holds, or
+/// a segment its view hands to the view around it, where `scene.heldLook`
+/// finds it. Damage covers where the view's 3D contexts show, since
+/// `compose` never places the plane segment, or where the handed segment
+/// showed. Returns false for an element that neither holds. Out of line,
+/// and outside `refresh`, so that LLVM still inlines what a sheet's restyle
+/// on hover calls.
 noinline fn applyHeld(core: *Core, at: hit.Hit, state: State) bool {
     @branchHint(.cold);
     const views = core.views.slice();
@@ -341,16 +316,13 @@ noinline fn tintLines(core: *const Core, tape: *const Tape, segment: *scene.Segm
 /// changed, or an opacity, which reaches every text inside it.
 const Reach = enum { tint, fade };
 
-/// Rewrites the records of the shadows that the texts inside element
-/// `node` of `tape` cast, as `tintInside`, `tintMounted` and `fadeInside`
-/// rewrite those texts: each in its own color or, for `currentcolor`, in
-/// the color its text shows now, with element `looked` in `state` and
-/// `around` what a slot hands the view, and each faded by the opacity
-/// around its text. With `reach` at `tint`, it passes over a text that
-/// takes its color from an element inside `node`. After the walk of the
-/// elements, and out of line, as `tintLines` is, so that a tape whose texts
-/// cast no shadow pays one test for them and none at each text. Returns
-/// whether a record changed, after it moved the segment's generation on.
+/// Rewrites the records of the shadows that the texts inside element `node`
+/// of `tape` cast, as `tintInside`, `tintMounted` and `fadeInside` rewrite
+/// those texts: each in its own color or, for `currentcolor`, in the color
+/// its text shows now, faded by the opacity around its text. With `reach` at
+/// `tint`, it passes over a text that takes its color from an element inside
+/// `node`. Out of line, so a tape whose texts cast no shadow pays one test.
+/// Returns whether a record changed, after it moved the segment's generation.
 noinline fn tintShadows(core: *const Core, tape: *const Tape, segment: *scene.Segment, node: u32, looked: u32, state: State, around: ?Color, comptime reach: Reach) bool {
     const nodes = tape.nodes.slice();
     const end = nodes.items(.end)[node];
@@ -748,7 +720,6 @@ test "a disabled element paints its disabled look and lets clicks and the focus 
     try testing.expectEqual([3]u32{ 1, 0, 0 }, clicks);
     try testing.expectEqual(at_rest, try recordOf(driver, .{ .id = .named("save") }));
 
-    // Hovering it patches nothing and runs no body.
     const before = runs;
     try driver.hover(.{ .id = .named("save") });
     try testing.expectEqual(before, runs);
@@ -782,8 +753,6 @@ test "an element a render enables again takes clicks and shows its looks, and on
     try testing.expectEqual([3]u32{ 0, 1, 0 }, clicks);
     try testing.expectEqual(button_paint.ring, (try recordOf(driver, .{ .id = .named("save") })).border_color);
 
-    // Disabled while it has the focus, it gives the focus up and shows its
-    // disabled look under the pointer.
     disabled = true;
     driver.window.invalidate();
     try driver.settle();
@@ -993,7 +962,6 @@ test "the innermost look that sets a color wins, and the one around it takes ove
     try driver.leave();
     try testing.expectEqualSlices(Color, &.{ Card.ink, Card.ink }, try glyphColors(driver, &buffer));
 
-    // The keyboard's focus colors too, with no pointer at all.
     try driver.key("tab");
     try testing.expectEqualSlices(Color, &.{ Card.button, Card.ink }, try glyphColors(driver, &buffer));
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);

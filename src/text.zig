@@ -140,17 +140,13 @@ pub const Font = struct {
     /// of `oblique`, which a `Variant` tells apart.
     italic: bool = false,
 
-    /// How heavy a face is, as css-fonts-4's `font-weight` (§2.2) gives it
-    /// from 1 to 1000, held in steps of four so that a weight takes a byte
-    /// in every group of inherited values and every cached line that keys
-    /// a font. A variable font takes the weight on its `wght` axis to that
-    /// step, finer than a reader sees. Modelled on `std.http.Status`: an
-    /// enum of numbers, with names for those CSS names.
+    /// How heavy a face is, as css-fonts-4's `font-weight` (§2.2) gives it from
+    /// 1 to 1000, held in steps of four so that a weight takes a byte. A variable
+    /// font takes the weight on its `wght` axis to that step. Modelled on
+    /// `std.http.Status`: an enum of numbers, with names for those CSS names.
     ///
-    /// `regular` alone is 0 and not its step, so that the default font is
-    /// all zero bytes: a text's record stored a weight of 100 as a constant
-    /// that took a register, and the spill cost each label of the
-    /// benchmark's grid three instructions.
+    /// `regular` alone is 0 and not its step, so that the default font is all
+    /// zero bytes and a text's record needs no register for it.
     pub const Weight = enum(u8) {
         regular = 0,
         thin = 25,
@@ -218,13 +214,10 @@ pub const Font = struct {
 /// What a font asks of a face and of its shaping beyond its family, its
 /// weight and its slant: css-fonts-4's `font-width` (§2.4), an oblique's
 /// angle (§2.3), `font-synthesis` (§2.8), `font-kerning` (§6.5), the
-/// `font-variant-*` properties (§6), among them `font-variant-alternates`
-/// (§6.8) and `font-variant-emoji` (§9.3), `font-feature-settings`
-/// (§7.1) and `font-language-override`, and the language of the text.
-/// Few texts set any of them, so a text holds them in its
-/// `style.TextSpacing`, behind the id it carries, and only a text that
-/// sets one asks the stack for them. Every field at its default is CSS's
-/// initial value.
+/// `font-variant-*` properties (§6, §9.3), `font-feature-settings` (§7.1),
+/// `font-language-override`, and the language of the text. Few texts set
+/// any, so a text holds them in its `style.TextSpacing`. Every field at its
+/// default is CSS's initial value.
 ///
 /// An extern struct of integers, so that the window's table of spacings
 /// keys it by its bytes.
@@ -310,14 +303,11 @@ pub const LanguageSystem = extern struct {
     }
 };
 
-/// A language, as a tag of BCP 47 (RFC 5646) names it, kept as the three
+/// A language, as a BCP 47 tag (RFC 5646) names it, kept as the three
 /// subtags that choosing a face and shaping read: the primary language, the
-/// script and the region. Extended language subtags, variants, extensions
-/// and private use are dropped. It holds its bytes in place, as
-/// `std.Io.net.Interface.Name` in std/Io/net.zig holds its own, so that a
-/// variant keeps one with no allocation and the window's table keys it by
-/// its bytes, and the stack needs to be told of no tag behind it. Modelled
-/// for `of` and `format` on `parse` and `format` of std/SemanticVersion.zig.
+/// script and the region. Other subtags are dropped. It holds its bytes in
+/// place, so a variant keeps one with no allocation and the window's table
+/// keys it by its bytes. `of` and `format` follow std/SemanticVersion.zig.
 pub const Language = extern struct {
     /// The primary language subtag in lowercase, such as `ja` or `yue`,
     /// with zero bytes past it, and all zero bytes for no language.

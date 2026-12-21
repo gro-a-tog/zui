@@ -2,33 +2,12 @@
 //! their title, whether a close goes through, the displays they are on, and
 //! the title bar zui draws where the compositor draws none.
 //!
-//! A platform reports what the compositor says as events: `input.Event.state`
-//! for the state that `xdg_toplevel.configure` sets, and
-//! `input.Event.displays` for the displays a window's surface entered. The
-//! window keeps both in its `Status`, and a body reads them with `state`,
-//! `title`, `displays` and `windowDisplays` here. A body that reads any of
-//! them runs again when any of them changes, as `Ui.isFocused` runs a body
-//! again when the focus moves. They share one mark because they change
-//! rarely.
-//!
-//! A body asks for a change with `setTitle`, `setFullscreen`, `setMaximized`,
-//! `minimize`, `requestAttention`, `startMove`, `startResize`, `showMenu`,
-//! `ringBell` and `setIcon`, and keeps the screen awake with `holdAwake`
-//! until `releaseAwake`.
-//! The window keeps each request in `Status.asked` until its owner hands it
-//! to the platform after the event, as `TextInput` keeps a copy until the
-//! app flushes it. A request of the same kind made later in the same event
-//! takes the place of the earlier one.
-//!
-//! A close request runs the root's body in an event pass where
-//! `wasCloseRequested` is true. A body that calls `keepOpen` there keeps the
-//! window open, as gpui's `on_window_should_close` can refuse. A body that
-//! does neither lets it close, as before. `close` closes the window at the
-//! end of the event, and `requestClose` asks as the compositor does, which
-//! is what the title bar's close button does.
-//!
-//! These are functions over `*Ui` and over the window, not methods of `Ui`,
-//! as std/fmt.zig keeps what formats in functions over a writer.
+//! The window keeps what the compositor reports in its `Status`. A body that
+//! reads any of it runs again when any of it changes, under one mark, since
+//! each changes rarely. A body's requests wait in `Status.asked` until the
+//! window's owner hands them to the platform after the event, and a later
+//! request of a kind replaces an earlier one. A close request runs the root's
+//! body with `wasCloseRequested`, and `keepOpen` there keeps the window open.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -192,11 +171,9 @@ pub const Displays = struct {
     generation: u32 = 0,
 };
 
-/// The displays a window is on. A buffer and a length held by value, so
-/// that an event that carries it owns no memory, as `input.Event.Text`
-/// holds its bytes, and `prefixes_buffer` in std/Build/Cache.zig keeps a
-/// short list with no allocation. A window on more than `capacity`
-/// displays at once keeps the first of them.
+/// The displays a window is on, held by value so that an event that carries
+/// it owns no memory. A window on more than `capacity` displays at once
+/// keeps the first of them.
 pub const DisplaySet = struct {
     ids: [capacity]DisplayId = @splat(@fromBackingInt(0)),
     len: u8 = 0,
@@ -614,9 +591,8 @@ pub fn setTitleOf(core: *Core, text: []const u8) Allocator.Error!void {
 }
 
 /// Adds a hold that keeps the screen awake, as `holdAwake` does from a body.
-/// The first hold asks the platform when the owner next hands over what
-/// was asked. The count of holds goes as `RefCount` in the test of
-/// `std.atomic.Value` (std/atomic.zig) goes, with one thread and no atomic.
+/// The first hold asks the platform when the owner next hands over what was
+/// asked.
 pub fn holdAwakeOf(core: *Core) void {
     const status = &core.shell;
     status.awake_holds += 1;
@@ -690,9 +666,7 @@ fn wakeWatchers(core: *Core) void {
 /// the window's decorations are client side and it is not fullscreen. The
 /// root's body runs inside the same view, so its state, its props and how
 /// `invalidate` reaches it stay as they are, and a window whose compositor
-/// draws its decorations declares exactly what `Root` declares. A wrapper
-/// that forwards to the value it holds, as `std.testing.FailingAllocator`
-/// forwards to its `internal_allocator` (std/testing/FailingAllocator.zig).
+/// draws its decorations declares exactly what `Root` declares.
 pub fn Framed(comptime Root: type) type {
     return struct {
         inner: Root = .{},

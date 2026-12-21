@@ -2,33 +2,15 @@
 //! slows to rest, a scroll that a program asks for and that glides there,
 //! and a scroll container that rests where its sheet says it snaps.
 //!
-//! The three are one motion. A motion belongs to one scroll container and
-//! is a distance along each axis and a `Curve`, the share of the way gone
-//! by a time: a coast's distance is how far the flick's speed carries, a
-//! glide's is the way to the offset asked for, and a snap moves the end of
-//! either to a snap position before the motion starts.
-//! `.audit/probes/kinetic-scroll/README.md` has the shape and its reasons.
+//! The three are one motion: a distance along each axis and a `Curve`, the
+//! share of the way gone by a time. A snap moves the end before the motion
+//! starts. Each frame, `step` puts each moving container where its curve has
+//! it on the window's clock, through `Window.scrollTo`, so a motion runs no
+//! body and rests at the same place at any frame rate.
 //!
-//! Each frame, `step` reads the window's clock once and puts each moving
-//! container where its curve has it by then, through `Window.scrollTo`, the
-//! door a wheel's scroll goes through. So a motion runs no body and lays
-//! out nothing, as `autoscroll` does not, except in a virtual list that
-//! leaves the rows it declared. A container that reaches its end stops
-//! there. The place is a function of the time since the start, so a motion
-//! rests at the same place at any frame rate and after a late frame.
-//!
-//! The properties a sheet sets, `scroll-behavior`, the `scroll-snap`
-//! family and `overscroll-behavior`, are no fields of an element. The
-//! cascade hands the window the group of an element that sets one, by the
-//! element's key, as it hands `scrollbar` the colors, and a scroll reads
-//! them from there. A window whose sheet sets none, and a window at rest,
-//! pay one test of a length for a scroll and one for a frame.
-//!
-//! The clock is the window's, which `Window.runTimers` sets. The motions,
-//! the properties and the scratch keep their capacity, so a steady frame
-//! allocates nothing, also while a container moves. The store starts
-//! `empty` and frees with `deinit(gpa)`, as the unmanaged maps of
-//! std/array_hash_map.zig do.
+//! The cascade hands the window the scrolling properties of an element that
+//! sets one, by the element's key. A window whose sheet sets none, and a
+//! window at rest, pay one test of a length for a scroll and one for a frame.
 
 const std = @import("std");
 const Io = std.Io;
@@ -236,9 +218,8 @@ pub const Store = struct {
         store.* = undefined;
     }
 
-    /// Whether a scroll that tells no more than its delta finds nothing
-    /// here to read: no motion to stop and no property to follow. Such a
-    /// scroll goes the way it went before this file.
+    /// Whether a scroll that tells no more than its delta finds nothing here to
+    /// read: no motion to stop and no property to follow.
     pub inline fn isPlain(store: *const Store) bool {
         return store.motions.items.len == 0 and store.styled.count() == 0;
     }

@@ -2,38 +2,13 @@
 //! no field, a double click for a word and a triple click for a paragraph,
 //! Shift with a click, and the copy key.
 //!
-//! A selection is two places, where the press set it down and where the
-//! pointer took it, each the key of a text or of a paragraph and a byte in
-//! what that element shows. It runs across the texts of a view, across the
-//! views of a window, and across the rows of a `Ui.measuredList`, in the
-//! order the bodies declared them.
-//!
-//! Nothing here runs a body, and nothing here costs a window in which
-//! nothing is selected. The pointer and the keyboard only leave a gesture
-//! here and ask for a frame. That frame, after its paint, finds the texts
-//! of the window in order, takes each gesture to a place, and hands the
-//! scene the highlight (`scene.setHighlight`), which draws over the views
-//! with no paint of any. `Window.AfterPaint.has_selection` is set only
-//! while a selection shows or a gesture waits, so every other frame passes
-//! the one test it passed before.
-//!
-//! An element carries nothing for this. `user-select` reaches an element
-//! from the sheet with its custom properties, and from a body through a
-//! table kept here by the element's key (`selection/user_select.zig`). The
-//! look of the highlight comes from the sheet's `::selection` rules, read
-//! when the highlight is made, or else from the desktop's accent color.
-//!
-//! A row of a measured list that scrolled out is not declared, so its text
-//! is not in the window. The selection keeps the row of each of its two
-//! places, and what of that row it holds, so a copy needs only the rows
-//! strictly between them: a body gives those with `Ui.rowsToCopy` and
-//! `Ui.copyRow`, in the render that follows the copy.
-//!
-//! The state is unmanaged, as `std.ArrayList` is (std/array_list.zig): it
-//! starts `empty`, takes the allocator where it may allocate, and keeps
-//! its room, so a frame that selects allocates nothing once it is warm.
-//! The gestures wait in a fixed buffer, as a `std.Io.Reader` keeps its
-//! bytes.
+//! A selection is two places, each the key of a text or a paragraph and a
+//! byte in what it shows. It runs across texts, views and the rows of a
+//! `Ui.measuredList` in the order the bodies declared them. Nothing here
+//! runs a body or costs a window in which nothing is selected: input leaves
+//! a gesture and asks for a frame, whose `finish` takes it to a place after
+//! paint and hands the scene the highlight. A copy across rows that a list
+//! no longer declares asks its body for them with `Ui.rowsToCopy`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -242,11 +217,9 @@ pub const State = struct {
 };
 
 /// The window's selection, made on its first use. The window leaves it
-/// undefined until then and keeps one bit that says it is made: a field
-/// that a window sets when it opens changes the code LLVM makes for the
-/// function that opens it, and the frames of the benchmark's gradients
-/// scene, inlined into the same function, came out about 200 instructions
-/// dearer for it (.audit/probes/text-select/README.md).
+/// undefined until then and keeps one bit that says it is made: a field the
+/// window sets when it opens changes the code LLVM makes for the function
+/// that opens it, which cost the benchmark's frames about 200 instructions.
 fn made(core: *Core) *State {
     if (!core.after_paint.is_selection_made) {
         core.selection = .empty;
@@ -392,10 +365,10 @@ pub fn provide(core: *Core, list: Tape.Key, row: u32, bytes: []const u8) Allocat
 }
 
 /// The end of a frame's paint in a window where a selection shows or a
-/// gesture waits: finds the texts of the window, takes each gesture to
-/// its place, and hands the scene the highlight. It stays out of line, so
-/// that `Window.finishPaint`, which a window with a scrollbar runs in each
-/// frame, keeps the small frame it had.
+/// gesture waits: finds the texts of the window, takes each gesture to its
+/// place, and hands the scene the highlight. Out of line, so that
+/// `Window.finishPaint`, which a window with a scrollbar runs in each frame,
+/// keeps a small stack frame.
 pub noinline fn finish(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
     const state = &core.selection;
     try walk(core);
@@ -1303,11 +1276,9 @@ test "a drag selects from the letter under the press to the one under the pointe
     try testing.expectEqual(Rect{ .x = 70, .y = 10, .w = 50, .h = 20 }, quads[0].rect);
     try testing.expectEqual(Rect{ .x = 10, .y = 30, .w = 60, .h = 20 }, quads[1].rect);
 
-    // A drag back over the start selects the other way.
     try dragBetween(w, try pointIn(w, .named("second"), 59), try pointIn(w, .named("first"), 61));
     try testing.expectEqualStrings("world\nsecond", try taken(w, .primary));
 
-    // A click selects nothing, and the highlight goes.
     try w.act(&.{
         .{ .pointer_button = .{ .position = .{ .x = 200, .y = 150 }, .button = .left, .pressed = true } },
         .{ .pointer_button = .{ .position = .{ .x = 200, .y = 150 }, .button = .left, .pressed = false } },
@@ -1315,7 +1286,6 @@ test "a drag selects from the letter under the press to the one under the pointe
     try testing.expectEqual(0, highlighted(w).len);
     try testing.expectEqualStrings("", w.window.core.selection.text.items);
     try testing.expect(!w.window.core.after_paint.has_selection);
-    // And a click where nothing is selected asks for no frame.
     try w.moveTo(.{ .x = 250, .y = 180 });
     try w.window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 250, .y = 180 }, .button = .left, .pressed = true } });
     try w.window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 250, .y = 180 }, .button = .left, .pressed = false } });
@@ -1441,7 +1411,6 @@ test "Shift with a click extends the selection to the click, and the copy key pu
     try testing.expectEqual(null, w.takeCopy(.clipboard));
     try w.key("ctrl+c");
     try testing.expectEqualStrings("hello", try taken(w, .clipboard));
-    // No body ran for the copy.
     try testing.expectEqual(1, probe.renders);
 }
 
@@ -1616,12 +1585,9 @@ test "a selection holds across rows of a measured list that scroll out, and a co
     for (1..41) |i| try expected.print(testing.allocator, "row {d}\n", .{i});
     try expected.appendSlice(testing.allocator, "row ");
     try testing.expectEqualStrings(expected.items, try taken(w, .primary));
-    // The body ran once, to give the rows between.
     try testing.expectEqual(renders + 1, probe.renders);
-    // Every row that shows down to the click is highlighted.
     try testing.expectEqual(2, highlighted(w).len);
 
-    // The copy key gives the same, with the body asked again.
     try w.key("ctrl+c");
     try testing.expectEqualStrings(expected.items, try taken(w, .clipboard));
 }
