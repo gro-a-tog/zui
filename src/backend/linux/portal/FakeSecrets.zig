@@ -1,22 +1,9 @@
-//! A fake Secret Service, which a test serves on a bus that
-//! `dbus.testing.Bus` starts and which `fake.zig` serves on a private bus
-//! for a proof, so that neither reaches the keyring of the desktop it runs
-//! on. The same kind of helper as the fake portal in `testing.zig`.
-//!
-//! It owns `org.freedesktop.secrets` and keeps one collection, the default
-//! one, in memory, which holds while it runs. It answers the service's
-//! side of what `secrets.zig` calls: `Service.OpenSession` for the
-//! algorithm `dh-ietf1024-sha256-aes128-cbc-pkcs7` and no other,
-//! `Service.SearchItems` and `Service.Unlock`, `Collection.CreateItem` on
-//! the default collection, `Item.GetSecret` and `Item.Delete`, and
-//! `Prompt.Prompt`, which ends at once with `Completed`.
-//!
-//! On the interface `control_interface` a test or a person with
-//! `dbus-send` changes how it behaves: `Lock` locks the collection, so
-//! that storing and reading need a prompt, `SetDismisses` with a `b` says
-//! whether a prompt ends as dismissed, and `Quit` ends `serve`. It writes
-//! a line for each call it answers to `log`, and to `out` when it has one,
-//! and no line holds a secret's bytes.
+//! A fake Secret Service on a private bus, so that no test or proof reaches
+//! the desktop's keyring. It keeps the default collection in memory and
+//! answers what `secrets.zig` calls, with the algorithm
+//! `dh-ietf1024-sha256-aes128-cbc-pkcs7` only. On `control_interface`, `Lock`
+//! locks the collection, `SetDismisses` says whether a prompt ends as
+//! dismissed, and `Quit` ends `serve`. No line it logs holds a secret's bytes.
 
 const FakeSecrets = @This();
 

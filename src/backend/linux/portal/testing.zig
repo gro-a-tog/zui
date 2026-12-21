@@ -1,49 +1,10 @@
-//! A fake XDG desktop portal, which a test serves on a bus that
-//! `dbus.testing.Bus` starts and which `fake.zig` serves on a private bus
-//! for a proof, so that neither reaches the portal of the desktop it runs
-//! on. A namespace for tests, as std/testing.zig is, and the same kind of
-//! helper as `dbus.testing.Bus`.
-//!
-//! It owns `org.freedesktop.portal.Desktop` and answers, on
-//! `/org/freedesktop/portal/desktop`:
-//!
-//! - `Settings.ReadAll` and `ReadOne` with the values of
-//!   `org.freedesktop.appearance` it holds, and the text scale of
-//!   `org.gnome.desktop.interface` once one is set,
-//! - `FileChooser.OpenFile` and `SaveFile` with the path of a request, then
-//!   `Request.Response` from that path with the answer it holds,
-//! - `OpenURI.OpenURI` the same way, with an answer of success,
-//! - `Notification.AddNotification` and `RemoveNotification`, of which it
-//!   logs what a person would see, unless `has_notifications` is unset,
-//!   as for a portal whose desktop shows none, and `Properties.Get` of the
-//!   interface's `version`,
-//! - `Inhibit.Inhibit` with the path of a request, which holds until
-//!   `Request.Close` on that path, unless `has_inhibit` is unset, as for a
-//!   portal whose desktop has no backend for it,
-//!
-//! A notification's picture it reads in each form that the interface's
-//! description gives, `bytes` and, from version 2, a `file-descriptor`
-//! whose bytes it reads, and it refuses one as the portal's icon validator
-//! does, `/usr/libexec/xdg-desktop-portal-validate-icon --ruleset
-//! notification`: one that is not a PNG or a JPEG, not square, more than
-//! 512 pixels a side or more than 4 MiB, or, with
-//! `is_refusing_pictures`, any. At version 1 it refuses a file descriptor,
-//! `category` and `display-hint`, which came with version 2, so that a
-//! test sees what zui sends a portal of the first version. It keeps the
-//! bytes of the last picture, which `lastPicture` copies.
-//!
-//! and, on the interface `control_interface`, the calls that a test or a
-//! person with `dbus-send` makes to change what it holds: `InvokeAction`
-//! with two `s`, the id of a notification and an action, which sends
-//! `Notification.ActionInvoked` to the program that showed it, as a click
-//! on it does, with an activation token; `SetNotificationVersion` with a
-//! `u`, and `RefusePictures` with a `b`; `SetColorScheme`,
-//! `SetContrast` and `SetReducedMotion` with a `u`, `SetAccentColor`
-//! with three `d`, and `SetTextScale` with a `d`, each of which sends
-//! `Settings.SettingChanged`;
-//! `SetAnswer` with a `u` and an `as`, the code and the URIs of the next
-//! dialogs' answers; and `Quit`, which ends `serve`. It writes a line for
-//! each call it answers to `log`, and to `out` when it has one.
+//! A fake XDG desktop portal on a private bus, so that no test or proof
+//! reaches the desktop's portal. It answers `Settings`, `FileChooser`,
+//! `OpenURI`, `Notification` and `Inhibit` from what it holds, refuses a
+//! notification's picture as `xdg-desktop-portal-validate-icon --ruleset
+//! notification` does, and at version 1 refuses what came with version 2.
+//! On `control_interface` a test or a person with `dbus-send` changes what
+//! it holds, and `Quit` ends `serve`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -660,9 +621,8 @@ pub const Portal = struct {
     }
 };
 
-/// The longest side of a picture that the portal's icon validator takes, and
-/// the most bytes, which it said when it refused larger ones on this
-/// machine's xdg-desktop-portal 1.20.4.
+/// The longest side of a picture and the most bytes that the icon validator
+/// of xdg-desktop-portal 1.20.4 takes.
 const max_picture_side = 512;
 const max_picture_len = 4 * 1024 * 1024;
 

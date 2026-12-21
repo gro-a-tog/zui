@@ -1,18 +1,10 @@
-//! A fake XDG desktop portal and a fake Secret Service for a proof, on the
-//! session bus that `DBUS_SESSION_BUS_ADDRESS` names, which must be a
-//! private bus that no desktop uses. It takes
-//! `org.freedesktop.portal.Desktop`, says the color scheme its argument
-//! names, `light`, `dark` or `none`, and answers until the bus closes or
-//! `dev.zui.FakePortal.Quit` is called. It takes `org.freedesktop.secrets`
-//! too and keeps what it is given in memory, unless `without-secrets`
-//! follows the color scheme, which leaves the bus with no secret service.
-//! Each call the portal answers prints a line that starts with
-//! `fake portal:`, and each the secret service answers one that starts
-//! with `fake secrets:`, which never holds a secret's bytes.
-//!
-//! A person changes what it says with `dbus-send`, as
-//! `src/backend/linux/portal/testing.zig` and `FakeSecrets.zig` list the
-//! calls:
+//! A fake XDG desktop portal and Secret Service for a proof, on the private
+//! session bus that `DBUS_SESSION_BUS_ADDRESS` names. It says the color
+//! scheme its argument names, `light`, `dark` or `none`, and `without-secrets`
+//! after it leaves the bus with no secret service. It answers until the bus
+//! closes or `dev.zui.FakePortal.Quit` is called, and prints a line for each
+//! call, never with a secret's bytes. A person changes what it says with
+//! `dbus-send`:
 //!
 //!     dbus-send --bus=$ADDRESS --print-reply --dest=org.freedesktop.portal.Desktop \
 //!         /org/freedesktop/portal/desktop dev.zui.FakePortal.SetColorScheme uint32:2

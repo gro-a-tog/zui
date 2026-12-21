@@ -1,29 +1,8 @@
-//! What `org.freedesktop.portal.Settings` says of the namespace
-//! `org.freedesktop.appearance`, read into the preferences a window's
-//! environment holds. The portal's documentation, version 2 of the
-//! interface, gives the keys:
-//!
-//! - `color-scheme` (`u`): 0 for no preference, 1 for dark, 2 for light,
-//!   and any other value as no preference. CSS has no "no preference" for
-//!   a color scheme, so it reads as light, as gpui reads it.
-//! - `accent-color` (`(ddd)`): red, green and blue in sRGB from 0 to 1. A
-//!   value out of that range means no accent color.
-//! - `contrast` (`u`): 0 for no preference, 1 for higher contrast, and any
-//!   other value as no preference.
-//! - `reduced-motion` (`u`): 0 for no preference, 1 for less motion, which
-//!   newer portals give and older ones leave out.
-//!
-//! GNOME's portal also says the keys of its own settings, and of the
-//! namespace `org.gnome.desktop.interface` one is read:
-//!
-//! - `text-scaling-factor` (`d`): how many times its size text is drawn,
-//!   from 0.5 to 3 in GNOME's schema. A value out of that range is held to
-//!   it, and one that is no number means no scale.
-//!
-//! `ReadAll` answers with every key of the namespaces it was asked for,
-//! and `SettingChanged` names one key and its new value. Each reader takes
-//! a decoder at the values and moves past them, as `readStatus` of the
-//! screen reader's context reads `org.a11y.Status` from a dict of variants.
+//! What `org.freedesktop.portal.Settings` says of `color-scheme`,
+//! `accent-color`, `contrast` and `reduced-motion` in the namespace
+//! `org.freedesktop.appearance`, and of GNOME's `text-scaling-factor`, read
+//! into the preferences of a window's environment. CSS has no "no
+//! preference" for a color scheme, so it reads as light.
 
 const std = @import("std");
 

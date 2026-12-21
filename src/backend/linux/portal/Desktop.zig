@@ -1,48 +1,10 @@
-//! zui's desktop on Linux: the XDG desktop portal on the session bus,
-//! spoken over zui's own D-Bus client, as `zui.desktop.check` describes a
-//! desktop. It reads `org.freedesktop.appearance` and GNOME's text scale
-//! from `org.freedesktop.portal.Settings` with `ReadAll` and follows
-//! `SettingChanged`, shows a dialog with `FileChooser.OpenFile` or
-//! `SaveFile`, opens a link with `OpenURI.OpenURI`, and hears how a dialog
-//! ended in `Request.Response`. It keeps the session from going idle for a
-//! window with `Inhibit.Inhibit`, until `Request.Close` on its request.
-//! `settings.zig` and `requests.zig` say what each carries.
-//!
-//! One task does every D-Bus call, so a frame never waits on the bus, as
-//! the screen reader's context in `../atspi/Context.zig` does, and it is
-//! made the same way: started with `io.concurrent` and stopped with
-//! `cancel`, as std/Progress.zig runs its updates, waiting on the session
-//! bus and on the windows' requests at once with an `std.Io.Batch`, as
-//! `std.Io.File.MultiReader` (std/Io/File/MultiReader.zig) waits on several
-//! files. `init` waits on nothing, so an app starts as fast with no portal
-//! as with one, and a window shows zui's defaults until the portal says
-//! otherwise. With no session bus, or none that answers, the task stops,
-//! every dialog fails at once, and a link goes nowhere.
-//!
-//! The windows and the task share the preferences, the requests on their
-//! way to the task, the windows that closed, and each window's answers,
-//! under one `std.Io.Mutex`. A window learns of new preferences or answers
-//! from two atomics, so a turn of an app's loop that finds neither takes no
-//! lock. The task wakes a window's loop by posting `zui.desktop.wake_token`
-//! to its wake queue.
-//!
-//! The task serves the app itself as well, as `zui.desktop.check` says, on
-//! the same connection: a request of the app travels in the windows'
-//! outbox under the window number 0, and what answers it, and what a
-//! person or a later launch of the program does unasked, waits as a
-//! `zui.desktop.Event` for the app's loop. `application.zig` makes the
-//! program one instance that later launches hand their links to,
-//! `notifications.zig` shows its notifications, and `secrets.zig` keeps
-//! its secrets. The calls of a claim and of a secret the task makes one
-//! after another and waits for each reply, while it handles every other
-//! message that arrives as it always does. An app that asks for none of
-//! it adds no call, no match rule and no wake.
-//!
-//! The environment says where the session bus is, in
-//! `DBUS_SESSION_BUS_ADDRESS`, which the task reads from
-//! `/proc/self/environ`, since a program reads no environment through
-//! `std.Io`, and the token the program was started with, in
-//! `XDG_ACTIVATION_TOKEN`.
+//! The desktop on Linux, as `zui.desktop.check` describes one: the XDG
+//! desktop portal on the session bus, for the windows' settings, dialogs,
+//! links and idle inhibition, and for the app's bus name, notifications and
+//! secrets. One task makes every D-Bus call, so a frame never waits on the
+//! bus, and `init` waits on nothing, so a window shows zui's defaults until
+//! the portal answers. A turn of a window's loop with nothing new takes no
+//! lock, and an app that asks for nothing adds no call, rule or wake.
 
 const Desktop = @This();
 
@@ -427,9 +389,8 @@ pub fn takeEvent(the_desktop: *Desktop) ?desktop.Event {
     return shared.events.orderedRemove(0);
 }
 
-/// A descriptor that a window makes readable to wake the task, which a
-/// batch waits on beside the session bus's socket: a Linux eventfd, as the
-/// screen reader's context has one.
+/// A Linux eventfd that a window makes readable to wake the task, which a
+/// batch waits on beside the session bus's socket.
 const Signal = struct {
     fd: linux.fd_t,
 
@@ -1284,7 +1245,6 @@ test "a desktop whose session bus does not answer says no preferences, fails a d
     defer window.close();
     try window.ask(&.{ .view = @fromBackingInt(5), .id = .named("open"), .request = .{ .file = .{ .title = "Open" } } }, "");
     try window.ask(&.{ .view = @fromBackingInt(5), .id = .none, .request = .{ .link = "https://ziglang.org/" } }, "");
-    // The task stops on its own, and fails what it had not taken.
     var waited: u32 = 0;
     while (window.inner.answer_count.load(.acquire) == 0) : (waited += 1) {
         if (waited == 1000) return error.TimedOut;

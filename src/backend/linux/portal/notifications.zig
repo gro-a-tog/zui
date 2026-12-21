@@ -1,31 +1,10 @@
-//! `org.freedesktop.portal.Notification`, version 2 of the interface: a
-//! notification shown with `AddNotification`, replaced by another under
-//! the same id, and taken down with `RemoveNotification`, and the signal
-//! `ActionInvoked`, which says what a person did with one.
-//!
-//! A notification goes as a dictionary: `title`, `body` and `priority` as
-//! strings, `icon` as the pair `("themed", <as>)` of an icon's names,
-//! `default-action` as the name of the action a click on it takes, and
-//! `buttons` as an array of dictionaries with a `label` and an `action`.
-//!
-//! A picture goes as `icon` too, in the form the portal's version takes,
-//! as the interface's description in
-//! `/usr/share/dbus-1/interfaces/org.freedesktop.portal.Notification.xml`
-//! gives them: to version 2, `("file-descriptor", <h>)`, a memfd that
-//! holds a PNG and is sealed, and to version 1, `("bytes", <ay>)` with
-//! the PNG, which version 2 deprecates. Version 2 also takes `category`
-//! and `display-hint`, which go to no portal of version 1. The `version`
-//! property says which, and `writeGetVersion` asks for it.
-//! An action whose name starts with `app.` the portal takes for one the
-//! program exports, and activates through `org.freedesktop.Application`
-//! in place of the signal, so zui's programs name theirs otherwise.
-//!
-//! `ActionInvoked` carries the notification's id, the action, and an
-//! array of variants, of which the one that holds platform data, `a{sv}`,
-//! may hold `activation-token`.
-//!
-//! `writeAdd` and `writeRemove` write whole calls into a connection's
-//! encoder, as `requests.writeCall` does.
+//! `org.freedesktop.portal.Notification`: `AddNotification`,
+//! `RemoveNotification`, and the signal `ActionInvoked`. A picture goes as
+//! `icon`: to version 2 as `("file-descriptor", <h>)`, a sealed memfd that
+//! holds a PNG, and to version 1 as `("bytes", <ay>)`. The portal takes an
+//! action named `app.` for one the program exports and activates it through
+//! `org.freedesktop.Application` in place of the signal, so zui's programs
+//! name theirs otherwise.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -408,7 +387,6 @@ test "a picture goes as a file descriptor to version 2 and as bytes to version 1
     try testing.expectEqualStrings("", first.category);
     try testing.expectEqualStrings("", first.hints[0]);
 
-    // With no picture, the theme icon goes as it always has.
     _ = try writeAdd(connection, &notification, .{ .version = 2 });
     const themed = try Seen.read(&try Message.parse(Message.finish(&connection.out)));
     try testing.expectEqualStrings("themed", themed.icon_kind);
