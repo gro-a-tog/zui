@@ -1,23 +1,15 @@
 //! Vector paths that a view's code builds: lines and curves, filled or
 //! stroked, drawn at any size.
 //!
-//! A body fills a `Builder` with `moveTo`, `lineTo`, `quadTo`, `cubicTo`,
-//! `arcTo`, `arc` and `close`, and hands its `Path` to `Ui.path`, which
-//! keeps a copy in the view's tape. A path draws as a glyph does: it is
-//! rasterized on an atlas miss at its exact device size into the `a8`
-//! atlas, and drawn as one glyph record in its color. A frame that draws
-//! the same path at the same size rasterizes nothing and uploads nothing,
-//! and the room of a raster that no segment draws goes back to the atlas.
-//! `Cache` keeps the rasters.
+//! A body fills a `Builder` and hands its `Path` to `Ui.path`, which copies it
+//! into the view's tape. A path draws as a glyph does: rasterized on an atlas
+//! miss at its exact device size into the `a8` atlas, and drawn as one glyph
+//! record in its color. `Cache` keeps the rasters. The core maps a path to
+//! device pixels and cuts its dashes, and a backend fills it, as
+//! `src/backend/freetype/Paths.zig` does, so the core holds no rasterizer.
 //!
-//! The core turns a path into device pixels and cuts its dashes, and a
-//! backend fills it, as the native one does with FreeType in
-//! `src/backend/freetype/Paths.zig`, as icons are filled in
-//! `src/backend/freetype/Icons.zig`. So the core holds no rasterizer.
-//!
-//! The builder follows std/array_list.zig: `empty`, the allocator on each
-//! call that grows it, capacity kept by `clearRetainingCapacity`, and
-//! `toOwnedPath` that hands the contents on, as `toOwnedSlice` does.
+//! `Builder` follows `std.ArrayList`: `.empty`, the allocator on each call
+//! that grows it, and `toOwnedPath` as `toOwnedSlice`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -204,13 +196,11 @@ pub const Builder = struct {
         builder.is_open = false;
     }
 
-    /// An elliptical arc to `to`, as SVG's `A` command draws it: `radii`
-    /// before the ellipse turns `degrees` clockwise, the larger of the two
-    /// arcs when `is_large`, and clockwise on the screen when `is_clockwise`,
-    /// which SVG calls the sweep flag. Radii too small to reach `to` grow
-    /// until they do, and a zero radius draws a line. It follows the
-    /// conversion from endpoints to a center in the SVG implementation
-    /// notes, section B.2.4.
+    /// An elliptical arc to `to`, as SVG's `A` command draws it: `radii` before
+    /// the ellipse turns `degrees` clockwise, the larger arc when `is_large`, and
+    /// clockwise on the screen when `is_clockwise` (SVG's sweep flag). Radii too
+    /// small to reach `to` grow until they do, and a zero radius draws a line.
+    /// Follows SVG's implementation notes, section B.2.4.
     pub fn arcTo(
         builder: *Builder,
         gpa: Allocator,

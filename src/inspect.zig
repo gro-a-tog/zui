@@ -1,18 +1,11 @@
-//! What a window holds, printed as a tree: each view with its row, its key
-//! and its size, and under it each element of its tape, indented by depth,
-//! with its kind, its key, its rectangle in window coordinates, how it sizes,
-//! and what it paints. A slot is followed by the view it mounts. The same
-//! window prints the same text, so a test can compare it with a string.
+//! What a window holds, printed as a tree: each view with its row, key and
+//! size, and under it each element of its tape by depth, with its kind, key,
+//! rectangle in window coordinates, sizing and paint. A slot is followed by
+//! the view it mounts. The same window prints the same text.
 //!
-//! `Tree` is a formatter in the shape of `std.json.Formatter` in std/json.zig:
-//! a value and its options, whose `format` writes straight to the writer and
-//! allocates nothing. Indentation is two spaces for each level, as `indent`
-//! in std/json/Stringify.zig writes for `.indent_2`.
-//!
-//! Rectangles are those of the last layout, moved by the scroll containers
-//! around each element as the last paint left them, so a window prints what
-//! it shows after a frame, and finds an element where the pointer reaches
-//! it. A scroll container prints how far it scrolled.
+//! `Tree` is a formatter shaped like `std.json.Formatter`: its `format`
+//! writes straight to the writer and allocates nothing. Rectangles are those
+//! of the last layout, moved by the scroll offsets the last paint left.
 
 const std = @import("std");
 const Writer = std.Io.Writer;
@@ -43,12 +36,10 @@ test {
 }
 
 /// What `ZUI_INSPECT` in `environ` asks of an inspector, or null when it is
-/// unset, empty or `0`. Its value is a list of words split by commas:
-/// `pick` starts with picking on and `outline` with every box outlined,
-/// and any other value starts the inspector with both off, for F12 and
-/// shift+F12 to turn on. `ZUI_INSPECT_SHEET` names a sheet file for the
-/// inspector to read the window's sheet from, over the one the app names.
-/// The options hold slices of `environ`.
+/// unset, empty or `0`. It is a comma-separated list: `pick` starts with
+/// picking on and `outline` with every box outlined. `ZUI_INSPECT_SHEET`
+/// names a sheet file to read over the app's. The options hold slices of
+/// `environ`.
 pub fn requested(environ: *const std.process.Environ.Map) ?Session.Options {
     const value = environ.get("ZUI_INSPECT") orelse return null;
     if (value.len == 0 or std.mem.eql(u8, value, "0")) return null;
@@ -78,8 +69,7 @@ test requested {
     try std.testing.expectEqualStrings("app.css", requested(&environ).?.sheet_path.?);
 }
 
-/// What `Tree` prints. Fields with defaults, as `std.json.Stringify.Options`
-/// has them.
+/// What `Tree` prints.
 pub const Options = struct {
     /// The row of the view to print, with the views it mounts. `null` prints
     /// the whole window from its root view.
@@ -93,10 +83,9 @@ pub const Options = struct {
     /// The record of why each view's body last ran, as `Session.record`
     /// gives it, to end each view's line with, or null for none.
     runs: ?*const Runs = null,
-    /// What `origins` explains into: with one, each element's line is
-    /// followed by a line for each value of its style that something set,
-    /// with what set it. The tree frees nothing of it, so an arena suits
-    /// it. Null prints none.
+    /// With an allocator, each element's line is followed by a line for each
+    /// style value something set, with what set it. Nothing is freed, so an
+    /// arena suits it. Null prints none.
     origins: ?std.mem.Allocator = null,
 
     pub const Detail = enum {
@@ -182,11 +171,9 @@ pub const Picked = struct {
     }
 };
 
-/// The element at `point`, in window coordinates, that paints last there,
-/// which is the innermost: an element inside a box over the box, and an
-/// element of a mounted view over its slot. A text counts as the box
-/// around it. It reads the last layout, as `find` does, and runs no body.
-/// Null when no element is there.
+/// The innermost element at `point`, in window coordinates, which paints
+/// last there. A text counts as the box around it. Reads the last layout and
+/// runs no body. Null when no element is there.
 pub fn pick(core: *const Core, point: geometry.Point) ?Picked {
     const views = core.views.slice();
     if (!isMounted(core, views, Core.root)) return null;

@@ -1,23 +1,14 @@
-//! When each stage of a frame ran, for Tracy's viewer and for the probes
-//! under `.audit/probes/`. Every call compiles to nothing in a build that
-//! asks for neither, so a frame costs what it cost without them.
+//! When each stage of a frame ran, for Tracy's viewer and for start-up
+//! measurements. Every call compiles to nothing in a build that asks for
+//! neither, so a frame costs what it cost without them.
 //!
-//! With `-Dtracy` the program links Tracy's client, listens on port 8086,
-//! and sends a viewer zones, frame marks, plots, messages and thread names
-//! from its start. The viewer must be Tracy 0.13.1, the client's release.
-//! `-Dtracy` fetches Tracy, and a build without it fetches nothing.
+//! With `-Dtracy` the program links Tracy's client and serves a viewer on
+//! port 8086. The viewer must be Tracy 0.13.1, the client's release.
 //!
-//! With `-Dtrace-marks` each `mark` also writes a line to stderr, such as
-//! `zui-stage gpu/takeover-end 1764700000123456789`, in nanoseconds of the
-//! wall clock, which the start-up probes read from the compositor's log. A
-//! mark in the source moves with its code, where a patch of prints stopped
-//! applying whenever its files moved.
-//!
-//! The calls are those of the owner's engine, `src/trace.zig` of
-//! `gamedev/engine`, so that one viewer serves both. The lines on stderr
-//! are written as `std.log.defaultLog` (std/log.zig) writes its own: with
-//! stderr locked through `std.Options.debug_io`, the `Io` that std keeps
-//! for debugging, so a mark needs no `io` from its caller.
+//! With `-Dtrace-marks` each `mark` also writes a line such as
+//! `zui-stage gpu/takeover-end 1764700000123456789` to stderr, in nanoseconds
+//! of the wall clock. Lines are written as `std.log.defaultLog` writes, with
+//! stderr locked through `std.Options.debug_io`, so a mark needs no `io`.
 
 const std = @import("std");
 const hang = @import("debug/hang.zig");
@@ -147,9 +138,9 @@ pub inline fn mark(comptime name: []const u8) void {
 }
 
 /// Writes `format` with `args` as a line, to the viewer's log and with
-/// `-Dtrace-marks` to stderr, for a fact a probe reads that is more than a
-/// moment, such as whether the driver took a pipeline from its cache. The
-/// viewer gets at most 255 bytes of it.
+/// `-Dtrace-marks` to stderr, for a fact that is more than a moment, such as
+/// whether the driver took a pipeline from its cache. The viewer gets at most
+/// 255 bytes of it.
 pub inline fn print(comptime format: []const u8, args: anytype) void {
     if (enabled) {
         var buffer: [255]u8 = undefined;
@@ -158,11 +149,10 @@ pub inline fn print(comptime format: []const u8, args: anytype) void {
     if (marks) writeLine(writePrint(format, @TypeOf(args)), .{args});
 }
 
-/// The waits of a thread that sleeps until it has work, such as the loop of
-/// an app. The viewer shows each wait as a zone named `wait`, and with
+/// The waits of a thread that sleeps until it has work, such as an app's
+/// loop. The viewer shows each wait as a zone named `wait`, and with
 /// `-Dtrace-marks` each stretch between two waits is the line
-/// `zui-busy <from> <to>` on stderr, which
-/// `.audit/probes/startup-stall/stall.py` reads.
+/// `zui-busy <from> <to>` on stderr.
 pub const Waits = struct {
     /// When the last wait ended, by the wall clock, or 0 before the first.
     since: if (marks) i96 else void = if (marks) 0 else {},
@@ -182,8 +172,8 @@ pub const Waits = struct {
     }
 };
 
-/// The wall clock in nanoseconds, which the probes compare with the time
-/// they launched a program at.
+/// The wall clock in nanoseconds, which a reader compares with when it
+/// launched the program.
 fn now() i96 {
     return std.Io.Clock.real.now(std.Options.debug_io).toNanoseconds();
 }

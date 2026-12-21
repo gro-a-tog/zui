@@ -1,7 +1,6 @@
-//! The math behind transitions: easing curves, springs, and interpolation,
-//! with no user interface in it.
+//! Easing curves, springs and interpolation for transitions.
 //!
-//! Nothing here allocates and nothing reads a clock. Time comes in as
+//! Nothing here allocates or reads a clock. Time comes in as
 //! `std.Io.Timestamp` and `std.Io.Duration` values.
 
 const std = @import("std");

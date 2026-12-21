@@ -1,43 +1,17 @@
 //! A modal dialog that holds whatever a body declares inside it: HTML's
 //! `<dialog>` opened with `showModal()`.
 //!
-//! A body declares one with `Ui.openModal`, from a render or an event
-//! pass, and it is open while the body declares it. The body declares what
-//! it holds before it closes it with `Ui.close`: fields, buttons, text, a
-//! list, a mounted view. The views under it stay mounted and keep their
-//! state, and none of them runs while it shows, since no input reaches
-//! them.
+//! A body opens one with `Ui.openModal` and closes it with `Ui.close`, and
+//! it is open while the body declares it. The views under it stay mounted,
+//! and none runs while it shows, since no input reaches them.
 //!
-//! `declare` declares two elements of the window's top layer, each
-//! anchored and standing against the window as a `fixed` element of CSS's
-//! top layer stands (css-position-4 §2): first the backdrop, at insets of
-//! 0, then the dialog, with the user agent's look of a modal `dialog`
-//! (HTML §15.3.4): insets of 0, `auto` margins and `fit-content` sizes,
-//! which center it, where the body's box leaves its fields as they come.
-//! The top layer opens them in that order, so the backdrop paints under
-//! the dialog and over the rest of the window, and the pointer reaches the
-//! dialog first and the backdrop next, which takes every point it covers.
-//!
-//! The dialog is modal, as src/overlay/Layer.zig keeps it: the focus moves
-//! into it when it opens, to the element that `Ui.autofocus` names or the
-//! first focusable one, and back where it was when it closes, Tab goes
-//! through the elements inside it alone, the keymap reads only the key
-//! contexts inside it, and a tool that reads the window reaches nothing
-//! outside it. Escape that no binding takes, the action `dismiss` and a
-//! press on the backdrop each run an event pass in which `Result`
-//! says `was_cancelled`, as HTML fires `cancel`, and the body decides
-//! whether it closes. A modal declared inside another opens over it, and
-//! only the last opened takes Escape.
-//!
-//! A sheet styles the dialog by its tag, `dialog`, its classes, and
-//! `:modal`, and the backdrop by `::backdrop`, which src/css/match/
-//! Typographic.zig files: a rule whose selector ends with it gives the
-//! backdrop its declarations where the rest of the selector matches the
-//! dialog, and no other rule reaches the backdrop. Unstyled, the backdrop
-//! is transparent.
-//!
-//! `Options` and `Result` are an options struct and what a declaration
-//! returns, as `field.Options` and `field.Result` are in src/field.zig.
+//! `declare` puts the backdrop and then the dialog in the window's top
+//! layer, fixed against the window (css-position-4 §2), the dialog with the
+//! user agent's look of a modal `dialog` (HTML §15.3.4), which centers it.
+//! The focus, Tab, the keymap and a tool that reads the window stay inside
+//! it, as src/overlay/Layer.zig keeps a modal layer. A sheet styles it as
+//! `dialog` and `:modal`, and the backdrop as `::backdrop`; unstyled, the
+//! backdrop is transparent.
 
 const std = @import("std");
 const input = @import("input.zig");
@@ -59,11 +33,9 @@ pub const Result = struct {
     /// The dialog's element, which the body closes with `Ui.close` once it
     /// has declared what the dialog holds.
     node: Tape.Node = .root,
-    /// In the event pass of Escape that no binding took while the focus was
-    /// inside the dialog, of the action `dismiss`, or of a press on its
-    /// backdrop, the user asked to close it, as HTML's `cancel` says. False
-    /// in every other pass. The body closes the dialog by no longer
-    /// declaring it.
+    /// The user asked to close it, as HTML's `cancel` says: by Escape that no
+    /// binding took, the action `dismiss`, or a press on the backdrop. False in
+    /// every other pass. The body closes the dialog by no longer declaring it.
     was_cancelled: bool = false,
 };
 
@@ -347,7 +319,6 @@ test "Escape and a press on the backdrop ask the body, which decides whether the
     try driver.clickAt(.{ .id = .named("page") }, .{ .x = 5, .y = 190 });
     try testing.expectEqual(2, log.cancels);
     _ = try driver.find(.{ .id = .named("dialog") });
-    // A press inside the dialog cancels nothing.
     try driver.clickAt(.{ .id = .named("dialog") }, .{ .x = 2, .y = 2 });
     try testing.expectEqual(2, log.cancels);
 
@@ -395,7 +366,6 @@ test "a list under the dialog keeps its scroll and runs no body while the dialog
     try driver.click(.{ .id = .named("open") });
     try testing.expectEqual(120, (try driver.scrollOffset(list)).y);
     try testing.expectEqual(runs, log.list_runs);
-    // A move over the dialog and over the backdrop runs no body.
     try driver.hover(.{ .id = .named("dialog") });
     try driver.moveTo(.{ .x = 5, .y = 190 });
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
@@ -503,7 +473,6 @@ test "a dialog declared inside a row of a scrolled list in a narrow view stands 
     try testing.expectApproxEqAbs((300 - dialog.rect.w) / 2, dialog.rect.x, 0.5);
     try testing.expectApproxEqAbs((200 - dialog.rect.h) / 2, dialog.rect.y, 0.5);
 
-    // A press on the dialog presses neither its row nor the list's.
     try driver.clickAt(.{ .id = .named("dialog") }, .{ .x = 2, .y = 2 });
     try testing.expectEqual(1, log.row_clicks);
     try testing.expectEqual(0, log.cancels);
@@ -604,11 +573,9 @@ test "a tool that reads the window finds a modal dialog by its name and reaches 
         \\    button 'More' [focusable] at 58,118 40x20 actions=click,focus
         \\
     );
-    // A click on a button outside the dialog does nothing.
     try driver.invoke(.{ .role = .button, .name = "Open" }, .click);
     try testing.expectEqual(1, log.opens);
     try testing.expect(try driver.isFocused(.{ .id = .named("key") }));
-    // One inside it does what a click does.
     try driver.invoke(.{ .role = .button, .name = "OK" }, .click);
     try testing.expectEqual(1, log.oks);
     try testing.expectError(error.TargetNotFound, driver.findAccessible(.{ .role = .dialog, .name = "Recovery key" }));
@@ -727,8 +694,7 @@ const Declaring = struct {
     }
 };
 
-/// The sheet of the Matrix client's report, which colors the backdrop
-/// `scrim`.
+/// A sheet that colors the backdrop `scrim`.
 const scrim_sheet = "dialog::backdrop { background-color: rgba(200, 0, 0, 0.4) }";
 const scrim: geometry.Color = .rgba(0xc8000066);
 

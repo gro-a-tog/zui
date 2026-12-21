@@ -8,22 +8,12 @@
 //! mounted view, at a stable address, until a render of its parent stops
 //! mounting it.
 //!
-//! Rendering is typed, because it happens at a `mount` call that names the
-//! view type. Destroying a view its parent stopped mounting is not, so each
-//! instance starts with a `Header` that holds two function pointers made for
-//! its type. Each recovers the typed instance with `@fieldParentPtr`, as
-//! `Allocating` does in std/Io/Writer.zig. The header's alignment is part of
-//! the pointer type that names it, so no cast is needed.
-//!
-//! The header names its type by `type_tag.of`, and not by those function
-//! pointers: a release build folds into one the functions whose code is the
-//! same, such as the `free` of two view types of one size.
-//!
-//! A destroyed view is retired before it is freed: its `deinit` runs, and its
-//! memory waits for the next view of the same type, which takes it over with
-//! `Instance.reuse` and starts from the defaults. This is how
-//! std/heap/memory_pool.zig keeps a destroyed item for the next `create`, and
-//! it is why the rows that scroll into a virtual list allocate nothing.
+//! Destroying a view is untyped, so each instance starts with a `Header`
+//! whose function pointers recover the typed instance with
+//! `@fieldParentPtr`, as `Allocating` does in std/Io/Writer.zig. A destroyed
+//! view's memory waits for the next view of its type, as
+//! std/heap/memory_pool.zig keeps a destroyed item for the next `create`, so
+//! the rows that scroll into a virtual list allocate nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -181,11 +171,8 @@ pub const Dirty = bitpack struct(u8) {
 /// What a body asked about the last time it ran to render. A change of one
 /// of these on an element of the view runs the body again, and a view that
 /// asked about none is left alone, which is how a look costs no app code.
-///
-/// It stays one byte, since a wider column moves the others of a view's
-/// row and costs every frame instructions where it reads them. So the
-/// states of the whole window share a bit, which change too seldom for a
-/// body that asked one to mind running for another.
+/// It stays one byte, since a wider column costs every frame that reads a
+/// view's row, so the window-wide states share a bit.
 pub const Watches = bitpack struct(u8) {
     /// It called `Ui.isHovered`.
     hover: bool = false,
@@ -200,10 +187,9 @@ pub const Watches = bitpack struct(u8) {
     /// It called `Ui.wasFocused` or `Ui.wasBlurred`, so a move of the focus
     /// onto or off an element of the view runs the body in an event pass.
     focus_move: bool = false,
-    /// It called `Ui.isWindowFocused`, `Ui.modifiers` or `Ui.preferences`,
-    /// or read the window's state, title or displays through `windowing`,
-    /// which share this bit, since each changes for the whole window and
-    /// seldom, and a ninth bit would grow every view's watches.
+    /// It called `Ui.isWindowFocused`, `Ui.modifiers` or `Ui.preferences`, or
+    /// read the window's state, title or displays through `windowing`. These
+    /// share a bit, since each changes seldom and for the whole window.
     window: bool = false,
     /// It called `Ui.wasKeyReleased` or `Ui.releasedKey`, so the release of
     /// a key while an element of the view has the focus runs the body in an
@@ -264,17 +250,14 @@ pub const Record = struct {
 
 /// A hash of `props` that changes when a view must run again.
 ///
-/// Integers, enums, booleans and floats hash by value, and a float by its
-/// bits. A pointer to one item hashes by address, so a write through it goes
+/// Integers, enums, booleans and floats hash by value, a float by its bits.
+/// A pointer to one item hashes by address, so a write through it goes
 /// unseen: a view that reads through a pointer takes a revision beside it. A
-/// slice hashes by length and content, one level deep: a pointer or a slice
-/// inside an element hashes by address.
+/// slice hashes by length and content, one level deep.
 ///
-/// Modelled on `std.hash.autoHashStrat` in std/hash/auto_hash.zig, whose
-/// `.Deep` strategy has the same one level. It departs in two ways. A float
-/// is allowed, by bits. The hash is a chain of one-shot `Wyhash.hash` calls
-/// seeded with the hash so far, which costs less for a few small fields than
-/// a streaming hasher does.
+/// Modelled on `std.hash.autoHashStrat` with `.Deep`, except that it takes a
+/// float, and it chains one-shot `Wyhash.hash` calls, which cost less for a
+/// few small fields than a streaming hasher.
 pub fn hashProps(props: anytype) u64 {
     return hashValue(0, props, .deep);
 }

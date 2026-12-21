@@ -1,47 +1,19 @@
-//! CSS's `visibility`: an element that is hidden keeps its place in layout
-//! and paints nothing of its own, takes no pointer, leaves the focus order
-//! and the accessibility tree, and a descendant that is visible shows
-//! (CSS 2.2 §11.2, css-display-3 §4).
+//! CSS's `visibility`: a hidden element keeps its place in layout, paints
+//! nothing of its own, takes no pointer, and leaves the focus order and the
+//! accessibility tree, and a visible descendant shows (CSS 2.2 §11.2,
+//! css-display-3 §4).
 //!
-//! The property inherits, so an element declares it only where it changes:
-//! with `Ui.styleVisibility`, or by a sheet's rule, each of which keeps it in
-//! the element's record of `Tape.Inherited`, as `Ui.styleDirection` keeps a
-//! direction. The visibility of any element is that of the nearest element
-//! at or above it that declares one, and past the first element of a view,
-//! that of the slot the view is mounted in. A tape that declares one has a
-//! list of transforms too, empty or not, as one that declares a custom
-//! property has, so that paint, hit testing, focus and accessibility test
-//! for it only behind the test they make for a tape with transforms, and a
-//! tape that declares none pays nothing.
+//! The property inherits, so an element declares it only where it changes,
+//! in its record of `Tape.Inherited`. A tape that declares one also has a
+//! list of transforms, so paint, hit testing, focus and accessibility test
+//! for it only behind their test for transforms.
 //!
-//! Paint is the same walk for a tape that hides elements, of whichever kind
-//! its layout asks for. `mute` first makes the hidden elements' paint draw
-//! nothing: no background or border, no shadow, gradient, picture or layer,
-//! and texts and icons in a color with no alpha. `unmute` then puts every
-//! value back, and turns the records of their texts and icons into empty
-//! quads, so that no look can color them again.
-//!
-//! A view mounted in a hidden element hides element by element, as the
-//! tape around it does: an element of the view that declares `visible`
-//! shows, takes the pointer and the focus, and joins the accessibility
-//! tree. The paint of the view around it notes the view in
-//! `Scratch.inherits` with the visibility its slot hands it, and the view
-//! paints as a tape that hides elements does, from that visibility down.
-//! A paint that finds a slot handing its view another visibility than at
-//! the paint before lists the view in `Scratch.changed`, and the window
-//! paints that view again in the same frame, which hands the views it
-//! mounts their new visibility in turn. No body runs for it. Hit testing,
-//! focus and accessibility read the same notes, so they agree with what
-//! the last paint drew. A window in which no view inherits a visibility
-//! pays one test of an empty list for each segment it paints.
-//!
-//! The walk that finds the hidden elements keeps a stack of the elements
-//! that declared one, as `std.zig.Ast` walks its nodes, and the lists of
-//! `Scratch` keep their capacity, as `std.ArrayList.clearRetainingCapacity`
-//! lets them, so a steady frame allocates nothing. `mute` reserves the room
-//! that `unmute` fills, as `std.ArrayList.ensureUnusedCapacity` comes
-//! before `appendAssumeCapacity` in std/array_list.zig, since `unmute`
-//! runs in a `defer` and cannot fail.
+//! `mute` clears the hidden elements' own paint before the paint walk, and
+//! `unmute` puts it back and turns their texts and icons into empty quads.
+//! `mute` reserves what `unmute` fills, since `unmute` runs in a `defer`. A
+//! view mounted in a hidden element hides from the visibility its slot hands
+//! it, noted in `Scratch.inherits`, and a change of it paints the view again
+//! in the same frame with no body run.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -568,7 +540,6 @@ test "a hidden element keeps its space and paints nothing of its own, and a visi
     try testing.expect(band.h > 30);
     try testing.expectEqual(band.y + band.h, (try driver.find(.{ .id = .named("bottom") })).rect.y);
 
-    // Shown, it paints everything, in the same place.
     log.hides = false;
     driver.window.invalidate();
     try driver.settle();
@@ -687,7 +658,6 @@ test "a sheet hides an element with visibility, and a child it makes visible sho
     try testing.expectEqual(0, log.clicks);
     const band = (try driver.find(.{ .id = .named("band") })).rect;
 
-    // Without the class, everything shows where it stood.
     log.hides = false;
     driver.window.invalidate();
     try driver.settle();
@@ -808,7 +778,6 @@ test "a view in a hidden element hides element by element, and what declares vis
     try testing.expectEqual(runs, .{ log.panel_runs, log.leaf_runs });
     try testing.expectEqual(shown_at, (try driver.find(.{ .id = .named("shown") })).rect);
 
-    // Hidden again, it is as it was.
     try hideBand(driver, &log, true);
     const records = try driver.records(gpa);
     defer gpa.free(records);

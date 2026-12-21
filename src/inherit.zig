@@ -1,36 +1,15 @@
-//! Inheritance: how the font, the font size, the line height and the color
-//! that an element declares reach the texts and icons inside it, through
-//! any depth of elements and across views.
+//! Inheritance: how the font, font size, line height and color an element
+//! declares reach the texts and icons inside it, at any depth and across
+//! views.
 //!
-//! An element declares them with `Ui.styleText`, or a sheet's rule does.
-//! What an element hands down to its descendants is a group of `Groups`,
-//! named by an index. A text copies from its parent's group what it does
-//! not set itself, as it is declared, so layout and paint read the text's
-//! own row and never a group.
+//! A text copies what it does not set itself from its parent's group as it
+//! is declared, so layout and paint read only the text's own row. `Ui` keeps
+//! the groups of the open elements in `scopes`, beside the open stack rather
+//! than in it, which saves every element nine instructions.
 //!
-//! While bodies declare, `Ui` keeps the group of the open elements that
-//! declared any of it in `scopes` beside the open stack, which keeps its
-//! capacity, so nesting has no limit and a steady frame allocates nothing.
-//! An open element that declares none of it hands down the group of the
-//! nearest one below it on the stack. A group index in every entry of the
-//! open stack cost every element nine instructions of the benchmark,
-//! which `.audit/probes/css-inherit/README.md` shows.
-//!
-//! A slot hands its view the group of the element it sits in, which the
-//! window keeps for the view as `Handed`. A change of it does not run the
-//! view's body: the view is restyled after the bodies from the group, what
-//! its elements declared, which the tape keeps in its side list
-//! `inherited`, and what each text and icon set itself, which they keep as
-//! `Tape.Own`. A restyle lays the view out again only when a text's font,
-//! size or line height, or an icon's size, changed, and otherwise paints
-//! it again. It hands each view of the view its new group in turn. A body
-//! that called `Ui.inherited` read its group, so its view runs again in
-//! place of a restyle.
-//!
-//! Modelled on `css.match.Matched`, whose lists keep their capacity
-//! between frames as `std.ArrayList.clearRetainingCapacity` lets them, and
-//! whose views are walked in declaration order, each element after its
-//! parent.
+//! A slot hands its view a group (`Handed`). A change of it runs no body: the
+//! view is restyled from the group and what its tape keeps of each element's
+//! own values. A body that called `Ui.inherited` runs again instead.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -346,14 +325,11 @@ pub const TableValues = struct {
 };
 
 /// Writes into `out` the `TableValues` each element of a tape takes: what it
-/// declares of each, or else what the element around it takes, and the
-/// initial values at the first element of the view. `ends` holds each
-/// element's end, and `index` each element's record in `rare_layouts`, which
-/// holds what it declares, or `Tape.RareLayout.none`. A table and the parts
-/// it holds are always in one tape, since a slot is no part of a table, so
-/// the walk needs no group: one pass over the elements, with those that
-/// declare either kept by where they end, as
-/// `text.element.assignDirections` hands a direction down.
+/// declares, or else what its parent takes, or the initial values at the
+/// view's first element. `ends` holds each element's end, and `index` its
+/// record in `rare_layouts`, or `Tape.RareLayout.none`. A table and its parts
+/// are always in one tape, since a slot is no part of a table, so one pass
+/// with a stack needs no group.
 pub fn handDownTable(ends: []const u32, index: []const u32, rare_layouts: []const Tape.RareLayout, out: []TableValues) void {
     const Open = struct { end: u32, values: TableValues };
     var open: [64]Open = undefined;
