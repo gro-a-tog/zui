@@ -1,19 +1,11 @@
 //! Whether a selector of an `Index` matches an element of a window, read
-//! right to left from the element over the tree of `tree.zig`, across the
-//! views of the window.
-//!
-//! A combinator that fails gives up as far out as Stylo's
-//! `matches_complex_selector_internal` in `selectors/matching.rs` does: a
-//! compound that finds no ancestor fails the whole selector, and one that
-//! finds no sibling goes back to the nearest descendant combinator, so that
-//! `a b c d` over a deep tree of `a` takes time in its depth and not in its
-//! depth to the fourth.
-//!
-//! Modelled on `hit.Ancestors` in src/hit.zig and on the walks of
-//! `tree.zig`, which read the tapes through `core.views` and hold no state
-//! of their own. `Context` holds what a walk over one view knows already:
-//! the record of each element of the view, and the siblings of the element
-//! being matched, counted once, as `tree.Siblings` counts them.
+//! right to left over the tree of `tree.zig`, across views. A combinator that
+//! fails gives up as far out as Stylo's `matches_complex_selector_internal`:
+//! a compound that finds no ancestor fails the whole selector, and one that
+//! finds no sibling goes back to the nearest descendant combinator. So a
+//! selector of four compounds takes time in the tree's depth, not its fourth
+//! power. `Context` holds what a walk over one view knows already: each
+//! element's record and the siblings of the element being matched.
 
 const std = @import("std");
 const Index = @import("Index.zig");
@@ -90,12 +82,10 @@ pub const Context = struct {
         return context.matchesComplex(filed.selector, element, .{ .rule = filed.rule, .anchor = null });
     }
 
-    /// Whether entry `entry`, whose selector ends with `::before` or
-    /// `::after`, matches `element`, the element its box belongs to: its
-    /// subject compound without that last part matches `element`, and the
-    /// rest of it what stands around `element`. The user action
-    /// pseudo-classes of that compound are left to the cascade, as
-    /// `matchesEntry` leaves them, which reads them of `element`.
+    /// Whether entry `entry`, whose selector ends with `::before` or `::after`,
+    /// matches `element`, the element its box belongs to: its subject compound
+    /// without that last part matches `element`. The user action pseudo-classes
+    /// of that compound are left to the cascade, as in `matchesEntry`.
     pub fn matchesGenerated(context: *Context, entry: u32, element: tree.Element) bool {
         const complex = context.index.complexes[context.index.entries[entry].selector];
         if (complex.is_never or complex.generates == null) return false;
@@ -152,7 +142,7 @@ pub const Context = struct {
     /// `matchesEntry`, with its subject's user action pseudo-classes left
     /// to the cascade where `defers` holds, or `matchesEntryNow`, in a
     /// sheet that holds `@scope`. Out of line, so that matching in a sheet
-    /// without one inlines what it did before.
+    /// without `@scope` stays inlined.
     noinline fn matchesEntryWithScopes(context: *Context, entry: u32, element: tree.Element, defers: bool) bool {
         const filed = context.index.entries[entry];
         const complex = context.index.complexes[filed.selector];
@@ -167,12 +157,10 @@ pub const Context = struct {
         return context.matchesComplex(filed.selector, element, .{ .rule = filed.rule, .anchor = null });
     }
 
-    /// How many steps up the tree the scoping root of scoped entry `entry`
-    /// stands from `element`, the nearest of the roots it matches under, or
-    /// null when it does not match: the scope proximity that the cascade
-    /// sorts by after specificity (css-cascade-6 §cascade-proximity). Its
-    /// subject's user action pseudo-classes are left to the cascade, as in
-    /// `matchesEntry`.
+    /// How many steps up the tree stands the nearest scoping root under which
+    /// scoped entry `entry` matches `element`, or null when it does not match:
+    /// the scope proximity of css-cascade-6 §cascade-proximity. The subject's
+    /// user action pseudo-classes are left to the cascade.
     pub fn proximityOf(context: *Context, entry: u32, element: tree.Element) ?u32 {
         const filed = context.index.entries[entry];
         const in_scope = context.index.scopeOf(filed.rule);
@@ -784,16 +772,10 @@ fn eql(value: []const u8, wanted: []const u8, is_folded: bool) bool {
 }
 
 /// The `Tape.Id` that an element whose key is `key` was declared with, under
-/// a parent whose key is `parent_key`, or `none`.
-///
-/// The tape keeps an element's key and not its id. The key is
-/// `Tape.hashKey(parent_key, id, ordinal)`, which mixes the id into the
-/// parent's key and hashes the sum with `std.hash.int`, a bijection on
-/// `u64`. So this undoes the hash, takes the parent's key back out, and
-/// keeps the id when the lowest bit says an id was mixed in. It checks its
-/// answer against `Tape.hashKey`, so a change to either hash makes it find
-/// no id, which the tests of `#` selectors catch. It goes once the tape
-/// keeps an element's id.
+/// a parent whose key is `parent_key`, or `none`. The tape keeps no id, so
+/// this undoes `Tape.hashKey`, whose `std.hash.int` is a bijection on `u64`,
+/// and keeps the id when the lowest bit says one was mixed in. It checks its
+/// answer against `Tape.hashKey`, so a change to either hash finds no id.
 pub fn idFromKey(key: Tape.Key, parent_key: Tape.Key) Tape.Id {
     const salt = unhashInt(@backingInt(key)) ^ (@backingInt(parent_key) +% 0x9e3779b97f4a7c15);
     if (salt & 1 == 0) return .none;

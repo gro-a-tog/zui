@@ -1,24 +1,11 @@
-//! The entries of a sheet whose selectors end with `::before`, `::after`
-//! or `::marker`, which name the boxes css-pseudo-4 §generated-content
-//! makes, filed by a key of their subject compound as `Index` files the
-//! entries of elements: an id before a class before an attribute's name
-//! before a tag, then a declared state, then no key. `Ui` asks it of each
-//! element that declares something selectors read whether the sheet may
-//! give the element a box, and matching finds the rules of each box from
-//! the element it belongs to.
-//!
-//! A marker is the box of a list item (css-lists-3 §3.1), so the entries
-//! of elements whose rule declares a `display` of `list-item` are filed
-//! the same way, apart, in `items`: an element that one of them may match
-//! may be a list item, and `Ui` declares it a marker, which the cascade
-//! hides where the element's `display` turns out to be another.
-//!
-//! An entry whose selector holds a part that matches nothing is not filed,
-//! and makes no box, nor one inside an `@scope` that matches no element.
-//!
-//! Modelled on `Index`, and so on std/zig/Ast.zig: one list built by `init`
-//! and freed by `deinit`, sorted by key, whose runs for one key
-//! `std.sort.equalRange` finds, as std/sort.zig gives them.
+//! The entries of a sheet whose selectors end with `::before`, `::after` or
+//! `::marker` (css-pseudo-4 §generated-content), filed by a key of their
+//! subject compound as `Index` files entries: an id, a class, an attribute's
+//! name, a tag, a declared state, then no key. `Ui` asks it whether the sheet
+//! may give an element a box. A marker is a list item's box (css-lists-3
+//! §3.1), so `items` files the entries that may make an element a list item.
+//! An entry that matches nothing, or sits in an `@scope` that matches no
+//! element, makes no box.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -155,9 +142,8 @@ const ItemFinder = struct {
 
 /// Calls `visitor.visit(filing)` for each entry filed under a key of an
 /// element that declares `declared`: those its classes, attributes, tag and
-/// states reach, and those filed under an id or under no key, which any
-/// element may match. Each entry comes once, in one order, so that two
-/// calls for the same element find the same entries in the same order.
+/// states reach, and those filed under an id or no key. Two calls for the
+/// same element find the same entries in the same order.
 pub fn reach(generated: *const Generated, declared: Tape.Declared, visitor: anytype) !void {
     return reachIn(generated.filings, generated.is_unkeyed, declared, visitor);
 }
@@ -189,7 +175,7 @@ fn visitRun(filings: []const Filing, key: Key, visitor: anytype) !void {
 
 /// Appends to `rules` the entries that make the box `which` of `element`
 /// and match it, with the user action pseudo-classes of their subjects
-/// left to the cascade, as `check.Context.matchesGenerated` has it.
+/// left to the cascade.
 pub fn match(
     generated: *const Generated,
     gpa: Allocator,

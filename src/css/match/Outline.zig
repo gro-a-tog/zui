@@ -1,13 +1,9 @@
 //! A window built from an outline, for the tests: its elements and texts in
-//! declaration order, each line with its depth, what it declares, and a
-//! name that a test finds it by. A line can be a slot, whose one line
-//! inside is the first element of the view it mounts.
-//!
-//! `expect` matches a sheet against the window and compares the names of
-//! the elements its last selector matches with those a test expects, and
-//! checks that the index finds each of them as checking the selector whole
-//! does. The window follows the test views of `tree.zig`, and the outline a
-//! fragment of HTML, as the examples of Selectors Level 4 give them.
+//! declaration order, each line with its depth, what it declares, and a name
+//! a test finds it by. A slot's one line inside is the first element of the
+//! view it mounts. `expect` matches a sheet against the window, checks the
+//! names its last selector matches, and checks that the index finds each of
+//! them as checking the selector whole does.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

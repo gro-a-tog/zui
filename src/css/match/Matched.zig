@@ -1,25 +1,11 @@
 //! The rules of a sheet that match each element of a window, kept between
-//! frames. A view's are found again only when its body ran since they were
-//! found, in lists that keep their capacity, so a steady frame allocates
-//! nothing here.
-//!
-//! The rules of an element are entries of the `Index`, each once, in no
-//! order: the cascade ranks them. A view whose body did not run keeps its
-//! rules even when an ancestor in a view above it changed what it declares,
-//! and even when a view it mounts changed what a `:has()` of its finds.
-//! Which views such a change reaches is what invalidation sets decide,
-//! which call `matchView` for them.
-//!
-//! The walk over a view goes in declaration order, so the record of each
-//! element and the siblings of each parent are counted once. It keeps the
-//! ancestor filter of `Filter.zig` only for an index whose entries carry
-//! keys of their ancestors. On entering a view below the root it fills the
-//! filter with the ancestors above the view, through its slot, as Stylo's
-//! `insert_parents_recovering` (`style/bloom.rs`) fills a thread's filter
-//! when it starts in the middle of the tree.
-//!
-//! The lists per view are runs of one list, as std/zig/Ast.zig keeps
-//! `extra_data`: the rules of element `n` are `rules[starts[n]..starts[n + 1]]`.
+//! frames as entries of the `Index`, each once, in no order: the cascade
+//! ranks them. A view is matched again when its body ran, and otherwise only
+//! when the invalidation sets name it, through `matchView`. The walk goes in
+//! declaration order and starts a view's ancestor filter from the ancestors
+//! above its slot, as Stylo's `insert_parents_recovering` does. The rules of
+//! element `n` are `rules[starts[n]..starts[n + 1]]`, and a steady frame
+//! allocates nothing here.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -50,12 +36,10 @@ input: Input = .{},
 /// The rules that `rematch` finds for one element, before they take the
 /// place of those it kept.
 found: std.ArrayList(u32) = .empty,
-/// Recent elements of the view being matched, whose rules a sibling that
-/// declares the same takes for the entries that read only ancestors and
-/// what an element declares, as Stylo's style sharing cache
-/// (`style/sharing/mod.rs`) keeps an element's recent siblings. Each sits
-/// in the slot the hash of what it declares picks, as a cache of one way
-/// does, so that siblings of many kinds in turn find theirs.
+/// Recent elements of the view being matched. A sibling that declares the
+/// same takes their rules for the entries that read only ancestors and what
+/// an element declares, as Stylo's style sharing cache does. Each sits in
+/// the slot its hash picks, as in a one-way cache.
 recent: [recent_capacity]Recent = @splat(.{}),
 /// How many views were matched. A slot written in an earlier one holds no
 /// sibling.
@@ -188,23 +172,18 @@ pub fn rulesOf(matched: *const Matched, element: tree.Element) []const u32 {
 }
 
 /// Finds the rules of every view whose body ran since its rules were last
-/// found, and forgets those of destroyed views. It is meant to run after
-/// each frame's bodies have run: a view destroyed and mounted again in the
-/// same row with the same key and as many runs of its body, between two
-/// calls, would keep the rules of the one before, unless `forget` heard of
-/// the first one's end, as the window has it do.
+/// found, and forgets those of destroyed views. Call it after each frame's
+/// bodies run, and `forget` each destroyed view: a view remounted in the
+/// same row with the same key and run count would keep the old rules.
 pub fn refresh(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index) Allocator.Error!void {
     matched.rematched.clearRetainingCapacity();
     for (core.free_views.items) |row| {
         if (row < matched.views.items.len) matched.views.items[row].stamp = null;
     }
     try matched.refreshFrom(gpa, core, index, Core.root);
-    // Only a window that shows a modal dialog has a backdrop to match, and
-    // only in a view matched again. Here and not for each view, and out of
-    // line, since a test in `refreshFrom` and a loop here, which the
-    // cascade's restyle inlines, each cost a frame of the benchmark's
-    // sheet, whose thousand views its bodies run again, about one
-    // instruction a view.
+    // Only a window with a modal dialog has a backdrop to match. The test sits
+    // here, out of line, since one in `refreshFrom`, which the restyle inlines,
+    // costs about one instruction a view in the benchmark's sheet scene.
     if (core.overlays.has_backdrop) try @call(.never_inline, matchRematchedBackdrops, .{ matched, gpa, core, index });
 }
 
@@ -239,19 +218,16 @@ pub fn reset(matched: *Matched) void {
 
 /// Finds the rules of every element of view `row`.
 pub fn matchView(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index, row: u32) Allocator.Error!void {
-    // A sheet that makes boxes for `::before` and `::after` matches in a
-    // copy of its own, as `Styles.restyleView` restyles in one, so that
-    // a sheet that makes none pays nothing for them.
+    // A sheet that makes boxes for `::before` and `::after` matches in a copy
+    // of its own, so that a sheet that makes none pays nothing for them.
     if (!index.generated.isEmpty()) return @call(.never_inline, matchViewIn, .{ matched, gpa, core, index, row, true });
     return @call(.always_inline, matchViewIn, .{ matched, gpa, core, index, row, false });
 }
 
-/// Gives each backdrop of a modal dialog that view `row` declares the
-/// rules of its `::backdrop`, in place of those it took as an element. A
-/// backdrop is no element to selectors (css-position-4 §4): `*` and the
-/// combinators never reach it, and its rules are those whose selector
-/// without `::backdrop` matches its dialog, which src/modal.zig declares
-/// right after it.
+/// Gives each backdrop of a modal dialog in view `row` the rules of its
+/// `::backdrop`. A backdrop is no element to selectors (css-position-4 §4):
+/// `*` and the combinators never reach it, and its rules are those whose
+/// selector without `::backdrop` matches the dialog that follows it.
 fn matchBackdrops(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index, row: u32) Allocator.Error!void {
     const results = &matched.views.items[row];
     const tape = &core.views.items(.tape)[row];
@@ -406,9 +382,8 @@ pub fn rematch(matched: *Matched, gpa: Allocator, core: *const Core, index: *con
 }
 
 /// Appends to `rules` the entries that style the pseudo-element `which` of
-/// `element`, its first line or its first letter, and match it, as
-/// `Typographic.match` finds them, with the rules this keeps of the views
-/// that `:has()` and the sibling combinators read.
+/// `element` and match it, with the rules kept of the views that `:has()`
+/// and the sibling combinators read.
 pub fn matchPseudo(
     matched: *Matched,
     gpa: Allocator,
@@ -622,7 +597,7 @@ test "matching the probe's tree finds the pairs the probe found" {
     var plan: random.Plan = try .init(gpa, .{});
     defer plan.deinit(gpa);
     try testing.expect(plan.viewCount() > 100);
-    // The pairs `.audit/probes/css-engine/match.zig` printed for its seed.
+    // The counts below are those a brute-force matcher found for this seed.
     const mixed = try random.mixedSheet(gpa, &plan, 1000);
     defer gpa.free(mixed);
     var fixture: Fixture = try .init(gpa, &plan, mixed);
@@ -680,7 +655,6 @@ test "each combinator finds what walking the probe's tree with no index finds" {
     const gpa = testing.allocator;
     var plan: random.Plan = try .init(gpa, .{ .elements = 2000, .seed = 13 });
     defer plan.deinit(gpa);
-    // Each combinator alone, then all four together.
     const sets = [_]random.Combinators{ .initOne(.descendant), .initOne(.child), .initOne(.next_sibling), .initOne(.subsequent_sibling), .full };
     for (sets, 40..) |allowed, seed| {
         const rules = try random.plainRules(gpa, seed, 300, allowed);
@@ -690,7 +664,6 @@ test "each combinator finds what walking the probe's tree with no index finds" {
         var fixture: Fixture = try .init(gpa, &plan, source);
         defer fixture.deinit(gpa);
         try fixture.refresh(gpa);
-        // The window declares the plan's elements in its order, texts aside.
         var elements: std.ArrayList(tree.Element) = .empty;
         defer elements.deinit(gpa);
         try collect(gpa, &fixture.window.core, Core.root, &elements);
@@ -800,7 +773,6 @@ test "a view's rules are found again only when its body ran" {
     try testing.expectEqualSlices(u32, &.{0}, matched.rulesOf(.{ .view = 0, .node = 0 }));
     try testing.expectEqualSlices(u32, &.{2}, matched.rulesOf(first));
 
-    // Nothing ran, so nothing is matched.
     matched.stats = .{};
     try matched.refresh(gpa, core, &index);
     try testing.expectEqual(0, matched.stats.elements);
@@ -816,7 +788,6 @@ test "a view's rules are found again only when its body ran" {
     try testing.expectEqualSlices(u32, &.{1}, matched.rulesOf(.{ .view = 0, .node = 0 }));
     try testing.expectEqualSlices(u32, &.{2}, matched.rulesOf(first));
 
-    // The second view goes, and a view mounted again in its row is matched.
     state.shows_second = false;
     window.invalidate();
     try window.frame();
@@ -851,7 +822,6 @@ test "a warm frame allocates nothing while a sheet matches" {
     fixture.matched.stats = .{};
     try fixture.refresh(gpa);
     try testing.expectEqual(allocations, failing.allocations);
-    // The root ran, so its elements were matched again.
     try testing.expect(fixture.matched.stats.elements > 0);
     try testing.expect(fixture.matched.stats.pairs > 0);
 }

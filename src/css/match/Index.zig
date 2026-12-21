@@ -1,44 +1,13 @@
-//! The style rules of a sheet, filed for matching. Each complex selector of
-//! each style rule is an entry, filed under one key of its subject, the
-//! compound at its right: an id before a class before an attribute's name
-//! before a tag, then a declared state, then the universal list. An element
-//! looks only in the buckets of its own id, classes, attribute names, tag
-//! and states, and in the universal list, as Blink's `RuleSet`, WebKit's
-//! `RuleSet` and Stylo's `SelectorMap` file their rules.
-//!
-//! An entry whose whole selector is the key it is filed under matches every
-//! element that reaches its bucket, with no check, as WebKit's
-//! `computeMatchBasedOnRuleHash` and Stylo's `BucketMatches::Full` decide.
-//! An entry with compounds that its subject's ancestors must match carries
-//! the filter bits of up to four keys those ancestors have, which `Filter`
-//! tests before any check, as Blink's `RuleData` keeps them.
-//!
-//! Every style rule of the sheet is filed, at the top, nested in another
-//! style rule, or inside `@media`, `@supports`, `@layer`, `@container` and
-//! the other group rules, whose conditions the cascade decides. A rule
-//! inside `@scope` is filed when `initScoped` has the scope, which `scope`
-//! parsed, and its entry names it, so that `check` reads its `:scope` and
-//! `&` against a scoping root and leaves out what the scope's limits
-//! leave out (css-cascade-6 §scoped-styles). Without the scope, as `init`
-//! has it, such a rule is not filed. A `nested_declarations` rule has no
-//! selector of its own and applies to what the style rule around it
-//! matches.
-//!
-//! A `@media`, `@supports`, `@container` or `@layer` rule nested in a style
-//! rule applies the declarations directly inside it to what that style rule
-//! matches, as CSS Nesting §nested-group-rules has it. Such a rule is
-//! filed with entries of its own, one for each complex selector of the
-//! style rule around it and filed as those are, so that the cascade gives
-//! its declarations the gate and the layer of the group rule. Its `parents`
-//! is what `&` stands for in those selectors, the style rule around that
-//! style rule.
-//!
-//! Modelled on std/zig/Ast.zig, as `Sheet` is: lists that index each other,
-//! built by `init` and freed by `deinit`. The buckets are runs of one list,
-//! sorted into it by their key, as std/zig/Ast.zig keeps variable-sized data
-//! in `extra_data`, and a name finds its run through a
-//! `std.hash_map.Custom` whose context hashes the name's atom, as the
-//! contexts of std/hash_map.zig hash their keys.
+//! The style rules of a sheet, filed for matching as Blink's and WebKit's
+//! `RuleSet` and Stylo's `SelectorMap` file theirs. Each complex selector is
+//! an entry filed under one key of its subject compound: an id, a class, an
+//! attribute's name, a tag, a declared state, or else the universal list. An
+//! entry whose whole selector is its key matches with no check, and one that
+//! needs ancestors carries the filter bits of up to four of their keys. Rules
+//! inside group rules are filed too, since the cascade decides conditions. A
+//! group rule nested in a style rule gets entries of its own for that style
+//! rule's selectors (CSS Nesting §nested-group-rules). A rule inside `@scope`
+//! is filed only by `initScoped` (css-cascade-6 §scoped-styles).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -77,7 +46,7 @@ nested_groups: std.bit_set.Dynamic,
 scopes: []const scope.Scope = &.{},
 /// For each rule, the innermost `@scope` around it, as an index into
 /// `scopes`, or `none`. Empty when the sheet has no scope, so that an entry
-/// stays as small as it was and matching tests one length.
+/// stays small and matching tests one length.
 rule_scopes: []const u32 = &.{},
 /// The entries of every bucket, each bucket's in one run.
 order: []const u32,
@@ -102,8 +71,7 @@ typographic: Typographic = .empty,
 
 pub const none = std.math.maxInt(u32);
 
-/// The most keys of its ancestors that an entry carries. Stylo keeps four
-/// (`selectors/parser.rs`), and so does the probe the design measured.
+/// The most keys of its ancestors that an entry carries. Stylo keeps four.
 pub const max_ancestor_keys = 4;
 
 /// The runs of `order` by the atom of a name.
@@ -129,22 +97,18 @@ pub const Entry = struct {
     selector: u32,
     /// Whether every element that reaches its bucket matches it.
     is_full: bool = false,
-    /// Whether two siblings that declare the same match it alike: its
-    /// subject tests only what an element declares, and relates to the
-    /// rest of the selector through a descendant or a child combinator, so
-    /// that it reads nothing else of the element but its ancestors, which
-    /// siblings share. Stylo's style sharing shares such matches, and
-    /// checks again only what it calls revalidation selectors
-    /// (`style/sharing/mod.rs`).
+    /// Whether two siblings that declare the same match it alike: its subject
+    /// tests only what an element declares and relates to the rest through a
+    /// descendant or child combinator, so it reads nothing but the ancestors
+    /// that siblings share. Stylo's style sharing shares such matches.
     is_shareable: bool = false,
     /// How many of `ancestors` hold a key.
     ancestor_len: u8 = 0,
     /// The filter bits of keys that the ancestors of its subject must have.
     ancestors: [max_ancestor_keys]u16 = undefined,
-    /// The user action pseudo-classes its subject compound holds outside
-    /// any argument, such as `:hover` in `.button:hover`. Matching leaves
-    /// them to the cascade, which applies the entry to an element only
-    /// while the element matches them all, so that a change of them
+    /// The user action pseudo-classes its subject compound holds outside any
+    /// argument, such as `:hover` in `.button:hover`. The cascade applies the
+    /// entry only while the element matches them all, so that a change of them
     /// matches nothing again.
     requires: Input.States = .empty,
 };
@@ -158,17 +122,14 @@ pub const Complex = struct {
     /// pseudo-element or `:target`, so that the selector matches nothing.
     is_never: bool,
     /// The box its subject compound names when it ends with `::before` or
-    /// `::after`, which is that compound's last part, or null. Such a
-    /// selector matches no element. `Generated` files it, and matching
-    /// reads it without its last part against the element the box belongs
-    /// to (css-pseudo-4 §generated-content).
+    /// `::after`, or null. Such a selector matches no element: `Generated`
+    /// files it, and matching reads it without its last part against the
+    /// element the box belongs to (css-pseudo-4 §generated-content).
     generates: ?Tape.Generated = null,
-    /// The pseudo-element its subject compound names when it ends with
-    /// `::first-line` or `::first-letter`, which is that compound's last
-    /// part, or null. Such a selector matches no element. `Typographic`
-    /// files it, and the cascade reads it without its last part against
-    /// the block whose first line or first letter it styles
-    /// (css-pseudo-4 §2).
+    /// The pseudo-element its subject compound names when it ends with one that
+    /// `Typographic` files, or null. Such a selector matches no element, and the
+    /// cascade reads it without its last part against the element the
+    /// pseudo-element belongs to (css-pseudo-4 §2).
     typographic: ?Typographic.Which = null,
 
     pub const empty: Complex = .{ .compounds = .empty, .lead = .none, .is_never = true };
@@ -326,11 +287,9 @@ pub fn hasDeclarations(index: *const Index, rule: u32) bool {
 }
 
 /// Whether a group rule nested in a style rule hands the declarations
-/// directly inside it to what that style rule matches: a nested
-/// `@starting-style` hands them on for the style an element's transitions
-/// start from. Every other group rule there waits for the lanes that decide
-/// it. `@scope` hands its own to its scoping roots, which `findParents`
-/// files apart.
+/// directly inside it to what that style rule matches (CSS Nesting
+/// §nested-group-rules). `@scope` hands its own to its scoping roots, which
+/// `findParents` files apart.
 fn isNestingGroup(at: Sheet.AtRule) bool {
     return switch (at) {
         .media, .supports, .container, .layer => true,
@@ -531,8 +490,8 @@ const Builder = struct {
                     .{ .next = next, .kind = .user_state, .user_state = state }
                 else
                     .{ .next = next, .kind = .pseudo },
-                // A pseudo-element is no element, and the lane of
-                // pseudo-elements matches them.
+                // A pseudo-element is no element. `Generated` and `Typographic` match
+                // the ones zui styles.
                 .pseudo_element => .{ .next = next, .kind = .never },
                 .combinator => |combinator| .{ .next = next, .kind = if (combinator == .column) .never else .any },
                 .nesting => .{ .next = next, .kind = .nesting },

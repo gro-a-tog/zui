@@ -1,18 +1,9 @@
-//! The preludes of `@scope` rules (css-cascade-6 §scope-syntax), parsed
-//! into the selector parts of the sheet, so that `Index` files the style
-//! rules inside them and `check` reads each against a scoping root.
-//!
-//! `@scope (<scope-start>) to (<scope-end>)` holds two selector lists, and
-//! the parts of each go at the end of the sheet's `selectors`, as a style
-//! rule's go where the parser writes them. Without `<scope-start>` the
-//! scoping root is the root element: a window's sheet has no owner node
-//! whose parent the specification would take. A prelude that does not
-//! parse makes the at-rule invalid, so that nothing is in its scope, as
-//! css-syntax-3 drops an at-rule whose prelude its grammar rejects.
-//!
-//! Modelled on std/zig/Ast.zig, whose `parse` hands back lists that the
-//! caller frees, with the selector lists parsed in two passes as the
-//! sheet's parser does: one that counts the parts and one that writes them.
+//! The preludes of `@scope` rules (css-cascade-6 §scope-syntax), parsed into
+//! selector parts at the end of the sheet's `selectors`, so that `Index`
+//! files the rules inside and `check` reads each against a scoping root.
+//! Without `<scope-start>` the root element is the scoping root, since a
+//! window's sheet has no owner node. A prelude that does not parse puts
+//! nothing in scope, as css-syntax-3 drops an invalid at-rule.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -158,7 +149,6 @@ test "a prelude's lists become selector parts at the end of the sheet" {
     const scopes = try parse(gpa, &sheet);
     defer gpa.free(scopes);
     try std.testing.expectEqual(3, scopes.len);
-    // Two complex selectors in the start, one in the limit.
     const start = scopes[0].start;
     try std.testing.expectEqual(before, start.start);
     try std.testing.expect(sheet.selectors[start.start] == .complex);

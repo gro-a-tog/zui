@@ -1,22 +1,11 @@
 //! The keys of the ancestors of the element being matched: their tags, ids,
-//! classes and attribute names. An entry that needs a key on an ancestor
-//! which no ancestor has is rejected with no check.
-//!
-//! It is Blink's `SelectorFilter` (`blink/core/css/selector_filter.h`): one
-//! hash, a set of 8,192 bits, and the bits that each ancestor set kept on a
-//! stack, so that leaving the ancestor clears them. A bit set by two keys
-//! stays set until the ancestor that set it first is left, so the filter
-//! may let an entry through that no ancestor fits, and never rejects one
-//! that some ancestor does.
-//!
-//! The bits are a `std.bit_set.Dynamic` from std/bit_set.zig, allocated at
-//! the first push and kept, and the stacks are lists that keep their
-//! capacity, as the probe of the design keeps them
-//! (`.audit/probes/css-engine/match.zig`). The probe used a
-//! `std.bit_set.Static`, whose `isSet` takes the set by value, and a set of
-//! 8,192 bits is a kilobyte to copy at every test: those copies were a fifth
-//! of the instructions of matching the class sheet with the filter.
-//! `Dynamic` passes a pointer and a length.
+//! classes and attribute names. An entry that needs a key no ancestor has is
+//! rejected with no check. This is Blink's `SelectorFilter`: one hash into
+//! 8,192 bits, with the bits each ancestor set kept on a stack so that leaving
+//! it clears them. It may let through an entry that no ancestor fits, and
+//! never rejects one that some ancestor does. The bits are a
+//! `std.bit_set.Dynamic`: `Static.isSet` takes the set by value, and copying
+//! its kilobyte cost a fifth of the instructions of matching with the filter.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

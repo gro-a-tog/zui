@@ -1,18 +1,9 @@
-//! The entries of a sheet whose selectors end with `::first-line` or
-//! `::first-letter`, the typographic pseudo-elements of css-pseudo-4 §2,
-//! filed by a key of their subject compound as `Generated` files the
-//! entries of `::before` and `::after`. Neither names an element, and
-//! neither makes one: the cascade asks it for the rules of the first line
-//! and the first letter of a block, which match against the block. So
-//! with `::placeholder` and `::selection`, and with `::backdrop`, whose
-//! rules match against the modal dialog it lies under.
-//!
-//! An entry inside `@scope`, or whose selector holds a part that matches
-//! nothing, is not filed.
-//!
-//! Modelled on `Generated`, and so on std/zig/Ast.zig: one list built by
-//! `init` and freed by `deinit`, sorted by key, whose runs for one key
-//! `std.sort.equalRange` finds, as std/sort.zig gives them.
+//! The entries of a sheet whose selectors end with a pseudo-element that
+//! names no element: `::first-line` and `::first-letter` (css-pseudo-4 §2),
+//! `::placeholder`, `::selection` and `::backdrop`. They are filed by a key of
+//! their subject compound, and the cascade asks for the rules of one against
+//! the element it belongs to. An entry inside `@scope`, or whose selector
+//! holds a part that matches nothing, is not filed.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -30,13 +21,11 @@ pub const empty: Typographic = .{};
 
 /// Which pseudo-element an entry styles: the typographic ones of
 /// css-pseudo-4 §2, the placeholder or the selection of a text field
-/// (§4.1 and §3.1), which `field` asks the cascade for, or the backdrop of
-/// a modal dialog (css-position-4 §4), which `Matched` gives the element
-/// that src/modal.zig declares for it.
+/// (§4.1 and §3.1), or the backdrop of a modal dialog (css-position-4 §4).
 pub const Which = enum(u8) { first_line, first_letter, placeholder, selection, backdrop };
 
-/// An entry of the index that styles a first line or a first letter, and
-/// where it is filed.
+/// An entry of the index that styles a pseudo-element, and where it is
+/// filed.
 pub const Filing = struct {
     key: Generated.Key,
     /// As an index into the index's `entries`.
@@ -44,7 +33,7 @@ pub const Filing = struct {
     which: Which,
 };
 
-/// Files the entries of `index` that style a first line or a first letter.
+/// Files the entries of `index` that style a pseudo-element of `Which`.
 pub fn init(gpa: Allocator, index: *const Index) Allocator.Error!Typographic {
     const scoped = try Generated.scopedRules(gpa, index);
     defer gpa.free(scoped);
@@ -84,9 +73,8 @@ pub fn has(typographic: *const Typographic, which: Which) bool {
 
 /// Appends to `rules` the entries that style the pseudo-element `which` of
 /// `element` and match it, with the user action pseudo-classes of their
-/// subjects left to the cascade, as `check.Context.matchesTypographic` has it.
-/// Each entry comes once, in one order, so that two calls for the same
-/// element find the same entries in the same order.
+/// subjects left to the cascade. Two calls for the same element find the
+/// same entries in the same order.
 pub fn match(
     typographic: *const Typographic,
     gpa: Allocator,

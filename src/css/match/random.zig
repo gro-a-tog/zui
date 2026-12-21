@@ -1,26 +1,12 @@
-//! A random window and random sheets, for the tests of matching and for the
-//! program that times it. The tree and the first two kinds of sheet are
-//! those of the probe that measured the design
-//! (`.audit/probes/css-engine/match.zig`), drawn from the same seed by the
-//! same calls in the same order, so a sheet here finds the pairs the probe
-//! found:
-//!
-//!   - `mixedSheet`: rules of one to four compounds of ids, classes and
-//!     tags, joined by descendant and child combinators.
-//!   - `classSheet`: rules of one class each, as zui's classes are.
-//!
-//! The third kind, `selectorSheet`, is new. Its rules use every combinator
-//! that the caller allows and every pseudo-class that matching answers, with
-//! attribute selectors and some that never match, over the attributes,
-//! states and texts that a second generator adds to the probe's tree.
-//!
-//! The probe's tree becomes a window of views: an element with one child
-//! and no id, chosen by the second generator, is a slot, and its child is
-//! the first element of the view it mounts. The tree the selectors see is
-//! the probe's, since a slot is the parent of the first element of its view.
-//!
-//! The generators follow the probe, and the window follows the test views
-//! of `tree.zig`: a `View` whose body declares from data its props point to.
+//! A random window and random sheets, for the tests of matching and the
+//! program that times it. `mixedSheet` draws rules of one to four compounds
+//! of ids, classes and tags joined by descendant and child combinators,
+//! `classSheet` rules of one class each, and `selectorSheet` rules that use
+//! every combinator the caller allows and every pseudo-class matching
+//! answers. A second generator adds slots, attributes, states and texts, so
+//! the first one's draws, and the pairs a sheet finds, stay fixed. An element
+//! with one child and no id may be a slot, whose child is the first element
+//! of the view it mounts.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -52,10 +38,9 @@ const texts = [_][]const u8{ " ", "x" };
 
 pub const Options = struct {
     elements: u32 = 10_000,
-    /// The probe's seed.
+    /// The seed of the tree and the mixed sheet.
     seed: u64 = 0x5eed,
-    /// The seed of what the probe's tree lacks: slots, attributes, states and
-    /// texts.
+    /// The seed of the slots, attributes, states and texts.
     extra_seed: u64 = 0xe17a,
 };
 
@@ -86,7 +71,7 @@ pub const Element = struct {
     }
 };
 
-/// The probe's tree, with what the window needs to declare it.
+/// The tree, with what the window needs to declare it.
 pub const Plan = struct {
     elements: []Element,
     tags: [kind_count]Tape.Tag,
@@ -94,8 +79,8 @@ pub const Plan = struct {
     attribute_names: [attribute_count]Tape.Attribute.Name,
     /// Each element's classes as zui names them, three places each.
     element_classes: []Tape.Class,
-    /// The probe's generator as it stands after the tree, which its mixed
-    /// sheet draws from next.
+    /// The generator as it stands after the tree, which the mixed sheet draws
+    /// from next.
     prng: std.Random.DefaultPrng,
 
     pub fn init(gpa: Allocator, options: Options) Allocator.Error!Plan {
@@ -136,8 +121,8 @@ pub const Plan = struct {
         plan.* = undefined;
     }
 
-    /// Adds slots, attributes, states and texts, from a generator of their
-    /// own, so that the probe's draws stay as they were.
+    /// Adds slots, attributes, states and texts from a generator of their own,
+    /// so that the tree's draws stay fixed.
     fn addExtras(plan: *Plan, random: std.Random) void {
         const elements = plan.elements;
         for (elements, 0..) |*element, e| {
@@ -176,10 +161,9 @@ pub const Plan = struct {
         };
     }
 
-    /// Whether `rule` matches element `e`, found by walking the plan's own
-    /// tree right to left with no index, no filter and nothing given up
-    /// early, as the probe's `matchesFrom` walks it. It is what the tests
-    /// hold matching over the window to.
+    /// Whether `rule` matches element `e`, walking the plan's tree right to left
+    /// with no index, no filter and no early exit. The tests hold matching over
+    /// the window to it.
     pub fn matches(plan: *const Plan, rule: *const Rule, e: u32) bool {
         return plan.matchesFrom(rule, rule.len - 1, e);
     }
@@ -249,7 +233,7 @@ pub const View = struct {
     }
 };
 
-/// The probe's `randomElement`, with its draws in its order.
+/// A random element under `parent`. The order of its draws is fixed.
 fn randomElement(random: std.Random, parent: u32) Element {
     const kind = random.uintLessThan(u16, kind_count);
     const id = if (random.uintLessThan(u32, 100) < 3) random.uintLessThan(u16, id_count) else Element.no_id;
@@ -265,7 +249,6 @@ fn randomElement(random: std.Random, parent: u32) Element {
     return element;
 }
 
-/// The probe's `grow`.
 fn grow(gpa: Allocator, elements: *std.ArrayList(Element), random: std.Random, limit: u32, parent: u32, depth: u32) Allocator.Error!void {
     const at: u32 = @intCast(elements.items.len);
     try elements.append(gpa, randomElement(random, parent));
@@ -279,15 +262,15 @@ fn grow(gpa: Allocator, elements: *std.ArrayList(Element), random: std.Random, l
     elements.items[at].end = @intCast(elements.items.len);
 }
 
-/// The probe's `skewed`: low numbers come up far more often than high ones,
-/// as a few classes do in a real sheet.
+/// A number below `count`, where low numbers come up far more often than
+/// high ones, as a few classes do in a real sheet.
 fn skewed(random: std.Random, count: u16) u16 {
     const u = random.float(f32);
     return @intFromFloat(@as(f32, @floatFromInt(count)) * u * u);
 }
 
-/// The probe's mixed sheet, drawn from where the plan's generator stands
-/// after the tree.
+/// The mixed sheet, drawn from where the plan's generator stands after the
+/// tree.
 pub fn mixedSheet(gpa: Allocator, plan: *Plan, rule_count: u32) Allocator.Error![:0]u8 {
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
@@ -328,7 +311,7 @@ fn writeCompound(writer: *std.Io.Writer, kind: u16, id: u16, classes: []const u1
     }
 }
 
-/// The probe's class sheet: rule `r` is the class `r` modulo the classes.
+/// The class sheet: rule `r` is the class `r` modulo the classes.
 pub fn classSheet(gpa: Allocator, rule_count: u32) Allocator.Error![:0]u8 {
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
@@ -341,8 +324,8 @@ pub const Combinator = enum { descendant, child, next_sibling, subsequent_siblin
 /// The combinators a sheet may join its compounds with.
 pub const Combinators = std.EnumSet(Combinator);
 
-/// A rule of a plain sheet: compounds of a tag, an id and classes, as the
-/// probe's rules have them, joined by any combinator.
+/// A rule of a plain sheet: compounds of a tag, an id and classes, joined by
+/// any combinator.
 pub const Rule = struct {
     compounds: [4]Compound,
     len: u8,
@@ -365,8 +348,8 @@ pub const Rule = struct {
     };
 };
 
-/// Rules drawn as the probe draws its mixed sheet, with combinators drawn
-/// from `combinators`.
+/// Rules drawn as `mixedSheet` draws them, with combinators drawn from
+/// `combinators`.
 pub fn plainRules(gpa: Allocator, seed: u64, count: u32, combinators: Combinators) Allocator.Error![]Rule {
     var prng: std.Random.DefaultPrng = .init(seed);
     const random = prng.random();
