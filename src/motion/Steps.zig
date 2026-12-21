@@ -1,8 +1,5 @@
 //! A stepped easing, as CSS defines `steps()`: the change happens in jumps
 //! of equal size at equal intervals, and holds still between them.
-//!
-//! Modelled on `std.Io.Duration`: a plain value with its named constants
-//! declared on the type.
 
 const std = @import("std");
 const assert = std.lang.assert;

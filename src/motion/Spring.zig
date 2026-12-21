@@ -8,9 +8,6 @@
 //! A displacement is how far the value is from where it comes to rest. The
 //! functions that take one accept an `f32` or a vector of `f32`, as
 //! `std.math.lerp` does, and a vector moves as one spring in each component.
-//!
-//! Modelled on `std.Io.Duration`: a plain value that takes and gives time as
-//! values and reads no clock.
 
 const std = @import("std");
 const assert = std.lang.assert;
@@ -60,9 +57,6 @@ pub const Response = struct {
 /// time is real, so the spring swings at its own pace whatever the
 /// duration, and a duration too short to settle in jumps to the end, as
 /// any easing ends at 1.
-///
-/// Modelled on `Bezier`: a plain value whose `at` and `slope` read one
-/// progress.
 pub const Curve = struct {
     spring: Spring,
     /// How fast the value already moves toward the end when it starts, in
@@ -273,7 +267,6 @@ test "the closed form matches the equation of motion stepped finely" {
 }
 
 test "the three kinds of motion look as they should" {
-    // An under-damped spring passes its rest position, and the others do not.
     var passed = [_]bool{ false, false, false };
     for ([_]Spring{ under_damped, critically_damped, over_damped }, &passed) |spring, *did_pass| {
         for (0..3000) |ms| {
@@ -283,7 +276,6 @@ test "the three kinds of motion look as they should" {
     }
     try std.testing.expectEqual([_]bool{ true, false, false }, passed);
 
-    // Of the two that do not pass, the critically damped one arrives first.
     const critical = critically_damped.settleTime(@as(f32, 1), 0);
     const over = over_damped.settleTime(@as(f32, 1), 0);
     try std.testing.expect(critical.nanoseconds < over.nanoseconds);
@@ -291,12 +283,9 @@ test "the three kinds of motion look as they should" {
 
 test response {
     for (all_kinds) |spring| {
-        // No time, no change.
         const still = spring.response(.zero);
         try std.testing.expectEqual(Response{ .xx = 1, .xv = 0, .vx = 0, .vv = 1 }, still);
 
-        // A frame that arrives an hour late finds the spring at rest, and
-        // finds a number.
         const late = spring.response(.fromSeconds(3600));
         try std.testing.expectEqual(@as(f32, 0), late.displacement(@as(f32, 1), 5));
         try std.testing.expectEqual(@as(f32, 0), late.velocity(@as(f32, 1), 5));
@@ -325,12 +314,9 @@ test settleTime {
             const settle = spring.settleTime(start[0], start[1]);
             try std.testing.expect(settle.nanoseconds > 0);
 
-            // Not yet settled a millisecond before.
             const before = spring.response(.{ .nanoseconds = settle.nanoseconds - std.time.ns_per_ms });
             try std.testing.expect(!spring.isSettled(before.displacement(start[0], start[1]), before.velocity(start[0], start[1])));
 
-            // Settled a millisecond after, and at every later time, with the
-            // displacement itself within the tolerance.
             for (0..200) |i| {
                 const later: Duration = .{ .nanoseconds = settle.nanoseconds + (1 + 7 * @as(i96, @intCast(i))) * std.time.ns_per_ms };
                 const r = spring.response(later);
@@ -353,9 +339,7 @@ test isSettled {
     const spring = under_damped;
     try std.testing.expect(spring.isSettled(@as(f32, 0.0005), 0));
     try std.testing.expect(!spring.isSettled(@as(f32, 0.002), 0));
-    // At its rest position but still moving, it is not settled.
     try std.testing.expect(!spring.isSettled(@as(f32, 0), 1));
-    // A vector settles when all of it has.
     const Pair = @Vector(2, f32);
     try std.testing.expect(spring.isSettled(Pair{ 0.0005, 0.0005 }, Pair{ 0, 0 }));
     try std.testing.expect(!spring.isSettled(Pair{ 0, 0.5 }, Pair{ 0, 0 }));
@@ -391,10 +375,8 @@ test "a curve's time is real, whatever the duration" {
     const long: Curve = .{ .spring = under_damped, .seconds = 2 };
     const short: Curve = .{ .spring = under_damped, .seconds = 0.5 };
     try std.testing.expectEqual(long.at(0.1), short.at(0.4));
-    // Its slope is the derivative of `at`, for each unit of progress.
     const h: f32 = 1e-3;
     const numeric = (long.at(0.3 + h) - long.at(0.3 - h)) / (2 * h);
     try std.testing.expectApproxEqRel(numeric, long.slope(0.3), 1e-2);
-    // Released from rest, it leaves with no speed.
     try std.testing.expectEqual(@as(f32, 0), long.slope(0));
 }

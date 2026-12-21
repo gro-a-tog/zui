@@ -1,27 +1,13 @@
 //! The timing of CSS's transitions and animations, apart from the values
 //! they move, which come in as vectors of numbers.
 //!
-//! `Transition` follows css-transitions-1 §3, "Starting of transitions": a
-//! transition knows the value it started from, the one it goes to, and the
-//! two numbers the specification keeps so that a change back to where it
-//! came from takes only the time it has run, its reversing-adjusted start
-//! value and its reversing shortening factor. It eases by its timing alone
-//! and carries no velocity over, as CSS's transitions do, where
-//! `transition.Transition` carries the velocity over for a spring's sake.
-//! `Run` keeps the timing of §3 apart from the values, so that a transform,
-//! whose values are functions and matrices, starts and reverses by it too.
-//!
-//! `sample` follows the core animation model of Web Animations §4.8, which
-//! css-animations-1 §4 runs a CSS animation on: from the time since the
-//! animation was first declared to its phase, its active time, its
-//! iteration, and the progress through that iteration in the direction it
-//! runs. `between` follows "the effect value of a keyframe effect" (Web
-//! Animations §5.3.4): the two keyframes a progress lies between, and how
-//! far along the first's easing it lies.
-//!
-//! Nothing here allocates and nothing reads a clock, as for the rest of
-//! `motion`. Modelled on std/math/complex.zig: value types whose methods
-//! take and return values.
+//! `Transition` and `Run` follow css-transitions-1 §3, "Starting of
+//! transitions", with its reversing-adjusted start value and reversing
+//! shortening factor, so a change back takes only the time the transition
+//! has run. Unlike `transition.Transition`, a CSS transition carries no
+//! velocity over. `sample` follows the core animation model of Web
+//! Animations §4.8, and `between` its "effect value of a keyframe effect"
+//! (§5.3.4). Nothing here allocates or reads a clock.
 
 const std = @import("std");
 const Duration = std.Io.Duration;
@@ -113,16 +99,11 @@ pub const Run = struct {
         return run.start.durationTo(now).nanoseconds >= run.duration.nanoseconds;
     }
 
-    /// The run of a transition that reverses this one at `now`, while it
-    /// runs, with `timing` and `delay` as the element declares them, as §3
-    /// says: its duration, and a negative delay, shortened by the part of
-    /// its own duration that its output says it has come, which is the new
-    /// reversing shortening factor. Null when the combined duration is not
-    /// positive.
-    ///
-    /// A `spring()` runs in real time over the duration as shortened, as
-    /// WebKit times the spring of a reversed transition, so that it keeps
-    /// its swing and is cut off at the end.
+    /// The run of a transition that reverses this one at `now`, with `timing`
+    /// and `delay` as the element declares them, as §3 says: its duration and a
+    /// negative delay shortened by how far its output says it has come. Null
+    /// when the combined duration is not positive. A `spring()` runs in real
+    /// time over the shortened duration, as WebKit times it.
     pub fn reversed(run: Run, now: Timestamp, timing: Timing, delay: Duration) ?Run {
         const length = lengthOf(timing);
         if (@max(length.nanoseconds, 0) + delay.nanoseconds <= 0) return null;
@@ -423,7 +404,6 @@ test "a change elsewhere starts again from where the value shows" {
     try testing.expectEqual(@as(f32, 1), aside.run.shortening);
     try testing.expectEqual(Duration.fromSeconds(1), aside.run.duration);
     try testing.expectApproxEqAbs(@as(f32, 37.5), aside.at(ms(750))[0], 1e-3);
-    // A change to the value it shows cancels it.
     try testing.expectEqual(null, out.change(one(25), ms(250), linear_second, .zero));
 }
 

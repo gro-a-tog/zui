@@ -4,10 +4,6 @@
 //! it started, and how it moves. `at` gives the value for any time, in any
 //! order, with nothing stepped and nothing remembered between calls. It
 //! reads no clock: the caller passes the time.
-//!
-//! Modelled on `std.Io.Timestamp` and `std.Io.Duration`, whose arithmetic
-//! takes and returns values, on `std.Io.Timeout` for `Timing`, and on
-//! `std.math.Complex` for a generic value type with `init`.
 
 const std = @import("std");
 const Duration = std.Io.Duration;
@@ -137,18 +133,11 @@ pub fn Transition(comptime T: type) type {
             return interpolate.fromVector(T, transition.to);
         }
 
-        /// A transition to a new place that takes over at `now`, from the
-        /// value this one has then and at the velocity it has then. Nothing
-        /// jumps and nothing stops short, whichever way the new target lies.
-        ///
-        /// A spring simply starts with that velocity. An easing has a shape
-        /// of its own and may start at another speed, so the difference is
-        /// laid on top of the easing and fades out by the end. That bends
-        /// the start of the easing and leaves its length and its end alone.
-        ///
-        /// A transition that is not moving at `now`, because it is done or
-        /// has not started, has no velocity to hand over. The new one then
-        /// runs its easing exactly as drawn, as one from `init` does.
+        /// A transition to a new place that takes over at `now`, from the value
+        /// and the velocity this one has then, so nothing jumps or stops short. An
+        /// easing that starts at another speed gets the difference laid on top,
+        /// fading out by the end, so its length and its end stay. A transition that
+        /// is not moving at `now` hands over no velocity.
         pub fn retarget(transition: Self, to: T, now: Timestamp, timing: Timing) Self {
             const elapsed = transition.start.durationTo(now);
             return begin(transition.vectorAfter(elapsed), transition.velocityAfter(elapsed), to, now, timing);
@@ -262,9 +251,7 @@ test "a spring transition arrives and then rests" {
         try std.testing.expect(!t.isDone(.{ .nanoseconds = end.nanoseconds - 1 }));
         try std.testing.expect(t.isDone(end));
         try std.testing.expectEqual(@as(f32, 100), t.at(end));
-        // The last step to the target is too small to see.
         try std.testing.expectApproxEqAbs(@as(f32, 100), t.at(.{ .nanoseconds = end.nanoseconds - 1 }), 0.01);
-        // A frame that arrives an hour late lands on the target.
         try std.testing.expectEqual(@as(f32, 100), t.at(ms(3_600_000)));
         try std.testing.expectEqual(@as(f32, 0), t.velocityAt(ms(3_600_000))[0]);
     }
@@ -307,7 +294,6 @@ test "every geometry value and a color can be in transition" {
     const corners: Transition(geometry.Corners) = .init(.all(2), .all(4), ms(0), timing);
     try std.testing.expectEqual(geometry.Corners.all(3), corners.at(ms(50)));
 
-    // A fade out keeps the color and loses only alpha.
     const fade: Transition(Color) = .init(.rgb(0xff0000), .transparent, ms(0), timing);
     try std.testing.expectEqual(Color.rgb(0xff0000), fade.at(ms(0)));
     try std.testing.expectEqual(Color.rgba(0xff000080), fade.at(ms(50)));
@@ -320,8 +306,6 @@ test "every geometry value and a color can be in transition" {
 test "the velocity is the rate at which the value changes" {
     const h = 100;
     for (timings) |timing| {
-        // The second transition carries a velocity over, which the first
-        // does not.
         const first: Transition(f32) = .init(0, 1, ms(0), timing);
         const second = first.retarget(0.25, ms(90), timing);
         for ([_]Transition(f32){ first, second }) |t| {
@@ -341,7 +325,6 @@ test "retargeting keeps the value and the velocity" {
     const moment = 110_000;
     for (timings) |old_timing| {
         for (timings) |new_timing| {
-            // Onward past the old target, and back the way it came.
             for ([_]f32{ 3, -0.5 }) |new_target| {
                 const old: Transition(f32) = .init(0, 1, ms(0), old_timing);
                 const new = old.retarget(new_target, us(moment), new_timing);
@@ -371,7 +354,6 @@ test "retargeting keeps every component of a value" {
     const old_velocity: [4]f32 = old.velocityAt(ms(120));
     const new_velocity: [4]f32 = new.velocityAt(ms(120));
     for (old_velocity, new_velocity) |expected, actual| try std.testing.expectApproxEqAbs(expected, actual, 1e-3);
-    // The height was at rest and still is.
     try std.testing.expectEqual(@as(f32, 0), new_velocity[3]);
     try std.testing.expect(@abs(new_velocity[0]) > 100);
 }
@@ -389,7 +371,6 @@ test "retargeting a transition that is not moving starts from rest" {
     try std.testing.expectEqual(@as(f32, 0), before_the_start.at(ms(40)));
     try std.testing.expectEqual(@as(f32, 0), before_the_start.velocity[0]);
 
-    // With nothing to carry over, the easing runs as `init` starts it.
     for (timings) |any_timing| {
         const fresh: Transition(f32) = .init(10, 20, ms(500), any_timing);
         try std.testing.expectEqual(fresh, t.retarget(20, ms(500), any_timing));
@@ -397,7 +378,6 @@ test "retargeting a transition that is not moving starts from rest" {
 }
 
 test "retargeting twice in one instant keeps the velocity" {
-    // Two events between two frames carry the same time.
     const timing: Timing = .{ .eased = .{ .duration = .fromMilliseconds(200), .easing = .ease_out } };
     const first: Transition(f32) = .init(0, 10, ms(0), timing);
     const second = first.retarget(4, ms(80), timing);
@@ -416,7 +396,6 @@ test "uneven frames see the same values as even ones" {
             const first: Transition(Color) = .init(.rgb(0x102030), .rgba(0xf0c08040), .{ .nanoseconds = 0 }, first_timing);
             const second = first.retarget(.rgb(0x00ff80), .{ .nanoseconds = retarget_frame * frame }, second_timing);
 
-            // A display that shows every frame on time.
             var even: [frames]Color = undefined;
             for (&even, 0..) |*value, i| {
                 const now: Timestamp = .{ .nanoseconds = @as(i96, @intCast(i)) * frame };
@@ -432,7 +411,6 @@ test "uneven frames see the same values as even ones" {
                 try std.testing.expectEqual(even[i], value);
             }
 
-            // Retargeting does not depend on which frames were shown either.
             const again = first.retarget(.rgb(0x00ff80), .{ .nanoseconds = retarget_frame * frame }, second_timing);
             try std.testing.expectEqual(second, again);
         }

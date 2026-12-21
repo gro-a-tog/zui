@@ -1,9 +1,5 @@
 //! An easing maps how much of a transition's time has passed to how much of
 //! its change has happened.
-//!
-//! Modelled on `std.Io.Timeout`: a tagged union of the few kinds there are,
-//! with the common values declared on it and the methods switching on the
-//! kind.
 
 const std = @import("std");
 const Bezier = @import("Bezier.zig");
