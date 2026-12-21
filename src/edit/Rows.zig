@@ -1,24 +1,10 @@
 //! The rows a text that wraps is drawn on, and where a caret can stand on
-//! each of them.
+//! each of them, for the moves up and down of a field of several lines.
 //!
-//! `Field` has no layout in it: its lines end at line terminators, and a
-//! move up or down means nothing to it. A field of several lines keeps the
-//! rows of its last layout here, finds where such a move goes, and takes the
-//! caret there with `Field.moveTo`.
-//!
-//! A row holds the offsets from `start` to `end`. A row that a line
-//! terminator ends has its `end` before the terminator, and the row after
-//! it starts past the terminator. A row that wrapping cut ends where the
-//! next one starts, so that offset has two places on screen: the end of the
-//! one row and the start of the other. An `Affinity` says which, as the
-//! caret affinity of a browser's selection does, and a `Place` is an offset
-//! with one.
-//!
-//! The places of a row are `caret.Edge`s in text order, with `x` from the
-//! left of the rows, so the lookups of text/caret.zig serve one row as they
-//! serve the line of a field of one line. The rows are a struct of
-//! unmanaged lists with `empty` and `deinit(gpa)`, as std/zig/Ast.zig keeps
-//! its lists, and a row is found by `std.sort.upperBound` (std/sort.zig).
+//! A row that wrapping cut ends where the next one starts, so that offset has
+//! two places on screen. An `Affinity` says which, as the caret affinity of a
+//! browser's selection does. The places of a row are `caret.Edge`s in text
+//! order, so the lookups of text/caret.zig serve a row as they serve a line.
 
 const Rows = @This();
 
@@ -220,15 +206,12 @@ test "an offset is drawn on the row that holds it, and a wrapped row's end on ei
 
     try testing.expectEqual(0, rows.rowOf(.{ .offset = 0 }));
     try testing.expectEqual(0, rows.rowOf(.{ .offset = 7 }));
-    // Offset 8 ends the first row and starts the second.
     try testing.expectEqual(1, rows.rowOf(.{ .offset = 8 }));
     try testing.expectEqual(0, rows.rowOf(.{ .offset = 8, .affinity = .upstream }));
     try testing.expectEqual(80, rows.xOf(.{ .offset = 8, .affinity = .upstream }));
     try testing.expectEqual(0, rows.xOf(.{ .offset = 8 }));
-    // Offset 13 is before the line feed and 14 after it, on the empty row.
     try testing.expectEqual(1, rows.rowOf(.{ .offset = 13 }));
     try testing.expectEqual(2, rows.rowOf(.{ .offset = 14 }));
-    // An upstream affinity means nothing where no row was wrapped.
     try testing.expectEqual(2, rows.rowOf(.{ .offset = 14, .affinity = .upstream }));
     try testing.expectEqual(3, rows.rowOf(.{ .offset = 15 }));
     try testing.expectEqual(3, rows.rowOf(.{ .offset = 400 }));
@@ -240,12 +223,9 @@ test "a point finds the nearest place on its row" {
 
     try testing.expectEqual(Place{ .offset = 2 }, rows.nearest(18, 5));
     try testing.expectEqual(Place{ .offset = 10 }, rows.nearest(18, 25));
-    // Past the end of a wrapped row, its end, and not the start of the next.
     try testing.expectEqual(Place{ .offset = 8, .affinity = .upstream }, rows.nearest(500, 5));
     try testing.expectEqual(Place{ .offset = 13 }, rows.nearest(500, 25));
-    // An empty row has one place.
     try testing.expectEqual(Place{ .offset = 14 }, rows.nearest(70, 45));
-    // Above the rows is the first row, and below them the last.
     try testing.expectEqual(Place{ .offset = 1 }, rows.nearest(12, -30));
     try testing.expectEqual(Place{ .offset = 19 }, rows.nearest(500, 900));
     try testing.expectEqual(9, rows.clusterAt(18, 25));
@@ -256,7 +236,6 @@ test "a move up or down keeps its column across a row too short for it" {
     var rows = try fixture(&.{ "a long first row", "ab", "", "a long last row" });
     defer rows.deinit(testing.allocator);
 
-    // From the eleventh column of the first row, with the goal kept.
     const goal: f32 = 110;
     const first: Place = .{ .offset = 11 };
     try testing.expectEqual(goal, rows.xOf(first));
@@ -268,7 +247,6 @@ test "a move up or down keeps its column across a row too short for it" {
     try testing.expectEqual(Place{ .offset = 32 }, fourth);
     try testing.expectEqual(goal, rows.xOf(fourth));
     try testing.expectEqual(null, rows.vertical(fourth, goal, .down));
-    // And back up to where it started.
     const back = rows.vertical(rows.vertical(rows.vertical(fourth, goal, .up).?, goal, .up).?, goal, .up).?;
     try testing.expectEqual(first, back);
     try testing.expectEqual(null, rows.vertical(back, goal, .up));
@@ -281,7 +259,6 @@ test "a move up from the start of a row after a wrap goes to the row above the w
     // Offset 13 starts "three" and ends "one two ".
     try testing.expectEqual(Place{ .offset = 5 }, rows.vertical(.{ .offset = 13 }, 0, .up).?);
     try testing.expectEqual(Place{ .offset = 4 }, rows.vertical(.{ .offset = 13, .affinity = .upstream }, 80, .up).?);
-    // A move down to the end of a wrapped row stays on that row.
     try testing.expectEqual(Place{ .offset = 13, .affinity = .upstream }, rows.vertical(.{ .offset = 4 }, 500, .down).?);
 }
 
@@ -291,10 +268,8 @@ test "the ends of a row are its own, and a wrapped row ends upstream" {
 
     try testing.expectEqual(Place{ .offset = 0 }, rows.rowStart(.{ .offset = 3 }));
     try testing.expectEqual(Place{ .offset = 8, .affinity = .upstream }, rows.rowEnd(.{ .offset = 3 }));
-    // From the start of the second row, its own ends.
     try testing.expectEqual(Place{ .offset = 8 }, rows.rowStart(.{ .offset = 8 }));
     try testing.expectEqual(Place{ .offset = 13 }, rows.rowEnd(.{ .offset = 8 }));
-    // From the end of the first, the first row's.
     try testing.expectEqual(Place{ .offset = 0 }, rows.rowStart(.{ .offset = 8, .affinity = .upstream }));
     try testing.expectEqual(Place{ .offset = 8, .affinity = .upstream }, rows.rowEnd(.{ .offset = 8, .affinity = .upstream }));
 }

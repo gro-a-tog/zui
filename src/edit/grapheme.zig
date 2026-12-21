@@ -1,16 +1,9 @@
 //! Extended grapheme clusters, by Unicode Standard Annex #29.
 //!
-//! A grapheme cluster is what a reader takes for one character: a letter with
-//! its accents, an emoji with its skin tone, a flag, a Hangul syllable, a
-//! line ending of two bytes. A caret stands only on a boundary between two
-//! clusters, and the functions here find those boundaries.
-//!
-//! The rules are those of Unicode `unicode_version`, and that version's
-//! `GraphemeBreakTest.txt` passes in full. The properties of each code point
-//! come from uucode, which makes its tables from the Unicode Character
-//! Database when zui is built. `build/unicode.zig` names the fields. An
-//! offset is a count of bytes from the start of the text. The text need not
-//! be well-formed UTF-8, and `utf8.zig` says what ill-formed bytes decode to.
+//! A caret stands only on a boundary between two clusters, and the functions
+//! here find those boundaries. The rules and the properties from uucode are
+//! those of Unicode `unicode_version`. Offsets count bytes, and the text need
+//! not be well-formed UTF-8 (see `utf8.zig`).
 
 const std = @import("std");
 const uucode = @import("uucode");

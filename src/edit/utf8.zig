@@ -1,15 +1,9 @@
 //! Decoding UTF-8 that may be ill-formed, from either end of the text.
 //!
-//! The text of a field comes from files, clipboards and input methods, and
-//! none of them promises well-formed UTF-8. Here every byte that does not
-//! begin a well-formed sequence is a code point of its own, and reads as the
-//! replacement character.
-//!
-//! `std.unicode` replaces the longest ill-formed prefix of a sequence with
-//! one replacement character. This module replaces each byte instead, because
-//! the caret walks text in both directions: with one code point for each bad
-//! byte, a sequence is found from its last byte as surely as from its first,
-//! so reading backward gives the code points that reading forward gives.
+//! Every byte that does not begin a well-formed sequence is a code point of
+//! its own and reads as the replacement character. `std.unicode` replaces the
+//! longest ill-formed prefix instead, but one code point per bad byte lets
+//! reading backward give the code points that reading forward gives.
 
 const std = @import("std");
 
