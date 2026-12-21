@@ -1,23 +1,9 @@
-//! What an update changes in a window's tree, as AT-SPI tells a tool: the
-//! signals of `org.a11y.atspi.Event.Object` in at-spi2-core's
-//! `xml/Event.xml`, each with the body `siiva{sv}`. A name that changed is
-//! `PropertyChange` with `accessible-name`, a state that changed is
-//! `StateChanged`, a child that joined or left is `ChildrenChanged`, and
-//! the focus that moved is `StateChanged` with `focused` on the node that
-//! lost it and on the one that took it. A window that takes or loses the
-//! keyboard's focus is `StateChanged` with `active` on its frame, and
-//! `Activate` or `Deactivate` of `org.a11y.atspi.Event.Window`, which Orca
-//! listens for to know where the user works.
-//!
-//! A signal goes out only when a tool registered for its event, as the
-//! registry's `GetRegisteredEvents` and its two signals say, which
-//! at-spi2-core's `xml/Registry.xml` allows a provider to honor. With no
-//! tool registered, an update sends nothing.
-//!
-//! `diff` compares an update with the tree before it is applied, and
-//! `send` writes the signals after, when the tree names what they refer
-//! to. The events of one update collect in a list that keeps its capacity,
-//! as the scratch of std/zig/Ast.zig's parser does.
+//! What an update changes in a window's tree, as the signals of
+//! `org.a11y.atspi.Event.Object` and `org.a11y.atspi.Event.Window` in
+//! at-spi2-core's `xml/Event.xml` tell a tool. A signal goes out only when a
+//! tool registered for its event. `diff` compares an update with the tree
+//! before it is applied, and `send` writes the signals after, when the tree
+//! names what they refer to.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -72,9 +58,8 @@ pub const Event = union(enum) {
 /// Appends to `events` what `update` changes in `tree`, which it has not
 /// been applied to yet.
 pub fn diff(gpa: Allocator, tree: *const accessibility.Tree, update: *const accessibility.Update, events: *std.ArrayList(Event)) Allocator.Error!void {
-    // A tree that is empty learns of the window as the application's new
-    // child, which says whether it is active, and a tool that has seen
-    // nothing needs nothing more.
+    // An empty tree learns only of the window as the application's new child:
+    // a tool that has seen nothing needs nothing more.
     if (tree.root == null) {
         try events.append(gpa, .{ .child_added = .{ .parent = null, .index = 0, .child = update.root } });
         for (update.nodes) |*node| {
@@ -336,8 +321,6 @@ test "a window that takes or loses the keyboard's focus is activated or deactiva
     }, events.items);
     try tree.apply(testing.allocator, &.{ .nodes = &active, .focus = testId(3) });
 
-    // The window loses the focus. Its node comes alone, and no node is
-    // focused any more.
     events.clearRetainingCapacity();
     try diff(testing.allocator, &tree, &.{ .nodes = counter[0..1], .focus = null }, &events);
     const active_state: u6 = @intCast(@bitOffsetOf(constants.States, "active"));
@@ -365,7 +348,6 @@ test "a listener takes the events whose names start with what it registered" {
 
     try listeners.add(testing.allocator, "object:property-change:accessible-name");
     try testing.expect(listeners.wants((Event{ .name = testId(2) }).typeName(&buffer)));
-    // A registration names a whole part, not the start of one.
     try testing.expect(!listeners.wants("object:property-change:accessible-name-extra"));
 
     listeners.remove(testing.allocator, "object:state-changed:");

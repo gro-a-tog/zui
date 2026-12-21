@@ -1,24 +1,9 @@
 //! The AT-SPI objects of one zui app, which a tool reads as one application:
-//! the application at `/org/a11y/atspi/accessible/root`, a frame under it for
-//! each window, which is the node of the window, and an object for each node
-//! of each window's tree, answered from that tree. The path of a node's
-//! object carries the window's number and the node's id, since two windows
-//! may declare the same ids.
-//!
-//! The interfaces are those of at-spi2-core's `xml/` directory, version
-//! 2.58: `Accessible` for every object, `Application` for the root,
-//! `Component` for every node, `Action` for a node that takes an action,
-//! and `Text` for a node whose role shows text, as far as a label needs it.
-//! `org.freedesktop.DBus.Properties` reads their properties, as the D-Bus
-//! Specification's "Standard Interfaces" says. An empty `Cache` answers on
-//! `/org/a11y/atspi/cache`, which libatspi accepts and then asks each
-//! object, as the research's probe measured.
-//!
-//! It holds no thread and no socket: `answer` reads a call and writes the
-//! reply with a connection, so a test can drive it with messages it builds.
-//! An action a tool asks for goes to the caller's `ask`, which says whether
-//! it was taken. A struct with `init` and `deinit` that owns what it was
-//! given, as std/heap/ArenaAllocator.zig is.
+//! the root, a frame under it for each window, and an object for each node of
+//! each window's tree. A node's path carries the window's number and the
+//! node's id, since two windows may declare the same ids. The interfaces are
+//! those of at-spi2-core 2.58's `xml/` directory. An empty `Cache` answers on
+//! `/org/a11y/atspi/cache`, which libatspi accepts and then asks each object.
 
 const Application = @This();
 
@@ -1313,7 +1298,6 @@ test "two windows are two frames of one application, and each node is its own wi
     _ = try body.readString();
     try testing.expectEqualStrings(nodePath(&buffer, 2, accessibility.window_id), try body.readObjectPath());
 
-    // The frame's parent is the application, and it stands second there.
     try buildCall(&f.request, nodePath(&buffer, 2, accessibility.window_id), accessible_interface, "GetIndexInParent", "");
     reply = try f.answerCall();
     body = reply.decoder();
@@ -1333,7 +1317,6 @@ test "two windows are two frames of one application, and each node is its own wi
     try testing.expectEqual(1, f.asked.len);
     try testing.expectEqual(2, f.asked.windows[0]);
 
-    // The first window closes, and the second is the only child left.
     try testing.expectEqual(Removed{ .root = accessibility.window_id, .index = 0 }, f.app.removeFrame(1).?);
     try buildCall(&f.request, node_prefix ++ "1/2", accessible_interface, "GetRole", "");
     reply = try f.answerCall();
