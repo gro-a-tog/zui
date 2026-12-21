@@ -1,26 +1,18 @@
-//! An element that draws a path, between a tape and the scene: its glyph
-//! records for paint, and the rasters behind them.
+//! An element that draws a path: its glyph records for paint, and the rasters
+//! behind them.
 //!
-//! The path goes into the element's content box as `Look.view_box` says,
-//! and the box cuts what reaches past it. A fill and a stroke are a raster
-//! and a glyph record each, the stroke over the fill. A raster covers what
-//! the path draws inside the box, in whole device pixels from the box's
-//! corner, which sits on a device pixel as an icon's does.
+//! The path goes into the content box as `Look.view_box` says, cut by the box.
+//! A fill and a stroke are a raster and a glyph record each, the stroke over
+//! the fill, in whole device pixels from the box's corner.
 //!
-//! It takes the text system as `text/element.zig` does, as a pointer whose
-//! type is known, for its atlas and its stack, and the cache from the scene.
-//! A stack that declares
+//! A stack draws paths when it declares
 //!
 //!     rasterizePath(stack: *Stack, gpa: Allocator, path: Path, paint: Paint, width: u16, height: u16, out: *std.ArrayList(u8)) !void
 //!
-//! draws paths: it appends `width` times `height` bytes of coverage, row by
-//! row from the top, of `path` in device pixels from the raster's top-left
-//! corner with y growing downward. A fill covers what the path encloses by
-//! its rule. A stroke covers lines along each contour, with a join at each
-//! corner, at the start of a closed contour too, and a cap at each end of
-//! an open one. Dashes are already cut, each an open contour. A stack that
-//! declares no `rasterizePath`, which `text.check` does not ask for, draws
-//! no path.
+//! which appends `width` times `height` bytes of coverage, rows from the top,
+//! of `path` in device pixels from the raster's corner. A stroke has a join at
+//! each corner and a cap at each end of an open contour. Dashes come cut, each
+//! an open contour. A stack without it draws no path.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -57,8 +49,8 @@ pub fn paint(
     const cache = &target.paths;
     const atlas: *Atlas = &system.atlas;
     const declared = tape.paths.?;
-    // The paint of a segment starts where its generation moved, and ends
-    // with the last path of its tape, as `Cache` says.
+    // A segment's paint starts where its generation moved, and ends with the
+    // tape's last path.
     const offset = @intFromPtr(segment) - @intFromPtr(target.segments.items.ptr);
     try cache.enter(gpa, atlas, @intCast(offset / @sizeOf(scene.Segment)), segment.generation);
     defer if (index + 1 == declared.entries.items.len) cache.leave(atlas);
@@ -73,8 +65,7 @@ pub fn paint(
         .h = @max(rect.h - insets.top - insets.bottom, 0),
     };
     const placement = Placement.init(drawn.look.view_box, content, target.scale) orelse return null;
-    // Room for both records, and back for the elements after this one, as
-    // `image/element.zig` gives it back.
+    // Room for both records, and for the elements after this one.
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 2 + (nodes.len - n) + tape.decors.items.len);
 
     var shown: ?Rect = null;
@@ -279,8 +270,8 @@ fn rasterize(
     const cell = try atlas.addCoverage(gpa, width, height, cache.coverage.items, target) orelse cell: {
         cache.sweep(atlas, target.segments.items);
         if (try atlas.addCoverage(gpa, width, height, cache.coverage.items, target)) |cell| break :cell cell;
-        // Every raster left is on screen, so the atlas starts over, as it
-        // does for a glyph, and the window paints again what it drew.
+        // Every raster left is on screen, so the atlas starts over and the window
+        // paints again.
         atlas.clear();
         cache.sync(atlas);
         break :cell (try atlas.addCoverage(gpa, width, height, cache.coverage.items, target)).?;

@@ -1,30 +1,11 @@
 //! The rasters of the paths a window draws, and which segments draw each.
 //!
-//! A raster is keyed by what it draws: the hash of the path, the hash of
-//! its fill or stroke, how many device pixels a unit of the path takes and
-//! where its origin lands, and the size of the box that cuts it. Its texels
-//! sit in a band of the `a8` atlas, which `Atlas.addCoverage` gives it.
-//!
-//! Each segment holds the rasters its records draw. A paint of a segment
-//! writes its records anew, and the path element tells where one starts
-//! and ends without a hook in the walk, which would cost every paint: the
-//! first path a paint draws finds that the segment's generation moved, and
-//! sets aside what the segment held, and the last path of the tape lets go
-//! of what was set aside and not drawn again. A raster that no segment
-//! holds any more gives its room back to the atlas there and then, so a
-//! path that changes leaves no raster behind, and one drawn the same in
-//! every frame keeps its own.
-//!
-//! A segment whose paint draws no path because its tape declares none, as
-//! when its view stops drawing one, lets go of its rasters at that paint,
-//! which `forget` does once a body has declared a path. A segment whose
-//! view goes, or whose paths all hide, keeps them until the atlas lacks
-//! room for another. Then `sweep` finds which of them no record draws any
-//! more, and gives their room back. An atlas that starts over drops every
-//! raster.
-//!
-//! The container follows std/hash_map.zig: `empty`, and the allocator on
-//! each call that needs one.
+//! A raster is keyed by its path, its fill or stroke, its scale and origin, and
+//! the size of the box that cuts it, and sits in a band of the `a8` atlas. The
+//! first path of a segment's paint sets aside what the segment held, and the
+//! tape's last path lets go of what was not drawn again, so the walk needs no
+//! hook. A raster no segment holds gives its room back at once. The rasters of
+//! a segment whose view went wait for `sweep`, when the atlas lacks room.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -246,7 +227,6 @@ test "a raster lives while some segment draws it, and its room goes back once no
     var cache: Cache = .empty;
     defer cache.deinit(gpa);
 
-    // Segments 0 and 3 both draw `a`.
     try cache.enter(gpa, &atlas, 0, 1);
     const cell = try place(&cache, &atlas, &target, testKey(1));
     _ = try cache.hold(gpa, testKey(1));
@@ -256,8 +236,6 @@ test "a raster lives while some segment draws it, and its room goes back once no
     cache.leave(&atlas);
     try testing.expectEqual(2, cache.rasters.get(testKey(1)).?.users);
 
-    // Segment 0 paints `a` again in its next generation and keeps it, and
-    // a second path of the same paint sets nothing aside.
     try cache.enter(gpa, &atlas, 0, 2);
     _ = try cache.hold(gpa, testKey(1));
     try cache.enter(gpa, &atlas, 0, 2);
@@ -267,8 +245,6 @@ test "a raster lives while some segment draws it, and its room goes back once no
     try testing.expectEqual(2, cache.rasters.get(testKey(1)).?.users);
     try testing.expectEqual(1, cache.rasters.get(testKey(2)).?.users);
 
-    // Then it paints `b` alone, and segment 3 paints with no path, which
-    // reaches no `enter`. Another segment's paint then finds no room.
     try cache.enter(gpa, &atlas, 0, 3);
     const kept = (try cache.hold(gpa, testKey(2))).cell.?;
     cache.leave(&atlas);
@@ -278,8 +254,6 @@ test "a raster lives while some segment draws it, and its room goes back once no
     try target.segments.items[0].records.append(gpa, .glyph(.{}, kept.rect, kept.page, .rgb(0)));
     try cache.enter(gpa, &atlas, 5, 1);
     cache.sweep(&atlas, target.segments.items);
-    // Segment 0's records still draw `b`, and segment 3's no longer draw
-    // `a`.
     try testing.expect(!cache.contains(&atlas, testKey(1)));
     try testing.expect(cache.contains(&atlas, testKey(2)));
     try testing.expectEqual(1, cache.given_back);
@@ -307,7 +281,6 @@ test "a segment that forgets its rasters gives back the room of those no other s
     try testing.expect(!cache.contains(&atlas, testKey(1)));
     try testing.expect(cache.contains(&atlas, testKey(2)));
     try testing.expectEqual(1, cache.given_back);
-    // Forgetting what a segment does not hold does nothing.
     cache.forget(&atlas, 0);
     cache.forget(&atlas, 9);
     try testing.expectEqual(1, cache.given_back);
@@ -326,7 +299,6 @@ test "a paint whose last path never drew lets go at the next paint, and an atlas
     _ = try place(&cache, &atlas, &target, testKey(1));
     _ = try cache.hold(gpa, testKey(1));
     cache.leave(&atlas);
-    // This paint draws nothing, and reaches no `leave`.
     try cache.enter(gpa, &atlas, 1, 2);
     try testing.expect(cache.contains(&atlas, testKey(1)));
     try cache.enter(gpa, &atlas, 2, 1);
