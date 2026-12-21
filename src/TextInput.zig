@@ -1,28 +1,10 @@
-//! Text that reaches a window without a key, and what the window asks of
-//! the platform in return: the clipboard both ways, and an input method.
-//!
-//! A body puts text on a selection with `Ui.copy` and asks for a paste with
-//! `Ui.requestPaste`. The window keeps both requests until its owner hands
-//! them to the platform, which answers a paste later with an event. The
-//! pasted text, and text an input method commits, run an event pass for the
-//! focused element, as typed text does in focus.zig. A paste reaches the
-//! element that asked for it, and nothing when the focus has moved on.
-//!
-//! A selection holds text unless a body says otherwise. `Ui.copyPicture`
-//! puts a picture there, and `Ui.requestPasteOf` names the kinds of
-//! `desktop.Content` a paste may bring, of which the platform brings the
-//! best one the selection has. A picture or files then reach the element as
-//! `pastedData` gives them, and never as text.
-//!
-//! What an input method composes is kept here, owned, so that `Ui.preedit`
-//! shows it in every render until it changes. A change runs the view of the
-//! element it belongs to, and no other. A focusable element that takes text
-//! reports its caret with `Ui.reportCaret` each time its view renders, and
-//! the input method is on while that element has the focus.
-//!
-//! The state is a struct of unmanaged lists with `empty` and `deinit(gpa)`,
-//! as std/zig/Ast.zig keeps its lists, and the functions that change it take
-//! the window, as those of Pointer.zig do.
+//! Text that reaches a window without a key, and what the window asks of the
+//! platform in return: the clipboard both ways, and an input method. Pasted
+//! text and text an input method commits run an event pass for the focused
+//! element, as typed text does. A paste reaches the element that asked for
+//! it, and nothing when the focus has moved on. What an input method composes
+//! is kept here, so that `Ui.preedit` shows it in every render until it
+//! changes.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -126,10 +108,8 @@ pub fn takeCopied(text_input: *TextInput, selection: input.Selection) ?Data {
 ///
 /// and answers `requestPasteOf` with a `paste` event of the kind of
 /// `accepted` that the selection has and `order` takes, by
-/// `desktop.bestContent`. On a window
-/// that does not, a picture a body copies goes nowhere and a paste brings
-/// text, as backend.zig calls `isSuspended` only where a window declares
-/// it.
+/// `desktop.bestContent`. On a window that does not, a picture a body copies
+/// goes nowhere and a paste brings text.
 pub fn handOver(text_input: *TextInput, window: anytype) Allocator.Error!void {
     const Window = @typeInfo(@TypeOf(window)).pointer.child;
     for (std.enums.values(input.Selection)) |selection| {
@@ -187,9 +167,8 @@ pub const Received = struct {
     pub const Kind = enum { commit, paste };
 };
 
-/// The action whose event pass carries `delivering`. No keymap binds
-/// it. It stands in for a `Delivery` that holds a slice, which
-/// event_pass.zig does not have yet.
+/// The action whose event pass carries `delivering`. No keymap binds it. It
+/// stands in for a `Delivery` that holds a slice.
 const carrier: input.Action = .named("zui.text_input.carrier");
 
 /// The text of `kind` that the event pass under way delivers to the element
@@ -496,7 +475,6 @@ test "a copy keeps the text for the platform, from an event and never from a ren
     try testing.expectEqual(null, asked.takeCopy(.clipboard));
     try testing.expectEqual(null, asked.takeCopy(.primary));
 
-    // The frames after the copy rendered the page and copied nothing more.
     page.window.invalidate();
     try page.settle();
     try testing.expectEqual(null, asked.takeCopy(.clipboard));
@@ -522,10 +500,8 @@ test "a paste reaches the element that asked for it whole, however long" {
     try page.act(&.{pasteEvent(long)});
     try testing.expectEqual(1, log.pastes);
     try testing.expectEqualSlices(u8, long, log.pasted.items);
-    // A paste is not typing.
     try testing.expectEqual(0, log.typed.items.len);
 
-    // One request, one paste: a second answer has no one to go to.
     try page.act(&.{pasteEvent("again")});
     try testing.expectEqual(1, log.pastes);
 }
@@ -537,7 +513,6 @@ test "a paste reaches nothing once the focus moved on, or when it brings nothing
     defer harness.deinit();
     const page = try harness.openWindow(Page, .{ .log = &log }, .{});
 
-    // No element has the focus, so nothing asks.
     try page.key("ctrl+v");
     try testing.expect(!page.window.core.text_input.takePasteRequest(.clipboard));
 
@@ -561,7 +536,6 @@ test "a paste brings a picture or files to an element that asked for them, and n
     const page = try harness.openWindow(Page, .{ .log = &log }, .{});
     const asked = &page.window.core.text_input;
 
-    // Bytes that are no UTF-8, as a picture's are.
     const png = "\x89PNG\r\n\x1a\n\x00\xff\xfe";
     try page.click(a);
     try page.key("ctrl+v");
@@ -581,7 +555,6 @@ test "a paste brings a picture or files to an element that asked for them, and n
     try testing.expectEqualStrings("/tmp/a b.png", files.first());
     try testing.expectEqual(0, log.pasted.items.len);
 
-    // The same element still takes text, as text.
     try page.key("ctrl+v");
     try page.act(&.{pasteEvent("words")});
     try testing.expectEqualStrings("words", log.pasted.items);
@@ -599,13 +572,10 @@ test "an element that asks for text alone gets no picture, and a later request n
     try page.click(a);
     try page.key("ctrl+v");
     try testing.expect(asked.accepted.get(.clipboard).eql(.initOne(.text)));
-    // A platform brings no picture to a paste that asked for text, and one
-    // that did brings nothing.
     try page.act(&.{.{ .paste = .{ .selection = .clipboard, .text = "\x89PNG", .content = .png } }});
     try testing.expectEqual(0, log.pastes);
     try testing.expectEqual(null, log.pasted_format);
 
-    // The request after one for pictures asks for text alone again.
     log.accepts = desktop.pictures;
     try page.key("ctrl+v");
     try testing.expect(asked.accepted.get(.clipboard).eql(desktop.pictures));
@@ -663,7 +633,6 @@ test "a picture a body copies reaches a platform that takes pictures, and text r
     const asked = &page.window.core.text_input;
     try page.click(a);
 
-    // The picture is no text, so a reader of text takes nothing.
     try page.key("ctrl+c");
     try testing.expectEqual(null, asked.takeCopy(.clipboard));
     var every: ContentWindow = .{};
@@ -674,14 +643,11 @@ test "a picture a body copies reaches a platform that takes pictures, and text r
     try testing.expect(every.accepted.?.eql(desktop.pictures));
     try testing.expectEqual(null, every.text.copied);
     try testing.expectEqual(0, every.text.asked);
-    // Handed over once.
     every = .{};
     try asked.handOver(&every);
     try testing.expectEqual(null, every.copied);
     try testing.expectEqual(null, every.accepted);
 
-    // A platform of text alone drops the picture, and asks for no paste
-    // that would take no text.
     var plain: TextWindow = .{};
     try page.key("ctrl+c");
     try page.key("ctrl+v");
@@ -705,7 +671,6 @@ test "a commit reaches the focused element as typed text, short or long" {
     defer harness.deinit();
     const page = try harness.openWindow(Page, .{ .log = &log }, .{});
 
-    // With no focus a commit goes nowhere.
     try page.act(&.{.{ .commit = "lost" }});
     try page.click(b);
     try page.act(&.{.{ .commit = "日本" }});
@@ -731,18 +696,15 @@ test "a preedit shows in its element and runs that element's view and the views 
     try testing.expectEqual(before['p'] + 1, log.runs['p']);
     try testing.expectEqual(before['o'], log.runs['o']);
 
-    // The same preedit again changes nothing and runs nothing.
     try page.act(&.{.{ .preedit = .{ .text = "にほんご", .cursor = .{ .begin = 3, .end = 6 } } }});
     try testing.expectEqual(before['e'] + 1, log.runs['e']);
     try testing.expectEqual(0, page.lastFrame().frames);
 
-    // A preedit no longer than the last allocates nothing.
     try page.act(&.{.{ .preedit = .{ .text = "日本", .cursor = null } }});
     try testing.expectEqualStrings("日本", log.preedit.items);
     try testing.expectEqual(null, log.preedit_cursor);
     try testing.expectEqual(0, page.lastFrame().allocations);
 
-    // The commit ends it.
     try page.act(&.{.{ .commit = "日本" }});
     try testing.expectEqualStrings("", log.preedit.items);
     try testing.expectEqualStrings("日本", log.typed.items);
@@ -778,19 +740,15 @@ test "the input method is on with the caret in the window while an element that 
     try page.click(b);
     const field_b = try page.find(b);
     try testing.expectEqual(Rect{ .x = field_b.rect.x + 10, .y = field_b.rect.y + 2, .w = 1, .h = 16 }, asked.textInput().?.caret);
-    // The editor view is padded inside the page, so b is not at a's place.
     try testing.expectEqual(Rect{ .x = 25, .y = 41, .w = 1, .h = 16 }, asked.textInput().?.caret);
 
     try page.click(a);
     try testing.expectEqual(Rect{ .x = 20, .y = 12, .w = 1, .h = 16 }, asked.textInput().?.caret);
-    // A key moves the focus with no event pass for b's view, and the caret
-    // follows all the same.
     try page.key("tab");
     try testing.expectEqual(Rect{ .x = 25, .y = 41, .w = 1, .h = 16 }, asked.textInput().?.caret);
     try page.key("shift+tab");
     try testing.expectEqual(Rect{ .x = 20, .y = 12, .w = 1, .h = 16 }, asked.textInput().?.caret);
 
-    // The body stops saying that a takes text.
     log.a_takes_text = false;
     page.window.invalidate();
     try page.settle();
@@ -800,7 +758,6 @@ test "the input method is on with the caret in the window while an element that 
     page.window.invalidate();
     try page.settle();
     try testing.expect(asked.textInput() != null);
-    // A press on nothing focusable clears the focus.
     try page.act(&.{
         .{ .pointer_button = .{ .position = .{ .x = 500, .y = 500 }, .button = .left, .pressed = true } },
         .{ .pointer_button = .{ .position = .{ .x = 500, .y = 500 }, .button = .left, .pressed = false } },
