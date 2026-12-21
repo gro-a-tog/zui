@@ -1,12 +1,8 @@
 //! The view that draws the frame overlay's panel from the frames it
-//! measured: a row for each stage with its time in the last frame, rows of
-//! counts, the latency of the last input, and a graph of the last frames'
-//! stages.
-//!
-//! Each number is written a character to a cell of fixed width, and each
-//! character is a text of its own from a fixed set. So a frame whose
-//! numbers changed declares as many elements as the frame before, shapes
-//! no new line, and allocates nothing.
+//! measured. Each character of a number is a text of its own from a fixed
+//! set, in a cell of fixed width, so a frame whose numbers changed declares
+//! as many elements as the frame before, shapes no new line, and allocates
+//! nothing.
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");

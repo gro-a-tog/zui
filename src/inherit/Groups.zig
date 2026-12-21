@@ -1,29 +1,12 @@
 //! The groups of inherited values a window has met, each kept once, and the
 //! memo that finds the group an element hands down.
 //!
-//! A group is one value of every inherited property zui maps: the font,
-//! the font size, the line height, the color and the spacing, which a text
-//! takes from the elements around it when it sets none of its own. Equal
-//! values are one group, so a group is named by an index, `Group`, and two
-//! elements hand down the same values when they hand down the same index.
-//! Index 0 is zui's defaults, which the window's root takes, and is kept by
-//! no entry.
-//!
-//! An element that declares none of the inherited properties hands down
-//! its parent's group. One that declares some hands down the group that
-//! `step` finds from its parent's group and its declarations: the memo
-//! keys the pair, so a body that declares again what it declared before
-//! finds each group with one lookup, and never computes or interns it
-//! again. One that declares a spacing interns its group each time, past
-//! the memo, whose key would otherwise grow for every element.
-//!
-//! Modelled on std/array_hash_map.zig, whose entries keep the order they
-//! were put in, so that an entry's index names it, which is how a group's
-//! index names it here. The memo is a `std.hash_map.Auto`. Both keep
-//! their capacity, so a frame that finds every group it needs from the
-//! frame before allocates nothing. A lookup that may find what it looks
-//! for asks before it puts, since std's `getOrPut` grows a full table even
-//! for a key it holds.
+//! A group is one value of every inherited property zui maps, named by its
+//! index, so two elements hand down the same values when they hand down the
+//! same index. Index 0 is zui's defaults. The memo keys a parent's group and
+//! an element's declarations, so a body declared again finds each group with
+//! one lookup. A lookup asks before it puts, since std's `getOrPut` grows a
+//! full table even for a key it holds.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -199,11 +182,9 @@ pub fn step(groups: *Groups, gpa: Allocator, parent: Group, declared: style.Inhe
 }
 
 /// The group an element that declares the spacing `spacing` hands down, as
-/// `step` finds it, with the spacing's id in the table in place of the one
-/// the parent hands down. It interns the group without the memo: the id in
-/// every key of the memo cost the benchmark's paragraph a lookup of four
-/// bytes more for each element that declares a style. Out of line, as few
-/// elements declare a spacing.
+/// `step` finds it, with the spacing's id in place of the parent's. It skips
+/// the memo, since a spacing id in every memo key makes every lookup longer.
+/// Out of line, as few elements declare a spacing.
 noinline fn stepSpaced(groups: *Groups, gpa: Allocator, parent: Group, declared: style.Inherited, spacing: style.TextSpacing) Allocator.Error!Group {
     var value = groups.get(parent).with(declared);
     value.spacing = try groups.internSpacing(gpa, spacing);
@@ -242,11 +223,8 @@ test step {
     const value = groups.get(large);
     try testing.expectEqual(20, value.size);
     try testing.expectEqual(Color.rgb(0xff0000), value.color);
-    // The same values reached another way are the same group.
     const sized = try groups.step(testing.allocator, .defaults, .{ .size = 20 });
     try testing.expectEqual(large, try groups.step(testing.allocator, sized, .{ .color = .rgb(0xff0000) }));
-    // Declaring what the parent hands down hands down the parent's group,
-    // and declaring zui's defaults hands down the defaults.
     try testing.expectEqual(red, try groups.step(testing.allocator, red, .{ .color = .rgb(0xff0000) }));
     try testing.expectEqual(Group.defaults, try groups.step(testing.allocator, red, .{ .color = .rgb(0x000000) }));
     try testing.expectEqual(3, groups.count());
@@ -269,7 +247,6 @@ test "a spacing goes over the one the parent hands down, whole, and keeps its id
     const id = groups.get(spaced).spacing;
     try testing.expect(id != .none);
     try testing.expectEqual(2, groups.spacingOf(id).letter_spacing);
-    // A color over it keeps the spacing, and a spacing over it replaces it.
     const red = groups.get(try groups.step(testing.allocator, spaced, .{ .color = .rgb(0xff0000) }));
     try testing.expectEqual(id, red.spacing);
     const upper = groups.get(try groups.step(testing.allocator, spaced, .{ .spacing = &.{ .text_transform = .{ .case = .uppercase } } }));

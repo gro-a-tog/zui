@@ -1,11 +1,7 @@
-//! How long each stage of one frame took, which `Window.updateMarked`
-//! marks as it goes: the bodies it ran, layout, paint, and compose with
-//! what follows it. A frame that runs a stage twice, as a virtual list that
-//! paint found taller does, adds both runs.
-//!
-//! It reads the awake clock, `Io.Clock.awake`, as the meter of the
-//! benchmark does (`bench/zui/Samples.zig`), and keeps whole nanoseconds,
-//! as `std.Io.Duration` does.
+//! How long each stage of one frame took, as `Window.updateMarked` marks
+//! it: the bodies, layout, paint, and compose with what follows it. A stage
+//! that runs twice in a frame adds both runs. Times are whole nanoseconds of
+//! `Io.Clock.awake`.
 
 const Stages = @This();
 

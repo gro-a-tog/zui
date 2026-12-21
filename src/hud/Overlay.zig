@@ -1,27 +1,12 @@
 //! The frame overlay of one window: a panel over its top right corner that
-//! shows what the window's last frames cost. Each frame it shows the time
-//! of every stage, the GPU's time, the bodies the frame ran, the elements
-//! it laid out, the allocations it made, and the time from an input to the
-//! frame that answered it reaching the screen.
+//! shows what the window's last frames cost: each stage, the GPU, the bodies
+//! run, the elements laid out, the allocations, and the latency from an
+//! input to the screen.
 //!
-//! The panel is zui: a view of a window core of its own, which shares the
-//! window's text system and so its glyph atlas. Once the window's frame is
-//! composed, the panel's core runs its body, lays it out and paints it,
-//! and the overlay copies the panel's records into a segment of the
-//! window's scene that it keeps, with the draw items after the window's.
-//! So the stages it shows leave out its own work, and the window's views
-//! run no body for it.
-//!
-//! The allocations it counts are those through the window core's
-//! allocator, which the overlay wraps in a `std.testing.FailingAllocator`
-//! that never fails, as the test of a warm frame wraps it
-//! (`src/Window.zig`). The panel allocates through the allocator under it,
-//! and so stays out of the count, and its lists keep their capacity, so a
-//! steady frame allocates nothing.
-//!
-//! An overlay lives from the first time it is shown until its window goes,
-//! since the window's views may hold the wrapped allocator. Hidden, it
-//! still measures and draws nothing.
+//! The panel is a view of a window core of its own, composed after the
+//! window's frame, so the stages it shows leave out its own work. It counts
+//! the window core's allocations through a `std.testing.FailingAllocator`
+//! that never fails, and allocates from the allocator under it.
 
 const Overlay = @This();
 
@@ -215,10 +200,9 @@ pub fn isInput(event: input.Event) bool {
     };
 }
 
-/// Shows or hides the panel. The window draws the change at its next frame,
-/// which runs no body and lays out none of the window's views. A frame that
-/// shows it composes the window's scene again, so that the panel opens on a
-/// frame it measured, one that ran nothing of the app's.
+/// Shows or hides the panel at the window's next frame, which runs no body.
+/// A frame that shows it composes the window's scene again, so the panel
+/// opens on a frame that ran nothing of the app's.
 pub fn setShown(overlay: *Overlay, core: *Core, is_shown: bool) void {
     if (overlay.is_shown == is_shown) return;
     overlay.is_shown = is_shown;
@@ -318,9 +302,8 @@ fn intersect(a: geometry.Rect, b: geometry.Rect) geometry.Rect {
 }
 
 /// What the GPU took over the last frame `renderer` drew, for a renderer
-/// that says, as the Vulkan one says with `gpuNanoseconds`, or one that
-/// holds such a renderer in a field `vulkan`, as the native one does once
-/// the GPU has taken over. Null otherwise.
+/// with `gpuNanoseconds` or one that holds such a renderer in a field
+/// `vulkan`. Null otherwise.
 pub fn gpuNanosecondsOf(renderer: anytype) ?u64 {
     const Renderer = @TypeOf(renderer.*);
     if (comptime std.meta.hasFn(Renderer, "gpuNanoseconds")) return renderer.gpuNanoseconds() catch null;
@@ -335,29 +318,24 @@ const testing = std.testing;
 test "a frame that answered an input takes its latency from the first presentation after it was drawn" {
     var overlay: Overlay = .{ .gpa = testing.allocator, .counter = .init(testing.allocator, .{}), .panel = undefined, .stages = .{ .io = testing.io }, .segment = 0 };
     overlay.noteInput(.{ .nanoseconds = 1_000 });
-    // A second input before the frame keeps the first one's time.
     overlay.noteInput(.{ .nanoseconds = 5_000 });
     overlay.begin(null);
     overlay.measure(&emptyCore());
     overlay.noteDrawn(.{ .nanoseconds = 20_000 });
-    // The presentation of a frame drawn before it.
     overlay.notePresented(.{ .at = .{ .nanoseconds = 15_000 } });
     try testing.expectEqual(null, overlay.last().?.latency_ns);
     overlay.notePresented(.{ .at = null });
     try testing.expectEqual(null, overlay.last().?.latency_ns);
     overlay.notePresented(.{ .at = .{ .nanoseconds = 31_000 } });
     try testing.expectEqual(30_000, overlay.last().?.latency_ns);
-    // Later presentations answer no input.
     overlay.notePresented(.{ .at = .{ .nanoseconds = 47_000 } });
     try testing.expectEqual(30_000, overlay.last().?.latency_ns);
 
-    // A frame with no input before it waits for none.
     overlay.begin(12_345);
     overlay.measure(&emptyCore());
     overlay.noteDrawn(.{ .nanoseconds = 60_000 });
     overlay.notePresented(.{ .at = .{ .nanoseconds = 70_000 } });
     try testing.expectEqual(null, overlay.last().?.latency_ns);
-    // The GPU's time of a frame comes with the frame after it.
     try testing.expectEqual(12_345, overlay.frames[0].gpu_ns);
 }
 

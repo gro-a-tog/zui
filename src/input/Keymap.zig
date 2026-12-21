@@ -15,12 +15,8 @@
 //! Keystrokes and contexts are written as `input.keymap` writes them. An
 //! action is the name of one the window knows, or a list of its name and
 //! its data, which `std.json` reads into the action's type. `null` is
-//! `Action.none`. A name no known action has, a field its type lacks, a bad
-//! keystroke and a bad predicate fail with their place in the text, which
-//! the `std.json.Diagnostics` a caller hands over holds.
-//!
-//! Modelled on `std.json.Parsed` in std/json/static.zig: the bindings live
-//! in an arena that `deinit` frees.
+//! `Action.none`. An error's place goes to the `std.json.Diagnostics` the
+//! caller hands over. The bindings live in an arena that `deinit` frees.
 
 const Keymap = @This();
 
@@ -250,7 +246,6 @@ test "a keymap from JSON builds actions by name with their data" {
     try testing.expectEqual(input.Keystroke{ .key = .char('c'), .mods = .{ .ctrl = true } }, bindings[0].at(1));
     try testing.expectEqual(Tape.Id.none, bindings[0].context);
 
-    // A name alone gives the type's default data.
     try testing.expectEqual(input.Action.of(GoToLine), bindings[1].action);
     try testing.expectEqual(GoToLine{}, std.mem.bytesToValue(GoToLine, bindings[1].data));
 

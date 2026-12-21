@@ -1,16 +1,10 @@
 //! A window's inbox for wakes from other threads.
 //!
-//! A worker holds an `Invalidator` and posts it when its work is done. The
-//! post puts a token in the queue and wakes the window's platform loop, and
-//! the window's thread drains the queue and runs what each token names. The
-//! queue is bounded, so a post never allocates and never waits for room.
-//! When it is full it forgets the tokens and remembers that everything must
-//! wake.
-//!
-//! Modelled on `TypeErasedQueue` in std/Io.zig: a buffer and a length behind
-//! an `Io.Mutex` that is locked without a cancelation point. That queue
-//! blocks a producer when it is full, which a worker must never do to wake
-//! a window, so this one overflows into a flag.
+//! A worker posts an `Invalidator`, which puts a token in the queue and
+//! wakes the window's platform loop, and the window's thread drains the
+//! queue. Unlike `TypeErasedQueue` of std/Io.zig, which blocks a producer
+//! when full, a post never waits: a full queue forgets its tokens and
+//! remembers that everything must wake.
 
 const std = @import("std");
 const Io = std.Io;
@@ -172,7 +166,6 @@ test "a second post of a pending token adds nothing" {
     try std.testing.expectEqual(1, window.notifications.load(.monotonic));
     try window.expectDrained(io, &.{1});
 
-    // Once drained, the token is no longer pending, and a post counts again.
     copy.post(io);
     try std.testing.expectEqual(2, window.notifications.load(.monotonic));
     try window.expectDrained(io, &.{1});
@@ -185,13 +178,11 @@ test "overflow sets the flag and loses no wake" {
     for (0..capacity) |n| window.wake.post(io, tokenAt(n));
     try std.testing.expectEqual(capacity, window.notifications.load(.monotonic));
 
-    // The token that does not fit still wakes the window.
     window.woken.reset();
     window.wake.post(io, tokenAt(capacity));
     try std.testing.expect(window.woken.isSet());
     try std.testing.expectEqual(capacity + 1, window.notifications.load(.monotonic));
 
-    // Everything is pending now, so further posts have nothing to add.
     window.wake.post(io, tokenAt(capacity + 1));
     window.wake.post(io, tokenAt(0));
     try std.testing.expectEqual(capacity + 1, window.notifications.load(.monotonic));
@@ -199,7 +190,6 @@ test "overflow sets the flag and loses no wake" {
     var buffer: [capacity]Token = undefined;
     try std.testing.expectEqual(.everything, std.meta.activeTag(window.wake.drain(io, &buffer)));
 
-    // The drain clears the flag, and the queue holds tokens again.
     try window.expectDrained(io, &.{});
     window.wake.post(io, tokenAt(capacity + 1));
     try window.expectDrained(io, &.{capacity + 1});
