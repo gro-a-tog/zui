@@ -2,35 +2,11 @@
 //! and in a window of the panel's own.
 //!
 //! F12 turns picking on and off. While it is on, the element under the
-//! pointer is marked, a press selects the element under it, and a panel
-//! shows the element: its box, the view that declared it and why that
-//! view's body last ran, and each value of its computed style with what
-//! set it and what that overrode. Shift+F12 turns the outlines of gpui's
-//! debug mode on and off, which `outlines.zig` draws. A pick reads the last
-//! layout and takes the pointer's events from the window, so it runs no
-//! body of the app.
-//!
-//! The panel is `Panel`, a zui view that the app shows in a second window
-//! of the platform's while picking is on, beside the inspected one, which
-//! keeps its whole width. That window lays out and paints the panel with a
-//! text system and a renderer of its own, as it would any root view, and
-//! the session marks it to run when what the panel shows may have changed.
-//! Closing it ends picking, as F12 does.
-//!
-//! The marks and the outlines lie over the inspected window's scene for
-//! one draw: `drawOver` lays them on, draws, and takes them off, and a
-//! frame and the redraw of a frame that a renderer drew on a stand-in both
-//! draw through it. Each run of them that one clip cuts gets a placement of
-//! its own, so an outline is cut by the scroll containers around its
-//! element, as the element is. The segment pushed gets a generation that no
-//! segment of the window has, which the renderer's copy of the segments,
-//! kept by index, tells apart.
-//!
-//! The session owns what it allocates, and a window it draws over keeps
-//! the capacity its pushes needed, so that a steady inspected frame
-//! allocates nothing. Modelled on std/heap/ArenaAllocator.zig for the
-//! arena the panel's body explains into and resets, and on the unmanaged
-//! lists of std/array_list.zig for the rest.
+//! pointer is marked, a press selects it, and `Panel` shows it in a second
+//! window. Shift+F12 turns the outlines of gpui's debug mode on and off. A
+//! pick reads the last layout and takes the pointer's events from the
+//! window, so it runs no body of the app. The session owns what it
+//! allocates, and a steady inspected frame allocates nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -370,13 +346,8 @@ fn mark(session: *Session, core: *const Core) Allocator.Error!void {
 }
 
 /// Draws `window`, the inspected window's scene, with `draw(renderer,
-/// window)`, with what the session lays over it for that one draw: the
-/// outlines and the marks of the hovered and the selected element. The
-/// frame of an inspected window and the redraw of a frame that its renderer
-/// drew on a stand-in both draw through it, so that whatever the one lays
-/// over the scene the other lays too. A context and a function of it, as
-/// `std.sort.insertion` takes them, with the function's type left open,
-/// since each renderer's draw fails in its own ways.
+/// window)`, with the outlines and the marks laid over it for that one draw.
+/// A frame and the redraw of a frame on a stand-in both draw through it.
 pub fn drawOver(session: *Session, window: *scene.Scene, renderer: anytype, comptime draw: anytype) !void {
     try session.push(window);
     defer session.pop(window);

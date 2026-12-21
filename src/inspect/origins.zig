@@ -2,24 +2,12 @@
 //! that something other than zui's defaults set, with what set it, and
 //! what that overrode.
 //!
-//! A property comes from one of four places, in the order the cascade
-//! weighs them (css-cascade-5 §cascade-sort): a declaration of the sheet
-//! read at run time, which `css/cascade/origin.zig` places by line and
-//! selector; a field the element declared in Zig, which a class of a sheet
-//! compiled at build time may have put there, and which beats every
-//! normal declaration of the sheet (§style-attr); or, for an inherited
-//! property that the element leaves, the ancestor it inherits from. A
-//! declaration that ranks below the winner is one the winner overrode.
-//!
-//! A class compiled at build time folds into the element's box in the
-//! compiler and leaves no name behind, so the class is found from the
-//! compiled sheets the caller hands over: one that sets the property to
-//! what the element has, among the classes the element declares for
-//! selectors first.
-//!
-//! Nothing here runs in a frame. An inspector asks for one element when it
-//! shows it, into an arena it resets, as std/heap/ArenaAllocator.zig lets
-//! a caller throw a batch away at once.
+//! In the order of css-cascade-5 §cascade-sort, a property comes from a
+//! declaration of the sheet read at run time, a field the element declared
+//! in Zig, which beats every normal declaration (§style-attr), or the
+//! ancestor it inherits from. A class compiled at build time leaves no name
+//! behind, so it is found in the compiled sheets the caller hands over.
+//! Nothing here runs in a frame.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -182,12 +170,9 @@ fn styleOf(arena: Allocator, class: css_classes.Class) Allocator.Error!Style {
     return Style.fromColumns(arena, layout, paint, decor);
 }
 
-/// The computed style of `element`, as an inspector shows it: what its
-/// columns, decor and records hold, as `Style.declared` reads them, with
-/// the inherited properties that they keep no value of, its color, the
-/// size and the weight of its font and its line height, as the group that
-/// the elements around hand it resolves them. Its rare groups live in
-/// `arena`.
+/// The computed style of `element`, as an inspector shows it: what
+/// `Style.declared` reads, with the color, font size, font weight and line
+/// height resolved from its inherited group. Its rare groups live in `arena`.
 pub fn computedOf(arena: Allocator, core: *const Core, element: tree.Element) Allocator.Error!Style {
     const tape = &core.views.items(.tape)[element.view];
     var result = try Style.declared(arena, tape, element.node);
@@ -317,9 +302,7 @@ test "the computed style holds an inherited property's value, which the elements
     const computed = try computedOf(arena.allocator(), core, card);
     try testing.expectEqual(Style.Value{ .length = 21 }, computed.get(.font_size));
     try testing.expectEqual(Style.Value{ .color = .rgb(0x123456) }, computed.get(.color));
-    // What `Style.declared` reads keeps no value of either.
     try testing.expectEqual(Style.Value.inherit, (try Style.declared(arena.allocator(), &core.views.items(.tape)[view], card.node)).get(.font_size));
-    // The explanation names the element the card inherits it from.
     const explained = try explain(arena.allocator(), core, card, .{});
     var origin_of_size: ?Origin = null;
     for (explained) |one| if (one.property == .font_size) {
@@ -327,7 +310,6 @@ test "the computed style holds an inherited property's value, which the elements
     };
     try testing.expect(origin_of_size.? == .inherited);
 
-    // With no sheet, it takes what its view was handed, zui's default.
     try driver.window.setSheet(null, null);
     try driver.settle();
     const plain = try computedOf(arena.allocator(), core, card);

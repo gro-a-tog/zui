@@ -2,17 +2,10 @@
 //! when the file changes, so that a person who edits the sheet sees the
 //! window restyle with no body run.
 //!
-//! The file is watched through `std.Io`: `poll` asks for its size, inode
-//! and time of change, as `std.Build.Cache.File.Stat` fingerprints a file
-//! (std/Build/Cache.zig), and reads it again only when one of them differs.
-//! A text that differs from the one the window has goes to `setSheet`,
-//! which restyles every view and runs no body. A text that holds an error
-//! restyles the window too, with what CSS keeps of it, as a file being
-//! edited is read half written, and `errors` keeps each error with what it
-//! dropped and where, until the next text.
-//!
-//! It owns the text it read and the errors and frees them with
-//! `deinit(gpa)`, as the unmanaged containers of std do.
+//! `poll` reads the file again only when its size, inode or time of change
+//! differ, as `std.Build.Cache.File.Stat` fingerprints a file. A text with
+//! errors still restyles the window with what CSS keeps of it, since an
+//! editor's file is often read half written.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -184,13 +177,11 @@ test "a watch reads the file again when it changes, and keeps what the window dr
     try testing.expectEqual(.reloaded, try file.load(testing.allocator, io, &window));
     try testing.expectEqualStrings(".a { color: red; }", window.sheet);
 
-    // Nothing changed, so nothing is read.
     const start: Io.Timestamp = .{ .nanoseconds = 0 };
     try testing.expectEqual(.same, try file.poll(testing.allocator, io, start, &window));
     try testing.expectEqual(1, window.taken);
 
     try tmp.dir.writeFile(io, .{ .sub_path = "app.css", .data = ".a {\n  color: blue;\n}" });
-    // Before the deadline, the watch does not look.
     try testing.expectEqual(.same, try file.poll(testing.allocator, io, start, &window));
     const later = start.addDuration(interval);
     try testing.expectEqual(.reloaded, try file.poll(testing.allocator, io, later, &window));
@@ -202,7 +193,6 @@ test "a watch reads the file again when it changes, and keeps what the window dr
     try tmp.dir.writeFile(io, .{ .sub_path = "app.css", .data = broken });
     const after = later.addDuration(interval);
     try testing.expectEqual(.reloaded, try file.poll(testing.allocator, io, after, &window));
-    // The window takes the text, and the watch says where each error is.
     try testing.expectEqualStrings(broken, window.sheet);
     try testing.expectEqualStrings(broken, file.text);
     try testing.expectEqual(1, file.errors.len);
@@ -211,7 +201,6 @@ test "a watch reads the file again when it changes, and keeps what the window dr
     var buffer: [128]u8 = undefined;
     try testing.expectEqualStrings("3:14: a '!' in a value must be '!important' at its end, which drops the declaration", try std.mem.print(&buffer, "{f}", .{found.fmt(file.errors[0])}));
 
-    // A text with no error clears them.
     try tmp.dir.writeFile(io, .{ .sub_path = "app.css", .data = ".a { color: red; }" });
     try testing.expectEqual(.reloaded, try file.poll(testing.allocator, io, after.addDuration(interval), &window));
     try testing.expectEqual(0, file.errors.len);

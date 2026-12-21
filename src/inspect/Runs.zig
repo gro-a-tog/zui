@@ -1,27 +1,12 @@
 //! Why each view's body last ran, which a window keeps in a debug build
 //! and, in any build, while an inspector looks at it.
 //!
-//! A body runs to render for one of the reasons `docs/design.md` gives:
-//! its parent mounted it for the first time, its parent handed it props
-//! that hash differently, the inherited values around its slot changed and
-//! it had read them, or an invalidation named it or a view under it. An
-//! invalidation comes from an event's pass, a worker's wake, a timer, a
-//! state the body watched, or a call of `invalidate`.
-//!
-//! The marks come in one of two ways. A debug build's window notes each
-//! invalidation as it marks the view, from the event pass under way, as
-//! gpui keeps its inspector in a build with debug assertions. Any other
-//! build pays nothing for them: there an inspector calls `observe` after
-//! each event, wake and timer it hands the window, which compares the
-//! views marked to run with those it saw marked before. After the bodies
-//! of a frame, `scan` finds the views whose count of runs moved since it
-//! last looked, and takes their causes from the marks, the props and the
-//! group their slots hand them, so that a run of a body pays nothing for
-//! the record either.
-//!
-//! The causes are a `std.EnumSet`, as std/enums.zig makes one, the records
-//! a `std.ArrayList` with the allocator on each call, and the marks that
-//! `observe` saw a `std.bit_set.Dynamic`.
+//! A debug build's window notes each invalidation as it marks the view, as
+//! gpui keeps its inspector in a build with debug assertions. Other builds
+//! pay nothing: an inspector calls `observe` around each event, wake and
+//! timer it hands the window. After a frame's bodies, `scan` finds the views
+//! whose count of runs moved and takes their causes from the marks, the
+//! props and the groups their slots hand them.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -52,11 +37,9 @@ inner: std.bit_set.Dynamic = .{},
 /// hold no code for the record.
 pub const is_hooked = builtin.mode == .debug;
 
-/// What a window keeps of the record: the record in a debug build, where
-/// the window notes each run, and nothing in any other, where a session
-/// keeps its own, so that a window no inspector looks at keeps the size it
-/// had. `std.heap.DebugAllocator` keeps a field only in the builds that use
-/// it the same way.
+/// What a window keeps of the record: the record in a debug build, and
+/// nothing in any other, where a session keeps its own, so that a window
+/// no inspector looks at keeps its size.
 pub const InWindow = if (is_hooked) Runs else void;
 pub const in_window: InWindow = if (is_hooked) .{} else {};
 
@@ -229,8 +212,8 @@ pub fn noteDelivery(runs: *Runs, delivery: event_pass.Delivery) void {
 }
 
 /// Notes that an invalidation named view `index`: the event pass that ran
-/// through it, when one did, and otherwise `cause`. The window calls it
-/// as it marks the view. A debug build's window calls it.
+/// through it, when one did, and otherwise `cause`. A debug build's window
+/// calls it as it marks the view.
 pub fn noteMarked(runs: *Runs, core: *const Core, index: u32) void {
     const run = runs.at(index) orelse return;
     if (core.views.items(.dirty)[index].event) {

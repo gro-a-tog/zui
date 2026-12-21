@@ -3,13 +3,8 @@
 //! person points at or picked filled over.
 //!
 //! The outlines are records that `Session` draws over the window's scene,
-//! read from the last layout as `inspect.rectOf` reads it. Each is cut as
-//! its element is: by the window, and by each scroll container or clipping
-//! box around the element, and around the slots of the views it is mounted
-//! in, that applies to it. The records go into a list the caller keeps, a
-//! run of them for each cut in another, and both keep their capacity, as
-//! the unmanaged list of std/array_list.zig does. Nothing here runs while
-//! no inspector looks, so outlines cost a window nothing when they are off.
+//! each cut as its element is by the window and the clips around it.
+//! Nothing here runs while no inspector looks.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -152,9 +147,8 @@ fn appendCut(gpa: Allocator, cuts: *std.ArrayList(Cut), end: u32, clip: Rect) Al
     try cuts.append(gpa, .{ .end = end, .clip = clip });
 }
 
-/// What cuts the elements of one view, which keeps its last answer, as
-/// `Reacher` of src/hit.zig keeps its own: siblings mostly stand in the
-/// same clips, as the rows of a list do.
+/// What cuts the elements of one view. It keeps its last answer, since
+/// siblings mostly stand in the same clips, as the rows of a list do.
 const Clipper = struct {
     core: *const Core,
     view: u32,
