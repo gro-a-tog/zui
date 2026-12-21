@@ -1,6 +1,5 @@
-//! Tests of pictures through the whole frame: a body that names a picture,
-//! layout, paint, the atlas, the store, and the software renderer's image,
-//! read pixel by pixel.
+//! Tests of pictures through the whole frame, read pixel by pixel from the
+//! software renderer's image.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -114,9 +113,8 @@ test "a picture is a leaf of its own size, in its own proportions" {
     const records = try imageRecords(gpa, &window);
     defer gpa.free(records);
     try testing.expectEqual(boxes.len, records.len);
-    // Its own size; a width with the height in proportion, and the reverse;
-    // the proportions of the content box inside padding; and a height in
-    // proportion to the width its parent gives it.
+    // Own size; width with height in proportion, and the reverse; content box
+    // inside padding; height in proportion to the width the parent gives.
     try expectRecord(records[0], .{ .x = 0, .y = 0, .w = 60, .h = 40 }, .{ 1, 1, 60, 40 });
     try expectRecord(records[1], .{ .x = 0, .y = 40, .w = 120, .h = 80 }, .{ 1, 1, 60, 40 });
     try expectRecord(records[2], .{ .x = 0, .y = 120, .w = 45, .h = 30 }, .{ 1, 1, 60, 40 });
@@ -128,8 +126,6 @@ test "a picture fits its box as object-fit and object-position say, cut to the c
     const gpa = testing.allocator;
     var runs: u32 = 0;
     var sources: []const image.Source = &.{};
-    // Boxes of 100 by 50 with a padding of 5, so content boxes of 90 by 40,
-    // one under the other.
     const box: style.Box = .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 }, .padding = .all(5) };
     const looks = [_]image.Look{
         .{ .fit = .fill },
@@ -233,8 +229,6 @@ test "the room of the pictures no view draws comes back, and the next picture ta
     try testing.expectEqual(4, window.text.atlas.images_uploaded);
     const first_page = window.core.scene.images.at(0).tiles[0];
 
-    // A fifth finds no room while the four are drawn, which the window
-    // warns of once, and draws its level of half the size, which fits.
     {
         testing.log_level = .err;
         defer testing.log_level = .warn;
@@ -250,8 +244,6 @@ test "the room of the pictures no view draws comes back, and the next picture ta
         try testing.expectEqual([2]u16{ 550, 550 }, records[4].a[2..4].*);
     }
 
-    // Drawn alone, it finds the room the others gave back, in the same
-    // frame, for its own texels.
     sources = shown[4..5];
     window.invalidate();
     try window.frame();
@@ -265,8 +257,6 @@ test "the room of the pictures no view draws comes back, and the next picture ta
     }
     for (0..4) |i| try testing.expect(!window.core.scene.images.at(@intCast(i)).is_resident);
 
-    // Two come back, and stay in the atlas once no view draws them while
-    // nothing needs their room.
     const three = [_]image.Source{ shown[4], shown[2], shown[3] };
     sources = &three;
     window.invalidate();
@@ -279,8 +269,6 @@ test "the room of the pictures no view draws comes back, and the next picture ta
     try testing.expect(window.core.scene.images.at(2).is_resident);
     try testing.expect(window.core.scene.images.at(3).is_resident);
 
-    // A picture the app removes while no view draws it gives its room back
-    // at once, and a new one takes it while the other stays.
     window.removeImage(handles[2]);
     handles[5] = try window.addImage(try makePicture(gpa, 1100, 1100, gray));
     const replaced = [_]image.Source{ shown[4], .{ .handle = handles[5] } };
@@ -311,10 +299,9 @@ test "a picture of 3000 by 3000 texels draws as tiles, with no seam" {
     const gpa = testing.allocator;
     var runs: u32 = 0;
     var sources: []const image.Source = &.{};
-    // The first shows the picture at one texel a pixel, moved so that the
-    // corner where four tiles meet is at 100, 100. The second shrinks the
-    // whole picture into 300 by 300, a tenth of it, which draws its third
-    // level, 375 texels on a side, in one tile.
+    // The first shows the picture at one texel a pixel, with the corner where
+    // four tiles meet at 100, 100. The second shrinks it to a tenth, which
+    // draws its third level, 375 texels on a side, in one tile.
     const boxes = [_]style.Box{
         .{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 200 } },
         .{ .width = .{ .fixed = 300 }, .height = .{ .fixed = 300 } },
@@ -339,15 +326,12 @@ test "a picture of 3000 by 3000 texels draws as tiles, with no seam" {
     try testing.expectEqual(4 + 1, records.len);
     try testing.expectEqual([2]u16{ 375, 375 }, records[4].a[2..4].*);
 
-    // At one texel a pixel, every pixel is its texel, on both sides of each
-    // seam.
     const renderer = &window.renderer;
     const shift: u32 = Atlas.max_glyph_size - 100;
     for (0..200) |y| for (0..200) |x| {
         try testing.expectEqual(ramp(@intCast(x + shift), @intCast(y + shift)), pixelAt(renderer, x, y));
     };
 
-    // Shrunk, the ramps climb a step at a time.
     for ([_]usize{ 50, 204, 205, 290 }) |line| {
         var last_red: u8 = 0;
         var last_green: u8 = 0;
@@ -366,10 +350,8 @@ test "a picture is cut by its box's rounded corners, less its padding, where its
     const gpa = testing.allocator;
     var runs: u32 = 0;
     var sources: []const image.Source = &.{};
-    // A box of 100 by 60 whose corners are 20 round, a second with a
-    // padding of 6 that leaves its content box corners 14 round, a third
-    // with two round corners of different radii, and a fourth with square
-    // ones, one under the other.
+    // Corners 20 round; padding 6, leaving content corners 14 round; two round
+    // corners of different radii; square corners.
     const boxes = [_]style.Box{
         .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 60 }, .radius = .all(20) },
         .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 60 }, .radius = .all(20), .padding = .all(6) },
@@ -394,11 +376,8 @@ test "a picture is cut by its box's rounded corners, less its padding, where its
     try testing.expectEqual([4]u16{ fixed(20), fixed(20), fixed(20), fixed(20) }, records[0].b);
     try testing.expectEqual([4]u16{ fixed(14), fixed(14), fixed(14), fixed(14) }, records[1].b);
     try testing.expectEqual([4]u16{ fixed(10), 0, fixed(30), 0 }, records[2].b);
-    // A box with square corners leaves its picture's records as they were.
     try testing.expectEqual([4]u16{ 0, 0, 0, 0 }, records[3].b);
 
-    // The corner pixel is the window's white, the middle of the edge and
-    // the middle of the picture are its gray, and so is the square corner.
     const renderer = &window.renderer;
     const white: [4]u8 = .{ 0xff, 0xff, 0xff, 0xff };
     const picture = gray(0, 0);
@@ -456,7 +435,6 @@ test "a body shows what it declares while its picture loads, then the picture, a
     try testing.expectEqual(image.Shown.loading, shown);
     try testing.expectEqual(1, runs);
 
-    // The load ends off the frame, and the window takes it from its queue.
     try inbox.deliver(&window);
     try testing.expect(window.needsFrame());
     try window.frame();
@@ -468,7 +446,6 @@ test "a body shows what it declares while its picture loads, then the picture, a
         try testing.expectEqual(1, records.len);
         try expectRecord(records[0], .{ .x = 0, .y = 0, .w = 2, .h = 2 }, .{ 1, 1, 2, 2 });
     }
-    // Once is enough.
     try window.frame();
     try testing.expectEqual(2, runs);
 
@@ -481,7 +458,6 @@ test "a body shows what it declares while its picture loads, then the picture, a
     try testing.expectEqual(image.Shown.failed, shown);
     try testing.expectEqual(4, runs);
 
-    // A file that is not there fails too, and so does a removed picture.
     const missing = try window.loadImage(tmp.dir, "missing.png");
     try inbox.deliver(&window);
     try testing.expectEqual(image.Store.State.failed, window.core.scene.images.state(missing).?);
@@ -515,7 +491,6 @@ test "a body names a picture by its file's bytes, which a window with no wake qu
     try testing.expectEqual(2, records.len);
     try expectRecord(records[1], .{ .x = 0, .y = 2, .w = 3, .h = 2 }, .{ 1, 1, 3, 2 });
 
-    // Bytes in no format fail.
     const garbage = [_]image.Source{.{ .bytes = "not a picture\n" }};
     sources = &garbage;
     window.invalidate();
@@ -583,7 +558,6 @@ test "a sheet names a picture with url(), which loads once off the frame and dra
     var window: TestWindow = try .init(gpa, testing.io, Tiled, .{ .runs = &runs }, .{ .wake = &inbox.wake, .sheet = sheet });
     defer window.deinit();
     try window.frame();
-    // The two layers name one picture, which is loading.
     const store = &window.core.scene.images;
     try testing.expectEqual(1, store.by_name.count());
     {
@@ -617,8 +591,7 @@ test "a url() of a file loads from the store's directory, and one the store cann
     defer window.deinit();
     window.core.scene.images.dir = tmp.dir;
     try window.setSheet(".tile { width: 8px; height: 8px; background-image: url(tile.png) } .again { width: 8px; height: 8px; background-image: url(data:image/png;base64,not-base64!) }", null);
-    // With no wake queue the store reads the file on the frame, and the
-    // picture of 2 by 2 repeats across the box of 8 by 8.
+    // With no wake queue the store reads the file on the frame.
     try window.frame();
     const records = try imageRecords(gpa, &window);
     defer gpa.free(records);

@@ -1,25 +1,10 @@
-//! An element that draws a picture, between a tape and the scene: its
-//! records for paint.
+//! An element that draws a picture: its records for paint.
 //!
-//! The picture fits the element's content box as `Tape.Image.fit` and
-//! `.position` say, and what of it reaches past the box is cut away, as CSS
-//! cuts a replaced element's content at its content box, rounded where the
-//! element's `radius` rounds it (css-backgrounds-3 §corner-clipping). Each
-//! tile of the picture is one image record. A tile cut by the box takes the
-//! texels under what is left of it, to the nearest whole texel, since a
-//! record names whole texels. A tile at a rounded corner of the content box
-//! holds the corner's radius, which the renderer cuts it by.
-//!
-//! A picture drawn smaller than half its size draws the level of its
-//! mipmaps that `Store.uploadFor` picks for its size in device pixels, and
-//! one larger than the atlas a level that fits in it. Its records take that
-//! level's texels.
-//!
-//! An animated picture draws the frame it shows, and plays from its first
-//! paint on, as `Store` says.
-//!
-//! It takes the atlas as `text/element.zig` takes its text system, as a
-//! pointer whose type is known, and the element's entry from its decor.
+//! The picture fits the content box as `Tape.Image.fit` and `.position` say,
+//! and is cut at the content box, rounded where `radius` rounds it
+//! (css-backgrounds-3 §corner-clipping). Each tile of the picture is one image
+//! record, cut to whole texels. A picture drawn under half its size draws the
+//! mipmap level that `Store.uploadFor` picks.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -32,11 +17,9 @@ const fit = @import("fit.zig");
 const Store = @import("Store.zig");
 
 /// Appends the records of `entry`, the picture that element `n` of `tape`
-/// draws, to `segment`, and returns a rectangle that holds them, or null
-/// when it draws nothing: its picture is not ready, nothing of it shows in
-/// its box, or the atlas has no room for it. The picture is in
-/// `target.images`, and its texels go to `target.uploads` the first time a
-/// frame draws it.
+/// draws, to `segment`, and returns a rectangle that holds them, or null when
+/// nothing shows or the atlas has no room. Its texels go to `target.uploads`
+/// the first time a frame draws it.
 pub fn paint(
     target: *scene.Scene,
     gpa: Allocator,
@@ -68,10 +51,9 @@ pub fn paint(
     const level = try store.uploadFor(gpa, atlas, entry.picture, placed.w * target.scale, placed.h * target.scale, target, &segment.records) orelse return null;
 
     const columns, const rows = level.tileCounts();
-    // Room for the records of every tile, and back for the elements after
-    // this one, as `paintText` gives it back. Through `ensureTotalCapacity`:
-    // one more call of `ensureUnusedCapacity` took it out of line, and text
-    // then cost 1.7% more on the benchmark's grid of labels.
+    // Room for every tile, and for the elements after this one. One call of
+    // `ensureTotalCapacity` stays inline; a further `ensureUnusedCapacity` call
+    // made text cost 1.7% more.
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + columns * rows + (nodes.len - n) + tape.decors.items.len);
     const scale: geometry.Size = .{ .w = placed.w / @as(f32, @floatFromInt(level.width)), .h = placed.h / @as(f32, @floatFromInt(level.height)) };
     for (0..rows) |row| {
@@ -92,12 +74,10 @@ pub fn paint(
     return shown;
 }
 
-/// The radii of the content box of an element whose border box has
-/// `radii` and whose content box is `insets` inside it: each less the mean
-/// of the two insets that meet at its corner, as `scene/layers.zig` takes a
-/// background's box in from its border box, and never below zero. A record
-/// rounds a corner by one radius, so a corner whose two insets differ is
-/// round where CSS would make it an ellipse.
+/// The radii of a content box `insets` inside a border box with `radii`: each
+/// less the mean of the two insets at its corner, never below zero. A record
+/// has one radius per corner, so a corner whose insets differ stays round
+/// where CSS makes it elliptical.
 fn contentRadii(radii: geometry.Corners, insets: geometry.Edges) geometry.Corners {
     return .{
         .top_left = @max(radii.top_left - (insets.top + insets.left) / 2, 0),
@@ -161,14 +141,9 @@ fn span(start: f32, length: f32, scale: f32, index: usize, extent: u32, low: f32
 }
 
 test span {
-    // A tile shown whole names every texel.
     try std.testing.expectEqual(Span{ .start = 10, .length = 40, .first = 0, .texels = 20 }, span(10, 40, 2, 0, 20, 0, 100).?);
-    // Cut on both sides, it names the texels under what shows.
     try std.testing.expectEqual(Span{ .start = 14, .length = 30, .first = 2, .texels = 15 }, span(10, 40, 2, 0, 20, 14, 30).?);
-    // A tile outside the box shows nothing.
     try std.testing.expectEqual(null, span(10, 40, 2, 0, 20, 60, 10));
-    // The second tile of a picture longer than one starts where the first
-    // ends, at one texel a pixel.
     const second = span(0, 3000, 1, 1, 3000, 0, 3000).?;
     try std.testing.expectEqual(Span{ .start = Store.tile_size, .length = 3000 - Store.tile_size, .first = 0, .texels = 3000 - Store.tile_size }, second);
 }

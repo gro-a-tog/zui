@@ -1,18 +1,11 @@
 //! What the store keeps to play one animated picture: its frames, the frame
 //! it shows, when the next is due, and which segments drew it.
 //!
-//! A picture has one frame at a time for every element that draws it, as an
-//! image has in a browser's page. Its texels in the atlas are that frame's,
-//! and `Store.step` writes the next frame's over them when its time comes,
-//! so the records that draw the picture stay as they were painted.
-//!
-//! The frames stay decoded for as long as the picture lives. A level of the
-//! picture's mipmap is kept for every frame as well, in one block, each
-//! frame's part made the first time the frame shows at that level, so that
-//! a later turn of the animation halves nothing.
-//!
-//! The lists follow std/array_list.zig: `.empty`, and the allocator on each
-//! call that needs one.
+//! Every element that draws the picture shows the same frame, as in a browser.
+//! `Store.step` writes the next frame's texels over the current ones in the
+//! atlas, so the records that draw the picture stay as they were painted. The
+//! frames stay decoded while the picture lives, and each frame's mipmap level
+//! is made the first time the frame shows at that level.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
