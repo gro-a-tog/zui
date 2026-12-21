@@ -4,7 +4,7 @@
 
 zui is to be a Zig counterpart of [gpui](https://github.com/zed-industries/zed/tree/main/crates/gpui), the user interface library of the Zed editor. It is to be a GPU user interface library that an app can use in a retained style and in an immediate style, that is idiomatic Zig, and that builds a frame as fast as gpui or faster. Zig has no closures, no traits and no borrow checker, so gpui's shape does not carry over as it is. The project's conventions add constraints the design must honor: explicit context and allocators as in std, no hand-built runtime interface without the maintainer's approval, raw pointer casts only in an FFI directory, and no dependency without the maintainer's approval.
 
-[dvui](https://github.com/david-vanderson/dvui) is an immediate-mode user interface library in Zig. `docs/research/` holds how gpui and dvui work. This document says what zui takes from each, the shape that follows, and why.
+[dvui](https://github.com/david-vanderson/dvui) is an immediate-mode user interface library in Zig. This document says what zui takes from each, the shape that follows, and why.
 
 ## What zui takes from gpui and from dvui
 
@@ -77,7 +77,7 @@ try w.expectNoText("Buy milk");
 try std.testing.expectEqual(0, w.lastFrame().allocations);
 ```
 
-The ten call sites the design was written against, from a counter to a 100,000-row table, are in `.audit/arena-core/candidate-1/usage.zig`. `examples/todo.zig` runs the second of them, and its test is the tenth.
+The design was written against ten call sites, from a counter to a 100,000-row table. `examples/todo.zig` runs the second of them, and its test is the tenth.
 
 ## Shape
 
@@ -114,11 +114,11 @@ The immediate style is the same model with one view: mount nothing, and call `wi
 | Compose | One placement per visible segment | Visible segments |
 | Upload | Records of changed segments | Changed records |
 
-A prototype measured build, layout and paint of 10,101 styled boxes at about 29 ns per box with this tape, in one run (`.audit/prototypes/element-storage.zig`). That is a ballpark, not a result. The benchmark in `bench/` is where the claim against gpui is tested.
+A prototype measured build, layout and paint of 10,101 styled boxes at about 29 ns per box with this tape, in one run. That is a ballpark, not a result. The benchmark in `bench/` is where the claim against gpui is tested.
 
 ## Synthesis decision
 
-Three designs were started independently from the same brief. `.audit/arena-core/` holds the brief, the three candidates and the rubric. A usage limit stopped two of them early.
+Three designs were started independently from the same brief. A usage limit stopped two of them early.
 
 - **Base.** Candidate 1 finished its usage file and thirteen module sketches. It is the base, and its probes compile on the installed compiler.
 - **Agreement.** Candidate 2 had only written its probe when it stopped, and that probe builds the same core: a view recovered through `@fieldParentPtr`, one body in two modes, identity as a hash of parent and key. A prototype made before either candidate had measured the same flat tape. Three derivations reached one shape.
@@ -133,7 +133,7 @@ Changes made to the base:
 5. **The native backend is a module of its own.** The base put a `Native` backend inside the core, which would make every user of the core link Wayland and Vulkan.
 6. **Break opportunities come from the core.** The base asked each text stack for them.
 
-No independent judge scored the candidates. The decision rests on their agreement and on a read of each against `.audit/arena-core/RUBRIC.md`.
+No independent judge scored the candidates. The decision rests on their agreement and on a read of each against the rubric that came with the brief.
 
 ## Tradeoffs accepted
 
@@ -160,7 +160,7 @@ How it stays fast, and what each point rests on:
 - **A stylesheet known at compile time is compiled.** Its rules are indexed by class, id and kind in the binary, and a rule that matches by class alone costs a lookup.
 - **No document, no script engine, no second process.** The app is native code that declares its elements, and the scene is retained on the GPU. zui links no browser engine and no JavaScript runtime. WebKitGTK appears in two places, and both serve only the development of zui. The reference tests (`zig build reftest`) render the same HTML and CSS with it as the answer key for what correct CSS looks like, and the web benchmark runs it as the engine Tauri uses. A project that depends on zui never builds or loads it, which `lint/checks/package.sh` shows by building such a project from the package alone.
 
-`docs/research/css-engine.md` holds the design of the style engine and the layout modes, and `docs/roadmap.md` holds the order they are built in.
+`docs/roadmap.md` holds the order in which the style engine and the layout modes are built.
 
 ## Alternatives considered
 
