@@ -2,19 +2,11 @@
 //! (§6.3.1), and the language that `hyphens: auto` (css-text-3 §5.4) breaks
 //! a word by.
 //!
-//! The cascade maps neither property to a field, so no element pays for
-//! one. A sheet that sets `hyphens: auto` or declares either has the
-//! feature `hyphenation` (`cascade.Rules.Feature`), and only then does the
-//! extended copy of the restyle call `over` for each element. `over` reads
-//! the two properties from the rules that apply to the element, each by
-//! the rank of its declaration as the cascade ranks them, finds the
-//! language of the nearest `lang` attribute, and puts them into the
-//! `style.TextSpacing` the element hands the texts inside it, so that they
-//! inherit as the spacing does.
-//!
-//! Modelled on `view_transition/names.zig`, which reads from the matched
-//! rules a property that `style.Box` has no field for, and for the parsers
-//! on `color_scheme.zig` beside this file.
+//! The cascade maps neither property to a field, so no element pays for one.
+//! Only a sheet with the feature `hyphenation` makes the extended restyle
+//! call `over`, which reads both from the rules that apply to an element and
+//! puts them, with the language of the nearest `lang`, into the
+//! `style.TextSpacing` its texts inherit.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -69,8 +61,8 @@ pub fn parseLimits(tokens: []const Token, source: []const u8) ?Declared(Limits) 
             if (!token.flags.is_integer or count == found.len) return null;
             const number = tokenizer.numberValue(token.loc.slice(source));
             if (number < 0) return null;
-            // A 0 is `auto` in a `Limits`, so no limit is 1, which limits
-            // nothing either.
+            // 0 means `auto` in `Limits`, so the least is 1, which limits nothing
+            // either.
             found[count] = @intFromFloat(std.math.clamp(number, 1, Limits.max));
             count += 1;
         },
@@ -96,10 +88,8 @@ pub fn parseCharacter(tokens: []const Token, source: []const u8) ?Declared(Chara
             return wide(Character, raw, .auto);
         },
         .string => {
-            // Decoded on the stack, as `std.heap.FixedBufferAllocator` in
-            // std/heap/FixedBufferAllocator.zig serves a few bytes. A
-            // string too long for the room stops where the room ends,
-            // which is past what a character keeps.
+            // A string too long for the room is cut where the room ends, past what a
+            // character keeps.
             var room: [256]u8 = undefined;
             var fixed: std.heap.FixedBufferAllocator = .init(&room);
             var decoded: std.ArrayList(u8) = .empty;
@@ -159,27 +149,15 @@ pub fn isUsedBy(rules: *const Rules) bool {
     return false;
 }
 
-/// The spacing that `element` hands the texts inside it, with what the
-/// sheet asks of hyphenation and the language of its `lang` put over it:
-/// `own`, the spacing the cascade computed for it, or else what it
-/// inherits from the group `outer`. Where `hyphenates`, the sheet uses
-/// hyphenation, and it takes the `hyphenate-limit-chars` and the
-/// `hyphenate-character` that the rules of `applicable`, the entries that
-/// apply to it, declare, and under `hyphens: auto` the language of the
-/// nearest `lang` attribute for the patterns, where the element computed a
-/// spacing or has a `lang` itself. Any other element inherits that
-/// language with the spacing.
+/// The spacing that `element` hands the texts inside it: `own`, the spacing
+/// the cascade computed for it, or else what it inherits from `outer`, with
+/// the hyphenation properties of the rules of `applicable` and the language
+/// of the nearest `lang` put over it. The element's own `lang` also sets
+/// its texts' language for shaping and for choosing faces.
 ///
-/// The `lang` of the element itself also gives its texts their language,
-/// which their variant shapes them in and chooses their faces by, whatever
-/// the sheet asks of hyphenation. Every element inside inherits it with the
-/// spacing, as a spacing the cascade computes keeps the variant's language
-/// that it inherits, so no element walks to the nearest `lang` for it.
-///
-/// Returns `own` where nothing differs, and else a spacing written into
-/// the arena of the rare groups. Out of line, as only the extended copy of
-/// the restyle asks, for a sheet whose `isUsedBy` says so or a tape that
-/// declares a `lang` (`Tape.hasLanguage`).
+/// Returns `own` where nothing differs, and else a spacing in the arena of
+/// the rare groups. Out of line: only the extended restyle calls it, for a
+/// sheet whose `isUsedBy` holds or a tape with a `lang` (`Tape.hasLanguage`).
 pub noinline fn over(
     styles: *Styles,
     core: *const Core,
@@ -314,10 +292,8 @@ test parseLimits {
     try testing.expectEqual(Limits{ .before = 2, .after = 2 }, limitsOf("auto 2").?.value);
     try testing.expectEqual(Limits{ .before = 2 }, limitsOf("auto 2 auto").?.value);
     try testing.expectEqual(Limits{ .after = 2 }, limitsOf(" auto auto 2 ").?.value);
-    // A number past what a limit holds is the largest it holds.
     try testing.expectEqual(Limits{ .word = 255 }, limitsOf("1000").?.value);
     try testing.expectEqual(Limits{ .word = 1 }, limitsOf("0").?.value);
-    // The CSS-wide keywords.
     try testing.expectEqual(Limits.auto, limitsOf("initial").?.value);
     try testing.expectEqual(.inherit, limitsOf("inherit").?);
     try testing.expectEqual(.inherit, limitsOf("unset").?);
@@ -335,8 +311,6 @@ test parseCharacter {
     try testing.expectEqualStrings("/-/", characterOf("'/-/'").?.value.slice().?);
     try testing.expectEqualStrings("\u{1400}", characterOf("\"\\1400\"").?.value.slice().?);
     try testing.expectEqualStrings("", characterOf("\"\"").?.value.slice().?);
-    // A string longer than a character holds keeps the code points that
-    // fit whole.
     try testing.expectEqualStrings("\u{2022}\u{2022}\u{2022}", characterOf("\"\\2022\\2022\\2022\\2022\"").?.value.slice().?);
     try testing.expect(characterOf("initial").?.value.isAuto());
     try testing.expectEqual(.inherit, characterOf("inherit").?);

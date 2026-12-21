@@ -1,33 +1,14 @@
-//! The cascade of a sheet read at run time: which declaration of the rules
-//! that match an element sets each of its properties, by css-cascade-5.
+//! The cascade of a sheet read at run time, by css-cascade-5: which
+//! declaration of the rules that match an element sets each property.
 //!
-//! `Rules` prepares a sheet: it parses it, files its rules with
-//! `match.Index`, gives each a rank, and reads each declaration into the
-//! values `Style` holds. `Styles` is what a window keeps to style itself
-//! from one: `Window.Options.sheet` and `setSheet` give it a sheet, and
-//! each frame restyles the views whose bodies ran, after the bodies and
-//! before layout. A window with no sheet does no work for one. `Look` is
-//! the plain look of a component, rules of the user agent origin that the
-//! window reads with its sheet once a body declared the component.
-//!
-//! What it sets: `flex-direction`, `justify-content`, `align-items`,
-//! `width`, `height`, `padding`, `gap`, `flex-grow`, `background`,
-//! `background-color`, `background-image`, `border`, `border-width`,
-//! `border-color`, `border-radius`, `box-shadow` and `opacity`, which are
-//! the properties a class of a sheet compiled at build time maps, and
-//! `color`, `font-size`, `font-weight` and `line-height`, whose reach
-//! `Styles` describes. `cursor` sets what input reaches, which a restyle
-//! leaves as the body declared it. Every CSS-wide keyword resolves, and
-//! `all` takes one for every property.
-//!
-//! A value that needs what only the element knows, such as `1.2em`, `8vw`,
-//! `currentcolor` or a `var()`, is computed for each element by `Resolver`,
-//! and the custom properties each element computes and inherits are kept
-//! by `Customs`.
+//! `Rules` parses a sheet, files its rules with `match.Index`, ranks them and
+//! reads each declaration into `Style` values. `Styles` is what a window
+//! keeps to restyle, after the bodies and before layout, the views whose
+//! bodies ran. `Look` holds a component's user agent rules. `Resolver`
+//! computes the values that need the element, such as `1.2em` or `var()`.
 //!
 //! A sheet compiled at build time keeps no rank: its classes merge into an
-//! element's box in the compiler, and its other rules wait for lane
-//! css-comptime.
+//! element's box in the compiler.
 
 pub const Customs = @import("cascade/Customs.zig");
 pub const Diagnostics = @import("Diagnostics.zig");

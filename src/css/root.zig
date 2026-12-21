@@ -1,17 +1,10 @@
-//! CSS, parsed whole at compile time and at run time, and compiled into
-//! zui's styles.
+//! CSS, parsed at compile time or at run time and compiled into zui's styles.
 //!
-//! `sheet` parses a sheet in the compiler and turns each class it names
-//! into a `Class`: `zui.css.sheet(@embedFile("app.css")).class("card")`.
-//! `Sheet.parse` reads a sheet at run time, and `compile` compiles its
-//! classes as `sheet` does in the compiler. Both accept all of CSS Syntax
-//! Level 3 and Selectors Level 4, and refuse text that is not valid CSS,
-//! whose author can fix it. `sheetRecovering` and `Sheet.parseRecovering`
-//! read a sheet someone else wrote as CSS reads one: an error drops the
-//! declaration or the rule that holds it, and `Sheet.errors` lists each.
-//! A window reads its sheet so (`Window.setSheet`).
-//! `classes.zig` says which rules become classes and why the rest wait for
-//! the cascade.
+//! `sheet` parses a sheet in the compiler and turns each class it names into
+//! a `Class`. `Sheet.parse` reads one at run time and refuses invalid CSS.
+//! `sheetRecovering` and `Sheet.parseRecovering` read a sheet as CSS does: an
+//! error drops the declaration or rule that holds it, and `Sheet.errors`
+//! lists each.
 
 const classes = @import("classes.zig");
 const syntax = @import("syntax.zig");

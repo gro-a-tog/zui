@@ -1,23 +1,16 @@
-//! The flow-relative properties of CSS Logical Properties Level 1
-//! (css-logical-1) in the horizontal writing mode, the one zui lays out:
-//! the physical property each names, and which of them follow `direction`.
+//! The flow-relative properties of css-logical-1 in the horizontal writing
+//! mode, the only one zui lays out: the physical property each names, and
+//! which of them follow `direction`.
 //!
-//! A block side is physical here, since block-start is always the top. An
-//! inline side is the left under `ltr` and the right under `rtl`, and so is
-//! the inline half of each corner (§box, §border-radius-properties).
+//! A block side is always physical, since block-start is the top. An inline
+//! side, and the inline half of a corner, is the left under `ltr` and the
+//! right under `rtl` (§box, §border-radius-properties). Classes and the
+//! cascade read each as its `ltr` property and mirror it for an `rtl`
+//! element (`Compiled.classIn`, `Style.mirrored`). `inline-start` and
+//! `inline-end` of `float` and `clear` follow the containing block's
+//! direction, which the element inherits (§float-clear).
 //!
-//! A class reads a flow-relative property as the physical property it names
-//! under `ltr`. A class compiled at build time has no element, so it keeps
-//! that reading, and `Compiled.classIn` compiles it again for an element
-//! that reads right to left, with each inline side named by `otherSide`. The run-time cascade marks each application of a
-//! declaration whose sides follow the direction (`Rules.Application.flow`)
-//! and offers it to the mirrored property where the element's direction is
-//! `rtl` (`Style.mirrored`). The `inline-start` and `inline-end` of `float`
-//! and `clear` follow the direction of the containing block, which is the
-//! one the element inherits (§float-clear).
-//!
-//! Modelled on std/zig/tokenizer.zig's `Token.keywords`, a
-//! `std.StaticStringMap` of the words a grammar names.
+//! Modelled on `Token.keywords` of std/zig/tokenizer.zig.
 
 const std = @import("std");
 
@@ -57,10 +50,9 @@ const physical = std.StaticStringMap([]const u8).initComptime(.{
 });
 
 /// A flow-relative shorthand of both sides of one axis: the physical
-/// properties of its start and its end under `ltr`, and whether it takes
-/// one value for both, as `border-inline` does, or a value for each, as
-/// `border-inline-width` does, the second one being the first where it is
-/// left out.
+/// properties of its start and end under `ltr`, and whether it takes one
+/// value for both (`border-inline`) or one for each (`border-inline-width`,
+/// whose second value defaults to the first).
 pub const Pair = struct {
     start: []const u8,
     end: []const u8,
@@ -87,9 +79,7 @@ pub const pair_list = [_]struct { []const u8, Pair }{
 const pairs = std.StaticStringMap(Pair).initComptime(pair_list);
 
 /// Whether the sides that the property `name` sets swap under `rtl`: an
-/// inline side, both inline sides, or a corner. A property of the block
-/// axis alone, and a logical size, names the same sides in either
-/// direction.
+/// inline side, both inline sides, or a corner.
 pub fn isMirrored(name: []const u8) bool {
     return mirrored.has(name);
 }
@@ -106,9 +96,9 @@ const mirrored = std.StaticStringMap(void).initComptime(.{
     .{"border-end-end-radius"},
 });
 
-/// The flow-relative property of the other inline side or the other inline
-/// half of a corner than `name` sets, which it names under `rtl`, or null
-/// for a property of both inline sides and for any other property.
+/// The flow-relative property that names, under `rtl`, the other inline
+/// side or corner half from `name`, or null for a property of both inline
+/// sides and for any other property.
 pub fn otherSide(name: []const u8) ?[]const u8 {
     return other_sides.get(name);
 }
