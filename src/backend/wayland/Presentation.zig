@@ -1,22 +1,8 @@
 //! Presentation feedback of one window, `wp_presentation` of the
-//! presentation-time protocol: when each frame the window committed
-//! reached the screen, which the window reports as a `presented` event.
-//!
-//! The window asks for feedback with each request for a frame, which the
-//! next commit of its surface carries, as it carries the frame callback
-//! (`Window.askFrame`). The compositor answers each with `presented` and the
-//! time the frame turned to light, or with `discarded` for a frame that
-//! never showed, and either ends the feedback object.
-//!
-//! The time is on the clock the compositor named with `clock_id` when the
-//! platform bound the global. A window reports it only when that clock is
-//! the one `Io.Clock.awake` reads, `CLOCK_MONOTONIC` on Linux
-//! (`clockToPosix` in std/Io/Threaded.zig), so that an app can set it
-//! against its own readings, and reports a frame with no time otherwise.
-//!
-//! A window waits on at most `capacity` frames at once and asks no more
-//! until one is answered, so that it allocates nothing of its own for
-//! feedback. A frame paced by its frame callback waits on one or two.
+//! presentation-time protocol: when each frame the window committed reached
+//! the screen. A window reports the time only when the compositor's
+//! `clock_id` is `CLOCK_MONOTONIC`, which `Io.Clock.awake` reads, and waits
+//! on at most `capacity` frames, so that it allocates nothing for feedback.
 
 const Presentation = @This();
 

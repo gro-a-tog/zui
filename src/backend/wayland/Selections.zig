@@ -1,27 +1,9 @@
 //! The two selections of the seat: the clipboard, through `wl_data_device`,
-//! and the primary selection, through `zwp_primary_selection_device_v1` where
-//! the compositor offers it.
-//!
-//! Copying makes a source that offers the text as UTF-8, and sets it as the
-//! selection with the serial of the last input event, as the compositor
-//! asks. The source writes the text into each pipe a paster hands it until
-//! another client takes the selection. Pasting asks the offer that is on
-//! the selection now for its text through a new pipe. Both pipes go to
-//! `Transfers`, so that neither blocks the loop, and a paste becomes a
-//! `paste` event when its pipe closes.
-//!
-//! A selection also holds a picture or files, the kinds of
-//! `zui.desktop.Content` beside text. A copy of one offers it under its
-//! one MIME type. A paste names the kinds it takes, and asks the offer for
-//! the best of them that it has: files come as a `text/uri-list` and reach
-//! the window as paths, and a picture comes as the bytes of its file.
-//!
-//! The two protocols differ only in names for what a selection needs, so one
-//! type serves both, chosen at compile time, as `std.hash_map` makes one map
-//! type for many keys.
-//!
-//! The clipboard's device also carries drag and drop, which `Drags` does:
-//! the device hands it each drag's offer and the drag's events.
+//! and the primary selection, through `zwp_primary_selection_device_v1`
+//! where the compositor offers it. Copying and pasting move the data through
+//! pipes of `Transfers`, so that neither blocks the loop. A selection holds
+//! text, a picture or files. The two protocols differ only in names, so one
+//! type serves both, chosen at compile time.
 
 const Selections = @This();
 
@@ -413,7 +395,6 @@ test "a copy pastes back into the same client whole, however long" {
     const long = try display_test.longText(1 << 20);
     defer testing.allocator.free(long);
     try window.copy(.clipboard, long);
-    // The compositor takes the selection and offers it back.
     try display_test.roundtrip(&platform);
     window.requestPaste(.clipboard);
     const pasted = try display_test.expectEvent(&platform, window, .paste);
@@ -461,7 +442,6 @@ test "a paste reads what another client copied, while both run" {
     try copier.copy(.clipboard, long);
     try display_test.roundtrip(&source);
 
-    // The newer window takes the keyboard, and with it the selection.
     var paster = try display_test.connect();
     defer paster.deinit();
     const window = try paster.openWindow(.{ .title = "paster" });
@@ -556,7 +536,6 @@ test "a picture pastes back as its bytes and its kind, to a paste that takes pic
     try testing.expectEqual(.png, first.content);
     try testing.expectEqualSlices(u8, picture, first.text);
 
-    // A paste of text finds none, and one of another format finds none.
     window.requestPaste(.clipboard);
     const text = try display_test.expectEvent(&platform, window, .paste);
     try testing.expectEqual(.text, text.content);
@@ -586,7 +565,6 @@ test "a paste that takes pictures takes text where the selection holds only text
     try testing.expectEqual(.text, first.content);
     try testing.expectEqualStrings("only words", first.text);
 
-    // A paste that takes no text gets none of it.
     window.requestPasteOf(.clipboard, zui.desktop.pictures, .best);
     const nothing = try display_test.expectEvent(&platform, window, .paste);
     try testing.expectEqualStrings("", nothing.text);
@@ -616,7 +594,6 @@ test "files paste as their paths, from a list of URIs" {
     try testing.expectEqual(.primary, listed.selection);
     try testing.expectEqualStrings("/home/me/one.jpg\x00", listed.text);
 
-    // A pipe that failed brings a paste of nothing.
     platform.connection.arrive(.{ .window = window.id(), .purpose = .{ .content = .{ .selection = .clipboard, .content = .png } }, .text = null });
     const failed = try display_test.expectEvent(&platform, window, .paste);
     try testing.expectEqual(.png, failed.content);

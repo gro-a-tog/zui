@@ -1,27 +1,10 @@
 //! Drag and drop through the seat's `wl_data_device`, beside the clipboard
-//! that `Selections` keeps on the same device.
-//!
-//! A drag that comes over a window is the offer that `wl_data_device.enter`
-//! names, with the kinds of data that `wl_data_offer.offer` announced
-//! before. A window takes files from `text/uri-list`, and text from the
-//! kinds the clipboard reads, and says which with `wl_data_offer.accept`
-//! and, from version 3, with `set_actions` of copy alone, so that no drag
-//! moves a file away from the program it came from. The drag's `enter` and
-//! each `motion` reach the core as `drag_over` events, and `leave` as
-//! `drag_leave`. On `drop` the window asks the offer for its data through
-//! a pipe of `Transfers`, so that the loop never blocks on the other
-//! client, and once the other client has written all of it hands the core
-//! a `drop` event with the paths, then sends `wl_data_offer.finish`.
-//!
-//! A drag of the core's that leaves its window goes out with
-//! `wl_data_device.start_drag`, from a `wl_data_source` that offers files
-//! as `text/uri-list` and text as UTF-8, with the serial of the press that
-//! started it, and writes its bytes into each pipe that `send` hands it.
-//!
-//! It lives in its `Selections`, at a fixed address, because the source's
-//! listener points at it, and finds the clipboard's device and the
-//! connection from there with `@fieldParentPtr`, as an implementation of
-//! `std.Io.Writer` finds itself from its interface.
+//! that `Selections` keeps on the same device. A window takes files from
+//! `text/uri-list` and text from the kinds the clipboard reads, and accepts
+//! only a copy, so that no drag moves a file away from the program it came
+//! from. A drop's data comes through a pipe of `Transfers`, so the loop
+//! never blocks on the other client. It lives in its `Selections` at a fixed
+//! address, since the source's listener points at it.
 
 const Drags = @This();
 
@@ -330,7 +313,6 @@ test appendUriList {
     try appendUriList(&list, testing.allocator, .{ .bytes = "/tmp/zui follow/a note#1.txt\x00/etc/hostname\x00" });
     try testing.expectEqualStrings("file:///tmp/zui%20follow/a%20note%231.txt\r\nfile:///etc/hostname\r\n", list.items);
 
-    // What goes out comes back as the same paths.
     var paths: std.ArrayList(u8) = .empty;
     defer paths.deinit(testing.allocator);
     try testing.expectEqual(2, try appendPaths(&paths, testing.allocator, list.items));

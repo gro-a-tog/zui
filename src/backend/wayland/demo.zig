@@ -1,28 +1,11 @@
 //! Opens one window, shows a flat color in it, and prints every event the
-//! platform reports, one a line. A press of the left button changes the
-//! color, so that a click shows in a screenshot.
-//!
-//! The events also go to a zui window on the testing backend, which draws
-//! nothing and lays out three regions side by side across the window: a
-//! link with a pointing hand, a label with an I-beam, and a handle with an
-//! open hand that can be dragged. What its view hears prints on lines that
-//! start with `view:`, and each new shape of the pointer, which the demo
-//! hands to the platform, on a line that starts with `shape`.
-//!
-//! It also drives the clipboard. Ctrl+C copies `copy_text` and Ctrl+L
-//! copies `long_lines` numbered lines, 312,000 bytes. Ctrl+V pastes the
-//! clipboard and a press of the middle button pastes the primary selection.
-//! A paste prints its text, or its length and SHA-256 when it is long.
-//!
-//! And it drives what the window asks of the desktop. Ctrl+A holds the
-//! screen awake and lets it go again, Ctrl+B rings the bell, Ctrl+I gives
-//! the window the icon `icon_name` of the icon theme, Ctrl+P a picture of
-//! its own, and Ctrl+N no icon. Each prints a line, and `WAYLAND_DEBUG=1`
-//! shows what went to the compositor, which is nothing where it lacks the
-//! protocol.
-//!
-//! It is the platform's proof before a renderer exists, and it runs only
-//! inside the compositor of the `verify-zui` skill.
+//! platform reports, one a line, with lines that start with `view:` for what
+//! a zui view on the testing backend hears and `shape` for each new pointer
+//! shape. A left press changes the color. Ctrl+C copies `copy_text`, Ctrl+L
+//! copies `long_lines` lines, Ctrl+V and the middle button paste, Ctrl+A
+//! holds the screen awake, Ctrl+B rings the bell, and Ctrl+I, Ctrl+P and
+//! Ctrl+N set the window's icon by name, by picture or to none. Run it only
+//! inside an isolated compositor, never on the desktop.
 
 const std = @import("std");
 const Io = std.Io;
@@ -177,9 +160,8 @@ const Board = struct {
 };
 
 fn printEnvelope(out: *Io.Writer, envelope: input.Envelope) Io.Writer.Error!void {
-    // What the compositor says of the window's state, displays and
-    // presented frames, and the keyboard's layout, print on lines of their
-    // own, which the recipes that read the `window` lines leave out.
+    // What the compositor says of the window's state, displays and presented
+    // frames, and the keyboard's layout, print on lines of their own.
     switch (envelope.event) {
         .state => |state| return printState(out, envelope.window, state),
         .presented => |presented| {

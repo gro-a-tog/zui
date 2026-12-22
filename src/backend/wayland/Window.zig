@@ -1,26 +1,10 @@
 //! One window: a `wl_surface` in its part as an `xdg_toplevel`, with the
-//! objects that give it a frame and a scale.
-//!
-//! What a group of configure events says reaches the app as one `state`
-//! event: the states of `xdg_toplevel.configure`, the mode that
-//! `zxdg_toplevel_decoration_v1.configure` chose, and what
-//! `xdg_toplevel.wm_capabilities` allows. `wl_surface.enter` and `leave`
-//! reach it as a `displays` event. What the app asks of the window goes to
-//! the compositor through `control`, as the xdg-shell request of the same
-//! name, and a request for attention through xdg-activation.
-//!
-//! A window exports its toplevel with `zxdg_exporter_v2.export_toplevel`
-//! of xdg-foreign, and the handle that `zxdg_exported_v2.handle` brings is
-//! how the desktop portal puts a dialog above it.
-//!
-//! A window keeps the screen awake with an inhibitor of idle-inhibit on its
-//! surface while the app holds it, rings the bell with
-//! `xdg_system_bell_v1.ring`, and has an icon through xdg-toplevel-icon,
-//! which `Icon.zig` sends. Each does nothing where the compositor lacks its
-//! global.
-//!
-//! A window lives at one address from `create` to `destroy`, because its
-//! listeners hold a pointer to it.
+//! objects that give it a frame and a scale. A group of configure events
+//! reaches the app as one `state` event. The handle that xdg-foreign
+//! exports is how the desktop portal puts a dialog above it. Idle
+//! inhibition, the bell and the icon do nothing where the compositor lacks
+//! their global. A window lives at one address from `create` to `destroy`,
+//! since its listeners point at it.
 
 const Window = @This();
 
@@ -309,12 +293,8 @@ pub fn isSuspended(window: *const Window) bool {
 /// Asks the compositor to say when it will take another frame. A
 /// `frame_ready` event follows, once, however often this is called before
 /// it. A window that has shown nothing yet gets none, so draw the first
-/// frame on the first `resize`.
-///
-/// This commits the surface, because a compositor only hears the request
-/// with a commit, and one made after the frame was drawn would otherwise
-/// wait for the next frame that never comes. So it also sends a request
-/// that `requestFrameOnPresent` left for a present that never came.
+/// frame on the first `resize`. This commits the surface, since the
+/// compositor hears the request only with a commit.
 pub fn requestFrame(window: *Window) void {
     if (window.frame_callback == null) window.askFrame() catch |err| return window.connection.fail(err);
     if (window.is_frame_committed) return;
@@ -323,23 +303,12 @@ pub fn requestFrame(window: *Window) void {
 }
 
 /// Asks the compositor to say when it takes the frame that the window's
-/// renderer presents next, as `requestFrame` asks for any frame. A
-/// `frame_ready` event follows, once. The request waits for the next commit
-/// of the surface, which the present makes, so call this before handing
-/// the renderer the frame. A request already on its way stays the only
-/// one.
-///
-/// A driver that presents in FIFO order waits in each present for the
-/// compositor to take the frame before, and a compositor takes no frame of
-/// a window it hides. A renderer that gets its next frame only once the
-/// answer has come never waits there, however long the window stays
-/// hidden, and the rest of the app goes on.
-///
-/// A frame that reaches no present, because it showed nothing new or its
-/// present failed, carries nothing: `requestFrame` then sends the request.
-/// Call that only once the renderer is done with the frame, since a commit
-/// from this thread in the middle of a present would show the present's
-/// buffer early.
+/// renderer presents next. A `frame_ready` event follows, once. Call it
+/// before handing the renderer the frame, so that the present's commit
+/// carries it: a renderer that waits for the answer never blocks in a FIFO
+/// present while the compositor hides the window. A frame that reaches no
+/// present carries nothing, and `requestFrame` then sends the request once
+/// the renderer is done with the frame.
 pub fn requestFrameOnPresent(window: *Window) void {
     if (window.frame_callback != null) return;
     window.askFrame() catch |err| return window.connection.fail(err);
@@ -831,7 +800,6 @@ test "a scale that is not a whole number" {
     try std.testing.expectEqual([2]u32{ expected.width, expected.height }, window.pixelSize());
     try std.testing.expect(window.pixelSize()[0] > window.extent.width);
 
-    // The same scale again is no news.
     onFractionalScale(window, .{ .preferred_scale = .{ .scale = 180 } });
     try display_test.expectNoEvent(&platform, window, .resize);
 
@@ -865,10 +833,7 @@ test "a suspended window, and the wait that ends when it is shown again" {
     try std.testing.expect(!window.isSuspended());
 
     // cage 0.3.1 offers xdg-shell 5, which cannot suspend a window, so this
-    // hands the window what 6 would: an `xdg_toplevel.configure` whose
-    // states hold `suspended`, and the end of the group, which the listener
-    // of `xdg_surface.configure` reaches once it has acknowledged the group
-    // to the compositor.
+    // hands the window what version 6 would send.
     var hidden = [_]xdg.Toplevel.State{ .activated, .suspended };
     var hidden_states = statesArray(&hidden);
     onToplevel(window, .{ .configure = .{ .width = 0, .height = 0, .states = &hidden_states } });
@@ -880,7 +845,6 @@ test "a suspended window, and the wait that ends when it is shown again" {
 
     var shown = [_]xdg.Toplevel.State{.activated};
     var shown_states = statesArray(&shown);
-    // Its coming back ends a wait at once, with the state that says so.
     var envelopes: [4]input.Envelope = undefined;
     while (try platform.wait(display_test.milliseconds(100), &envelopes) != 0) {}
     onToplevel(window, .{ .configure = .{ .width = 0, .height = 0, .states = &shown_states } });
@@ -912,7 +876,6 @@ test "a configure that activates the window reports the focus, and one that does
     onToplevel(window, .{ .configure = .{ .width = 0, .height = 0, .states = &active_states } });
     window.configured();
     try std.testing.expect(try display_test.expectEvent(&platform, window, .focus));
-    // A configure that changes nothing of it is no news.
     onToplevel(window, .{ .configure = .{ .width = 0, .height = 0, .states = &active_states } });
     window.configured();
     try display_test.expectNoEvent(&platform, window, .focus);
@@ -970,15 +933,11 @@ test "the newest window that shows has the focus, and the one under it has it ag
     try std.testing.expectEqual(window, platform.connection.seat.keyboard_focus);
 }
 
-// That is what a window that cage 0.3.1 covers gets: cage offers xdg-shell
-// 5, so it cannot say that it hides the window, and it answers no frame
-// callback of the window until it shows it again. A driver that presents in
-// FIFO mode waits in each present for the answer to the frame before, so a
-// loop that handed the renderer frames at its own pace blocked behind the
-// worker until the window showed again, as
-// .audit/probes/hidden-windows/findings.md records. The loop now asks with
-// `requestFrameOnPresent` before each frame and draws the next only once
-// the answer has come, so a covered window draws once more and waits.
+// cage 0.3.1 offers xdg-shell 5, so it cannot say that it hides a window,
+// and it answers no frame callback until it shows the window again. A loop
+// that asks with `requestFrameOnPresent` and draws only once the answer
+// comes draws a covered window once more and waits, where a FIFO present
+// would block.
 test "a window that another covers is not told, and gets no frame until it shows again" {
     var platform = try display_test.connect();
     defer platform.deinit();
@@ -1039,7 +998,6 @@ test "a configure's states, the decorations the compositor chose and what it all
     defer platform.deinit();
     const window = try platform.openWindow(.{ .title = "state" });
     defer platform.closeWindow(window);
-    // The first group says the state along with the size.
     const first = try display_test.expectEvent(&platform, window, .state);
     try std.testing.expectEqual(window.decorations, first.decorations);
 
@@ -1059,7 +1017,6 @@ test "a configure's states, the decorations the compositor chose and what it all
     try std.testing.expectEqual(.client, state.decorations);
     try std.testing.expectEqual(windowing.Controls{ .window_menu = false, .maximize = true, .fullscreen = false, .minimize = true }, state.controls);
 
-    // The same group again is no news.
     onToplevel(window, .{ .configure = .{ .width = 0, .height = 0, .states = &states_array } });
     window.configured();
     try display_test.expectNoEvent(&platform, window, .state);
@@ -1090,7 +1047,6 @@ test "the platform lists the compositor's display, and a window that shows says 
     try std.testing.expect(display.pixel_width != 0 and display.pixel_height != 0);
     try std.testing.expect(display.bounds.w > 0 and display.scale > 0);
 
-    // A window that has shown nothing is on no display.
     try std.testing.expectEqual(0, window.entered.len);
     try window.fill(.rgb(0x445566));
     const on = try display_test.expectEvent(&platform, window, .displays);
@@ -1105,7 +1061,6 @@ test "a request for attention takes a token from xdg-activation and activates th
     _ = try display_test.expectEvent(&platform, window, .resize);
     try window.control(.attention);
     try std.testing.expectEqual(platform.connection.activation != null, window.activation_token != null);
-    // A second request while the first waits for its token adds none.
     const waiting = window.activation_token;
     try window.control(.attention);
     try std.testing.expectEqual(waiting, window.activation_token);
@@ -1151,8 +1106,6 @@ test "a window's identifier for the desktop portal is the handle xdg-foreign exp
     const window = try platform.openWindow(.{ .title = "exported" });
     defer platform.closeWindow(window);
     _ = try display_test.expectEvent(&platform, window, .resize);
-    // A window exports itself where the compositor can, and has no handle
-    // before the compositor sends one.
     try std.testing.expectEqual(platform.connection.exporter != null, window.exported != null);
     if (window.exported == null) {
         try std.testing.expectEqualStrings("", zui.desktop.windowIdentifier(window));
@@ -1162,10 +1115,9 @@ test "a window's identifier for the desktop portal is the handle xdg-foreign exp
         try std.testing.expect(std.mem.startsWith(u8, identifier, prefix) and identifier.len > prefix.len);
     }
 
-    // cage 0.3.1 offers no `zxdg_exporter_v2`, as
-    // .audit/probes/wayland-follow/cage-globals.txt lists, so this hands the
-    // window what `zxdg_exported_v2.handle` brings. A second handle takes
-    // the place of the first.
+    // cage 0.3.1 offers no `zxdg_exporter_v2`, so this hands the window what
+    // `zxdg_exported_v2.handle` brings. A second handle takes the place of the
+    // first.
     onExported(window, .{ .handle = .{ .handle = "first" } });
     onExported(window, .{ .handle = .{ .handle = "8c1f5e2a-7b1d-4c55-9e43-0f6a2d9b7e10" } });
     try std.testing.expectEqualStrings("wayland:8c1f5e2a-7b1d-4c55-9e43-0f6a2d9b7e10", zui.desktop.windowIdentifier(window));
@@ -1178,8 +1130,6 @@ test "a window holds the screen awake with one inhibitor on its surface, which g
     const window = try session.platform.openWindow(.{ .title = "awake", .size = .{ .w = 320, .h = 200 } });
     try std.testing.expect(window.keepsAwake());
 
-    // The app asks once for its first hold, and a request the window has
-    // met asks the compositor nothing more.
     try window.control(.{ .awake = true });
     try window.control(.{ .awake = true });
     const held = try session.logged();
@@ -1194,7 +1144,6 @@ test "a window holds the screen awake with one inhibitor on its surface, which g
     try std.testing.expectEqual(1, display_test.countLines(released[held.len..], "zwp_idle_inhibitor_v1.destroy"));
     try std.testing.expectEqual(0, display_test.countLines(released[held.len..], "zwp_idle_inhibit_manager_v1.create_inhibitor"));
 
-    // Held when it closes, the window lets go of its inhibitor.
     try window.control(.{ .awake = true });
     session.platform.closeWindow(window);
     const closed = try session.logged();

@@ -1,23 +1,9 @@
-//! A pop-up window: a `wl_surface` in its part as an `xdg_popup` of a
-//! window, which the compositor places beside a rectangle of the window by
-//! an `xdg_positioner` and may show past the window's edges, as gpui opens
-//! a menu that leaves its window.
-//!
-//! The positioner names the rectangle with `set_anchor_rect`, the side and
-//! the alignment with `set_anchor` and `set_gravity`, the gap with
-//! `set_offset`, and lets the compositor flip the pop-up to the other side
-//! and slide it along with `set_constraint_adjustment`, so that it stays on
-//! the display. `xdg_popup.configure` says where the compositor put it,
-//! relative to the window, and the `xdg_surface.configure` after it ends
-//! the group, which reaches the app as a `resize` event of the pop-up's own
-//! id. Its frames come as `frame_ready` of that id, and `popup_done`, when
-//! the compositor took the pop-up away, as `close_requested`. The pointer's
-//! events on its surface reach the app as the window's, moved into the
-//! window's coordinates, so its input reaches its view as the window's
-//! does.
-//!
-//! A pop-up lives at one address from `create` to `destroy`, because its
-//! listeners hold a pointer to it, as a `Window` does.
+//! A pop-up window: an `xdg_popup` of a window, which the compositor places
+//! beside a rectangle of the window by an `xdg_positioner`, flipping or
+//! sliding it to stay on the display, and may show past the window's edges.
+//! It reaches the app as events of its own id, but its pointer events come
+//! as the window's, in the window's coordinates. It lives at one address
+//! from `create` to `destroy`, since its listeners point at it.
 
 const Popup = @This();
 

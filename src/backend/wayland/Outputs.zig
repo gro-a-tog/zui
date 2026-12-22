@@ -1,20 +1,9 @@
 //! The displays: each `wl_output` the compositor offers, with the
-//! `zxdg_output_v1` that says where it sits in logical pixels, gathered into
-//! the list that `displays` hands an app.
-//!
-//! What a display says comes in groups that `wl_output.done` ends, from
-//! version 2 of `wl_output` on, and `zxdg_output_v1` of version 3 sends its
-//! own events inside the same group. An older `zxdg_output_v1` ends its
-//! events with a `done` of its own. Each output gathers a group's events in
-//! `pending`, and at its end the list is made again and its generation
-//! moves, so an app that compares generations knows to read it again. A
-//! display's name and description wait in buffers of their own until the
-//! group ends, so that the list never points at bytes a later event moved.
-//!
-//! The list holds one record by value for each output, rebuilt as a whole,
-//! as `std.ArrayList` holds values. Each output lives at one address from
-//! `add` to `remove`, because its listeners hold a pointer to it, as a
-//! window does.
+//! `zxdg_output_v1` that says where it sits in logical pixels. Each output
+//! gathers the events of a group in `pending`, and when the group ends the
+//! list is rebuilt and its generation moves. Names wait in buffers of their
+//! own until then, so that the list never points at bytes a later event
+//! moved. An output lives at one address, since its listeners point at it.
 
 const Outputs = @This();
 
@@ -314,7 +303,6 @@ test "a display's group of events makes its record, and the record holds until t
     try std.testing.expectEqual(1.5, display.scale);
     try std.testing.expectEqual(60000, display.refresh_millihertz);
 
-    // A new name waits for the end of its group.
     keep(&output, &output.pending_name, "DP-2 with a much longer name than before");
     output.has_pending_name = true;
     try std.testing.expectEqualStrings("DP-1", outputs.displays().list[0].name);

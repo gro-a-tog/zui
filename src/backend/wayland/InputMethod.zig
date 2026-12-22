@@ -1,18 +1,9 @@
 //! The input method of the seat, through `zwp_text_input_v3` where the
-//! compositor offers it.
-//!
-//! The compositor says which surface the input method is on, which follows
-//! the keyboard. While the window of that surface asks for text input, the
-//! input method is enabled, with the caret as its cursor rectangle. What the
-//! input method sends between two `done` events applies at the second, in
-//! the order the protocol gives: the window gets a `commit` event with the
-//! committed text, then a `preedit` event with what is being composed now.
-//!
-//! The platform sends no surrounding text, which tells the input method that
-//! it has none, so a request to delete some is ignored.
-//!
-//! An input method lives in its connection, at a fixed address, because its
-//! listener points at it, as `Seat` does.
+//! compositor offers it. While the window the compositor puts it on asks for
+//! text input, it is enabled with the caret as its cursor rectangle. What it
+//! sends between two `done` events applies at the second: a `commit` event,
+//! then a `preedit` event. The platform sends no surrounding text, so a
+//! request to delete some is ignored.
 
 const InputMethod = @This();
 
@@ -271,10 +262,8 @@ test cursorRectangle {
     try std.testing.expectEqual([4]i32{ 10, 20, 1, 17 }, cursorRectangle(.{ .x = 10.6, .y = 20.2, .w = 0.5, .h = 16.1 }));
 }
 
-// No compositor here offers `zwp_text_input_manager_v3`, and no input method
-// runs in the verification session, so these tests hand the listener what a
-// compositor would send. The window is real, and so is the path from there
-// to `wait`.
+// No compositor the tests run under offers `zwp_text_input_manager_v3`, so
+// these tests hand the listener what a compositor would send.
 const display_test = @import("test.zig");
 
 test "what an input method sends between two dones reaches the window at the second, the commit first" {
@@ -304,7 +293,6 @@ test "what an input method sends between two dones reaches the window at the sec
     try std.testing.expectEqualStrings(long, envelopes[0].event.commit);
     try std.testing.expectEqualStrings("", envelopes[1].event.preedit.text);
 
-    // A done that brings nothing new reports nothing.
     onTextInput(method, .{ .done = .{ .serial = 0 } });
     try display_test.expectNoEvent(&platform, window, .preedit);
     try display_test.expectNoEvent(&platform, window, .commit);
@@ -323,7 +311,6 @@ test "a composition ends when the input method leaves the window" {
     onTextInput(method, .{ .done = .{ .serial = 0 } });
     const composing = try display_test.expectEvent(&platform, window, .preedit);
     try std.testing.expectEqual(null, composing.cursor);
-    // What arrives without a done is dropped with the focus.
     onTextInput(method, .{ .commit_string = .{ .text = "lost" } });
     onTextInput(method, .{ .leave = .{ .surface = window.wl_surface } });
     try std.testing.expectEqualStrings("", (try display_test.expectEvent(&platform, window, .preedit)).text);
@@ -344,7 +331,6 @@ test "an input method on no window of this client reports nothing" {
     onTextInput(method, .{ .done = .{ .serial = 0 } });
     try display_test.expectNoEvent(&platform, window, .commit);
 
-    // A window that closes takes the input method's focus with it.
     onTextInput(method, .{ .enter = .{ .surface = window.wl_surface } });
     const closing = try platform.openWindow(.{ .title = "closing" });
     onTextInput(method, .{ .enter = .{ .surface = closing.wl_surface } });
