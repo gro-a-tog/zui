@@ -1,16 +1,8 @@
-//! The pictures one window holds, which its views name by handle, by key, by
-//! the bytes of their file or by `url()`. Loads and decodes run off the frame
-//! and post `token` to the window's wake queue.
-//!
-//! The store keeps each picture's pixels while it lives, since the atlas may
-//! need them again. When the atlas has no room, the window sweeps: it names
-//! each picture a tape draws, and the store evicts the rest. Keyed pictures
-//! that no tape draws stay while they fit in `budget`, the least recently
-//! used let go first.
-//!
-//! An animated picture plays with no body: `step` writes the next frame's
-//! texels over the last one's in the atlas, so no record changes. Frame times
-//! and the play count follow WebKit's `ImageFrameAnimator.cpp`.
+//! The pictures one window holds, named by handle, key, file bytes or `url()`.
+//! Loads and decodes run off the frame and post `token` to the window's wake
+//! queue. When the atlas has no room, the store evicts each picture no tape
+//! draws, and keeps keyed ones while they fit in `budget`, the least recently
+//! used going first. Animation timing follows WebKit's `ImageFrameAnimator.cpp`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

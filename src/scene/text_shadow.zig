@@ -1,14 +1,8 @@
-//! The shadows the texts inside an element cast (css-text-decor-3 §4): paint
-//! copies a text's glyph records and its decoration lines, under them, once
-//! for each shadow, moved by its offset and in its color. The last shadow
-//! paints first, so the first lies on top. A blurred shadow is an effect group
-//! whose filter is a Gaussian blur of half the radius, as box shadows take it.
-//! A text a plane holds draws no blur, since a plane's segment has no groups.
-//!
-//! `text-shadow` inherits: paint walks up from a text to the innermost element
-//! a sheet gave a list, so a tape with no shadow keeps no list. A shadow in
-//! `currentcolor` is kept in `Declared.drawn`, so that a look or a color
-//! transition recolors it with no body.
+//! The shadows the texts inside an element cast (css-text-decor-3 §4): copies
+//! of a text's glyph records and decoration lines under them, one a shadow,
+//! moved by its offset and in its color, the first on top. A blurred shadow is
+//! an effect group with a Gaussian blur of half the radius, as box shadows
+//! take it, and a text a plane holds draws no blur.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

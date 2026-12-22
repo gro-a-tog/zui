@@ -1,10 +1,7 @@
-//! An element that draws a picture: its records for paint.
-//!
-//! The picture fits the content box as `Tape.Image.fit` and `.position` say,
-//! and is cut at the content box, rounded where `radius` rounds it
-//! (css-backgrounds-3 §corner-clipping). Each tile of the picture is one image
-//! record, cut to whole texels. A picture drawn under half its size draws the
-//! mipmap level that `Store.uploadFor` picks.
+//! An element that draws a picture: its records for paint. The picture fits
+//! the content box as `Tape.Image.fit` and `.position` say, cut at the content
+//! box and its `radius` (css-backgrounds-3 §corner-clipping). Each tile is one
+//! image record, cut to whole texels, at the mipmap level `Store.uploadFor` picks.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

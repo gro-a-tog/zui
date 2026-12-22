@@ -1,7 +1,7 @@
-//! A renderer that draws a scene on the CPU into an image of its own, so that
-//! a test or an agent can look at a frame with no GPU and no window. It is the
-//! reference for what a record looks like, and favors code that reads as the
-//! rule over speed. The rules:
+//! A renderer that draws a scene on the CPU into its own image, so a test or an
+//! agent can look at a frame with no GPU and no window. It is the reference for
+//! what a record looks like, keeps the last frame, and redraws only the scene's
+//! damage. The rules:
 //!
 //! - A record lands at its rectangle plus its placement's offset, times the
 //!   scene's scale. A pixel is drawn from its center.
@@ -21,8 +21,6 @@
 //!   smooths its edge over one device pixel by the map's Jacobian.
 //! - A rounded clip cuts by the curve of its element's padding edge, over the
 //!   same band as a quad's edge. Nested rounded clips multiply.
-//!
-//! The image keeps the last frame, so a draw redraws only the scene's damage.
 
 const Renderer = @This();
 

@@ -1,8 +1,5 @@
-//! Draws one frame with the software renderer and saves it as a PNG, to show
-//! what each kind of record looks like and how a program gets a picture of a
-//! scene with no GPU and no window.
-//!
-//! Build it and run it from the repository root:
+//! Draws one frame with the software renderer and saves it as a PNG, with no
+//! GPU and no window. Run it from the repository root:
 //!
 //!     zig build software-example
 //!     zig-out/bin/software-example frame.png

@@ -1,16 +1,8 @@
 //! The lines an element draws across the text inside it (css-text-decor-3 and
-//! 4): paint appends them for each text inside an element whose decor has a
-//! `text_decoration`. They cross every text in the element's flow, in its
-//! color (§2.1), and stop at a mounted view, an atomic inline, a float and a
-//! box out of flow. Each text takes them at its own baseline and font.
-//!
-//! Placement and thickness follow WebKitGTK 2.54: an auto thickness of a
-//! sixteenth of the font size, an underline below the baseline by half that,
-//! each edge pushed down to a whole device pixel. An underline and an overline
-//! skip the ink of the glyphs they cross, found from each glyph's coverage,
-//! and a line through skips none. Lines in `currentcolor` are kept in
-//! `Declared.drawn`, so a look or a color transition recolors them with no
-//! body (§2.3).
+//! 4), in its color, at each text's own baseline and font. Placement follows
+//! WebKitGTK 2.54: an auto thickness of a sixteenth of the font size, an
+//! underline half that below the baseline, and edges on whole device pixels.
+//! Underlines and overlines skip the ink of the glyphs they cross.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

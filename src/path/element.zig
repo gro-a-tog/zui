@@ -1,18 +1,11 @@
-//! An element that draws a path: its glyph records for paint, and the rasters
-//! behind them.
-//!
-//! The path goes into the content box as `Look.view_box` says, cut by the box.
-//! A fill and a stroke are a raster and a glyph record each, the stroke over
-//! the fill, in whole device pixels from the box's corner.
-//!
-//! A stack draws paths when it declares
+//! An element that draws a path in its content box as `Look.view_box` maps
+//! it: a fill and a stroke are a raster and a glyph record each, the stroke on
+//! top. A stack draws paths when it declares
 //!
 //!     rasterizePath(stack: *Stack, gpa: Allocator, path: Path, paint: Paint, width: u16, height: u16, out: *std.ArrayList(u8)) !void
 //!
-//! which appends `width` times `height` bytes of coverage, rows from the top,
-//! of `path` in device pixels from the raster's corner. A stroke has a join at
-//! each corner and a cap at each end of an open contour. Dashes come cut, each
-//! an open contour. A stack without it draws no path.
+//! which appends `width` times `height` bytes of coverage, rows from the top.
+//! A stroke has joins and caps, and dashes come cut, each an open contour.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

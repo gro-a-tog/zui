@@ -1,10 +1,8 @@
-//! The records of an element's background layers and of its mask: each layer
-//! sized, placed and tiled in its boxes (css-backgrounds-3 §backgrounds), a
-//! gradient as n - 1 ramp records over each tile with its stops placed by
-//! css-images-3 §color-stop-fixup, and a picture as image records. The box a
-//! layer paints in clips it to its corners' curves once, not each tile
-//! (§corner-clipping): a tile that reaches into a curve it does not share is
-//! drawn in pieces, each cut by its corner.
+//! The records of an element's background layers and its mask, each layer
+//! sized, placed and tiled in its boxes (css-backgrounds-3 §backgrounds). A
+//! gradient is n - 1 ramp records over each tile, with stops placed by
+//! css-images-3 §color-stop-fixup. The layer's box clips it to its corners'
+//! curves once, not each tile (§corner-clipping).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -1,10 +1,8 @@
-//! The records of a border image (css-backgrounds-3 §border-images) and of a
-//! mask border (css-masking-1 §the-mask-border): the image cut into nine
-//! slices, the corners scaled into the area's corners, the sides scaled and
-//! tiled along its sides, and the middle drawn when the image fills. Each tile
-//! is the whole image placed so that its slice lands on the tile and cut to
-//! it, so pictures and gradients both draw through `layers.Prepared`. The
-//! image ignores the border's corner radii (§border-image).
+//! The records of a border image (css-backgrounds-3 §border-images) and a mask
+//! border (css-masking-1 §the-mask-border): the image cut into nine slices,
+//! scaled and tiled into the area's corners, sides and middle. Each tile draws
+//! the whole image through `layers.Prepared`, cut so its slice lands on the
+//! tile. The image ignores the border's corner radii (§border-image).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

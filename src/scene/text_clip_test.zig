@@ -1,12 +1,8 @@
-//! Tests of a background clipped to the text of its element
-//! (css-backgrounds-4 §background-clip `text`): the gradient shows inside each
-//! glyph and nowhere else, though the text's color is transparent, and an
-//! opacity around it fades it once.
-//!
-//! The testing text stack draws each glyph as a solid box half the font size
-//! wide and three quarters of it tall, standing on the baseline, and a space
-//! as nothing, so the glyphs of "A B" at 20 pixels cover x 0 to 10 and 20 to
-//! 30, y 0 to 15.
+//! Tests of a background clipped to its element's text (css-backgrounds-4
+//! `background-clip: text`). The testing stack draws each glyph as a solid box
+//! half the font size wide and three quarters tall on the baseline, and a
+//! space as nothing, so "A B" at 20 pixels covers x 0 to 10 and 20 to 30, and
+//! y 0 to 15.
 
 const std = @import("std");
 const testing = std.testing;

@@ -1,15 +1,8 @@
 //! The native text stack: Fontconfig finds the installed face closest to a
-//! request, HarfBuzz shapes a line with it, and FreeType rasterizes a glyph.
-//!
-//! A font names a list of families, as css-fonts-4 `font-family` does. The
-//! first family found gives the face a run is shaped in, the later ones in
-//! order the faces for characters it lacks, and then the installed fonts in
-//! Fontconfig's order for the request. A family is found when a sheet's
-//! `@font-face` offers it, an app's file holds it, or Fontconfig has a face of
-//! that family. A `unicode-range` (§4.5) makes one family's rules one face of
-//! several files, each opened when a cluster first needs it. A face lighter or
-//! more upright than asked gets a made-up bold or slant, as WebKit's Skia does.
-//! The stack carries Inter, which serves any request nothing else can.
+//! request, HarfBuzz shapes a line with it, and FreeType rasterizes a glyph. A
+//! font's families, listed as css-fonts-4 `font-family` lists them, give the
+//! face of a run and then of each character it lacks, before Fontconfig's own
+//! order. The stack carries Inter, which serves any request nothing else can.
 
 const Text = @This();
 

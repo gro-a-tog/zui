@@ -1,9 +1,7 @@
 //! How the software renderer draws a video: the color of the player's picture
-//! under a point of the record, read from the decoder's own bytes, with no
-//! copy. It asks a player for RGBA pictures, since the decoder converts a
-//! whole picture faster than this converts each pixel. A planar picture, from
-//! a player another renderer started, is sampled plane by plane and turned by
-//! its matrix, as that renderer does. A picture on a GPU draws nothing.
+//! under a point of the record, read from the decoder's bytes with no copy. It
+//! asks for RGBA pictures, since the decoder converts faster than this would.
+//! A planar picture is sampled plane by plane, and a GPU picture draws nothing.
 
 const std = @import("std");
 const scene = @import("../scene.zig");

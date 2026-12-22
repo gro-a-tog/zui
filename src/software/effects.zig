@@ -1,11 +1,8 @@
-//! What the software renderer does to the texture of an effect group: the
-//! filter functions of filter-effects-1, the clip path shapes of
-//! css-masking-1, and the separable blend modes of compositing-1. A layer
-//! holds premultiplied colors from 0 to 1, so a chain of filters loses nothing
-//! between steps, and the color filters work in straight-alpha sRGB, as
-//! browsers apply them. A blur is a separable Gaussian over three deviations
-//! a side that keeps only a `Ring` of rows as tall as its kernel. The caller
-//! owns the scratch, which `scratchLength` sizes.
+//! What the software renderer does to an effect group's texture: the filters
+//! of filter-effects-1, the clip path shapes of css-masking-1, and the
+//! separable blend modes of compositing-1. A layer holds premultiplied colors
+//! from 0 to 1, and color filters work in straight-alpha sRGB, as browsers do.
+//! The caller owns the scratch, which `scratchLength` sizes.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -1,11 +1,7 @@
-//! The rasters of the paths a window draws, and which segments draw each.
-//!
-//! A raster is keyed by its path, its fill or stroke, its scale and origin, and
-//! the size of the box that cuts it, and sits in a band of the `a8` atlas. The
-//! first path of a segment's paint sets aside what the segment held, and the
-//! tape's last path lets go of what was not drawn again, so the walk needs no
-//! hook. A raster no segment holds gives its room back at once. The rasters of
-//! a segment whose view went wait for `sweep`, when the atlas lacks room.
+//! The rasters of the paths a window draws, and which segments draw each. A
+//! raster is keyed by its path, fill or stroke, scale, origin and cutting box,
+//! and sits in a band of the `a8` atlas. A raster no segment holds gives its
+//! room back at once, and those of a view that went wait for `sweep`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
