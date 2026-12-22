@@ -1,26 +1,8 @@
 //! The sound of a video, as an output takes it: samples of 32-bit floats,
-//! channel after channel for each moment, at the rate and with the
-//! channels the output asked for, each with its place in the file.
-//!
-//! The decoding task writes what FFmpeg decoded and resampled, an output's
-//! thread reads it, and the output says when what it read reaches the
-//! speaker (`noteHeard`). The player then puts its clock where the sound
-//! is, so that the picture follows the sound.
-//!
-//! An output reads on its library's thread and must not wait there. `read`
-//! takes a lock that the decoding task holds only while it copies samples,
-//! and returns what there is. The output fills the rest with silence.
-//!
-//! A moment of the ring lasts one moment of the output and stands for
-//! `rate` moments of the file. The ring keeps its sound in runs, each
-//! written at one rate with the place in the file of its first moment.
-//!
-//! The player's volume is a gain that `read` applies. A change of it is
-//! spread over a hundredth of a second, since a step in a wave is a click.
-//!
-//! The ring under a lock follows `TypeErasedQueue` of std/Io.zig without
-//! the waiting: a reader that finds it empty takes nothing, and a writer
-//! that finds it full drops the oldest samples.
+//! channel after channel for each moment, each with its place in the file.
+//! The decoding task writes it, an output's thread reads it with `read`,
+//! which never waits long, and says with `noteHeard` when it reached the
+//! speaker, which the player's clock then follows.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

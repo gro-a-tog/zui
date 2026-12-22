@@ -1,13 +1,8 @@
 //! The timing of CSS's transitions and animations, apart from the values
-//! they move, which come in as vectors of numbers.
-//!
-//! `Transition` and `Run` follow css-transitions-1 §3, "Starting of
-//! transitions", with its reversing-adjusted start value and reversing
-//! shortening factor, so a change back takes only the time the transition
-//! has run. Unlike `transition.Transition`, a CSS transition carries no
-//! velocity over. `sample` follows the core animation model of Web
-//! Animations §4.8, and `between` its "effect value of a keyframe effect"
-//! (§5.3.4). Nothing here allocates or reads a clock.
+//! they move. `Transition` follows css-transitions-1 §3, so a change back
+//! takes only the time the transition has run, and `sample` follows the
+//! core animation model of Web Animations §4.8. Nothing here allocates or
+//! reads a clock.
 
 const std = @import("std");
 const Duration = std.Io.Duration;

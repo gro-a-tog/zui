@@ -1,9 +1,7 @@
 //! The frame overlay, a panel that a window draws over itself to show what
 //! its last frames cost, and the clock that times a frame's stages.
-//!
-//! `toggle` or `Window.setOverlay` shows and hides it on a window whose
-//! renderer presents to a screen. It costs nothing until it is first shown,
-//! and a renderer that presents nothing compiles it out.
+//! `toggle` or `Window.setOverlay` shows it. It costs nothing until first
+//! shown, and a renderer that presents nothing compiles it out.
 
 const input = @import("../input.zig");
 

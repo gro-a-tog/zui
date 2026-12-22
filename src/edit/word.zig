@@ -1,9 +1,8 @@
-//! Words, for moving and deleting by word.
-//!
-//! A word is a run of grapheme clusters of one `Kind`, the simpler rule of
-//! code editors rather than Unicode Standard Annex #29: `can't` is three
-//! runs and `snake_case` is one. Moving by word passes any whitespace, line
-//! endings included, and then one run.
+//! Words, for moving and deleting by word. A word is a run of grapheme
+//! clusters of one `Kind`, as code editors have it rather than Unicode
+//! Standard Annex #29: `can't` is three runs and `snake_case` is one.
+//! Moving by word passes any whitespace, line endings included, and then
+//! one run.
 
 const std = @import("std");
 const uucode = @import("uucode");

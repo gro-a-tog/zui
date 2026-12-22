@@ -1,13 +1,7 @@
-//! The players a window shows, which its scene holds as `videos`.
-//!
-//! A body shows a player with `Ui.video`, which gives it an entry here, and
-//! the element's record names the entry by its index. When the platform
-//! takes a frame, `step` shows each playing video's next picture where a
-//! record of it shows, with no body run. A video shown nowhere is left as
-//! it is, and its decoder sleeps. Each entry holds a slot of the window's
-//! `image.Store` that never becomes ready, where the sheet finds the
-//! video's size. The controls' clocks are rewritten each second with no
-//! body run.
+//! The players a window shows, which its scene holds as `videos`. A body
+//! shows a player with `Ui.video`, which gives it an entry here, and when
+//! the platform takes a frame `step` shows each playing video's next
+//! picture with no body run. A video shown nowhere is left as it is.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

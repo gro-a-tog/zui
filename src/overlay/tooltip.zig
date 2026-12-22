@@ -1,14 +1,8 @@
 //! Tooltips: a box anchored to an element that shows once the pointer has
-//! rested on the element for a delay, as gpui's `tooltip`,
-//! `hoverable_tooltip` and `tooltip_show_delay` give one.
-//!
-//! A body asks for one each render with `Ui.tooltip` or `Ui.openTooltip`.
-//! zui keeps whether it shows, by the element's key, and waits on a timer of
-//! the window's, so no body runs until the timer comes due. Only a move of
-//! the pointer onto the element starts the wait, as in gpui. Leaving, a
-//! press or Escape stops the wait or hides the tooltip, and a hoverable one
-//! stays while the pointer is on it. Every tooltip carries the tag
-//! `tooltip`, which a sheet may style.
+//! rested on it for a delay, as gpui's `tooltip` gives one. A body asks for
+//! one each render with `Ui.tooltip` or `Ui.openTooltip`, and zui waits on
+//! a window timer, so no body runs until it comes due. Every tooltip
+//! carries the tag `tooltip`, which a sheet may style.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

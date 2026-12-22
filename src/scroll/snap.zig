@@ -1,17 +1,8 @@
-//! Where a scroll container that snaps comes to rest, along one axis:
-//! css-scroll-snap-1 as arithmetic over lengths, with no window in it.
-//!
-//! A snapport is the container's padding box less its `scroll-padding`
-//! (§4.2). A snap area is the box of an element that sets
-//! `scroll-snap-align`, grown by its `scroll-margin` (§5.2). A snap
-//! position is the offset of the container that aligns the two at the
-//! start, the center or the end (§5.1), kept within what the container can
-//! scroll. `choose` takes where a scroll means to rest and gives where it
-//! does.
-//!
-//! Lengths are logical pixels along the axis. An area is measured from the
-//! start of the container's padding box with the container unscrolled, so
-//! an offset moves it toward the start by as much.
+//! Where a scroll container that snaps comes to rest along one axis, by
+//! css-scroll-snap-1, as arithmetic over lengths with no window in it.
+//! `choose` takes where a scroll means to rest and gives where it does.
+//! Lengths are logical pixels, and an area is measured from the start of
+//! the container's padding box with the container unscrolled.
 
 const std = @import("std");
 

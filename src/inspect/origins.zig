@@ -1,12 +1,7 @@
 //! Why an element looks as it does: each property of its computed style
-//! that something other than zui's defaults set, with what set it, and
-//! what that overrode.
-//!
-//! In the order of css-cascade-5 §cascade-sort, a property comes from a
-//! declaration of the sheet read at run time, a field the element declared
-//! in Zig, which beats every normal declaration (§style-attr), or the
-//! ancestor it inherits from. A class compiled at build time leaves no name
-//! behind, so it is found in the compiled sheets the caller hands over.
+//! that something other than zui's defaults set, with what set it and what
+//! that overrode, in the order of css-cascade-5 §cascade-sort. A field the
+//! element declared in Zig beats every normal declaration (§style-attr).
 //! Nothing here runs in a frame.
 
 const std = @import("std");

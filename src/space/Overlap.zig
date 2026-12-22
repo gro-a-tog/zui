@@ -1,17 +1,8 @@
-//! The planes of one 3D rendering context in depth order with no tree:
+//! The planes of one 3D rendering context in depth order with no tree, by
+//! the pairwise form of Newell's algorithm, which css-transforms-2 names:
 //! only planes that overlap on screen are compared, only a pair that passes
-//! through each other inside that overlap is split, and a topological sort
-//! of "is behind" gives the order. This is the pairwise form of Newell's
-//! algorithm, which css-transforms-2 names.
-//!
-//! A BSP tree splits a plane by every plane above it that its corners
-//! straddle, however far apart on screen, so tiles turning in one wall cut
-//! thousands of pieces where only neighbors meet. After the divide, the
-//! depth of a convex plane is affine in the screen position, so two planes
-//! that do not cross inside their overlap keep one order over all of it.
-//! Tarjan's algorithm finds each ring of "is behind", and a BSP tree of the
-//! ring's planes orders it. A grid finds the overlaps, since WebKit's sweep
-//! along x (`sweepAndPrune`) meets every tile of a column.
+//! through each other there is split, and a topological sort of "is behind"
+//! gives the order. A BSP tree of each ring of "is behind" orders the ring.
 
 const Overlap = @This();
 

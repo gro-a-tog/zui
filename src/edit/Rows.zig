@@ -1,10 +1,7 @@
-//! The rows a text that wraps is drawn on, and where a caret can stand on
-//! each of them, for the moves up and down of a field of several lines.
-//!
-//! A row that wrapping cut ends where the next one starts, so that offset has
-//! two places on screen. An `Affinity` says which, as the caret affinity of a
-//! browser's selection does. The places of a row are `caret.Edge`s in text
-//! order, so the lookups of text/caret.zig serve a row as they serve a line.
+//! The rows a wrapped text is drawn on, and where a caret can stand on
+//! each, for moving up and down in a field of several lines. An offset
+//! where wrapping cut a row has two places on screen, and an `Affinity`
+//! says which, as a browser's caret affinity does.
 
 const Rows = @This();
 

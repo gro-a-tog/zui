@@ -1,11 +1,7 @@
-//! The keyboard's layout, as far as a keymap needs it: which key types each
-//! character with no modifier, what its cap reads, and what the US layout
-//! types at its place.
-//!
-//! A binding names a key by what it types, so `ctrl+z` works wherever the
-//! Z key is. A binding whose key this layout types nowhere, such as `ctrl+c`
-//! on a Russian layout, is pressed where the US layout types it, as gpui's
-//! key equivalents and the browsers do.
+//! The keyboard's layout, as far as a keymap needs it. A binding names a
+//! key by what it types, so `ctrl+z` works wherever the Z key is, and one
+//! whose key this layout types nowhere, such as `ctrl+c` on a Russian
+//! layout, is pressed where the US layout types it, as browsers do.
 
 const Layout = @This();
 

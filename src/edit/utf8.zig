@@ -1,9 +1,7 @@
 //! Decoding UTF-8 that may be ill-formed, from either end of the text.
-//!
-//! Every byte that does not begin a well-formed sequence is a code point of
-//! its own and reads as the replacement character. `std.unicode` replaces the
-//! longest ill-formed prefix instead, but one code point per bad byte lets
-//! reading backward give the code points that reading forward gives.
+//! Every byte that does not begin a well-formed sequence reads as one
+//! replacement character, unlike in `std.unicode`, so that reading
+//! backward gives the code points that reading forward gives.
 
 const std = @import("std");
 

@@ -1,11 +1,6 @@
-//! The controls of a video player: a button that plays and pauses, a seek
-//! bar over the file's length, the time, a button that mutes, a volume, a
-//! button that steps through rates, and a button that asks for fullscreen,
-//! which a program lists among the parts. `Ui.videoPlayer` declares a
-//! player's picture with them, and `Ui.videoControls` the controls alone.
-//! Either mounts a `View`, so that what the controls do runs their body and
-//! not the program's. A sheet styles each part by its class, and reads what
-//! the player does from custom states:
+//! The controls of a video player, which `Ui.videoPlayer` declares with
+//! the player's picture and `Ui.videoControls` alone. A sheet styles each
+//! part by its class, and reads what the player does from custom states:
 //!
 //!     .video-player            the picture and the controls, which takes
 //!                              the focus and the keys
@@ -23,14 +18,8 @@
 //!     :state(playing) :state(paused) :state(ended)
 //!     :state(muted)   :state(silent), a video with no sound
 //!
-//! on `.video-player` and on `.video-controls`. `look` is zui's own plain
-//! look, rules of the user agent origin, and a window with no sheet draws
-//! the same look from fields.
-//!
-//! A playing video runs no body for its picture or its controls: the seek
-//! bar runs by the slider's motion, and `tickClocks` rewrites the time each
-//! second. A window that a tool reads, and a video of `Options.glide_under`
-//! or longer, run the body once a second instead.
+//! on `.video-player` and on `.video-controls`. A playing video runs no
+//! body for its picture or its controls.
 
 const std = @import("std");
 const Io = std.Io;

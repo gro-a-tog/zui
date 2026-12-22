@@ -1,12 +1,8 @@
 //! Drives windows on the testing backend as a user does, with no display.
-//!
-//! A test opens a window, finds an element by its id, and clicks it, hovers
-//! it, presses keys over it or types into it. Each action sends real
-//! `input.Event` values through `Window.dispatch` and runs `frame` until the
-//! window has nothing left to draw, so what the test reads next is what a
-//! user would see. The harness counts what the windows allocate, and the
-//! windows keep a pointer to that counter, so the harness must not move once
-//! it has opened a window. The windows' clock moves only by `advance`.
+//! Each action sends real `input.Event` values through `Window.dispatch`
+//! and runs frames until the window is idle, so a test reads what a user
+//! would see. The harness must not move once it has opened a window, and
+//! the windows' clock moves only by `advance`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

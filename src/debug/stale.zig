@@ -1,11 +1,8 @@
-//! The stale-view check: after each frame that ran a body, run the body of
-//! every view the frame skipped and report one that declares other than
-//! the window shows. A view that reads app state through a pointer needs a
-//! revision beside the pointer in its props, or it shows stale content.
-//!
-//! The bodies run in an event pass that no event names, so they change
-//! nothing in the window. Only what an event pass declares is compared, so
-//! a body that differs only in, say, a text decoration goes unseen.
+//! The stale-view check: after each frame that ran a body, runs the body
+//! of every view the frame skipped and reports one that declares other
+//! than the window shows. A view that reads app state through a pointer
+//! needs a revision beside the pointer in its props, or it shows stale
+//! content.
 
 const std = @import("std");
 const builtin = @import("builtin");

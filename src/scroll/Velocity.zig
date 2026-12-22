@@ -1,12 +1,8 @@
-//! How fast fingers scrolled when they lifted: the scroll events of the
-//! last moments of a scroll, and the speed they make.
-//!
-//! The speed is the distance scrolled after the first event of the last
-//! 150 ms over the time from that event to the last, as GTK 4 reads a flick
-//! in `gtk/gtkeventcontrollerscroll.c` (`SCROLL_CAPTURE_THRESHOLD_MS`), less
-//! the first event's distance. Times are milliseconds on a clock that wraps,
-//! as `wl_pointer.axis` gives them, so every comparison is of a difference.
-//! The events sit in a fixed ring, so it allocates nothing.
+//! How fast fingers scrolled when they lifted: the distance scrolled after
+//! the first event of the last 150 ms over the time from that event to the
+//! last, as GTK 4's `gtk/gtkeventcontrollerscroll.c` reads a flick. Times
+//! are milliseconds on a clock that wraps, as `wl_pointer.axis` gives them,
+//! so every comparison is of a difference.
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");

@@ -1,10 +1,7 @@
 //! A source of pictures that are made up and not decoded: so many pictures
 //! of one size, one each `frame_duration`, each of two colors that say
-//! which picture it is.
-//!
-//! It gives a player something to play where there is no file and no
-//! decoder: in the tests of `zui.video`, which then run in a build with no
-//! FFmpeg, and in a program that tries its layout before it has a file.
+//! which picture it is. It gives a player something to play with no file
+//! and no decoder, so the tests of `zui.video` run in a build with no FFmpeg.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

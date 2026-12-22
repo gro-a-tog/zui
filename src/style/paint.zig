@@ -1,11 +1,7 @@
 //! What CSS paints past a background color, a solid border and a shadow:
-//! the style of each side of a border and of an outline, background layers
-//! of gradients and pictures, clip paths, filters, masks and blend modes.
-//! `style.Box` holds each in a field, and `style` names each type here.
-//!
-//! A value that names a list or a shape holds a slice or a pointer, which
-//! must outlive the frame's paint, as constants do and as a sheet's
-//! compiled classes do.
+//! border and outline styles, background layers, clip paths, filters,
+//! masks and blend modes. A value that names a list or a shape holds a
+//! slice or a pointer, which must outlive the frame's paint.
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");

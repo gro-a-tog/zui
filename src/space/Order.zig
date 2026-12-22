@@ -1,14 +1,8 @@
 //! The planes of one 3D rendering context in the order to draw them, back
-//! to front, split where they cross, by whichever of three sorts measured
-//! fastest for each kind of context:
-//!
-//! - planes that all lie in one plane need no sort, since paint order is
-//!   their order;
-//! - up to `tree_limit` planes, a BSP tree, whose tests are few;
-//! - past that, the pairwise sort of `Overlap`, with a tree for each ring.
-//!
-//! Every list keeps its capacity, so a context whose shapes were met
-//! before allocates nothing.
+//! to front, split where they cross: in paint order when all lie in one
+//! plane, by a BSP tree up to `tree_limit` planes, and past that by the
+//! pairwise sort of `Overlap`. Every list keeps its capacity, so a context
+//! whose shapes were met before allocates nothing.
 
 const Order = @This();
 

@@ -1,10 +1,7 @@
-//! zui's own look of a slider, twice: as CSS for a window that has a
-//! sheet, and as the fields of each part for a window that has none.
-//!
-//! A field an element sets in Zig beats every rule, so with a sheet the look
-//! is rules in the user agent origin and a slider sets no field. The two
-//! differ in one thing: the fields show the focus look on every focus, a
-//! click's among them, and the sheet only under `:focus-visible`.
+//! zui's own look of a slider, twice: as CSS in the user agent origin for a
+//! window that has a sheet, and as the fields of each part for one that has
+//! none. The two differ in one thing: the fields show the focus look on
+//! every focus, and the sheet only under `:focus-visible`.
 
 const style = @import("../style.zig");
 const geometry = @import("../geometry.zig");

@@ -1,15 +1,8 @@
-//! Values as vectors of numbers, so that one piece of math moves an `f32`, a
-//! rectangle and a color alike.
-//!
-//! A value that can be animated is an `f32`, a `geometry.Color`, or a struct
-//! whose fields can all be animated: `Point`, `Size`, `Rect`, `Edges` and
-//! `Corners` of `geometry`, and any struct built from them.
-//!
-//! A color's vector is not its four bytes. It holds the color in linear
-//! light with the alpha multiplied in. Mixing two colors there mixes the
-//! light they give off, weighted by how much of each is there, so a fade to
-//! transparent keeps its hue and brightness all the way down, whatever
-//! color the transparent end names.
+//! Values as vectors of numbers, so one piece of math moves an `f32`, a
+//! `geometry.Color`, or a struct of them such as `geometry.Rect`. A color
+//! moves in linear light with its alpha multiplied in, so a fade to
+//! transparent keeps its hue and brightness whatever color the transparent
+//! end names.
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");

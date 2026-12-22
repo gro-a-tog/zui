@@ -1,16 +1,8 @@
 //! The planes of one 3D rendering context, sorted back to front by a BSP
-//! tree that is built again each frame, as css-transforms-2 asks: planes
-//! that pass through each other are split where they meet, and coplanar
-//! planes draw in paint order. `Order` takes it for a small context and for
-//! each ring of overlaps that `Overlap` finds.
-//!
-//! The tree is built after the perspective divide, where the viewer looks
-//! straight down the z axis, so the walk asks only which way each node's
-//! plane faces, as Chromium's `components/viz/service/display/bsp_tree.cc`
-//! does. A piece is cut where the two distances already measured say, as in
-//! Chromium's `draw_polygon.cc`, so the denominator is never zero. Each
-//! piece keeps the half-planes that cut it from its plane, so that a
-//! renderer can clip the plane's records to it.
+//! tree built again each frame, as css-transforms-2 asks: planes that pass
+//! through each other are split where they meet, and coplanar planes draw
+//! in paint order. It works after the perspective divide, as Chromium's
+//! `components/viz/service/display/bsp_tree.cc` does.
 
 const Bsp = @This();
 

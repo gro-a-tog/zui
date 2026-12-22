@@ -1,11 +1,7 @@
-//! An element that draws a video, between a tape and the scene: its record
-//! for paint.
-//!
-//! The video fits the element's content box as `Tape.Image.fit` and
-//! `.position` say, cut to the box and its rounded corners. The record,
-//! `scene.Record.video`, names an entry of the scene's `videos` and holds
-//! nothing of the picture, so a new picture changes no record and runs no
-//! paint.
+//! An element that draws a video: its record for paint, fit to the content
+//! box as `Tape.Image.fit` and `.position` say. The record names an entry
+//! of the scene's `videos` and holds nothing of the picture, so a new
+//! picture changes no record and runs no paint.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

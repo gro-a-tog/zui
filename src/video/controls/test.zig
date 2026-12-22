@@ -1,9 +1,6 @@
 //! Tests of a video player's controls through the whole frame, as a person
-//! uses them: the pointer, the keys, a sheet, a tool that reads the window,
-//! and the window's clock while the video plays. The players play made-up
-//! pictures, so the tests run in a build with no FFmpeg, and under the
-//! harness's renderer, which asks for no picture, a playing video runs by
-//! the window's clock alone.
+//! uses them. The players play made-up pictures, so the tests run in a
+//! build with no FFmpeg, and a playing video runs by the window's clock.
 
 const std = @import("std");
 const Io = std.Io;

@@ -1,8 +1,7 @@
-//! A renderer that draws nothing and keeps the scene it was handed.
-//!
-//! It keeps a pointer and copies nothing, so that a frame on this backend
-//! costs what building the scene costs. The pointer is to the window's own
-//! scene, which lives as long as the window stays where it is.
+//! A renderer that draws nothing and keeps a pointer to the scene it was
+//! handed, so a frame on this backend costs what building the scene costs.
+//! The scene is the window's own, which lives as long as the window stays
+//! where it is.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

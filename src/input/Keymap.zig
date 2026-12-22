@@ -15,8 +15,7 @@
 //! Keystrokes and contexts are written as `input.keymap` writes them. An
 //! action is the name of one the window knows, or a list of its name and
 //! its data, which `std.json` reads into the action's type. `null` is
-//! `Action.none`. An error's place goes to the `std.json.Diagnostics` the
-//! caller hands over. The bindings live in an arena that `deinit` frees.
+//! `Action.none`.
 
 const Keymap = @This();
 

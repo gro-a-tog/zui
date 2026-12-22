@@ -1,13 +1,8 @@
 //! The elements that a view transition captures by name: each element
-//! whose `view-transition-name` the sheet sets to something other than
-//! `none` (css-view-transitions-1 §view-transition-name), with the classes
-//! its `view-transition-class` gives it.
-//!
-//! No element keeps its name. A transition asks for the names when it
-//! starts and when a body ran while it plays, and `collect` then reads them
-//! from the rules that match each element, taking each declaration by its
-//! rank as the cascade does. So a sheet that names nothing costs a window
-//! nothing, and one that names elements costs a frame nothing.
+//! whose `view-transition-name` the sheet sets to other than `none`
+//! (css-view-transitions-1 §view-transition-name), with its
+//! `view-transition-class`. No element keeps its name, so a sheet that
+//! names nothing costs a window nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

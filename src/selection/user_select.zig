@@ -1,12 +1,8 @@
 //! CSS's `user-select` (css-ui-4 §6.2): whether a person can select the
-//! text of an element.
-//!
-//! zui keeps no field for it, since only a selection reads it. A sheet's
-//! value goes with the element's custom properties, and a body's value, from
-//! `Ui.styleUserSelect`, into a table of the selection's own. The initial
-//! value, `auto`, takes what the parent uses, so a value reaches everything
-//! inside the innermost element that declares one, as the custom properties
-//! hand a value down.
+//! text of an element. zui keeps no field for it, since only a selection
+//! reads it: a sheet's value goes with the element's custom properties, and
+//! a body's, from `Ui.styleUserSelect`, into a table of the selection's own.
+//! The initial value, `auto`, takes what the parent uses.
 
 const std = @import("std");
 const Styles = @import("../css/cascade/Styles.zig");

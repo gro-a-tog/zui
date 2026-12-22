@@ -1,10 +1,8 @@
 //! A transform on its way from one 4x4 matrix to another, as
 //! css-transforms-2 "Interpolation of Matrices" says: each is decomposed
-//! into a translation, a scale, a skew, a perspective and a rotation, the
-//! parts move, the rotation along a great arc, and the result is recomposed.
-//! The pseudo code indexes a matrix by column and then row, and this reads
-//! it for `Mat4`, whose fields are rows. A matrix keeps no count of turns,
-//! so a turn from 0 to 360 degrees decomposes to no motion.
+//! into parts, the parts move, the rotation along a great arc, and the
+//! result is recomposed. A matrix keeps no count of turns, so a turn from
+//! 0 to 360 degrees decomposes to no motion.
 
 const std = @import("std");
 const Timestamp = std.Io.Timestamp;
@@ -110,7 +108,8 @@ pub const Decomposed = struct {
 
 /// The parts of `m`, or null when it cannot be taken apart: when its
 /// corner element is zero or its upper 3x3 has no inverse. CSS then falls
-/// back to a discrete animation.
+/// back to a discrete animation. The spec's pseudo code indexes a matrix by
+/// column and then row, and this reads it for `Mat4`, whose fields are rows.
 pub fn decompose(m: Mat4) ?Decomposed {
     if (m.r3.w == 0) return null;
     const unit = 1 / m.r3.w;

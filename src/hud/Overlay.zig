@@ -1,12 +1,7 @@
 //! The frame overlay of one window: a panel over its top right corner that
-//! shows what the window's last frames cost: each stage, the GPU, the bodies
-//! run, the elements laid out, the allocations, and the latency from an
-//! input to the screen.
-//!
-//! The panel is a view of a window core of its own, composed after the
-//! window's frame, so the stages it shows leave out its own work. It counts
-//! the window core's allocations through a `std.testing.FailingAllocator`
-//! that never fails, and allocates from the allocator under it.
+//! shows what the last frames cost, from each stage to the latency from an
+//! input to the screen. It is a view of a window core of its own, composed
+//! after the window's frame, so the stages it shows leave out its own work.
 
 const Overlay = @This();
 

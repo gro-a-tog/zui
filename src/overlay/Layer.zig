@@ -1,15 +1,8 @@
 //! The top layer of a window: the anchored elements its views declare, in
 //! the order they opened, which draw above every view and which the pointer
-//! reaches first.
-//!
-//! An element opens when a body first declares it anchored and closes when
-//! its view no longer declares it, so zui keeps no state of the app's. A
-//! press outside it, or the action `dismiss`, runs an event pass in which
-//! `Ui.wasDismissed` names it. On a platform with pop-up windows, one that
-//! does not fit or asks with `Ui.popOut` shows in a pop-up. A modal element
-//! covers the window and keeps the focus and the keys inside it. One whose
-//! anchor `is_fixed` stands against the window, as CSS 2.2 §10.3.7 and
-//! §10.6.4 place a `fixed` box.
+//! reaches first. An element opens when a body first declares it anchored
+//! and closes when its view no longer declares it, so zui keeps no state of
+//! the app's.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

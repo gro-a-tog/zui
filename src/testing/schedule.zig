@@ -1,13 +1,8 @@
 //! Runs what reaches a window between its frames in an order that a seed
-//! picks: the tasks of workers, the drains of the wakes they post, the
-//! timers that come due, and the frames the platform takes.
-//!
-//! On a machine the threads and the clock choose that order, so a test that
-//! runs many seeds meets the order a race needs, and a seed that failed runs
-//! the same order again. A task stands for a worker's work and runs on the
-//! test's thread. Timers keep their order among themselves. `checkSeeds`
-//! prints the seed and the steps of the first failure, and `ZUI_SEED` names
-//! one seed to run alone.
+//! picks: workers' tasks, the drains of their wakes, timers and frames. A
+//! test that runs many seeds meets the order a race needs, and a failed
+//! seed runs the same order again. `checkSeeds` prints the seed and steps
+//! of the first failure, and `ZUI_SEED` names one seed to run alone.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

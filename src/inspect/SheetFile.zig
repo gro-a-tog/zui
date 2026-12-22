@@ -1,11 +1,7 @@
 //! A sheet that a window reads at run time from a file, and reads again
-//! when the file changes, so that a person who edits the sheet sees the
-//! window restyle with no body run.
-//!
-//! `poll` reads the file again only when its size, inode or time of change
-//! differ, as `std.Build.Cache.File.Stat` fingerprints a file. A text with
-//! errors still restyles the window with what CSS keeps of it, since an
-//! editor's file is often read half written.
+//! when the file changes, so a person who edits it sees the window restyle
+//! with no body run. A text with errors still restyles the window with what
+//! CSS keeps of it, since an editor's file is often read half written.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

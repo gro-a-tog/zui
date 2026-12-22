@@ -1,12 +1,8 @@
-//! An inspector over one window, drawn by zui over the window's own scene
-//! and in a window of the panel's own.
-//!
-//! F12 turns picking on and off. While it is on, the element under the
-//! pointer is marked, a press selects it, and `Panel` shows it in a second
-//! window. Shift+F12 turns the outlines of gpui's debug mode on and off. A
-//! pick reads the last layout and takes the pointer's events from the
-//! window, so it runs no body of the app. The session owns what it
-//! allocates, and a steady inspected frame allocates nothing.
+//! An inspector over one window, drawn over the window's own scene and in
+//! a window of the panel's own. F12 turns picking on and off, a press
+//! selects the element under the pointer, and Shift+F12 turns gpui's debug
+//! outlines on and off. A pick runs no body of the app, and a steady
+//! inspected frame allocates nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

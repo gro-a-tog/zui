@@ -1,9 +1,6 @@
-//! A value on its way from one place to another.
-//!
-//! A transition is a plain value: where it started, where it is going, when
-//! it started, and how it moves. `at` gives the value for any time, in any
-//! order, with nothing stepped and nothing remembered between calls. It
-//! reads no clock: the caller passes the time.
+//! A value on its way from one place to another, as a plain value: where
+//! it started, where it is going, when it started, and how it moves. `at`
+//! gives the value for any time, in any order, and reads no clock.
 
 const std = @import("std");
 const Duration = std.Io.Duration;

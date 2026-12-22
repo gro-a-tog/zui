@@ -1,13 +1,7 @@
 //! Five 3D rendering contexts, each sorted and checked against a depth
-//! buffer as a test: a cube of six panels, a carousel of 50 cards, a wall of
-//! 1,000 tiles that each turn on their own, the same wall with tiles wide
-//! enough to pass through their neighbors, and the wall turning flat as one.
-//!
-//! At sixteen times of a scene's turn, `check` finds for every pixel the
-//! nearest plane under its center and the plane the sort draws there last,
-//! and counts it wrong when the last lies behind the nearest by more than
-//! half a pixel of depth. Each scene is laid out as CSS would, with
-//! `perspective: 1000px` centered in a 1280 by 800 viewport.
+//! buffer as a test: a cube of six panels, a carousel of 50 cards, a wall
+//! of 1,000 tiles that each turn on their own, the same wall with tiles
+//! wide enough to pass through their neighbors, and the wall turning flat.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

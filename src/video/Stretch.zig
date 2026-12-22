@@ -1,19 +1,8 @@
-//! The time stretch of a video's sound: what a file's decoding task runs
-//! its resampled sound through when the player plays faster or slower than
-//! the file says, so that the sound lasts as long as the pictures do and
-//! keeps its pitch.
-//!
-//! A stretch is FFmpeg's filter `atempo`, through `Tempo` of the Zig
-//! bindings, which only a build with `-Dvideo` has. One filter plays from
-//! half the file's rate to twice it, so a rate outside takes two in a row,
-//! each at the square root of the rate, for a quarter to four times.
-//!
-//! A moment that comes out stands for the rate's worth of the file, so
-//! `place` is counted from what came out, not from what was written last:
-//! a filter holds up to 80 ms of its input back, and two in a row up to
-//! 240 ms. The first and the last samples out are the first and the last
-//! written, so a new stretch for each rate and each seek joins with no step
-//! in the wave.
+//! The time stretch of a video's sound, FFmpeg's `atempo` filter, so the
+//! sound lasts as long as the pictures do and keeps its pitch. One filter
+//! plays from half the rate to twice it, so a rate outside takes two in a
+//! row. `place` is counted from what came out, since a filter holds up to
+//! 80 ms of its input back, and two in a row up to 240 ms.
 
 const std = @import("std");
 const Io = std.Io;

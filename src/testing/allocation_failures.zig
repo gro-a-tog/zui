@@ -1,12 +1,8 @@
-//! A check that every allocation of a frame can fail: the frame fails with
-//! `error.OutOfMemory`, the window draws the next frames as if the failure
-//! had never been, and closing it leaks nothing (`docs/design.md`,
-//! "Errors").
-//!
-//! As `checkAllAllocationFailures` of std/testing.zig does, a test function
-//! runs once to count the allocations and then once for each, failing it.
-//! Unlike std, this fails only the allocations of the frame the function
-//! hands to `Run.frame`, so the function can open its window first.
+//! A check that every allocation of a frame can fail, as `docs/design.md`
+//! "Errors" asks: the frame fails with `error.OutOfMemory`, the window draws
+//! the next frames as if it had not, and closing it leaks nothing. Unlike
+//! std's `checkAllAllocationFailures`, it fails only the allocations of the
+//! frame the function hands to `Run.frame`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -4,13 +4,9 @@
 //! that key, or does not. `!`, `&&` and `||` combine, and parentheses
 //! group. `a b` holds where `b` holds inside an element where `a` holds, and
 //! `a > b` where `b` holds on a child of one. The combinators bind loosest,
-//! then `||`, then `&&`, then `!`.
-//!
-//! A predicate holds at a level of the path: 0 is the window and `n` the
-//! `n`th context from the window in, and the deepest level wins. `!a` holds
-//! at the deepest level when `a` holds at none, and, unlike gpui's, at the
-//! window on a path with no context, so `!menu` works there. A parsed
-//! predicate is a flat list of operations, each after its operands.
+//! then `||`, then `&&`, then `!`. The deepest level of the path where a
+//! predicate holds wins, and unlike gpui's, `!a` holds at the window on a
+//! path with no context.
 
 const std = @import("std");
 const Tape = @import("../Tape.zig");

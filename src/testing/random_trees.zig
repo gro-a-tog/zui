@@ -1,14 +1,8 @@
 //! Random trees of views, their styles, a sheet and edits, which a window
 //! applies frame by frame and a fresh window builds in one frame: what the
-//! two show must be the same.
-//!
-//! Every cache a window keeps between frames must catch every edit, so
-//! after each edit `check` compares the window with a fresh one: the views
-//! by key, each element's place, key, text and rectangle, and every record
-//! drawn. An edit reaches the window as a render from the root or as a wake
-//! of the view that declares the node. On a difference, `shrink` reduces the
-//! case as delta debugging does, and `Case.format` prints it as Zig for
-//! `checkCase`.
+//! two show must be the same, or a cache missed an edit. On a difference,
+//! `shrink` reduces the case as delta debugging does, and `Case.format`
+//! prints it as Zig for `checkCase`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

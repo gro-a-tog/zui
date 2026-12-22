@@ -1,12 +1,8 @@
-//! The groups of inherited values a window has met, each kept once, and the
-//! memo that finds the group an element hands down.
-//!
-//! A group is one value of every inherited property zui maps, named by its
-//! index, so two elements hand down the same values when they hand down the
-//! same index. Index 0 is zui's defaults. The memo keys a parent's group and
-//! an element's declarations, so a body declared again finds each group with
-//! one lookup. A lookup asks before it puts, since std's `getOrPut` grows a
-//! full table even for a key it holds.
+//! The groups of inherited values a window has met, each kept once, and
+//! the memo that finds the group an element hands down. A group is one
+//! value of every inherited property, named by its index, and index 0 is
+//! zui's defaults. The memo keys a parent's group and an element's
+//! declarations, so a body declared again finds each group in one lookup.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -159,7 +155,8 @@ pub fn get(groups: *const Groups, group: Group) Value {
     return groups.values.keys()[@backingInt(group) - 1].value();
 }
 
-/// The group of `value`, which it keeps when it is new.
+/// The group of `value`, which it keeps when it is new. It asks before it
+/// puts, since `getOrPut` grows a full table even for a key it holds.
 pub fn intern(groups: *Groups, gpa: Allocator, value: Value) Allocator.Error!Group {
     const key: Key = .of(value);
     if (std.meta.eql(key, Key.of(.{}))) return .defaults;

@@ -1,11 +1,8 @@
 //! A watch on a main loop that hangs: a task that reports, once, when the
-//! loop has been busy past a limit, with the zones of `zui.trace` that the
-//! loop's thread is inside and its last mark. Debug builds have it, and
-//! others with `-Dhang-monitor`. A build without it has an empty `Watch`.
-//!
-//! The loop calls `busy` when it wakes and when it finishes a frame, and
-//! `idle` before it waits. Since `zui.trace` calls take no context, each
-//! thread keeps its zones in a threadlocal stack.
+//! loop has been busy past a limit, with the `zui.trace` zones its thread
+//! is inside and its last mark. Debug builds have it, and others with
+//! `-Dhang-monitor`. The loop calls `busy` when it wakes and finishes a
+//! frame, and `idle` before it waits.
 
 const std = @import("std");
 const builtin = @import("builtin");

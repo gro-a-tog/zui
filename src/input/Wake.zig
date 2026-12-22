@@ -1,10 +1,7 @@
-//! A window's inbox for wakes from other threads.
-//!
-//! A worker posts an `Invalidator`, which puts a token in the queue and
-//! wakes the window's platform loop, and the window's thread drains the
-//! queue. Unlike `TypeErasedQueue` of std/Io.zig, which blocks a producer
-//! when full, a post never waits: a full queue forgets its tokens and
-//! remembers that everything must wake.
+//! A window's inbox for wakes from other threads. A worker posts a token
+//! and wakes the platform loop, and the window's thread drains the queue.
+//! Unlike `TypeErasedQueue` of std/Io.zig, a post never waits: a full
+//! queue forgets its tokens and remembers that everything must wake.
 
 const std = @import("std");
 const Io = std.Io;

@@ -1,9 +1,6 @@
-//! Extended grapheme clusters, by Unicode Standard Annex #29.
-//!
-//! A caret stands only on a boundary between two clusters, and the functions
-//! here find those boundaries. The rules and the properties from uucode are
-//! those of Unicode `unicode_version`. Offsets count bytes, and the text need
-//! not be well-formed UTF-8 (see `utf8.zig`).
+//! Extended grapheme clusters, by Unicode Standard Annex #29 of Unicode
+//! `unicode_version`, whose boundaries are where a caret may stand.
+//! Offsets count bytes, and the text need not be well-formed UTF-8.
 
 const std = @import("std");
 const uucode = @import("uucode");

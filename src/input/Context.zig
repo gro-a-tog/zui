@@ -1,10 +1,6 @@
-//! A key context: the names and the values an element sets for the bindings
-//! of a keymap, as gpui's `KeyContext` holds them. `editor mode=full` sets
-//! the name `editor` and the value `full` for the key `mode`.
-//!
-//! A context of one name is that name's id, `Tape.Id.named`, so it needs
-//! nothing kept. One of more is the hash of what it sets, and the window
-//! keeps it by that id until it closes.
+//! A key context: the names and values an element sets for the bindings of
+//! a keymap, as gpui's `KeyContext` holds them. `editor mode=full` sets the
+//! name `editor` and the value `full` for the key `mode`.
 
 const Context = @This();
 

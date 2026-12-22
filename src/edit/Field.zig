@@ -1,11 +1,8 @@
-//! The state of one text field: where the caret stands, what is selected, and
-//! what an input method is composing.
-//!
-//! The text belongs to the app, and a field keeps no pointer to it. Offsets
-//! count bytes and stand on grapheme cluster boundaries. The app may change
-//! the text between two commands, so every command first brings the offsets
-//! inside the text and onto boundaries. A line ends at a line terminator, not
-//! where a row wraps: a field that wraps finds the offset and calls `moveTo`.
+//! The state of one text field: where the caret stands, what is selected,
+//! and what an input method is composing. The text belongs to the app, and
+//! offsets count bytes on grapheme cluster boundaries. Every command first
+//! brings the offsets inside the text and onto boundaries, since the app
+//! may change the text between two commands.
 
 const Field = @This();
 

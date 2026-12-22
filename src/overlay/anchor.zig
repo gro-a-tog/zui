@@ -1,13 +1,8 @@
-//! Where an anchored element goes beside its anchor, from
-//! css-anchor-position-1.
-//!
-//! The element stands on one side of its anchor, a gap away, lined up with
-//! it along that side. When it would leave the bounds, it tries the options
-//! of `position-try-fallbacks: flip-block, flip-inline, flip-block
-//! flip-inline` in order (section 5.1), and keeps the position it asked for
-//! when none fits (section 5.3). The side's axis is the block axis. Insets
-//! and margins act as `position-area` has them (section 3.1), and a flip
-//! mirrors them (section 5.1.1).
+//! Where an anchored element goes beside its anchor, by
+//! css-anchor-position-1: on one side of it, a gap away, lined up along
+//! that side. When it would leave the bounds it tries `flip-block`,
+//! `flip-inline` and both, in order (section 5.1), and keeps the position
+//! it asked for when none fits (section 5.3).
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");

@@ -1,12 +1,7 @@
 //! Why each view's body last ran, which a window keeps in a debug build
-//! and, in any build, while an inspector looks at it.
-//!
-//! A debug build's window notes each invalidation as it marks the view, as
-//! gpui keeps its inspector in a build with debug assertions. Other builds
-//! pay nothing: an inspector calls `observe` around each event, wake and
-//! timer it hands the window. After a frame's bodies, `scan` finds the views
-//! whose count of runs moved and takes their causes from the marks, the
-//! props and the groups their slots hand them.
+//! and, in any build, while an inspector looks at it. Other builds pay
+//! nothing: an inspector calls `observe` around each event, wake and timer
+//! it hands the window.
 
 const std = @import("std");
 const builtin = @import("builtin");

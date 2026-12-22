@@ -1,13 +1,7 @@
 //! The pop-up windows of one window: an anchored element that the window's
 //! `Layer` made a pop-up shows in a surface of its own, which the platform
-//! opens with `openPopup` and places past the window's edges where it must.
-//!
-//! A pop-up draws its element's run of the window's scene with its own
-//! lists of placements, items and uploads, and no copy of the segments.
-//! Atlas texels reach a renderer only in the frame that adds them, so the
-//! first pop-up starts the window's atlas over, and each pop-up then takes
-//! a copy of each frame's uploads. Each pop-up stays at one address, since
-//! a renderer may keep a pointer to the scene it drew.
+//! opens with `openPopup`. Each pop-up stays at one address, since a
+//! renderer may keep a pointer to the scene it drew.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -1,10 +1,7 @@
 //! gpui's debug mode for zui: every element of a window outlined after the
 //! frame, colored by how it lays out what it holds, and the element a
-//! person points at or picked filled over.
-//!
-//! The outlines are records that `Session` draws over the window's scene,
-//! each cut as its element is by the window and the clips around it.
-//! Nothing here runs while no inspector looks.
+//! person points at or picked filled over. Nothing here runs while no
+//! inspector looks.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

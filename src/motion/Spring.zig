@@ -1,13 +1,8 @@
-//! A damped spring: a mass pulled toward rest by a force that grows with its
-//! distance, and slowed by a force that grows with its speed.
-//!
-//! The motion has a closed form, so the state at any time comes from the
-//! start in one evaluation and nothing steps from frame to frame. A frame
-//! that arrives late lands where the spring is by then.
-//!
-//! A displacement is how far the value is from where it comes to rest. The
-//! functions that take one accept an `f32` or a vector of `f32`, as
-//! `std.math.lerp` does, and a vector moves as one spring in each component.
+//! A damped spring: a mass pulled toward rest by a force that grows with
+//! its distance, and slowed by a force that grows with its speed. The
+//! motion has a closed form, so a late frame lands where the spring is by
+//! then. A displacement is an `f32` or a vector of `f32`, as `std.math.lerp`
+//! takes, and a vector moves as one spring in each component.
 
 const std = @import("std");
 const assert = std.lang.assert;

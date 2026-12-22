@@ -1,33 +1,8 @@
 //! One video that plays: its source, the pictures decoded ahead of the
-//! clock, the picture it shows, and where it is in its file.
-//!
-//! A task that `std.Io` runs apart from the window's loop takes pictures
-//! from the source into a short queue, each with its time in the file, and
-//! sleeps while the queue is full. At a frame the window's loop takes the
-//! pictures whose time has come on the player's clock, shows the last and
-//! drops the others. So a player that is paused, or that shows nowhere,
-//! fills its queue once and then decodes nothing and wakes nothing.
-//!
-//! The app commands the player from the window's thread, and a command
-//! takes effect at the window's next frame, which is why none takes a
-//! time. Nothing of a playing video runs a body: `Table.step` moves it.
-//! The end alone runs the view's body, once, with `Ui.wasWoken` true.
-//!
-//! A slot's bytes are allocated the first time it holds a picture and
-//! kept, so a video that plays allocates nothing once each slot was used.
-//! The allocator must be threadsafe, since the decoding task allocates
-//! them.
-//!
-//! The sound of a file opened with `File.Options.sound` goes into the
-//! player's `Sound`, and the clock follows what the output says it heard,
-//! so the pictures follow the sound. At another rate the decoding task
-//! stretches the sound to keep its pitch. Sound decoded before a change of
-//! rate plays out as it is, so the clock takes the new rate when the
-//! stretched sound reaches the speaker.
-//!
-//! The queue follows std/Io.zig's `Queue`: a ring behind an `Io.Mutex`,
-//! with an `Io.Condition` for the side that waits. The task is an
-//! `Io.Future` that `destroy` cancels.
+//! clock, the picture it shows, and where it is in its file. A task apart
+//! from the window's loop decodes into a short queue, and each frame shows
+//! the picture whose time has come with no body run. The app commands it
+//! from the window's thread, and the allocator must be threadsafe.
 
 const std = @import("std");
 const builtin = @import("builtin");

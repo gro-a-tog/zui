@@ -1,16 +1,8 @@
 //! The spacing and the case of the texts inside an element, which they
-//! inherit: CSS's `letter-spacing` and `word-spacing` (css-text-3 §8.2 and
-//! §8.1), `text-indent` (§9.1), `tab-size` (§4.2) and `text-transform`
-//! (§2.1), and with them the variant of their font, `text.Variant`, which
-//! few texts set either, and the edges that `text-box-trim` and
-//! `text-box-edge` cut their block's first and last lines to (css-inline-3
-//! §5).
-//!
-//! An element declares them with `Ui.styleText`, through a pointer in
-//! `style.Inherited`, or a sheet's rules do, and the texts inside take
-//! them as they take the font. Few elements set any of them, so a text
-//! holds them as an `Id`, two bytes that name a value of the window's
-//! `Table`, where 0 is `TextSpacing.none`.
+//! inherit: `letter-spacing`, `word-spacing`, `text-indent`, `tab-size`,
+//! `text-transform`, the font's `text.Variant` and the `text-box` edges.
+//! Few elements set any, so a text holds them as an `Id`, two bytes that
+//! name a value of the window's `Table`, where 0 is `TextSpacing.none`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

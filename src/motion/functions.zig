@@ -1,13 +1,8 @@
 //! A transform on its way from one list of transform functions to another
 //! whose functions pair up with it, interpolated function by function as
 //! css-transforms-1 §interpolation-of-transform-functions says, so that an
-//! angle keeps its turns: 0 to 360 degrees turns once.
-//!
-//! The functions are a translation, turns about x, y and z, and a scale, in
-//! the order `style.Transforms` holds them. A list that leaves one out holds
-//! it at its identity value. `Between` has no time in it, for a CSS
-//! transition to move along by its timing function. `Transition` moves the
-//! functions in time and keeps each one's speed when it retargets.
+//! angle keeps its turns: 0 to 360 degrees turns once. A list that leaves
+//! a function out holds it at its identity value.
 
 const std = @import("std");
 const Timestamp = std.Io.Timestamp;
