@@ -764,3 +764,34 @@ test "the backdrop of a mounted view's modal follows the window when it is resiz
     try testing.expectEqual(geometry.Rect{ .w = 400, .h = 320 }, try scrimRect(driver));
     try testing.expectEqual(geometry.Rect{ .x = 100, .y = 80, .w = 200, .h = 160 }, (try driver.find(.{ .id = .named("dialog") })).rect);
 }
+
+/// A dialog of two pages: the first holds the button `next`, which shows the
+/// second, and the second holds nothing that takes the focus.
+const Pages = struct {
+    is_second: bool = false,
+
+    pub const Props = struct { cancels: *u32 };
+
+    pub fn render(pages: *Pages, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const dialog = ui.openModal(.{ .id = .named("dialog"), .width = .{ .fixed = 200 }, .padding = .all(8), .background = white }, .{});
+        defer ui.close(dialog.node);
+        if (dialog.was_cancelled) props.cancels.* += 1;
+        if (!pages.is_second and ui.wasClicked(button(ui, .named("next"), "Next"))) pages.is_second = true;
+    }
+};
+
+test "a dialog takes the focus when the element inside it that had it goes, so that Escape still reaches it" {
+    var cancels: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Pages, .{ .cancels = &cancels }, window_options);
+    try testing.expect(try driver.isFocused(.{ .id = .named("next") }));
+    try driver.key("escape");
+    try testing.expectEqual(1, cancels);
+    try driver.click(.{ .id = .named("next") });
+    try driver.key("escape");
+    try testing.expectEqual(2, cancels);
+    try testing.expect(try driver.isFocused(.{ .id = .named("dialog") }));
+}

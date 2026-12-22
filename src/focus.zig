@@ -351,16 +351,16 @@ const Walk = struct {
     }
 };
 
-/// What a frame does once it has painted: forgets a focused element that
-/// is no longer declared or no longer takes the focus, and gives the
-/// focused one its look again, since paint left every element at rest. The
-/// bodies that asked to hear of the move hear of it before the next frame
-/// renders.
+/// What a frame does once it has painted: moves the focus of an element that
+/// went or no longer takes it to the open modal dialog, or to nothing, and
+/// gives the focused element its look again, since paint left every element
+/// at rest. The bodies that asked to hear of the move hear of it before the
+/// next frame renders.
 pub fn afterPaint(core: *Core) void {
     defer TextInput.afterPaint(core);
     const ref = core.focused orelse return;
     const at = Pointer.locate(core, ref);
-    if (at == null or !targetAt(core, at.?).flags.focusable or isHiddenAt(core, at.?)) return set(core, null);
+    if (at == null or !targetAt(core, at.?).flags.focusable or isHiddenAt(core, at.?)) return set(core, Layer.heirOf(core));
     looks.refresh(core, ref);
 }
 
