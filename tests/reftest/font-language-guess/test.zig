@@ -1,8 +1,6 @@
-//! Texts with no language, whose Han takes the forms the script around it
-//! says: kana Japanese, Hangul Korean, and with nothing to go on Japanese,
-//! the first region of the fixed order. It expects a process's locale that
-//! asks for no forms of Han, as `en_US.UTF-8` does, since that comes before
-//! the script.
+//! Texts with no language, whose Han takes the forms its script says: kana
+//! Japanese, Hangul Korean, and otherwise Japanese. It expects a locale that
+//! asks for no forms of Han, as `en_US.UTF-8` does, since that comes first.
 
 const zui = @import("zui");
 

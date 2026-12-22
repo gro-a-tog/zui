@@ -1,9 +1,6 @@
 //! `direction` and `unicode-bidi` from a sheet read at run time, which the
-//! body never declares: a paragraph reads right to left and starts each
-//! line at the right, an inline box isolates its Hebrew from the number
-//! after it, the same box with no isolate lets the number join the Hebrew
-//! run, and `plaintext` gives a paragraph the direction of its first strong
-//! character.
+//! body never declares: a paragraph that reads right to left, an inline box
+//! with and without isolate, and `plaintext`.
 
 const zui = @import("zui");
 

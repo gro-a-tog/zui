@@ -1,7 +1,5 @@
 //! Every value of `vertical-align` (CSS 2.2 section 10.8.1) from a sheet
-//! read at run time: `sub`, `super`, `text-top`, `text-bottom`, lengths of
-//! either sign, and percentages of the line height, on inline boxes of a
-//! smaller font and on atomic inlines beside text.
+//! read at run time, on inline boxes of a smaller font and atomic inlines.
 
 const zui = @import("zui");
 

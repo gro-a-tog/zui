@@ -1,9 +1,6 @@
-//! Flex items on a baseline, css-align-3 §9 and css-flexbox-1 §8.3: texts
-//! of different sizes and numbers of lines stand on their first baselines
-//! in one row and on their last baselines in another, and a box takes the
-//! baseline of the text inside it, below its padding or its margin. Each
-//! item has a width of its own, so that every text starts on a whole pixel,
-//! where WebKit would start one at the fraction where its neighbour ends.
+//! Flex items on their first and last baselines (css-align-3 §9,
+//! css-flexbox-1 §8.3). Each item has a width of its own so that every text
+//! starts on a whole pixel, where WebKit would start one at a fraction.
 
 const zui = @import("zui");
 

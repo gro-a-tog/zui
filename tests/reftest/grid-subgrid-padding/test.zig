@@ -1,7 +1,4 @@
 //! A subgrid with padding, whose items size the parent's columns with it.
-//!
-//! Written by `.audit/probes/layout-grid/webkit.zig`, from the case
-//! `subgrid-padding` that it also checks the grid module against WebKitGTK with.
 
 const zui = @import("zui");
 const grid = zui.grid;

@@ -1,8 +1,5 @@
 //! The list of CSS 2.2 section 8.1's example of margins, padding and
-//! borders, with each item's line of text drawn as a box 16 high: the
-//! list's margin of 12 and padding of 3, the items' margins of 12, which
-//! collapse between them, and their padding of 12 on every side but the
-//! right. The second item has the example's border, solid.
+//! borders, with each item's line of text drawn as a box 16 high.
 
 const zui = @import("zui");
 

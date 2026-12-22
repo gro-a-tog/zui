@@ -1,10 +1,6 @@
-//! Grid items on a baseline, css-grid-2 §11 and css-align-3 §9.3: in each
-//! row, the items that align by their first baselines line up, a box
-//! taking the baseline of the text inside it below its padding or its
-//! margin, and the row is as tall as the shims make it, while an item that
-//! aligns to the start keeps the row's top. In a row of a fixed height, the
-//! items line up their last baselines at its end. The columns have widths
-//! of their own, so that every text starts on a whole pixel.
+//! Grid items on their first and last baselines (css-grid-2 §11,
+//! css-align-3 §9.3), beside an item aligned to the start. The columns have
+//! widths of their own so that every text starts on a whole pixel.
 
 const zui = @import("zui");
 const grid = zui.grid;

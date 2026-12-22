@@ -1,7 +1,6 @@
-//! The second round of the grid sizing algorithm, css-grid-2 §12.1 steps 3
-//! and 4: an item whose height is a percent of its row and whose width
-//! follows from it by an aspect ratio has no width until the rows are
-//! sized, so the columns are sized again once its row gives it a height.
+//! The second round of grid sizing (css-grid-2 §12.1 steps 3 and 4): an
+//! item whose width follows from its row's height by an aspect ratio makes
+//! the columns size again once the rows are sized.
 
 const zui = @import("zui");
 const grid = zui.grid;

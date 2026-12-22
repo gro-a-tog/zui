@@ -1,7 +1,6 @@
-//! A list of rows of different heights at its top: rows of 20, 30 and 10 in
-//! turn fill the list from its padding down and run past its bottom, cut by
-//! its edge. The list first guesses each row at 50, declares too few, and
-//! declares the rest once paint has measured them, within the same frame.
+//! A list of rows of different heights fills from its top and runs past its
+//! bottom. It guesses each row at 50, declares too few, and declares the
+//! rest once paint has measured them, within the same frame.
 
 const zui = @import("zui");
 

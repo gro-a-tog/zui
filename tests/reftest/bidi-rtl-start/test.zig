@@ -1,7 +1,6 @@
-//! `direction: rtl` with `text-align: start`: each line of a paragraph
-//! that reads right to left starts at the right of its width, the period at
-//! the end of its text goes to its left end, a sentence in English wraps
-//! and keeps each line at the right, and `end` puts a line at the left.
+//! `direction: rtl` with `text-align: start` and `end`: each line of a
+//! paragraph that reads right to left starts at the right, and its final
+//! period goes to its left end.
 
 const zui = @import("zui");
 

@@ -1,7 +1,6 @@
-//! A grid track's `calc()` of a length and a percentage, from a sheet read
-//! at run time: in fixed tracks, at the low end of `minmax()`, as the limit
-//! of `fit-content()`, and in rows, each resolved against the grid
-//! container's content box as css-grid-2 §7.2.1 says.
+//! A grid track's `calc()` of a length and a percentage in fixed tracks,
+//! `minmax()`, `fit-content()` and rows, resolved against the content box
+//! (css-grid-2 §7.2.1).
 
 const zui = @import("zui");
 

@@ -1,11 +1,5 @@
-//! What a box with an aspect ratio adds to the content of its container
-//! (css-sizing-4 §5.1, css-flexbox-1 §4.5 and §9.8). A container of
-//! `min-content` width is as wide as the box whose ratio makes its width of
-//! its height. A height of content is the height the ratio gives. An item
-//! of a set width and height shrinks no further than its ratio makes of its
-//! height, so it leaves a row of no width. A row that fits its content is
-//! as wide as the item whose ratio makes its width of the height it
-//! stretches to, with the item's margins.
+//! What a box with an aspect ratio adds to the content size of its
+//! container (css-sizing-4 §5.1, css-flexbox-1 §4.5 and §9.8).
 
 const zui = @import("zui");
 

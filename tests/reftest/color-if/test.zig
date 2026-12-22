@@ -1,9 +1,6 @@
-//! `if()` of css-values-5 in a sheet read at run time: a `style()` test
-//! reads the element's own `--density`, which the second row changes, a
-//! `media()` test the window, which is wider than 300 pixels at one size
-//! and narrower at the other, and a `supports()` test what zui reads. A
-//! custom property holds an `if()` too, and an `if()` with no branch that
-//! holds leaves its property unset, which drops the background.
+//! `if()` of css-values-5 in a sheet read at run time, with `style()`,
+//! `media()` and `supports()` tests, in a custom property, and with no
+//! branch that holds, which leaves its property unset.
 
 const zui = @import("zui");
 
@@ -18,9 +15,8 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
 
 const cells = [_][]const u8{ "box", "label", "custom", "none" };
 
-/// The classes of each row and of each cell in it, made once, so that the
-/// page declares its elements in loops that run rather than ones the
-/// compiler unrolls.
+/// Made once, so that the page declares its elements in loops that run
+/// rather than ones the compiler unrolls.
 const row_classes = [_][]const zui.Tape.Class{
     classes(&.{"row"}),
     classes(&.{ "row", "roomy" }),

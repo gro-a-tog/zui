@@ -1,8 +1,6 @@
-//! Four bars whose transitions are written straight inside an `@media`
-//! rule nested in their rules, which a click widens, held 250 milliseconds
-//! in: two whose conditions hold, one 500 milliseconds in by a negative
-//! delay, one whose condition does not hold and which jumps, and one whose
-//! duration alone comes from the nested rule.
+//! Bars whose transitions are written inside an `@media` rule nested in
+//! their rules, held 250 milliseconds after a click, with conditions that
+//! hold and one that does not.
 
 const zui = @import("zui");
 
@@ -15,8 +13,7 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     };
 }
 
-/// Whether a click turned the page on, as the page's `onclick` toggles its
-/// class.
+/// Whether a click turned the page on, as its `onclick` toggles its class.
 var is_on = false;
 
 pub fn declare(ui: *zui.Ui) void {

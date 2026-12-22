@@ -1,10 +1,6 @@
-//! Background layers that blend with the layers and the color under them,
-//! as compositing-1 §background-blend-mode blends them, inside the element
-//! alone: multiply, screen and difference over a color, two layers of
-//! different modes, overlay inside rounded corners, a layer that
-//! multiplies with the one under it and no color, and a layer that
-//! multiplies on a gray page and so draws as it is, since the layers blend
-//! as an isolated group.
+//! Background layers that blend with the layers and the color under them
+//! (compositing-1 §background-blend-mode), inside the element alone, since
+//! its layers blend as an isolated group.
 
 const zui = @import("zui");
 

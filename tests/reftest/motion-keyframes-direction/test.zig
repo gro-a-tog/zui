@@ -1,8 +1,5 @@
 //! Bars that one animation of their width holds at sampled times in each
-//! direction, iteration count and fill mode: forwards and backwards a
-//! quarter in, alternate and alternate-reverse in their second iteration, a
-//! fill of backwards and of none in the delay, and two and a half
-//! alternating iterations held where they end.
+//! direction, iteration count and fill mode.
 
 const zui = @import("zui");
 

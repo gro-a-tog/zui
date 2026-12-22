@@ -1,9 +1,7 @@
-//! `hyphens: auto` breaks a word at the end of a row where the patterns of
-//! its language allow and shows a hyphen there, in a paragraph and in a
-//! text that is none, and `manual` breaks none without a soft hyphen
-//! (css-text-4 §6.1). The reference holds a soft hyphen at each place the
-//! patterns of American English give, and this text holds none where the
-//! build holds those patterns.
+//! `hyphens: auto` breaks a word where its language's patterns allow, in a
+//! paragraph and in a text that is none, and `manual` breaks none without a
+//! soft hyphen (css-text-4 §6.1). The reference holds a soft hyphen at each
+//! place the patterns of American English give.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -33,12 +31,9 @@ fn line(ui: *zui.Ui, comptime class: []const zui.Tape.Class, words: []const u8) 
     ui.write(words, .{});
 }
 
-/// The text of a paragraph in the language `tag`. `marked` holds a soft
-/// hyphen at each place the patterns of `tag` give, as the reference
-/// does. A build that holds those patterns gets the text without them,
-/// and its patterns find the places. A build that lacks them, such as one
-/// with `-Dhyphenation=`, gets the text as the reference has it, whose
-/// words break only at their soft hyphens, and draws the same page.
+/// The text of a paragraph in the language `tag`. A build that holds the
+/// patterns of `tag` gets `marked` without its soft hyphens, and one that
+/// lacks them, such as one with `-Dhyphenation=`, gets `marked` as it is.
 fn textFor(comptime tag: []const u8, comptime marked: []const u8) []const u8 {
     const whole = comptime text: {
         var out: []const u8 = "";

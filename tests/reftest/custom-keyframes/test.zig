@@ -1,8 +1,6 @@
-//! Four tiles whose registered custom properties, a `<length>` and a
-//! `<color>`, the keyframes of a paused animation hold 100, 350, 600 and 850
-//! milliseconds into a second, the end of the length read with `var()`, and
-//! two tiles whose unregistered property the keyframes flip half way, held
-//! 350 and 600 milliseconds in.
+//! Registered custom properties held at four times by the keyframes of a
+//! paused animation, and an unregistered one that the keyframes flip half
+//! way.
 
 const zui = @import("zui");
 

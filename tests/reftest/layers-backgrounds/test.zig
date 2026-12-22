@@ -1,7 +1,6 @@
-//! Background layers from a sheet read at run time: a gradient clipped to
-//! the text of a heading and to the texts of two children, a color
-//! clipped to the text, and layers placed by three and four values and by
-//! the longhands of `background-position`.
+//! Background layers from a sheet read at run time: gradients and colors
+//! clipped to text, and layers placed by `background-position` and its
+//! longhands.
 
 const zui = @import("zui");
 

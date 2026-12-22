@@ -1,7 +1,5 @@
-//! The weights the `font` shorthand asks for, from a sheet read at run
-//! time, against a family of three faces fixed at 300, 400 and 700: a
-//! weight takes a face by the searches of css-fonts-4 §5.2, which turn at
-//! 400 and at 500, so that 399 takes the light face, 400 to 500 the
+//! Weights against a family of faces at 300, 400 and 700, which
+//! css-fonts-4 §5.2 picks so that 399 takes the light face, 400 to 500 the
 //! regular one and 501 the bold one.
 
 const zui = @import("zui");

@@ -1,7 +1,6 @@
 //! The `font` shorthand of css-fonts-4 §2.7 from a sheet read at run time:
-//! each part alone and together, a size and a line height that need the
-//! parent's font or the line's own, `larger` and `bolder`, the longhands
-//! it resets, and a longhand after it.
+//! each part, relative sizes and weights, the longhands it resets, and a
+//! longhand after it.
 
 const zui = @import("zui");
 

@@ -1,8 +1,6 @@
-//! Floats whose width is `auto` shrink to fit, as CSS 2.2 section 10.3.5
-//! sizes them: a float that holds a word is as wide as the word and its
-//! padding, a fraction of a pixel included, and the lines beside it start at
-//! its margin edge; a float whose text is wider than its maximum takes the
-//! maximum, and its text wraps inside it.
+//! Floats whose width is `auto` shrink to fit (CSS 2.2 section 10.3.5),
+//! fractions of a pixel included, up to their maximum, inside which their
+//! text wraps.
 
 const zui = @import("zui");
 

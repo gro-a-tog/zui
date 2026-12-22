@@ -1,7 +1,5 @@
-//! Five tiles whose unregistered custom property a click on the page
-//! changes from red to blue: four by a transition that allows discrete
-//! motion, held 100, 350, 600 and 850 milliseconds into a second, which
-//! flips at the midpoint, and one whose transition allows none, which
+//! An unregistered custom property under a transition that allows discrete
+//! motion flips at the midpoint, held at four times; without it, the value
 //! turns at the click.
 
 const zui = @import("zui");
@@ -15,8 +13,7 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     };
 }
 
-/// Whether a click turned the page on, as the page's `onclick` toggles its
-/// class.
+/// Whether a click turned the page on, as its `onclick` toggles its class.
 var is_on = false;
 
 pub fn declare(ui: *zui.Ui) void {

@@ -1,7 +1,5 @@
 //! Wrapping, as CSS Flexible Box Layout sections 9.3 and 9.4 find and size
-//! lines: lines with gaps between them, lines stacked from the far end and
-//! centered, lines spread apart, and lines that stretch to share the free
-//! space, with the children that stretch in them.
+//! lines: gaps between lines, and lines packed, spread and stretched.
 
 const zui = @import("zui");
 

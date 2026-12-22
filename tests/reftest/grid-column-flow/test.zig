@@ -1,7 +1,4 @@
 //! Auto-placement by columns, with an item ordered first, in a grid that fits its columns.
-//!
-//! Written by `.audit/probes/layout-grid/webkit.zig`, from the case
-//! `column-flow` that it also checks the grid module against WebKitGTK with.
 
 const zui = @import("zui");
 const grid = zui.grid;

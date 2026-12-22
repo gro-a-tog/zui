@@ -1,8 +1,6 @@
 //! Gradients from a sheet read at run time with what css-images-3 and -4
-//! add to a line's stops: a line to a corner of a box twice as wide as it
-//! is tall, with a hard stop on the diagonal and with a fade, transition
-//! hints, stops at a `calc()` of a length and a percentage, a radial
-//! gradient with a hint, and the repeating forms of all three kinds.
+//! add to a line's stops: corners, hard stops, transition hints, `calc()`
+//! stops, and the repeating forms of all three kinds.
 
 const zui = @import("zui");
 

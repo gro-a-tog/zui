@@ -1,8 +1,6 @@
-//! Tiles that the layers of a sheet read at run time compete for: a later
-//! layer wins for normal declarations and an earlier one for important
-//! declarations, rules in no layer win over every layer when normal and
-//! lose to every layer when important, a sublayer comes before its layer's
-//! own rules, and a `@layer` statement fixes the order before any block.
+//! Cascade layers of a sheet read at run time: their order for normal and
+//! important declarations, rules in no layer, sublayers, and a `@layer`
+//! statement that fixes the order.
 
 const zui = @import("zui");
 

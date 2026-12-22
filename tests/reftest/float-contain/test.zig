@@ -1,9 +1,6 @@
-//! A float in a box that contains it: a flow root, and a scroll container,
-//! start block formatting contexts and grow to hold the bottom margin edges
-//! of their floats, while a block in flow that holds only a float has no
-//! height and its float reaches the lines after it (CSS 2.2 sections 9.4.1,
-//! 9.5 and 10.6.7). The box around them all is a flex item, which starts a
-//! block formatting context too, and holds the last float.
+//! A float in a box that contains it: a flow root and a scroll container
+//! grow to hold their floats, while a block in flow that holds only a float
+//! has no height (CSS 2.2 sections 9.4.1, 9.5 and 10.6.7).
 
 const zui = @import("zui");
 

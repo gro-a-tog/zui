@@ -1,8 +1,5 @@
-//! `aspect-ratio` from each side, from a sheet read at run time: a height
-//! from a fixed width, a width from a fixed height, the ratio of the
-//! content box with `auto` and under `content-box`, and of the border box
-//! without, and a block whose width is `auto` taking its width from its
-//! height, beside one taking its height from a width in percent
+//! `aspect-ratio` from each side, from a sheet read at run time, with
+//! `auto`, under `content-box` and without, and from a width in percent
 //! (css-sizing-4 §5).
 
 const zui = @import("zui");

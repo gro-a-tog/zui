@@ -1,8 +1,6 @@
-//! Flex rows that align their items by baseline, where an item is a block
-//! container whose first or last child holds no line: a bar, or an empty
-//! box. A block container takes its baselines from its line boxes
-//! (css-align-3 section 9.1), so each item stands on its text, from a sheet
-//! read at run time.
+//! Flex rows aligned by baseline, whose items are block containers whose
+//! first or last child holds no line. A block container takes its baselines
+//! from its line boxes (css-align-3 section 9.1).
 
 const zui = @import("zui");
 

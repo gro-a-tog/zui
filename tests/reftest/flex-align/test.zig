@@ -1,7 +1,6 @@
-//! Placing across the direction, as CSS Flexible Box Layout section 8.3
-//! describes it: `align_self` over the parent's `align_cross` in a row and
-//! in a column, first baselines, and last baselines. The boxes hold no
-//! text, so each baseline is the bottom edge of a box with no children.
+//! Placing across the direction (CSS Flexible Box Layout section 8.3):
+//! `align_self` over `align_cross` in a row and a column, and first and last
+//! baselines. With no text, a baseline is a box's bottom edge.
 
 const zui = @import("zui");
 

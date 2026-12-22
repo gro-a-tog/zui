@@ -1,9 +1,6 @@
-//! A float whose negative right margin lets the lines of the paragraph
-//! after it start over its right half, from a sheet read at run time. The
-//! float paints over the background of that paragraph and of the block
-//! before it, and under the paragraph's text, as CSS 2.2 Appendix E paints
-//! the backgrounds of the blocks in flow (step 4), then the floats (step
-//! 5), then the content of the lines (step 7).
+//! A float under the start of the next paragraph's lines paints over the
+//! blocks' backgrounds and under the text, as CSS 2.2 Appendix E orders
+//! steps 4, 5 and 7, from a sheet read at run time.
 
 const zui = @import("zui");
 

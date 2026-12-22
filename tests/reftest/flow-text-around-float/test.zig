@@ -1,7 +1,6 @@
-//! Texts written straight into a block, with no paragraph, that run on
-//! below the floats beside them. CSS 2.2 section 9.5 shortens each line box
-//! beside a float to the room it leaves, so each row of the text is cut in
-//! the room beside it, and the rows below the floats take the whole width.
+//! Texts written straight into a block, with no paragraph, run on below the
+//! floats beside them, each line cut to the room beside a float (CSS 2.2
+//! section 9.5).
 
 const zui = @import("zui");
 

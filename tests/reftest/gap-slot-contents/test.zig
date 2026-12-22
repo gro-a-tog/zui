@@ -1,9 +1,6 @@
-//! A view mounted in a slot whose `display` is `contents`. The slot makes
-//! no box, so its padding and its red background show nowhere, and the
-//! view's first element stands in its place as an item of the pane
-//! (css-display-3 section 2.5): it stretches across the pane, less its
-//! margins, and grows down what the bar leaves. The page has no element
-//! for the slot.
+//! A view mounted in a slot whose `display` is `contents`: the slot's
+//! padding and background show nowhere, and the view's first element is an
+//! item of the pane (css-display-3 section 2.5).
 
 const zui = @import("zui");
 

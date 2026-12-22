@@ -13,9 +13,8 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     };
 }
 
-/// The classes of each row's three boxes, the box's own value replaced,
-/// added to and accumulated onto, in a list a runtime loop reads, so that
-/// the boxes do not unroll into the body's evaluation at compile time.
+/// The classes of each row's three boxes, in a list a runtime loop reads
+/// so that the boxes do not unroll at compile time.
 const rows = [_][3][]const zui.Tape.Class{
     .{ classes(&.{"w"}), classes(&.{ "w", "add" }), classes(&.{ "w", "acc" }) },
     .{ classes(&.{"t"}), classes(&.{ "t", "add" }), classes(&.{ "t", "acc" }) },

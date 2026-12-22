@@ -1,8 +1,5 @@
-//! Pictures in each of CSS's `object-fit` modes: a row of squares of 64
-//! pixels that show a picture of 32 by 16 texels as fill, contain, cover,
-//! none and scale-down, and a row with a square whose padding and border
-//! cut what covers it, a square of 24 that scales it down, a width that
-//! gives the height in proportion, and the picture at its own size.
+//! Pictures in each `object-fit` mode, and covered inside padding and a
+//! border, scaled down, sized by a width alone and at their own size.
 
 const zui = @import("zui");
 

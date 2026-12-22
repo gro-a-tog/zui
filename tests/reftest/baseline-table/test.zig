@@ -1,8 +1,6 @@
-//! Cells on their row's baseline, CSS 2.2 section 17.5.3, from a sheet
-//! read at run time: texts of different sizes whose first lines stand on
-//! one baseline, though one wraps to two lines and one cell has more
-//! padding above its text. Each cell has a width of its own, so that every
-//! text starts on a whole pixel.
+//! Cells on their row's baseline (CSS 2.2 section 17.5.3), from a sheet read
+//! at run time. Each cell has a width of its own so that every text starts on
+//! a whole pixel.
 
 const zui = @import("zui");
 

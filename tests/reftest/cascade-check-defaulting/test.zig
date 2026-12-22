@@ -1,8 +1,5 @@
 //! The examples of css-cascade-5 on defaulting and layers that a page can
-//! show, from a sheet read at run time: `all` that rolls every property
-//! back to zui's defaults, a shorthand that gives the longhands it omits
-//! their initial values, `inherit` of a border, and tiles whose colors
-//! named, nested and anonymous layers decide.
+//! show, from a sheet read at run time.
 
 const zui = @import("zui");
 
