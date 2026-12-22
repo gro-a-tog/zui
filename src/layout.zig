@@ -1,7 +1,6 @@
 //! Box layout over one view's tape: CSS Flexible Box Layout Level 1, of
-//! which rows and columns that size with fit, grow, fixed and percent, with
-//! padding, gap and alignment, are the part a box with no flexbox field
-//! uses.
+//! which rows and columns that size with fit, grow, fixed and percent are
+//! the part a box with no flexbox field uses.
 //!
 //! `run` makes four linear passes over the tape's columns, in the order Clay
 //! uses, so that a leaf which wraps has its width before anything needs its
@@ -13,131 +12,22 @@
 //!   4. heights and vertical positions from parents, parents before children
 //!
 //! A pass going up leaves each element's content size in its `rect`, and the
-//! pass going down that follows turns it into the final edge, so layout keeps
-//! no memory of its own. A parent finds its children through `end`. A tape
-//! that declares no flexbox field runs passes specialized at compile time to
-//! look for none.
+//! pass going down turns it into the final edge, so layout keeps no memory of
+//! its own. Every edge snaps to a device pixel by itself, and children are
+//! placed from their parent's edges before snapping, so an error never adds
+//! up along a row.
 //!
-//! What `style.Sizing` leaves open is settled here:
+//! A flexbox container follows section 9 of the specification: `prepare`
+//! (9.2), `flexMain` (9.3), `resolve` (9.7), `place` (9.5), `flexCross` and
+//! `alignLine` (9.4, 9.6), and `flexContent` (9.9). Rows and columns give
+//! the same rectangles as flexbox, which the tests check by laying out every
+//! tape both ways. A `grid` template lays out by CSS Grid Layout Level 2 in
+//! `grid`, and a tape that positions an element by `layout/position.zig`.
 //!
-//! - The free space along a direction is the parent's content box less the
-//!   gaps and the children that do not grow. Growing children share it by
-//!   weight. A growing child is never smaller than its content, so one whose
-//!   share would be keeps its content and the others share what is left.
-//! - Free space is never negative. Children that do not fit along a row
-//!   first give up width, those that fit their content, each in proportion
-//!   to its width and down to its min-content width, as items whose
-//!   `flex-shrink` is 1 do (css-flexbox-1 §9.7), so that a text in a row
-//!   wraps. A plain row finds that it runs past its box with one comparison
-//!   and shrinks them out of line (`Pass.shrinkRow`). Children that still
-//!   do not fit start at the start and run past the far edge, on both
-//!   axes, whatever the alignment.
-//! - A `percent` child adds nothing to a parent that fits its content, since
-//!   the fraction is of a size that is not known yet.
-//! - Across the direction, `grow` never makes a child smaller than its
-//!   content, and `stretch` stops at the child's `max`. A child that fits
-//!   its content and is wider than its column takes the column's width,
-//!   but no less than its min-content width, stretched or not, as
-//!   css-flexbox-1 §9.4 and css-sizing-3 §5.1 size it, so a text in it
-//!   wraps. A plain column finds such a child with one comparison and fits
-//!   it out of line (`Pass.fitAcrossStack`), as a column laid out as a
-//!   flexbox does in `fitColumn`. A child with no text in it has no
-//!   min-content width but its content, so it keeps that.
-//! - A border and the padding inside it go around a slot's view, as they go
-//!   around a box's children.
-//! - A text is a leaf as a slot is. It wraps to the width it is given. One
-//!   that fits its content is as wide as its widest row where its parent
-//!   has that room, and otherwise takes the room, but no less than its
-//!   longest word: the fit-content width `min(max-content, max(min-content,
-//!   room))` of css-sizing-3 §5.1. So it wraps unless its `wrap` or a
-//!   sheet's `white-space` stops it, or a `max` cuts it first.
-//! - Along an axis it scrolls, a scroll container takes no size from its
-//!   children unless it fits its content. One that grows is then as large
-//!   as its share and its padding, its children are laid out as they would
-//!   be anywhere and run past its far edge, and paint measures how far.
-//! - The space a tape lays out in is the content box of its view's slot, a
-//!   column whose one item is the root, so a root whose flexbox grows or
-//!   shrinks it takes its share of the space's height by section 9.7.
-//! - Every edge moves to the nearest device pixel by itself, and a size is
-//!   the distance between two snapped edges. Children are placed from their
-//!   parent's edges as they were before snapping, so edges that coincide
-//!   stay together and an error never adds up along a row.
-//!
-//! A container whose own fields or whose children's ask for flexbox lays out
-//! by section 9 of the specification, each step in the function named:
-//!
-//! - 9.2, the flex base size and hypothetical main size of each child, and
-//!   4.5, the automatic minimum: `prepare` and `automaticMinimum`.
-//! - 9.3, lines: `flexMain`, which leaves each child's line in its position
-//!   across until the pass across reads it.
-//! - 9.7, the lengths that grow and shrink, with the freeze loop: `resolve`.
-//! - 9.5 and 8.1 to 8.2, auto margins and `justify-content`: `place`.
-//! - 9.4 and 9.6, line cross sizes, `align-content`, `align-self`, stretch
-//!   and baselines, 8.3 to 8.4: `flexCross`, `alignLines` and `alignLine`.
-//! - 9.9, a container sized by its content: `flexContent`.
-//!
-//! A box that declares a `grid` template lays its children out by CSS Grid
-//! Layout Level 2 in `grid`, inside the same four passes: going up, it
-//! places its items and sizes its tracks at max-content to find its content
-//! (`gridContent`), and going down it sizes them in its content box and
-//! places each item (`gridArrange`). Its items' content sizes come from
-//! `minContent` and `contentOf`, and their own sizes, limits, margins and
-//! alignment from what they declared, which `gridItem` translates. A
-//! subgrid's children are items of the grid it is in, which places them, and
-//! a grid keeps its layout in the tape across renders, so that one whose
-//! placement did not change places nothing again. Layout takes no
-//! allocator, and a grid grows its lists, so the tape keeps the allocator its
-//! grids were declared with. Its rows take the second round of the grid
-//! sizing algorithm where they change an item's width, as
-//! `grid.Layout.remeasureDependent` finds, and items that align by a
-//! baseline share it down their row (`grid.Layout.shimBaselines`).
-//!
-//! A tape that positions an element or declares a `z-index` lays out by
-//! `layout/position.zig`, which lays out its elements in flow by these
-//! passes, with `runInFlow`, and then each element out of flow as a part of
-//! its own, once its containing block is placed.
-//!
-//! Rows and columns are what flexbox does with these mappings, which the
-//! tests check by laying out every tape both ways:
-//!
-//! - `grow` along the direction is a basis of 0, its weight as the grow
-//!   factor, no shrink, and its content as its minimum. Across, it is
-//!   `align-self: stretch` with its content as its minimum.
-//! - `fit` is a basis of its content between its `min` and `max`, no grow
-//!   and no shrink, and across it stretches only under `stretch`, never
-//!   below its content.
-//! - `fixed` and `percent` are a basis of that length, with no grow and no
-//!   shrink.
-//!
-//! Where zui departs from CSS:
-//!
-//! - A box's defaults are zui's, not CSS's initial values: it does not
-//!   shrink, and it aligns to the start. A style sheet's `flex-shrink: 1`
-//!   and `align-items: normal` come in as fields. A child that declares no
-//!   flexbox field and fits its content across a row shrinks there down to
-//!   its min-content width, as in a plain row, so that a text in it wraps,
-//!   and one with no text has no less to give.
-//! - Alignment is always safe: children that overflow start at the start,
-//!   as CSS's `safe` keyword has it, where CSS's default would center them
-//!   past both edges.
-//! - Across the direction a child that fits its content or grows is never
-//!   smaller than its content, where CSS stretches it to a line that may be
-//!   smaller. A minimum of `fixed` 0 gives CSS's behavior.
-//! - A leaf reports no baseline, so it has one at its bottom edge, as CSS
-//!   synthesizes one for a box with none. A box takes its first child's,
-//!   and a block container that of its first child with a line box.
-//! - A column that wraps fits its width to its widest child, as WebKit and
-//!   Blink do, where the specification sums its lines.
-//! - An aspect ratio gives a width from a height known before any height
-//!   is measured: a `fixed` one, and in a grid a percent that its rows
-//!   resolve. Widths are final before any other height is known.
-//!
-//! Modelled on std/sort.zig for the comptime callback and its context, which
-//! `insertion` takes as `lessThanFn` after the type it sorts, as `run` takes
-//! `leafSize` after the errors it may fail with, and on
-//! std/multi_array_list.zig for choosing a field with a comptime enum, as
-//! `Slice.items` does. `Items` is modelled on `std.mem.TokenIterator`. std
-//! has no layout code.
+//! Where zui departs from CSS: a box does not shrink and aligns to the start
+//! by default, alignment is always safe, a child that fits its content or
+//! grows is never smaller than its content across the direction, and a
+//! column that wraps fits its width to its widest child, as WebKit does.
 
 const std = @import("std");
 const assert = std.lang.assert;
@@ -396,15 +286,9 @@ inline fn runWith(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
     assert(space.scale > 0);
-    // A tape that declares no flexbox lays out by passes that never look
-    // for one, which cost what rows and columns cost before flexbox.
-    // A tape with a grid lays its grids out by `grid`, which reads the
-    // flexbox fields of the items too. Few tapes have either, and saying so
-    // keeps the code of the other passes as cheap as it was before them.
-    // A tape that has either has scratch, so a tape with neither pays one
-    // test here where the two lists would cost two: 42 instructions on a
-    // frame of the benchmark's table that lays out 21 views. A tape that
-    // positions an element has scratch too, so it costs the others nothing.
+    // A tape with a flexbox, a grid or a positioned element has scratch and
+    // lays out by passes that look for them. Any other tape pays one test here
+    // and runs passes that never look.
     if (tape.layout_scratch != null) {
         if (tape.declaredParagraphs().len != 0) {
             @branchHint(.unlikely);
@@ -457,10 +341,8 @@ fn forgetAroundTexts(tape: *Tape) void {
 
 /// `run` for a tape with a flexbox or a grid. An element whose `display`
 /// makes no box sends the tape through a copy that leaves it out, so that
-/// the passes never look for one. Out of line, so that `run` costs a tape
-/// with neither what it did before `display`: in line, it cost 9
-/// instructions more for each view a frame of the benchmark's table lays
-/// out.
+/// the passes never look for one. Out of line, so that a tape with neither
+/// pays nothing for it.
 noinline fn runScratch(
     comptime is_whole: bool,
     comptime gridded: bool,
@@ -528,9 +410,8 @@ fn runAs(
         for (tape.grids.items, 0..) |record, i| index.items[record.node] = @intCast(i);
     }
     const P = Pass(flexible, gridded, corners, Error, @TypeOf(context), leafSize);
-    // The passes of rows and columns take no list of rare layouts or grids.
-    // Handed the two lists, they cost the rebuild of the small grid 2,048
-    // instructions more, from the registers LLVM then gave their loops.
+    // The passes of rows and columns take no list of rare layouts or grids,
+    // which would cost the registers of their loops.
     var pass: P = .{
         .columns = .{
             .kind = nodes.items(.kind),
@@ -637,13 +518,11 @@ const Columns = struct {
         return if (flexbox.lengths == Tape.RareLayout.none) &no_lengths else &columns.lengths[flexbox.lengths];
     }
 
-    /// The margin of `flexbox` on `side` in logical pixels, where a percent
-    /// is of `basis`, which is null while it is not known, and adds the
-    /// offset its lengths hold for that side, as css-values-4 §10.9
-    /// resolves `calc(10% + 4px)`, and an `auto` margin is `auto`. One
-    /// switch tests the tag, where a test for a percent before it cost
-    /// sheet apply 0.7% more, since a flex item asks for its margins in
-    /// every step of its layout.
+    /// The margin of `flexbox` on `side` in logical pixels, where a percent is
+    /// of `basis`, which is null while it is not known, and adds the offset its
+    /// lengths hold for that side, as css-values-4 §10.9 resolves
+    /// `calc(10% + 4px)`. An `auto` margin is `auto`. One switch tests the tag,
+    /// since a flex item asks for its margins in every step of its layout.
     fn marginOn(columns: Columns, flexbox: *const Tape.RareLayout, comptime side: Side, basis: ?f32, auto: f32) f32 {
         return switch (@field(flexbox.margin, @tagName(side))) {
             .auto => auto,
@@ -1235,12 +1114,10 @@ fn Pass(
             };
         }
 
-        /// The extent of element `i`, which declared a flexbox, from
-        /// `extent`, which its size alone gives: with `box_sizing`, the
-        /// aspect ratio and the limits that do not need the parent.
-        /// Inline, as `crossSize` is: LLVM inlined it until the arms of the
-        /// sizes of content made it larger, and then its call cost sheet
-        /// apply 0.2% more than its body.
+        /// The extent of element `i`, which declared a flexbox, from `extent`,
+        /// which its size alone gives: with `box_sizing`, the aspect ratio and the
+        /// limits that do not need the parent. Inline, as `crossSize` is, since its
+        /// call costs more than its body.
         inline fn ownExtent(pass: Self, comptime axis: Axis, i: usize, extent: f32) f32 {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(i);
@@ -1257,30 +1134,24 @@ fn Pass(
             return columns.clampLimits(axis, flexbox, extra, null, sized);
         }
 
-        /// The extent along `axis` of element `i`, which has an aspect
-        /// ratio and a size of `auto` there, from `extent`, which its
-        /// content gives it: what the ratio makes of its other size, and no
-        /// less than its content where `hasContentFloor` says so. It notes
-        /// that the tape has a ratio, for the flex containers. Out of
-        /// line, with what it calls, as few boxes have a ratio: inline in
-        /// `ownExtent`, which every element with a record runs, a call of
-        /// `transferred` cost sheet class 0.05%.
+        /// The extent along `axis` of element `i`, which has an aspect ratio and a
+        /// size of `auto` there, from `extent`, which its content gives it: what the
+        /// ratio makes of its other size, and no less than its content where
+        /// `hasContentFloor` says so. It notes that the tape has a ratio, for the
+        /// flex containers. Out of line, as few boxes have a ratio.
         noinline fn ratioExtent(pass: Self, comptime axis: Axis, i: usize, extent: f32) f32 {
             pass.scratch.has_ratio = true;
             const ratio = pass.transferred(axis, i) orelse (if (axis == .horizontal) pass.stretchedInRow(i) else null) orelse return extent;
             return if (pass.hasContentFloor(axis, i)) @max(extent, ratio) else ratio;
         }
 
-        /// The width that the aspect ratio of element `i` makes of the
-        /// height its parent stretches it to, where the parent is a flex
-        /// row that `stretchedWidth` finds a definite height in, or null.
-        /// An item measured so adds that width to the content of its row
-        /// (css-flexbox-1 §9.8 and §9.9.1), which sums what its items
-        /// measured. The margins of an item that are a percent count for
-        /// nothing here, where the width they are of is not known. Only a
-        /// tape with a block container keeps its parents for layout, as
-        /// only one keeps the marks of `markDefiniteItems`: kept for every
-        /// tape, they cost sheet class 0.2% in `runAs`.
+        /// The width that the aspect ratio of element `i` makes of the height its
+        /// parent stretches it to, where the parent is a flex row that
+        /// `stretchedWidth` finds a definite height in, or null. An item measured
+        /// so adds that width to the content of its row (css-flexbox-1 §9.8 and
+        /// §9.9.1). A percent margin counts for nothing here. Only a tape with a
+        /// block container keeps its parents for layout, since keeping them for
+        /// every tape costs every layout.
         fn stretchedInRow(pass: Self, i: usize) ?f32 {
             if (!flexible or !pass.scratch.has_parents) return null;
             const columns = pass.columns;
@@ -1599,16 +1470,12 @@ fn Pass(
             return if (pass.hasContentFloor(.vertical, c)) @max(content, ratio) else ratio;
         }
 
-        /// Cuts text `c`, a block-level box of a block container, as CSS
-        /// cuts a line no wider than its box, which the pass across left
-        /// `width` wide before its edges moved to device pixels, in its
-        /// entry. The line cache holds a whole line in a box less than a
-        /// device pixel narrower than the line, which snapping can make a
-        /// box that fits it, so a box that was narrower than the line before
-        /// snapping, and holds it whole after, is cut again at that width,
-        /// or just under what the cache holds whole, and takes the width it
-        /// was cut at, so that paint cuts it alike. Only block flow does
-        /// this, where a text fills its container whatever its content.
+        /// Cuts text `c`, a block-level box of a block container, as CSS cuts a
+        /// line no wider than its box, which the pass across left `width` wide
+        /// before its edges moved to device pixels. Snapping can make a box hold a
+        /// line the line cache would cut, so a box that was narrower than the line
+        /// before snapping is cut again at that width and takes it, so that paint
+        /// cuts it alike.
         fn cutExactly(pass: Self, c: usize) Error!void {
             const columns = pass.columns;
             const rect = &columns.rect[c];
@@ -1684,9 +1551,8 @@ fn Pass(
                     const entries = pass.scratch.block.entries.items;
                     var c = n + 1;
                     while (c < columns.end[n]) : (c = columns.end[c]) {
-                        // Inlined, what a child declares stays in registers
-                        // on its way to the width equation: called, it
-                        // cost every block about 50 instructions more.
+                        // Inlined, so what a child declares stays in registers on its way to the
+                        // width equation: a call costs every block about 50 instructions.
                         const used = block.widths(inner, try @call(.always_inline, Self.declaredAcross, .{ pass, c, inner }));
                         columns.rect[c].x = start + used.margin_left;
                         columns.rect[c].w = used.width;
@@ -2381,11 +2247,9 @@ fn Pass(
             line.size = @max(line.size, outer);
         }
 
-        /// The size across of child `c` before any stretch: its extent, or
-        /// its percent of `inner` once that is known, between its limits.
-        /// Inline, as LLVM inlined it into its one caller until the arms of
-        /// the sizes of content made it larger, and then the call cost each
-        /// flex item more than those arms do.
+        /// The size across of child `c` before any stretch: its extent, or its
+        /// percent of `inner` once that is known, between its limits. Inline, since
+        /// the call costs each flex item more than the arms of the sizes of content.
         inline fn crossSize(pass: Self, comptime axis: Axis, c: usize, inner: ?f32) f32 {
             const columns = pass.columns;
             const rect = &columns.rect[c];
@@ -2587,8 +2451,8 @@ fn Pass(
         fn arrange(pass: Self, comptime axis: Axis, begin: usize, end: usize) Error!void {
             const columns = pass.columns;
             const scale = pass.scale;
-            // Multiplying by the length of a device pixel measured 7% faster
-            // on the benchmark's grid than dividing each edge by the scale.
+            // Multiplying by the length of a device pixel is about 7% faster than
+            // dividing each edge by the scale.
             const pixel = 1 / scale;
             const corner_column = pass.corner_column;
             for (columns.rect[begin..end], columns.layout[begin..end], columns.end[begin..end], begin..) |*rect, *layout, last, n| {
@@ -2832,13 +2696,10 @@ fn Pass(
             defer maxima.shrinkRetainingCapacity(mark);
             var each = items;
             while (each.next()) |c| try pass.prepare(axis, c, inner, basis);
-            // The pass going up noted whether any element of the tape has a
-            // limit that is a size of content, where it clamps one. A tape
-            // with none runs what it ran before such a maximum capped
-            // growth. Tested in `prepare`, each item's maximum cost sheet
-            // apply 0.07% more, and a second instance of this body, which
-            // gave `prepare`, `resolve` and `place` a second caller that
-            // LLVM no longer inlined, cost sheet class 1.3%.
+            // The pass going up noted whether any element of the tape has a limit
+            // that is a size of content. A tape with none skips this, which keeps
+            // `prepare`, `resolve` and `place` to one caller each, so LLVM inlines
+            // them.
             if (pass.scratch.has_content_limit) {
                 @branchHint(.unlikely);
                 try pass.noteMaxima(axis, items, inner, basis);
@@ -3810,11 +3671,9 @@ fn Pass(
             return resolveLimit(axis.maximum(flexbox), axis.maximumOffset(columns.lengthsOf(flexbox)), extra, inner, std.math.inf(f32));
         }
 
-        /// `resolve` for a line with an item whose maximum is a size of
-        /// content, which reads what `prepare` measured of it. Out of line,
-        /// so that the lines without one take the code they took before:
-        /// read in `mainMaximum`, the maxima cost the benchmark's sheet
-        /// apply scene 0.2% more.
+        /// `resolve` for a line with an item whose maximum is a size of content,
+        /// which reads what `prepare` measured of it. Out of line, so that the
+        /// lines without one pay nothing for it.
         noinline fn resolveCapped(pass: Self, comptime axis: Axis, first: Items, count: u32, gap: f32, inner: f32, basis: ?f32) void {
             pass.resolve(axis, true, first, count, gap, inner, basis);
         }
@@ -4175,11 +4034,10 @@ fn Pass(
             return columns.clampLimits(.horizontal, columns.rareLayoutOf(c), pass.extraAcross(c), inner, fitted);
         }
 
-        /// The width of child `c` of a column, whose width is `fit-content`
-        /// and was `measured` at max-content going up, in the column's
-        /// content box `inner` wide, of which its margins take `around`.
-        /// Out of line, since inline in the loop of `alignLine` it cost
-        /// the benchmark's sheet class scene 0.07% more.
+        /// The width of child `c` of a column, whose width is `fit-content` and was
+        /// `measured` at max-content going up, in the column's content box `inner`
+        /// wide, of which its margins take `around`. Out of line, since inline it
+        /// grows the loop of `alignLine`.
         noinline fn fitAcross(pass: Self, c: usize, inner: f32, around: f32, measured: f32) Error!f32 {
             const columns = pass.columns;
             const limit = columns.layout[c].width.fit_content;
@@ -5503,13 +5361,11 @@ fn rootExtent(sizing: style.Sizing, offset: f32, available: f32, measured: f32, 
 /// run past its width, which `Pass.shrinkRow` then shares among those that
 /// fit their content. Down, they never call for it.
 ///
-/// A child here has no rare layout record, as the rows and columns lay out only
-/// such children, so its size is no size of content: every element with
-/// one has a record, as `style.Box.hasRareLayout`, `Style.nextRecords` of the
-/// cascade and `shownSizing` of animation.zig make sure. The arms of those
-/// sizes are unreachable here, which leaves LLVM the switches of four
-/// sizes. Arms that took them cost a rebuild of the benchmark's small grid
-/// about 3,000 instructions more.
+/// A child here has no rare layout record, so its size is no size of
+/// content: `style.Box.hasRareLayout`, `Style.nextRecords` of the cascade
+/// and `shownSizing` of animation.zig give a record to every element with
+/// one. Those arms are unreachable here, which leaves LLVM switches of four
+/// sizes, about 3,000 instructions less on a rebuild of a small grid.
 fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inner: f32) bool {
     const layout = &columns.layout[n];
     const end = columns.end[n];
