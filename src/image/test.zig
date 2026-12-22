@@ -907,3 +907,117 @@ test "a parent that stretches its children leaves a picture held to a share of i
         try testing.expectEqual([2]f32{ 100, 50 }, .{ records[0].rect.w, records[0].rect.h });
     }
 }
+
+/// A root around a parent with one picture in it.
+const Frame = struct {
+    pub const Props = struct { source: *const ?image.Source, parent: *const style.Box, picture: *const style.Box };
+
+    pub fn render(_: *Frame, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .align_cross = .start, .classes = &.{.named("r")} });
+        defer ui.close(root);
+        const parent = ui.open(props.parent.*);
+        defer ui.close(parent);
+        if (props.source.*) |source| _ = ui.image(source, props.picture.*, .{});
+    }
+};
+
+/// The size at which a picture of 120 by 60 in a box of `picture` is drawn
+/// inside a box of `parent`, under `sheet`, in a window of 300 by 200.
+fn drawnSize(parent: style.Box, picture: style.Box, sheet: ?[:0]const u8) ![2]f32 {
+    const gpa = testing.allocator;
+    var source: ?image.Source = null;
+    var window: TestWindow = try .init(gpa, testing.io, Frame, .{ .source = &source, .parent = &parent, .picture = &picture }, .{ .size = .{ .w = 300, .h = 200 } });
+    defer window.deinit();
+    if (sheet) |text| try window.setSheet(text, null);
+    source = .{ .handle = try window.addImage(try makePicture(gpa, 120, 60, gray)) };
+    try window.frame();
+    const records = try imageRecords(gpa, &window);
+    defer gpa.free(records);
+    try testing.expectEqual(1, records.len);
+    return .{ records[0].rect.w, records[0].rect.h };
+}
+
+test "a picture held to a share of its parent's height keeps its proportions (CSS 2.2 §10.4, §10.7)" {
+    const full: style.Length = .{ .percent = 1 };
+    const width: style.Sizing = .{ .fixed = 100 };
+    const height: style.Sizing = .{ .fixed = 40 };
+    const parents = [_]style.Box{
+        .{ .width = width, .height = height },
+        .{ .width = width, .height = height, .direction = .row },
+        .{ .width = width, .height = height, .direction = .row, .align_cross = .stretch },
+        .{ .width = width, .height = height, .display = .block },
+        .{ .width = width, .height = height, .display = .flow_root },
+        // Heights that only the parent of the box gives it.
+        .{ .width = width, .height = .{ .percent = 0.2 } },
+        .{ .width = width, .height = .{ .percent = 0.2 }, .display = .block },
+        .{ .width = width, .height = .{ .grow = 1 }, .max_height = .{ .fixed = 40 } },
+        .{ .width = width, .height = .{ .grow = 1 }, .max_height = .{ .fixed = 40 }, .display = .block },
+    };
+    const pictures = [_]struct { box: style.Box, size: [2]f32 }{
+        .{ .box = .{ .max_height = full }, .size = .{ 80, 40 } },
+        .{ .box = .{ .max_width = full, .max_height = full }, .size = .{ 80, 40 } },
+        .{ .box = .{ .max_width = full, .max_height = .{ .percent = 0.5 } }, .size = .{ 40, 20 } },
+        .{ .box = .{ .max_width = .{ .percent = 0.5 }, .max_height = full }, .size = .{ 50, 25 } },
+        .{ .box = .{ .max_width = .{ .fixed = 60 }, .max_height = full }, .size = .{ 60, 30 } },
+        .{ .box = .{ .max_height = full, .padding = .all(5) }, .size = .{ 60, 30 } },
+        .{ .box = .{ .max_height = .{ .percent = 0.75 }, .padding = .all(5), .box_sizing = .content_box }, .size = .{ 60, 30 } },
+        // A minimum wins over the proportions where the two limits conflict.
+        .{ .box = .{ .max_width = .{ .percent = 0.5 }, .min_height = full }, .size = .{ 50, 40 } },
+        .{ .box = .{ .min_width = full, .max_height = full }, .size = .{ 100, 40 } },
+        .{ .box = .{ .width = .fill, .max_height = full }, .size = .{ 100, 40 } },
+        .{ .box = .{ .height = height, .max_height = .{ .percent = 0.5 } }, .size = .{ 40, 20 } },
+        .{ .box = .{ .height = .{ .percent = 1 } }, .size = .{ 80, 40 } },
+        .{ .box = .{ .height = .{ .percent = 0.5 }, .padding = .all(5) }, .size = .{ 20, 10 } },
+        .{ .box = .{ .height = .{ .percent = 2 }, .max_height = full, .max_width = full }, .size = .{ 80, 40 } },
+    };
+    for (parents, 0..) |parent, i| for (pictures, 0..) |picture, j| {
+        errdefer std.debug.print("parent {d}, picture {d}\n", .{ i, j });
+        try testing.expectEqual(picture.size, try drawnSize(parent, picture.box, null));
+    };
+}
+
+test "a share of a height that the content gives does not hold a picture (CSS 2.2 §10.7)" {
+    const width: style.Sizing = .{ .fixed = 200 };
+    const parents = [_]style.Box{
+        .{ .width = width, .height = .max_content },
+        .{ .width = width, .height = .max_content, .direction = .row },
+        .{ .width = width, .height = .max_content, .display = .block },
+    };
+    const half: style.Length = .{ .percent = 0.5 };
+    for (parents, 0..) |parent, i| for ([_]style.Box{ .{ .max_height = half }, .{ .min_height = .{ .percent = 4 } }, .{ .height = .{ .percent = 0.5 } } }, 0..) |picture, j| {
+        errdefer std.debug.print("parent {d}, picture {d}\n", .{ i, j });
+        try testing.expectEqual([2]f32{ 120, 60 }, try drawnSize(parent, picture, null));
+    };
+}
+
+test "a sheet holds a picture to a share of its containing block's height in proportion" {
+    const sheets = [_]struct { text: [:0]const u8, size: [2]f32 }{
+        .{ .text = ".o { width: 100px; height: 40px } .c { max-width: 100%; max-height: 100% }", .size = .{ 80, 40 } },
+        .{ .text = ".o { display: flex; width: 100px; height: 40px } .c { max-height: 100% }", .size = .{ 80, 40 } },
+        .{ .text = ".o { display: block; width: 100px; height: 40px } .c { max-width: 100%; max-height: 100% }", .size = .{ 80, 40 } },
+        .{ .text = ".o { display: block; width: 100px; height: 40px } .c { max-height: calc(100% - 10px) }", .size = .{ 60, 30 } },
+        .{ .text = ".o { display: grid; grid-template-rows: 40px; width: 100px } .c { max-width: 100%; max-height: 100% }", .size = .{ 80, 40 } },
+        .{ .text = ".o { display: grid; width: 200px } .c { max-height: 50% }", .size = .{ 60, 30 } },
+        .{ .text = ".r { display: grid; grid-template-rows: 40px } .o { width: 100px } .c { max-height: 100% }", .size = .{ 80, 40 } },
+        .{ .text = ".r { display: grid; grid-template-rows: 40px } .o { display: block; width: 100px } .c { max-height: 100% }", .size = .{ 80, 40 } },
+        .{ .text = ".r { display: grid; grid-template-rows: 40px; align-items: start } .o { width: 100px } .c { max-height: 100% }", .size = .{ 120, 60 } },
+        .{ .text = ".o { position: relative; width: 100px; height: 40px } .c { position: absolute; max-width: 100%; max-height: 100% }", .size = .{ 80, 40 } },
+        .{ .text = ".o { position: relative; width: 100px; height: 40px } .c { position: absolute; inset: 0; max-height: 50% }", .size = .{ 40, 20 } },
+        .{ .text = ".o { display: block; width: 100px; height: 40px } .c { float: left; max-height: 100% }", .size = .{ 80, 40 } },
+        // A side that the sheet gives is no natural one.
+        .{ .text = ".o { width: 100px; height: 40px } .c { width: 100px; max-height: 100% }", .size = .{ 100, 40 } },
+        .{ .text = ".o { width: 100px; height: 40px } .c { height: 60px; max-height: 100% }", .size = .{ 80, 40 } },
+        .{ .text = ".o { display: block; width: 100px; height: 40px } .c { height: 50% }", .size = .{ 40, 20 } },
+        .{ .text = ".o { display: block; width: 100px; height: 40px } .c { width: 100px; height: 50% }", .size = .{ 100, 20 } },
+    };
+    for (sheets) |sheet| {
+        errdefer std.debug.print("{s}\n", .{sheet.text});
+        try testing.expectEqual(sheet.size, try drawnSize(.{ .classes = &.{.named("o")} }, .{ .classes = &.{.named("c")} }, sheet.text));
+    }
+    // The sheet gives a side of a picture that the body holds to a share.
+    try testing.expectEqual([2]f32{ 100, 40 }, try drawnSize(
+        .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 } },
+        .{ .max_height = .{ .percent = 1 }, .max_width = .{ .percent = 1 }, .classes = &.{.named("c")} },
+        ".c { width: 100px }",
+    ));
+}

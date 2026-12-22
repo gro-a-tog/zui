@@ -464,6 +464,10 @@ pub const Lengths = struct {
     /// `box_sizing` says, and a picture's own ratio wins over it
     /// (css-sizing-4 §5.1).
     is_ratio_auto: bool = false,
+    /// Whether the width is a picture's natural one, which a height, or a
+    /// limit of it, that layout resolves takes along by the aspect ratio
+    /// (CSS 2.2 §10.3.2 and §10.4).
+    is_width_natural: bool = false,
     /// Whether the width and the height were written as `calc-size()`,
     /// which moves between a size of content and a length whatever
     /// `interpolate-size` says (css-sizing-4 §7.2).

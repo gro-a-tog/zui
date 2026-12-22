@@ -962,6 +962,12 @@ pub const Layout = struct {
         return layout.view[index].area[0];
     }
 
+    /// The height of the area of item `index`, once `arrange` placed the
+    /// rows.
+    pub fn areaHeight(layout: *const Layout, index: usize) f32 {
+        return layout.view[index].area[1];
+    }
+
     /// Lays out a grid container whose content box has a size along each
     /// axis, or fits its content, and returns the size of its content box.
     /// The items' rectangles are then in `itemRect`.

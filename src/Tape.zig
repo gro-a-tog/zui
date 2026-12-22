@@ -1785,6 +1785,17 @@ pub const LayoutScratch = struct {
     /// takes a size from its aspect ratio, so that a flex container looks
     /// for the sizes a ratio gives its items only on a tape that has one.
     has_ratio: bool = false,
+    /// Written by layout: whether an element measured in this layout has a
+    /// minimum or a maximum height that is a share of its containing block's,
+    /// which a block container holds its children to only on a tape that has one.
+    has_height_share: bool = false,
+    /// Whether a rare layout record is of a picture whose
+    /// `Lengths.is_width_natural` is set, for which `runHeld` of layout.zig
+    /// looks only on a tape that has one.
+    has_natural_width: bool = false,
+    /// Scratch of layout: what those pictures declared, while it lays them
+    /// out in sizes of its own.
+    natural_widths: std.ArrayList(NaturalWidth) = .empty,
     /// Written by layout: whether `parents` holds the parents of the tape
     /// being laid out, which it does once the tape has a block container.
     has_parents: bool = false,
@@ -1815,9 +1826,14 @@ pub const LayoutScratch = struct {
     /// A flex item and its largest main size.
     pub const ContentMaximum = struct { node: u32, size: f32 };
 
+    /// The rare layout record of a picture, and what it and its element
+    /// declared.
+    pub const NaturalWidth = struct { record: u32, width: style.Sizing, height: style.Sizing, min_height: style.Length, max_height: style.Length };
+
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
         scratch.content_maxima.deinit(gpa);
+        scratch.natural_widths.deinit(gpa);
         scratch.corners.deinit(gpa);
         scratch.flexbox_index.deinit(gpa);
         scratch.grid_index.deinit(gpa);
@@ -1895,7 +1911,10 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
     try tape.ensureLayoutScratch(gpa);
     if (flexbox.display.isTable()) try tape.markTable(gpa);
     const scratch = tape.layout_scratch.?;
-    if (tape.rare_layouts.items.len == 0) scratch.lengths.clearRetainingCapacity();
+    if (tape.rare_layouts.items.len == 0) {
+        scratch.lengths.clearRetainingCapacity();
+        scratch.has_natural_width = false;
+    }
     // Room first, so that the record is written once, into the list.
     try tape.rare_layouts.ensureUnusedCapacity(gpa, 1);
     var index: u32 = RareLayout.none;
@@ -1905,6 +1924,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         const value = found.*;
         index = @intCast(scratch.lengths.items.len);
         try scratch.lengths.append(gpa, value);
+        if (value.is_width_natural) scratch.has_natural_width = true;
     }
     const record = tape.rare_layouts.addOneAssumeCapacity();
     record.* = flexbox;
@@ -1917,6 +1937,9 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
 pub fn putLengths(tape: *Tape, gpa: Allocator, i: usize, lengths: ?*const style.Lengths) Allocator.Error!void {
     const record = &tape.rare_layouts.items[i];
     const list = &tape.layout_scratch.?.lengths;
+    if (lengths) |found| if (found.is_width_natural) {
+        tape.layout_scratch.?.has_natural_width = true;
+    };
     if (record.lengths != RareLayout.none) {
         list.items[record.lengths] = if (lengths) |found| found.* else .{};
     } else if (lengths) |found| {
