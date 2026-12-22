@@ -1,57 +1,8 @@
-//! What a sheet read at run time says of motion: its `@keyframes` rules,
-//! and its declarations of `transition` and `animation` and their
-//! longhands, read once into the values that `style.Keyframes`,
-//! `style.Transition` and `style.Animation` hold, and the cascade of those
-//! declarations for one element.
-//!
-//! **Keyframes** follow css-animations-1 §3. A `@keyframes` rule at the top
-//! of the sheet or inside `@layer` applies, and of one name, the one in the
-//! latest layer wins, and of those the last (css-cascade-5 §layering).
-//! Its keyframe selectors are `from`, `to` and percentages, and keyframes
-//! of one offset merge, the later winning for each property. A declaration
-//! of `animation-timing-function` gives its keyframe's easing. Each other
-//! value is read by `css.compile`, as `Rules` reads a style rule's, but
-//! `transform`, which a keyframe holds as functions so that its angles
-//! keep their turns (`style.Transforms`).
-//!
-//! **Transitions and animations** follow css-transitions-1 §2 and
-//! css-animations-1 §4: each longhand is a list, a shorthand sets every
-//! longhand of its own, the first time in an item is its duration and the
-//! second its delay, and the lists of one element pair up by index, the
-//! others repeated to the length of `transition-property` or of
-//! `animation-name`. Each longhand cascades on its own, from the
-//! declaration of the largest `Rules.Rank` among the rules that match the
-//! element. What the winners make is built the first time an element needs
-//! it and kept by the winners, so that a steady frame allocates nothing.
-//!
-//! In a sheet that declares a transition, each declaration of `transform`
-//! is read too, as its `style.TransformList`, and cascades as a longhand
-//! does, so that `resolve` hands the winning list to an element whose
-//! transition moves its transform, which then moves function by function
-//! (css-transforms-1 §interpolation-of-transforms).
-//!
-//! **Custom properties** move as css-properties-values-api-1 §animation
-//! and css-transitions-2 §transition-behavior-property say: an item of
-//! `transition-property` may name one, `all` names each one, and the
-//! `transition-behavior` longhand, or `allow-discrete` in the shorthand,
-//! lets an item move one whose values interpolate only discretely. A
-//! keyframe's declarations of custom properties are kept as their tokens,
-//! by offset, in `custom_frames`, since a keyframe's value may read
-//! `var()` and only the element it applies to gives that its value. What an
-//! element's winners give its custom properties is `Built.customs` and
-//! `Built.custom_animations`, which `cascade.CustomMotions` runs.
-//!
-//! **Starting styles** follow css-transitions-2
-//! §defining-before-change-style: each declaration inside `@starting-style`
-//! is read as a keyframe's values are, and an element whose transitions
-//! start from no before-change style, as in its first style, takes from it
-//! each value whose declaration wins the cascade among the rules that match
-//! it, those outside `@starting-style` included.
-//!
-//! Modelled on `Rules`, after std/zig/Ast.zig: lists built once that index
-//! each other, freed by `deinit`, with what is built later in an
-//! `std.heap.ArenaAllocator`, as std/Build/Step.zig keeps what a build
-//! makes.
+//! A run-time sheet's `@keyframes` rules and `transition` and `animation`
+//! declarations, read once into `style.Keyframes`, `style.Transition` and
+//! `style.Animation`, and their cascade for one element (css-animations-1
+//! §3 and §4, css-transitions-1 §2). What the winners make is built once and
+//! kept, so a steady frame allocates nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -184,18 +135,16 @@ pub const Key = struct {
     starting: StartingWinners,
     has_starting: bool = false,
 
-    /// Hashes and compares the winners, and the starting winners of a key
-    /// that has them, each in one call of `std.hash.Wyhash.hash`, as
-    /// `std.hash_map.StringContext` hashes a string.
+    /// Hashes and compares the winners, and the starting winners of a key that
+    /// has them, each in one call of `std.hash.Wyhash.hash`.
     pub const Context = struct {
         pub fn hash(_: Context, key: Key) u64 {
             const winners = std.hash.Wyhash.hash(0, std.mem.asBytes(&key.winners));
             return if (key.has_starting) std.hash.Wyhash.hash(winners, std.mem.asBytes(&key.starting)) else winners;
         }
 
-        /// Compares the winners as one vector of their known length, as
-        /// `std.mem.eqlBytes` compares a chunk, which spares the checks of
-        /// length and the loop that a slice of any length needs.
+        /// Compares the winners as one vector of their known length, with no
+        /// length check and no loop.
         pub fn eql(_: Context, a: Key, b: Key) bool {
             const Lanes = @Vector(longhand_count, u32);
             if (a.has_starting != b.has_starting or @reduce(.Or, @as(Lanes, a.winners) != @as(Lanes, b.winners))) return false;
@@ -357,8 +306,7 @@ pub fn deinit(motions: *Motions, gpa: Allocator) void {
 /// The transition and the animation that the rules of `rules` whose index
 /// entries are `entries` give the element they match, `subject`, which
 /// ranks the entries of rules inside `@scope`. Inline, so that in a sheet
-/// that declares no motion an element pays the test alone, as
-/// `Window.beginRender` keeps its common path inline.
+/// that declares no motion an element pays the test alone.
 pub inline fn resolve(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) Allocator.Error!Built {
     if (motions.reads.len == 0) return .{};
     return motions.resolveReads(gpa, rules, entries, subject);
@@ -592,7 +540,7 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
 }
 
 /// A rule that applies to a pseudo-element of a view transition, with the
-/// ranks of its declarations, as `view_transition/Rules.zig` finds it.
+/// ranks of its declarations.
 pub const PseudoRule = struct {
     /// The style rule, as an index into the sheet's `rules`.
     rule: u32,
@@ -650,8 +598,8 @@ pub fn pseudoAnimations(motions: ?*const Motions, arena: Allocator, winners: Win
     var first: ?*style.Animation = null;
     var last: ?*style.Animation = null;
     for (0..if (is_named) names.len else @intFromBool(agent != null)) |i| {
-        // `none`, or a name that no `@keyframes` rule has, animates
-        // nothing and keeps its place in the lists, as in `build`.
+        // `none`, or a name that no `@keyframes` rule has, animates nothing and
+        // keeps its place in the lists.
         const keyframes: *const style.Keyframes = if (is_named) &motions.?.keyframes[names[i].keyframes orelse continue] else agent.?;
         const duration = durations[i % durations.len].time;
         const item = try arena.create(style.Animation);
@@ -1114,9 +1062,8 @@ const Builder = struct {
         var found: std.ArrayList(u32) = .empty;
         defer found.deinit(b.gpa);
         try b.findKeyframes(sheet.topLevel(), &found);
-        // The values of each keyframe rule, read once for all its
-        // selectors, those `css.compile` reads through a class of one
-        // declaration, as `Rules` reads a style rule's.
+        // The values of each keyframe rule, read once for all its selectors
+        // through `css.compile`.
         var read: std.ArrayList(style.Keyframe) = .empty;
         defer read.deinit(b.gpa);
         var text: std.Io.Writer.Allocating = .init(b.gpa);
@@ -1348,13 +1295,11 @@ const Builder = struct {
         }
     }
 
-    /// Reads every declaration of motion in a rule that applies, rule by
-    /// rule: the rules that `Rules` applies, those inside `@media` and
-    /// `@container` among them, whose entries the cascade passes on to
-    /// `resolve` only while their conditions hold (css-conditional-3
-    /// §processing), and a group rule nested in a style rule, whose
-    /// declarations straight inside it apply as the style rule's do behind
-    /// its condition (CSS Nesting §nested-group-rules).
+    /// Reads every declaration of motion in a rule that applies: those inside
+    /// `@media` and `@container` too, which `resolve` gets only while their
+    /// conditions hold (css-conditional-3 §processing), and those straight
+    /// inside a group rule nested in a style rule (CSS Nesting
+    /// §nested-group-rules).
     fn readDeclarations(b: *Builder) Allocator.Error!void {
         const sheet = b.sheet;
         b.runs = try b.gpa.alloc(Sheet.Range, sheet.rules.len);
@@ -1433,10 +1378,10 @@ const Builder = struct {
         for (range.start..range.end) |d| try b.readDeclaration(@intCast(d));
     }
 
-    /// Whether `Rules` skipped declaration `d` because its rule does not
-    /// apply, as one inside `@supports` whose condition is false, or inside
-    /// a group rule no lane decides yet. Every declaration of such a rule is
-    /// skipped so, and a rule with none applies nothing either way.
+    /// Whether `Rules` skipped declaration `d` because its rule does not apply,
+    /// as one inside `@supports` whose condition is false, or inside a group
+    /// rule zui does not evaluate. Every declaration of such a rule is skipped
+    /// so.
     fn isConditioned(b: *const Builder, d: u32) bool {
         const found = std.sort.binarySearch(Rules.Skipped, b.skipped, d, orderSkipped) orelse return false;
         return b.skipped[found].reason == .condition;
@@ -1976,7 +1921,6 @@ test "a transition shorthand and its longhands cascade one by one and pair up by
     , &rules);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
-    // The entries of `.a` and of `.a.b`, as the index files them.
     var entries: [2]u32 = undefined;
     for (rules.index.entries, 0..) |entry, i| entries[entry.rule] = @intCast(i);
     const built = try motions.resolve(testing.allocator, &rules, &entries, null);
@@ -2194,7 +2138,6 @@ test "a transition straight inside a group rule nested in a style rule is read b
     defer motions.deinit(testing.allocator);
     // The false `@supports` reads nothing.
     try testing.expectEqual(1, motions.reads.len);
-    // Every entry of `.a`, its own and its nested rule's.
     var entries: [4]u32 = undefined;
     var len: usize = 0;
     for (rules.index.entries, 0..) |entry, i| {
@@ -2282,7 +2225,6 @@ test "a spring() easing reads as WebKit's and runs over its transition's or its 
     // A mass of none, a negative damping, three numbers and a length are
     // not valid, and apply nothing.
     try testing.expectEqual(2, motions.reads.len);
-    // The entry of `.a`, the first rule.
     var entries: [1]u32 = undefined;
     for (rules.index.entries, 0..) |entry, i| {
         if (entry.rule == 0) entries[0] = @intCast(i);

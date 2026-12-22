@@ -1,28 +1,8 @@
-//! The element tree that selectors read, across every view of a window.
-//!
-//! Each view's tape holds its elements in declaration order, and a slot is
-//! the parent of the first element of the view it mounts. So the tapes of a
-//! window join into one tree, and a walk out of a view's first element goes
-//! on from the slot in the parent view's tape, as a descendant combinator
-//! reaches across views. What an element declares for selectors, its tag,
-//! classes, attributes and states, is in its tape's list of
-//! `Tape.Selectable` records, which `declaredBy` reads.
-//!
-//! A text is no element to selectors, as a text node is none in a document.
-//! It has no children, so no walk out of an element meets one, and the
-//! walks and counts over siblings pass over it. A box that `::before` or
-//! `::after` generates is none either, as css-pseudo-4 says a pseudo-element
-//! is no element of the tree: it is only ever the first or the last child,
-//! and the walks pass over it there.
-//!
-//! Modelled on `hit.Ancestors` in src/hit.zig, which walks out of a view
-//! through its slot, and on `ComponentIterator` in std/fs/path.zig: a
-//! struct that holds where the walk is, whose `next` returns null once the
-//! walk is over. `Siblings` counts the children of a parent once and then
-//! finds the place of each from a cursor, where Stylo keeps a map from an
-//! element to its place for each kind of count
-//! (`selectors/nth_index_cache.rs`). A walk in declaration order asks about
-//! siblings in order, which the cursor serves in a step each.
+//! The element tree that selectors read, across every view of a window. A
+//! slot is the parent of the first element of the view it mounts, so the
+//! views' tapes join into one tree. A text is no element to selectors, nor
+//! is a box that `::before` or `::after` generates (css-pseudo-4), and the
+//! walks and sibling counts pass over both.
 
 const std = @import("std");
 const assert = std.lang.assert;
@@ -105,8 +85,8 @@ pub fn isGenerated(nodes: std.MultiArrayList(Tape.Element).Slice, node: u32) boo
 }
 
 /// Whether the window's sheet makes boxes for `::before` or `::after`, so
-/// that its tapes may hold one. A window whose sheet makes none pays this
-/// test, and no key of a box is hashed to ask.
+/// that its tapes may hold one. A window whose sheet makes none pays only
+/// this test.
 fn generates(core: *const Core) bool {
     const styles = core.styles orelse return false;
     return !styles.rules.index.generated.isEmpty();
@@ -165,10 +145,8 @@ pub fn positionOf(core: *const Core, element: Element) Position {
 }
 
 /// The siblings of an element, counted once, and a cursor that finds the
-/// place of each. Asked about them in declaration order, the cursor steps
-/// from each to the next, so a walk that keeps one for each parent it is
-/// inside counts the children of each parent once. Asked about one before
-/// the last, it starts again from the first.
+/// place of each. Asked in declaration order, the cursor steps once per
+/// sibling. Asked about an earlier one, it starts again from the first.
 pub const Siblings = struct {
     view: u32,
     /// The first of them, which may be a text. For the first element of a
@@ -321,7 +299,6 @@ test "an element keeps what it declares for selectors, and one that declares not
     try testing.expectEqual(0, form.attributes.len);
     try testing.expect(form.states.eql(.empty));
 
-    // The plain box and the text have no record.
     try testing.expectEqual(null, tape.selectableOf(1));
     try testing.expectEqual(null, tape.selectableOf(2));
     try testing.expectEqual(Tape.Declared{}, declaredBy(core, rootElement(1)));
@@ -338,8 +315,6 @@ test "an element keeps what it declares for selectors, and one that declares not
     try testing.expect(!states.contains(.checked));
     try testing.expectEqual(Tape.Tag.named("input"), declaredBy(core, rootElement(5)).tag);
 
-    // A slot declares in its parent's tape, and the view it mounts declares
-    // in its own.
     try testing.expect(declaredBy(core, rootElement(6)).hasClass(.named("slot")));
     const leaf: Element = .{ .view = mountedAt(core, Core.root, 6), .node = 0 };
     try testing.expectEqual(Tape.Tag.named("leaf"), declaredBy(core, leaf).tag);
@@ -451,8 +426,6 @@ test "the ancestors of an element three views deep reach through each slot to th
     try testing.expectEqualSlices(Element, &expected, walked[0..count]);
     try testing.expectEqual(null, ancestors.next());
 
-    // Each slot is the parent of the first element of the view it mounts,
-    // and declares in its parent view's tape.
     for (views[1..], views[0..3], 1..) |index, outer, d| {
         try testing.expectEqual(Element{ .view = outer, .node = 2 }, parent(core, .{ .view = index, .node = 0 }).?);
         try testing.expectEqual(Tape.Tag.named("slot"), declaredBy(core, .{ .view = outer, .node = 2 }).tag);
@@ -500,19 +473,14 @@ test "an element's place among its siblings counts from either end and passes ov
     }
 
     try testing.expectEqual(rootElement(3), nextSibling(core, rootElement(2)).?);
-    // Past the children of the box and the text after it.
     try testing.expectEqual(rootElement(7), nextSibling(core, rootElement(3)).?);
     try testing.expectEqual(null, nextSibling(core, rootElement(8)));
-    // Back from the slot over the text and out of the box's children.
     try testing.expectEqual(rootElement(3), previousSibling(core, rootElement(7)).?);
     try testing.expectEqual(null, previousSibling(core, rootElement(2)));
-    // Inside the box, its one element has a text after it and nothing before.
     try testing.expectEqual(null, nextSibling(core, rootElement(4)));
     try testing.expectEqual(null, previousSibling(core, rootElement(4)));
     try testing.expectEqual(Position{ .index = 1, .count = 1 }, positionOf(core, rootElement(4)));
 
-    // The root has no siblings, and the first element of a mounted view is
-    // its slot's only child.
     try testing.expectEqual(Position{ .index = 1, .count = 1 }, positionOf(core, rootElement(0)));
     const leaf: Element = .{ .view = mountedAt(core, Core.root, 7), .node = 0 };
     try testing.expectEqual(Position{ .index = 1, .count = 1 }, positionOf(core, leaf));
@@ -557,8 +525,6 @@ test "a warm frame whose elements declare classes, attributes and states allocat
     window.invalidate();
     try window.frame();
     try testing.expectEqual(allocations, failing.allocations);
-    // The root ran, and the view in its slot, whose props did not change,
-    // did not.
     try testing.expectEqual(1, window.core.stats.views_rendered);
     try testing.expectEqualStrings("other", declaredBy(&window.core, rootElement(3)).attribute(.named("aria-label")).?);
 }

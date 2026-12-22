@@ -1,18 +1,8 @@
-//! A parsed style sheet, in flat lists that index each other: its tokens,
-//! its rules as a tree in declaration order, its declarations, and the
-//! parts of its selectors. The cascade to come matches the selectors and
-//! orders the declarations, and nothing in it needs the text parsed again.
-//!
-//! `parse` fills it at run time from an allocator, and `parseComptime` in
-//! the compiler, where a sheet is a constant. Both run the same parser
-//! twice, once to count and once to write, so it allocates nothing of its
-//! own. Both are strict: the first error fails them. `parseRecovering` and
-//! `parseComptimeRecovering` read a sheet whose author is not the
-//! program's as CSS Syntax Level 3 reads one, dropping the declaration or
-//! the rule that holds each error and reading on, and keep each error in
-//! `errors`. The shape follows `std.zig.Ast`: a source, flat lists, and
-//! indices into them, with `parse` and `deinit` and the `errors` of a tree
-//! that parsed with them, as `Ast` has them.
+//! A parsed style sheet, in flat lists that index each other as `std.zig.Ast`
+//! does: its tokens, its rules as a tree in declaration order, its
+//! declarations and its selectors' parts. `parse` and `parseComptime` fail on
+//! the first error, and `parseRecovering` and `parseComptimeRecovering` drop
+//! what CSS Syntax Level 3 drops, read on, and keep each error in `errors`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -168,10 +158,9 @@ pub fn parse(gpa: Allocator, source: [:0]const u8, diagnostics: ?*Diagnostics) (
     return .{ .source = source, .tokens = tokens, .rules = rules, .declarations = declarations, .selectors = parts };
 }
 
-/// Parses `source` with the error recovery of CSS Syntax Level 3, so
-/// that only memory fails it: each error drops the declaration, the rule
-/// or the at-rule the specification drops for it, the end of the sheet
-/// closes what it cuts off, and `errors` lists each one.
+/// Parses `source` with the error recovery of CSS Syntax Level 3, so only
+/// memory fails it: each error drops what the specification drops for it,
+/// the end of the sheet closes what it cuts off, and `errors` lists each.
 pub fn parseRecovering(gpa: Allocator, source: [:0]const u8) Allocator.Error!Sheet {
     var counts: parser.Storage = .{};
     parser.parseRecovering(source, &counts);
@@ -206,9 +195,8 @@ pub fn deinit(sheet: *Sheet, gpa: Allocator) void {
 }
 
 /// Whether the end of the sheet cut off a comment, a string, a url, an
-/// escape, a block or a function, which a parse with recovery closed
-/// there and listed. The tokens of such a sheet end where the text ends,
-/// with no closing quote or bracket.
+/// escape, a block or a function, which a parse with recovery closed there.
+/// The tokens of such a sheet end with no closing quote or bracket.
 pub fn isCutOff(sheet: *const Sheet) bool {
     for (sheet.errors) |err| switch (err.tag) {
         .unterminated_comment, .unterminated_string, .unterminated_url, .eof_in_escape, .eof_in_block => return true,
@@ -218,11 +206,9 @@ pub fn isCutOff(sheet: *const Sheet) bool {
 }
 
 /// Parses `source` in the compiler as `parseComptimeRecovering` does, and
-/// when its end cut something off, reads it with the text that closes it
-/// after it, which `imports.writeClosing` gives, so that every string,
-/// url, function and block the sheet keeps is whole for the code that
-/// reads its tokens. `errors` stays that of the text as written, and
-/// `source` holds the closing text after it.
+/// when its end cut something off, appends the text that closes it
+/// (`imports.writeClosing`), so every token the sheet keeps is whole.
+/// `errors` stays that of the text as written.
 pub fn parseComptimeClosed(comptime source: [:0]const u8) Sheet {
     comptime {
         const written = parseComptimeRecovering(source);
@@ -275,10 +261,8 @@ pub fn parseComptime(comptime source: [:0]const u8) Sheet {
 }
 
 /// Parses `source` in the compiler with the error recovery of CSS Syntax
-/// Level 3, as `parseRecovering` does at run time, for a sheet that the
-/// program's author did not write. No error fails the build: `errors`
-/// lists each one, for the program to log, to test, or to refuse with
-/// `@compileError`.
+/// Level 3, as `parseRecovering` does at run time. No error fails the
+/// build: `errors` lists each one.
 pub fn parseComptimeRecovering(comptime source: [:0]const u8) Sheet {
     comptime {
         @setEvalBranchQuota(400_000 + 4_000 * source.len);

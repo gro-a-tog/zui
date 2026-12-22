@@ -1,13 +1,8 @@
-//! The colors of the system colors of css-color-4 (§css-system-colors) in
-//! each color scheme. The specification leaves their values to the user
-//! agent, so zui takes those WebKitGTK 2.54 draws, the answer key of its
-//! reference pages, which `.audit/probes/css-color-logical/system-colors/`
-//! renders and reads back. Where the desktop names an accent color, it
-//! stands for `AccentColor`, and `AccentColorText` is black or white,
-//! whichever contrasts more with it, as `color.pickText` chooses.
-//!
-//! Modelled on the tables of std/zig/system/x86.zig: one constant for each
-//! case, which a function picks from what it is given.
+//! The system colors of css-color-4 (§css-system-colors) in each color
+//! scheme, as WebKitGTK 2.54 draws them: the specification leaves them to the
+//! user agent, and the reference pages compare against WebKitGTK. A desktop
+//! accent color stands for `AccentColor`, and `AccentColorText` is whichever
+//! of black or white contrasts more with it.
 
 const std = @import("std");
 const color = @import("../color.zig");

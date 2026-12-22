@@ -1,49 +1,8 @@
 //! `@import` (css-cascade-5 §at-import): a sheet with each import in its
-//! head replaced by the text of the sheet it names, so that the cascade
-//! reads one sheet. The imported text goes inside the rules that the
-//! import's conditions and layer call for, outermost first:
-//!
-//!     @import "theme.css" layer(base) supports(display: grid) screen;
-//!
-//! becomes
-//!
-//!     @media screen {
-//!     @supports (display: grid) {
-//!     @layer base {
-//!     ...the text of theme.css...
-//!     }}}
-//!
-//! which applies the imported rules where the conditions hold, in the
-//! layer, at the place of the import, as the specification puts them. An
-//! imported sheet's own imports are put in its text the same way, relative
-//! to it. Its `@charset` goes, and so do its `@namespace` rules, since a
-//! namespace prefix belongs to the sheet that declares it and every zui
-//! element is in the default namespace of the sheet that matches it. The
-//! importing sheet's `@namespace` rules go before the imported text, as the
-//! grammar of a sheet asks.
-//!
-//! **Errors.** A window reads a sheet with the error recovery of CSS Syntax
-//! Level 3, and so does this. An at-rule CSS does not define and an
-//! `@import` that names no URL are dropped by the parser and end the head
-//! no more than whitespace does, so an import after one still loads. The
-//! end of a sheet ends an `@import` as a `;` does (section 5.5.2). And an
-//! imported sheet ends where its own text ends: what its end cuts off, a
-//! comment, a string, a url, a block, a function or a rule's prelude, is
-//! closed there by the text `writeClosing` gives, as the end of a sheet
-//! closes it (sections 4.3 and 5.5), and never takes in the importing
-//! sheet's rules after it. A rule the parser drops before an `@import`,
-//! such as a style rule with an invalid selector, still ends the head
-//! here, where CSS would load the import: only the parser knows a
-//! selector.
-//!
-//! `load` reads the sheets through `std.Io` at run time, relative to a
-//! directory, and `embed` in the compiler, through a namespace of the app
-//! that embeds each file, for `css.sheet`. An escape in an import's URL is
-//! not decoded.
-//!
-//! `Head` reads a sheet's head as `std.mem.TokenIterator` reads tokens, one
-//! item for each `next`, and `load` reads a file as
-//! `std.Io.Dir.readFileAlloc` does, relative to the directory it is given.
+//! head replaced by the text it names, inside the rules its conditions and
+//! layer call for, so the cascade reads one sheet. An imported sheet's
+//! `@charset` and `@namespace` rules go, `writeClosing` closes what its end
+//! cuts off, and an escape in an import's URL is not decoded.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -267,20 +226,13 @@ fn trailingBackslashes(text: []const u8) usize {
     return count;
 }
 
-/// Writes to `sink`, which has `write(bytes)`, the text that closes what
-/// the end of `source` cuts off, so that a sheet put inside another ends
-/// where its own text ends, as the end of a sheet closes each of them in
-/// CSS Syntax Level 3: a comment (section 4.3.2), a string (4.3.5), a url
-/// (4.3.6), an escape (4.3.7), each block and function left open,
-/// innermost first (5.5.4, 5.5.9 and 5.5.10), an at-rule's prelude, which
-/// ends as at a `;` (5.5.2), and a qualified rule's prelude, which takes an
-/// empty block, since nothing else ends one at the top of a sheet and CSS
-/// drops the rule (5.5.3). Nothing is written for a sheet that ends
-/// between two rules.
-///
-/// It walks the tokens as `Head` does, and each block by a call of its
-/// own, so that the calls returning at the end of the sheet write the
-/// closing brackets innermost first.
+/// Writes to `sink`, which has `write(bytes)`, the text that closes what the
+/// end of `source` cuts off, as the end of a sheet closes it in CSS Syntax
+/// Level 3: a comment (§4.3.2), a string (§4.3.5), a url (§4.3.6), an escape
+/// (§4.3.7), each open block and function innermost first (§5.5.4, §5.5.9,
+/// §5.5.10), an at-rule's prelude with a `;` (§5.5.2), and a qualified
+/// rule's prelude with an empty block (§5.5.3). Writes nothing for a sheet
+/// that ends between two rules.
 pub fn writeClosing(source: [:0]const u8, sink: anytype) !void {
     var walk: Walk = .{ .tokens = .init(source) };
     var prelude: enum { none, at_rule, qualified } = .none;
@@ -503,10 +455,9 @@ pub const LoadError = Io.Dir.ReadFileAllocError;
 
 /// The text of the sheet at `path` in `dir`, with each import in its head
 /// replaced by the text of the sheet it names, read relative to the sheet
-/// that imports it, as the file comment says. An imported sheet that
-/// cannot be read, or that imports a sheet that imports it, loads nothing
-/// and is noted in `diagnostics`. The caller owns the text, which
-/// `Window.setSheet` takes.
+/// that imports it. An imported sheet that cannot be read, or that imports
+/// a sheet that imports it, loads nothing and is noted in `diagnostics`.
+/// The caller owns the text.
 pub fn load(gpa: Allocator, io: Io, dir: Io.Dir, path: []const u8, diagnostics: ?*Diagnostics) LoadError![:0]u8 {
     const source = try dir.readFileAllocOptions(io, path, gpa, .limited(max_bytes), .of(u8), 0);
     defer gpa.free(source);

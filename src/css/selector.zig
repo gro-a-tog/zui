@@ -1,31 +1,8 @@
-//! Selectors by the grammar of Selectors Level 4, section 16, parsed into
-//! a flat list of parts that a later stage matches against zui's element
-//! tree and orders by specificity.
-//!
-//! A selector list is a run of complex selectors. Each starts with a
-//! `complex` part that holds its specificity and the index one past its
-//! last part, as an element of `zui.Tape` holds the index one past its last
-//! descendant, so a reader skips a selector without walking it. A
-//! pseudo-class whose argument is a selector list, such as `:is()` or
-//! `:has()`, is followed by that list's parts and holds the index one past
-//! them. Parts are written once, in order, so the parser works the same at
-//! compile time and at run time, and allocates nothing of its own.
-//!
-//! The parser checks the grammar and the names, and the rules of section
-//! 3.9 that make a selector invalid: a namespace prefix that no
-//! `@namespace` rule declares, a pseudo-element anywhere but at the end of
-//! a complex selector or inside `:is()`, `:not()` and their kin, and
-//! `:has()` inside `:has()`. It does not check what only matching can
-//! tell, such as a pseudo-class after a pseudo-element that the
-//! pseudo-element does not allow, and it keeps the arguments of `:lang()`,
-//! `:dir()`, `:state()`, `::part()` and their kin as the bytes they were
-//! written with, once their grammar is checked. A vendor's pseudo-class or
-//! pseudo-element, such as `:-moz-focusring`, is kept by name, and
-//! `:-webkit-autofill` is `:autofill`, as Appendix B says. It takes too
-//! what Selectors Level 5 adds and the lanes after it read: the column
-//! combinator `||`, `:nth-col()`, `:nth-last-col()`, `:local-link`,
-//! `:target-within`, `:current`, `:past`, `:future`, `:blank` and
-//! `:closed`.
+//! Selectors by the grammar of Selectors Level 4 §16, parsed into a flat
+//! list of parts, written once in order so the parser runs in the compiler
+//! and allocates nothing. Each complex selector starts with a `complex` part
+//! that holds its specificity and the index one past its last part, and a
+//! pseudo-class whose argument is a selector list is followed by its parts.
 
 const std = @import("std");
 const Diagnostics = @import("Diagnostics.zig");
