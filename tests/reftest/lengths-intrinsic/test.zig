@@ -1,8 +1,6 @@
-//! Sizes of content, from a sheet read at run time: a row of three boxes
-//! that wraps, sized `min-content`, `max-content` and `fit-content`, and
-//! with a minimum of `min-content` and a maximum of `max-content`, in a
-//! block, where `auto` would fill, in a narrower block, in a flex row and
-//! in a grid (css-sizing-3 §3.2).
+//! `min-content`, `max-content` and `fit-content` sizes and limits in a
+//! block, a narrower block, a flex row and a grid (css-sizing-3 §3.2), from
+//! a sheet read at run time.
 
 const zui = @import("zui");
 

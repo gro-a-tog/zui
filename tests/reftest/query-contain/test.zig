@@ -1,7 +1,6 @@
-//! Size containment: a box with inline-size containment is as wide as its
-//! padding and border, one with size containment as tall too, and a query
-//! container of inline-size type is contained the same way. The content of
-//! each is laid out all the same, past its edges.
+//! Size containment: a box with inline-size or size containment, or a query
+//! container of inline-size type, is sized as if empty, while its content
+//! still lays out past its edges.
 
 const zui = @import("zui");
 

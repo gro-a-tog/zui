@@ -1,12 +1,8 @@
-//! How text wraps, as tests of what a user of zui sees: elements declared
-//! in a window on the testing backend, styled by a sheet read at run time,
-//! and the rows layout gave their texts. The testing font makes every
-//! glyph half as wide as the font size, 8 pixels at the initial 16, and a
-//! row as high as the size, so each test works its numbers out by hand.
-//! The properties are css-text-4's `white-space` and `text-wrap` with their
-//! longhands, css-text-3's `overflow-wrap`, `word-break`, `line-break`,
-//! `hyphens`, `text-align-last` and `text-justify`, and css-overflow's
-//! `text-overflow` and `line-clamp`.
+//! How text wraps, as tests of what a user of zui sees: elements declared in
+//! a window on the testing backend, styled by a sheet read at run time, and
+//! the rows layout gave their texts. The testing font makes every glyph half
+//! as wide as the font size, 8 pixels at the initial 16, and a row as high as
+//! the size, so each test works its numbers out by hand.
 
 const std = @import("std");
 const testing = std.testing;

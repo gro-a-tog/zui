@@ -1,9 +1,7 @@
-//! A color for each side of a border from a sheet read at run time: four
-//! colors, three, one side's own color over the border's, four widths and
-//! four colors, and two colors on sides of two widths. On each corner's
-//! diagonal WebKit gives a pixel to the left side over the top and the
-//! bottom, and to those over the right. A rounded corner it blends, which
-//! zui does not, as `.audit/probes/paint-finish/README.md` says.
+//! A color for each side of a border from a sheet read at run time. On each
+//! corner's diagonal WebKit gives a pixel to the left side over the top and
+//! the bottom, and to those over the right. WebKit blends a rounded corner,
+//! which zui does not.
 
 const zui = @import("zui");
 

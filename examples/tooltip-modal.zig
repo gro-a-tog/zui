@@ -1,15 +1,8 @@
-//! A bar of three tools that explain themselves in tooltips, over a list
-//! of rooms, and a security dialog that S opens as a modal over them. The
-//! dialog's Close button has a tooltip of its own, and Escape, Close or a
-//! press on the dimmed window around the dialog closes it.
-//!
-//! A tooltip shows only over the element under the pointer: with the
-//! pointer resting on a tool, S opens the dialog over it, and the tool's
-//! tooltip, which was waiting or showing, stops, since the dialog makes the
-//! window under it inert. A tool recedes while it is pressed, with a
-//! transform that lays it out again, as the tools of a Matrix client did
-//! when a key after a click on one opened a dialog and its tooltip showed
-//! over the backdrop.
+//! A bar of three tools with tooltips over a list of rooms, and a security
+//! dialog that S opens as a modal over them. A tooltip shows only over the
+//! element under the pointer, so S with the pointer on a tool stops the
+//! tool's tooltip, since the dialog makes the window under it inert. A tool
+//! recedes while pressed, by a transform that lays it out again.
 
 const std = @import("std");
 const zui = @import("zui");

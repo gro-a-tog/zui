@@ -94,7 +94,6 @@ test "fingers that lift while they move leave the list coasting, and it rests a 
     // By 100 ms it has gone 1 - e^(-0.4) of the way.
     try harness.advance(.fromMilliseconds(100));
     try testing.expectApproxEqAbs(120 + (500 * 0.32968), (try driver.scrollOffset(rows)).y, 0.01);
-    // It runs no body and lays out nothing, and draws a frame.
     const frame = driver.lastFrame();
     try testing.expectEqual(1, frame.frames);
     try testing.expectEqual(0, frame.stats.views_rendered);
@@ -103,7 +102,6 @@ test "fingers that lift while they move leave the list coasting, and it rests a 
     _ = try rest(&harness, driver, 16);
     try testing.expectApproxEqAbs(620, (try driver.scrollOffset(rows)).y, 0.01);
     try testing.expectEqual(runs, state.runs);
-    // At rest the window asks for no frame, and a frame draws nothing.
     try testing.expect(!scroll.isMoving(&driver.window.core));
     try harness.advance(.fromMilliseconds(16));
     try testing.expectEqual(0, driver.lastFrame().frames);
@@ -148,7 +146,6 @@ test "a coasting frame allocates nothing" {
     defer harness.deinit();
     var state: Rows.State = .{};
     const driver = try harness.openWindow(Rows, .{ .state = &state }, .{ .size = .{ .w = 120, .h = 200 } });
-    // The first flick finds room for its motion, and for the bars it shows.
     try pan(driver, 1000, .{ .y = 20 }, 6, true);
     _ = try rest(&harness, driver, 16);
     try pan(driver, 5000, .{ .y = -20 }, 6, true);
@@ -167,7 +164,6 @@ test "a press, a wheel, and fingers that touch again each stop a coast where it 
     var state: Rows.State = .{};
     const driver = try harness.openWindow(Rows, .{ .state = &state }, .{ .size = .{ .w = 120, .h = 200 } });
 
-    // A press, on the list or anywhere else in the window.
     try pan(driver, 1000, .{ .y = 20 }, 6, true);
     try harness.advance(.fromMilliseconds(100));
     var at = (try driver.scrollOffset(rows)).y;
@@ -178,7 +174,6 @@ test "a press, a wheel, and fingers that touch again each stop a coast where it 
     try harness.advance(.fromMilliseconds(100));
     try testing.expectEqual(at, (try driver.scrollOffset(rows)).y);
 
-    // A notch of a wheel, which scrolls by its own delta from there.
     try pan(driver, 3000, .{ .y = 20 }, 6, true);
     try harness.advance(.fromMilliseconds(100));
     at = (try driver.scrollOffset(rows)).y;
@@ -187,7 +182,6 @@ test "a press, a wheel, and fingers that touch again each stop a coast where it 
     try harness.advance(.fromMilliseconds(100));
     try testing.expectEqual(at + 15, (try driver.scrollOffset(rows)).y);
 
-    // Fingers that scroll again, which then lift at rest.
     try pan(driver, 5000, .{ .y = 20 }, 6, true);
     try harness.advance(.fromMilliseconds(100));
     at = (try driver.scrollOffset(rows)).y;
@@ -204,18 +198,14 @@ test "a wheel never coasts, and neither do fingers that rested before they lifte
     defer harness.deinit();
     var state: Rows.State = .{};
     const driver = try harness.openWindow(Rows, .{ .state = &state }, .{ .size = .{ .w = 120, .h = 200 } });
-    // Notches as fast as a flick, and a device that says a wheel's scroll
-    // ended.
     for (0..6) |i| try driver.act(&.{.{ .scroll_from = .{ .position = over_list, .delta = .{ .y = 20 }, .source = .wheel, .time = 1000 + @as(u32, @intCast(i * 10)) } }});
     try driver.act(&.{.{ .scroll_from = .{ .position = over_list, .source = .wheel, .has_ended = true, .time = 1055 } }});
     try testing.expect(!driver.window.hasFrameTimers());
     try testing.expectEqual(Point{ .y = 120 }, try driver.scrollOffset(rows));
-    // Fingers that stop for a fifth of a second before they lift.
     try pan(driver, 2000, .{ .y = 20 }, 6, false);
     try driver.act(&.{.{ .scroll_from = .{ .position = over_list, .source = .finger, .has_ended = true, .time = 2250 } }});
     try testing.expect(!driver.window.hasFrameTimers());
     try testing.expectEqual(Point{ .y = 240 }, try driver.scrollOffset(rows));
-    // Fingers that creep at 30 pixels a second.
     try pan(driver, 3000, .{ .y = 0.3 }, 6, true);
     try testing.expect(!driver.window.hasFrameTimers());
 }
@@ -296,7 +286,6 @@ test "a body that asks for a glide while it renders starts one, and keeps it whi
     try harness.advance(.fromMilliseconds(100));
     const early = (try driver.scrollOffset(rows)).y;
     try testing.expect(early > 60 and early < 540);
-    // A render in the middle of it asks again and changes nothing.
     driver.window.invalidate();
     try driver.settle();
     try testing.expectEqual(early, (try driver.scrollOffset(rows)).y);
@@ -304,11 +293,9 @@ test "a body that asks for a glide while it renders starts one, and keeps it whi
     try testing.expect((try driver.scrollOffset(rows)).y > early);
     _ = try rest(&harness, driver, 16);
     try testing.expectEqual(Point{ .y = 600 }, try driver.scrollOffset(rows));
-    // A render at rest asks for where the list is, and starts nothing.
     driver.window.invalidate();
     try driver.settle();
     try testing.expect(!driver.window.hasFrameTimers());
-    // A body that asks for no glide moves the list at once.
     state.jump = 900;
     state.behavior = .auto;
     driver.window.invalidate();
@@ -330,7 +317,6 @@ test "scroll-behavior: smooth glides a scroll the program asks for, and a call t
     _ = try rest(&harness, driver, 16);
     try testing.expectEqual(Point{ .y = 300 }, try driver.scrollOffset(rows));
 
-    // The same from a body that renders.
     state.click_to = null;
     state.jump = 900;
     driver.window.invalidate();
@@ -346,7 +332,6 @@ test "scroll-behavior: smooth glides a scroll the program asks for, and a call t
     try testing.expectEqual(Point{}, try driver.scrollOffset(rows));
     try testing.expect(!driver.window.hasFrameTimers());
 
-    // A wheel and fingers move a smooth list as they move any other.
     try notch(driver, .{ .y = 15 });
     try testing.expectEqual(Point{ .y = 15 }, try driver.scrollOffset(rows));
     try testing.expect(!driver.window.hasFrameTimers());
@@ -395,7 +380,6 @@ test "a page key scrolls the list under the pointer by seven eighths of its heig
     try gliding.moveTo(over_list);
     try gliding.key("page_down");
     try testing.expectEqual(Point{}, try gliding.scrollOffset(rows));
-    // A second page goes on from where the first one ends.
     try gliding.key("page_down");
     _ = try rest(&harness, gliding, 16);
     try testing.expectEqual(Point{ .y = 175 }, try gliding.scrollOffset(rows));
@@ -480,7 +464,6 @@ test "a flick in a container that snaps rests on a card, and fingers that lift a
     var state: Cards.State = .{};
     const driver = try openCards(&harness, &state, snapping);
     try pan(driver, 1000, .{ .x = 13 }, 6, true);
-    // Under the fingers it goes where they take it.
     try testing.expectEqual(Point{ .x = 78 }, try driver.scrollOffset(cards));
     try harness.advance(.fromMilliseconds(100));
     const frame = driver.lastFrame();
@@ -499,7 +482,6 @@ test "a flick in a container that snaps rests on a card, and fingers that lift a
     try harness.advance(.fromMilliseconds(16));
     try testing.expectEqual(0, driver.lastFrame().frames);
 
-    // A second flick finds its room kept: no frame of it allocates.
     try pan(driver, 5000, .{ .x = 13 }, 6, true);
     while (driver.window.hasFrameTimers()) {
         try harness.advance(.fromMilliseconds(16));
@@ -520,7 +502,6 @@ test "a notch of a wheel moves a container that snaps one card on, and two notch
     try notch(driver, .{ .x = -15 });
     _ = try rest(&harness, driver, 16);
     try testing.expectEqual(Point{}, try driver.scrollOffset(cards));
-    // The second comes while the first is still on its way.
     try notch(driver, .{ .x = 15 });
     try harness.advance(.fromMilliseconds(32));
     try notch(driver, .{ .x = 15 });
@@ -530,12 +511,10 @@ test "a notch of a wheel moves a container that snaps one card on, and two notch
 }
 
 test "scroll-snap-type names the axis, and by proximity a container snaps only near a position" {
-    // The cards scroll sideways, so a type of the other axis snaps nothing.
     try testing.expectApproxEqAbs(403, try restAfterFlick(".cards { scroll-snap-type: y mandatory } .card { scroll-snap-align: start }"), 0.01);
     try testing.expectApproxEqAbs(403, try restAfterFlick(".cards { scroll-snap-type: none } .card { scroll-snap-align: start }"), 0.01);
     try testing.expectEqual(400, try restAfterFlick(".cards { scroll-snap-type: both mandatory } .card { scroll-snap-align: start }"));
     try testing.expectEqual(400, try restAfterFlick(".cards { scroll-snap-type: inline mandatory } .card { scroll-snap-align: start }"));
-    // An area takes an alignment to be one.
     try testing.expectApproxEqAbs(403, try restAfterFlick(".cards { scroll-snap-type: x mandatory }"), 0.01);
 
     // Cards 400 wide in a container 300 wide: by proximity, which a type
@@ -562,10 +541,8 @@ test "scroll-snap-align, scroll-padding and scroll-margin each say where a card 
     try testing.expectEqual(350, try restAfterFlick(".cards { scroll-snap-type: x mandatory } .card { scroll-snap-align: center }"));
     // A card's end on the container's: 300 and 500.
     try testing.expectEqual(500, try restAfterFlick(".cards { scroll-snap-type: x mandatory } .card { scroll-snap-align: end }"));
-    // The second word is the axis across the lines, the first the other.
     try testing.expectEqual(500, try restAfterFlick(".cards { scroll-snap-type: x mandatory } .card { scroll-snap-align: start end }"));
     try testing.expectApproxEqAbs(403, try restAfterFlick(".cards { scroll-snap-type: x mandatory } .card { scroll-snap-align: start none }"), 0.01);
-    // The padding moves the edge that a card rests on into the container.
     try testing.expectEqual(380, try restAfterFlick(".cards { scroll-snap-type: x mandatory; scroll-padding-left: 20px } .card { scroll-snap-align: start }"));
     try testing.expectEqual(380, try restAfterFlick(".cards { scroll-snap-type: x mandatory; scroll-padding: 5px 0 0 20px } .card { scroll-snap-align: start }"));
     try testing.expectEqual(380, try restAfterFlick(".cards { scroll-snap-type: x mandatory; scroll-padding-inline: 20px 0 } .card { scroll-snap-align: start }"));
@@ -573,7 +550,6 @@ test "scroll-snap-align, scroll-padding and scroll-margin each say where a card 
     try testing.expectEqual(365, try restAfterFlick(".cards { scroll-snap-type: x mandatory; scroll-padding-left: calc(10% + 5px) } .card { scroll-snap-align: start }"));
     // Ends rest 20 inside the right edge: at 320 and at 520.
     try testing.expectEqual(320, try restAfterFlick(".cards { scroll-snap-type: x mandatory; scroll-padding-right: 20px } .card { scroll-snap-align: end }"));
-    // The margin grows the area that aligns.
     try testing.expectEqual(390, try restAfterFlick(".cards { scroll-snap-type: x mandatory } .card { scroll-snap-align: start; scroll-margin-left: 10px }"));
     try testing.expectEqual(390, try restAfterFlick(".cards { scroll-snap-type: x mandatory } .card { scroll-snap-align: start; scroll-margin: 0 0 0 10px }"));
     try testing.expectEqual(390, try restAfterFlick(".cards { scroll-snap-type: x mandatory } .card { scroll-snap-align: start; scroll-margin-inline-start: 10px }"));
@@ -611,7 +587,6 @@ test "a container that snaps keeps to its card when a layout moves the card, and
     try driver.settle();
     try testing.expectEqual(Point{ .x = 500 }, try driver.scrollOffset(cards));
     try testing.expect(!driver.window.hasFrameTimers());
-    // A body that scrolls while it renders leaves it on the nearest card.
     state.jump = 790;
     driver.window.invalidate();
     try driver.settle();
@@ -674,7 +649,6 @@ test "overscroll-behavior keeps a scroll that reached a container's end from the
         .{ ".inner { overscroll-behavior-y: contain }", false },
         .{ ".inner { overscroll-behavior-block: none }", false },
         .{ ".inner { overscroll-behavior: auto contain }", false },
-        // Along the other axis alone it keeps nothing of this scroll.
         .{ ".inner { overscroll-behavior-x: contain }", true },
         .{ ".inner { overscroll-behavior: contain auto }", true },
         .{ ".outer { overscroll-behavior: contain }", true },
@@ -688,7 +662,6 @@ test "overscroll-behavior keeps a scroll that reached a container's end from the
         try notch(driver, .{ .y = 250 });
         try testing.expectEqual(Point{ .y = 200 }, try driver.scrollOffset(inner));
         try testing.expectEqual(Point{}, try driver.scrollOffset(outer));
-        // At its end, a scroll goes on to the outer one or nowhere.
         try notch(driver, .{ .y = 30 });
         try testing.expectEqual(Point{ .y = if (chains) 30 else 0 }, try driver.scrollOffset(outer));
         // Fingers are kept as a wheel is, and their flick too: it carries
@@ -698,7 +671,6 @@ test "overscroll-behavior keeps a scroll that reached a container's end from the
         _ = try rest(&harness, driver, 16);
         try testing.expectEqual(Point{ .y = 200 }, try driver.scrollOffset(inner));
         try testing.expectEqual(Point{ .y = if (chains) 500 else 0 }, try driver.scrollOffset(outer));
-        // Back up, a container that keeps its scrolls moves as any other.
         if (!chains) {
             try notch(driver, .{ .y = -30 });
             try testing.expectEqual(Point{ .y = 170 }, try driver.scrollOffset(inner));
@@ -716,7 +688,6 @@ test "a scroll that names no source stops a coast, takes a container that snaps 
     try coasting.scroll(rows, .{ .y = 15 });
     const stopped = try coasting.scrollOffset(rows);
     try testing.expectApproxEqAbs(120 + (500 * 0.32968) + 15, stopped.y, 0.01);
-    // The coast finds at its next frame that the list moved under it.
     try harness.advance(.fromMilliseconds(16));
     try testing.expect(!coasting.window.hasFrameTimers());
     try testing.expectEqual(stopped, try coasting.scrollOffset(rows));
@@ -726,7 +697,6 @@ test "a scroll that names no source stops a coast, takes a container that snaps 
     const snapped = try openCards(&harness, &card_state, snapping);
     try snapped.scroll(cards, .{ .x = 15 });
     try testing.expectEqual(Point{ .x = 15 }, try snapped.scrollOffset(cards));
-    // The frame that shows the scroll finds the container off its card.
     try harness.advance(.fromMilliseconds(16));
     try testing.expect(snapped.window.hasFrameTimers());
     _ = try rest(&harness, snapped, 16);
@@ -807,7 +777,6 @@ test "a virtual list coasts after a flick, glides to a row, and snaps to its row
         try testing.expectApproxEqAbs(1430, (try driver.scrollOffset(rows)).y, 0.01);
         _ = try driver.find(.{ .id = .index(50) });
 
-        // A call that refuses the glide is there at once.
         state.reveal = 5;
         state.behavior = .instant;
         try driver.click(bar);
@@ -820,7 +789,6 @@ test "a virtual list coasts after a flick, glides to a row, and snaps to its row
         try pan(stepping, 5000, .{ .y = 20 }, 6, true);
         _ = try rest(&harness, stepping, 16);
         try testing.expectApproxEqAbs(630, (try stepping.scrollOffset(rows)).y, 0.01);
-        // The sheet makes the list glide to a row.
         snapped.reveal = 60;
         try stepping.click(bar);
         try testing.expect(stepping.window.hasFrameTimers());

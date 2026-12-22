@@ -1,6 +1,5 @@
-//! Tests of animated pictures through the whole frame: a body that names
-//! one, the window's clock and frame timers, the store, the atlas, and the
-//! software renderer's image, read pixel by pixel.
+//! Tests of animated pictures through the whole frame, read pixel by pixel
+//! from the software renderer's image.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -108,7 +107,6 @@ test "an animated picture moves on when its frame has shown for its time, and ru
     try testing.expectEqual(red, pixelAt(&window.renderer, 5, 5));
     try testing.expectEqual(1, runs);
 
-    // The window's loop sleeps until the frame has shown for its time.
     try testing.expectEqual(@as(?Io.Timestamp, at(100)), window.nextDeadline());
     try testing.expect(!try frameAt(&window, at(99)));
     try testing.expectEqual(red, pixelAt(&window.renderer, 5, 5));
@@ -118,7 +116,6 @@ test "an animated picture moves on when its frame has shown for its time, and ru
         try testing.expectEqual(color, pixelAt(&window.renderer, 5, 5));
         try testing.expectEqual(white, pixelAt(&window.renderer, 25, 5));
         try testing.expectEqual(@as(?Io.Timestamp, at(@intCast((turn + 1) * 100))), window.nextDeadline());
-        // The frame ran no body, laid nothing out, and painted no segment.
         try testing.expectEqual(0, window.core.stats.views_rendered);
         try testing.expectEqual(0, window.core.stats.layouts);
         try testing.expectEqual(0, window.core.stats.segments_painted);
@@ -139,11 +136,9 @@ test "a frame that moves a picture on damages the picture's rectangle and nothin
     try testing.expect(try frameAt(&window, at(0)));
     window.core.scene.damage.clear();
 
-    // The first picture is at the window's corner, and the second under it.
     try testing.expect(try frameAt(&window, at(100)));
     try testing.expectEqualSlices(scene.PixelRect, &.{.{ .x = 0, .y = 0, .w = 20, .h = 10 }}, window.core.scene.damage.rects());
     window.core.scene.damage.clear();
-    // Both are due, and the damage holds the two rectangles as one.
     try testing.expect(try frameAt(&window, at(250)));
     try testing.expectEqualSlices(scene.PixelRect, &.{.{ .x = 0, .y = 0, .w = 20, .h = 20 }}, window.core.scene.damage.rects());
     window.core.scene.damage.clear();
@@ -163,12 +158,9 @@ test "an animated picture that a scroll moves out of its container stays on its 
     try testing.expect(try frameAt(&window, at(100)));
     try testing.expectEqual(green, pixelAt(&window.renderer, 5, 5));
 
-    // The scroll moves the picture above the window.
     try window.dispatch(.{ .scroll = .{ .position = .{ .x = 50, .y = 30 }, .delta = .{ .x = 0, .y = 50 } } });
     try testing.expect(try frameAt(&window, at(150)));
     try testing.expectEqual(white, pixelAt(&window.renderer, 5, 5));
-    // Its time comes, and nothing is drawn and no picture is due on the
-    // clock, on which the container's scrollbar still waits to fade.
     const store = &window.core.scene.images;
     for ([_]i64{ 200, 300, 900 }) |now| {
         _ = try frameAt(&window, at(now));
@@ -178,8 +170,6 @@ test "an animated picture that a scroll moves out of its container stays on its 
     }
     try testing.expectEqual(1, store.at(0).playback.?.frame);
 
-    // Back in the window, its time has long come, so the frame that shows
-    // it again shows the frame after the one it reached, and no later one.
     try window.dispatch(.{ .scroll = .{ .position = .{ .x = 50, .y = 30 }, .delta = .{ .x = 0, .y = -50 } } });
     try testing.expect(try frameAt(&window, at(1000)));
     try testing.expectEqual(blue, pixelAt(&window.renderer, 5, 5));
@@ -204,7 +194,6 @@ test "an animated picture in an element that is not drawn stays on its frame" {
         try testing.expect(try frameAt(&window, at(100)));
         try testing.expectEqual(green, pixelAt(&window.renderer, 5, 5));
 
-        // `visibility: hidden` in one turn, and `display: none` in the other.
         if (by_visibility) is_hidden = true else around = .{ .display = .none };
         window.invalidate();
         try testing.expect(try frameAt(&window, at(150)));
@@ -215,7 +204,6 @@ test "an animated picture in an element that is not drawn stays on its frame" {
         }
         try testing.expectEqual(0, window.core.scene.images.playing.items.len);
 
-        // Drawn again, it shows the frame it reached, for that frame's time.
         is_hidden = false;
         around = .{};
         window.invalidate();
@@ -238,8 +226,8 @@ test "an animated picture waits for the platform to take a frame, and asks nothi
     sources = &one;
     try testing.expect(try frameAt(&window, at(0)));
 
-    // The clock moves, as a loop's does, and the platform takes no frame,
-    // as a compositor takes none of a covered window.
+    // The platform takes no frame, as a compositor takes none of a covered
+    // window.
     for ([_]i64{ 100, 200, 5000 }) |now| {
         try window.runTimers(at(now));
         try testing.expect(!window.needsFrame());
@@ -247,8 +235,6 @@ test "an animated picture waits for the platform to take a frame, and asks nothi
     }
     try testing.expectEqual(red, pixelAt(&window.renderer, 5, 5));
 
-    // The frame the platform then takes shows the next frame and no later
-    // one.
     try testing.expect(try frameAt(&window, at(5000)));
     try testing.expectEqual(green, pixelAt(&window.renderer, 5, 5));
     try testing.expectEqual(@as(?Io.Timestamp, at(5100)), window.nextDeadline());
@@ -271,7 +257,6 @@ test "a picture plays as often as its file says and then stays on its last frame
     try testing.expectEqual(null, window.nextDeadline());
     try testing.expect(!try frameAt(&window, at(600)));
     try testing.expectEqual(blue, pixelAt(&window.renderer, 5, 5));
-    // A body that runs again draws the last frame and starts nothing.
     window.invalidate();
     _ = try frameAt(&window, at(700));
     try testing.expectEqual(blue, pixelAt(&window.renderer, 5, 5));
@@ -288,7 +273,6 @@ test "the still look shows an animated picture's first frame beside the picture 
     defer window.deinit();
     const handle = try window.addImage(try makeAnimated(gpa, 20, 10, &.{ red, green, blue }, 100, null));
 
-    // Alone, the still picture asks nothing of the clock.
     const still = [_]image.Source{.{ .handle = handle }};
     sources = &still;
     try testing.expect(try frameAt(&window, at(0)));
@@ -305,7 +289,6 @@ test "the still look shows an animated picture's first frame beside the picture 
     try testing.expectEqual(red, pixelAt(&window.renderer, 5, 5));
     try testing.expectEqual(green, pixelAt(&window.renderer, 5, 15));
 
-    // Removed, both go, and the window draws neither.
     window.removeImage(handle);
     try testing.expectEqual(0, window.core.scene.images.playing.items.len);
     window.invalidate();
@@ -348,10 +331,8 @@ test "a sheet's animated background-image plays as a picture of a body does" {
     try testing.expectEqual(green, pixelAt(&window.renderer, 1, 0));
     try testing.expectEqual(white, pixelAt(&window.renderer, 0, 1));
 
-    // The first frame asks for no time, and shows for a tenth of a second.
     try testing.expectEqual(@as(?Io.Timestamp, at(100)), window.nextDeadline());
     try testing.expect(try frameAt(&window, at(100)));
-    // Stripes of black and white, which hold neither red nor green.
     for ([_][2]usize{ .{ 0, 0 }, .{ 1, 0 }, .{ 2, 0 }, .{ 0, 1 } }) |place| {
         const pixel = pixelAt(&window.renderer, place[0], place[1]);
         try testing.expect(pixel[0] == pixel[1] and pixel[1] == pixel[2]);
@@ -363,10 +344,9 @@ test "a sheet's animated background-image plays as a picture of a body does" {
     try testing.expectEqual(0, window.core.stats.segments_painted);
 }
 
-/// Shows a box whose sheet names the striped GIF in `declarations`, which
-/// holds `{s}` where the file's URL goes, and expects the picture to play:
-/// due a tenth of a second after the first frame, and on its second frame
-/// after a frame of the window then, with one run of the body.
+/// Shows a box whose sheet names the striped GIF in `declarations`, where
+/// `{s}` stands for its URL, and expects it to play on its second frame a
+/// tenth of a second after the first, with one run of the body.
 fn expectSheetPlays(comptime declarations: []const u8) !void {
     const gpa = testing.allocator;
     const encoder = std.base64.standard.Encoder;

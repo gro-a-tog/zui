@@ -1,22 +1,8 @@
-//! State that elements keep and rectangles that bodies read, in a window of
-//! components: three disclosures that each keep whether they are open with
-//! `Ui.elementState`, a popover that stands under its anchor by the
-//! anchor's rectangle from `Ui.elementRect`, and a long list in a scroll
-//! container, whose overlay scrollbar shows while it scrolls and fades a
-//! second after.
-//!
-//! Near the list's right edge the bar widens and shows its track, a press
-//! on the track pages, and a drag of the thumb scrolls. A drag across the
-//! rows selects them, and held past the list's edge it scrolls the list,
-//! faster the farther the pointer goes. Neither the bar's fade nor its
-//! thumb's drag runs a body, and each step of the autoscroll that moves the
-//! list tells the drag where the pointer is, which runs this body alone, so
-//! that the selection grows while the list scrolls.
-//!
-//! The button `Counters` logs the app's counters as the frames before the
-//! click left them, so that two clicks around an action show how many
-//! bodies it ran: the second shows one more body in event passes, the click
-//! of the first, and nothing else when the action ran none.
+//! State that elements keep and rectangles that bodies read: disclosures
+//! that keep whether they are open with `Ui.elementState`, a popover placed
+//! by its anchor's `Ui.elementRect`, and a list whose overlay scrollbar and
+//! drag selection run no other body. `Counters` logs the app's counters, so
+//! two clicks around an action show how many bodies it ran.
 
 const std = @import("std");
 const zui = @import("zui");

@@ -1,7 +1,6 @@
 //! Background pictures that a sheet read at run time names with `url()`,
-//! as a `data:` URL that the window's store decodes: a picture once in the
-//! middle of its box, tiled from the corner, at twice its size, and over a
-//! gradient as a second layer. The body names no picture.
+//! as `data:` URLs that the window's store decodes. The body names no
+//! picture.
 
 const zui = @import("zui");
 

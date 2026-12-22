@@ -1,8 +1,6 @@
-//! Boxes where an important declaration of a sheet read at run time wins
-//! over normal ones of higher specificity and later order, the later of two
-//! important declarations of one specificity wins, and an element's own
-//! fields, the Zig form of a style attribute, win over every normal rule
-//! and lose to an important one.
+//! An important declaration of a sheet read at run time wins over normal
+//! ones of higher specificity and later order, and over an element's own
+//! fields, its style attribute.
 
 const zui = @import("zui");
 

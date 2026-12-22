@@ -1,7 +1,4 @@
 //! Percent and minmax columns, and a row of at least a length.
-//!
-//! Written by `.audit/probes/layout-grid/webkit.zig`, from the case
-//! `minmax-percent` that it also checks the grid module against WebKitGTK with.
 
 const zui = @import("zui");
 const grid = zui.grid;

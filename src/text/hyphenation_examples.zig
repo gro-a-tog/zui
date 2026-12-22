@@ -1,18 +1,8 @@
-//! `hyphens: auto` as tests of what a user of zui sees: elements declared
-//! in a window on the testing backend, styled by a sheet read at run time
-//! or by a spacing the body declares, and the rows layout gave their
-//! texts. The testing font makes every glyph half as wide as the font
-//! size, 8 pixels at the initial 16, and a row as high as the size, so
-//! each test works its numbers out by hand.
-//!
-//! American English breaks "hyphenation" as "hy-phen-ation" and
-//! "democracy" as "democ-racy", and British English breaks the second as
-//! "demo-cracy". A build that holds the patterns of neither skips the
-//! tests that need them, and one that holds no language at all runs the
-//! test that `auto` then breaks as `manual` does.
-//!
-//! Modelled on `css/cascade/text_wrap_examples.zig`, whose tests of a soft
-//! hyphen these follow.
+//! `hyphens: auto` as a user of zui sees it, on the testing backend, whose
+//! glyphs are half as wide as the font size and rows as high. American English
+//! breaks "hyphenation" as "hy-phen-ation" and "democracy" as "democ-racy",
+//! British English the second as "demo-cracy". A build without those patterns
+//! skips the tests that need them.
 
 const std = @import("std");
 const testing = std.testing;
@@ -67,9 +57,8 @@ const Page = struct {
     }
 };
 
-/// What every page sets first, as the pages of `text_wrap_examples.zig`
-/// do: a block, whose text takes its width, and the font size the numbers
-/// are worked out for.
+/// What every page sets first: a block, whose text takes its width, and the
+/// font size the numbers are worked out for.
 const block = ".p { display: block; font-size: 16px; white-space: normal }\n";
 
 /// Where the glyphs of each row of `Page` with `props`, styled by `block`
@@ -117,12 +106,9 @@ test "hyphens: auto breaks a word where the patterns of its language allow, and 
         // In 48 the hyphen after "hyphen" has no room, so the row ends
         // at "hy-", and "phen-" fills the next.
         try testing.expectEqualSlices(f32, &.{ 24, 40, 40 }, try rowEnds(page, ".p { width: 48px; hyphens: auto }", &buffer));
-        // `manual` and `none` break the word nowhere.
         try testing.expectEqualSlices(f32, &.{88}, try rowEnds(page, ".p { width: 56px; hyphens: manual }", &buffer));
         try testing.expectEqualSlices(f32, &.{88}, try rowEnds(page, ".p { width: 56px; hyphens: none }", &buffer));
-        // Where the word fits, it stays whole.
         try testing.expectEqualSlices(f32, &.{88}, try rowEnds(page, ".p { width: 88px; hyphens: auto }", &buffer));
-        // The elements inside inherit `auto` with the language.
         try testing.expectEqualSlices(f32, &.{ 56, 40 }, try rowEnds(page, ".p { width: 56px } .outer { hyphens: auto }", &buffer));
     }
 }
@@ -158,9 +144,8 @@ test "a word with a soft hyphen breaks only at the soft hyphen under hyphens: au
         // Alone, "fragilistic" breaks as "frag-ilis-tic", and "fragilis-"
         // fits the 80.
         try testing.expectEqualSlices(f32, &.{ 72, 24 }, try rowEnds(.{ .words = "fragilistic", .is_paragraph = is_paragraph }, sheet, &buffer));
-        // With a soft hyphen after it, which the testing font draws 8
-        // wide, the word breaks there and nowhere else, though the row
-        // then passes the 80.
+        // With a soft hyphen after it, 8 wide, the word breaks there and nowhere
+        // else, though the row then passes the 80.
         try testing.expectEqualSlices(f32, &.{ 104, 56 }, try rowEnds(.{ .words = "fragilistic\u{ad}expiali", .is_paragraph = is_paragraph }, sheet, &buffer));
     }
 }
@@ -179,13 +164,10 @@ test "hyphenate-limit-chars sets the fewest letters of a word that breaks and of
         try testing.expectEqualSlices(f32, &.{ 56, 40 }, try rowEnds(page, ".p { width: 48px; hyphens: auto; hyphenate-limit-chars: auto 3 }", &buffer));
         // Six letters after a break leave "hyphen-" out.
         try testing.expectEqualSlices(f32, &.{ 24, 72 }, try rowEnds(page, ".p { width: 56px; hyphens: auto; hyphenate-limit-chars: auto auto 6 }", &buffer));
-        // The texts inside inherit it, `auto` puts the language's own
-        // back, and a value the property does not take changes nothing.
         try testing.expectEqualSlices(f32, &.{88}, try rowEnds(page, ".p { width: 56px; hyphens: auto } .outer { hyphenate-limit-chars: 12 }", &buffer));
         try testing.expectEqualSlices(f32, &.{ 56, 40 }, try rowEnds(page, ".p { width: 56px; hyphens: auto; hyphenate-limit-chars: auto } .outer { hyphenate-limit-chars: 12 }", &buffer));
         try testing.expectEqualSlices(f32, &.{ 56, 40 }, try rowEnds(page, ".p { width: 56px; hyphens: auto; hyphenate-limit-chars: 1.2 }", &buffer));
         try testing.expectEqualSlices(f32, &.{ 56, 40 }, try rowEnds(page, ".p { width: 56px; hyphens: auto; hyphenate-limit-chars: 12 1 2 3 }", &buffer));
-        // The declaration of the highest rank wins, as in the cascade.
         try testing.expectEqualSlices(f32, &.{88}, try rowEnds(page, ".p { width: 56px; hyphens: auto; hyphenate-limit-chars: 12 !important } .outer .p { hyphenate-limit-chars: 5 }", &buffer));
     }
 }
@@ -201,8 +183,6 @@ test "hyphenate-character sets the string a row shows where a word breaks" {
         try testing.expectEqualSlices(f32, &.{ 32, 48, 40 }, try rowEnds(page, ".p { width: 56px; hyphens: auto; hyphenate-character: \"==\" }", &buffer));
         // An empty string shows nothing and takes no room.
         try testing.expectEqualSlices(f32, &.{ 48, 40 }, try rowEnds(page, ".p { width: 48px; hyphens: auto; hyphenate-character: \"\" }", &buffer));
-        // The texts inside inherit it, `auto` puts the hyphen back, and a
-        // value the property does not take changes nothing.
         try testing.expectEqualSlices(f32, &.{ 64, 40 }, try rowEnds(page, ".p { width: 64px; hyphens: auto } .outer { hyphenate-character: \"==\" }", &buffer));
         try testing.expectEqualSlices(f32, &.{ 56, 40 }, try rowEnds(page, ".p { width: 64px; hyphens: auto; hyphenate-character: auto } .outer { hyphenate-character: \"==\" }", &buffer));
         try testing.expectEqualSlices(f32, &.{ 56, 40 }, try rowEnds(page, ".p { width: 64px; hyphens: auto; hyphenate-character: none }", &buffer));
@@ -223,7 +203,6 @@ test "a hyphen counts in the width of its row, and a word that an inline box cut
     // breaks as "hy-phen-ation": in 32 the first row is "hy-", and "phen-"
     // passes the second.
     try testing.expectEqualSlices(f32, &.{ 24, 40, 40 }, try rowEnds(.{ .words = "hyphen", .rest = "ation", .is_paragraph = true }, ".p { width: 32px; hyphens: auto }", &buffer));
-    // The narrowest a text can be is its widest part with its hyphen.
     inline for (.{ false, true }) |is_paragraph| {
         try testing.expectEqualSlices(f32, &.{ 24, 40, 40 }, try rowEnds(.{ .words = "hyphenation", .is_paragraph = is_paragraph }, ".p { width: min-content; hyphens: auto }", &buffer));
     }
@@ -232,11 +211,9 @@ test "a hyphen counts in the width of its row, and a word that an inline box cut
 test "a row ends at a soft hyphen only where its hyphen fits, in a text as in a paragraph" {
     var buffer: [16]f32 = undefined;
     inline for (.{ false, true }) |is_paragraph| {
-        // The testing font draws the soft hyphen 8 wide too, so "aa", a
-        // soft hyphen, "aa" and a soft hyphen end at 48, and their hyphen
-        // at 56, which does not fit 50. The first row ends at the first
-        // soft hyphen with its hyphen, the second at the next, and "bbbb"
-        // takes the third. No language is asked.
+        // The soft hyphen is 8 wide too, so "aa", a soft hyphen, "aa" and a soft
+        // hyphen end at 48, and their hyphen at 56, which does not fit 50. The rows
+        // end at each soft hyphen, and "bbbb" takes the third.
         const page: Page.Props = .{ .words = "aa\u{ad}aa\u{ad}bbbb", .lang = null, .is_paragraph = is_paragraph };
         try testing.expectEqualSlices(f32, &.{ 32, 32, 32 }, try rowEnds(page, ".p { width: 50px; hyphens: manual }", &buffer));
         try testing.expectEqualSlices(f32, &.{ 32, 32, 32 }, try rowEnds(page, ".p { width: 50px; hyphens: auto }", &buffer));

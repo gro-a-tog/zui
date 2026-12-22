@@ -1,8 +1,6 @@
 //! The samples of one kind of frame: how long each took, and how many
-//! instructions each retired when a counter was open.
-//!
-//! The lists are `std.ArrayList`s, unmanaged, and a run reserves their
-//! capacity before the frames it times, so taking a sample allocates
+//! instructions each retired when a counter was open. A run reserves the
+//! lists' capacity before the frames it times, so a sample allocates
 //! nothing.
 
 const Samples = @This();
@@ -80,14 +78,10 @@ pub fn percentile(sorted: []const u64, percent: usize) u64 {
 }
 
 /// Reads the clock, the counter when one is open, or both, around a frame.
-///
-/// The counter is read outside the clock's readings, so the time leaves
-/// out the two system calls that read it, and the count holds the clock's
-/// readings instead. Those are the kernel's vDSO code: they change with the
-/// kernel, and they take one of two paths ten instructions apart, the
-/// longer about once in 1,500 runs. So `init` counts an empty sample and
-/// every count leaves that out, and a meter for a check of instructions
-/// reads no clock at all.
+/// The counter is read outside the clock's readings, whose vDSO code takes
+/// one of two paths ten instructions apart, so `init` counts an empty
+/// sample that every count leaves out, and a meter for a check reads no
+/// clock.
 pub const Meter = struct {
     io: Io,
     counter: ?Counter,

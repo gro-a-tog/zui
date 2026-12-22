@@ -1,17 +1,6 @@
-//! A key context: the names and the values an element sets for the bindings
-//! of a keymap, as gpui's `KeyContext` holds them. `editor mode=full` sets
-//! the name `editor` and the value `full` for the key `mode`, which the
-//! predicates `editor`, `mode == full` and `mode != vim` hold for.
-//!
-//! An element declares one with `Ui.keyContext`, which gives the id that
-//! `style.Box.key_context` takes. A context of one name is that name's id,
-//! `Tape.Id.named`, so it needs nothing kept. One of more is the hash of
-//! what it sets, and the window keeps it by that id until it closes.
-//!
-//! A context is a set of ids kept sorted in a fixed array, as `std.ArrayList`
-//! over a buffer from `initBuffer` keeps its items, so it allocates nothing.
-//! `init` parses its text at compile time and fails to compile on a bad
-//! name, as `input.keymap` does on a bad key.
+//! A key context: the names and values an element sets for the bindings of
+//! a keymap, as gpui's `KeyContext` holds them. `editor mode=full` sets the
+//! name `editor` and the value `full` for the key `mode`.
 
 const Context = @This();
 

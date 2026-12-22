@@ -1,19 +1,13 @@
-//! The sheet scene of `bench/scenes.md`, written the way an app styles zui
-//! from a sheet it reads while it runs: the large grid's 10,101 elements,
-//! each row a view, declare classes and nothing else but the widths that
-//! fill the window, and `source` gives them every size, gap, color, border
-//! and corner.
+//! The sheet scene of `bench/scenes.md`: the large grid's 10,101 elements,
+//! each row a view, declare classes and the widths that fill the window,
+//! and `source`, read at run time, gives them every other look.
 //!
 //! - `apply`: the sheet given to the grid that has none, and the frame
-//!   after it, which restyles, lays out and paints every element.
+//!   after, which restyles, lays out and paints every element.
 //! - `class`: one cell gains or loses the class `on`, a different cell
-//!   each frame, so the body of its row runs and the row's elements are
-//!   matched and restyled again.
+//!   each frame, so its row's body runs and its elements restyle.
 //! - `hover`: the pointer moves onto another cell, which a `:hover` rule
-//!   colors, so its record takes the rule's look and nothing is restyled.
-//!
-//! The JSON printing follows `paragraph.zig`, and both take their samples
-//! with `Samples.zig`.
+//!   colors with no restyle.
 
 const std = @import("std");
 const Io = std.Io;
@@ -27,8 +21,7 @@ pub const rows = 100;
 pub const cells = 100;
 
 /// The sheet: layers, `!important`, `:nth-child()`, a descendant combinator
-/// across views and a `:hover` rule, competing for every cell, as the sheets
-/// of `.audit/probes/css-cascade/` do.
+/// across views and a `:hover` rule, competing for every cell.
 pub const source =
     \\@layer base, theme;
     \\@layer base {
@@ -275,8 +268,6 @@ pub fn measure(gpa: std.mem.Allocator, io: Io, variant: Variant, frames: usize, 
 
 /// Whether `records` are each row's background and then its cells, in the
 /// colors the sheet gives them, with the hover's on the cell `hovered`.
-/// This is how a run shows that the frame it timed painted what the state
-/// and the sheet say.
 pub fn matches(state: *const State, records: []const zui.scene.Record, hovered: ?usize) bool {
     if (records.len != rows * (1 + cells)) return false;
     for (0..rows) |row| {

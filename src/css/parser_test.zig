@@ -1,16 +1,8 @@
-//! The tests of `parser.zig` against CSS Syntax Level 3, sections 5, 7 and
-//! 8, and CSS Nesting Level 1: each algorithm of section 5.5 and what it
-//! does with a parse error, the contents each kind of block takes, the
-//! at-rules with and without blocks, `!important`, and the examples of CSS
-//! Nesting. Where the specification recovers from an error and drops what
-//! it cannot read, a strict parse refuses the sheet, so each such test
-//! names the error and its line and column. The tests of the second half
-//! read the same errors with recovery, one test for each rule of error
-//! handling in the specification, and say what the sheet keeps, what it
-//! drops and what it lists. Each test parses its sheet in the compiler and
-//! at run time and checks that both agree. `std/zig/Parse.zig` keeps its
-//! tests in `parser_test.zig` the same way, imported from a test of the
-//! parser.
+//! The tests of `parser.zig` against CSS Syntax Level 3 §5, §7 and §8, and
+//! CSS Nesting Level 1. A strict parse refuses a sheet where the
+//! specification recovers, so each such test names the error and its place,
+//! and the second half reads the same errors with recovery. Each sheet is
+//! parsed in the compiler and at run time, and both must agree.
 
 const std = @import("std");
 const Diagnostics = @import("Diagnostics.zig");
@@ -278,7 +270,6 @@ test "the value of unicode-range holds unicode ranges (§5.5.11)" {
         len += 1;
     };
     try testing.expectEqualSlices(tokenizer.UnicodeRange, &.{ .{ .start = 0x25, .end = 0xff }, .{ .start = 0x400, .end = 0x4ff }, .{ .start = 0x26, .end = 0x26 } }, ranges[0..len]);
-    // The next declaration's tokens are read as usual.
     try testing.expectEqual(tokenizer.Token.Tag.url, sheet.tokens[sheet.declarations[2].value.start].tag);
 }
 
@@ -411,7 +402,6 @@ const every_at_rule =
 
 test "a sheet parsed whole: every at-rule CSS defines (§5.4.3)" {
     try expectValid(every_at_rule);
-    // A byte order mark starts the sheet, and the tokens start after it.
     try expectOutline("style 1", "\xEF\xBB\xBF.a { color: red }");
 }
 
@@ -504,20 +494,17 @@ test "recovery: a declaration with an unknown property is ignored, and its rule 
 }
 
 test "recovery: a declaration whose value the grammar of declarations refuses is ignored (§5.5.6, §7.2, §8.1)" {
-    // Nothing after the colon.
     try expectRecovered(
         \\gap: 0
         \\style 1
         \\empty_value 1:6 declaration `color:`
     , ".a { color:; gap: 0 }");
-    // A `!` that is not `!important` at the end.
     try expectRecovered(
         \\gap: 0
         \\style 1
         \\invalid_important 1:17 declaration `color: red !x`
         \\invalid_important 1:28 declaration `color: ! important red`
     , ".a { color: red !x; color: ! important red; gap: 0 }");
-    // A `{}` block beside anything else, outside a custom property.
     try expectRecovered(
         \\gap: 0
         \\style 1
@@ -580,7 +567,6 @@ test "recovery: a style rule whose selector list is invalid is dropped with its 
         \\style 1
         \\expected_selector 1:5 rule `.a, 1 { color: red }`
     , ".a, 1 { color: red } .a { color: green }");
-    // No prelude at all.
     try expectRecovered(
         \\color: green
         \\style 1
@@ -629,13 +615,11 @@ test "recovery: a nested rule that is invalid is dropped, and declarations after
         \\style 1 { nested_declarations 1 }
         \\unknown_pseudo_class 1:20 rule `&:frob { margin: 0 }`
     , ".a { color: red; &:frob { margin: 0 } gap: 0 }");
-    // A nested rule cut off by the `}` of the block around it.
     try expectRecovered(
         \\color: red
         \\style 1
         \\invalid_block_item 1:18 declaration `.b `
     , ".a { color: red; .b }");
-    // A rule where the block's grammar takes only declarations.
     try expectRecovered(
         \\font-family: x; src: local(x)
         \\@font_face 2
@@ -704,7 +688,6 @@ test "recovery: an at-rule CSS does not define is dropped, to its ';' or with it
         \\unknown_at_rule 1:14 at_rule `@frob x;`
         \\unknown_at_rule 1:34 at_rule `@frob y `
     , ".a { gap: 0; @frob x; margin: 0; @frob y }");
-    // The end of the sheet ends it.
     try expectRecovered(
         \\gap: 0
         \\style 1
@@ -721,7 +704,6 @@ test "recovery: an at-rule that its grammar or its place refuses is dropped (§8
         \\missing_block 1:54 at_rule `@media print;`
         \\not_allowed_here 1:73 at_rule `@import 'b.css';`
     , "@keyframes 1 { from { gap: 0 } } @import 'a.css' { } @media print; .a { @import 'b.css'; gap: 0 }");
-    // `@import` after a rule, and `@charset` anywhere but at the start.
     try expectRecovered(
         \\gap: 0
         \\style 1 @media 0
@@ -957,7 +939,6 @@ test "recovery: every prefix of a sheet parses, with nothing out of bounds and n
                 std.debug.print("after {d} bytes: {s}\n", .{ len, source });
                 return err;
             };
-            // The head of the sheet reads to its body.
             var head: imports.Head = .init(source);
             var end: u32 = 0;
             while (head.next()) |item| switch (item) {
@@ -985,8 +966,6 @@ test "recovery: what closes a sheet cut at any byte leaves the rule after it who
             defer gpa.free(source);
             var sheet = try Sheet.parseRecovering(gpa, source);
             defer sheet.deinit(gpa);
-            // The closed sheet keeps the declarations the cut one keeps,
-            // and nothing in it is cut off.
             var cut = try Sheet.parseRecovering(gpa, prefix);
             defer cut.deinit(gpa);
             errdefer std.debug.print("after {d} bytes: {s}\n", .{ len, source });

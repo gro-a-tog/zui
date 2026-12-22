@@ -1,7 +1,6 @@
-//! The tests of `RenderDoc.zig` against the system's RenderDoc: the table
-//! declared there against the installed `renderdoc_app.h`, and the library
-//! itself. `zig build test-renderdoc` runs them, on a machine with
-//! RenderDoc installed, as `context_test.zig` runs beside the renderer.
+//! Tests of `RenderDoc.zig` against the installed `renderdoc_app.h` and
+//! library. `zig build test-renderdoc` runs them on a machine with RenderDoc
+//! installed.
 
 const std = @import("std");
 const c = @import("renderdoc_c");

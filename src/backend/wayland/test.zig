@@ -1,9 +1,6 @@
-//! Tests that open windows.
-//!
-//! They run against the display that `ZUI_TEST_WAYLAND_DISPLAY` names and
-//! are skipped without it, so that a plain `zig build test-wayland` never
-//! opens a window on the desktop it runs in. The `verify-zui` skill starts
-//! a compositor of its own for them.
+//! Tests that open windows, against the display that
+//! `ZUI_TEST_WAYLAND_DISPLAY` names. Without it they are skipped, so that no
+//! test opens a window on the desktop it runs in.
 
 const std = @import("std");
 const Io = std.Io;

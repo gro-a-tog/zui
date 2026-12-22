@@ -1,8 +1,6 @@
-//! A picture of 8 by 8 texels tiled as a background in boxes whose corners
-//! are rounder than a tile: by 18, cut to the padding box inside a border
-//! with corners of 24, and a circle. css-backgrounds-3 §corner-clipping
-//! clips the background to each corner's curve, across the tiles it
-//! reaches.
+//! A tiled picture in boxes whose corners are rounder than a tile, clipped
+//! to each corner's curve across the tiles it reaches (css-backgrounds-3
+//! §corner-clipping).
 
 const zui = @import("zui");
 

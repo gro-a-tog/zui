@@ -1,44 +1,8 @@
 //! HTML pages read into a `Document`, by the parts of the HTML standard's
 //! tokenizer (§13.2.5) and tree builder (§13.2.6) that the CSS reference
-//! tests of web-platform-tests need. The forge has no HTML parser, so this
-//! is written by the standard.
-//!
-//! What it does as the standard says: newlines normalized (§13.2.3.5);
-//! start and end tags with their names lowercased, attributes in every
-//! quoting, the first of a repeated name kept, and self-closing tags;
-//! comments, doctypes and bogus comments; character references, named,
-//! decimal and hexadecimal, with the historical rule for a name without its
-//! `;` in an attribute; the raw text of `style`, `script`, `xmp`, `iframe`,
-//! `noembed`, `noframes` and `noscript`, and the escapable raw text of
-//! `title` and `textarea`; `html`, `head` and `body` made where the page
-//! leaves them out; the elements of the head; `p` closed by the blocks that
-//! close it, `li`, `dd` and `dt` by their siblings, headings by headings;
-//! void elements; the newline after `<pre>`, `<listing>` and `<textarea>`;
-//! `</p>` with no `p` open making an empty one; `</br>` read as `<br>`;
-//! "any other end tag" closing what it names unless a special element is
-//! in the way; tables with their sections and rows made where the page
-//! leaves them out; and `svg` and `math` elements in their own namespaces,
-//! where a self-closing tag closes.
-//!
-//! Where it departs, each of which a test of the CSS tests rarely meets:
-//!
-//! - No list of active formatting elements, so misnested formatting tags,
-//!   `<b><i></b></i>`, are not repaired by the adoption agency algorithm
-//!   (§13.2.6.4.7), and a formatting element is not reopened in the next
-//!   block. An `a` inside an open `a` closes the outer one.
-//! - No foster parenting: text and elements that a table holds outside its
-//!   cells stay where they are, inside the table, where the standard moves
-//!   them in front of it (§13.2.6.1).
-//! - Elements of the head that come after it go where they are, which for
-//!   elements that show nothing changes nothing.
-//! - The page's encoding is taken as UTF-8.
-//! - Quirks mode is found from the doctype, but only reported: every page
-//!   lays out as in no-quirks mode.
-//!
-//! The tokenizer is modelled on std/zig/tokenizer.zig, a struct over the
-//! source whose `next` returns the next token. The tree builder is modelled
-//! on std/zig/Parse.zig, a struct that walks the tokens and appends to the
-//! lists of the result.
+//! tests need. It has no adoption agency, no foster parenting and no
+//! encoding but UTF-8, and lays out every page in no-quirks mode. Modelled
+//! on std/zig/tokenizer.zig and std/zig/Parse.zig.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

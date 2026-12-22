@@ -1,11 +1,6 @@
-//! A float at the very start of a paragraph brings no break opportunity,
-//! since css-text-3 §5.1 says that out-of-flow elements introduce no soft
-//! wrap opportunity, so no empty first row stands beside it. A word too
-//! wide for the room beside the float moves down past it, as CSS 2.2 §9.5
-//! moves a line box with no room for its content and WebKitGTK draws it:
-//! right below a float shorter than a row, below a taller one, and below
-//! it too for a word wider than the whole paragraph, which overflows
-//! there. A word that fits beside the float stays there.
+//! A float at the start of a paragraph brings no break opportunity
+//! (css-text-3 §5.1), and a word too wide for the room beside it moves down
+//! past it (CSS 2.2 §9.5), as WebKitGTK draws it.
 
 const zui = @import("zui");
 

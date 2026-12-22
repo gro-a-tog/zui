@@ -1,11 +1,7 @@
 //! The tests of `selector.zig` against Selectors Level 4 and the `An+B` of
-//! CSS Syntax Level 3, section 6: every simple selector, attribute matcher
-//! and case flag, combinator, pseudo-class and pseudo-element, the logical
-//! combinations, the nesting selector of CSS Nesting, and the specificity
-//! of each, with the specifications' own examples where they give one. Each
-//! test parses its selectors in the compiler and at run time and checks
-//! that both agree. `std/zig/Parse.zig` keeps its tests in
-//! `parser_test.zig` the same way, imported from a test of the parser.
+//! CSS Syntax Level 3 §6, with the specifications' examples where they give
+//! one. Each test parses its selectors in the compiler and at run time and
+//! checks that both agree.
 
 const std = @import("std");
 const Diagnostics = @import("Diagnostics.zig");
@@ -335,7 +331,6 @@ test "names are ASCII case-insensitive, and an escape cancels a meaning (§3.7)"
     try testing.expectEqual(PseudoElement.before, upper.parts[2].pseudo_element.kind);
     try testing.expectEqual(selector.Nth{ .a = 2, .b = 1 }, upper.parts[3].pseudo_class.nth);
     try testing.expectEqual(PseudoClass.hover, (try expectValid(":h\\6f ver")).parts[1].pseudo_class.kind);
-    // `#foo>a` holds a combinator, and `#foo\>a` is one id.
     const escaped = "#foo\\>a";
     const id = try expectValid(escaped);
     try testing.expectEqual(2, id.len);
@@ -362,7 +357,6 @@ test ":is() forgives what it cannot read, and holds no pseudo-element (§4.2)" {
     const parsed = try expectValid(source);
     try testing.expectEqual(PseudoClass.is, parsed.parts[1].pseudo_class.kind);
     try testing.expectEqualStrings(".a, :unknown, 4px, ::before, #b", text(source, parsed.parts[1].pseudo_class.argument));
-    // Only `.a` and `#b` stay, each a complex selector.
     try testing.expectEqual(6, parsed.parts[1].pseudo_class.end);
     try testing.expectEqual(Specificity{ .a = 1 }, parsed.specificity);
     try testing.expectEqual(Specificity{}, (try expectValid(":is()")).specificity);
@@ -599,7 +593,6 @@ test "the examples of §6 and of :nth-child()" {
     try expectNth(3, -6, "3n-6");
     try expectNth(10, -1, "10n-1");
     try expectNth(10, 9, "10n+9");
-    // Whitespace on either side of the sign between An and B.
     try expectNth(3, 1, " 3n + 1 ");
     try expectNth(3, -2, " +3n - 2 ");
     try expectNth(-1, 6, " -n+ 6");
@@ -617,7 +610,6 @@ test "what is not an+b" {
     try expectInvalidNth("+odd");
     try expectInvalidNth("+-n");
     try expectInvalidNth("+-n+1");
-    // A number, a sign or a letter in the wrong place.
     inline for (.{ "1.5", "2.0n", "2n+1.0", "1e1n", "n-", "2n-", "-n-", "n--1", "n-+1", "n - +1", "n -", "- n", "-", "+", "2x", "n1", "--n", "odd 1", "" }) |argument| {
         try expectInvalidNth(argument);
     }
@@ -668,9 +660,7 @@ test "the nesting selector & stands anywhere a simple selector may (CSS Nesting 
         for (parsed.slice()) |part| count += @intFromBool(part == .nesting);
         try testing.expect(count > 0);
     }
-    // At the top it counts nothing, and the cascade counts it as the rule
-    // around it: `css.cascade.Rules`, "a nested rule's & counts as the
-    // specificity of the rule around it".
+    // At the top `&` counts nothing. The cascade counts it as the rule around it.
     try expectSpecificity(.{}, "&");
     try expectSpecificity(.{ .b = 1 }, "&.a");
     try expectFailure(.unexpected_token, 2, "&div");
@@ -691,7 +681,6 @@ test "the examples of §15 and the special cases of its list" {
     try expectSpecificity(.{ .b = 1 }, ".qux:where(em, #foo#bar#baz)");
     try expectSpecificity(.{ .b = 2 }, ":nth-child(even of li, .item)");
     try expectSpecificity(.{ .a = 1, .c = 1 }, ":not(em, strong#foo)");
-    // A repeated simple selector counts again.
     try expectSpecificity(.{ .b = 2 }, ".a.a");
     // A pseudo-class that takes a selector counts as one and adds its
     // argument, as CSS Scoping says of `:host()` and `::slotted()`.
@@ -701,7 +690,6 @@ test "the examples of §15 and the special cases of its list" {
     try expectSpecificity(.{ .c = 1 }, "::part(label)");
     try expectSpecificity(.{ .b = 1 }, ":nth-last-child(2)");
     try expectSpecificity(.{ .a = 1, .b = 1 }, ":nth-last-child(n of #a, .b)");
-    // The largest of a list's selectors is the list's.
     try expectSpecificity(.{ .a = 1 }, "a b c d, #e");
 }
 

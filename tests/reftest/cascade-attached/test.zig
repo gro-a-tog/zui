@@ -1,7 +1,6 @@
-//! What an element declares in Zig against the rules of a sheet read at run
-//! time. Its own fields are its style attribute: they win over every normal
-//! rule, whatever its specificity or layer, lose to an important rule, and
-//! leave each field the element did not set to the rules.
+//! An element's own Zig fields against a sheet read at run time: they act
+//! as its style attribute, winning over every normal rule and losing to an
+//! important one.
 
 const zui = @import("zui");
 

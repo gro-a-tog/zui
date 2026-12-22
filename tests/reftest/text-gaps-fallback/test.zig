@@ -1,11 +1,6 @@
-//! A row of `line-height: normal` that a fallback face draws part of is as
-//! tall as that face's ascent and descent with half its line gap above and
-//! below, as CSS 2.2 §10.8 builds a line box from every font in it and
-//! WebKitGTK grows it: a text's row of ideographs, and the row of a
-//! paragraph that holds them, are taller than the rows of Inter alone,
-//! and the paragraph's other rows are not. A text of more than one row
-//! grows only the rows a fallback face draws in, which the page
-//! text-limits-fallback shows.
+//! A row of `line-height: normal` that a fallback face draws part of grows
+//! to that face's ascent, descent and line gap, as CSS 2.2 §10.8 builds a
+//! line box from every font in it and WebKitGTK grows it.
 
 const zui = @import("zui");
 

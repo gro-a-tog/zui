@@ -1,9 +1,6 @@
-//! A scroll container scrolled 100 down, which mounts a view of eight rows
-//! with two fixed boxes: an orange one 10 from the window's bottom right
-//! corner and a purple one 10 from its top, its left edge halfway across.
-//! The view hands both to the root, which places them against the window,
-//! the initial containing block (css-position-3 section 2.1), so neither
-//! moves with the scroll nor is cut by the container's clip.
+//! A view mounted in a scroll container scrolled 100 down, with two fixed
+//! boxes that the root places against the window, the initial containing
+//! block (css-position-3 section 2.1), so neither scrolls nor is clipped.
 
 const zui = @import("zui");
 const style = zui.style;

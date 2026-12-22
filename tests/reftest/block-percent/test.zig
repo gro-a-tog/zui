@@ -1,7 +1,6 @@
-//! Percentages in block flow: a width and a horizontal margin are of the
-//! containing block's width, and so is a vertical margin (CSS 2.2 section
-//! 8.3). A height is of a containing block whose height is its own, and is
-//! `auto` in one whose height comes from its content (CSS 2.2 section 10.5).
+//! Percentages in block flow: widths and margins are of the containing
+//! block's width (CSS 2.2 section 8.3), and a height is `auto` in a block
+//! whose height comes from its content (CSS 2.2 section 10.5).
 
 const zui = @import("zui");
 

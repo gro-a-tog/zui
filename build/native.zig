@@ -64,10 +64,8 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
 
 /// The programs in `directory`, a path from the build root: the name of
 /// each `.zig` file there, sorted, so that the steps are the same on every
-/// machine. Null when the directory is missing. Each is `<name>.zig`, and
-/// the step `example-<name>` builds it into `zig-out/bin/example-<name>`.
-/// An example is added by adding its file, and no list names it by hand, as
-/// `pageNames` in build/reftest.zig lists the reference pages.
+/// machine. Null when the directory is missing. The step `example-<name>`
+/// builds `<name>.zig` into `zig-out/bin/example-<name>`.
 fn exampleNames(b: *std.Build, directory: []const u8) ?[]const []const u8 {
     const io = b.graph.io;
     var dir = b.package.root.openDir(io, directory, .{ .iterate = true }) catch |err| switch (err) {
@@ -186,9 +184,7 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
 /// Returns the module of the native backend's options, which inject
 /// failures into the build of a window's Vulkan renderer and into the
 /// images its draws make, so that a program shows what a window does when
-/// the GPU has no memory for it. `module`
-/// calls it once, as `optionsModule` in `tracy.zig` declares the options
-/// of the trace once.
+/// the GPU has no memory for it. The first call declares the options.
 fn optionsModule(b: *std.Build) *std.Build.Module {
     const builds = b.option(u32, "gpu-failures", "Fail the first N builds of a window's Vulkan renderer with error.OutOfDeviceMemory, so that the window draws on the CPU until a later try builds it (see src/backend/native/Renderer.zig)") orelse 0;
     const first_draws = b.option(u32, "gpu-draw-failures", "Fail the first N first draws of a window's Vulkan renderer with error.OutOfDeviceMemory once they are done, so that the window goes back to the CPU after its swapchain exists") orelse 0;

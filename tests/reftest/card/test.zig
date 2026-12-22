@@ -1,8 +1,6 @@
 //! A card as an app declares one: a title, a paragraph, a progress bar and
 //! two buttons, with a border, rounded corners and text in three weights.
-//! A border takes layout space between the edge and the padding, as a CSS
-//! border does. The labels are words whose widths round up to the pixel they round to, which
-//! `text-width` says why.
+//! The labels are words whose widths round up to a whole pixel.
 
 const zui = @import("zui");
 

@@ -1,7 +1,6 @@
-//! Boxes that `translate`, `rotate` and `scale` move: three that hold still,
-//! each in the order css-transforms-2 applies them before `transform`, one
-//! about the content box that `transform-box` names, and three that a
-//! click moves, each property on its own, held half way.
+//! Boxes that `translate`, `rotate` and `scale` move, held still in the
+//! order css-transforms-2 applies them before `transform`, about the
+//! content box, and moved by a click, held half way.
 
 const zui = @import("zui");
 

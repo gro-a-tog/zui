@@ -1,10 +1,8 @@
 //! What a frame restyles when a body that runs changes what its elements
 //! declare for selectors: the views it mounts whose bodies do not run keep
-//! their rules, and the invalidation sets of what changed reach the
-//! elements there that a rule can restyle.
-//!
-//! The tests change classes on the random window of `match.random` and
-//! hold every element's columns to those of a window styled from nothing.
+//! their rules, and the invalidation sets of what changed reach the elements
+//! there that a rule can restyle. The tests hold every element's columns to
+//! those of a window styled from nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

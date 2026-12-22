@@ -1,8 +1,6 @@
-//! A web address under `word-break: break-all`, after words in a block's
-//! text, in a paragraph's run and in an inline box, and alone in a narrow
-//! block and inline box. A line breaks between any two letters, and a break
-//! after a solidus ranks with them, since css-text-3 §5.1 expects no ranking
-//! under break-all.
+//! A web address under `word-break: break-all` in texts, runs and inline
+//! boxes: a break after a solidus ranks with the breaks between letters,
+//! since css-text-3 §5.1 expects no ranking under break-all.
 
 const zui = @import("zui");
 

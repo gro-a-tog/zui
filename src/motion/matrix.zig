@@ -1,33 +1,8 @@
 //! A transform on its way from one 4x4 matrix to another, as
-//! css-transforms-2 interpolates two matrices: each is decomposed into a
-//! translation, a scale, a skew, a perspective and a rotation, the parts
-//! move, the rotation along a great arc, and the result is recomposed.
-//!
-//! `decompose`, `interpolate` and `recompose` follow the pseudo code of
-//! css-transforms-2, "Interpolation of Matrices" (`Overview.bs`, lines 1044
-//! to 1268 at csswg-drafts commit `5bed336`). The pseudo code indexes a
-//! matrix by column and then row, and this reads it for zui's `Mat4`, whose
-//! fields are rows that apply to a column vector. A rotation's quaternion
-//! is the one that column vectors read, in both directions, so a matrix
-//! decomposed and recomposed comes back as the same transform. One step
-//! departs from the pseudo code: the quaternion of the rotation comes from
-//! Shepperd's method, which `quaternionOf` says why.
-//!
-//! A transform that a body declares as a matrix, or that a sheet declares
-//! as two lists whose functions differ, moves between matrices. A matrix
-//! keeps no count of turns: a turn from 0 to 360 degrees ends where it
-//! began and decomposes to no motion, and a half turn may go either way, as
-//! the rounding of its sine says.
-//!
-//! `Between` is the way from one matrix to another with no time in it,
-//! which a transition of CSS moves along by the output of its timing
-//! function, as `motion.css.Run` times it, so that it reverses as
-//! css-transitions-1 §3 says. `Transition` moves a matrix in time, and
-//! carries the speed of each part over when it retargets, as
-//! `motion.Transition` does for a value a program moves itself.
-//!
-//! Modelled on std/math/complex.zig: value types whose methods take and
-//! return values.
+//! css-transforms-2 "Interpolation of Matrices" says: each is decomposed
+//! into parts, the parts move, the rotation along a great arc, and the
+//! result is recomposed. A matrix keeps no count of turns, so a turn from
+//! 0 to 360 degrees decomposes to no motion.
 
 const std = @import("std");
 const Timestamp = std.Io.Timestamp;
@@ -133,7 +108,8 @@ pub const Decomposed = struct {
 
 /// The parts of `m`, or null when it cannot be taken apart: when its
 /// corner element is zero or its upper 3x3 has no inverse. CSS then falls
-/// back to a discrete animation.
+/// back to a discrete animation. The spec's pseudo code indexes a matrix by
+/// column and then row, and this reads it for `Mat4`, whose fields are rows.
 pub fn decompose(m: Mat4) ?Decomposed {
     if (m.r3.w == 0) return null;
     const unit = 1 / m.r3.w;
@@ -196,14 +172,10 @@ pub fn decompose(m: Mat4) ?Decomposed {
 }
 
 /// The quaternion of rotation `r`, with `w` not negative, as the pseudo
-/// code's is. The pseudo code takes each component's size from a square
-/// root of a sum of the diagonal, which turns the rounding of a sum that
-/// should be zero, 1e-8, into a component of 1e-4, and takes each sign from
-/// a comparison that reads rounding noise when `w` is zero. Shepperd's
-/// method takes only the largest component from a square root and the
-/// others from sums and differences across the diagonal, so it gives the
-/// pseudo code's quaternion wherever `w` is above zero, with all its digits,
-/// and the half turn that `r` is where `w` is zero.
+/// code's is, but by Shepperd's method: the pseudo code's square roots of
+/// diagonal sums turn a rounding of 1e-8 into a component of 1e-4, and its
+/// signs read noise when `w` is zero. This takes only the largest component
+/// from a square root.
 fn quaternionOf(r: [3][3]f32) Quaternion {
     const trace = r[0][0] + r[1][1] + r[2][2];
     var q: Quaternion = undefined;
@@ -360,12 +332,10 @@ pub const Transition = struct {
         return self.parts.end();
     }
 
-    /// A transition to `to` that takes over at `now`, from the matrix this
-    /// one shows then and at the speed of each of its parts then, as
-    /// `motion.Transition.retarget` does. The turn starts again from the
-    /// rotation shown, so the way on is CSS's arc from there to `to`, and
-    /// the speed of the turn is carried over to it. Null when `to` cannot be
-    /// decomposed.
+    /// A transition to `to` that takes over at `now`, from the matrix this one
+    /// shows then and at the speed of each part then. The turn starts again
+    /// from the rotation shown, so the way on is CSS's arc to `to`. Null when
+    /// `to` cannot be decomposed.
     pub fn retarget(self: Transition, to: Mat4, now: Timestamp, timing: Timing) ?Transition {
         const b = decompose(to) orelse return null;
         const parts = self.parts.at(now);
@@ -485,11 +455,9 @@ test "a matrix with no inverse cannot be decomposed" {
 }
 
 test "CSS's interpolation turns a rotation along its arc and moves the other parts on straight lines" {
-    // From rotateY(0) to rotateY(90deg), half way is rotateY(45deg).
     const a = decompose(.identity).?;
     const b = decompose(.rotationY(pi / 2.0)).?;
     try expectMatrix(.rotationY(pi / 4.0), recompose(interpolate(a, b, 0.5)), 1e-6);
-    // A translation and a scale move on straight lines.
     const c = decompose(Mat4.translation(.{ .x = 10, .y = 0, .z = 0 }).times(.scaling(.{ .x = 1, .y = 1, .z = 1 }))).?;
     const d = decompose(Mat4.translation(.{ .x = 110, .y = -20, .z = 0 }).times(.scaling(.{ .x = 2, .y = 3, .z = 1 }))).?;
     try expectMatrix(Mat4.translation(.{ .x = 35, .y = -5, .z = 0 }).times(.scaling(.{ .x = 1.25, .y = 1.5, .z = 1 })), recompose(interpolate(c, d, 0.25)), 1e-5);
@@ -525,8 +493,6 @@ test "a transition samples the matrices of CSS's interpolation at each eased fra
             const eased = timing.eased.easing.at(fraction);
             try expectMatrix(recompose(interpolate(a, b, eased)), moving.at(ms(at)), 2e-5);
         }
-        // Before the start it waits at the first matrix, and at the end it
-        // gives back the second one as it was.
         try expectMatrix(from, moving.at(ms(0)), 1e-5);
         try testing.expectEqual(to, moving.at(ms(1500)));
         try testing.expect(moving.isDone(ms(1500)));
@@ -585,7 +551,6 @@ test "a retarget keeps the matrix and the speed of each of its elements" {
     for (retargets) |retarget| {
         const next = first.retarget(retarget.to, us(retarget.moment), retarget.timing).?;
         try expectMatrix(first.at(us(retarget.moment)), next.at(us(retarget.moment)), 1e-6);
-        // Measured over a tenth of a millisecond on each side.
         const before = rateOf(first, retarget.moment, -100);
         const after = rateOf(next, retarget.moment, 100);
         var fastest: f32 = 0;
@@ -597,8 +562,6 @@ test "a retarget keeps the matrix and the speed of each of its elements" {
 }
 
 test "a turn carried about the rotation it reached keeps its speed" {
-    // The rate of a turn, measured on the rotation it reaches, is the same
-    // whether the turn is counted from the identity or from where it is.
     const turn: Vec3 = .{ .x = 0.3, .y = -0.2, .z = 0.5 };
     const rate: Vec3 = .{ .x = -0.7, .y = 0.4, .z = 0.1 };
     const h: f32 = 1e-3;

@@ -183,7 +183,6 @@ test "a cube's nearest faces hide the faces behind them" {
     try testing.expectEqual(6, spatial.pieces.items.len);
     const shown = try expectNearestShows(&window, &faces, 3);
     try testing.expectEqual(0, shown.wrong);
-    // Three faces turn toward the viewer, and each shows.
     var showing: u32 = 0;
     for (shown.nearest) |count| showing += @intFromBool(count > 500);
     try testing.expectEqual(3, showing);
@@ -204,13 +203,11 @@ test "a plane that moves runs no body, lays nothing out and paints nothing, and 
     defer testing.allocator.free(before);
     const generation = core.scene.segments.items[index].generation;
 
-    // What an animation of the cube's transform does each frame.
     try core.movePlane(0, root, Mat4.rotationX(0.2).times(.rotationY(1.4)));
     try window.frame();
     try testing.expectEqual(0, core.stats.views_rendered);
     try testing.expectEqual(0, core.stats.layouts);
     try testing.expectEqual(0, core.stats.segments_painted);
-    // No record changed for a renderer to upload.
     try testing.expectEqual(generation, core.scene.segments.items[index].generation);
     try testing.expect(!std.mem.eql(u8, before, window.renderer.pixels()));
     const shown = try expectNearestShows(&window, &faces, 3);
@@ -234,7 +231,6 @@ test "a warm frame with a turning cube allocates nothing" {
         turn = std.math.tau * @as(f32, @floatFromInt(step)) / steps;
         window.invalidate();
         try window.frame();
-        // And a move of the cube with no body, as an animation makes.
         try window.core.movePlane(0, 0, Mat4.rotationX(turn).times(.rotationY(2 * turn)));
         try window.frame();
         try testing.expectEqual(before.allocations, failing.allocations);
@@ -277,7 +273,6 @@ test "a scroll moves the clip it names in a view that draws a 3D context first" 
     try testing.expectEqual(0, core.stats.views_rendered);
     const moved = try window.renderer.placed(testing.allocator);
     defer testing.allocator.free(moved);
-    // The rows moved up by the scroll, and the cards stayed.
     var rows: u32 = 0;
     for (records, moved) |was, now| {
         if (now.record.contextIndex() != null) {
@@ -358,7 +353,6 @@ test "a card turned over shows its back face and no pixel of its front" {
     const turned = countColors(&window.renderer, 2, .{ faces[0], faces[2] });
     try testing.expectEqual(0, turned[0]);
     try testing.expect(turned[1] > 8000);
-    // Facing the viewer, the front shows and the back does not.
     flipped = false;
     window.invalidate();
     try window.frame();

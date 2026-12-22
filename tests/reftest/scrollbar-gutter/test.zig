@@ -1,9 +1,6 @@
-//! Two scroll containers scrolled by 40, of which the page's first asks for
-//! a stable gutter (css-overflow-4 §3.1). Each holds a box whose right
-//! border shows where the content ends. An overlay bar takes no space and
-//! a gutter is only for bars that do, so zui has no way to ask for one,
-//! and neither side reserves one: the borders stand at the containers'
-//! edges, under the bars.
+//! Two scroll containers, of which the first asks for a stable gutter
+//! (css-overflow-4 §3.1). An overlay bar takes no space and a gutter is
+//! only for bars that do, so neither side reserves one.
 
 const zui = @import("zui");
 

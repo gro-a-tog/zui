@@ -1,131 +1,8 @@
 //! The Vulkan renderer. It draws a `scene.Scene` as instanced rectangles,
-//! into a window's swapchain or into an image of its own that a test reads
-//! back.
-//!
-//! One draw copies the scene's atlas uploads into two array textures, clears
-//! the target, and then draws each item in order: its placement becomes the
-//! scissor and the push constants, and one call draws a four-vertex strip
-//! for each record of the item. Colors are sRGB bytes blended as they are,
-//! premultiplied, on a `UNORM` target.
-//!
-//! An atlas texture holds only the pages that the uploads have reached, and
-//! of each page only the rows they reached on any page, from an eighth of a
-//! page up, so a window whose text fits a few shelves holds an eighth of a
-//! page of `a8` and none of `rgba8`. A draw whose uploads reach past an
-//! atlas makes it again on the caller's thread, with the pages they reach
-//! and the rows doubled until they hold what they reach, so that a GPU
-//! with no room for it fails that draw, and the frame clears the new image
-//! and copies the old one's pages into it before its uploads. One array
-//! texture for each format keeps the shaders as they were, which read a
-//! page as a layer and measure a texel by the texture's size, where an
-//! image for each page would need a texture for each in every pipeline.
-//! Growing is rare: three pages more and three doublings of the rows at
-//! most in a renderer's life, each a wait for the frames in flight, whose
-//! descriptor sets name the atlas, and a copy on the GPU of what it held.
-//!
-//! The records stay in a mapped instance buffer from one draw to the next,
-//! one run of the buffer for each segment, as `scene.Segment` invites. A draw
-//! copies a segment again only when its `generation` or its length differs
-//! from the copy, so a frame where nothing changed copies nothing.
-//!
-//! `shaders/record.vert` and `shaders/record.frag` turn a record into
-//! pixels, and say how. Two of their rules shape this file. The fragment
-//! stage measures in device pixels from the target's top-left corner, so the
-//! viewport covers the whole target and a record lands at its rectangle
-//! times the scene's scale. And a quad draws half a device pixel past its
-//! rectangle, where its edge is antialiased, so the scissor is what keeps a
-//! placement's clip.
-//!
-//! The renderer draws into an image of its own that keeps the last frame,
-//! so a frame draws only the scene's damage: for each rectangle of it, it
-//! clears the rectangle and draws the items whose segments reach it, under a
-//! scissor cut to it. A window's frame then copies to the swapchain image it
-//! presents the pixels that image lacks, which are the damage of every frame
-//! since that image was presented, and tells the surface which pixels
-//! changed with `VK_KHR_incremental_present`. A frame after the image was
-//! made again, at a new size or because the surface was out of date, draws
-//! all of it.
-//!
-//! Two frames are in flight, so the CPU records one while the GPU draws the
-//! other. Each has its own command buffer and buffers, and its own copy of
-//! the segments, which a draw may write only once the GPU has finished with
-//! that frame. Everything keeps its capacity, so a steady frame allocates
-//! nothing.
-//!
-//! A worker, a task that `io` runs on a thread of its own from the first
-//! draw until `deinit`, records the commands, submits them and presents, so
-//! that the caller of `draw` spends little more than what building the frame
-//! cost. `draw` keeps what reads the scene's records and texels: the copy of
-//! the segments that changed and of the uploaded texels to memory the GPU
-//! reads. It copies the rest of what recording reads, the items with the
-//! bounds of their segments, the placements, the uploads and the damage,
-//! into a `Snapshot` the frame owns, and wakes the worker. Whether a frame
-//! draws the damage or all of it is the worker's to say, since the worker is
-//! what makes the swapchain again. The core may then rewrite the scene while the worker records.
-//! The worker is started with `io.concurrent` and stopped with `cancel`, as
-//! `std.Progress` (std/Progress.zig) runs its updates, and the two sides
-//! share their counts under a mutex with a condition for each direction, as
-//! `std.Io.Queue` (std/Io.zig) shares its buffer.
-//!
-//! A draw waits for the worker only when the worker still records the frame
-//! the draw reuses, the one from two draws back, since it reads that frame's
-//! snapshot and buffers. `resize`, `readPixels`, `waitIdle` and `deinit`
-//! wait until the worker has finished every frame it was handed, since they
-//! replace or read what it draws into.
-//!
-//! On a window, `draw` decides whether a frame presents: when the scene
-//! changed, or when the window shows nothing of the canvas yet. The worker
-//! presents exactly those frames, so the caller's thread learns from
-//! `takePresent` whether a present will commit the window's surface, and
-//! the platform can leave something for that commit to carry, such as a
-//! request to hear when the compositor takes the frame. A caller that gets
-//! that answer before it draws again never hands the worker a frame while
-//! the driver would wait in the present for the frame before, which a
-//! compositor that hides the window withholds. A present that fails
-//! commits nothing, and `takeMissedPresent` says so once the worker is done
-//! with it.
-//!
-//! A record of a 3D rendering context stands where the context draws. On
-//! the caller's thread, `draw` hands each context that an item draws to
-//! `scene.emitContext`, and keeps the runs of records it gets back, each
-//! piece of each plane back to front, in the snapshot, and the map and the
-//! half-planes of each in the frame's buffer of planes, a storage buffer,
-//! so that the worker reads nothing of the scene's. The worker draws an
-//! item up to such a record, then the context's runs with the pipeline's
-//! projective variant, each with the place of its map in the push
-//! constants, and then the rest of the item. The shaders say how a record
-//! goes through a map. A frame with no 3D context does none of this, and
-//! pushes the 32 bytes it pushed before 3D existed.
-//!
-//! A rounded clip cuts what its placements draw by the curve of its
-//! element's padding edge, css-backgrounds-3 §corner-clipping. On the
-//! caller's thread, `draw` writes the curves that `scene.compose` handed
-//! out into the frame's buffer of planes, each with the curves around it,
-//! and an item pushes where its placement's start and how many there are
-//! in the two numbers that name a map for a run of a 3D context, which a
-//! flat draw does not read. The fragment stage cuts each pixel near a
-//! corner by each curve, and the scissor cuts the straight edges as it
-//! did. A frame with no rounded clip pushes zeros there, as before.
-//!
-//! An effect group's records draw at its texture's home, and a group inside
-//! another composites at that one's home, where the window's coordinates
-//! of the curves name the wrong pixels. So `draw` writes for each run of
-//! records in a group the curves inside the group around the run, moved to
-//! the group's home, and for each group's composite the curves around the
-//! group inside the group around it, moved to that one's home, as the
-//! software renderer's `cutBy` cuts the two, and a pass pushes them as a
-//! flat draw does. A group's backdrop picture, which draws where its
-//! composite does, takes its composite's curves. A curve cuts what a group
-//! draws once, as the texture composites.
-//!
-//! The instance and the device are not the renderer's. A `Context` holds
-//! them for every renderer of an app, and `Context.zig` says why one per
-//! renderer fails.
-//!
-//! Raw Vulkan stays in `ffi/`. This file is the policy over it. Its shape,
-//! a file that is a struct with `init` and `deinit`, follows
-//! std/heap/ArenaAllocator.zig, and its buffers grow as std/array_list.zig
-//! grows a list.
+//! into a window's swapchain or an image a test reads back. It draws only
+//! the scene's damage into an image that keeps the last frame, copies a
+//! segment again only when its `generation` changes, and records and
+//! presents on a worker task, with two frames in flight.
 
 const Renderer = @This();
 
@@ -233,18 +110,13 @@ plane_vectors: std.ArrayList([4]f32) = .empty,
 /// starts in `plane_vectors`, by the curve's index in `Scene.curves`. Only
 /// the caller's thread uses it.
 curve_cuts: std.ArrayList(Snapshot.Cuts) = .empty,
-/// Whether the swapchain was made again at another size or in another
-/// format since the effect groups' layers were made for it, so that the
-/// next `draw` makes them again. The worker may set it while the caller's
-/// thread plans, so it is atomic, as `initialized` of std/Io/Threaded.zig
-/// is.
+/// Whether the swapchain changed size or format since the effect groups'
+/// layers were made, so that the next `draw` makes them again. Atomic, since
+/// the worker may set it while the caller's thread plans.
 is_effects_stale: std.atomic.Value(bool) = .init(false),
-/// How many of the next images that `makeImage` makes for the atlases and
-/// the layers it refuses with `error.OutOfDeviceMemory`, as a GPU with no
-/// room left refuses them, counted down from any thread. A test, or
-/// `Context.injectFailures` of the native renderer, points it at a count
-/// of its own, as `std.testing.FailingAllocator` fails allocations, and
-/// null checks none. The videos' textures count here too.
+/// How many of the next images for the atlases, the layers and the videos'
+/// textures fail with `error.OutOfDeviceMemory`, counted down from any thread,
+/// as `std.testing.FailingAllocator` fails allocations. Null fails none.
 image_failures: ?*std.atomic.Value(u32) = null,
 /// The same for the swapchains that the renderer makes, the canvases made
 /// with them, and the buffers that a draw grows or that a video stages its
@@ -301,10 +173,8 @@ const Held = struct {
     /// renderer holds nothing.
     tries: u32 = 0,
     /// When the next try may come, once `tries` is not zero. Aligned as a
-    /// pointer, and not as its `i96`, so that the renderer, and the app's
-    /// window that holds it, keep the alignment of the window's wake, from
-    /// which the app's `@fieldParentPtr` finds the window, as `retry_at` of
-    /// the native renderer is.
+    /// pointer, not as its `i96`, so that the window holding the renderer
+    /// keeps the alignment of its wake, from which `@fieldParentPtr` finds it.
     retry_at: std.Io.Clock.Timestamp align(@alignOf(usize)) = undefined,
     uploads: std.ArrayList(scene.AtlasUpload) = .empty,
     upload_bytes: std.ArrayList(u8) = .empty,
@@ -316,11 +186,9 @@ const Held = struct {
         held.* = undefined;
     }
 
-    /// Adds what `drawn` uploads and the pixels it changed. An upload to
-    /// the place of one held takes that one's texels, so that an animated
-    /// picture, whose frames upload to one place, holds one frame however
-    /// long the GPU stays full. Modelled on `StandIn.keepUploads` of the
-    /// native renderer.
+    /// Adds what `drawn` uploads and the pixels it changed. An upload to the
+    /// place of one held takes that one's texels, so that an animated picture
+    /// holds one frame however long the GPU stays full.
     fn keep(held: *Held, gpa: Allocator, drawn: *const scene.Scene) Allocator.Error!void {
         held.damage.addAll(&drawn.damage);
         for (drawn.uploads.items) |upload| {
@@ -638,12 +506,10 @@ const Snapshot = struct {
     /// Empty in a frame of a scene that has no rounded clip, and a
     /// placement past its end has none.
     placement_cuts: std.ArrayList(Cuts) = .empty,
-    /// The curves that cut each run of the frame's plan that draws records
-    /// into a group's texture or its mask, by the run's index, moved to
-    /// the group's home, and those that cut each group's composite, by the
-    /// group's index, moved to the home of the group around it, as
-    /// `placeGroupCurves` chooses them. Empty where `placement_cuts` is,
-    /// and in a frame with no group.
+    /// The curves that cut each run of the plan that draws into a group's
+    /// texture or mask, by run, moved to the group's home, then those that cut
+    /// each group's composite, by group, moved to the home around it. Empty
+    /// where `placement_cuts` is, and in a frame with no group.
     run_cuts: std.ArrayList(Cuts) = .empty,
     composite_cuts: std.ArrayList(Cuts) = .empty,
 
@@ -835,15 +701,11 @@ const Window = struct {
     }
 };
 
-/// A window's target before the renderer's first draw, which makes its
-/// swapchain on the thread that draws. A driver that presents with explicit
-/// sync ties the surface to the swapchain when it is made, and the
-/// compositor then refuses every buffer committed without a sync point, as
-/// one in shared memory is. The native renderer builds a window's renderer
-/// on another thread while it still shows the window's first frames from
-/// shared memory, so a swapchain made there ended the window's connection
-/// at its next such frame on a compositor that offers explicit sync
-/// (`.audit/probes/explicit-sync/`).
+/// A window's target before the first draw, which makes its swapchain on
+/// the thread that draws. A driver with explicit sync ties the surface to
+/// the swapchain when it is made, and the compositor then refuses the
+/// shared-memory buffers the native renderer still shows meanwhile, and
+/// ends the connection.
 const Unshown = struct {
     /// The format the swapchain will have, which the pipelines are made for.
     format: vk.Format,
@@ -892,20 +754,11 @@ const Target = union(enum) {
 };
 
 /// Creates a renderer that draws on `surface`, `size` device pixels large,
-/// with the instance and the device of `context`. The context outlives the
-/// renderer and keeps its address. The renderers of one context may draw
-/// from threads of their own, since the context guards the queue they share.
-///
-/// The first draw starts the worker on `io`, which points at the renderer,
-/// so the renderer keeps its address from its first draw until `deinit`.
-/// On a window, the first draw makes the swapchain, so a renderer may be
-/// made on another thread while the window still shows frames from shared
-/// memory. The worker makes the swapchain again with `gpa` when the
-/// surface says it is out of date, so there `gpa` must be threadsafe, as
-/// `std.process.Init.gpa` is. Everything else allocates on the caller's
-/// thread.
-///
-/// A surface the context's device cannot present to fails with
+/// with `context`, which outlives it and keeps its address. Renderers of one
+/// context may draw from threads of their own. The renderer keeps its
+/// address from its first draw until `deinit`, since its worker points at
+/// it, and the worker makes the swapchain again with `gpa`, which must then
+/// be threadsafe. A surface the device cannot present to fails with
 /// `error.NoSuitableDevice`.
 pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.Surface, size: [2]u32) !Renderer {
     const device = context.device;
@@ -932,8 +785,7 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
         .wayland => .{ .unshown = .{ .format = try vk.Swapchain.formatOf(device, window_surface.?), .size = size } },
     };
     errdefer target.deinit(gpa, device);
-    // The probes of start-up time the pipelines from this mark, which came
-    // after the swapchain when `init` made it.
+    // Start-up traces time the pipelines from this mark.
     zui.trace.mark("build/surface-swapchain");
 
     const sampler = try device.createSampler();
@@ -1178,28 +1030,11 @@ fn replaceSwapchain(renderer: *Renderer, window: *Window, size: [2]u32) !void {
     if (is_changed) renderer.is_effects_stale.store(true, .release);
 }
 
-/// Copies the scene's atlas uploads into the textures, draws the scene's
-/// damage, and presents. A frame whose image holds nothing to keep draws
-/// all of the scene, and a scene with no damage draws nothing. Headless, the
-/// picture stays in the renderer's image for `readPixels`.
-///
-/// The worker does the drawing and the presenting after `draw` returns. The
-/// scene may change as soon as it does: `draw` has copied the segments that
-/// changed and the uploaded texels to memory the GPU reads, and the rest of
-/// what the worker reads to the frame's snapshot. An error the worker met
-/// with an earlier frame comes back from this draw and every later one.
-///
-/// On a window, `draw` decides whether the frame presents, and `takePresent`
-/// tells the caller. A present commits the window's surface, so it carries
-/// what the platform asked of the next commit before the draw.
-///
-/// When the GPU has no room for what the frame needs, the window's
-/// swapchain, an image, a buffer or a video's picture among it, `draw`
-/// holds the frame, presents nothing, and returns, so that the
-/// window keeps the last frame it showed and goes on taking input. The
-/// draws after it hold theirs too until the wait for a try is over, which
-/// `needsRedraw` says and the wake of `setWake` asks for. A try draws every
-/// frame held as one frame, whose picture is the one the window declared.
+/// Copies the scene's atlas uploads, draws the scene's damage, or all of it
+/// when the image keeps nothing, and presents; headless, `readPixels` reads
+/// it. The worker draws after `draw` returns, so the scene may change at
+/// once, and an error it met returns from every later draw. A frame the GPU
+/// has no room for is held for a later try, which `needsRedraw` reports.
 pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     const zone = zui.trace.Zone.begin(.{ .src = @src(), .name = "vulkan draw" });
     defer zone.end();
@@ -1307,12 +1142,9 @@ fn noteNoRoom(renderer: *Renderer) void {
 }
 
 /// How long the renderer waits for a try after `tries` tries in a row that
-/// the GPU had no room for: `first` after one, twice as long after each one
-/// more, and 16 times `first` at most. A try costs a wait for the frames in
-/// flight and an allocation that fails, so a GPU that stays full costs a
-/// window one every four seconds, and a window draws within four seconds of
-/// the room coming back. Modelled on `retryWait` of the native renderer,
-/// whose try builds a whole renderer and so waits longer.
+/// the GPU had no room for: `first`, doubled for each one more, and 16 times
+/// `first` at most. A GPU that stays full then costs a window a try every
+/// four seconds, and a window draws within four seconds of room coming back.
 fn retryWait(first: std.Io.Duration, tries: u32) std.Io.Duration {
     const doublings: u7 = @intCast(@min(tries -| 1, 4));
     return .{ .nanoseconds = first.nanoseconds << doublings };
@@ -1418,13 +1250,10 @@ fn makeImage(renderer: *Renderer, options: vk.Image.Options) vk.Error!vk.Image {
 }
 
 /// Makes each layer of the effect groups that the plan of `frame` reaches
-/// past, as `Effects.growthOf` sizes it, and the pipeline of the texture of
-/// the backdrops with the texture. A layer made again holds nothing of what
-/// the groups drew, and `Effects.useLayer` forgets what it kept, so the
-/// worker draws each group's texture whole. The frame clears each new
-/// layer before it draws. A frame in flight that draws a group reads the
-/// layers through the descriptor sets that this changes, so the GPU
-/// finishes it first. A failure leaves the layers as they were.
+/// past, as `Effects.growthOf` sizes it, and the backdrops' pipeline with
+/// their texture. A new layer holds nothing, so the worker draws each
+/// group's texture whole. The GPU finishes the frames in flight first. A
+/// failure leaves the layers as they were.
 fn makeLayers(renderer: *Renderer, frame: *Frame) !void {
     const effects = &renderer.effects;
     const extents = frame.plan.extents();
@@ -1487,11 +1316,9 @@ fn noteNoGroup(renderer: *Renderer) void {
 }
 
 /// Writes the curves of the rounded clips that cut the placements of
-/// `drawn` into the frame's buffer of planes, after the planes and the
-/// shapes, in device pixels, each followed by the curves around it, and
-/// keeps in the snapshot where the curves of each placement start. A
-/// curve's three vectors are the center and the half size of its padding
-/// box, then the radii of its corners across and down.
+/// `drawn` into the frame's buffer of planes, each followed by the curves
+/// around it, and keeps where each placement's start. A curve is three
+/// vectors: the center and half size of its padding box, then its radii.
 fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
     const snapshot = &frame.snapshot;
     snapshot.placement_cuts.clearRetainingCapacity();
@@ -1528,15 +1355,11 @@ fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
     @memcpy(frame.planes.bytes[0..bytes.len], bytes);
 }
 
-/// Writes after the curves that `placeCurves` wrote those that cut what
-/// the groups of the frame's plan draw, as the software renderer's
-/// `cutBy` chooses them: a run of records that draws into a group's
-/// texture or its mask is cut by the curves around its placement inside
-/// the group, moved to the group's home, and the group's composite by the
-/// curves around the group inside the group around it, moved to that
-/// group's home, so that a curve cuts what a group draws once, as the
-/// texture composites. A chain that no home moves and no group stops is
-/// the one `placeCurves` wrote already.
+/// Writes after the curves of `placeCurves` those that cut what the plan's
+/// groups draw, as the software renderer's `cutBy` chooses them: a run into
+/// a group is cut by the curves inside the group, and a composite by those
+/// inside the group around it, each moved to the home it draws at, so that
+/// a curve cuts what a group draws once.
 fn placeGroupCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) Allocator.Error!void {
     const gpa = renderer.gpa;
     const snapshot = &frame.snapshot;
@@ -1615,15 +1438,11 @@ fn placeVideos(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
     }
 }
 
-/// Plans the effect groups that the items of `drawn` draw, writes their
-/// passes into the frame's buffer and their shapes after the planes, and
-/// widens the snapshot's damage by what each group draws again past the
-/// records that changed: all of a new group, and of one whose filter,
-/// mask, blend mode or picture spreads a change of its records, while the
-/// change inside any other stays where the damage holds it already. A
-/// backdrop filter reads what is behind it, which `planBackdrops` weighs.
-/// A scene with no group, drawn into a frame that planned none, does
-/// nothing here but count the draw, after enough of which the layers go.
+/// Plans the effect groups that `drawn` draws, writes their passes and
+/// shapes, and widens the snapshot's damage by what each group draws again:
+/// all of a new group, and of one whose filter, mask, blend mode or picture
+/// spreads a change of its records. A scene with no group only counts the
+/// draw, after enough of which the layers go.
 fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
     if (drawn.effects.items.len == 0 and frame.plan.draws.items.len == 0) return renderer.noteNoGroup();
     const gpa = renderer.gpa;
@@ -1660,15 +1479,11 @@ fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !vo
     try renderer.planBackdrops(frame, drawn);
 }
 
-/// Decides what the frame filters of each backdrop the groups of its plan
-/// draw, and widens its damage by what that filtering reads, since it reads
-/// the target as the frame draws it. A kept backdrop that the texture does
-/// not hold filters all of what it reads. One whose reads the damage
-/// reaches compares a hash of what is behind it with the last frame's, and
-/// only when they differ widens each rectangle of the damage it meets by
-/// twice its reach, which `Effects.Backdrop.exactIn` then filters. A
-/// backdrop the texture cannot keep filters all it reads in a frame whose
-/// damage reaches it, as one inside a group does in that group's texture.
+/// Decides what the frame filters of each backdrop of its plan, and widens
+/// the damage by what that filtering reads. A kept backdrop the texture does
+/// not hold filters all it reads. One whose reads the damage reaches widens
+/// it by twice its reach only when the hash of what is behind it changed.
+/// One that cannot be kept filters all it reads when the damage reaches it.
 fn planBackdrops(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) Allocator.Error!void {
     const plan = &frame.plan;
     const damage = &frame.snapshot.damage;
@@ -1867,26 +1682,18 @@ fn work(renderer: *Renderer) std.Io.Cancelable!void {
     }
 }
 
-/// Whether a draw since the last call handed the worker a frame that it
-/// presents on the window's surface. A present commits the surface, and so
-/// carries what the window's platform asked of the next commit before the
-/// draw, such as a request to hear when the compositor takes the frame. A
-/// headless renderer presents nothing.
-///
-/// Not thread-safe: call it from the thread that draws.
+/// Whether a draw since the last call handed the worker a frame that
+/// presents, and so commits the window's surface with what the platform
+/// asked of the next commit. Call it from the thread that draws.
 pub fn takePresent(renderer: *Renderer) bool {
     defer renderer.has_present = false;
     return renderer.has_present;
 }
 
-/// Whether a frame that a draw handed the worker to present has failed to
-/// reach the window's surface since the last call, as one does on a
-/// swapchain that is out of date. Such a frame committed nothing, so what
-/// the platform asked of the next commit is still to be sent. The worker is
-/// done with that frame, and the next draw presents even with no damage,
-/// since the frame never showed.
-///
-/// Not thread-safe: call it from the thread that draws.
+/// Whether a frame handed to the worker to present has failed to reach the
+/// surface since the last call, as on an out-of-date swapchain. It committed
+/// nothing, so what the platform asked of the next commit is still to send.
+/// Call it from the thread that draws.
 pub fn takeMissedPresent(renderer: *Renderer) bool {
     const io = renderer.io;
     renderer.lock.lockUncancelable(io);
@@ -2277,12 +2084,10 @@ const Collector = struct {
     }
 };
 
-/// Brings the frame's copy of every segment an item or a run of a 3D
-/// context draws up to date. A segment whose generation and length match
-/// its copy costs nothing. One that changed is copied over its old run when
-/// it fits there, and to the end of the used part of the buffer when it
-/// does not. When the buffer has no room left, it starts over with only the
-/// segments this scene draws, and grows first when even those do not fit.
+/// Brings the frame's copy of every segment an item or a 3D context's run
+/// draws up to date. A segment that changed is copied over its old run when
+/// it fits, else after the used part. With no room left, the buffer starts
+/// over with only this scene's segments, and grows first if they do not fit.
 fn copySegments(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
     const segments = drawn.segments.items;
     if (frame.slots.items.len < segments.len) {
@@ -2707,14 +2512,10 @@ fn rectOf(area: vk.Area) scene.PixelRect {
 }
 
 /// Draws the records of effect group `index` at its home in its layer of
-/// records, and its mask's at its home in the third, each with its item's
-/// placement moved from where the group stands to its home, as the plan's
-/// runs name them, and the groups inside it where their runs say. The
-/// mask's home is cleared when the mask begins, since a group inside may
-/// copy what is behind it into the third layer before. A mask that folds
-/// its layers clears its home for each layer, and folds each where the
-/// plan's runs say. With `patch`, a part of the home, the records draw
-/// only there, over what the layer holds around it.
+/// records, and its mask's at its home in the third, each placement moved
+/// to the home, and the groups inside it where the plan's runs say. The
+/// mask's home is cleared when the mask begins, and for each layer of a
+/// folded mask. With `patch`, the records draw only in that part.
 fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, index: u32, size: [2]u32, area: vk.Area, patch: ?vk.Area) Allocator.Error!void {
     const group = frame.plan.draws.items[index];
     const home = group.home;

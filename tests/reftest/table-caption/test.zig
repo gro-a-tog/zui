@@ -1,7 +1,6 @@
-//! Captions from a sheet read at run time (CSS 2.2 section 17.4): one
-//! above the table box and one below it, as `caption-side` says, each as
-//! wide as the table box, outside the table's border and background. The
-//! second table sets the side on itself, which its caption takes.
+//! Captions from a sheet read at run time (CSS 2.2 section 17.4), above and
+//! below the table box by `caption-side`, outside its border and
+//! background.
 
 const zui = @import("zui");
 

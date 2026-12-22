@@ -1,15 +1,8 @@
-//! Opens one window and fills it with colored boxes: a bar across the top, a
-//! list down the left side, and a grid of cards. The list and the grid are
-//! views, and so is each of their rows, mounted in a loop. The bar and each
-//! card carry a line of text.
-//!
-//! It takes no input. It is the proof that an app, a Wayland window, the
-//! Vulkan renderer and the text stack meet: every box and every label is
-//! where its view declares it, at whatever size the compositor gives the
-//! window.
-//!
-//! When the window closes it logs how often the app woke and how many
-//! frames it drew, which is how an idle app shows that it did nothing.
+//! Colored boxes: a bar across the top, a list down the left, and a grid of
+//! cards, each list and row a view. It takes no input, and shows that an
+//! app, a Wayland window, the Vulkan renderer and the text stack meet at any
+//! size the compositor gives. On close it logs its wakes and frames, which
+//! show an idle app doing nothing.
 
 const std = @import("std");
 const zui = @import("zui");

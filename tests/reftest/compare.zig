@@ -1,28 +1,8 @@
-//! Compares two pictures of the same size pixel by pixel, forgiving the
-//! differences that two renderers' antialiasing makes and nothing else.
-//!
-//! A pixel differs when one of its channels is more than `Options.threshold`
-//! away from the same channel in the other picture. Such a pixel is excused
-//! as antialiasing for one of two reasons, each of which also asks for the
-//! same colors in both pictures, so that a wrong color never is.
-//!
-//! - **Partly covered.** In one of the pictures its brightness lies strictly
-//!   between the darkest and the brightest of its eight neighbors there, as
-//!   the pixels along an antialiased edge do.
-//! - **Placed a fraction of a pixel apart.** Two text stacks may place a
-//!   glyph a fraction of a pixel apart, which moves a thin stem's ink from
-//!   one column to the next. Across the five pixels of the row around it,
-//!   both pictures hold the same ink in each channel, within an eighth, and
-//!   its centroid is less than half a pixel from one picture to the other.
-//!
-//! An edge or a hairline that moved by a whole pixel leaves a pixel that is
-//! fully covered in one picture and not at all in the other, which is no
-//! partial coverage, and it moves the ink a whole pixel, so a shift of one
-//! pixel always fails.
-//!
-//! Modelled on `expectEqualSlices` in std/testing.zig, which finds where two
-//! slices differ and reports it, and on std/SemanticVersion.zig for a result
-//! that formats itself with `{f}`.
+//! Compares two pictures of the same size pixel by pixel. A pixel that
+//! differs past `Options.threshold` is excused as antialiasing when it is
+//! partly covered, or when the ink of its row moved under half a pixel, and
+//! only when both pictures hold the same colors. Modelled on
+//! `expectEqualSlices` in std/testing.zig.
 
 const std = @import("std");
 

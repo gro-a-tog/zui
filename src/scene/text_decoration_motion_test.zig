@@ -1,11 +1,7 @@
-//! Tests of decoration lines that a sheet's motions move: a transition or
-//! an animation of `color` moves lines in `currentcolor` with the glyphs,
-//! and one of `text-decoration-color` moves the lines alone, and neither
-//! runs a body (css-text-decor-3 §2.3, css-transitions-1 §2).
-//!
-//! Modelled on `text_decoration_test.zig`, which drives a view through
-//! `testing.Harness`, hovers it, moves the clock and reads the records it
-//! paints.
+//! Tests of decoration lines that a sheet's motions move: a transition or an
+//! animation of `color` moves lines in `currentcolor` with the glyphs, and one
+//! of `text-decoration-color` moves the lines alone, and neither runs a body
+//! (css-text-decor-3 §2.3, css-transitions-1 §2).
 
 const std = @import("std");
 const testing = std.testing;

@@ -1,42 +1,8 @@
-//! How a page's document becomes zui's elements. Each element of the
-//! document is one element of zui with its tag, id, classes and attributes,
-//! so that the page's selectors match it, and a text is a text.
-//!
-//! zui lays text out only inside a paragraph (`Ui.openParagraph`), where a
-//! box opened is an inline box, so the walk decides where the paragraphs
-//! go from what each element displays as, as CSS 2.2 section 9.2.1.1 makes
-//! anonymous block boxes: a block container whose children are all
-//! inline-level is a paragraph itself, and one whose children mix inline
-//! and block-level boxes gets an anonymous paragraph around each run of
-//! inline content. A flex, grid or table container's elements are its
-//! items, and a run of text among them gets an anonymous paragraph.
-//!
-//! What an element displays as comes from the cascade, which needs the
-//! elements declared first. So `Plan` guesses it from the tag, as the user
-//! agent sheet sets it, and from the `style` attribute, the window draws a
-//! frame, and `Plan.update` reads what the cascade computed. When an
-//! element displays otherwise, the view declares the page again, which
-//! `run.zig` repeats until nothing changes.
-//!
-//! These are the walk's departures from CSS, which the report lists:
-//! - An anonymous paragraph is an element that selectors see, between its
-//!   parent and the children it wraps, so `*` matches it and `>` sees it
-//!   as the parent. It sets its box's own fields to their initial values,
-//!   which beat a sheet's normal rules, but not its inherited properties.
-//! - An inline box that holds a block-level box is laid out as a block
-//!   (block-in-inline splits it in CSS 2.2 section 9.2.1.1).
-//! - A text of white space alone between blocks makes no box, and neither
-//!   does one in a flex, grid or table container, as CSS has it, but such
-//!   a text is not declared at all, so `:empty` reads the element as empty.
-//! - A `br` is an element that holds a preserved line break, in its
-//!   parent's font and line height, which `ua.css` gives it, so that it
-//!   makes its line no taller, as a `br` of HTML does not.
-//! - The root element fills the window's width whatever width a sheet
-//!   gives it, since no value of a sheet gives a window's first element
-//!   the width CSS's initial containing block gives the root.
-//!
-//! The shape follows `std/zig/render.zig`, which walks an `Ast` and writes
-//! each node by what kind it is, with one function for each context.
+//! How a page's document becomes zui's elements, one for each element of
+//! the document, with paragraphs placed as CSS 2.2 section 9.2.1.1 makes
+//! anonymous block boxes. `Plan` guesses each element's display from its
+//! tag and `style` attribute, and `run.zig` declares the page again until
+//! the cascade agrees. The report lists where the walk departs from CSS.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -159,10 +125,9 @@ pub const Plan = struct {
             box.* = try boxOf(arena, document, node);
             display.* = guess(document, node);
         }
-        // zui gives the first element of a window the width of its content
-        // where CSS gives the root element the viewport's less its margins
-        // (CSS 2.2 §10.3.3), and no value of a sheet maps to the width that
-        // fills the window, so the root declares it, over a sheet's width.
+        // CSS gives the root the viewport's width less its margins (CSS 2.2
+        // §10.3.3), and no value of a sheet fills the window, so the root
+        // declares it over a sheet's width.
         boxes[0].width = .fill;
         return .{ .page = page, .boxes = boxes, .displays = displays, .tape_nodes = tape_nodes, .is_known = is_known };
     }
@@ -197,12 +162,10 @@ pub const Plan = struct {
         return is_changed;
     }
 
-    /// Whether `node` is an inline box in flow that holds a block, or an
-    /// element whose `display` is `contents` that holds one, by what the
-    /// cascade said of it. A positioned one is none: its offset moves the
-    /// blocks inside it too (CSS 2.2 §9.2.1.1), and it is their containing
-    /// block and their place in the stacking order, which it stays as the
-    /// block-level box the walk declares it as.
+    /// Whether `node` is an inline box in flow, or an element of `display:
+    /// contents`, that holds a block, by what the cascade said. A positioned
+    /// one is not: it stays the containing block of the blocks inside it,
+    /// which its offset moves too (CSS 2.2 §9.2.1.1).
     fn isBroken(plan: *const Plan, node: Document.Index) bool {
         const display = plan.displays[node];
         if (!plan.is_known[node] or display.is_out_of_flow or display.is_offset) return false;
@@ -429,12 +392,9 @@ const Walk = struct {
         if (run_start) |start| walk.run(start, walk.document.end(node), run_has_inline);
     }
 
-    /// Declares inline box `node`, which holds a block. It is broken
-    /// around the block, and the lines before and after it are anonymous
-    /// blocks beside it in the block container around the inline box
-    /// (CSS 2.2 §9.2.1.1), so the inline box makes no box of its own
-    /// there. The plan then reads it as an element whose `display` is
-    /// `contents`, which comes here too.
+    /// Declares inline box `node`, which holds a block, as no box of its
+    /// own: the lines around the block are anonymous blocks beside it (CSS
+    /// 2.2 §9.2.1.1).
     fn broken(walk: *Walk, node: Document.Index) void {
         const opened = walk.openBroken(node);
         defer walk.ui.close(opened);

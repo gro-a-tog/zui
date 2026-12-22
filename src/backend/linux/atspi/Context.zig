@@ -1,45 +1,8 @@
 //! What the providers of one app's windows share: one task that speaks
-//! AT-SPI2 for every window over zui's own D-Bus client, and the one
-//! application a screen reader finds, with a frame for each window. An app
-//! makes one before its first window and hands it to the provider of each,
-//! as `zui.backend.checkAccessibility` describes, much as std/Progress.zig
-//! runs one task that draws every node of its tree.
-//!
-//! The task does every D-Bus call, so a frame never waits on the bus. It
-//! connects to the session bus and watches `org.a11y.Status`. Until
-//! `IsEnabled` or `ScreenReaderEnabled` turns true, which is how a desktop
-//! says that a tool listens, that one idle connection is all it costs, and
-//! no window does any accessibility work. Then it asks `org.a11y.Bus` for
-//! the accessibility bus, connects, says that a tool listens, which makes
-//! each window send its whole tree and then what changes, and registers the
-//! application with the registry's `Embed`. It answers a tool's calls from
-//! the trees the updates built, sends the signals that a registered tool
-//! listens for, and hands each window the actions a tool asks of it.
-//! `docs/research/accessibility.md`, section 1, says what each step must
-//! answer, and the probe `.audit/probes/accessibility/atspi-direct/` did
-//! each with libdbus.
-//!
-//! The task keeps each window's tree as that window's updates built it,
-//! whether a tool listens or not, so a window that sends only what changed
-//! always changes the tree it means. A window that hears that a tool
-//! started listening again sends its whole tree, which replaces the old.
-//!
-//! The windows and the task share the updates waiting to be applied, the
-//! actions waiting to be taken, the windows that are open and those that
-//! closed, and a flag, under one `std.Io.Mutex`. The app may move its
-//! context before its first window, and each window moves its provider, so
-//! what they share lives on the heap. The task is started with
-//! `io.concurrent` and stopped with `cancel`, as std/Progress.zig runs its
-//! updates, and it waits on the session bus, the accessibility bus and the
-//! windows' updates at once with an `std.Io.Batch`, as
-//! `std.Io.File.MultiReader` (std/Io/File/MultiReader.zig) waits on several
-//! files.
-//!
-//! The environment says a little: `DBUS_SESSION_BUS_ADDRESS` names the
-//! session bus, and `NO_AT_BRIDGE=1`, which GTK and Qt honor too, turns the
-//! provider off. A program reads no environment through `std.Io`, so the
-//! task reads it from `/proc/self/environ`, and the program's name, which a
-//! tool reads as the application's, from `/proc/self/comm`.
+//! AT-SPI2 for every window, and the one application a screen reader finds.
+//! The task makes every D-Bus call, so a frame never waits on the bus, and
+//! until `org.a11y.Status` says a tool listens it costs one idle connection.
+//! It keeps each window's tree either way, so each update meets its tree.
 
 const Context = @This();
 
@@ -353,9 +316,8 @@ const Pending = struct {
     }
 };
 
-/// A descriptor that a window makes readable to wake the task, as
-/// `std.Io.Event` wakes a waiter, but one that a batch can wait on beside
-/// sockets: a Linux eventfd.
+/// A Linux eventfd that a window makes readable to wake the task. Unlike
+/// `std.Io.Event`, a batch can wait on it beside sockets.
 const Signal = struct {
     fd: linux.fd_t,
 
@@ -661,7 +623,6 @@ const Serving = struct {
         const desktop_path = try body.readObjectPath();
         try serving.app.register(bus.uniqueName(), desktop_name, desktop_path);
 
-        // The events tools listen for, and then each change of them.
         for ([_][]const u8{ "EventListenerRegistered", "EventListenerDeregistered" }) |member| {
             var rule_buffer: [128]u8 = undefined;
             const rule = std.mem.print(&rule_buffer, "type='signal',interface='" ++ registry_interface ++ "',member='{s}'", .{member}) catch unreachable;
@@ -913,7 +874,6 @@ test "an update no larger than one before it allocates nothing" {
         .{ .id = @fromBackingInt(2), .role = .label, .name = "Clicked 9 times" },
     }, .focus = null };
     try pending.append(gpa, 1, &changes);
-    // The task hands the lists back empty, with their capacity.
     pending.clear();
     const before = failing.allocations;
     try pending.append(gpa, 2, &changes);

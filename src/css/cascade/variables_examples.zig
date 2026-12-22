@@ -1,7 +1,8 @@
 //! The examples of css-variables-1 as computed-style tests, each at run
 //! time through a window styled by a sheet, and in the compiler where a
-//! class of a sheet compiled at build time takes it. The example numbers
-//! are those of `.audit/probes/css-cascade-check/README.md`.
+//! class of a sheet compiled at build time takes it. An example's number is
+//! its place among the `example` blocks of `Overview.bs` in
+//! `w3c/csswg-drafts` at commit `000c02cea947cebdde12450a7532e349636e75ae`.
 
 const std = @import("std");
 const testing = std.testing;

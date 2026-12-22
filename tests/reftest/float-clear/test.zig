@@ -1,9 +1,5 @@
-//! `clear`: a block that clears the right float goes below it, with its
-//! margins, and the margin after it collapses with the next one's; a
-//! paragraph that clears the left float starts below that one; a block whose
-//! margin already takes it past the float it clears needs no clearance; and
-//! a float that clears goes below the floats before it (CSS 2.2 section
-//! 9.5.2).
+//! `clear` (CSS 2.2 section 9.5.2): blocks, a paragraph and a float that
+//! clear floats, and a block whose margin already takes it past the float.
 
 const zui = @import("zui");
 

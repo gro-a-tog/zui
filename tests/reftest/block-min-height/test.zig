@@ -1,8 +1,6 @@
-//! A last child's bottom margin and its parent's: they collapse when the
-//! parent's height is `auto`, whatever its minimum or maximum, and the
-//! child's margin is dropped when a minimum makes the parent taller than
-//! its content, as WebKitGTK does where CSS 2.2 section 8.3.1 asks for a
-//! minimum of zero. A parent with a height keeps the child's margin inside.
+//! A last child's bottom margin collapses with its parent's when the
+//! parent's height is `auto`, and is dropped when a minimum makes the parent
+//! taller, as WebKitGTK does where CSS 2.2 section 8.3.1 asks for zero.
 
 const zui = @import("zui");
 

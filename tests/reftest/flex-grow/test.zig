@@ -1,8 +1,6 @@
 //! Flex lengths, as CSS Flexible Box Layout section 9.7 resolves them:
-//! children that grow by weight with one stopped at its maximum, children
-//! that shrink by basis times weight with one stopped at its minimum, a
-//! child that shrinks no further than its content unless its minimum is
-//! zero, and weights that sum below one.
+//! growing and shrinking by weight against maximums and minimums, the
+//! content minimum, and weights that sum below one.
 
 const zui = @import("zui");
 

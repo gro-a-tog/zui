@@ -1,22 +1,8 @@
-//! Opens a chat window: messages of different heights in a list that
-//! measures its rows, under a bar of buttons that explain themselves in
-//! tooltips.
-//!
-//! The list stands at its bottom and follows its end, as a chat does: a
-//! message that arrives while the list shows the last one comes in at the
-//! bottom and pushes the others up. A scroll up stops that, so that a
-//! person reads in peace while messages arrive, and a scroll back down to
-//! the end starts it again. Messages arrive one at a time with the `Add`
-//! button, the N key or the underlined link at the foot of the window, and
-//! every half second while `Live` is on.
-//!
-//! Each button shows a tooltip once the pointer has rested on it for half a
-//! second, and hides it when the pointer leaves, a button goes down or
-//! Escape is pressed. The tooltip of `?` stays while the pointer is on it.
-//! No body runs while a tooltip waits, and a scroll runs none unless it
-//! leaves the messages the list declared. When the window closes it logs
-//! how often the app woke, how many frames it drew, and how many times a
-//! view's body ran, and how many messages there were.
+//! A chat window: messages of different heights in a list that measures
+//! its rows, stands at its bottom and follows its end until a scroll up,
+//! under buttons with tooltips. `Add`, N or the link at the foot adds a
+//! message, and `Live` adds one every half second. No body runs while a
+//! tooltip waits, and a scroll runs none unless it leaves the rows declared.
 
 const std = @import("std");
 const zui = @import("zui");

@@ -1,18 +1,8 @@
-//! Opens one window with a label that reads how many seconds have passed
-//! since it opened, and a dot under it that is lit in even seconds and dark
-//! in odd ones. A click on the dot makes it swell and settle again, one step
-//! for each frame the compositor takes.
-//!
-//! While nobody clicks, nothing but a timer moves it. The view reads the
-//! window's clock to say how long it has been, and asks to run again when
-//! the next whole second since the window opened comes. The loop sleeps
-//! until then, and the frame of each second asks the compositor for nothing
-//! after it, so the app wakes once a second. Each frame of the swell asks
-//! for the next, as an animation does.
-//!
-//! When the window closes it logs how often the app woke, how many frames it
-//! drew and how many of those asked for the next, and how many times a
-//! view's body ran.
+//! A label of the seconds since the window opened, over a dot lit in even
+//! seconds that swells at a click, one step a frame. The view reads the
+//! window's clock and asks to run again at the next whole second, so the
+//! loop sleeps until then and the app wakes once a second. Each frame of
+//! the swell asks for the next, as an animation does.
 
 const std = @import("std");
 const zui = @import("zui");

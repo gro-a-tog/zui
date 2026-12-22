@@ -1,19 +1,11 @@
 //! The build steps of the CSS reference tests of web-platform-tests: zui's
 //! picture of each test beside its picture of the test's reference.
-//!
 //! `zig build wpt` fetches the tests at the commit `tests/wpt/fetch.sh`
-//! pins, when they are not there yet, runs every reference test under
-//! `css/`, writes the results to `zig-out/wpt/`, and fails naming each test
-//! that `tests/wpt/passes.txt` records as passing and that no longer
-//! passes, and each test that crashes zui. `-Dwpt-quick` runs the recorded
-//! tests alone and the tests that `tests/wpt/crashes.txt` lists, which once
-//! crashed zui, and `-Dwpt-gains` adds each new pass to the record, as
-//! `bench-check -Dgains` writes a lower count to its baseline.
-//!
-//! The loader's tests, which need neither the checkout nor the XML reader,
-//! run with the shared test step. The XML reader is a lazy dependency that
-//! only the wpt step takes, so a project that fetches zui, whose copy holds
-//! no `tests/`, never fetches it.
+//! pins, runs every reference test under `css/`, writes the results to
+//! `zig-out/wpt/`, and fails naming each test that `tests/wpt/passes.txt`
+//! records and that no longer passes, and each test that crashes zui.
+//! `-Dwpt-quick` runs only the recorded tests and those of
+//! `tests/wpt/crashes.txt`, and `-Dwpt-gains` adds each new pass to the record.
 
 const std = @import("std");
 
@@ -48,23 +40,18 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     const step = b.step("wpt", "Run the CSS reference tests of web-platform-tests and fail on a test tests/wpt/passes.txt records that no longer passes or a test that crashes zui");
     const draw_step = b.step("wpt-draw", "Draw one page of web-platform-tests as the wpt step does: zig build wpt-draw -- <page> <out.png> [<root of the page>]");
 
-    // The build fetches the XML reader only when one of the two steps
-    // runs, as `dependencyStep` of std/Build.zig describes. It comes from a
-    // namespace of its own, as build/icons.zig takes svg2tvg, whose own XML
-    // reader is the same package: a program that builds two copies of zui
-    // for two targets, as one does that takes zui and a package that takes
-    // zui for a test of its own, met this one from the namespace of the
-    // other's svg2tvg, and std refused the package with two sets of options
-    // (.audit/probes/two-copies/).
+    // The build fetches the XML reader only when one of the two steps runs.
+    // It comes from a namespace of its own, as build/icons.zig takes
+    // svg2tvg, whose XML reader is the same package: otherwise a program
+    // that builds zui for two targets meets the package with two sets of
+    // options, which std refuses.
     b.declareDependencyStep(draw_step, "xml");
     const xml = b.createNamespace().dependencyStep(step, "xml", .{ .target = target, .optimize = .safe }) orelse return;
 
     // A frame of 800 by 600 pixels on the software renderer is slow in a
-    // debug build, so the runner takes a copy of zui in the safe mode, as
-    // build/bench.zig takes one in the fast mode. Zig's own code generator
-    // builds it, on many cores, where LLVM took about 15 minutes of each
-    // landing on one; it stops on an out-of-range read as LLVM's safe build
-    // does, and gives the same results (.audit/probes/test-time/README.md).
+    // debug build, so the runner takes a copy of zui in the safe mode. Zig's
+    // own code generator builds it on many cores, where LLVM takes about 15
+    // minutes on one, with the same safety checks and the same results.
     const zui_safe = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
         .target = target,

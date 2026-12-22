@@ -1,7 +1,6 @@
-//! Media queries inside layers and layers inside media queries keep the
-//! cascade's order, an important declaration behind a query wins over a
-//! later normal one, and a rule nested inside a query applies through its
-//! parent.
+//! Media queries and layers nested in each other keep the cascade's order,
+//! an important declaration behind a query wins, and a rule nested inside
+//! a query applies through its parent.
 
 const zui = @import("zui");
 

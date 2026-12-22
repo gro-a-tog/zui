@@ -1,10 +1,7 @@
 //! The demo's window of CSS's 3D planes: a cube and two panels that pass
-//! through each other, declared as an app declares them and drawn by this
-//! renderer in a window of zui's Wayland platform, through `zui.App`.
-//!
-//! The backend is the native one with the testing backend's text stack in
-//! place of the system's, since nothing here draws text, so the demo links
-//! no font library. Modelled on `examples/counter.zig`, the smallest app.
+//! through each other, drawn by this renderer in a zui window. It uses the
+//! testing backend's text stack, since nothing here draws text, so the demo
+//! links no font library.
 
 const std = @import("std");
 const zui = @import("zui");

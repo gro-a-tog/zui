@@ -1,33 +1,8 @@
-//! A video in a message of a chat, as a chat client lays one out: the
-//! message is a view of its own, the player fills a frame there, its
-//! controls float over the frame's foot as a dark bar that fades in under
-//! the pointer and while the video is paused, and the message puts a tool
-//! of its own in the frame's corner, over the bar's end. The tool is
-//! raised in 3D, as a sheet that gives every press a depth raises it, and
-//! CSS paints it over the bar, since the message declares it after the
-//! player. A click on it reaches it, and the line under the frame counts
-//! the clicks.
-//!
-//! The controls have the fullscreen part at their end. A click on it, or F
-//! while the player has the focus, reaches the window's body as
-//! `zui.video.controls.Fullscreen`, and the body then shows the same player
-//! over the whole window, in a modal dialog on black, and asks for
-//! fullscreen. The part then reads "Leave fullscreen" where the compositor
-//! made the window fullscreen. The part, F and Escape bring the video back
-//! to its message and the window out of fullscreen, and so does a
-//! compositor that takes the window out of fullscreen.
-//!
-//! Under the message a text area takes text and pictures from the
-//! clipboard. Ctrl+V pastes the best of what the clipboard holds, a
-//! picture where it holds one, and Ctrl+Shift+V pastes its text alone
-//! where it holds text, and else its picture. The line under the area
-//! counts the pictures pasted and gives the length of the last.
-//!
-//! A build with `-Dvideo` plays `examples/video/hd.mp4`, so run it from
-//! the repository's root. A build with no `-Dvideo` has no FFmpeg and
-//! plays 250 made-up pictures, which Vulkan shows as black, as
-//! `examples/player.zig` shows them. `--play` starts the video playing,
-//! and it then loops.
+//! A video in a chat message: the player fills a frame in a message view,
+//! its controls float as a bar that fades in under the pointer, and the
+//! message's own tool, raised in 3D, sits over the bar's end. F shows the
+//! player over the whole window in a modal dialog. It plays
+//! `examples/video/hd.mp4` from the repository's root; `--play` starts it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -1,36 +1,8 @@
 //! Tooltips: a box anchored to an element that shows once the pointer has
-//! rested on the element for a delay, as gpui's `tooltip`,
-//! `hoverable_tooltip` and `tooltip_show_delay` give one.
-//!
-//! A body asks for one each time it renders, with `Ui.tooltip` or
-//! `Ui.openTooltip`, beside the element it explains. zui keeps whether it
-//! shows, by the element's key, and does the waiting itself: when the
-//! pointer goes onto the element, it starts a timer of the window's for the
-//! view, and no body runs until the timer comes due. Then the view runs in
-//! an event pass, in which the tooltip starts to show, and renders it as an
-//! anchored element of the top layer (src/overlay/Layer.zig). When the
-//! pointer leaves, a button goes down or Escape is pressed, zui stops the
-//! wait, or hides a tooltip that shows with one render of the view. A
-//! tooltip that asks to be hoverable stays while the pointer is on it, and
-//! goes a while after the pointer leaves both, so that the pointer can
-//! cross the gap between them, as gpui's does.
-//!
-//! Only a move of the pointer onto the element starts the wait, as only a
-//! mouse move schedules a show in gpui. The tooltip follows the elements
-//! under the pointer as `Pointer.refresh` finds them after each frame too,
-//! so that one whose element a modal dialog covered, or a frame moved
-//! from under a still pointer, stops as it does when the pointer leaves.
-//!
-//! A tooltip takes its colors, its text size and its corners from the
-//! theme of the window's color scheme, `theme.Schemes.default` unless the
-//! body names another, and carries the tag `tooltip`, by which a sheet
-//! adds what the theme does not set, or sets everything with `.look =
-//! .sheet`.
-//!
-//! The store keeps its capacity, so a steady frame allocates nothing. It
-//! starts `empty` and frees with `deinit(gpa)`, as the unmanaged list of
-//! std/array_list.zig does. The functions take the window's core, as those
-//! of src/timer.zig do.
+//! rested on it for a delay, as gpui's `tooltip` gives one. A body asks for
+//! one each render with `Ui.tooltip` or `Ui.openTooltip`, and zui waits on
+//! a window timer, so no body runs until it comes due. Every tooltip
+//! carries the tag `tooltip`, which a sheet may style.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -213,28 +185,17 @@ fn keep(ui: *Ui, key: Tape.Key, options: Options) Allocator.Error!*Tip {
 }
 
 /// Starts, stops, shows and hides tooltips for `event`, which the window
-/// just took: by where the pointer is now, and on a press or Escape. Only
-/// a move starts a wait. `Window.dispatch` calls this after each pointer
-/// and key event, which no scroll is, so that a scroll pays nothing for it.
-///
-/// Inline, and the work out of line, as `hash` calls `hashLong` in
-/// std/hash/xxhash.zig, so that a window with no tooltip pays one test of
-/// a count for it.
+/// just took. Only a move starts a wait. `Window.dispatch` calls this after
+/// each pointer and key event. Inline with the work out of line, so that a
+/// window with no tooltip pays one test of a count.
 pub inline fn follow(core: *Core, event: input.Event) Allocator.Error!void {
     if (core.overlays.tooltips.tips.count() != 0) try followAll(core, event);
 }
 
 /// Stops and hides tooltips by the elements under the pointer that
-/// `Pointer.refresh` just found, which changed with no event for `follow`:
-/// a frame moved elements under a still pointer, a scroll moved them, or a
-/// modal dialog covered them. A tooltip whose element is no longer among
-/// them stops waiting, hides, or holds off no more, as a move off the
-/// element does. A refresh starts no wait.
-///
-/// Inline, and the work out of line, as `follow`: `Pointer.refresh` calls
-/// this only when the elements under the pointer changed, so a window with
-/// no tooltip pays one test of a count for it then, and a steady frame
-/// nothing.
+/// `Pointer.refresh` just found, which changed with no event: a frame or a
+/// scroll moved them, or a modal dialog covered them. A refresh starts no
+/// wait. Inline with the work out of line, as `follow` is.
 pub inline fn refresh(core: *Core) Allocator.Error!void {
     if (core.overlays.tooltips.tips.count() != 0) try followAll(core, null);
 }
@@ -279,10 +240,8 @@ noinline fn followAll(core: *Core, event: ?input.Event) Allocator.Error!void {
 
 /// Whether the elements under the pointer, as `Pointer.refresh` last found
 /// them, say nothing of where it is: it is in the window, no element is
-/// under it, and the root waits for its layout. Until a frame lays the
-/// root out the hit test finds nothing in any view (`hit.isBlind`), as
-/// after a press whose look while pressed lays its element out again, so
-/// that the release finds nothing under a pointer that never left.
+/// under it, and the root waits for its layout (`hit.isBlind`), as after a
+/// press whose look while pressed lays its element out again.
 fn isLost(core: *const Core) bool {
     const pointer = &core.pointer;
     return pointer.position != null and pointer.hovered.items.len == 0 and hit.isBlind(core);
@@ -386,13 +345,10 @@ test "a tooltip shows once the pointer has rested on its element for the delay, 
     try bar.expectNoText("Save the file");
     try testing.expectEqual(1, state.runs);
 
-    // The timer comes due: the bar runs in an event pass and renders.
     try harness.advance(.fromMilliseconds(1));
     try bar.expectText("Save the file");
     try testing.expectEqual(3, state.runs);
-    // It stands 4 under the button, in the top layer.
     try testing.expectEqual(1, bar.window.core.overlays.open.items.len);
-    // A pointer that moves on the button runs nothing.
     try bar.moveTo(.{ .x = 50, .y = 15 });
     try testing.expectEqual(3, state.runs);
     try bar.expectText("Save the file");
@@ -404,7 +360,6 @@ test "a tooltip hides when the pointer leaves, a button goes down or Escape is p
     var state: Bar.State = .{};
     const bar = try openBar(&harness, &state);
 
-    // A leave before the delay stops the wait.
     try bar.hover(.{ .id = .named("save") });
     try harness.advance(.fromMilliseconds(300));
     try bar.hover(.{ .id = .named("other") });
@@ -416,8 +371,6 @@ test "a tooltip hides when the pointer leaves, a button goes down or Escape is p
     try bar.hover(.{ .id = .named("other") });
     try bar.expectNoText("Save the file");
 
-    // A click hides it, and the click still reaches the button. It shows
-    // again only once the pointer has left and come back.
     try show(&harness, bar);
     try bar.click(.{ .id = .named("save") });
     try bar.expectNoText("Save the file");
@@ -437,7 +390,6 @@ test "a hoverable tooltip stays while the pointer is on it, and goes a while aft
     var state: Bar.State = .{};
     const bar = try openBar(&harness, &state);
 
-    // One that is not hoverable goes as the pointer moves onto it.
     try show(&harness, bar);
     try bar.moveTo(.{ .x = 10, .y = 30 });
     try bar.expectNoText("Save the file");
@@ -447,13 +399,11 @@ test "a hoverable tooltip stays while the pointer is on it, and goes a while aft
     try bar.settle();
     try bar.moveTo(.{ .x = 150, .y = 90 });
     try show(&harness, bar);
-    // Across the gap, and on the tooltip, it stays.
     try bar.moveTo(.{ .x = 10, .y = 22 });
     try harness.advance(.fromMilliseconds(100));
     try bar.moveTo(.{ .x = 10, .y = 30 });
     try harness.advance(.fromMilliseconds(1000));
     try bar.expectText("Save the file");
-    // A press on it keeps it, and Escape hides it even there.
     try bar.act(&.{.{ .pointer_button = .{ .position = .{ .x = 10, .y = 30 }, .button = .left, .pressed = true } }});
     try bar.release();
     try bar.expectText("Save the file");
@@ -463,7 +413,6 @@ test "a hoverable tooltip stays while the pointer is on it, and goes a while aft
     try show(&harness, bar);
     try bar.moveTo(.{ .x = 10, .y = 30 });
 
-    // Off both, it stays for the hide delay, then goes.
     try bar.moveTo(.{ .x = 150, .y = 90 });
     try harness.advance(.fromMilliseconds(499));
     try bar.expectText("Save the file");
@@ -494,9 +443,8 @@ test "a tooltip that shows and hides again allocates nothing" {
 }
 
 test "a click on an element whose look while pressed or hovered lays it out again holds its tooltip off" {
-    // The client's tools recede while pressed, with a transform that lays
-    // them out again: the release then hit tests before any frame has laid
-    // the button out, and finds nothing under the pointer.
+    // A look while pressed that lays the button out again makes the release
+    // hit test before any frame has laid it out, so it finds nothing there.
     const sheets = [_][:0]const u8{ ".tool:active { padding: 2px; }", ".tool:hover { padding: 2px; }" };
     for (sheets) |sheet| {
         var harness: Harness = .init(testing.allocator, testing.io, .{});
@@ -593,7 +541,6 @@ test "a tooltip that waits stops when a key opens a modal dialog over its elemen
     try testing.expect(state.is_open);
     try harness.advance(.fromMilliseconds(1000));
     try window.expectNoText("Save the file");
-    // The wait stops with no body run.
     try testing.expectEqual(runs, state.tools_runs);
 }
 

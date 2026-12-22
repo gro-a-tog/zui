@@ -1,21 +1,8 @@
-//! The records of a border image, css-backgrounds-3 §border-images: the
-//! image cut by four lines into nine slices, the corners scaled into the
-//! corners of the border image area, the sides scaled and tiled along its
-//! sides, and the middle over what the sides hold when the image fills. A
-//! border of the mask, css-masking-1 §the-mask-border, draws the same.
-//!
-//! Each tile is the whole image placed so that its slice lands on the
-//! tile, and cut to the tile, so a picture and a gradient both draw
-//! through `layers.Prepared`. A gradient's own size is the border image
-//! area's, and a tile stretches it as it would a picture, a conic
-//! gradient's angles with it.
-//!
-//! The image ignores the border's corner radii, as css-backgrounds-3
-//! §border-image says.
-//!
-//! A namespace of functions over the records list of a segment, as
-//! `layers.zig` is, and as std/mem.zig is a namespace of functions over
-//! slices.
+//! The records of a border image (css-backgrounds-3 §border-images) and a mask
+//! border (css-masking-1 §the-mask-border): the image cut into nine slices,
+//! scaled and tiled into the area's corners, sides and middle. Each tile draws
+//! the whole image through `layers.Prepared`, cut so its slice lands on the
+//! tile. The image ignores the border's corner radii (§border-image).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

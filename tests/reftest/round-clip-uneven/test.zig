@@ -1,8 +1,6 @@
-//! Rounded clips whose padding edges curve unevenly: a box with a
-//! different radius at each corner and a different border width on each
-//! side, whose inner corners are ellipses, and a box whose radii overlap
-//! along its short sides and shrink together, as css-backgrounds-3
-//! §corner-overlap shrinks them, around children that run past them.
+//! Rounded clips whose padding edges curve unevenly, from uneven radii and
+//! borders, and radii that overlap and shrink together (css-backgrounds-3
+//! §corner-overlap).
 
 const zui = @import("zui");
 

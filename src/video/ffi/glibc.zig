@@ -1,12 +1,7 @@
-//! What a player asks of glibc's heap: `trim` gives back to the system
-//! the pages that glibc keeps free. The threads of a decoder each take an
-//! arena of their own, and when they end, what they freed stays resident
-//! in it until something trims it.
-//!
-//! The declaration follows std/c.zig, which declares `malloc` and `free`
-//! and has no `malloc_trim`, and so does the test for glibc, which
-//! `std.c.versionCheck` makes. A program linked with another C library, or
-//! with none, has no such call, and `trim` gives nothing back there.
+//! What a player asks of glibc's heap: `trim` gives back the pages glibc
+//! keeps free, which a decoder's threads leave resident in their arenas.
+//! std/c.zig has no `malloc_trim`, so it is declared here, and with
+//! another C library or none `trim` gives nothing back.
 
 const builtin = @import("builtin");
 

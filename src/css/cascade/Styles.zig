@@ -1,103 +1,8 @@
 //! What a window keeps to style itself from a sheet read at run time: the
-//! sheet's `Rules`, the rules that match each element, and what each
-//! element the sheet restyled declared itself, so that another sheet
-//! restyles it with no body.
-//!
-//! `restyle` runs in each frame that runs bodies, after them and before
-//! layout, so a frame that runs none, such as a scroll, does no work for a
-//! sheet. It finds again the rules of the views whose bodies ran, through
-//! `match.Matched`, and restyles their elements in declaration order, each
-//! after its parent. A view whose body did not run keeps its styles, as it
-//! keeps its tape. A new sheet restyles every view at once, between frames,
-//! and a view that the new sheet styles as the old one did is not laid out
-//! again.
-//!
-//! Restyling an element applies the declarations of its rules over what
-//! it declared, each property taken from the declaration of the largest
-//! `Rules.Rank`, which sorts nothing (css-cascade-5 §cascade-sort). Before
-//! it writes the element's columns it keeps what they held, which is what
-//! the body declared, and puts it back before the next sheet applies. The
-//! fields an element declares in Zig are its element-attached declarations
-//! (§style-attr): a field that differs from zui's default is one the
-//! element set, and a field equal to its default is one it left, so an
-//! element cannot set a field to its default over a sheet's rule.
-//!
-//! The inherited properties, `color`, `font-size`, `font-weight` and
-//! `line-height`, reach every descendant, across views, as `zui.inherit`
-//! has it. Restyling a view walks its elements in declaration order with
-//! the group each hands down: an element's own declarations are what it
-//! declared with `Ui.styleText`, which the tape keeps, with the sheet's
-//! declarations over them by rank, and the group it hands down is the one
-//! the window's `Groups` finds from its parent's group and those. A text
-//! or an icon takes from its parent's group what it does not set itself,
-//! and a slot hands its group to the view it mounts. A view whose body did
-//! not run and whose group changed is restyled in the same frame, with no
-//! body, and so are the views under it whose group changes in turn.
-//!
-//! `inherit` and `unset` of an inherited property leave it to the parent's
-//! group, and so do `revert` and a `revert-layer` that rolls back past the
-//! sheet, since zui's defaults set none of them: the element hands down
-//! what its parent hands down. `initial` gives the value CSS starts the
-//! property at.
-//!
-//! A view whose body did not run keeps its rules when an element in a view
-//! above it changed what it declares, until the invalidation sets of
-//! `css.invalidate` name its elements: those a change of a class, an id,
-//! an attribute or a declared state in a view whose body ran reaches, and
-//! those a change of hover, press or focus reaches. Each such element is
-//! matched again alone, and restyled alone when its rules changed, with
-//! no body. One whose inherited values change restyles its whole view.
-//!
-//! A rule whose subject holds a user action pseudo-class applies to an
-//! element while the element is in that state. When those rules read only
-//! `:hover` and `:focus` and set only what a look can rewrite, the element keeps its rest style in its
-//! columns and the rules' looks in its target, as `invalidate.looks`
-//! decides, so a change of the state rewrites its record and restyles
-//! nothing. Otherwise its columns follow its state, and a change of the
-//! state restyles it alone. An element whose hover a rule reads gets a
-//! target, so that the pointer finds it. What the sheet gave the targets
-//! goes back before each restyle with no body, as the columns do.
-//!
-//! A rule inside `@media` or `@container` applies while the conditions
-//! around it hold, as `Rules.gates` keeps them: restyling an element
-//! applies only its entries whose gates are open. The media gates follow
-//! the window: `noteEnvironment` hears of a new size, scale or preference
-//! and evaluates them again, and when one opened or shut it restyles alone
-//! each element with an entry behind it, in the views whose entries sit
-//! behind it, with no body. A change that opens or shuts no gate restyles
-//! nothing. A container gate is open for an element when the query
-//! container it finds answers the query (css-conditional-5
-//! §container-rule). Each view keeps its query containers, which the
-//! cascade of `container-type` and `container-name` makes, with the size
-//! of each one's content box at its last layout, and its elements whose
-//! entries sit behind a container gate. Style and layout interleave as
-//! css-contain-3 has it: after a layout, `requery` takes each container's
-//! size, and when one changed it restyles the elements whose open entries
-//! changed with it, for the window to lay them out again. A value in
-//! container query units resolves at restyle from the content box of the
-//! nearest container along its axis, or from the window where there is
-//! none, and an element with one is queried again in the same way, by the
-//! sizes it resolved from.
-//!
-//! The custom properties inherit as the inherited properties do: each
-//! element's are a map of `Customs`, an element that declares none takes
-//! its parent's, and a slot hands its map to the view it mounts. A change
-//! of an element's map restyles its whole view, and the views under it
-//! whose map changes in turn. A value that needs the element, such as
-//! `em` or a `var()`, is computed as the cascade reaches it, after the
-//! element's font size, line height and color, by `Resolver`. One that
-//! needs the window's size is queried again on a resize, as a container
-//! query unit is.
-//!
-//! A restyle with no body starts the transitions its new values call for,
-//! as a body's change does: before the first element it restyles, what
-//! the window's transitions and animations show is put back to what the
-//! elements declared, and after it every motion is taken in again, as
-//! `setSheet` does around a new sheet.
-//!
-//! Modelled on `match.Matched`, whose lists keep their capacity between
-//! frames as `std.ArrayList.clearRetainingCapacity` lets them, so that a
-//! steady frame allocates nothing here.
+//! sheet's `Rules`, the rules that match each element, and what each element
+//! declared, which ranks as a style attribute, so that a field equal to its
+//! default cannot override a rule. `restyle` runs after a frame's bodies and
+//! restyles only the views whose bodies ran and the elements a change names.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -182,9 +87,7 @@ has_input_change: bool = false,
 /// Whether some element's columns follow a user action state.
 has_followers: bool = false,
 /// Whether every view restyles with the plain copy, whatever it needs, so
-/// that a test sees what that copy does with a feature. Only a test sets
-/// it, and a program carries none of it, as `std.testing.allocator` is
-/// none outside a test.
+/// that a test sees what that copy does with a feature. Only a test sets it.
 is_plain_forced: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
 /// The elements a change reaches, to match again, and those whose rules
 /// read a state that changed on them, to restyle again.
@@ -268,10 +171,9 @@ is_motion_bracketed: bool = false,
 /// What the cascade gave the last elements of the view being restyled,
 /// which a sibling that would compute the same takes instead.
 sharing: Sharing = .{},
-/// Where the rare groups of the styles of the view or the element being
-/// restyled live, as `Style` says. Each restyle of a view or of an element
-/// alone resets it and keeps its capacity, so that a steady frame
-/// allocates nothing, and no style outlives the restyle that computed it.
+/// Where the rare groups of the styles being restyled live, as `Style`
+/// says. Each restyle resets it and keeps its capacity, so that no style
+/// outlives the restyle that computed it.
 rare: std.heap.ArenaAllocator,
 /// What restyling keeps for the first lines and the first letters of the
 /// view being restyled.
@@ -460,17 +362,11 @@ pub const Saved = struct {
     }
 };
 
-/// The styles the cascade computed for the last elements of one view, for
-/// a sibling with the same rules, the same declarations and the same
-/// parent to take, since the cascade would give it the same: Servo's style
-/// sharing cache (`style/sharing/mod.rs`), which compares an element with
-/// its recent siblings before it cascades. A sheet's rules match runs of
-/// alike siblings, such as the cells of a row, so most of them cascade
-/// nothing. A style sits in the slot its key's hash picks, as a cache of
-/// one way does, so that siblings of many kinds in turn find theirs, and
-/// the slots' lists keep their capacity, as
-/// `std.ArrayList.clearRetainingCapacity` lets them, so a steady frame
-/// allocates nothing here.
+/// The styles the cascade computed for the last elements of one view, for a
+/// sibling with the same rules, declarations and parent to take, as Servo's
+/// style sharing cache does. A style sits in a slot its key's hash picks,
+/// and the slots keep their capacity, so that a steady frame allocates
+/// nothing here.
 const Sharing = struct {
     slots: [capacity]Shared = @splat(.{}),
     /// The slot of an element that shares with no sibling.
@@ -516,11 +412,9 @@ const Sharing = struct {
         /// What its style asks of its target past the looks, or null for
         /// what it declared.
         pointer: ?Pointer = null,
-        /// The color that the lines of its decoration take, as `currentOf`
-        /// gives it. The cascade finds it once for the style, and each
-        /// sibling that shares the style shares its parent, and so the
-        /// color, so `put` reads it here and the walk over the elements
-        /// carries no color of its own.
+        /// The color that the lines of its decoration take, as `currentOf` gives
+        /// it. Siblings that share the style share their parent and so the color,
+        /// so `put` reads it here.
         current_color: Color = .transparent,
 
         const never = std.math.maxInt(u64);
@@ -560,22 +454,18 @@ const Sharing = struct {
         var states: u64 = 0;
         var each = now.iterator();
         while (each.next()) |state| states |= @as(u64, 1) << @intCast(@backingInt(state));
-        // One call of the one-shot hash over the entries, with the rest of
-        // the key in its seed: three updates of the streaming hasher copied
-        // each part into its buffer, about 250 instructions an element of
-        // the benchmark's sheet scenes.
+        // One call of the one-shot hash with the rest of the key in its seed:
+        // three updates of the streaming hasher cost about 250 instructions an
+        // element in the benchmark's sheet scenes.
         const seed = std.hash.int((@as(u64, parent) << 32) | @backingInt(customs)) ^ states;
         return std.hash.Wyhash.hash(seed, std.mem.sliceAsBytes(entries));
     }
 
-    /// The slot of the key hashed `hash`, which holds a sibling's style
-    /// when it was written since the last clear and `Shared.isFor` the
-    /// element, and is written over otherwise. A key has two places, picked
-    /// by each half of its hash, and takes the second when the first holds
-    /// another key's style written since the last clear: in one place
-    /// each, the fifteen or so styles of a row of the benchmark's sheet
-    /// threw each other out of the 64 slots often enough that a change of
-    /// the hash alone moved sheet apply by 3%.
+    /// The slot of the key hashed `hash`, which holds a sibling's style when it
+    /// was written since the last clear and `Shared.isFor` the element, and is
+    /// written over otherwise. A key has two places, one for each half of its
+    /// hash: with one place, the styles of a row of the benchmark's sheet threw
+    /// each other out of the 64 slots often enough to cost 3%.
     fn slotOf(sharing: *Sharing, hash: u64) *Shared {
         const first = &sharing.slots[hash % capacity];
         if (first.hash == hash or first.generation != sharing.generation) return first;
@@ -823,13 +713,9 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
 
 /// Styles `core` from `source`, or from no sheet when it is null, and marks
 /// what changed for the next frame to lay out. A sheet that holds an error
-/// loses the declaration or the rule that CSS drops for it and styles the
-/// window with the rest, and `diagnostics` says what was dropped, as
-/// `Rules.init` gives it. Only memory fails. A new sheet restyles every
-/// view and runs no body. What its elements show of a transition or an
-/// animation is put back to what they declared before it restyles them,
-/// and taken in after, so that a value the new sheet changes starts its
-/// transition.
+/// loses what CSS drops for it, and `diagnostics` says what was dropped.
+/// Only memory fails. A new sheet restyles every view, runs no body, and
+/// starts the transitions of the values it changes.
 pub fn setSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Error!void {
     animation.restoreDeclared(core);
     if (core.styles) |styles| styles.is_motion_bracketed = true;
@@ -1046,12 +932,10 @@ pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
     return styles.restyleNow(core);
 }
 
-/// `restyle` from the sheet as the window holds it. A function of its
-/// own, which `restyle` ends in, so that the question `restyle` asks
-/// first leaves the loops here the instructions they had: asked inside
-/// this function, it cost a frame that applies a sheet about nineteen
-/// thousand instructions in what the compiler made of the loops
-/// (`.audit/probes/component-looks/README.md`).
+/// `restyle` from the sheet as the window holds it. A function of its own,
+/// so that the question `restyle` asks first does not change how the
+/// compiler builds the loops here, which cost a frame that applies a sheet
+/// about nineteen thousand instructions.
 fn restyleNow(styles: *Styles, core: *Core) Allocator.Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "restyle" });
     defer zone.end();
@@ -1238,12 +1122,10 @@ fn followEnvironment(styles: *Styles, core: *const Core) u64 {
     return flipped | declared;
 }
 
-/// Follows a change of the window's size, scale or preferences, which the
-/// window tells of: restyles alone, with no body, each element with an
-/// entry behind a media gate that opened or shut, and marks its view for
-/// what that changed. A change that opens or shuts no gate does nothing
-/// more, and a sheet with no `@media` rule not even that. Running out of
-/// memory leaves the change to a restyle after a run of the root.
+/// Follows a change of the window's size, scale or preferences: restyles
+/// alone, with no body, each element with an entry behind a media gate that
+/// opened or shut, and marks its view. Running out of memory leaves the
+/// change to a restyle after a run of the root.
 pub fn noteEnvironment(styles: *Styles, core: *Core) void {
     styles.flipped |= styles.followEnvironment(core);
     if (styles.flipped != 0) {
@@ -1671,11 +1553,9 @@ fn orderQueried(node: u32, record: Queried) std.math.Order {
 }
 
 /// What the declarations of `container-type`, `container-name` and
-/// `container` among `entries` make of an element, each longhand taken
-/// from the declaration of the largest rank, or null when it is no query
-/// container. The cascade asks this of every element it restyles, so a
-/// sheet that declares no container pays one branch, inline, as it does
-/// for `Motions.resolve`, and the rest is `containerAmong`.
+/// `container` among `entries` make of an element, each longhand taken by
+/// rank, or null when it is no query container. Inline so that a sheet
+/// with no container pays one branch; the rest is `containerAmong`.
 inline fn containerOf(rules: *const Rules, entries: []const u32, subject: *const Rules.Subject) ?query.Container {
     if (rules.container_applications.len == 0) return null;
     return containerAmong(rules, entries, subject);
@@ -1703,8 +1583,8 @@ noinline fn containerAmong(rules: *const Rules, entries: []const u32, subject: *
 /// The size containment that `contain` among `entries` gives an element,
 /// each declaration taken by its rank, with what the kind of `container`
 /// implies (css-contain-3 §containment-size, css-conditional-5
-/// §container-type). A sheet that declares no container pays one branch,
-/// inline, as for `containerOf`, and the rest is `containmentAmong`.
+/// §container-type). Inline, as `containerOf` is; the rest is
+/// `containmentAmong`.
 inline fn containmentOf(rules: *const Rules, entries: []const u32, container: ?query.Container, subject: *const Rules.Subject) Tape.RareLayout.Contain {
     if (rules.container_applications.len == 0) return .none;
     return containmentAmong(rules, entries, container, subject);
@@ -1814,16 +1694,11 @@ fn restyleTree(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 }
 
 /// Restyles every element of view `row` from the rules `matched` keeps,
-/// and its texts and icons from the groups its elements hand down.
-///
-/// A view that needs none of what `isExtended` names restyles with a copy
-/// of the loop over its elements that has none of that work compiled in.
-/// Each helper the loop calls once, such as `put`, takes which copy calls
-/// it as `extended`, so that each copy calls an instance of its own, which
-/// the compiler inlines as it inlines a function with one caller. Shared,
-/// they stayed calls, and Zig's `@call(.always_inline)` inlined them into
-/// slower code: either cost the benchmark's sheet scenes half a percent,
-/// which `.audit/probes/cascade-finish/README.md` measures.
+/// and its texts and icons from the groups its elements hand down. A view
+/// that needs none of what `isExtended` names takes a copy of the loop with
+/// none of that work compiled in. Each helper takes the copy that calls it
+/// as `extended`, so that the compiler inlines each instance; shared, they
+/// cost the benchmark's sheet scenes half a percent.
 fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     if (styles.views.items.len <= row) try styles.views.appendNTimes(core.gpa, .{}, row + 1 - styles.views.items.len);
     const is_plain_forced = if (builtin.is_test) styles.is_plain_forced else false;
@@ -1832,13 +1707,11 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 }
 
 /// Whether view `row` needs the work that few views need in the loop over
-/// its elements: a feature of the sheet that `Rules.features` holds, a
-/// slot that hands the view, or handed it, another alignment or direction
-/// than the initial ones, a view whose paragraphs hold what an earlier
-/// sheet gave their first lines and first letters, an element that put
-/// fields over its box with `style.Box.with`, a picture, whose size
-/// the sheet's sides set (`sizePicture`), or a `lang` attribute, which
-/// gives the texts inside its element their language.
+/// its elements: a feature in `Rules.features`, a slot that hands or handed
+/// the view another alignment or direction than the initial ones,
+/// paragraphs that hold an earlier sheet's first-line or first-letter
+/// looks, an element that used `style.Box.with`, a picture whose size the
+/// sheet sets, or a `lang` attribute.
 fn isExtended(styles: *const Styles, core: *const Core, row: u32) bool {
     if (styles.rules.features.count() != 0) return true;
     const tape = &core.views.items(.tape)[row];
@@ -2165,12 +2038,10 @@ noinline fn followFirsts(
 
 /// Sizes the element of a picture whose style the cascade computed as
 /// `computed`: each side the sheet set, and for each it did not, the side
-/// the body gave it, which `layout` holds, or the picture's size where the
-/// body left that side to it, as `left` says, so that a side the sheet sets
-/// takes the other along by the picture's ratio, as CSS 2.2 §10.3.2 and
-/// §10.6.2 size a replaced element whose other side is `auto`. A side the
-/// body left to the picture within limits takes the picture's size with
-/// none, since the tape keeps no limits for it.
+/// the body gave, or the picture's size where the body left that side to
+/// it, so that a side the sheet sets takes the other along by the
+/// picture's ratio (CSS 2.2 §10.3.2, §10.6.2). A side left to the picture
+/// within limits loses its limits, which the tape does not keep.
 fn sizePicture(computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture) void {
     if (picture.state != .ready or picture.width == 0 or picture.height == 0) return;
     var box: style.Box = .{};
@@ -2220,10 +2091,9 @@ fn shareOrCascade(
     const conditional = conditionalOf(&styles.rules.index, entries);
     const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(element);
     const has_view_inside = conditional.count() != 0 and hasViewInside(core, element);
-    // The first element of a view has its parent in another view, and a
-    // decor or a record holds the node it belongs to.
-    // Few sheets set a cursor, and few elements put fields over their
-    // boxes.
+    // The first element of a view has its parent in another view, and a decor
+    // or a record holds the node it belongs to, so neither shares. Few sheets
+    // set a cursor, and few elements put fields over their boxes.
     const cursor: style.Cursor = if (extended and styles.rules.features.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .default;
     const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .default));
     const sharing = &styles.sharing;
@@ -2291,14 +2161,10 @@ const GeneratedStyle = struct {
 };
 
 /// Writes to the lone slot of `styles.sharing` what the sheet gives the box
-/// `element`, which `::before` or `::after` generates for its parent
-/// `parent`, whose rules are `entries`. A user action pseudo-class before
-/// the pseudo-element is its element's (css-pseudo-4 §3), so the rules
-/// whose states hold on `parent` apply. Where its `content` makes no box,
-/// as `normal` and `none` make none (css-content-3 §2), its `display` is
-/// `none`. No look reaches a box its body did not declare, so the box
-/// follows every state its rules read, which restyles it alone. A marker
-/// is `styleMarker`'s.
+/// `element`, which `::before` or `::after` generates for `parent`, whose
+/// rules are `entries`. The rules whose states hold on `parent` apply
+/// (css-pseudo-4 §3), and where `content` makes no box its `display` is
+/// `none` (css-content-3 §2). The box follows every state its rules read.
 fn styleGenerated(
     styles: *Styles,
     core: *const Core,
@@ -2347,13 +2213,10 @@ fn styleGenerated(
 }
 
 /// What the sheet gives the marker `element` of its list item `parent`,
-/// whose style `slot` holds: the `content` of its rules, and where that is
-/// `normal`, what `list-style-type` gives, which the walk over counters
-/// writes (css-lists-3 §3.3, css-pseudo-4 §3). An element that is no list
-/// item has no marker, nor one whose type is `none`. An outside marker is
-/// an atomic inline that layout hangs before the first line, and an inside
-/// one the first inline box of that line (css-lists-3 §3.4). Out of line,
-/// as few sheets make a list item.
+/// whose style `slot` holds: the `content` of its rules, or where that is
+/// `normal`, what `list-style-type` gives (css-lists-3 §3.3). An element
+/// that is no list item, or whose type is `none`, has no marker. Out of
+/// line, as few sheets make a list item.
 noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, owner: *const Rules.Subject) Allocator.Error!GeneratedStyle {
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (!styles.counters.isItem(element.view, parent)) return made;
@@ -2384,10 +2247,9 @@ noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Elemen
 
 /// Writes the text `content` gives into the text child of the box at
 /// `node`, which `::before`, `::after` or `::marker` generates, within the
-/// room its body declared: the length the text has after a run of the
-/// body, which `view.rooms` keeps for the restyles with no body. A text
-/// that shows a counter is the walk's to write, and one of parts the
-/// element's own. Returns whether the text changed.
+/// room its body declared, which `view.rooms` keeps. A text that shows a
+/// counter is for the walk over counters to write. Returns whether the
+/// text changed.
 fn writeGenerated(styles: *const Styles, gpa: Allocator, tape: *Tape, view: *View, node: u32, content: Generated.Content, has_run: bool) Allocator.Error!bool {
     const nodes = tape.nodes.slice();
     const child = node + 1;
@@ -2674,11 +2536,9 @@ fn orderElement(_: void, a: tree.Element, b: tree.Element) bool {
 }
 
 /// Follows a change of hover, press or focus, which `zui.looks.refresh`
-/// hears of for each element with a look whose state it may have changed,
-/// and the sheet gives a look to each element whose state its rules read.
-/// So a frame that changes no state pays nothing here, and a window whose
-/// sheet reads no state does no work for one. Running out of memory leaves
-/// the change to a restyle after a run of the root.
+/// hears of for each element with a look, so that a frame that changes no
+/// state pays nothing here. Running out of memory leaves the change to a
+/// restyle after a run of the root.
 pub fn noteInput(styles: *Styles, core: *Core) void {
     if (styles.sets.read_states.count() == 0 and !styles.has_followers) return;
     styles.followInput(core) catch {
@@ -3147,14 +3007,10 @@ fn ownOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inhe
     };
 }
 
-/// `ownOf` for an element whose text group is `group`: the font it
-/// declared itself, or else the one it inherits, in the family and the
-/// slant a sheet gives it, since a sheet's ranks over the body's, as each
-/// property of a sheet ranks over what the element declared; and the
-/// spacing it computed, written into `arena`, whose transform follows the
-/// case rules of its language. Out of line, as few elements have a text
-/// group, so that `ownOf` stays small enough to be inlined where every
-/// styled element runs it.
+/// `ownOf` for an element whose text group is `group`: the font it declared
+/// or inherits, in the family and slant a sheet gives it, and the spacing
+/// it computed, written into `arena`, whose transform follows the case
+/// rules of its language. Out of line, as few elements have a text group.
 noinline fn ownWithText(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, attached: style.Inherited, computed: *const Style, group: *const Style.Spacing) Allocator.Error!style.Inherited {
     var font = attached.font;
     if (group.font_family != null or group.font_style != null) {
@@ -3175,11 +3031,9 @@ noinline fn ownWithText(arena: Allocator, core: *const Core, element: tree.Eleme
 
 /// The spacing of the group `outer` without its `text-overflow` where
 /// `clears_overflow` says, and without the importance of its mode where
-/// `clears_importance` says, which an element that computes no spacing of
-/// its own hands down in place of it, since CSS inherits neither, or null
-/// where `outer` holds neither. Written into the arena of the rare groups.
-/// Out of line, as only the extended copy of the restyle asks, for a sheet
-/// that sets `text-overflow` or an important `text-wrap-mode`.
+/// `clears_importance` says, since CSS inherits neither, or null where
+/// `outer` holds neither. Written into the arena of the rare groups. Out of
+/// line, as only the extended copy of the restyle asks.
 noinline fn withoutScoped(styles: *Styles, core: *const Core, outer: inherit.Group, clears_overflow: bool, clears_importance: bool) Allocator.Error!?*const style.TextSpacing {
     const spacing = core.groups.spacingOf(core.groups.get(outer).spacing);
     const has_overflow = clears_overflow and spacing.wrapping.overflow != .unset;
@@ -3192,13 +3046,10 @@ noinline fn withoutScoped(styles: *Styles, core: *const Core, outer: inherit.Gro
     return made;
 }
 
-/// `spacing`, which an element hands down, with the mode of its wrapping
-/// marked important where an important declaration among the element's
-/// entries `applicable` sets `text-wrap-mode`, so that the mode ranks
-/// over the own `wrap` of the texts inside it, as
-/// `style.text_wrap.Wrapping.isWrapping` ranks the two. An important
-/// declaration beats every normal one, so the mode is its. Out of line, as
-/// only a sheet with such a declaration asks.
+/// `spacing` with the mode of its wrapping marked important where an
+/// important declaration among `applicable` sets `text-wrap-mode`, so that
+/// the mode ranks over the own `wrap` of the texts inside it. Out of line,
+/// as only a sheet with such a declaration asks.
 noinline fn markImportantMode(styles: *Styles, applicable: []const u32, spacing: ?*const style.TextSpacing) Allocator.Error!?*const style.TextSpacing {
     const own = spacing orelse return null;
     if (own.wrapping.mode == .auto) return spacing;
@@ -3214,13 +3065,11 @@ noinline fn markImportantMode(styles: *Styles, applicable: []const u32, spacing:
     return spacing;
 }
 
-/// The spacing that the element `element` of the text group `group`, whose
-/// inline overflow is `overflow_x`, hands down over its parent's group
-/// `outer`, written into `arena`, with the `text-overflow` and the
-/// `line-clamp` that `Style.Wrapping.scope` gives its texts, and with the
-/// hyphenation and the language of `declared`, the spacing the element
-/// declared itself, which no property of the cascade holds: each goes
-/// whole over the one inherited, as the body's spacing does.
+/// The spacing that `element`, of text group `group` and inline overflow
+/// `overflow_x`, hands down over its parent's group `outer`, written into
+/// `arena`, with the `text-overflow` and `line-clamp` that
+/// `Style.Wrapping.scope` gives its texts, and with the hyphenation and
+/// language of `declared`, its own spacing, each whole over the inherited.
 fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, group: *const Style.Spacing, overflow_x: classes.Overflow, declared: ?*const style.TextSpacing) Allocator.Error!*const style.TextSpacing {
     const made = try arena.create(style.TextSpacing);
     made.* = group.over(core.groups.spacingOf(core.groups.get(outer).spacing));
@@ -3234,22 +3083,9 @@ fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: 
     return made;
 }
 
-/// What the parent of an element computed, which `inherit` takes: the
-/// element it is declared inside, or the slot that mounts its view, whose
-/// columns the cascade has written already. The root of the window has
-/// none, and inherits the initial values, as CSS's root element does. It is
-/// read only for an element whose rules ask for it.
-/// What an element asks of the cascade past its rules and what it
-/// declared: the properties it put over its box through `style.Box.with`,
-/// which hold over a normal rule even at zui's default, and the
-/// `text-align` it inherits. Behind one pointer of `Parent`, so that the
-/// cascade of an element that asks none of it tests one pointer.
 /// The proportions of each font other than the window's own that an
-/// element's `cap`, `ch` or `lh` measured, which the text stack alone can
-/// give.
-/// A restyle that meets a font this does not hold adds it and measures
-/// the window's font meanwhile, and `Window.update` measures what it added
-/// with the text stack before layout and restyles again, with no body.
+/// element's `cap`, `ch` or `lh` measured. `Window.update` measures a font
+/// a restyle added before layout and restyles again, with no body.
 pub const Fonts = struct {
     list: std.ArrayList(Entry) = .empty,
     /// Whether an entry waits to be measured.
@@ -3311,6 +3147,10 @@ fn trimmed(tokens: []const tokenizer.Token) []const tokenizer.Token {
     return tokens[start..end];
 }
 
+/// What an element asks of the cascade past its rules and what it
+/// declared: the properties it put over its box through `style.Box.with`,
+/// which hold over a normal rule even at zui's default, and the
+/// `text-align` it inherits.
 pub const Own = struct {
     attached: attached_fields.Properties = .empty,
     /// Whether the element put its gap along its direction, or across it,
@@ -3340,6 +3180,9 @@ pub const Own = struct {
     }
 };
 
+/// What the parent of an element computed, which `inherit` takes: the
+/// element it is declared inside, or the slot that mounts its view. The
+/// root of the window has none and inherits the initial values.
 pub const Parent = struct {
     core: *const Core,
     element: tree.Element,
@@ -3551,12 +3394,11 @@ pub const Parent = struct {
 };
 
 /// The metrics of a font of `size` and `line_height`, 0 for what its
-/// metrics give and a number as `style.line_height` holds one, with the fallbacks css-values-4 §font-relative-lengths
-/// gives for what the cascade cannot know of a font: an x-height of half
-/// an em and a "水" an em wide. The height of the capitals, the advance of
-/// "0" and the line height of `normal` are those `proportions`, the
-/// font's, give at `size`. Without them `cap` waits, and so does `lh` for
-/// a line height of `normal`, and a "0" is half an em wide.
+/// metrics give, with the fallbacks of css-values-4 §font-relative-lengths
+/// for what the cascade cannot know of a font: an x-height of half an em
+/// and a "水" an em wide. `proportions` gives the cap height, the advance
+/// of "0" and the `normal` line height; without them `cap` and a `normal`
+/// `lh` wait, and a "0" is half an em wide.
 fn fontOf(size: f32, line_height: f32, proportions: ?css_values.Proportions) css_values.Font {
     const distance = style.line_height.of(line_height, size);
     const font = proportions orelse return .{
@@ -4032,9 +3874,9 @@ fn loadPictures(core: *Core, row: u32, node: u32) Allocator.Error!void {
     try layers.waitForPictures(&core.scene.images, core.gpa, core.io, core.wake, effect, core.views.items(.key)[row]);
 }
 
-/// Whether two decors, or none, paint the same. It takes them by value,
-/// which `put` gives as it gave them before: by pointer, `put` kept both
-/// in memory, at 0.4% of the benchmark's sheet scenes.
+/// Whether two decors, or none, paint the same. It takes them by value: by
+/// pointer, `put` kept both in memory, which cost 0.4% of the benchmark's
+/// sheet scenes.
 fn eqlDecor(a: ?Tape.Decor, b: ?Tape.Decor) bool {
     return Style.eqlDecor(&a, &b);
 }
@@ -4124,13 +3966,9 @@ fn restoreAll(styles: *Styles, core: *Core) void {
 
 /// Empties the lists in the decor of every element the sheet restyled, for
 /// a window that takes another sheet: the layers of its background and its
-/// two lists of filters, which `Style.eqlDecor` compares by what they hold
-/// and which point into the sheet that is about to be freed. A decor whose
-/// lists the next sheet gives again then differs and is written with the
-/// next sheet's, so none keeps a list of the old one. What else a decor
-/// holds stays, since a transition of the next sheet starts from it. A
-/// view that lost a list is marked for layout, as `restoreAll` marks one,
-/// since the next sheet may give it none and so change nothing it sees.
+/// two lists of filters, which point into the sheet about to be freed. The
+/// rest of a decor stays, since a transition of the next sheet starts from
+/// it. A view that lost a list is marked for layout.
 fn forgetLists(styles: *Styles, core: *Core) void {
     const views = core.views.slice();
     for (styles.views.items, 0..) |*view, row| {
@@ -4173,13 +4011,11 @@ noinline fn cascadeRare(rules: *const Rules, entries: []const u32, declared: *co
 /// The body of `cascade`, compiled once for a plain sheet and once, with
 /// `is_rare`, for one that holds a rule inside `@scope`, a flow-relative
 /// property, a value that measures the element's font or a size that
-/// `calc-size()` may write, as `llaccum` of
-/// std/math/big/int.zig is compiled once for each of its operations.
+/// `calc-size()` may write.
 inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
-    // A rank and a value are read only where `set` holds their property,
-    // so they stay undefined, as `std.EnumArray.initUndefined` leaves its
-    // values: a table of defaults would be filled for each element, at a
-    // cost that grows with each property.
+    // A rank and a value are read only where `set` holds their property, so
+    // they stay undefined: a table of defaults would be filled for each
+    // element, at a cost that grows with each property.
     var winners: Winners = undefined;
     winners.set = .empty;
     if (is_rare) offerScoped(rules, entries, parent, &winners) else for (entries) |entry| {
@@ -4378,10 +4214,9 @@ fn resolve(
     // The element's own fields rank between the normal and the important
     // declarations of the sheet.
     if (rank.isBelow(Rules.Rank.attached) and !isLeft(declared, property)) return null;
-    // Most winners are a value of their own, which is the answer. A
-    // keyword or a value computed for the element goes out of line, as
-    // `writeByte` of std/Io/Writer.zig leaves a full buffer to `drain`, so
-    // that the registers of this path do not change with each property.
+    // Most winners are a value of their own, which is the answer. A keyword
+    // or a value computed for the element goes out of line, so that the
+    // registers of this path do not change with each property.
     if (at & (Rules.scaled_value | Rules.contextual_value) == 0) {
         const value = rules.values[at];
         if (!value.isKeyword()) return value;

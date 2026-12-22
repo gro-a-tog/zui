@@ -1,9 +1,5 @@
-//! A path drawn at any size: a check of a grid of 24 at 24, 48 and 96
-//! pixels, its stroke scaled with it, a ring in a box wider than its view
-//! box, centered, a triangle in a view box that starts above and left of
-//! the origin, a lens in a box taller than its view box, and a cross that
-//! reaches past its box, which cuts it, as SVG's `viewBox` draws them with
-//! its default `preserveAspectRatio`.
+//! A path drawn at any size, centered, offset and cut by its box, as SVG's
+//! `viewBox` draws it with its default `preserveAspectRatio`.
 
 const std = @import("std");
 const zui = @import("zui");

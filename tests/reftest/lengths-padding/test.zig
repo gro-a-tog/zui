@@ -1,8 +1,5 @@
-//! Percentages of padding and of margins, from a sheet read at run time:
-//! a box that fits its content with padding in percent around it, a block
-//! with padding and margins in percent and one in a `calc()`, and flex
-//! items whose padding is a share of the row's width, one of them with a
-//! `content_box` width that its padding adds to (CSS 2.2 §8.3 and §8.4).
+//! Percentages of padding and margins from a sheet read at run time, of the
+//! containing block's width (CSS 2.2 §8.3 and §8.4).
 
 const zui = @import("zui");
 

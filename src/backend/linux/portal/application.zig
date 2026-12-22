@@ -1,20 +1,8 @@
-//! `org.freedesktop.Application`, the interface by which a desktop starts
-//! a program that owns its application id as a bus name, and by which a
-//! second launch of a program hands the first what it was asked to open.
-//! The Desktop Entry Specification 1.5, "D-Bus Activation": the object's
-//! path is the application id with a slash before it, each `.` turned into
-//! a slash and each `-` into an underscore, and it answers
-//!
-//!     Activate(a{sv} platform_data)
-//!     Open(as uris, a{sv} platform_data)
-//!     ActivateAction(s action_name, av parameter, a{sv} platform_data)
-//!
-//! where the platform data may hold `activation-token`, the token of
-//! xdg-activation that raises a window.
-//!
-//! `writeLaunch` writes a whole call into a connection's encoder, as
-//! `requests.writeCall` does, and `readLaunch` reads either call into a
-//! `zui.desktop.Activation`.
+//! `org.freedesktop.Application`, by which a desktop starts a program that
+//! owns its application id as a bus name, and a second launch hands the
+//! first what it was asked to open, per the Desktop Entry Specification 1.5,
+//! "D-Bus Activation". The platform data may hold `activation-token`, the
+//! xdg-activation token that raises a window.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

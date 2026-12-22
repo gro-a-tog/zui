@@ -1,27 +1,8 @@
-//! CSS's 3D planes drawn by this renderer and by `zui.software.Renderer`,
-//! and compared pixel by pixel. The core lays out and paints each scene on
-//! the testing backend, as a window would, and sorts its planes, so the two
-//! renderers draw the same pieces of the same planes back to front, each
-//! through its plane's matrix and inside its half-planes.
-//!
-//! The two measure an edge in the plane and smooth it over one device pixel
-//! on screen, but by different means: the software renderer takes the
-//! Jacobian of the map at the center of each pixel, and the shader takes
-//! the difference of the plane's point between neighboring pixels. Where
-//! the map bends, the two differ a little, so a channel may differ by two
-//! steps of 255, which is what the probe of `docs/research/css-3d.md`
-//! section 3 measured between its prototype and the shader. On a face seen
-//! nearly edge on the map bends most between two pixels, and the one face
-//! that needs more, with how much, is `edge_on_tolerance`.
-//!
-//! Each comparison saves three pictures under `.verify/vulkan`: what each
-//! renderer drew, and where the two differ by more than the tolerance,
-//! brighter the more they differ. The report beside them lists what each
-//! comparison measured.
-//!
-//! Modelled on `software_test.zig`, which compares the two renderers on
-//! flat records, and its allowance on `expectApproxEqAbs` in
-//! `std/testing.zig`, which takes the tolerance beside the values.
+//! CSS's 3D planes drawn by this renderer and by `zui.software.Renderer` and
+//! compared pixel by pixel. The two smooth an edge differently, so a channel
+//! may differ by two steps of 255, and on a face seen nearly edge on by
+//! `edge_on_tolerance`. Each comparison saves three pictures under
+//! `.verify/vulkan` and a line of a report.
 
 const std = @import("std");
 const testing = std.testing;

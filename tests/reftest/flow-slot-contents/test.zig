@@ -1,8 +1,6 @@
-//! A view mounted in a slot whose `display` is `contents`, whose first
-//! element grows across the pane and holds a text wider than the pane. The
-//! element stands in the slot's place as an item of the pane (css-display-3
-//! section 2.5), so the pane is never narrower than its content and runs
-//! past the row, as an element there would make it.
+//! A view mounted in a slot whose `display` is `contents`: its first element
+//! stands in the slot's place as an item of the pane (css-display-3 section
+//! 2.5), so the pane grows to its content.
 
 const zui = @import("zui");
 

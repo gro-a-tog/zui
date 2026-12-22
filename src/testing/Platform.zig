@@ -1,11 +1,7 @@
-//! A platform with no display. It hands out windows that are only a size
-//! and a scale. Its one source of events is a clipboard of its own: a paste
-//! that a window asks for comes back from the next `wait`, with the text
-//! that the last `copy` put on that selection.
-//!
-//! The platform is a handle and may be moved, so the clipboard that its
-//! windows point at lives on the heap, as the Wayland platform's connection
-//! does.
+//! A platform with no display. Its windows are only a size and a scale,
+//! and its one source of events is its own clipboard: a paste a window asks
+//! for comes back from the next `wait` with what the last `copy` put there.
+//! The clipboard lives on the heap, since the platform may be moved.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

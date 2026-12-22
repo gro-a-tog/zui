@@ -1,18 +1,8 @@
 //! A page as the loader read it: its elements and texts in document order,
-//! each with its parent and the end of its subtree, and the bytes of their
-//! names, attribute values and texts. Comments, the doctype and processing
-//! instructions are not kept, since neither CSS nor zui reads them.
-//!
-//! Node 0 is the root element. A node's descendants are the nodes after it
-//! up to its `end`, so a subtree is one stretch of the list and the next
-//! sibling of a node is the node at its `end`. Both parsers build the list
-//! in document order with `Builder`, which appends a node when it opens and
-//! writes its `end` when it closes, as the HTML standard's tree builder
-//! appends to the current node.
-//!
-//! Modelled on std/zig/Ast.zig: lists that index each other, which a parser
-//! fills once (std/zig/Parse.zig), read through small accessors, and freed
-//! by `deinit`.
+//! each with its parent and the end of its subtree, so a subtree is one
+//! stretch of the list and a node's next sibling is the node at its `end`.
+//! Comments, the doctype and processing instructions are not kept.
+//! Modelled on std/zig/Ast.zig.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -1,19 +1,8 @@
 //! What an aspect ratio gives a block and a flex item (css-sizing-4 §5.1,
-//! css-flexbox-1 §9.2). Two blocks whose ratio gives their height stack,
-//! since neither is empty to margin collapsing. A box that clips is no
-//! taller than its ratio makes it, whatever it holds. A height's maximum
-//! applies before the ratio gives the width, and a maximum height alone
-//! caps an automatic width. A percent of an indefinite height is `auto`,
-//! which the ratio fills. A flex item takes its width from the height it
-//! stretches to in a row of definite height, and from its own height under
-//! a basis of `content`. The last item is wider than its column and keeps
-//! its minimum width.
-//!
-//! The page leaves out a child's bottom margin in a box whose ratio gives
-//! its height: WebKitGTK 2.54 lets it out below the box, where the
-//! specification and `block-aspect-ratio-with-margin-collapsing-004.html`
-//! of web-platform-tests keep it inside, which a test of `src/layout.zig`
-//! checks.
+//! css-flexbox-1 §9.2). The page leaves out a child's bottom margin in a
+//! box whose ratio gives its height: WebKitGTK 2.54 lets it out below the
+//! box, where the specification keeps it inside, as a test of
+//! `src/layout.zig` checks.
 
 const zui = @import("zui");
 

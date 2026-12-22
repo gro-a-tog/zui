@@ -1,81 +1,8 @@
-//! The native renderer: Vulkan, with the first frames of a window drawn on
-//! the CPU while the GPU's driver loads and the GPU's renderer is built.
-//!
-//! Making a Vulkan instance and a device takes the driver longer than the
-//! rest of an app's start together: about 170 ms of the 230 ms to a first
-//! frame on an RTX 2060 with NVIDIA's driver 595, most of it in the kernel,
-//! and the same in a C program that does nothing else
-//! (`.audit/probes/startup-speed/`). So a window's frames are drawn by
-//! `zui.software.Renderer` into memory shared with the compositor until
-//! they are up, and the context makes them on another thread once the
-//! first of those frames is on screen. That renderer is the reference the Vulkan one is
-//! held to, within one step of a channel
-//! (`src/backend/vulkan/software_test.zig`), so the picture does not change
-//! when the GPU takes over.
-//!
-//! The thread that makes the context then builds the Vulkan renderer of
-//! each window whose first frame came before the context was up. Its
-//! pipelines need the swapchain's format, which the surface gives, and on
-//! the first launch of a program whose shaders the driver has not compiled
-//! they took 400 ms to make, which the window's loop spent unable to take a
-//! click, a key or a resize (`.audit/probes/startup-stall/`). The context's
-//! thread makes them where the loop does not wait, and the context's
-//! pipeline cache, which every zui program shares, spares a program the
-//! compile that another program already did. A thread of the window's own
-//! would cost the window 0.6 MiB more, since the driver's allocations from
-//! a new thread go to a new arena of glibc's. A window whose first frame
-//! comes after the context is up makes its Vulkan renderer on its loop, as
-//! a window opened then does, which the pipeline cache makes quick.
-//!
-//! The context's thread makes no swapchain: the Vulkan renderer takes the
-//! format from the surface and makes the swapchain at its first draw, which
-//! is the loop's, after the last frame from shared memory. A driver that
-//! presents with explicit sync ties the surface to the swapchain when it is
-//! made, and a compositor that offers explicit sync then refuses a buffer in
-//! shared memory on that surface and ends the connection. With the
-//! swapchain made on the context's thread, a window on such a compositor
-//! died at its second frame (`.audit/probes/explicit-sync/`).
-//!
-//! The GPU takes over at the first frame after the renderer is built. When
-//! nothing changes, the app's loop asks for that frame itself: the context's
-//! thread wakes the window's loop through the wake that `setWake` handed
-//! over, and `needsRedraw` says that the last frame should be drawn again.
-//! The Vulkan renderer then takes every texel the atlases gained so far and
-//! draws the whole scene, and once that draw is done, the CPU's renderer
-//! and its buffer go.
-//!
-//! When the GPU has no memory for the Vulkan renderer, or for its first
-//! frame, as when a game holds most of it, the window keeps drawing on the
-//! CPU, and a task builds the renderer again later, off the loop, and wakes
-//! the window as the context's thread does. Before, the window's draw
-//! returned the error, which ended the app's `poll` and the program (entry
-//! 30 of the Matrix client's `.audit/probes/app-frontend/zui-gaps.md`). The
-//! task waits a second before the first try, and twice as long before each
-//! next one, up to 32 seconds: a GPU that stays full costs the window a
-//! failed build about twice a minute, and a window takes over within half a
-//! minute once the game lets go of the memory. A first draw that fails
-//! takes the Vulkan renderer down with its swapchain, after which the
-//! surface takes buffers in shared memory again
-//! (`.audit/probes/gpu-fallback/`). Only a lack of memory waits: what making
-//! the context met, and every other error, reaches the app as before, since
-//! no wait clears it.
-//!
-//! Once the GPU has taken over, the Vulkan renderer makes an atlas page or
-//! an effect group's layer when a frame first needs it, and holds a frame
-//! that the GPU has no room for: the window keeps its last picture and goes
-//! on taking input, and a try after a wait draws every frame held. This
-//! renderer hands it the window's wake and passes `needsRedraw` and
-//! `redraw` on to it. A first draw that the Vulkan renderer held counts as
-//! one that failed, so that the window stays on the CPU, whose frames are
-//! live, until a retry takes it over.
-//!
-//! A wrapper that forwards to the renderer it holds once there is one, as
-//! `std.testing.FailingAllocator` forwards to its `internal_allocator`
-//! (std/testing/FailingAllocator.zig). A renderer built on the context's
-//! thread is handed over through an `Io.Event`, as `std.Io.Event`
-//! (std/Io.zig) releases what was written before its `set` to the thread
-//! its `wait` returns on. A retry is a task that `io.concurrent` runs and
-//! `cancel` stops in its wait, as the Vulkan renderer runs its worker.
+//! The native renderer: Vulkan, with a window's first frames drawn on the
+//! CPU while another thread loads the driver, about 170 ms of the 230 ms to
+//! a first frame on an RTX 2060. The swapchain waits for the Vulkan first
+//! draw, since with explicit sync the compositor then refuses shared memory.
+//! A window whose GPU has no memory for Vulkan stays on the CPU and retries.
 
 const Renderer = @This();
 
@@ -141,15 +68,10 @@ comptime {
 const InitError = @typeInfo(@typeInfo(@TypeOf(Vulkan.init)).@"fn".return_type.?).error_union.error_set;
 
 /// What the renderers of an app's windows share: the Vulkan instance and
-/// device, made on another thread through `std.Io` once a window's first
-/// frame is on screen, or when a renderer needs them before that, with the
-/// pipeline cache in the user's cache directory.
-///
-/// They start then and not in `init`, because loading the driver slows the
-/// thread that draws the first frame: started in `init`, it made the first
-/// calls into FreeType and HarfBuzz take 12 ms instead of 0.1, and started
-/// with the first renderer, it made the first frame's body, paint and
-/// buffer take 7 ms more (`.audit/probes/startup-speed/`).
+/// device, made on another thread once a window's first frame is on screen,
+/// and the pipeline cache in the user's cache directory. Loading the driver
+/// any earlier slows the first frame: from `init`, it made the first calls
+/// into FreeType and HarfBuzz take 12 ms instead of 0.1.
 pub const Context = struct {
     gpa: Allocator,
     io: Io,
@@ -206,16 +128,11 @@ pub const Context = struct {
         err: BuildError = error.OutOfDeviceMemory,
     };
 
-    /// Makes the next builds of a window's Vulkan renderer, and the next
-    /// first draws at a taking over, fail with `failures.err`, and the next
-    /// images, buffers and swapchains its draws make fail with
-    /// `error.OutOfDeviceMemory`, as `std.testing.FailingAllocator`
-    /// (std/testing/FailingAllocator.zig) fails allocations, so that a test
-    /// shows what a window does when the GPU has no memory for it. A
-    /// program built with one of the `-Dgpu-*-failures` options starts with
-    /// those counts. Only a test or such a program can call it: any other build
-    /// holds no count and checks none. Call it with another `err` only
-    /// while no build runs.
+    /// Makes the next builds of a window's Vulkan renderer and the next first
+    /// draws fail with `failures.err`, and the next images, buffers and
+    /// swapchains its draws make fail with `error.OutOfDeviceMemory`. Only a
+    /// test, or a program built with a `-Dgpu-*-failures` option, holds the
+    /// counts. Call it with another `err` only while no build runs.
     pub fn injectFailures(context: *Context, failures: Failures) void {
         comptime if (!Injected.is_compiled) @compileError("only a test, or a build with one of the -Dgpu-*-failures options, injects failures");
         const injected = &context.shared.injected;
@@ -334,8 +251,7 @@ fn buildVulkan(gpa: Allocator, io: Io, shared: *Context.Shared, surface: zui.bac
 }
 
 /// The failures that `Context.injectFailures` and the build's options
-/// inject, which the builds take one at a time from any thread, as
-/// `std.testing.FailingAllocator` counts down to its `fail_index`.
+/// inject, which the builds take one at a time from any thread.
 const Injected = struct {
     builds: Count = .init(options.gpu_failures),
     first_draws: Count = .init(options.gpu_draw_failures),

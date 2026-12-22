@@ -1,56 +1,8 @@
 //! Where the pointer is, which elements it is on, and what its buttons do.
-//!
-//! The pointer is over the element on top at its position and over every
-//! target around that element, out to the window. Each of them shows its
-//! hover look, so a row stays lit while the pointer is on a button inside
-//! it. A look runs no body. A body that asked `Ui.isHovered`, `Ui.isPressed`
-//! or `Ui.isDragging` the last time it rendered runs again when an element of
-//! its view gains or loses that state.
-//!
-//! A press of any button lands on the innermost element under the pointer
-//! that is clickable or draggable, and holds the pointer until the release
-//! of that button. A press of another button meanwhile does nothing. A
-//! press of the left button shows the element's active look while the
-//! pointer stays on it. A release on the element the press landed on, which
-//! is clickable, is a click, with a count: a press of the same button on the
-//! same element within `MultiClick.milliseconds` of the press before, and within
-//! `MultiClick.distance` of it, counts one more than that press did, so the
-//! second is a double click and the third a triple click.
-//!
-//! On a draggable element, a move of more than `drag_distance` from where
-//! the button went down makes the press a drag. Every move from then until
-//! the release goes to that element, wherever the pointer is, and the
-//! release ends the drag and is no click. A move with a button held over an
-//! element that is not draggable runs no body.
-//!
-//! A drag carries a payload once the body of the dragged element hands one
-//! to `Ui.carry`: a value of any type, text, or files. The innermost
-//! element under the pointer that `Ui.acceptDrops` made droppable is where
-//! it would drop, which `Ui.isDragOver` asks of an element, and a release
-//! there is a drop that its body hears through `Ui.dropped`, before the
-//! drag's end. A drag that the system runs, from another program or from
-//! this app, is a drag whose payload is text or files, which arrive with
-//! the drop. A drag of text or files that leaves the window is handed to
-//! the system, which carries it on to other programs, as gpui promotes a
-//! drag that leaves its window to a drag of the platform's. An anchored
-//! element that a body names with `Ui.dragPreview` follows the pointer as
-//! the drag moves, with no body run and nothing laid out or painted.
-//!
-//! The pointer's shape is the `cursor` of the innermost element it is over
-//! that declares one, or of the dragged element while a drag lasts. A new
-//! shape runs no body: the app hands `shape` to the platform.
-//!
-//! The elements are kept by key, because a key outlives a render and an
-//! index into a tape does not. Whatever changes them calls `refresh`: an
-//! event that moves the pointer, and a frame that laid elements out, since
-//! an element can move out from under a pointer that stands still.
-//!
-//! The state is a struct of unmanaged lists with `empty` and `deinit(gpa)`,
-//! as std/zig/Ast.zig keeps its lists. The next list of hovered elements is
-//! built beside the current one and the two are swapped, so that running out
-//! of memory leaves the current one whole. The events a body hears are a
-//! tagged union with a payload for each case, as `Term` in
-//! std/process/Child.zig is.
+//! A press lands on the innermost clickable or draggable element and holds
+//! the pointer until that button's release, which is a click with a count. A
+//! move past `drag_distance` on a draggable element makes the press a drag.
+//! Elements are kept by key, since a key outlives a render.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -154,10 +106,9 @@ const Last = struct {
     ref: Ref,
     button: Button,
     position: Point,
-    /// When it went down, in nanoseconds of the window's clock, which the
-    /// app sets from the awake clock each time it wakes and a test's harness
-    /// moves by hand. An `Io.Timestamp` would make every struct that holds a
-    /// window 16-byte aligned.
+    /// When it went down, in nanoseconds of the window's clock. An
+    /// `Io.Timestamp` would make every struct that holds a window 16-byte
+    /// aligned.
     at: i64,
     count: u32,
 };
@@ -259,7 +210,7 @@ pub const Files = desktop.Paths;
 
 /// What a drag carries: a value that a body handed `Ui.carry`, or what a
 /// drag that the system runs brings. It keeps its memory from one drag to
-/// the next, as the lists of a `Pointer` do.
+/// the next.
 pub const Payload = struct {
     kind: Kind = .none,
     /// The bytes of a value, or of the text or the paths it points at.
@@ -358,7 +309,7 @@ pub fn isDragOver(pointer: *const Pointer, key: Tape.Key, kind: Payload.Kind) bo
 
 /// Gives the drag of the element with `key` a payload of `kind` whose bytes
 /// are `bytes`, in place of any it had. A drag of another element, or none,
-/// takes nothing. `Ui.carry` calls this.
+/// takes nothing.
 pub fn carry(core: *Core, key: Tape.Key, kind: Payload.Kind, bytes: []const u8) Allocator.Error!void {
     const pointer = &core.pointer;
     const held = pointer.held orelse return;
@@ -521,27 +472,18 @@ pub fn locate(core: *const Core, ref: Ref) ?hit.Hit {
 }
 
 /// The pointer moved to `to`, or left the window when `to` is null. While a
-/// drag lasts, the dragged element's body hears the move.
-///
-/// The window moves the pointer from two places, its own and a scrollbar's
-/// release, so the compiler calls what it would inline for one. Most moves
-/// hold no press, and test for one before they call `follow`, so that a
-/// move costs what it cost from one place, where a call of `move` or
-/// `follow` cost each one 13 to 24 instructions in the benchmark's sheet
-/// hover scene. Inline, as `std.Io.Writer.writeInt` is over what it calls.
+/// drag lasts, the dragged element's body hears the move. Inline, and tests
+/// for a press before it calls `follow`, since the window moves the pointer
+/// from two places and a call cost each move 13 to 24 instructions.
 pub inline fn move(core: *Core, to: ?Point) Allocator.Error!void {
     try place(core, to);
     if (to) |point| if (core.pointer.held != null) try follow(core, point);
 }
 
-/// Button `button` went down at `at`.
-///
-/// A move may restyle an element it reaches so that its view lays out
-/// again, as a hover that changes the element's size does, and until the
-/// next frame lays it out the hit test finds nothing in any view. A press
-/// where the move left the pointer comes before any frame showed the move,
-/// so it lands on what the move found, as `release` clicks the element
-/// the press found.
+/// Button `button` went down at `at`. A move may restyle an element so that
+/// its view lays out again, and the hit test then finds nothing until the
+/// next frame, so a press where the move left the pointer lands on what the
+/// move found.
 pub fn press(core: *Core, at: Point, button: Button) Allocator.Error!void {
     if (!isBlindAt(core, at)) try place(core, at);
     const pointer = &core.pointer;
@@ -615,9 +557,9 @@ pub fn scroll(core: *Core, at: Point, delta: Point) Allocator.Error!void {
             break;
         }
         if (rest.x == 0 and rest.y == 0) break;
-        // What is left is what a container at its end could not take. The
-        // question comes here, after the scroll that moved its container
-        // has left the walk, so that such a scroll pays nothing for it.
+        // What is left is what a container at its end could not take. Asked here,
+        // after the scroll that moved its container has left the walk, so that such
+        // a scroll pays nothing for it.
         if (flags.scrolls) {
             const kept = scrolling.keptBy(core, each);
             if (kept.x) rest.x = 0;
@@ -632,9 +574,8 @@ pub fn scroll(core: *Core, at: Point, delta: Point) Allocator.Error!void {
 /// As `scroll`, for a scroll that tells what scrolled. `chain` hears which
 /// container took each axis. When `chain` is a probe, the walk scrolls
 /// nothing and tells no body: it only finds where a scroll that way would
-/// go. The walk is written out a second time, since one that `scroll`
-/// shared cost a frame of the benchmark's scroll scenes ten instructions
-/// in `Window.dispatch`, as `bench/compare.py` counted them.
+/// go. The walk is written out twice, since sharing it with `scroll` cost
+/// each frame of the scroll scenes ten instructions in `Window.dispatch`.
 pub fn scrollChained(core: *Core, at: Point, delta: Point, chain: *scrolling.Chain) Allocator.Error!void {
     const is_probe = chain.is_probe;
     if (!is_probe) try place(core, at);
@@ -680,13 +621,10 @@ pub fn scrollChained(core: *Core, at: Point, delta: Point, chain: *scrolling.Cha
 /// Button `button` went up at `at`. When it went down on a clickable element
 /// that is the innermost one a press lands on under the pointer now, and
 /// the press did not become a drag, that is a click, and the bodies on the
-/// way to the element's view run for it. The release of a drag ends it.
-///
-/// A press may restyle its element so that its view lays out again, as an
-/// active look that transforms it does, and until the next frame lays it
-/// out the hit test finds nothing in that view. A release there, where the
-/// button went down, comes before any frame showed the press, so it clicks
-/// the element the press found.
+/// way to the element's view run for it. The release of a drag ends it. A
+/// release where the button went down, before a frame showed the press,
+/// clicks the element the press found, since a press that restyles its
+/// element leaves the hit test blind until the next layout.
 pub fn release(core: *Core, at: Point, button: Button) Allocator.Error!void {
     try place(core, at);
     const pointer = &core.pointer;
@@ -1066,12 +1004,10 @@ test "the pointer on an element rewrites that element's record, and runs no body
     const hovered = try bench.records();
     try expectChanged(&.{1}, rest, hovered);
     try testing.expectEqual(paint.hover, hovered[1].color);
-    // Everything but the color the look names is as the element declared.
     try testing.expectEqual(rest[1].rect, hovered[1].rect);
     try testing.expectEqual(paint.rest_edge, hovered[1].border_color);
     try testing.expectEqual(rest[1].b, hovered[1].b);
 
-    // The bar around the button has no look, and it is not painted again.
     try bench.moveTo(5, 5);
     try window.frame();
     try testing.expectEqual(FrameStats{ .records_patched = 1 }, window.core.stats);
@@ -1087,7 +1023,6 @@ test "a move that changes no look leaves nothing to draw" {
     try window.frame();
     try testing.expect(!window.needsFrame());
 
-    // From the bar to the plain box and back: neither has a look.
     try bench.moveTo(5, 5);
     try bench.moveTo(140, 20);
     try testing.expect(!window.needsFrame());
@@ -1099,7 +1034,6 @@ test "a move that changes no look leaves nothing to draw" {
     try testing.expect(window.needsFrame());
     try window.frame();
     try testing.expect(!window.needsFrame());
-    // A move inside the element it is on already changes nothing.
     try bench.moveTo(25, 15);
     try testing.expect(!window.needsFrame());
     try window.frame();
@@ -1142,12 +1076,10 @@ test "an element with no look paints only what it shows, clickable or not" {
     try window.frame();
     const records = try window.renderer.records(gpa);
     defer gpa.free(records);
-    // The box with a background, and the one with a look to fill.
     try testing.expectEqual(2, records.len);
     try testing.expectEqual(paint.plain, records[0].color);
     try testing.expectEqual(Color.transparent, records[1].color);
 
-    // A press on a clickable element with no look rewrites nothing.
     try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 10, .y = 10 }, .button = .left, .pressed = true } });
     try testing.expect(!window.needsFrame());
 }
@@ -1160,8 +1092,6 @@ test "a press shows the active look while the pointer stays on the element" {
     try window.frame();
     const rest = try bench.records();
 
-    // The press comes from outside the button, so the button's record is
-    // written twice: the pointer is on it, and then the button is down.
     try bench.button(20, 20, true);
     try window.frame();
     try testing.expectEqual(FrameStats{ .records_patched = 2 }, window.core.stats);
@@ -1170,8 +1100,6 @@ test "a press shows the active look while the pointer stays on the element" {
     try testing.expectEqual(paint.active, pressed[1].color);
     try testing.expectEqual(paint.active_edge, pressed[1].border_color);
 
-    // Held and dragged onto the ghost: the button is at rest again, and the
-    // ghost is hovered and not pressed.
     try bench.moveTo(60, 20);
     try window.frame();
     const dragged = try bench.records();
@@ -1182,8 +1110,6 @@ test "a press shows the active look while the pointer stays on the element" {
     try window.frame();
     try testing.expectEqual(pressed, try bench.records());
 
-    // Released on the button: the pointer is still on it. The release is a
-    // click, which runs the body once to react and once to render.
     try bench.button(20, 20, false);
     try window.frame();
     const released = try bench.records();
@@ -1200,14 +1126,11 @@ test "a press on an element that is not clickable presses nothing" {
     try window.frame();
     const rest = try bench.records();
 
-    // The pointer is on the box, which shows its hover look and never its
-    // active one.
     try bench.button(100, 20, true);
     try window.frame();
     const down = try bench.records();
     try expectChanged(&.{3}, rest, down);
     try testing.expectEqual(paint.hover, down[3].color);
-    // The press holds no element: it is one that selects text.
     try testing.expect(window.core.pointer.held.?.selects);
     try testing.expectEqual(@as(Tape.Key, @fromBackingInt(0)), window.core.pointer.held.?.over.ref.element);
 }
@@ -1225,7 +1148,6 @@ test "the pointer leaving the window puts every look back, and ends a press" {
     try window.frame();
     try testing.expectEqual(rest, try bench.records());
 
-    // The pointer comes back with the button up: nothing is pressed.
     try bench.moveTo(20, 20);
     try window.frame();
     try testing.expectEqual(paint.hover, (try bench.records())[1].color);
@@ -1258,8 +1180,6 @@ test "an element that moves out from under a still pointer loses its look, and t
     try window.frame();
     try testing.expectEqual(paint.hover, (try bench.records())[2].color);
 
-    // Everything moves 40 to the right, which puts the button where the
-    // ghost was.
     bench.shift = 40;
     window.invalidate();
     try window.frame();
@@ -1297,7 +1217,6 @@ test "every element around the pointer shows its hover look, through the slot of
     var window: TestWindow = try .init(gpa, testing.io, List, .{ .rows = &rows }, .{ .size = .{ .w = 100, .h = 100 } });
     defer window.deinit();
     try window.frame();
-    // Each row is 20 tall: a slot, and a button 5 in from its corner.
     const rest = try window.renderer.records(gpa);
     defer gpa.free(rest);
     try testing.expectEqual(4, rest.len);
@@ -1312,12 +1231,9 @@ test "every element around the pointer shows its hover look, through the slot of
     try testing.expectEqual(rest[1], hovered[1]);
     try testing.expectEqual(paint.plain, hovered[2].color);
     try testing.expectEqual(paint.hover, hovered[3].color);
-    // The first row's segment is as it was, so a renderer uploads nothing
-    // for it.
     try testing.expectEqual(generations[0], window.core.scene.segments.items[1].generation);
     try testing.expect(generations[1] != window.core.scene.segments.items[2].generation);
 
-    // In the slot's padding, the slot alone is hovered.
     try window.dispatch(.{ .pointer_move = .{ .x = 2, .y = 22 } });
     try window.frame();
     try testing.expectEqual(FrameStats{ .records_patched = 1 }, window.core.stats);
@@ -1343,8 +1259,6 @@ test "a view that goes away under the pointer takes its hover with it" {
     try testing.expectEqual(0, window.core.pointer.hovered.items.len);
     try testing.expectEqual(2, window.renderer.count());
 
-    // The row that comes back is a new view, under the pointer from its
-    // first frame.
     rows = 2;
     window.invalidate();
     try window.frame();
@@ -1364,10 +1278,7 @@ test "a warm frame after a hover allocates nothing" {
     const cold = failing;
     try bench.moveTo(20, 20);
     try window.frame();
-    // The first hover has a list to allocate, which shows that the counts
-    // below would see an allocation.
     try testing.expect(failing.allocations > cold.allocations);
-    // So has the first click, which needs a scratch tape.
     try bench.button(20, 20, true);
     try bench.button(20, 20, false);
     try window.frame();
@@ -1491,10 +1402,7 @@ test "a scroll container's clip holds its content inside its border" {
     try testing.expectEqual(window, placed[0].clip);
     try testing.expectEqual(window, placed[1].clip);
     for (placed[2..]) |row| try testing.expectEqual(list_clip, row.clip);
-    // The first row starts above the list, and shows from the clip's top.
     try testing.expectEqual(Rect{ .x = 2, .y = 22, .w = 96, .h = 5 }, placed[2].shown());
-    // The fourth ends at 112 - 25 + 30 = 117, inside, the fifth shows one
-    // pixel above the clip's bottom at 118, and the sixth none.
     try testing.expectEqual(Rect{ .x = 2, .y = 87, .w = 96, .h = 30 }, placed[5].shown());
     try testing.expectEqual(Rect{ .x = 2, .y = 117, .w = 96, .h = 1 }, placed[6].shown());
     try testing.expectEqual(0, placed[7].shown().h);
@@ -1512,7 +1420,6 @@ test "a scroll stops where the content ends, and one past it does nothing" {
     try expectRowsAt(feed, 22 - 204);
     try feed.scroll(list, .{ .y = 10 });
     try testing.expectEqual(0, feed.lastFrame().frames);
-    // A list that scrolls up and down ignores a scroll to the side.
     try feed.scroll(list, .{ .x = 10 });
     try testing.expectEqual(0, feed.lastFrame().frames);
     try feed.scroll(list, .{ .y = -1000 });
@@ -1527,12 +1434,8 @@ test "after a scroll, a click lands on the row now under the pointer, and nothin
     const feed = try openFeed(&harness, &state);
     try feed.scroll(.{ .id = .named("list") }, .{ .y = 25 });
 
-    // Unscrolled, y = 70 is on the second row. Scrolled by 25, the third
-    // row runs from 57 to 87.
     try click(feed, 50, 70);
     try testing.expectEqualSlices(u32, &.{ 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 }, &state.clicks);
-    // The first row runs from -3 to 27 and shows only from 22, so the bar
-    // takes a click at y = 10.
     try click(feed, 50, 10);
     try testing.expectEqualSlices(u32, &.{ 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 }, &state.clicks);
     try click(feed, 50, 24);
@@ -1563,8 +1466,6 @@ test "a warm frame after a scroll allocates nothing" {
     var state: Feed.State = .{};
     const feed = try openFeed(&harness, &state);
     const list: Harness.Target = .{ .id = .named("list") };
-    // The first scroll finds the pointer over rows for the first time,
-    // which allocates the list of them.
     try feed.scroll(list, .{ .y = 25 });
     try testing.expect(feed.lastFrame().allocations > 0);
     for ([_]f32{ 10, -5, 60, -90 }) |delta| {
@@ -1659,7 +1560,6 @@ test "of nested scroll containers, the innermost that can still move takes the s
     try nested.scroll(inner, .{ .y = 30 });
     try testing.expectEqual(Point{ .y = 30 }, try nested.scrollOffset(inner));
     try testing.expectEqual(Point{}, try nested.scrollOffset(outer));
-    // The list can still move by 20, and takes all of the scroll.
     try nested.scroll(inner, .{ .y = 100 });
     try testing.expectEqual(Point{ .y = 50 }, try nested.scrollOffset(inner));
     try testing.expectEqual(Point{}, try nested.scrollOffset(outer));
@@ -1670,7 +1570,6 @@ test "of nested scroll containers, the innermost that can still move takes the s
     try testing.expectEqual(Point{ .y = 45 }, try nested.scrollOffset(inner));
     try testing.expectEqual(Point{ .y = 10 }, try nested.scrollOffset(outer));
 
-    // The list's rows are cut by its clip, which the column moved up by 10.
     const placed = try nested.window.renderer.placed(testing.allocator);
     defer testing.allocator.free(placed);
     try testing.expectEqual(Rect{ .y = 30, .w = 100, .h = 50 }, placed[1].clip);
@@ -1912,10 +1811,8 @@ test "the pointer takes the shape of the innermost element under it that declare
 
     try driver.hover(.{ .id = .named("link") });
     try testing.expectEqual(.pointer, driver.cursor());
-    // The box inside the link declares none, so the link's shows.
     try driver.hover(.{ .id = .named("inner") });
     try testing.expectEqual(.pointer, driver.cursor());
-    // The label takes the pointer for its shape alone.
     try driver.hover(.{ .id = .named("label") });
     try testing.expectEqual(.text, driver.cursor());
     try driver.moveTo(.{ .x = 145, .y = 40 });
@@ -1954,12 +1851,10 @@ test "a shape that a render changes shows at that frame while the pointer stands
     driver.window.invalidate();
     try driver.settle();
     try testing.expectEqual(.pointer, driver.cursor());
-    // A frame that changes nothing under the pointer keeps the shape.
     driver.window.invalidate();
     try driver.settle();
     try testing.expectEqual(.pointer, driver.cursor());
 
-    // The box beside it declares no shape, and its own render clears none.
     try driver.hover(.{ .id = .named("plain") });
     try testing.expectEqual(.default, driver.cursor());
     shape = .text;
@@ -1987,17 +1882,14 @@ test "presses on the same element soon after and close by count up to a triple c
     }, heard.heardClicks());
     try testing.expectEqual(3, heard.link_was_clicked);
 
-    // A press on another element starts the count again.
     try driver.clickWith(.{ .id = .named("plain") }, .left);
     try driver.clickWith(link, .left);
     try testing.expectEqual(1, heard.clicks[3].count);
-    // So does one farther than a few pixels from the press before.
     try driver.act(&.{
         .{ .pointer_button = .{ .position = .{ .x = 45, .y = 40 }, .button = .left, .pressed = true } },
         .{ .pointer_button = .{ .position = .{ .x = 45, .y = 40 }, .button = .left, .pressed = false } },
     });
     try testing.expectEqual(1, heard.clicks[4].count);
-    // And one on another element, however close.
     try driver.act(&.{
         .{ .pointer_button = .{ .position = .{ .x = 28, .y = 20 }, .button = .left, .pressed = true } },
         .{ .pointer_button = .{ .position = .{ .x = 28, .y = 20 }, .button = .left, .pressed = false } },
@@ -2005,7 +1897,6 @@ test "presses on the same element soon after and close by count up to a triple c
         .{ .pointer_button = .{ .position = .{ .x = 32, .y = 20 }, .button = .left, .pressed = false } },
     });
     try testing.expectEqual(1, heard.clicks[5].count);
-    // And one that comes too late.
     try harness.advance(.fromMilliseconds(driver.window.core.pointer.multi_click.milliseconds + 1));
     try driver.clickWith(link, .left);
     try testing.expectEqual(1, heard.clicks[6].count);
@@ -2028,13 +1919,10 @@ test "the middle and the right button click, and neither presses the element or 
 
     try driver.act(&.{.{ .pointer_button = .{ .position = .{ .x = 40, .y = 40 }, .button = .right, .pressed = true } }});
     try expectLinkColor(driver, Canvas.rest);
-    // A move on the link finds again what it shows.
     try driver.moveTo(.{ .x = 45, .y = 45 });
     try expectLinkColor(driver, Canvas.rest);
     try driver.act(&.{.{ .pointer_button = .{ .position = .{ .x = 40, .y = 40 }, .button = .right, .pressed = false } }});
 
-    // While the left button is down on the link, the right one does
-    // nothing, and the left one's release is the click.
     try driver.press(link);
     try expectLinkColor(driver, Canvas.pressed);
     try driver.clickWith(.{ .id = .named("plain") }, .right);
@@ -2057,13 +1945,10 @@ test "a press on a draggable element becomes a drag past a few pixels, and every
     var heard: Heard = .{};
     const driver = try openCanvas(&harness, &heard, true);
 
-    // From the handle's middle, out of the window to the left and below.
     try driver.drag(.{ .id = .named("handle") }, .{ .x = -200, .y = 60 }, 4);
     const start: Point = .{ .x = 180, .y = 40 };
     const drags = heard.heardDrags();
     try testing.expectEqual(5, drags.len);
-    // The handle has not moved, so its own points are the window's less
-    // its corner.
     const handle = (try driver.find(.{ .id = .named("handle") })).rect;
     const local_start: Point = .{ .x = start.x - handle.x, .y = start.y - handle.y };
     try testing.expectEqual(Drag{
@@ -2080,11 +1965,9 @@ test "a press on a draggable element becomes a drag past a few pixels, and every
     try testing.expectEqual(Point{ .x = -20, .y = 100 }, drags[3].position);
     try testing.expectEqual(Drag.Phase.end, drags[4].phase);
     try testing.expectEqual(Point{ .x = -200, .y = 60 }, drags[4].delta());
-    // The release of a drag is no click.
     try testing.expectEqual(0, heard.handle_clicks);
     try testing.expect(!heard.was_dragging);
 
-    // A drag starts the count of clicks again.
     try driver.clickWith(.{ .id = .named("handle") }, .left);
     try driver.drag(.{ .id = .named("handle") }, .{ .x = 0, .y = 20 }, 1);
     try driver.clickWith(.{ .id = .named("handle") }, .left);
@@ -2123,8 +2006,6 @@ test "a drag on a turned element reports where the pointer is along the element'
     defer harness.deinit();
     var drags: std.ArrayList(Drag) = .empty;
     defer drags.deinit(testing.allocator);
-    // A quarter turn takes the handle's x to the screen's y, so a move 20
-    // to the right on the screen is 20 up the handle.
     const driver = try harness.openWindow(Turned, .{ .drags = &drags, .turn = .rotationZ(std.math.pi / 2.0) }, .{ .size = .{ .w = 200, .h = 100 } });
     try driver.drag(.{ .id = .named("handle") }, .{ .x = 20, .y = 0 }, 2);
     try testing.expect(drags.items.len != 0);
@@ -2132,7 +2013,6 @@ test "a drag on a turned element reports where the pointer is along the element'
     try testing.expectEqual(Point{ .x = 20, .y = 0 }, last.delta());
     try testing.expectApproxEqAbs(@as(f32, 0), last.localDelta().x, 1e-3);
     try testing.expectApproxEqAbs(@as(f32, -20), last.localDelta().y, 1e-3);
-    // The press was at the handle's middle, wherever it is turned.
     try testing.expectApproxEqAbs(@as(f32, 20), last.local.start.x, 1e-3);
     try testing.expectApproxEqAbs(@as(f32, 10), last.local.start.y, 1e-3);
 }
@@ -2143,13 +2023,10 @@ test "a drag on a sticky element reports its points from where the element shows
     var drags: std.ArrayList(Drag) = .empty;
     defer drags.deinit(testing.allocator);
     const driver = try harness.openWindow(Turned, .{ .drags = &drags, .turn = null }, .{ .size = .{ .w = 200, .h = 100 } });
-    // Scrolled by 50, the header that lies 30 down holds at the top.
     try driver.scroll(.{ .id = .named("list") }, .{ .y = 50 });
     try driver.drag(.{ .id = .named("header") }, .{ .x = 0, .y = 10 }, 2);
     try testing.expect(drags.items.len != 0);
     const last = drags.items[drags.items.len - 1];
-    // The press was at the header's middle where it shows: 50 across and
-    // 10 down it.
     try testing.expectEqual(Point{ .x = 50, .y = 10 }, last.local.start);
     try testing.expectEqual(Point{ .x = 0, .y = 10 }, last.localDelta());
 }
@@ -2166,15 +2043,12 @@ test "while a drag lasts, the dragged element's body knows, and its shape holds 
     try driver.moveTo(.{ .x = 40, .y = 40 });
     try testing.expect(heard.was_dragging);
     try testing.expectEqual(.grabbing, driver.cursor());
-    // Over the link, whose own shape waits for the drag to end.
     try driver.moveTo(.{ .x = 30, .y = 30 });
     try testing.expectEqual(.grabbing, driver.cursor());
-    // The release ends the drag where the button went up.
     try driver.act(&.{.{ .pointer_button = .{ .position = .{ .x = 35, .y = 25 }, .button = .left, .pressed = false } }});
     try testing.expectEqual(Point{ .x = 35, .y = 25 }, heard.drags[heard.drags_len - 1].position);
     try testing.expect(!heard.was_dragging);
     try testing.expectEqual(.pointer, driver.cursor());
-    // A drag that ends on another element is no click there.
     try testing.expectEqual(0, heard.clicks_len);
     try testing.expectEqual(0, heard.handle_clicks);
 }
@@ -2185,12 +2059,9 @@ test "a body that asks whether its element is dragged runs when the drag starts 
     var heard: Heard = .{};
     const driver = try openCanvas(&harness, &heard, true);
     const runs = heard.runs;
-    // The press changes no answer of `isDragging`, so no body runs for it.
     try driver.press(.{ .id = .named("handle") });
     try testing.expectEqual(runs, heard.runs);
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
-    // The move that makes it a drag, each move of the drag, and the release
-    // each render the body once, after the event pass of the drag's step.
     try driver.moveTo(.{ .x = 120, .y = 40 });
     try testing.expect(heard.was_dragging);
     try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
@@ -2200,8 +2071,6 @@ test "a body that asks whether its element is dragged runs when the drag starts 
     try testing.expect(!heard.was_dragging);
     try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
     try testing.expectEqual(runs + 6, heard.runs);
-    // A press and release with no drag between is a click, which runs it
-    // for the click alone.
     try harness.advance(.fromSeconds(1));
     const before_click = heard.runs;
     try driver.press(.{ .id = .named("handle") });
@@ -2235,7 +2104,6 @@ test "a body that asks only whether its element is dragged does not run when the
     try driver.moveTo(.{ .x = 90, .y = 90 });
     try driver.moveTo(.{ .x = 30, .y = 30 });
     try testing.expectEqual(before, runs);
-    // Released off the spot, the press is no click, and nothing ran.
     try driver.moveTo(.{ .x = 90, .y = 90 });
     try driver.release();
     try testing.expectEqual(before, runs);
@@ -2259,9 +2127,6 @@ test "a click whose press and release come in one frame reaches an element that 
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
     const driver = try harness.openWindow(Tool, .{ .clicks = &clicks }, .{ .size = .{ .w = 200, .h = 100 }, .sheet = ".tool:active { transform: scale(0.96); }" });
-    // `click` sends the move, the press and the release with no frame
-    // between them. The press restyles the tool, which lays its view out
-    // again at the next frame.
     try driver.click(.{ .id = .named("tool") });
     try testing.expectEqual(1, clicks);
 }
@@ -2289,8 +2154,6 @@ fn clickRestyled(sheet: []const u8) !u32 {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
     const driver = try harness.openWindow(Labeled, .{ .clicks = &clicks }, .{ .size = .{ .w = 200, .h = 100 }, .sheet = sheet });
-    // `click` sends the move, the press and the release with no frame
-    // between them.
     try driver.click(.{ .id = .named("item") });
     return clicks;
 }
@@ -2323,8 +2186,6 @@ test "a press away from where its move left the pointer lands on nothing the mov
     const item = (try driver.find(.{ .id = .named("item") })).rect;
     const on: Point = .{ .x = item.x + 10, .y = item.y + 10 };
     const away: Point = .{ .x = item.x + item.w + 20, .y = on.y };
-    // The move restyles the item, whose view then waits for its layout
-    // when the button goes down beside it.
     try driver.act(&.{
         .{ .pointer_move = on },
         .{ .pointer_button = .{ .position = away, .button = .left, .pressed = true } },
@@ -2360,7 +2221,6 @@ test "moves with a button held on an element that is not draggable run no body" 
     try driver.moveTo(.{ .x = 200, .y = 20 });
     try testing.expectEqual(runs, heard.runs);
     try testing.expectEqual(0, driver.lastFrame().stats.event_views);
-    // Released on another element, the press is no click on either.
     try driver.release();
     try testing.expectEqual(0, heard.plain_clicks);
     try testing.expectEqual(0, heard.handle_clicks);
@@ -2379,7 +2239,6 @@ test "the pointer leaving the window cancels a drag" {
     try testing.expectEqual(Drag.Phase.cancel, drags[1].phase);
     try testing.expectEqual(Point{ .x = 160, .y = 40 }, drags[1].position);
     try testing.expect(!heard.was_dragging);
-    // The release that comes later finds nothing held.
     try driver.release();
     try testing.expectEqual(0, heard.handle_clicks);
 }
@@ -2504,7 +2363,6 @@ test "a drag that carries a value drops it on the droppable element under the po
     try driver.press(.{ .id = .named("card") });
     try driver.moveTo(.{ .x = 60, .y = 20 });
     try testing.expect(!log.over_bin);
-    // Over the bin, outside the smaller bin inside it.
     try driver.moveTo(.{ .x = 80, .y = 20 });
     try testing.expect(log.over_bin);
     try testing.expect(!log.files_over_bin);
@@ -2525,8 +2383,6 @@ test "a drop lands on the innermost droppable element, and one that takes anothe
     try testing.expectEqual(7, log.dropped_inner);
     try testing.expectEqual(null, log.dropped);
 
-    // The box that takes text says no card is over it, and a card dropped
-    // on it is no text.
     try driver.press(.{ .id = .named("card") });
     try driver.moveTo(.{ .x = 200, .y = 40 });
     try testing.expect(!log.over_texts);
@@ -2534,7 +2390,6 @@ test "a drop lands on the innermost droppable element, and one that takes anothe
     try testing.expectEqual(0, log.text_len);
     try testing.expectEqual(2, log.ends);
 
-    // Text carried from a literal drops there as text.
     try driver.press(.{ .id = .named("word") });
     try driver.moveTo(.{ .x = 200, .y = 40 });
     try testing.expect(log.over_texts);
@@ -2560,7 +2415,6 @@ test "the preview follows the pointer as the drag moves, with nothing laid out o
     try driver.press(.{ .id = .named("card") });
     try driver.moveTo(.{ .x = 40, .y = 20 });
     const placed = (try ghostRect(driver)).?;
-    // Under the card, moved as far as the pointer since the drag started.
     try testing.expectEqual(geometry.Rect{ .x = 20, .y = 30, .w = 40, .h = 20 }, placed);
 
     try driver.moveTo(.{ .x = 80, .y = 25 });
@@ -2570,8 +2424,6 @@ test "the preview follows the pointer as the drag moves, with nothing laid out o
     const frame = driver.lastFrame().stats;
     try testing.expectEqual(0, frame.layouts);
     try testing.expectEqual(0, frame.segments_painted);
-    // The ghost lies over the bin under the pointer, and the bin still
-    // takes the drop.
     try testing.expect(log.over_bin);
     try driver.release();
     try testing.expectEqual(7, log.dropped);
@@ -2593,7 +2445,6 @@ test "a drag of text that leaves the window is handed to the system once, and a 
     try testing.expectEqualStrings("hello", out.bytes);
     try driver.moveTo(.{ .x = 340, .y = 40 });
     try testing.expectEqual(null, pointer.takeDragOut());
-    // The system takes the pointer, and the window's drag ends.
     try driver.leave();
     try testing.expectEqual(Payload.Kind.none, pointer.payload.kind);
 
@@ -2618,7 +2469,6 @@ test "files dragged in from another program are over the element that takes them
     try testing.expectEqualStrings("/tmp/a note.txt", log.first_file[0..log.first_file_len]);
     try testing.expect(!log.files_over_bin);
 
-    // A drag that leaves ends what it carried.
     try driver.act(&.{.{ .drag_over = .{ .position = .{ .x = 80, .y = 20 }, .offer = .files } }});
     try testing.expect(log.files_over_bin);
     try driver.act(&.{.drag_leave});

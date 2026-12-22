@@ -1,22 +1,8 @@
-//! The container query units of css-contain-3 §container-lengths, in a
-//! sheet read at run time. `cqw` and `cqi` are a hundredth of the inline
-//! size of the nearest query container that answers a query along that
-//! axis, `cqh` and `cqb` of its block size, and `cqmin` and `cqmax` the
-//! smaller and the larger of the two. An axis with no such container
-//! takes the small viewport size, which in zui is the window's.
-//!
-//! The cascade reads a value only once, from a class compiled when the
-//! sheet is read, and a value in these units needs the element's
-//! container. Every value of a length that `calc()` can make is affine in
-//! the four sizes, so `Scaled` keeps the value with each unit at nothing
-//! and, for each size the value has a unit of, the value with that size
-//! at 100 pixels, and `resolve` blends them for an element. `writeValue`
-//! writes the declarations those classes are compiled from. A value in a
-//! math function other than `calc()`, such as `min()`, is not affine, and
-//! the cascade leaves it out.
-//!
-//! Modelled on `values.Numeric.resolve`, which turns a unit that needs
-//! context into pixels once the context is known.
+//! The container query units of css-contain-3 §container-lengths, each a
+//! hundredth of the nearest fitting container's size, or the window's. A
+//! `calc()` length is affine in the four sizes, so `Scaled` keeps the value
+//! with each unit at zero and with each size it uses at 100 pixels, and
+//! `resolve` blends them for an element.
 
 const std = @import("std");
 const Sheet = @import("../Sheet.zig");
@@ -56,7 +42,7 @@ pub fn init(inline_size: f32, block_size: f32) Units {
 /// The sizes a value of the tokens in `value` has units of.
 pub const Found = struct {
     bases: std.EnumSet(Basis) = .empty,
-    /// Whether a unit stands inside a math function other than `calc()`.
+    /// False when a unit stands inside a math function other than `calc()`.
     is_affine: bool = true,
 };
 
@@ -147,9 +133,9 @@ pub const Scaled = struct {
     }
 
     /// The value that the arguments `args`, each a blend, give `choice`
-    /// for a container whose sizes are `units`: the one that comes out
-    /// least for `min()`, or most for `max()` (css-values-4 §comp-func).
-    /// Out of line, so that `resolve` of a blend inlines as it did.
+    /// for a container whose sizes are `units`: the least for `min()`, the
+    /// most for `max()` (css-values-4 §comp-func). Out of line so that
+    /// `resolve` of a blend stays inlined.
     noinline fn choose(choice: Choice, units: Units) Style.Value {
         const args = choice.args;
         var best = args[0].blend(units);
@@ -284,7 +270,6 @@ test "a value in container units is found, written with each size at 100 pixels,
     // `padding: 10cqw calc(4px + 5cqh)` in a container 300 by 200.
     const scaled = Scaled.init(.{ .edges = .symmetric(0, 4) }, .{ .{ .edges = .symmetric(10, 4) }, .{ .edges = .symmetric(0, 9) }, null, null }).?;
     try testing.expectEqual(Style.Value{ .edges = .symmetric(30, 14) }, scaled.resolve(.init(300, 200)));
-    // A width that is a fraction is no length a blend can scale.
     try testing.expectEqual(null, Scaled.init(.{ .sizing = .{ .percent = 0.5 } }, .{ .{ .sizing = .{ .fixed = 4 } }, null, null, null }));
     try testing.expectEqual(null, Scaled.init(.{ .length = 0 }, .{ .{ .sizing = .{ .fixed = 4 } }, null, null, null }));
 }

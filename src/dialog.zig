@@ -1,23 +1,7 @@
-//! A question that a body asks its user in a modal dialog, and the answer
-//! that comes back: HTML's `showModal()` on a dialog of a message and a row
-//! of buttons, as gpui's `Window::prompt` shows one.
-//!
-//! A body asks in an event pass, such as that of a click, with
-//! `Ui.chooseAnswer`, and the answer comes back in an event pass of the
-//! asking view's own, where `Ui.answerChosen` returns it, as `Ui.chooseFile`
-//! asks the desktop for a file and `Ui.fileChosen` brings it back. A
-//! question asked while another shows waits behind it.
-//!
-//! zui declares the dialog itself, after the root view's body, as the last
-//! children of the root's top element, which `Ui.runRoot` opens again for
-//! it. Its outermost element is the backdrop, which is anchored, so that it
-//! shows in the top layer, and which the top layer marks modal: it covers
-//! the window, it takes every press, the focus stays inside it, and the
-//! keymap reads only the key contexts inside it. src/overlay/Layer.zig,
-//! src/focus.zig and src/Keyboard.zig hold those rules.
-//!
-//! The dialog is six kinds of element, each with a class that a sheet
-//! styles it by:
+//! A question that a body asks its user in a modal dialog, as HTML's
+//! `showModal()`. A body asks with `Ui.chooseAnswer`, and `Ui.answerChosen`
+//! returns the answer in a later event pass of the asking view. A window with
+//! no sheet draws `look`, and a sheet styles the parts by these classes:
 //!
 //!     .zui-dialog-backdrop        covers the window
 //!       .zui-dialog               :state(info), (warning), (critical) or (destructive)
@@ -25,18 +9,6 @@
 //!         .zui-dialog-detail
 //!         .zui-dialog-answers     the row of answers
 //!           .zui-dialog-answer    :state(default), :state(destructive)
-//!
-//! `look` is zui's own plain look, rules of the user agent origin that every
-//! rule of a program's sheet wins over, which the dialog offers each time it
-//! declares itself, as `src/slider.zig` offers its own. A window with no
-//! sheet draws the same look from fields, from the theme of its color
-//! scheme.
-//!
-//! The store is unmanaged lists that start `empty` and free with
-//! `deinit(gpa)`, as std/array_list.zig's do, and a question is copied when
-//! it is asked, as `desktop.Request.clone` copies a request. `Level` is a
-//! plain enum, as `std.log.Level` is, and `Answer` a tagged union, as
-//! `std.process.Child.Term` says how a child ended.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -199,9 +171,8 @@ pub const Answered = struct {
     answer: Answer,
 };
 
-/// Asks `question` for the view with key `view`, under `id`: it shows once
-/// the questions asked before it are answered. `Ui.chooseAnswer` calls
-/// this in an event pass.
+/// Asks `question` for the view with key `view`, under `id`. It shows once
+/// the questions asked before it are answered.
 pub fn ask(core: *Core, view: Tape.Key, id: Tape.Id, question: Question) Allocator.Error!void {
     const store = &core.overlays.dialogs;
     const gpa = core.gpa;
@@ -239,9 +210,9 @@ fn take(rest: *[]u8, text: []const u8) []const u8 {
     return to;
 }
 
-/// Answers the question that shows with `given`: it stops waiting, the
-/// next one shows, and the answer goes to its asker once the event pass
-/// under way ends, or at `deliver`.
+/// Answers the question that shows with `given`: it stops waiting, the next
+/// one shows, and the answer goes to its asker once the event pass under way
+/// ends, or at `deliver`.
 pub fn answer(core: *Core, given: Answer) void {
     const store = &core.overlays.dialogs;
     if (store.waiting.items.len == 0) return;
@@ -257,12 +228,10 @@ pub fn cancelAll(core: *Core) void {
     while (core.overlays.dialogs.isShowing()) answer(core, .cancelled);
 }
 
-/// Brings each answer that waits to its asker, each in an event pass on
-/// the way to the asking view, where `Ui.answerChosen` returns it and
-/// `Ui.wasWoken` is true, as `Window.answer` brings a desktop's answer. A
-/// view that is gone hears nothing. A pass that this runs and that answers
-/// again leaves its answer to this loop. src/event_pass.zig calls this
-/// after a pass that left an answer.
+/// Brings each waiting answer to its asker, each in an event pass on the way
+/// to the asking view, where `Ui.answerChosen` returns it and `Ui.wasWoken`
+/// is true. A view that is gone hears nothing. A pass run here that answers
+/// again leaves its answer to this loop.
 pub fn deliver(core: *Core) Allocator.Error!void {
     const store = &core.overlays.dialogs;
     if (store.delivering != null) return;
@@ -275,9 +244,9 @@ pub fn deliver(core: *Core) Allocator.Error!void {
     }
 }
 
-/// Declares the dialog of the question that shows, inside the element that
-/// is open, which `Ui.runRoot` opened again for it, and answers the
-/// question when the event this pass runs for picks an answer or cancels.
+/// Declares the dialog of the question that shows inside the open element,
+/// and answers the question when the event this pass runs for picks an
+/// answer or cancels.
 pub fn declare(ui: *Ui) void {
     const core = ui.core;
     const picked = declareParts(ui, &core.overlays.dialogs.waiting.items[0]);
@@ -319,10 +288,9 @@ fn declareParts(ui: *Ui, asked: *const Asked) ?Answer {
     message_box.id = ids.message;
     message_box.classes = &.{classes.message};
     const message = ui.open(message_box);
-    // The look goes on the element and not on the text, so that each text
-    // of the dialog is written with a look the compiler knows: a look known
-    // only at run time takes a path that a body's own texts share, which
-    // then costs them a call in every program.
+    // The look goes on the element and not on the text, so that each text of
+    // the dialog has a look known at compile time: one known only at run time
+    // takes a path that costs every program's texts a call.
     if (is_plain) ui.styleText(plain.messageText(scheme));
     ui.write(question.message, .{});
     ui.close(message);
@@ -509,15 +477,12 @@ test "a click on an answer brings its index to the asker alone, in its own pass,
     _ = try driver.find(.{ .id = ids.dialog });
     try driver.expectText("Delete the file?");
     try driver.expectText("It cannot be had back.");
-    // The default answer has the focus.
     try testing.expect(try driver.isFocused(answerAt(0)));
 
     try driver.click(answerAt(1));
     try testing.expectEqual(1, log.heard[0].count);
     try testing.expectEqual(@as(?Answer, .{ .chosen = 1 }), log.heard[0].last);
     try testing.expect(log.heard[0].was_woken);
-    // The other view asks under the same id, and hears nothing, nor does
-    // the root, whose body runs on the way to the asker.
     try testing.expectEqual(0, log.heard[1].count);
     try testing.expectEqual(0, log.root_heard);
     try testing.expectError(error.TargetNotFound, driver.find(.{ .id = ids.dialog }));
@@ -546,7 +511,6 @@ test "Enter picks the focused answer, the default until the focus moves, and Esc
     try testing.expectEqual(3, log.heard[0].count);
     try testing.expectError(error.TargetNotFound, driver.find(.{ .id = ids.dialog }));
     try testing.expect(try driver.isFocused(ask_a));
-    // Neither key reached the page.
     try testing.expectEqual(0, log.page_keys);
 }
 
@@ -560,7 +524,6 @@ test "Escape that a binding sends as dismiss cancels in the asker's pass alone" 
     const passes = log.root_passes;
     try driver.key("escape");
     try testing.expectEqual(@as(?Answer, .cancelled), log.heard[0].last);
-    // One pass, on the way to the asker.
     try testing.expectEqual(passes + 1, log.root_passes);
     try testing.expectError(error.TargetNotFound, driver.find(.{ .id = ids.dialog }));
 }
@@ -574,16 +537,12 @@ test "while a dialog shows, a click and a key outside it reach nothing" {
     try testing.expectEqual(1, log.page_clicks);
     try driver.click(ask_a);
 
-    // The page, and the other asker, are under the backdrop.
     try driver.clickAt(.{ .id = .named("page") }, .{ .x = 5, .y = 140 });
     try driver.clickAt(.{ .id = .named("ask"), .in = .named("b") }, .{ .x = 5, .y = 5 });
     try testing.expectEqual(1, log.page_clicks);
     try testing.expectEqual(1, driver.window.core.overlays.dialogs.waiting.items.len);
-    // A press on the backdrop keeps the focus in the dialog.
     try testing.expect(try driver.isFocused(answerAt(0)));
 
-    // A binding everywhere, one of the page's context, and a key no
-    // binding takes reach neither the page nor the root.
     try driver.key("ctrl+s");
     try driver.key("f5");
     try driver.key("x");
@@ -622,7 +581,6 @@ test "a question asked in the pass of an answer shows next, and one asked while 
     try driver.click(answerAt(1));
     try testing.expectEqual(@as(?Answer, .{ .chosen = 1 }), log.heard[0].last);
     try driver.expectText("Sure?");
-    // The second question's default answer has the focus.
     try testing.expect(try driver.isFocused(answerAt(1)));
     try driver.key("tab");
     try driver.key("enter");
@@ -666,8 +624,6 @@ test "an action started from code reaches the focused path with its data, and on
     try driver.click(.{ .id = .named("go"), .in = .named("a") });
     try testing.expectEqual(@as(?u32, 7), log.line);
     try testing.expectEqual(0, log.saves);
-    // `focus_next` did what its binding does: with nothing focused, the
-    // first focusable element takes the focus.
     try testing.expect(try driver.isFocused(ask_a));
     try testing.expectEqual(0, driver.window.core.keyboard.dispatched.items.len);
 }
@@ -717,12 +673,9 @@ test "the dialog covers the window and centers its box, from fields with no shee
         const backdrop = (try driver.find(.{ .id = ids.backdrop })).rect;
         try testing.expectEqual(geometry.Rect{ .w = 300, .h = 200 }, backdrop);
         const box = (try driver.find(.{ .id = ids.dialog })).rect;
-        // The backdrop's padding of 16 leaves the box 268 wide, in the
-        // middle of the window.
         try testing.expectEqual(268, box.w);
         try testing.expectEqual(16, box.x);
         try testing.expectApproxEqAbs(@as(f32, 100), box.y + box.h / 2, 1);
-        // The answers stand at the end of their row.
         const last = (try driver.find(answerAt(1))).rect;
         try testing.expectApproxEqAbs(box.x + box.w - 24 - 1, last.x + last.w, 1);
     }

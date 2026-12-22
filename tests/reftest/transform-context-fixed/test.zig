@@ -1,11 +1,6 @@
-//! A page scrolled 40 down, holding a box moved by a transform with two
-//! `fixed` boxes inside it, a purple one 10 from its bottom right corner
-//! and a red one a fifth of its width from its left at its top, and an
-//! orange `fixed` box outside it. A transform makes the containing block of
-//! the fixed elements inside it (css-transforms-1 section 2), so the purple
-//! and red boxes stand against the moved box and scroll with the page,
-//! while the orange box stands 10 from the bottom right corner of the
-//! window.
+//! A transform makes the containing block of the fixed elements inside it
+//! (css-transforms-1 section 2), so they scroll with the page, while a
+//! fixed box outside stands against the window.
 
 const zui = @import("zui");
 const style = zui.style;

@@ -1,19 +1,13 @@
 //! The outcome of a compile-time class's `@media` rules for the window a
-//! body runs in. `classes.Compiled.queried` folds a constant for each
-//! outcome in the compiler. `pick` gives a body the one its window holds,
-//! and the window notes which conditions the body read, so that when the
-//! window crosses one of them it runs that body again and no other.
-//!
-//! Modelled on `Ui.isHovered`, which answers a body and notes what it
-//! asked about, so that a change of the answer runs the body again.
+//! body runs in. `pick` gives a body the outcome its window holds and notes
+//! the conditions it read, so the body runs again only when one of them flips.
 
 const classes = @import("../classes.zig");
 const evaluate = @import("evaluate.zig");
 const Ui = @import("../../Ui.zig");
 
-/// The class of the outcome of `queried` that holds for the window of the
-/// running body. A body that renders runs again when the window crosses
-/// one of the class's conditions, and a crossing of another runs it not.
+/// The class of `queried` that holds for the running body's window. The
+/// body runs again when the window crosses one of that class's conditions.
 pub fn pick(ui: *Ui, queried: classes.Queried) classes.Class {
     const holds = holdsOf(queried.conditions, ui.core.environment());
     if (ui.mode == .render and ui.err == null) {

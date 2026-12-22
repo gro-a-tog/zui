@@ -1,7 +1,6 @@
-//! The frame pipeline with no display: a backend whose renderer keeps the
-//! scene it was handed and whose text stack needs no font, so that a test or
-//! a benchmark runs the frame a real window runs and then reads what a
-//! renderer would draw.
+//! The frame pipeline with no display: a renderer that keeps the scene it is
+//! handed and a text stack that needs no font. A test or a benchmark runs a
+//! real window's frame on it and reads what a renderer would draw.
 
 const std = @import("std");
 const backend = @import("backend.zig");
@@ -37,9 +36,7 @@ test Backend {
 }
 
 test {
-    // The harness's own tests run only when its file is imported from a
-    // test, as std's files import theirs. A test that names the type alone
-    // leaves them out.
+    // Naming only the type would leave the harness's own tests out.
     _ = @import("testing/Harness.zig");
     _ = @import("testing/allocation_failures.zig");
     _ = random_trees;

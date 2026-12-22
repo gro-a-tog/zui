@@ -1,8 +1,5 @@
 //! Nested rules of a sheet read at run time against flat ones: an `&`,
-//! written or implied by a selector that holds none, counts as the
-//! specificity of the rule around it, so a nested rule beats a flat rule
-//! of fewer classes, and a flat rule of the same specificity that comes
-//! later beats it.
+//! written or implied, counts the specificity of the rule around it.
 
 const zui = @import("zui");
 

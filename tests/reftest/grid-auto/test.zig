@@ -1,7 +1,4 @@
 //! Auto columns that share the width by their content.
-//!
-//! Written by `.audit/probes/layout-grid/webkit.zig`, from the case
-//! `auto-wrap` that it also checks the grid module against WebKitGTK with.
 
 const zui = @import("zui");
 const grid = zui.grid;

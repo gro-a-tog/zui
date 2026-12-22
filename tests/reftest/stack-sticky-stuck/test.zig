@@ -1,11 +1,8 @@
-//! A sticky header that its inset holds away from where it lies is stuck,
-//! and a `scroll-state(stuck: top)` query of it holds, which styles what is
-//! inside it (css-conditional-5 section 6.2, css-position-3 section 3.4).
-//! The sheet sets both: the first header is stuck to the top of its
-//! scrollport, and its mark is wide and violet, and the second is stuck
-//! nowhere, and its mark is narrow and blue. WebKitGTK implements no
-//! `scroll-state()` query, so the page gives the stuck mark its look in a
-//! style of its own, which zui does not read.
+//! A `scroll-state(stuck: top)` query of a sticky header holds while its
+//! inset holds it away from where it lies (css-conditional-5 section 6.2,
+//! css-position-3 section 3.4). WebKitGTK implements no `scroll-state()`
+//! query, so the page gives the stuck mark its look in a style that zui
+//! does not read.
 
 const zui = @import("zui");
 

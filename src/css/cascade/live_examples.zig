@@ -1,10 +1,7 @@
 //! Frames that move registered custom properties which values read by
-//! `var()`, followed by `LiveReaders`: each draws what restyling the
-//! moving elements whole draws, the values that read the properties move,
-//! what reads none of them is left alone, and no element is restyled.
-//!
-//! Modelled on `holes_examples.zig`, with the records of each frame read
-//! from the test renderer as `Pointer.zig`'s tests read them.
+//! `var()`, followed by `LiveReaders`: each draws what restyling the moving
+//! elements whole draws, the values that read the properties move, what
+//! reads none of them is left alone, and no element is restyled.
 
 const std = @import("std");
 const testing = std.testing;

@@ -1,14 +1,8 @@
-//! Opens one window with a table of 100,000 rows of five cells in a virtual
-//! list, between a header with two buttons and a footer. A wheel or a
-//! touchpad over the table scrolls it, `First row` and `Last row` jump to
-//! either end, a click selects a row, and Tab moves the focus from cell to
-//! cell and scrolls the table to keep it in view.
-//!
-//! The table declares only the rows that show and a margin of rows around
-//! them. A scroll that stays inside the margin runs no app code, and one
-//! that leaves it runs the table's body and the bodies of the rows that came
-//! in. When the window closes it logs how many times a view's body ran,
-//! which is how a long scroll shows that it ran few.
+//! A table of 100,000 rows of five cells in a virtual list, between a
+//! header with two buttons and a footer. A wheel scrolls it, a click selects
+//! a row, and Tab moves the focus from cell to cell and keeps it in view. A
+//! scroll inside the margin of declared rows runs no app code, and one past
+//! it runs the table's body and the rows that came in.
 
 const std = @import("std");
 const zui = @import("zui");

@@ -1,17 +1,8 @@
-//! What lane paint-modes taught both renderers, drawn by this renderer and
-//! by `zui.software.Renderer` and compared pixel by pixel: corners that
-//! overlap along a side and scale as css-backgrounds-3 §corner-overlap
-//! says, and a corner rounder than half a side that keeps its curve past
-//! the middle of it, a picture scaled by nearest texels, and a conic
-//! gradient that turns with the slices of a border image, each in one
-//! window at two scales.
-//!
-//! The two are held to the tolerance of `effects_test.zig`, two steps of
-//! 255, and each comparison saves both pictures and a line of its report
-//! under `-Dvulkan-images`.
-//!
-//! Modelled on `effects_test.zig`, which draws a window's scene with both
-//! renderers and saves the pictures and their difference.
+//! Both renderers against each other, pixel by pixel within two steps of
+//! 255: corners that overlap along a side and scale as css-backgrounds-3
+//! §corner-overlap says, a corner rounder than half a side, a picture scaled
+//! by nearest texels, and a conic gradient that turns with the slices of a
+//! border image, each at two scales. `-Dvulkan-images` saves the pictures.
 
 const std = @import("std");
 const testing = std.testing;

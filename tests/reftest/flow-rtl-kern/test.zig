@@ -1,8 +1,6 @@
-//! Hebrew that starts with kaf and lamed, a pair that Liberation Sans kerns
-//! by moving kaf off its pen. Each line turns within the room of its pens,
-//! and kaf keeps its offset, as WebKit draws it: a text on its own, a
-//! paragraph, and a paragraph where the pair follows the start edge of an
-//! inline box with padding, which moves its pen.
+//! Hebrew that starts with kaf and lamed, which Liberation Sans kerns by
+//! moving kaf off its pen. Each line turns within the room of its pens and
+//! kaf keeps its offset, as WebKit draws it.
 
 const zui = @import("zui");
 

@@ -1,9 +1,6 @@
 //! An inline box with a background and vertical padding across three
-//! lines, from a sheet read at run time. The padding makes each fragment
-//! after the first reach into the line above it, and the paragraph paints
-//! line by line, each line's fragments and then its glyphs, so a fragment
-//! covers the descenders of the line above, as CSS 2.2 Appendix E's step
-//! 7.2 orders them.
+//! lines. Each line paints its fragments and then its glyphs, so a fragment
+//! covers the descenders above it, as CSS 2.2 Appendix E's step 7.2 orders.
 
 const zui = @import("zui");
 

@@ -1,31 +1,8 @@
-//! The rare group of the cascade's `Style` that holds how text wraps:
-//! css-text-4's `white-space-collapse` (§4.1), `text-wrap-mode` (§6.1) and
-//! `text-wrap-style` (§6.2), which `white-space` and `text-wrap` set,
-//! css-text-3's `overflow-wrap` (§5.5), `word-break` (§5.2), `line-break`
-//! (§5.3), `hyphens` (§5.4), `text-align-last` (§7.2) and `text-justify`
-//! (§7.4), and css-overflow's `text-overflow` and `line-clamp`. Each is
-//! null where the element takes what the elements around it hand down,
-//! and the group is null while all are.
-//!
-//! It hangs off the group of the spacing, `Spacing.text_wrap`, since the
-//! texts inside an element take it in their `style.TextSpacing`, which
-//! `Spacing.over` makes. An element that sets none of these costs no more
-//! than one that sets no spacing, and one that sets a spacing alone a null
-//! pointer more.
-//!
-//! CSS inherits all but `text-overflow` and `line-clamp`. An element hands
-//! its texts a `text-overflow` only where it sets one itself and clips its
-//! inline overflow, as `scope` says, and `Styles` hands the elements inside
-//! it none. zui hands `line-clamp` down within the spacing, marked with the
-//! element that set it, so that the texts of the elements inside a clamped
-//! one count their rows against its clamp together, as css-overflow-4
-//! counts the lines of a block across the blocks inside it and WebKit
-//! clamps them. `Style.Property.isInherited` still says CSS's answer, which
-//! is what `unset` reads.
-//!
-//! Modelled on `Spacing.zig` beside it, and so on `std.Target.Query` and
-//! `resolveTargetQuery` in std/zig/system.zig: a struct of optional fields,
-//! each put over a whole value where it is set.
+//! The rare group of the cascade's `Style` that holds how text wraps: the
+//! wrapping properties of css-text-3 and css-text-4, and `text-overflow` and
+//! `line-clamp` of css-overflow. A null field takes what the ancestors hand
+//! down, and the group is null while all are. `line-clamp` is handed down
+//! marked with its element, so the texts inside count rows against one clamp.
 
 const std = @import("std");
 const classes = @import("../classes.zig");
@@ -84,12 +61,10 @@ pub fn over(group: Wrapping, inherited: text_wrap.Wrapping) text_wrap.Wrapping {
     };
 }
 
-/// `made`, what an element of the group `group`, or of none when it is
-/// null, hands its texts, as the element at `node` whose inline overflow
-/// is `overflow_x` hands it: with no `text-overflow` it does not set
-/// itself or that its overflow leaves visible, where css-overflow-3 §3.2
-/// gives it no effect, and with a clamp it sets marked as its own, which
-/// `line-clamp` with no number does not need.
+/// What an element of group `group`, or of none, hands its texts of `made`,
+/// as the element at `node` with inline overflow `overflow_x`: no
+/// `text-overflow` unless it sets one and clips (css-overflow-3 §3.2), and a
+/// clamp it sets marked as its own.
 pub fn scope(group: ?*const Wrapping, made: text_wrap.Wrapping, node: u32, overflow_x: classes.Overflow) text_wrap.Wrapping {
     var result = made;
     const own = group orelse &Wrapping{};

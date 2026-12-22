@@ -1,17 +1,8 @@
-//! Everything zui keeps for one window that does not depend on a backend:
-//! the mounted views, the marks that say which of them have work to do, and
-//! the scene. `Window(Backend)` adds a renderer and draws a frame.
-//!
-//! A frame has four stages, and each does work only for the views that
-//! changed. Render runs the bodies of the marked views, from the root down.
-//! Layout lays out the tapes that were rebuilt, and a view its parent gives
-//! a new size. Paint writes the segment of every view that was laid out.
-//! Compose says where each segment goes.
-//!
-//! The rows of `views` follow `nodes` in std/zig/Ast.zig, a
-//! `MultiArrayList` that everything else names by index. A view that is
-//! destroyed leaves its row on a free list, and the row keeps its tape and
-//! its lists for the next view that takes it.
+//! Everything zui keeps for one window that does not depend on a backend: the
+//! mounted views, their marks, and the scene. `Window(Backend)` adds a renderer
+//! and draws a frame. A frame renders the marked views, lays out the rebuilt
+//! tapes, paints what was laid out and composes, so each stage works only for
+//! the views that changed.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -75,11 +66,9 @@ const Mat4 = @import("space.zig").Mat4;
 const Self = @This();
 const Rows = std.MultiArrayList(view.Record);
 
-/// Takes a view's key as its own hash, where `std.hash_map.AutoContext`
-/// hashes it again with Wyhash: `Tape.hashKey` made every key with
-/// `std.hash.int`, so its bits are mixed already. A body that runs looks up
-/// each view it mounts, and the second hash cost a frame of the grid that
-/// changes one cell 1,900 instructions.
+/// Takes a view's key as its own hash, since `Tape.hashKey` mixed its bits
+/// with `std.hash.int` already: hashing it again with Wyhash cost a frame of
+/// the one-cell grid 1,900 instructions.
 const KeyContext = struct {
     pub fn hash(_: KeyContext, key: Tape.Key) u64 {
         return @backingInt(key);
@@ -98,9 +87,8 @@ views: Rows = .empty,
 free_views: std.ArrayList(u32) = .empty,
 by_key: std.hash_map.Custom(Tape.Key, u32, KeyContext, std.hash_map.default_max_load_percentage) = .empty,
 /// Keys removed from `by_key` since it was last rehashed. Each leaves a
-/// tombstone that later lookups probe past, as `rehash` in
-/// std/hash_map.zig says of a map with repeated inserts and removals, which
-/// is what a virtual list that keeps scrolling makes of it.
+/// tombstone that later lookups probe past, as `rehash` in std/hash_map.zig
+/// says, which a virtual list that keeps scrolling makes many of.
 removed_keys: u32 = 0,
 scene: Scene = .empty,
 /// The open elements of the views whose bodies are running, outermost first.
@@ -211,11 +199,9 @@ accessible: accessibility.Recorder = .empty,
 /// The elements that could show a look at the last `update`.
 lit: Lit = .{},
 /// The looks of the components, such as a slider, that bodies offered the
-/// window (`css.Look.offer`), which its sheet is read with, and whether a
-/// body offered one since the window opened. Such a body declares the
-/// fields of its plain look under no sheet and none of them under one, so
-/// `setSheet` runs every body when the window gains its first sheet or
-/// loses its last.
+/// window (`css.Look.offer`), and whether a body offered one, so that
+/// `setSheet` runs every body when the window gains its first sheet or loses
+/// its last.
 component_looks: cascade.Look.Taken = .{},
 /// The sheet read at run time that styles the window, and what the cascade
 /// keeps for it, or null for none.
@@ -238,8 +224,7 @@ chosen_preferences: query.Preferences.Choice = .{},
 exchange: desktop.Exchange = .empty,
 /// The outcomes of compile-time classes' `@media` rules that bodies picked
 /// with `query.pick`, each of which runs its body again when the window
-/// crosses one of its conditions. A record a later run or a destroyed view
-/// left stale takes the next pick.
+/// crosses one of its conditions.
 picked: std.ArrayList(Picked) = .empty,
 /// The window's place on the desktop: its state, its displays, and what
 /// its bodies asked of the platform, as `windowing` keeps them.
@@ -250,9 +235,8 @@ shell: windowing.Status = .{},
 /// event pass reached has, and whether the next render may keep it.
 spares: std.ArrayList(Spare) = .empty,
 /// The views whose bodies an event pass asked to run and which ran since
-/// `render` began, in the order they began, each before the views under
-/// it. `reserveView` gives it room for each pass of `render` for every
-/// row, so that the start of a body cannot fail.
+/// `render` began, in the order they began. `reserveView` gives it room, so
+/// that the start of a body cannot fail.
 kept: std.ArrayList(Kept) = .empty,
 /// How many views of `spares` may keep their tape at their next render,
 /// which every render reads, so that a frame no event pass asked for pays
@@ -335,9 +319,8 @@ pub const Options = struct {
     /// changed. A window whose renderer draws only the damage always does,
     /// and one whose renderer draws all of every frame need not.
     has_damage: bool = false,
-    /// A sheet in CSS that styles the window's elements at run time, over
-    /// what each declares, as `setSheet` sets one. The window keeps a copy.
-    /// An error in it fails nothing: it is read as `setSheet` reads one,
+    /// A sheet in CSS that styles the window's elements at run time, over what
+    /// each declares. The window keeps a copy. An error in it fails nothing,
     /// and `sheetDiagnostics` says what was dropped.
     sheet: ?[]const u8 = null,
     /// What the app chooses over the desktop's preferences, every one of
@@ -467,10 +450,8 @@ pub fn wakeWatching(core: *Self, key: Tape.Key, what: view.Watches) void {
 }
 
 /// Moves the children of clip `clip` of view `index` so that the point
-/// `offset` of their content shows at the clip's corner, as far as the
-/// content reaches, and returns whether the offset changed. The next frame
-/// composes again, and runs no body and lays out nothing, except for a view
-/// whose body asked `Ui.scrollOffset`, which renders.
+/// `offset` of their content shows at the clip's corner, and returns whether
+/// the offset changed. No body runs but one that asked `Ui.scrollOffset`.
 pub fn scrollTo(core: *Self, index: u32, clip: u32, offset: geometry.Point) bool {
     const views = core.views.slice();
     const entry = &views.items(.tape)[index].clips.items[clip];
@@ -493,12 +474,10 @@ pub fn scrollTo(core: *Self, index: u32, clip: u32, offset: geometry.Point) bool
     return true;
 }
 
-/// Gives plane `plane` of view `index` the transform `transform`, about the
-/// origin its element declared, and marks the scene to compose again, as a
-/// transition of `transform` does each frame. No body runs, nothing is laid
-/// out or painted, and no record changes, so a renderer uploads nothing. A
-/// plane is named as its element's `Tape.Transform.plane` names it after a
-/// paint. A paint of the view puts back the transform its body declared.
+/// Gives plane `plane` of view `index`, as `Tape.Transform.plane` names it,
+/// the transform `transform` about its element's origin, and marks the scene
+/// to compose again. No body runs and no record changes, and a paint of the
+/// view puts back the transform its body declared.
 pub fn movePlane(core: *Self, index: u32, plane: u32, transform: Mat4) Allocator.Error!void {
     try moveScenePlane(&core.scene, core.views.items(.segment)[index], plane, transform);
     core.is_stale = true;
@@ -632,25 +611,16 @@ fn followPicked(core: *Self) void {
     }
 }
 
-/// Brings the scene up to date with the views: runs the bodies of the
-/// marked views, lays out and paints what changed, and composes. Returns
-/// whether the scene changed, which is whether a renderer has anything new
-/// to draw.
-///
-/// `system` is a pointer to the `text.System` that sizes and paints the
-/// window's text. It is a parameter and not a field, because its type
-/// depends on the backend and this struct does not.
+/// Brings the scene up to date with the views, and returns whether it
+/// changed. `system` is a pointer to the window's `text.System`, a parameter
+/// since its type depends on the backend and this struct does not.
 pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     return core.updateMarked(system, {});
 }
 
 /// As `update`, and marks the end of the bodies, of layout and of paint on
-/// `stages`, a pointer to a `hud.Stages` that the frame overlay began, or
-/// on nothing when it is `{}`, which compiles every mark out. What follows
-/// paint is compose's, until the caller marks it.
-///
-/// In a build with the stale-view check, a frame that ran a body ends with
-/// the check, as `updateChecked` says.
+/// `stages`, a `hud.Stages`, or on nothing when it is `{}`. A build with the
+/// stale-view check ends a frame that ran a body with it.
 pub const updateMarked = if (stale_views.is_compiled) updateChecked else updateScene;
 
 /// `updateMarked` as every build has it.
@@ -774,11 +744,8 @@ pub const AfterPaint = bitpack struct(u8) {
 };
 
 /// The end of `update`'s paint for a window that asks for more, as
-/// `AfterPaint` says: a view whose body read where an element stands that
-/// moved reads it again, in the same frame, and the scrollbars that show
-/// take their places. Should the element move again, the next frame tries
-/// again. Out of line, so that a frame of a window that asks for none
-/// stays as it was.
+/// `AfterPaint` says. Out of line, so that a frame of a window that asks for
+/// none does not pay for it.
 noinline fn finishPaint(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).Error!void {
     if (core.after_paint.has_rects) _ = element_rect.check(core);
     if (core.views.items(.dirty)[root].render) {
@@ -810,11 +777,8 @@ fn paintAgain(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).E
 }
 
 /// Lays out the root view in the window, then what the sheet's container
-/// queries restyle once layout knows the size of each query container, and
-/// then what the transitions of a size to a keyword start once layout knows
-/// the keyword's size. A frame whose root is laid out, such as a scroll,
-/// returns at the test `layoutView` would make first, so it pays nothing for
-/// a sheet.
+/// queries restyle and what the transitions of a size to a keyword start
+/// once layout knows the sizes. A frame whose root is laid out pays nothing.
 fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "layout" });
     defer zone.end();
@@ -883,12 +847,9 @@ pub fn needsFrame(core: *const Self) bool {
     return core.hasWork() or core.pending.records_patched != 0;
 }
 
-/// Ends an `update` whose bodies all declared what they declared before
-/// and in which nothing else changed, and returns whether looks rewrote
-/// records, or returns null when the frame has more to do. Looks that
-/// rewrote records of a window that works out its damage, `patched` of
-/// them, leave the damage to compose. Out of line, so that a frame that
-/// kept no tape pays one test for it.
+/// Ends an `update` whose bodies all declared what they declared before and
+/// in which nothing else changed, and returns whether looks rewrote records,
+/// or null when the frame has more to do. Out of line, as few frames keep.
 noinline fn keepScene(core: *Self, patched: u32) ?bool {
     core.has_kept = false;
     // `is_stale` is still as the events and the last frame left it.
@@ -907,8 +868,7 @@ fn takePending(core: *Self) void {
 
 /// The elements that can show a look: those the pointer is over, the one a
 /// press landed on, and the one with the focus. A buffer and a length, as
-/// `prefixes_buffer` in std/Build/Cache.zig, so that keeping it allocates
-/// nothing.
+/// `prefixes_buffer` in std/Build/Cache.zig, so keeping it allocates nothing.
 const Lit = struct {
     refs_buffer: [capacity]Pointer.Ref = undefined,
     /// Null when there were more than `capacity`.
@@ -943,21 +903,10 @@ const Lit = struct {
     }
 };
 
-/// Adds to the damage the records that looks rewrote since the elements
-/// that could show a look were last taken, which is `patched` rewrites, and
-/// takes them again when there were any.
-///
-/// A look rewrites only the record of an element that shows one now or
-/// showed one when they were last taken: any other element was at rest then
-/// and is at rest now. Each rewrite moves one segment's generation on by
-/// one, and so does each paint, which `Drawn.paints` counts. So when the
-/// segments of those elements moved on `patched` times in all past their
-/// paints, those records are all that looks changed, and the segments are
-/// left as they were drawn but for them. A painted segment's records are
-/// left to `compose`, which compares them all. Otherwise something else
-/// rewrote records, and the segments keep their generation for `compose`
-/// to damage whole. With no compose to come, this damages them whole
-/// itself.
+/// Adds to the damage the records that looks rewrote, `patched` of them,
+/// since the elements that could show a look were last taken. When those
+/// elements' segments moved on `patched` generations past their paints, only
+/// their records changed, and otherwise `compose` damages the segments whole.
 fn damageLooks(core: *Self, patched: u32) void {
     // With no rewrite since they were last taken, every record stands as it
     // was then, so the elements taken then still account for what changed.
@@ -1035,28 +984,15 @@ fn notePainted(core: *Self, index: u32) Allocator.Error!void {
     try drawn.origins.ensureTotalCapacity(core.gpa, segment.clips.items.len);
 }
 
-/// Runs the bodies of the marked views, from the root down, and restyles
-/// them from the window's sheet, if it has one, and the views whose slots
-/// hand them another group with no body.
-///
-/// A restyle marks a view whose body read its group to run, when the group
-/// changed in a view whose body did not run, and the bodies on the way to
-/// it run once more, at most twice. A frame whose bodies keep changing
-/// what such a view reads leaves the last marks for the next frame.
-///
-/// A window that met more groups than `Groups.limit` forgets them all as
-/// the frame starts, and restyles every view after the first bodies, which
-/// runs no body.
-///
-/// After the last pass, it takes in the transitions and animations that the
-/// bodies and the sheet declared.
+/// Runs the bodies of the marked views from the root down, restyles them
+/// from the window's sheet, and restyles with no body the views whose slots
+/// hand them another group. A restyle may mark a view that read its group,
+/// and the bodies run at most `render_passes` times.
 pub fn render(core: *Self) Allocator.Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "render" });
     defer zone.end();
-    // A move of the focus that no event brought, as when the last frame
-    // forgot a focused element, reaches the bodies that asked to hear of it
-    // before they render. Such a move marked them, so a frame that renders
-    // nothing has none.
+    // A move of the focus that no event brought reaches the bodies that asked
+    // to hear of it before they render.
     if (core.focus_change != null) try focus.settle(core);
     // A body that asks the keymap reads the focus path from here, since its
     // own tape is half built while it runs.
@@ -1115,14 +1051,9 @@ const Kept = struct {
     marks: view.Dirty,
 };
 
-/// Lets the next render of view `index` keep what its tape holds, so that
-/// a render that declares the same draws nothing: makes the view's spare
-/// tape, and gives it room for what the tape holds. An event pass calls it
-/// for the views it runs, whose next render often declares the same. A
-/// render for any other reason, which new props mostly start, declares as
-/// it did. With no memory for the spare, the view keeps nothing, as
-/// `shrinkAndFree` of std/array_list.zig keeps its capacity when it has
-/// none to shrink into.
+/// Lets the next render of view `index` keep what its tape holds, so that a
+/// render that declares the same draws nothing. An event pass calls it for
+/// the views it runs. With no memory for the spare tape, it keeps nothing.
 pub fn allowKeep(core: *Self, index: u32) void {
     const spare = &core.spares.items[index];
     if (spare.is_marked) return;
@@ -1139,9 +1070,8 @@ pub fn allowKeep(core: *Self, index: u32) void {
     core.keep_marks += 1;
 }
 
-/// Readies the tape of view `index` for its body, which `allowKeep` may
-/// have let keep what the tape holds: so when the tape is laid out as the
-/// window shows it. Out of line, so that a render no event pass asked for
+/// Readies the tape of view `index` for its body, keeping what it holds when
+/// `allowKeep` let it. Out of line, so that a render no event pass asked for
 /// pays the test of `keep_marks` alone.
 noinline fn turnKeeping(core: *Self, index: u32, tape: *Tape) void {
     const spare = &core.spares.items[index];
@@ -1155,12 +1085,9 @@ noinline fn turnKeeping(core: *Self, index: u32, tape: *Tape) void {
 }
 
 /// Gives each view whose tape `turnKeeping` kept, and whose body declared
-/// what it declared before, the tape it had, with its layout and its
-/// records, so that the frame lays out, paints and draws nothing for it.
-/// A view under which another lays out again lays out too, since its size
-/// may follow. It runs after the sheet and the transitions wrote into the
-/// tapes, and from the last entry, so that each view comes after the views
-/// under it.
+/// what it declared before, the tape it had with its layout and records. It
+/// runs after the sheet and the transitions wrote into the tapes, from the
+/// last entry, so that each view comes after the views under it.
 fn keepUnchanged(core: *Self) void {
     defer core.kept.clearRetainingCapacity();
     const dirty = core.views.items(.dirty);
@@ -1214,31 +1141,18 @@ pub fn tapeOf(core: *Self, index: u32) *Tape {
     return &core.views.items(.tape)[index];
 }
 
-/// Styles the window from `source`, a sheet in CSS, or from no sheet when
-/// it is null, and marks what it restyled for the next frame to lay out and
-/// paint. The window keeps a copy. It restyles every view and runs no body,
-/// so it must not be called from a body that renders. In a window that
-/// has declared a component with a look of its own, such as a slider, the
-/// first sheet of a window that had none and the end of its last also
-/// mark every body to run, and the next frame draws the component as a
-/// window started so does (`css.Look`).
-///
-/// The sheet is read as CSS Syntax Level 3 reads one, since a sheet may be
-/// newer than zui or hold a mistake: a declaration whose property zui does
-/// not know or whose value it cannot read is dropped alone, a rule whose
-/// selector is invalid and an at-rule zui does not know are dropped whole,
-/// the end of the sheet closes what it cuts off, and everything else
-/// styles the window. So only memory fails. `diagnostics` is given every
-/// error with what it dropped, as `sheetDiagnostics` returns them.
+/// Styles the window from `source`, a sheet in CSS, or from no sheet when it
+/// is null, and marks what it restyled. The window keeps a copy. It runs no
+/// body, so a rendering body must not call it. The sheet is read as CSS
+/// Syntax Level 3 reads one, dropping what it cannot read, so only memory
+/// fails, and `diagnostics` gets each error.
 pub fn setSheet(core: *Self, source: ?[]const u8, diagnostics: ?*cascade.Diagnostics) cascade.Styles.Error!void {
     try cascade.Styles.setSheet(core, source, diagnostics);
 }
 
 /// The errors of the window's sheet, each with what it dropped and where,
-/// and the window's copy of the sheet they are in: nothing for a sheet
-/// with no error and for no sheet. They stay until the window takes
-/// another sheet or is closed. Once a body has declared a component with
-/// a look of its own, the text holds the look after the program's own.
+/// and the window's copy of the sheet they are in. They stay until the window
+/// takes another sheet or is closed.
 pub fn sheetDiagnostics(core: *const Self) cascade.Diagnostics {
     const styles = core.styles orelse return .{};
     return styles.rules.sheet.diagnose();
@@ -1287,10 +1201,8 @@ fn reuseRetired(core: *Self, comptime V: type, index: u32) ?*align(view.max_alig
 }
 
 /// Starts a run of the body of view `index` and returns its tape, emptied.
-/// Inline, as LLVM inlines it into `Ui.run` while it holds no call: with
-/// the call to `turnKeeping`, it stayed out of line, which cost a frame of
-/// the benchmark's table past 199 instructions and one of its one-cell grid
-/// 38, as `zig build bench-check` counted them.
+/// Inline: out of line, it cost a frame of `table past` 199 instructions and
+/// one of the one-cell grid 38.
 pub inline fn beginRender(core: *Self, index: u32) *Tape {
     core.views.items(.renders)[index] +%= 1;
     core.stats.views_rendered += 1;
@@ -1362,12 +1274,10 @@ fn markFractions(dirty: *view.Dirty, first: *const Tape.RareLayout) void {
     if (first.min_height == .percent or first.max_height == .percent) dirty.takes_height = true;
 }
 
-/// The context `layout.run` hands back with each leaf it sizes: the rows,
-/// which do not move during layout, the tape being laid out, and the text
-/// system, a `System`, that sizes the tape's texts.
-///
-/// With `standing_in`, a slot of the tape may have a `display` of
-/// `contents`, and the view it mounts is sized as `standIn` has it.
+/// The context `layout.run` hands back with each leaf it sizes: the rows, the
+/// tape being laid out, and the text system that sizes its texts. With
+/// `standing_in`, a slot may have a `display` of `contents`, sized as
+/// `standIn` has it.
 fn Leaf(comptime System: type, comptime standing_in: bool) type {
     return struct {
         core: *Self,
@@ -1429,10 +1339,8 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
         }
 
         /// The baselines of view `index` in a slot whose content box is
-        /// `width` wide, from where its last layout put its elements, as
-        /// css-align-3 section 9.1 takes those of a box from its content.
-        /// Null when that layout was at another width, so that the view's
-        /// bottom edge is its baseline.
+        /// `width` wide, from its last layout (css-align-3 section 9.1), or
+        /// null when that layout was at another width.
         fn viewBaselines(leaf: @This(), index: u32, width: f32) ?layout.Baselines {
             const views = leaf.views;
             const marks = views.items(.dirty)[index];
@@ -1450,10 +1358,9 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
             return layout.laidOutBaselines(tape, inner);
         }
 
-        /// What a `fixed` element of the view is placed against, as
-        /// src/layout/position.zig asks a context for it: the window's
-        /// size for a view mounted in another, and null for the root,
-        /// whose space is the window's.
+        /// What a `fixed` element of the view is placed against: the
+        /// window's size for a view mounted in another, and null for the
+        /// root, whose space is the window's.
         pub fn viewport(leaf: @This()) ?geometry.Size {
             if (leaf.tape == &leaf.views.items(.tape)[root]) return null;
             return leaf.core.scene.viewport;
@@ -1498,21 +1405,10 @@ fn isLaidOut(views: *const Rows.Slice, index: u32, width: f32, height: f32) bool
 }
 
 /// Lays out the tape of view `index` in `width` by `height`, and then the
-/// views it mounts in the content boxes of their slots. Returns the size of
-/// the view. Nothing runs for a view that `isLaidOut`. A tape with a
-/// rare layout record is readied first by `prepareRareLayoutView`.
-///
-/// A second body with the code of this one, made generic over the leaf
-/// that `layoutStandingIn` uses, cost a frame of the benchmark's table that
-/// scrolls past its rows 206 instructions more, as `zig build bench-check`
-/// counted them, so `layoutStandingIn` repeats it.
-///
-/// The rows come by pointer, as they do to `viewSize`. Handed over as one
-/// value, each layout of a view copied all of them twice, once for its
-/// leaves and once for the views they mount. `noalias` says that nothing
-/// writes them while layout runs, which lets LLVM keep the columns that
-/// the walk over a view's slots reads out of the loop, as it did with the
-/// copies.
+/// views it mounts, and returns the view's size. A generic body shared with
+/// `layoutStandingIn` cost `table past` 206 instructions, so that one repeats
+/// it. The rows come by `noalias` pointer, so LLVM keeps the columns out of
+/// the loop over a view's slots.
 fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
     const System = @TypeOf(system.*);
     if (isLaidOut(views, index, width, height)) return views.items(.size)[index];
@@ -1560,14 +1456,9 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
 }
 
 /// Readies view `index`, whose tape declares a rare layout record, for its
-/// layout, and returns whether a slot of its tape has a `display` of
-/// `contents`, which `standIn` readied. A root whose flexbox grows or
-/// shrinks it takes the height of the space it lays out in, as the one item
-/// of its slot's column (`layout.run` sizes it so), and so lays out again
-/// when that height changes, and one with a percent limit or margin lays
-/// out again when the size that percent is of changes, as `markFractions`
-/// marks it. The marks last until the view renders again. Out of line, so
-/// that a view with no rare layout record pays one test for all of it.
+/// layout, marking it to lay out again when its slot's size changes where it
+/// takes that size, and returns whether a slot of its tape has a `display` of
+/// `contents`. Out of line, so a view with no rare layout record pays one test.
 noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
     const tape = &views.items(.tape)[index];
     const rare_layouts = tape.rare_layouts.items;
@@ -1580,10 +1471,8 @@ noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
 }
 
 /// The rest of `layoutView` for a view with a slot whose `display` is
-/// `contents`: the view mounted in such a slot is sized and laid out as
-/// `Filling` has it. Out of line, and through a leaf of a type of its own,
-/// so that the passes that `layoutView` runs keep the one caller that LLVM
-/// inlines them into.
+/// `contents`. Out of line, through a leaf of its own type, so that the
+/// passes `layoutView` runs keep the one caller LLVM inlines them into.
 noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
     const System = @TypeOf(system.*);
     const tape = &views.items(.tape)[index];
@@ -1623,24 +1512,10 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
 }
 
 /// Gives each slot of `tape` whose `display` is `contents` what the first
-/// element of the view it mounts declares of its size and its place among
-/// its siblings: its width, its height, its margins and its flexbox, with
-/// no padding, no border and nothing painted. css-display-3 section 2.5
-/// has such a slot make no box, and puts its contents in its place, so the
-/// view's first element stands in the slot's parent's layout as the slot.
-/// The view then fills the slot, as `Filling` lays it out, and lays out
-/// again whenever the slot's size changes. Returns whether there was such
-/// a slot.
-///
-/// A body declares the slot again each time its parent runs, and a sheet
-/// may restyle it, so this runs before each layout of the parent.
-///
-/// A leaf whose width grows gives its parent none of its content, where the
-/// element in the slot's place gives its parent its content as the least it
-/// can be. So a slot whose element's width grows takes a width that fits
-/// its content and grows as the element would: by its weight from a basis
-/// of nothing along a row, as `grow` is along a direction, and stretched
-/// across a column, as `grow` is across one.
+/// element of the view it mounts declares of its size and place, with no
+/// padding, border or paint, since css-display-3 section 2.5 puts the
+/// contents in the slot's place. The view then fills the slot, as `Filling`
+/// lays it out. Returns whether there was such a slot.
 fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
@@ -1709,10 +1584,8 @@ fn orderRareLayout(node: u32, record: Tape.RareLayout) std.math.Order {
 }
 
 /// The first element of a view whose slot's `display` is `contents`, which
-/// fills the slot while the view lays out: the slot took what the element
-/// declares of its size and its place, as `standIn` gave it, so the element
-/// grows both ways, with no margin and no limit of its own. `begin` keeps
-/// what the element declared, and `end` puts it back.
+/// fills the slot while the view lays out, with no margin or limit of its
+/// own. `begin` keeps what the element declared, and `end` puts it back.
 const Filling = struct {
     layout: Tape.Layout,
     flexbox: ?Tape.RareLayout,
@@ -1752,9 +1625,8 @@ fn layoutFilling(core: *Self, system: anytype, noalias views: *const Rows.Slice,
     return core.layoutView(system, views, index, width, height);
 }
 
-/// Makes room for one more view to paint. Out of line, so that
-/// `layoutView` holds only the check: with `append` in its place, LLVM kept
-/// the append out of line, and its body alone cost 27 instructions each
+/// Makes room for one more view to paint. Out of line, so that `layoutView`
+/// holds only the check: with `append` there, it cost 27 instructions each
 /// time a view was laid out.
 fn reserveRepaint(core: *Self) Allocator.Error!void {
     @branchHint(.cold);
@@ -1803,10 +1675,8 @@ noinline fn paintInherited(core: *Self, system: anytype) @TypeOf(system.*).Error
 }
 
 /// Paints again the view around view `index`, whose paint changed what it
-/// hands that view, so that it places the positioned elements and stacking
-/// contexts it was handed among its own, and so on up while each paint
-/// changes what its view hands. A view painted later in the frame is
-/// painted here instead.
+/// hands that view, and so on up while each paint changes what its view
+/// hands. A view painted later in the frame is painted here instead.
 noinline fn handUp(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!void {
     @branchHint(.cold);
     const views = core.views.slice();
@@ -1841,10 +1711,8 @@ fn checkLists(core: *Self, index: u32) void {
 }
 
 /// Does what the picture store asks after the paint of view `index`, as
-/// `image.Store.Wants` says: lets go of the keyed pictures that no view
-/// draws, once they took more than the budget, and makes room in the atlas
-/// for a picture that found none. Every body of the frame ran, so each
-/// tape holds what its view draws now.
+/// `image.Store.Wants` says: lets go of keyed pictures over the budget that
+/// no view draws, and makes room in the atlas for one that found none.
 noinline fn tendImages(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!void {
     @branchHint(.cold);
     const store = &core.scene.images;
@@ -1886,11 +1754,9 @@ fn nameImages(core: *Self) void {
     }
 }
 
-/// Moves each animated picture whose frame has shown for its time on to
-/// its next frame, as `image.Store.step` does, which runs no body and
-/// paints nothing: the frame's texels go to `atlas`, and the frame the
-/// window then draws shows them. It stays out of line, so that the frame
-/// timers of a window with no such picture are the code they were.
+/// Moves each animated picture whose frame has shown for its time on to its
+/// next frame, as `image.Store.step` does, with no body run or paint. Out of
+/// line, so that a window with no such picture pays nothing.
 noinline fn stepPictures(core: *Self, atlas: *const text.Atlas) Allocator.Error!void {
     try core.scene.images.step(core.gpa, atlas, &core.scene, core.now);
 }
@@ -1909,16 +1775,10 @@ fn receiveImages(core: *Self) void {
     core.scene.images.receive(core.gpa, core.io, Arrived{ .core = core });
 }
 
-/// Paints again every view that shows text, icons or pictures, after the
-/// glyph atlas started over: the records painted before point at pages that
-/// were cleared, in views that have no other reason to paint.
-///
-/// A pass in which the atlas does not start over leaves every record good.
-/// The first pass may meet glyphs that nothing shows any more, left by a
-/// frame that failed. The second starts from an atlas that holds only what
-/// the first painted, so when the atlas starts over in both, the window's
-/// text does not fit in it all at once and the frame fails with
-/// `error.AtlasFull`. The scene stays behind, and the next frame tries again.
+/// Paints again every view that shows text, icons or pictures after the
+/// glyph atlas started over. When the atlas starts over in both passes, the
+/// window's text does not fit at once and the frame fails with
+/// `error.AtlasFull`.
 fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const views = core.views.slice();
     const segments = views.items(.segment);
@@ -2045,11 +1905,9 @@ fn destroyView(core: *Self, index: u32) void {
     core.free_views.appendAssumeCapacity(index);
 }
 
-/// Whether a `Renderer` counts the records it copies to memory the GPU
-/// reads in `stats.records_uploaded`, as the Vulkan one does. Asked at
-/// compile time, as `backend.drawsDamage` asks a renderer for a
-/// declaration, so that a frame on a renderer that keeps no count does no
-/// work for it.
+/// Whether a `Renderer` counts the records it uploads in
+/// `stats.records_uploaded`, as the Vulkan one does, asked at compile time
+/// so that a renderer that keeps no count costs nothing.
 fn countsUploads(comptime Renderer: type) bool {
     return @hasField(Renderer, "stats") and @hasField(@FieldType(Renderer, "stats"), "records_uploaded");
 }
@@ -2074,22 +1932,11 @@ fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font) ?css_values.P
     };
 }
 
-/// Tells `system` each family list, `@font-face`, list of features and
-/// name of `@font-feature-values` that the sheet of `core` names, and
-/// returns whether it learned something, after which a window lays out its
-/// text again. A text stack learns them in memory only, so a sheet's fonts
-/// fail it no other way.
-///
-/// An `@font-face` inside a group rule is offered only while the rule's
-/// condition holds (css-conditional-3 §2): one inside a `@supports` that
-/// does not hold is never given, and one inside a `@media` is given while
-/// the query holds for the window as it is now and taken back while it
-/// does not. `has_gated_faces` of `system` then says that the sheet has
-/// such a face, so that the window tells its fonts again when its size,
-/// scale or preferences change. The flag goes through the system and the
-/// result stays one bool, as it was before the flag: a flag in the window
-/// and a result of two cost the benchmark's scroll scenes an instruction
-/// in a frame that tells no font (`.audit/probes/unicode-range/variants.txt`).
+/// Tells `system` each family list, `@font-face`, list of features and name
+/// of `@font-feature-values` that the sheet names, and returns whether it
+/// learned something. A face inside a group rule is offered only while the
+/// rule's condition holds (css-conditional-3 §2). `has_gated_faces` of
+/// `system` marks one: a flag in the window cost the scroll scenes an instruction.
 fn tellFonts(system: anytype, gpa: Allocator, core: *const Self) Allocator.Error!bool {
     const styles = core.styles orelse {
         system.has_gated_faces = false;
@@ -2154,18 +2001,13 @@ pub fn Window(comptime Backend: type) type {
         text: text.System(Backend.Text),
         renderer: Backend.Renderer,
         accessibility: Provider,
-        /// The records the renderer copied to memory the GPU reads when it
-        /// drew the last frame, and zero when that frame drew nothing, for
-        /// a renderer that counts them in `stats.records_uploaded`, as the
-        /// Vulkan one does. A renderer that keeps no count leaves it zero,
-        /// and its frames do no work for it.
+        /// The records the renderer uploaded when it drew the last frame, and
+        /// zero when that frame drew nothing, for a renderer that counts them
+        /// in `stats.records_uploaded`.
         records_uploaded: u32 = 0,
-        /// How many calls of `frame` drew nothing, because every view that
-        /// ran declared what it declared before and no look changed. A
-        /// window that `needsFrame` may still draw nothing, and an app that
-        /// counts the frames it drew counts a call that leaves this as it
-        /// was. Counted where a frame draws nothing, so that a frame that
-        /// draws pays nothing for it.
+        /// How many calls of `frame` drew nothing, because every view that ran
+        /// declared what it declared before and no look changed. Counted where
+        /// a frame draws nothing, so that a frame that draws pays nothing.
         undrawn_frames: u64 = 0,
         /// The frame overlay, once it was first shown, on a window whose
         /// renderer presents to a screen. A window whose renderer presents
@@ -2187,10 +2029,9 @@ pub fn Window(comptime Backend: type) type {
         const draws_damage = backend.drawsDamage(Backend.Renderer);
         /// What the renderers of an app's windows share, or `void`.
         pub const RendererContext = backend.RendererContext(Backend.Renderer);
-        /// What the accessibility providers of an app's windows share, such
-        /// as the one application that a screen reader finds on Linux, or
-        /// `void`. A provider that declares a `Context` takes it after `io`,
-        /// as a renderer that declares one does.
+        /// What the accessibility providers of an app's windows share, such as
+        /// the one application a screen reader finds on Linux, or `void`. A
+        /// provider takes it after `io`, as a renderer does.
         pub const AccessibilityContext: type = backend.AccessibilityContext(Provider);
 
         /// What the windows of one app share, which `initContexts` takes:
@@ -2212,11 +2053,9 @@ pub fn Window(comptime Backend: type) type {
             return initShared(gpa, io, &none, Root, props, options, .{});
         }
 
-        /// Creates a window as `init` does, whose renderer takes `context`
-        /// and whose text system takes `text_options`, which hold the
-        /// options of its text stack. The context outlives the window and
-        /// keeps its address. A renderer with no `Context` takes a pointer to
-        /// `{}`, as `init` hands it. An accessibility provider with a
+        /// Creates a window as `init` does, whose renderer takes `context` and
+        /// whose text system takes `text_options`. The context outlives the
+        /// window and keeps its address. An accessibility provider with a
         /// `Context` needs `initContexts`.
         pub fn initShared(
             gpa: Allocator,
@@ -2309,27 +2148,18 @@ pub fn Window(comptime Backend: type) type {
             window.core.invalidate(root);
         }
 
-        /// Styles the window from `source`, a sheet in CSS, from the next
-        /// frame on, as `Options.sheet` does, or from no sheet when it is
-        /// null. The next frame restyles every view and runs no body, but
-        /// in a window that has declared a component with a look of its
-        /// own, when it had no sheet or now has none, as the core's
-        /// `setSheet` says. An
-        /// error in the sheet drops what CSS drops for it and fails
-        /// nothing, and `diagnostics` is given each one, as the core's
-        /// `setSheet` says. Only memory fails.
+        /// Styles the window from `source`, a sheet in CSS, or from no sheet
+        /// when it is null, from the next frame on, as the core's `setSheet`
+        /// says. Only memory fails.
         pub fn setSheet(window: *@This(), source: ?[]const u8, diagnostics: ?*cascade.Diagnostics) cascade.Styles.Error!void {
             if (source != null and window.core.font_proportions == null) window.core.font_proportions = proportionsOf(&window.text, window.core.gpa, .{});
             try window.core.setSheet(source, diagnostics);
             if (try tellFonts(&window.text, window.core.gpa, &window.core)) window.core.relayoutText();
         }
 
-        /// Offers and takes back the faces of the sheet's `@font-face`
-        /// rules inside `@media`, as the window's new size, scale or
-        /// preferences make their queries hold, and lays out every text
-        /// again with no body when a face came or went. A sheet with no
-        /// such face does nothing here. Running out of memory leaves the
-        /// faces as they were until the next change.
+        /// Offers and takes back the faces of the sheet's `@font-face` rules
+        /// inside `@media` as the window's size, scale or preferences change,
+        /// and lays out every text again with no body when a face came or went.
         fn followFontGates(window: *@This()) void {
             if (!window.text.has_gated_faces) return;
             const has_learned = tellFonts(&window.text, window.core.gpa, &window.core) catch return;
@@ -2337,24 +2167,18 @@ pub fn Window(comptime Backend: type) type {
         }
 
         /// Gives the window's text a font file the app holds, whose faces a
-        /// `font-family` may then name by the family each says, as a
-        /// sheet's `@font-face` with a `url` of its name may. The window
-        /// keeps no copy, so `file.bytes` outlives it. The next frame lays
-        /// out every text again and runs no body. Returns whether the text
-        /// stack takes files, and fails when it reads no face in the file.
+        /// `font-family` may then name. The window keeps no copy, so
+        /// `file.bytes` outlives it. Returns whether the text stack takes
+        /// files, and fails when it reads no face in the file.
         pub fn addFontFile(window: *@This(), file: text.File) !bool {
             if (!try window.text.addFile(window.core.gpa, file)) return false;
             window.core.relayoutText();
             return true;
         }
 
-        /// Gives the window the languages its reader reads, the one read
-        /// best first, as a program takes them from its settings or from
-        /// the desktop's locale with `text.Language.listOf`. A text that
-        /// says no language of its own draws its Han in the forms of the
-        /// first of them that asks for some, and else of the process's
-        /// locale. When that changes, the next frame lays out every text
-        /// again and runs no body.
+        /// Gives the window the languages its reader reads, best first, as
+        /// `text.Language.listOf` finds them. A text with no language of its
+        /// own draws its Han in the forms of the first that asks for some.
         pub fn setLanguages(window: *@This(), languages: []const text.Language) void {
             if (window.text.setLanguages(window.core.gpa, languages)) window.core.relayoutText();
         }
@@ -2386,9 +2210,8 @@ pub fn Window(comptime Backend: type) type {
         }
 
         /// Gives the window the preferences the desktop says the user asked
-        /// of every program, as an app's loop hears them. The next frame
-        /// restyles what a sheet's query of a changed one reaches, and runs
-        /// only the bodies that read them with `Ui.preferences`.
+        /// of every program. The next frame restyles what a sheet's query of
+        /// a changed one reaches, and runs only the bodies that read them.
         pub fn setDesktopPreferences(window: *@This(), preferences: query.Preferences) void {
             window.core.setDesktopPreferences(preferences);
             window.followTextScale();
@@ -2404,11 +2227,9 @@ pub fn Window(comptime Backend: type) type {
             window.core.relayoutText();
         }
 
-        /// Runs the view that asked what `answered` answers in an event
-        /// pass, where `Ui.wasWoken` is true and `Ui.fileChosen` returns the
-        /// answer, and marks it to render, as a wake does. An answer for a
-        /// view that is gone does nothing. The answer is the caller's, and
-        /// a body that keeps what it says copies it.
+        /// Runs the view that asked what `answered` answers in an event pass,
+        /// where `Ui.fileChosen` returns the answer, and marks it to render.
+        /// An answer for a view that is gone does nothing.
         pub fn answer(window: *@This(), answered: *const desktop.Answered) !void {
             const core = &window.core;
             const index = core.by_key.get(answered.view) orelse return;
@@ -2451,13 +2272,9 @@ pub fn Window(comptime Backend: type) type {
                     }
                     try tooltip.follow(core, event);
                 },
-                // A scroll that tells no more than how far goes straight
-                // to the pointer, and pays for no test of what a scroll may
-                // tell: a test here cost a frame of the benchmark's scroll
-                // scenes 45 instructions, as `bench/compare.py` counted
-                // them. A motion it interrupts and a container it leaves
-                // between two snap positions find out by themselves, at the
-                // next frame.
+                // A scroll goes straight to the pointer: a test here of what
+                // a scroll may tell cost the scroll scenes 45 instructions a
+                // frame. A motion it interrupts finds out at the next frame.
                 .scroll => |scrolled| try Pointer.scroll(core, scrolled.position, scrolled.delta),
                 .scroll_from => |scrolled| try scroll.hear(core, scrolled),
                 .key => |key| if (key.pressed) {
@@ -2527,21 +2344,18 @@ pub fn Window(comptime Backend: type) type {
             return window.core.scene.images.add(window.core.gpa, picture);
         }
 
-        /// Starts to read the image file at `sub_path` in `dir` and decode
-        /// it off the frame, and returns its handle, as `image.Store.load`
-        /// does. A body that shows it meanwhile hears `.loading`, and runs
-        /// again when it arrives. The window's allocator must be
-        /// threadsafe. A window with no wake queue reads and decodes the
-        /// file before this returns.
+        /// Starts to read and decode the image file at `sub_path` in `dir`
+        /// off the frame, and returns its handle, as `image.Store.load` does.
+        /// The window's allocator must be threadsafe. A window with no wake
+        /// queue reads and decodes the file before this returns.
         pub fn loadImage(window: *@This(), dir: Io.Dir, sub_path: []const u8) Allocator.Error!image.Handle {
             const core = &window.core;
             return core.scene.images.load(core.gpa, core.io, core.wake, dir, sub_path);
         }
 
         /// Removes the picture `handle` names and frees its pixels. A body
-        /// that shows it after this hears `.failed`. Its room in the atlas
-        /// comes back now when no view draws it, and otherwise at a later
-        /// sweep that finds none does.
+        /// that shows it after this hears `.failed`, and its room in the atlas
+        /// comes back once no view draws it.
         pub fn removeImage(window: *@This(), handle: image.Handle) void {
             const core = &window.core;
             core.scene.images.remove(core.gpa, handle);
@@ -2549,16 +2363,10 @@ pub fn Window(comptime Backend: type) type {
             core.scene.images.collect(&window.text.atlas);
         }
 
-        /// Sets how many bytes of decoded pictures the window keeps of
-        /// those that bodies hand over with `image.Source.keyed`, which is
-        /// `image.Store.default_budget` until this is called. A picture
-        /// that a view draws stays whatever its size, and one that no view
-        /// draws stays while the keyed pictures fit, the one drawn last
-        /// longest, so that a picture scrolled out and back soon shows at
-        /// once. A budget of 0 keeps only the pictures that views draw.
-        /// Lets go of what no longer fits now, or, while the window waits
-        /// for a frame, in that frame, once the views that wait for a
-        /// picture that arrived have run.
+        /// Sets how many bytes of decoded pictures the window keeps of those
+        /// handed over with `image.Source.keyed`, `image.Store.default_budget`
+        /// until then. A picture that a view draws stays whatever its size,
+        /// and the rest stay while they fit, the one drawn last longest.
         pub fn setImageBudget(window: *@This(), bytes: usize) Allocator.Error!void {
             const core = &window.core;
             core.scene.images.setBudget(bytes);
@@ -2579,10 +2387,8 @@ pub fn Window(comptime Backend: type) type {
             if (window.core.pointer.held != null or window.core.autoscrolling.last != null) try autoscroll.step(&window.core);
         }
 
-        /// Runs the views that asked to run at the next frame, and moves
-        /// the plane of each transition under way to where it is on the
-        /// clock `runTimers` reads, and the custom properties a sheet's
-        /// transition moves, which runs no body. An app calls this when the
+        /// Runs the views that asked to run at the next frame and moves each
+        /// transition under way, with no body run. An app calls this when the
         /// platform takes a frame, before `frame`.
         pub fn runFrameTimers(window: *@This()) !void {
             try timer.runFrame(&window.core);
@@ -2604,11 +2410,9 @@ pub fn Window(comptime Backend: type) type {
             }
         }
 
-        /// When the first timer that has a time comes due, the waiting
-        /// keystrokes of a chord go on, a scrollbar starts to fade, the
-        /// focused field's caret next shows or hides, or an animated
-        /// picture that shows moves on to its next frame, on the clock
-        /// `runTimers` reads. An app sleeps no longer than this.
+        /// When the first timer comes due: a chord's waiting keystrokes, a
+        /// scrollbar's fade, the caret's blink or an animated picture's next
+        /// frame. An app sleeps no longer than this.
         pub fn nextDeadline(window: *const @This()) ?Io.Timestamp {
             const due = earlier(timer.nextDeadline(&window.core), window.core.keyboard.nextDeadline());
             const marks = earlier(earlier(due, scrollbar.nextFade(&window.core)), field.nextBlink(&window.core));
@@ -2645,11 +2449,9 @@ pub fn Window(comptime Backend: type) type {
             return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations) or moves_customs or scrollbar.isFading(&window.core) or autoscroll.isPending(&window.core) or scroll.isMoving(&window.core);
         }
 
-        /// Whether the next `frame` may have anything to draw, or anything
-        /// to tell a tool that reads the window or to hear from it. An app
-        /// asks the platform for a frame only while this holds. A view that
-        /// an event pass ran may declare what it declared before, and then
-        /// the frame draws nothing, which `undrawn_frames` counts.
+        /// Whether the next `frame` may have anything to draw, or anything to
+        /// tell a tool that reads the window. An app asks the platform for a
+        /// frame only while this holds.
         pub fn needsFrame(window: *const @This()) bool {
             if (speaks and window.providerWaits()) return true;
             if (has_hud) if (window.hud) |overlay| if (overlay.is_dirty) return true;
@@ -2665,10 +2467,9 @@ pub fn Window(comptime Backend: type) type {
             return window.frameWith({});
         }
 
-        /// The frame `frame` draws, measured by `overlay` and with its
-        /// panel over it, or with neither when `overlay` is `{}`, which
-        /// compiles both out. Inline, so that a frame with no overlay is
-        /// the frame it was before the overlay.
+        /// The frame `frame` draws, measured by `overlay` and with its panel
+        /// over it, or with neither when `overlay` is `{}`. Inline, so that a
+        /// frame with no overlay pays nothing for it.
         inline fn frameWith(window: *@This(), overlay: anytype) !void {
             const zone = trace.Zone.begin(.{ .src = @src(), .name = "frame" });
             defer zone.end();
@@ -2702,10 +2503,9 @@ pub fn Window(comptime Backend: type) type {
             if (comptime countsUploads(Backend.Renderer)) trace.plot("frame.records_uploaded", window.records_uploaded);
             trace.plotFields("frame", core.stats);
             trace.plot("frame.draw_items", core.scene.items.items.len);
-            // While the window has pop-ups, their renderers take them after,
-            // and a backend that opens none tests nothing for them. A
-            // backend with no platform, as the reference harness's has only
-            // a renderer and a text stack, opens none.
+            // While the window has pop-ups their renderers take them after,
+            // and a backend with no platform, as the reference harness's, opens
+            // none.
             if (!(comptime @hasDecl(Backend, "Platform") and backend.hasPopups(Backend.Platform)) or !core.overlays.keeps_uploads) {
                 core.scene.uploads.clearRetainingCapacity();
                 core.scene.upload_bytes.clearRetainingCapacity();
@@ -2901,7 +2701,6 @@ test "a view its parent stopped mounting is destroyed, with the views under it" 
     try testing.expectEqual(1, log.dropped['d']);
     try testing.expectEqual(0, log.dropped['k']);
 
-    // The view that comes back is a new one: its state starts over.
     show = true;
     core.invalidate(root);
     try core.render();
@@ -2971,8 +2770,6 @@ test "a view that takes the row of a destroyed view of its type reuses its memor
     var core: Self = try .init(failing.allocator(), testing.io, Shelf, .{ .names = &names }, .{});
     defer core.deinit();
     try core.render();
-    // The new views come while the old ones still stand, so these allocate,
-    // and the old ones leave their memory in their rows.
     names = "cd";
     core.invalidate(root);
     try core.render();
@@ -3007,8 +2804,6 @@ test "a render that runs out of memory fails the frame, and the next one starts 
     var core: Self = try .init(failing.allocator(), testing.io, Probe, .{ .log = &log, .name = 'r', .children = "abc" }, .{});
     defer core.deinit();
 
-    // Fail at each allocation of the first render in turn. Every failure
-    // must leave a window that renders fully once memory is back.
     var fail_at: usize = 0;
     while (true) : (fail_at += 1) {
         failing.fail_index = failing.alloc_index + fail_at;
@@ -3131,8 +2926,6 @@ test "a frame runs, lays out and paints only the views whose props changed" {
     try testing.expect(before[1] != segments[2].generation);
     try testing.expectEqual(before[2], segments[3].generation);
 
-    // The second row grew by a pixel, so the third moved down by one without
-    // being painted again.
     const records = try window.renderer.records(gpa);
     defer gpa.free(records);
     try testing.expectEqual(9, records.len);
@@ -3152,12 +2945,8 @@ test "a warm frame allocates nothing" {
     defer window.deinit();
     const cold = failing;
     try window.frame();
-    // The first frame has everything to allocate, which shows that the
-    // counts below would see an allocation.
     try testing.expect(failing.allocations > cold.allocations);
 
-    // One row changes, then every row, then nothing: each is a frame that
-    // declares no more than a frame before it did.
     for ([_][3]u32{ .{ 0, 1, 0 }, .{ 1, 2, 1 }, .{ 1, 2, 1 } }) |next| {
         revisions = next;
         const before = failing;
@@ -3199,8 +2988,6 @@ test "a warm frame in the middle of a transition allocates nothing" {
     defer window.deinit();
     try window.frame();
     var now: Io.Timestamp = .zero;
-    // Over and back once to warm up, which meets every shape that a turn
-    // meets, and then over once more.
     for (0..3) |turn| {
         flipped = !flipped;
         window.invalidate();
@@ -3210,7 +2997,6 @@ test "a warm frame in the middle of a transition allocates nothing" {
             try window.runFrameTimers();
             try window.frame();
             if (turn == 2 and step != 0) {
-                // The second it takes ends at the tenth step.
                 try testing.expectEqual(step < 10, window.hasFrameTimers());
                 try testing.expectEqual(before.allocations, failing.allocations);
                 try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
@@ -3232,7 +3018,6 @@ test "a frame that runs out of memory fails, and the next one draws the whole sc
     const expected = try whole.renderer.records(gpa);
     defer gpa.free(expected);
 
-    // Fail the first frame at each of its allocations in turn.
     var fail_index: usize = 0;
     while (true) : (fail_index += 1) {
         var failing: testing.FailingAllocator = .init(gpa, .{ .fail_index = fail_index });
@@ -3309,7 +3094,6 @@ test "a view whose first element fills takes the height its slot ends up with" {
     try testing.expectEqual(Rect{ .x = 4, .y = 14, .w = 92, .h = 52 }, records[2].rect);
     try testing.expectEqual(Rect{ .x = 0, .y = 70, .w = 100, .h = 10 }, records[3].rect);
 
-    // A second frame finds the view laid out in that height already.
     window.invalidate();
     try window.frame();
     try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .elements_laid_out = 4, .segments_painted = 1, .placements = 2 }, window.core.stats);
@@ -3350,10 +3134,6 @@ test "a view whose root shrinks by flexbox is held to the height its slot ends u
     var window: TestWindow = try .init(gpa, testing.io, Held, .{}, .{ .size = .{ .w = 100, .h = 200 } });
     defer window.deinit();
     try window.frame();
-    // The slot takes the 160 between the parent's two bars. The view's root
-    // asks for its rows, 600, and the foot, and shrinks to the slot, as the
-    // one item of a column 160 high, and the list gives up what the foot
-    // needs (css-flexbox-1 section 9.7).
     const records = try window.renderer.records(gpa);
     defer gpa.free(records);
     try testing.expectEqualSlices(Rect, &.{
@@ -3396,9 +3176,6 @@ test "a slot whose display is contents makes no box, and the first element of it
     var window: TestWindow = try .init(gpa, testing.io, Contents, .{}, .{ .size = .{ .w = 200, .h = 100 } });
     defer window.deinit();
     try window.frame();
-    // The slot paints nothing of its own, and its padding takes no room.
-    // The view's element is an item of the pane: it fills its width less
-    // its margins, and grows down the 80 the bar leaves, less its margins.
     const records = try window.renderer.records(gpa);
     defer gpa.free(records);
     try testing.expectEqualSlices(Record, &.{
@@ -3408,7 +3185,6 @@ test "a slot whose display is contents makes no box, and the first element of it
         .quad(.{ .rect = .{ .x = 45, .y = 25, .w = 30, .h = 10 }, .background = .rgb(0xd) }),
     }, records);
 
-    // A wider window lays the view out again in its new place.
     try window.dispatch(.{ .resize = .{ .size = .{ .w = 300, .h = 120 }, .scale = 1 } });
     try window.frame();
     const wider = try window.renderer.records(gpa);
@@ -3445,8 +3221,6 @@ test "a slot whose display is contents and whose view grows gives its parent the
     var window: TestWindow = try .init(gpa, testing.io, WideContents, .{}, .{ .size = .{ .w = 200, .h = 100 } });
     defer window.deinit();
     try window.frame();
-    // The pane is never narrower than its content, which is the view's
-    // element: 200 and its margins, past the 160 the row leaves it.
     const records = try window.renderer.records(gpa);
     defer gpa.free(records);
     try testing.expectEqual(Rect{ .x = 45, .y = 5, .w = 200, .h = 90 }, records[1].rect);
@@ -3512,12 +3286,9 @@ test "a face inside @supports or @media is offered only while every condition ar
     try testing.expect(try tellFonts(&system, gpa, &core));
     try testing.expect(system.has_gated_faces);
     try testing.expectEqual(OfferedFaces.of("ABE"), system.offered);
-    // The same window again learns nothing.
     try testing.expect(!try tellFonts(&system, gpa, &core));
     try testing.expect(system.has_gated_faces);
 
-    // A narrower window takes back the face of the width query, and a
-    // dark scheme gives the face of its query, whose @supports holds.
     core.setViewport(.{ .w = 500, .h = 600 }, 1);
     try testing.expect(try tellFonts(&system, gpa, &core));
     try testing.expectEqual(OfferedFaces.of("AB"), system.offered);
@@ -3540,7 +3311,6 @@ test "a window follows the faces inside @media only for a sheet that has one" {
         \\@media (min-width: 600px) { @font-face { font-family: Enough; src: url("a.ttf") } }
     , null);
     try testing.expect(window.text.has_gated_faces);
-    // A resize of a window with such a face runs no body.
     try window.frame();
     window.core.stats = .{};
     try window.dispatch(.{ .resize = .{ .size = .{ .w = 700, .h = 80 }, .scale = 1 } });
@@ -3561,7 +3331,6 @@ test "a resize lays out what takes its size from the window, and the renderer he
     try testing.expectEqual([2]u32{ 200, 100 }, window.renderer.size);
     try window.frame();
     try testing.expectEqual(2, window.renderer.draws);
-    // No body ran: the size of the window is not an input of any view.
     try testing.expectEqual(0, window.core.stats.views_rendered);
     try testing.expectEqual(2, window.core.stats.segments_painted);
     {
@@ -3573,7 +3342,6 @@ test "a resize lays out what takes its size from the window, and the renderer he
         try testing.expectEqual(Rect{ .x = 0, .y = 90, .w = 200, .h = 10 }, records[3].rect);
     }
 
-    // The same size again is no work at all.
     try window.dispatch(.{ .resize = .{ .size = .{ .w = 200, .h = 100 }, .scale = 1 } });
     try window.frame();
     try testing.expectEqual(2, window.renderer.draws);
@@ -3585,8 +3353,6 @@ test "a new scale lays out every view again, because rectangles snap to device p
     defer window.deinit();
     try window.frame();
 
-    // The slot's content is 93 wide: a whole number at scale 1, and half a
-    // device pixel short of one at scale 1.5.
     try window.dispatch(.{ .resize = .{ .size = .{ .w = 101, .h = 80 }, .scale = 1.5 } });
     try testing.expectEqual([2]u32{ 152, 120 }, window.renderer.size);
     try window.frame();
@@ -3626,8 +3392,6 @@ test "a view whose slot fits it is sized by its content" {
     var window: TestWindow = try .init(gpa, testing.io, Fitted, .{}, .{});
     defer window.deinit();
     try window.frame();
-    // Each badge is asked for its content and then for its height, and
-    // answers the second from the layout the first left.
     try testing.expectEqual(3, window.core.stats.layouts);
 
     const records = try window.renderer.records(gpa);
@@ -3643,8 +3407,6 @@ test "a view below the window's edge is not placed" {
     var window: TestWindow = try .init(testing.allocator, testing.io, Table, .{ .data = &data }, .{ .size = .{ .w = 100, .h = 60 } });
     defer window.deinit();
     try window.frame();
-    // Rows are 14 tall and 2 apart from y = 8: the fourth starts at 56 and
-    // the fifth at 72, past the edge at 60.
     try testing.expectEqual(4, window.core.stats.placements);
     try testing.expectEqual(8, window.renderer.count());
 }
@@ -3697,7 +3459,6 @@ test "a new window damages every pixel" {
         try expectDamage(&.{.{ .w = size[0], .h = size[1] }}, counter);
         try testing.expectEqual(@as(u32, @round(201 * scale)), size[1]);
     }
-    // The background shows where no view draws, and it is new too.
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
     var colors: [4]u8 = @splat(1);
@@ -3721,7 +3482,6 @@ test "the pointer on the counter's button damages the button and nothing else" {
         try testing.expectEqual(FrameStats{ .records_patched = 1 }, counter.lastFrame().stats);
         try expectDamage(&.{expected}, counter);
 
-        // A move that stays on the button changes nothing and draws nothing.
         const draws = counter.window.renderer.draws;
         try counter.act(&.{.{ .pointer_move = .{ .x = button.rect.x + 2, .y = button.rect.y + 2 } }});
         try testing.expectEqual(draws, counter.window.renderer.draws);
@@ -3771,9 +3531,6 @@ test "focus that comes to an element whose record a plane holds damages the elem
     try driver.key("tab");
     try testing.expect(try driver.isFocused(.{ .id = .named("flat") }));
     driver.window.core.scene.damage.clear();
-    // The second box's look goes back to rest, the one record that looks
-    // rewrite, and the first box, which now has the focus, shows no look
-    // and keeps no record in the view's segment.
     try driver.key("shift+tab");
     try testing.expect(try driver.isFocused(.{ .id = .named("held") }));
     try testing.expectEqual(FrameStats{ .records_patched = 1 }, driver.lastFrame().stats);
@@ -3818,8 +3575,6 @@ test "a scroll damages the container and nothing else" {
         scroller.window.core.scene.damage.clear();
         const clip: PixelRect = .of(.{ .x = 2, .y = 22, .w = 96, .h = 96 }, scale, scroller.window.core.scene.pixelSize());
 
-        // The pointer stands on the list while it scrolls, so the row under
-        // it changes as well, and that row is inside the list.
         try scroller.scroll(.{ .id = .named("list") }, .{ .y = 25 });
         try testing.expectEqual(0, scroller.lastFrame().stats.views_rendered);
         try expectDamage(&.{clip}, scroller);
@@ -3886,10 +3641,7 @@ test "a view whose props change damages what it covers and nothing else" {
         colors[2] = 9;
         window.invalidate();
         try window.frame();
-        // The root ran and painted again as well, and drew what it drew
-        // before, so it damages nothing.
         try testing.expectEqual(2, window.core.stats.segments_painted);
-        // The third cell starts at 4 + 2 * (20 + 2).
         const cell: PixelRect = .of(.{ .x = 48, .y = 4, .w = 20, .h = 10 }, scale, window.core.scene.pixelSize());
         try testing.expectEqualSlices(PixelRect, &.{cell}, window.core.scene.damage.rects());
     }
@@ -3923,8 +3675,6 @@ test "a view that goes damages what it showed" {
     shows = false;
     window.invalidate();
     try window.frame();
-    // The page repaints and covers the square at the left; the item's
-    // segment is gone and damages the strip it drew in.
     const damage = window.core.scene.damage.rects();
     var covered: PixelRect = .{};
     for (damage) |rect| covered = if (covered.isEmpty()) rect else covered.join(rect);
@@ -3953,7 +3703,6 @@ test "an opacity that changes around a view damages the view" {
     opacity = 0.5;
     window.invalidate();
     try window.frame();
-    // The cell's own records stand. What its placement fades them by moved.
     try testing.expectEqualSlices(PixelRect, &.{.{ .x = 10, .y = 10, .w = 20, .h = 10 }}, window.core.scene.damage.rects());
 }
 
@@ -3981,8 +3730,6 @@ test "the pointer on a button with a shadow damages all the shadow covers" {
     const raised = try harness.openWindow(Raised, .{}, .{ .has_damage = true, .size = .{ .w = 100, .h = 80 } });
     raised.window.core.scene.damage.clear();
     try raised.hover(.{ .id = .named("raised") });
-    // The shadow is the button moved down by 4, and its blur of 8 reaches
-    // 12 past that on every side.
     try expectDamage(&.{.{ .x = 8, .y = 12, .w = 54, .h = 44 }}, raised);
 }
 
@@ -4005,7 +3752,6 @@ test "a view inside a scroll container damages what it covers and nothing else" 
     colors[1] = 9;
     window.invalidate();
     try window.frame();
-    // The second cell is 2 under the first, which is 10 high from 4.
     try testing.expectEqualSlices(PixelRect, &.{.{ .x = 4, .y = 16, .w = 20, .h = 10 }}, window.core.scene.damage.rects());
 }
 
@@ -4018,9 +3764,6 @@ test "an atlas that fills and starts over paints again a view that shows only ic
     try testing.expectEqual(0, window.text.atlas.generation);
     try testing.expectEqual(4, window.text.stack.rasterize_icon_calls);
 
-    // A fifth icon finds no room, so the atlas starts over. The first view
-    // did not change, and its record points at a page that was cleared, so
-    // its segment is painted again and its icon rasterized again.
     const segments = window.core.scene.segments.items;
     const first_segment = window.core.views.items(.segment)[1];
     const generation = segments[first_segment].generation;
@@ -4091,8 +3834,6 @@ test "texts in a row stand on their first baselines, and a box on its first text
             count += 1;
         }
         try testing.expectEqual(3, count);
-        // The large text's first row is 24 above its baseline, the most of
-        // the three, with the padded box's 10 and 12.
         try testing.expectEqual(24, baselines[1]);
         try testing.expectEqual(baselines[1], baselines[0]);
         try testing.expectEqual(baselines[1], baselines[2]);
@@ -4138,9 +3879,6 @@ test "a slot in a row stands on the first baseline of its view's content, and on
     try window.frame();
     const nodes = window.core.tapeOf(0).nodes.slice();
     const rects = nodes.items(.rect);
-    // The view's text has its baseline 10 + 12 below the slot's top, and
-    // the empty view its bottom edge 30 below it, which the row's text
-    // and the padded slot meet.
     try testing.expectEqual(18, rects[1].y);
     try testing.expectEqual(8, rects[2].y);
     try testing.expectEqual(0, rects[3].y);
@@ -4169,8 +3907,6 @@ test "a text in a grid area cuts its rows at the area's width before its edges m
     defer window.deinit();
     try window.frame();
     const nodes = window.core.tapeOf(0).nodes.slice();
-    // Each area is 32.67 wide, which holds "aa bb" as CSS cuts it, though
-    // the middle one snaps to 32 pixels: every text has two rows.
     const rects = nodes.items(.rect);
     for (rects[1..4]) |rect| try testing.expectEqual(26, rect.h);
 }
@@ -4221,7 +3957,6 @@ test "a view whose root takes a percent of its slot's width lays out again when 
         try window.frame();
         const records = try window.renderer.records(gpa);
         defer gpa.free(records);
-        // Half of the slot's 300 is 150.
         const expected: Rect = switch (kind) {
             .minimum, .maximum => .{ .x = 0, .y = 0, .w = 150, .h = 10 },
             .margin => .{ .x = 150, .y = 0, .w = 20, .h = 10 },
@@ -4248,7 +3983,6 @@ test "a scroll that a frame paints the scrolled view in damages the container to
     defer window.deinit();
     try window.frame();
     window.core.scene.damage.clear();
-    // The body runs in the frame of the scroll and paints the same page.
     try window.dispatch(.{ .scroll = .{ .position = .{ .x = 25, .y = 30 }, .delta = .{ .y = 15 } } });
     window.invalidate();
     try window.frame();

@@ -1,11 +1,7 @@
-//! Tests of the background color of an element with layers, from a window
-//! on the software renderer: the color takes the clip of the bottom layer,
-//! a layer of `none` among them, as css-backgrounds-3 §background-color
-//! says, and a look over such an element paints it in the boxes its first
-//! paint used.
-//!
-//! Modelled on `gradients_test.zig`, which declares one element and reads
-//! the pixels the renderer drew.
+//! Tests of the background color of an element with layers, read from the
+//! software renderer: the color takes the clip of the bottom layer, a `none`
+//! layer included (css-backgrounds-3 §background-color), and a look over such
+//! an element paints it in the boxes its first paint used.
 
 const std = @import("std");
 const testing = std.testing;
@@ -113,7 +109,6 @@ test "a color with no image takes the clip of its bottom layer of none" {
         errdefer std.debug.print("box {d}\n", .{i});
         var drawn = try draw(box, veils);
         defer drawn.deinit();
-        // The border shows the page under it, and the padding box the color.
         try drawn.expect(50, 15, border_over_page, 3);
         try drawn.expect(15, 50, border_over_page, 3);
         try drawn.expect(50, 25, violet, 0);
@@ -122,12 +117,10 @@ test "a color with no image takes the clip of its bottom layer of none" {
 
     var content = try draw(&veiled(&.{ "card", "content" }), veils);
     defer content.deinit();
-    // The padding shows the page too, and the content box the color.
     try content.expect(50, 15, border_over_page, 3);
     try content.expect(50, 25, white, 0);
     try content.expect(50, 35, violet, 0);
 
-    // With no clip, the color goes under the border.
     var plain = try draw(&veiled(&.{"card"}), veils);
     defer plain.deinit();
     try plain.expect(50, 15, border_over_violet, 3);
@@ -154,8 +147,8 @@ test "a look over an element with layers, a border and round corners paints what
     const rest: style.Look = .{ .background = violet, .border_color = .rgb(0x1e293b) };
     const hovers = [_]style.Look{
         .{ .background = .rgb(0xf97316), .border_color = .rgb(0xdc2626) },
-        // A border that shows what is under it moves the color no longer
-        // in by a device pixel, as `bleedInset` says.
+        // A border that shows what is under it moves the color no longer in by a
+        // device pixel.
         .{ .background = .rgb(0xf97316), .border_color = see_through },
     };
     for (hovers) |hover| {

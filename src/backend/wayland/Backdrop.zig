@@ -1,23 +1,8 @@
-//! What a window asks of the compositor behind its page: that no part of
-//! it is opaque, and that what lies behind it is blurred.
-//!
-//! The blur goes through `ext_background_effect_v1` where the compositor
-//! offers it with the capability `blur`, else through KDE's
-//! `org_kde_kwin_blur`, else nowhere, and the window keeps the page's tint
-//! over what lies behind it. Both take a
-//! region, which is the window's rectangle with its corners rounded as far
-//! as a region allows (`Region.zig`) while the window floats, and square
-//! while it is maximized, fullscreen or tiled.
-//!
-//! A see-through window's opaque region is empty, which is what every
-//! window of zui's has told the compositor, so that a solid window keeps
-//! what it had and costs what it did: a solid window sends nothing here.
-//!
-//! What it sends is double-buffered state of the surface, which the next
-//! commit applies: the renderer's present of the next frame, or the commit
-//! of `Window.requestFrame`. It sends again only what a configure changed,
-//! as `Window.resized` tells the compositor of a new size only when there
-//! is one.
+//! What a window asks of the compositor behind its page: that no part is
+//! opaque, and that what lies behind it is blurred, through
+//! `ext_background_effect_v1` where it offers `blur`, else KDE's
+//! `org_kde_kwin_blur`. The region has rounded corners while the window
+//! floats. A configure sends again only what it changed.
 
 const Backdrop = @This();
 
@@ -192,7 +177,6 @@ test "a window that asks for blur gets it through ext-background-effect, with it
     while (lines.next()) |line| sets += @intFromBool(std.mem.startsWith(u8, line, "ext_background_effect_surface_v1.set_blur_region"));
     try testing.expectEqual(1, sets);
 
-    // Without the blur, the object goes, and its region with it.
     try window.setBackdrop(.see_through, 14);
     const plain = try display_test.expectEvent(&session.platform, window, .state);
     try testing.expect(!plain.blurred);

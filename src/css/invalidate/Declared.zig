@@ -1,22 +1,8 @@
-//! What the elements of one view declared for selectors the last time its
-//! body ran, kept by key, so that the next run finds what it changed: a
-//! class, an attribute, a tag or a declared state that an element gained
-//! or lost, and the elements whose place among their siblings changed.
-//!
-//! Each such change is a feature of `Sets` on an element of the view. The
-//! view itself is matched again whole, since its body ran, but the views
-//! it mounts whose bodies did not run keep their rules, and a change of an
-//! ancestor reaches them only through the sets.
-//!
-//! An element that is new, or whose parent's children are no longer the
-//! same in the same order, changed every feature it has, `universal`
-//! among them, since where it stands is what positions and sibling
-//! combinators read, and so did that parent, whose `:empty` and `:has()`
-//! may read it.
-//!
-//! Modelled on `Matched`, whose lists keep their capacity between frames:
-//! the records of a view are runs of lists, as std/zig/Ast.zig keeps
-//! `extra_data`, and a steady frame allocates nothing here.
+//! What the elements of one view declared for selectors at its last run, kept
+//! by key, so that the next run finds what changed: a class, an attribute, a
+//! tag or a state an element gained or lost, and the elements whose place
+//! among their siblings changed. Each change is a feature of `Sets`. The
+//! lists keep their capacity, so that a steady frame allocates nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -35,9 +21,8 @@ attributes: std.ArrayList(Attribute) = .empty,
 hashes: std.ArrayList(u64) = .empty,
 /// Whether the lists hold a run of the view's body.
 is_kept: bool = false,
-/// The view's `renders` and key when its run was kept, which tell a tape
-/// that is still the one kept, as `Matched.View.stamp` does. It holds
-/// while `is_kept` does.
+/// The view's `renders` and key when its run was kept, which tell whether a
+/// tape is still the one kept. Valid while `is_kept` holds.
 stamp: Stamp = undefined,
 
 pub const Stamp = struct { renders: u32, key: Tape.Key };

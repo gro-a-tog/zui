@@ -1,10 +1,7 @@
 //! A text declared in Zig with no `wrap` wraps, as `white-space: normal`
 //! does, and takes `min(max-content, max(min-content, room))` of
-//! css-sizing-3 §5.1 wherever it stands: in a plain column, in the room a
-//! box leaves it in a plain row and in a flexbox row, and in a grid cell.
-//! Beside each, a text whose `wrap` is `.none` stays on one row, and so
-//! does one under a sheet's `white-space: nowrap` on an ancestor, since it
-//! inherits.
+//! css-sizing-3 §5.1 wherever it stands. `.none` and an inherited `nowrap`
+//! keep it on one row.
 
 const zui = @import("zui");
 const grid = zui.grid;

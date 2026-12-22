@@ -1,8 +1,6 @@
-//! Boxes that fit a word. In Inter at 14 pixels "Manage" is 53.39 pixels
-//! wide and "Dismiss" 51.32, so each box's right edge lands near the middle
-//! of a pixel. A text keeps the fraction of its width, as CSS keeps it, and
-//! each edge snaps to the nearest pixel, so the boxes are 83.39 and 81.32
-//! wide before their right edges snap to 83 and 81.
+//! Boxes that fit a word. A text keeps the fraction of its width, as CSS
+//! keeps it, and each edge snaps to the nearest pixel: "Manage" in Inter at
+//! 14 pixels is 53.39 wide, so its box of 83.39 snaps to 83.
 
 const zui = @import("zui");
 

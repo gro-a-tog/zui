@@ -1,70 +1,8 @@
-//! The pictures one window holds, which its views name by handle.
-//!
-//! An app hands the store a decoded picture and gets a `Handle` back, or
-//! asks it to load and decode a file, which runs off the frame. A body names
-//! a picture with `Ui.image`, which shows it once it is ready.
-//!
-//! The store keeps each picture's pixels for as long as the app keeps it,
-//! since the atlas may need them again: the window uploads a picture's
-//! texels to the `rgba8` atlas the first time a frame draws it, and only
-//! then. When the atlas has no room for a picture, `upload` says so in
-//! `wants.is_starved`, and the window sweeps: it names each picture that some
-//! view's tape draws, the store gives back the room of every other, and the
-//! window paints the view again. The sweep reads the tapes only when a
-//! picture comes or goes, so a frame that draws no new picture costs no
-//! more for it.
-//!
-//! A picture larger than an atlas page is cut into tiles of `tile_size`, each
-//! a cell of its own and a record of its own.
-//!
-//! A picture drawn smaller than half its size samples a mipmap: a level of
-//! it half as large on each side as the one before, each texel the mean of
-//! the four under it with their alpha multiplied in, which the store makes
-//! the first time a draw needs it and keeps with the picture. A draw takes
-//! the finest level that is no smaller than what it draws, so that thin
-//! lines stay as a share of each pixel, and a level too large for the atlas
-//! gives way to the next coarser one, so that a picture larger than the
-//! atlas draws, as finely as the atlas holds.
-//!
-//! A sheet names a picture with `url()`, and `named` loads it by that name
-//! the first time: the bytes of a `data:` URL, decoded off the frame, or a
-//! file at that path in `dir`, read off the frame. The store keeps a named
-//! picture for as long as it lives.
-//!
-//! A body hands a picture over under a key of its own with `decodeKeyed`,
-//! from bytes that are good for the call alone, which the store copies and
-//! decodes off the frame. A keyed picture that a tape draws stays. Those
-//! that no tape draws stay while the keyed pictures take no more than
-//! `budget`: once a decode ends past it, `wants.is_over_budget` asks the
-//! window to sweep, and `forgetUnnamed` lets go of the keyed pictures that
-//! no tape named, the one drawn longest ago first, until they fit. A body
-//! that names the key again hands its bytes again, as a browser decodes an
-//! image again once its cache of decoded images let it go.
-//!
-//! An animated picture plays with no call and no body. Its frames stay
-//! decoded in the store, and its texels in the atlas are those of the frame
-//! it shows. A paint that draws it tells the store which segment drew it,
-//! and from then on `step`, which the window calls when the platform takes
-//! a frame, moves it on once the frame it shows has shown for its time: the
-//! next frame's texels go over the last one's in the atlas, as an upload,
-//! and the parts of the window that show the picture are damaged. No record
-//! changes, so nothing is laid out, painted or composed for it. A picture
-//! moves on only where a record that draws it shows, so one outside every
-//! clip, in an element that is not drawn, or in a window whose platform
-//! takes no frame stays on the frame it reached and goes on from it.
-//! `nextDue` is when the first of them is due, which the window's loop
-//! sleeps no longer than. The times and the play count are WebKitGTK's
-//! (`ImageFrameAnimator.cpp` in its `Source/WebCore/platform/graphics/`):
-//! a picture that is late by more than its frame's time goes on from now,
-//! and one that has played as often as its file says stays on its last
-//! frame.
-//!
-//! Loads run as tasks of an `Io.Group` and hand their pictures back through
-//! an `Io.Queue`, as `connectMany` in std/Io/net/HostName.zig hands back its
-//! connections. A task then posts `token` to the window's wake queue, and the
-//! window calls `receive`, which tells it the views that named each picture
-//! while it loaded. The container follows std/hash_map.zig: `empty`, and the
-//! allocator on each call that needs one.
+//! The pictures one window holds, named by handle, key, file bytes or `url()`.
+//! Loads and decodes run off the frame and post `token` to the window's wake
+//! queue. When the atlas has no room, the store evicts each picture no tape
+//! draws, and keeps keyed ones while they fit in `budget`, the least recently
+//! used going first. Animation timing follows WebKit's `ImageFrameAnimator.cpp`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -135,9 +73,8 @@ arrivals_buffer: [arrivals_len]Arrival = undefined,
 
 pub const empty: Store = .{};
 
-/// What the store asks of the window's next paint, each bit for one need,
-/// so that a window that needs neither pays one test for both, as
-/// `Window.AfterPaint` does.
+/// What the store asks of the window's next paint, one bit per need, so that
+/// a window that needs none pays one test.
 pub const Wants = bitpack struct(u8) {
     /// `upload` found no room for a picture since the window last swept.
     is_starved: bool = false,
@@ -175,10 +112,8 @@ const Unnamed = struct {
 /// an atlas page holds.
 pub const tile_size = Atlas.max_glyph_size;
 
-/// What a load posts to the window's wake queue when it hands a picture
-/// back. The window calls `receive` for it. A view whose key happens to be
-/// this token is woken as well, which costs it one event pass and nothing
-/// more.
+/// What a load posts to the window's wake queue when it hands a picture back.
+/// The window then calls `receive`.
 pub const token: Wake.Token = @fromBackingInt(0x696d616765);
 
 /// How many loads can hand their pictures back before `receive` takes them.
@@ -377,16 +312,10 @@ pub fn add(store: *Store, gpa: Allocator, picture: image.Image) Allocator.Error!
     return .init(index, slot.generation);
 }
 
-/// Starts to read the file at `sub_path` in `dir` and decode it off the
-/// frame, and returns the handle of its picture, which is `loading` until
-/// `receive` takes it. Once it is, the store posts `token` to `wake`.
-///
-/// With no wake queue, nothing would tell the window that the load ended,
-/// so the file is read and decoded before this returns, and the picture is
-/// ready or failed.
-///
-/// `gpa` must be threadsafe, since the load allocates the pixels with it.
-/// The store keeps its address until every load ends.
+/// Starts to read and decode the file at `sub_path` in `dir` off the frame,
+/// and returns its handle, `loading` until `receive` takes it. With no wake
+/// queue the load ends before this returns. `gpa` must be thread-safe and
+/// outlive every load.
 pub fn load(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, dir: Io.Dir, sub_path: []const u8) Allocator.Error!Handle {
     const index = try store.reserve(gpa);
     const slot = &store.pictures.items[index];
@@ -404,10 +333,9 @@ pub fn load(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, dir: Io.Dir, su
     return handle;
 }
 
-/// The picture decoded from `bytes`, an image file that outlives the store,
-/// as one `@embedFile` returns does. The first call starts the decode, as
-/// `load` starts a load, and later calls return the same picture while the
-/// app does not remove it. Returns the picture's slot.
+/// Returns the slot of the picture decoded from `bytes`, which must outlive
+/// the store, as `@embedFile` bytes do. The first call starts the decode off
+/// the frame, and later calls return the same slot until the app removes it.
 pub fn decodeBytes(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, bytes: []const u8) Allocator.Error!u32 {
     const key: Bytes = .{ .ptr = @intFromPtr(bytes.ptr), .len = bytes.len };
     if (store.by_bytes.get(key)) |index| return index;
@@ -425,18 +353,10 @@ pub fn decodeBytes(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, bytes: [
     return index;
 }
 
-/// The slot of the picture a body hands over under `key`, as
-/// `image.Source.keyed` says, or null when the store holds no picture under
-/// `key` and `bytes` is null, which leaves the store as it was. While the
-/// store holds a picture under `key`, it is that picture's, the name counts
-/// as the picture's last, and `bytes` are not read. Otherwise the call
-/// starts to decode `bytes`: with a wake queue it copies them and decodes
-/// the copy off the frame, as `load` reads a file, and frees the copy once
-/// decoded; with none it decodes them before it returns. Either way the
-/// caller may free `bytes` once it returns.
-///
-/// The picture stays while a tape draws it, and after that while the keyed
-/// pictures take no more than `budget`, as the store's own comment says.
+/// Returns the slot of the picture under `key`, or null when there is none and
+/// `bytes` is null. A held key counts as just used, and `bytes` are not read.
+/// Otherwise starts to decode a copy of `bytes` off the frame, or with no wake
+/// queue decodes them before returning. The caller may free `bytes` after.
 pub fn decodeKeyed(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, key: image.Key, bytes: ?[]const u8) Allocator.Error!?u32 {
     if (store.by_key.getPtr(key)) |kept| {
         store.turn +%= 1;
@@ -501,12 +421,10 @@ pub fn heldBytes(picture: *const Picture) usize {
     return bytes;
 }
 
-/// The slot of the picture a sheet names with `url()`, as `url`: one whose
-/// bytes a `data:` URL holds, in base64 or as they are, decoded off the
-/// frame as `decodeBytes` decodes, or the file at the path `url` in `dir`, read off
-/// the frame as `load` reads one. The first call starts it, and later calls
-/// return the same slot. A `data:` URL whose bytes are not base64 fails as
-/// bytes that are no image do.
+/// Returns the slot of the picture a sheet names with `url()`: the bytes of a
+/// `data:` URL, plain or base64, or the file at path `url` in `dir`, decoded
+/// off the frame. Later calls return the same slot. Bad base64 fails as bytes
+/// that are no image do.
 pub fn named(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, url: []const u8) Allocator.Error!u32 {
     if (store.by_name.get(url)) |index| return index;
     try store.by_name.ensureUnusedCapacity(gpa, 1);
@@ -537,9 +455,9 @@ fn dataOf(url: []const u8) ?Data {
     return .{ .text = url[comma + 1 ..], .is_base64 = std.ascii.endsWithIgnoreCase(header, ";base64") };
 }
 
-/// Starts to decode the image file that `data` holds, as `decodeBytes`
-/// does, and returns its slot. The bytes of base64 are made here, on the
-/// frame, since the text is a small part of the picture's cost.
+/// Starts to decode the image file that `data` holds, as `decodeBytes` does,
+/// and returns its slot. Base64 is decoded on the frame, since it costs little
+/// beside the image decode.
 fn decodeData(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, data: Data) Allocator.Error!u32 {
     const index = try store.reserve(gpa);
     const slot = &store.pictures.items[index];
@@ -646,11 +564,9 @@ fn freePixels(gpa: Allocator, picture: *Picture) void {
     picture.is_borrowed = false;
 }
 
-/// The slot of the picture that shows the first frame of the picture in
-/// slot `index` still, which is `index` itself for a still picture. The
-/// first call for an animated one makes it: a picture of its own in the
-/// store and in the atlas, which borrows the first frame's pixels and goes
-/// when the animated one is removed.
+/// Returns the slot of a still picture of the first frame of slot `index`, or
+/// `index` itself for a still picture. The first call for an animated picture
+/// adds one that borrows the first frame and goes when the animated one does.
 pub fn stillOf(store: *Store, gpa: Allocator, index: u32) Allocator.Error!u32 {
     if (store.pictures.items[index].playback) |playback| {
         if (playback.still) |still| return still;
@@ -708,16 +624,11 @@ pub fn evictUnnamed(store: *Store, atlas: *Atlas) void {
     store.collect(atlas);
 }
 
-/// Ends a sweep: lets go of the keyed pictures that no tape named, the one
-/// drawn or named by a body longest ago first, while the keyed pictures
-/// take more than `budget`, and frees their slots with their room in
-/// `atlas` and the slots of the other removed pictures, as `collect` does.
-/// A keyed picture that is still decoding stays, since the view that named
-/// it waits for it. Allocates only when there are more keyed pictures than
-/// at any sweep before.
-///
-/// The window sweeps once the bodies of a frame ran, since a picture that
-/// arrived is drawn by no tape until the views that waited for it run.
+/// Ends a sweep: lets go of the keyed pictures that no tape named, least
+/// recently used first, until they fit in `budget`, then frees the removed
+/// slots as `collect` does. A keyed picture still decoding stays. Call it after
+/// the frame's bodies ran, so that a picture that just arrived was drawn.
+/// Allocates only when there are more keyed pictures than at any sweep before.
 pub fn forgetUnnamed(store: *Store, gpa: Allocator, atlas: *Atlas) Allocator.Error!void {
     store.wants.is_over_budget = false;
     store.turn +%= 1;
@@ -797,19 +708,11 @@ pub fn upload(store: *Store, gpa: Allocator, atlas: *Atlas, index: u32, target: 
     return try store.uploadLevel(gpa, atlas, index, 0, target) != null;
 }
 
-/// The level of the picture in slot `index`, which is ready, that a draw
-/// `width` by `height` device pixels large samples, with its texels in
-/// `atlas`, or null when the atlas has room for none of its levels. It is
-/// the finest level no smaller than the draw on either side, and a coarser
-/// one where that one has no room: one whose tiles are more than the
-/// atlas's pages cannot fit, and one that `upload` finds no room for sets
-/// `wants.is_starved`, so that the window makes room and paints again. Makes the
-/// levels it needs the first time, and allocates nothing once they are
-/// made.
-///
-/// `records` is the list the draw's records go to. When it is a segment's
-/// and the picture is animated, the picture plays from now on, as the
-/// store's own comment says, for as long as that segment draws it.
+/// Returns the mipmap level of slot `index` that a draw `width` by `height`
+/// device pixels samples, resident in `atlas`, or null when no level fits:
+/// the finest level no smaller than the draw, or a coarser one when it has no
+/// room, setting `wants.is_starved`. Allocates nothing once the levels exist.
+/// When `records` is a segment's, an animated picture plays while drawn there.
 pub fn uploadFor(store: *Store, gpa: Allocator, atlas: *Atlas, index: u32, width: f32, height: f32, target: *scene.Scene, records: *const std.ArrayList(scene.Record)) Allocator.Error!?Level {
     const picture = &store.pictures.items[index];
     assert(picture.state == .ready);
@@ -919,10 +822,8 @@ fn noteDrawn(store: *Store, gpa: Allocator, index: u32, playback: *Playback, tar
     playback.due = target.animations.now.addDuration(playback.frames[playback.frame].duration);
 }
 
-/// The index of the segment of `target` whose records `records` are, or
-/// null when they are some other list. A paint hands the picture's draw the
-/// list it appends to and not the segment's index, so the list's address
-/// says which segment it is a field of.
+/// The index of the segment of `target` whose records `records` are, or null.
+/// A paint passes the list and not its index, so its address names the segment.
 fn segmentOf(target: *const scene.Scene, records: *const std.ArrayList(scene.Record)) ?u32 {
     const segments = target.segments.items;
     const first = @intFromPtr(segments.ptr) + @offsetOf(scene.Segment, "records");
@@ -932,10 +833,9 @@ fn segmentOf(target: *const scene.Scene, records: *const std.ArrayList(scene.Rec
     return if (index < segments.len) @intCast(index) else null;
 }
 
-/// When the first animated picture that plays moves on to its next frame,
-/// on the window's clock, or null when none does after `now`. A picture
-/// whose time came by `now` waits for the platform to take a frame, which
-/// `step` moves it on at, and for nothing on the clock.
+/// When the first playing picture moves on, on the window's clock, or null
+/// when none does after `now`. A picture already due waits for the next frame
+/// the platform takes.
 pub fn nextDue(store: *const Store, now: Io.Timestamp) ?Io.Timestamp {
     var first: ?Io.Timestamp = null;
     for (store.playing.items) |index| {
@@ -953,21 +853,12 @@ pub fn hasMoved(store: *const Store, target: *const scene.Scene) bool {
     return store.is_moved and target.uploads.items.len != 0;
 }
 
-/// Moves each animated picture whose frame has shown for its time by `now`,
-/// on the window's clock, on to its next frame, where a record that draws
-/// it shows: writes the frame's texels over the last one's in `atlas`, as
-/// uploads of `target`, and adds to the damage the parts of the window
-/// that show the picture. The window calls this when the platform takes a
-/// frame, and only while `playing` lists a picture.
-///
-/// A picture that no segment draws any more leaves `playing`, and so does
-/// one that reached its last frame as often as its file says. One whose
-/// records show nowhere stays on its frame and is looked at again at the
-/// next frame. A window that works out no damage cannot tell where a
-/// record shows, so there a picture moves on while any record draws it.
-///
-/// Allocates nothing once the scene's upload lists have held a frame of
-/// each picture.
+/// Moves each animated picture whose frame has shown its time by `now` on to
+/// its next frame where a record draws it: writes the frame's texels over the
+/// last one's in `atlas` as uploads of `target`, and damages where it shows.
+/// A picture no segment draws, or that played as often as its file says,
+/// leaves `playing`. Without damage, a picture moves while any record draws it.
+/// Allocates nothing once the upload lists have held a frame of each picture.
 pub fn step(store: *Store, gpa: Allocator, atlas: *const Atlas, target: *scene.Scene, now: Io.Timestamp) Allocator.Error!void {
     if (target.uploads.items.len == 0) store.is_moved = false;
     var turn: usize = 0;
@@ -1161,8 +1052,8 @@ fn makeMip(gpa: Allocator, picture: *Picture, index: u8) Allocator.Error!*Mip {
         const tiles = try gpa.alloc(Atlas.ImageCell, @as(usize, columns) * rows);
         errdefer gpa.free(tiles);
         if (picture.playback) |playback| {
-            // The level of every frame, of which this makes the frame that
-            // shows, and `showFrame` each other one when it first shows.
+            // Makes this frame's level; `showFrame` makes each other one when it first
+            // shows.
             const level = try playback.addLevel(gpa, @as(usize, width) * height);
             const pixels = level.of(playback.frame);
             halve(from, from_width, from_height, pixels, width, height);
@@ -1177,10 +1068,9 @@ fn makeMip(gpa: Allocator, picture: *Picture, index: u8) Allocator.Error!*Mip {
     return &picture.mips.items[index - 1];
 }
 
-/// Writes into `to`, `width` by `height` texels, the level under `from`,
-/// `from_width` by `from_height`: each texel the mean of the up to four
-/// under it, with their alpha multiplied in, so that a clear texel lends a
-/// neighbor no color, and then taken out again.
+/// Writes into `to`, `width` by `height` texels, the next mipmap level of
+/// `from`: each texel the mean of the up to four under it, with alpha
+/// multiplied in, so that a clear texel lends a neighbor no color.
 fn halve(from: []const u8, from_width: u32, from_height: u32, to: []u8, width: u32, height: u32) void {
     for (0..height) |y| for (0..width) |x| {
         var sum: @Vector(4, u32) = @splat(0);

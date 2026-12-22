@@ -1,10 +1,8 @@
 //! The spacing and the case of text, as tests of what a user of zui sees:
 //! elements declared in a window on the testing backend, styled by a sheet
-//! read at run time, and where layout put their texts. A unitless
-//! `line-height` (CSS 2.2 §10.8.1), `letter-spacing` and `word-spacing`
-//! (css-text-3 §8), `text-indent` (§8.1), `tab-size` (§4.2) and
-//! `text-transform` (§2.1), and `font-family` (css-fonts-4 §2.1), which
-//! the cascade keeps with them.
+//! read at run time, and where layout put their texts, for `line-height`,
+//! `letter-spacing`, `word-spacing`, `text-indent`, `tab-size`,
+//! `text-transform` and `font-family`.
 
 const std = @import("std");
 const testing = std.testing;

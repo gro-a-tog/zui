@@ -1,21 +1,8 @@
-//! Tests of what the renderer holds on the GPU. An atlas holds only the
-//! pages and the rows that the uploads reached, and grows in the draw
-//! that reaches past it, keeping what it held. The layers of the effect
-//! groups exist only while the window draws a group, as large as its
-//! groups reach, and go after `Effects.release_after` draws without one.
-//! A frame that needs an image the GPU has no room for is held, the
-//! picture stays the last one drawn, and a try once the wait is over draws
-//! every frame held. The GPU's lack of room is injected through
-//! `Renderer.image_failures`, never caused by filling its memory, which the
-//! owner's desktop and games share. Each test names what it found, so
-//! that a failure says what was held.
-//!
-//! The first test writes what it measured, the sizes and the GPU time of
-//! the frames that grew an atlas, to `gpu-memory.txt` under the images
-//! directory, as `backdrop_test.zig` writes its report.
-//!
-//! Modelled on `test.zig`, whose stage draws a scene filled by hand, and
-//! on `backdrop_test.zig`, which draws a window's scene of glass.
+//! What the renderer holds on the GPU: an atlas holds only the pages and
+//! rows its uploads reached, and an effect group's layers exist only while
+//! the window draws a group. A frame the GPU has no room for is held and
+//! drawn by a later try. `Renderer.image_failures` injects the lack of room,
+//! since filling the GPU's memory would hit the desktop that shares it.
 
 const std = @import("std");
 const testing = std.testing;
@@ -220,8 +207,7 @@ test "an atlas holds nothing before its first upload and grows by what the uploa
 }
 
 test "a GPU with no room for an atlas holds the frames until a try after the wait draws them all" {
-    // The renderer warns of the GPU's lack of room, which is what the test
-    // asks for.
+    // The renderer warns of the lack of room that the test causes.
     testing.log_level = .err;
     defer testing.log_level = .warn;
     var stage: Stage = try .init(.{ 32, 16 });
@@ -300,8 +286,7 @@ test "a GPU with no room for an atlas holds the frames until a try after the wai
 }
 
 test "frames held upload to one place once, as an animated picture's do" {
-    // The renderer warns of the GPU's lack of room, which is what the test
-    // asks for.
+    // The renderer warns of the lack of room that the test causes.
     testing.log_level = .err;
     defer testing.log_level = .warn;
     var stage: Stage = try .init(.{ 16, 16 });
@@ -491,8 +476,7 @@ test "the layers go after release_after draws without a group, and come back for
 }
 
 test "a GPU with no room for a layer keeps the last picture, and a try draws what a new renderer draws" {
-    // The renderer warns of the GPU's lack of room, which is what the test
-    // asks for.
+    // The renderer warns of the lack of room that the test causes.
     testing.log_level = .err;
     defer testing.log_level = .warn;
     var state: Pane.State = .{ .look = .none };
@@ -537,8 +521,7 @@ test "a GPU with no room for a layer keeps the last picture, and a try draws wha
     }
 }
 
-/// The loop of a window, which waits for the renderer's wake, as the
-/// loop of `src/backend/native/fallback_test.zig` does.
+/// The loop of a window, which waits for the renderer's wake.
 const Loop = struct {
     wake: zui.input.Wake = .init(notify),
     is_woken: std.Io.Event = .unset,
@@ -550,8 +533,7 @@ const Loop = struct {
 };
 
 test "the renderer wakes the window's loop once the wait for a try is over" {
-    // The renderer warns of the GPU's lack of room, which is what the test
-    // asks for.
+    // The renderer warns of the lack of room that the test causes.
     testing.log_level = .err;
     defer testing.log_level = .warn;
     var state: Pane.State = .{ .look = .backdrop };

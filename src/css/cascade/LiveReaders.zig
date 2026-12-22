@@ -1,38 +1,8 @@
 //! The elements whose values read the live values of registered custom
-//! properties that their transitions move (css-properties-values-api-1
-//! §animation-behavior-of-custom-properties), each with the values that
-//! read them and where those values land in its view's tape, so that a
-//! frame that moves nothing else of such an element writes only what the
-//! moved values reach.
-//!
-//! The cascade restyles an element whose custom properties move whole at
-//! the first frame of its motion, and notes, as it computes each of its
-//! contextual values, whether `Resolver` built the value from its
-//! `Holes`. `record` then keeps a `Reader` of the element when every value
-//! that reads one of its live values was built from holes and lands where
-//! a frame can write it alone: the images of the element's own background
-//! layers, which `MovingLayers` gives it a pair of lists for, or nowhere,
-//! as the `gradient` that `background-image` also sets lands nowhere under
-//! images. A value that reads a live value any other way, a custom
-//! property of the element whose own value holds a `var()`, a property
-//! that inherits, an animation of custom properties, or a transition of
-//! zui's own that moves the layers, keeps no reader, and the cascade
-//! restyles that element whole at each frame, as it did before.
-//!
-//! At each frame after, `Styles.stepCustomMotions` asks `CustomMotions`
-//! to move the element's live values with no text written, and `write`
-//! fills each value from its holes with them and writes it where it lands.
-//! A reader holds while nothing else of its element changed: its view's
-//! body has not run and its view has not been restyled whole since, and
-//! the cascade has not restyled the element alone, which `drop` marks. A
-//! value whose holes leave where they were fitted, or a list of layers
-//! that no longer is the element's own, ends the reader, and the cascade
-//! restyles the element whole.
-//!
-//! Modelled on `CustomMotions`, whose `running` list keeps each element's
-//! entries together in the order the cascade reaches them and keeps its
-//! capacity when an entry goes, an `std.ArrayList` (std/array_list.zig)
-//! whose `replaceRangeAssumeCapacity` takes out a reader's reads.
+//! properties that their transitions move, with where those values land in
+//! the tape, so that a frame that moves nothing else of the element writes
+//! only those values. A value not built from `Holes`, or landing outside the
+//! element's own background layers, restyles the element whole each frame.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -212,11 +182,10 @@ pub fn holds(readers: *const LiveReaders, at: usize, view: Tape.Key, node: u32, 
     return reader.view == view and reader.node == node and reader.renders == renders and reader.pass == pass;
 }
 
-/// Keeps a reader of `element`, whose restyle the cascade just finished
-/// and whose contextual values `startNoting` noted since, when what reads
-/// its live values all lands where `write` can write it: see the top of
-/// this file. Keeps none otherwise, and the cascade restyles the element
-/// whole at its next frame.
+/// Keeps a reader of `element`, whose restyle the cascade just finished and
+/// whose contextual values `startNoting` noted since, when everything that
+/// reads its live values lands where `write` can write it. Otherwise keeps
+/// none, and the cascade restyles the element whole at its next frame.
 pub fn record(readers: *LiveReaders, gpa: Allocator, element: Element, tape: *const Tape, cascade: Cascade) Allocator.Error!void {
     readers.is_noting = false;
     if (element.has_own_var or element.has_animation) return;
@@ -365,12 +334,10 @@ fn holesOf(resolver: *const Resolver, contextual: u32, forms: u16) ?*const Holes
     return null;
 }
 
-/// Writes each value of the reader at `at` that reads a live value into
-/// `tape`, whose element `node` it reads, built from its holes with the
-/// live values `customs` holds now, and returns what that changed, or null
-/// when a value leaves where its holes were fitted or its landing is no
-/// longer where it was, after which the cascade restyles the element
-/// whole.
+/// Writes each value of the reader at `at` into `tape`, whose element `node`
+/// it reads, built from its holes with the live values `customs` holds now.
+/// Returns what that changed, or null when a value leaves where its holes
+/// were fitted or its landing moved. The cascade then restyles the element.
 pub fn write(
     readers: *LiveReaders,
     gpa: Allocator,

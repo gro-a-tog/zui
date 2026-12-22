@@ -1,8 +1,6 @@
-//! A web address wider than its line, after a word and starting the line,
-//! in an inline box and in a block's text, under `overflow-wrap` normal and
-//! `anywhere`, and the min-content width of a paragraph that holds one under
-//! `break-word`. zui breaks after the address's slashes before it breaks
-//! between letters, as UAX #14 and css-text-3 §5.1 and §5.5 ask.
+//! A web address wider than its line, under `overflow-wrap` normal,
+//! `anywhere` and `break-word`. zui breaks after its slashes before it
+//! breaks between letters, as UAX #14 and css-text-3 §5.1 and §5.5 ask.
 
 const zui = @import("zui");
 

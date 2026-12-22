@@ -1,8 +1,6 @@
 //! The flow-relative margins, padding, borders, corners and sizes of
 //! css-logical-1 from a sheet read at run time, each in a box that reads
-//! left to right and in one that reads right to left: an inline start is
-//! the left in the first and the right in the second. The last box has two
-//! physical corners, which no class mapped before.
+//! left to right and in one that reads right to left.
 
 const zui = @import("zui");
 

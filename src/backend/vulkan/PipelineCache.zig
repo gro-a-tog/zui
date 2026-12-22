@@ -1,33 +1,8 @@
-//! The pipeline cache that the renderers of a context make their pipelines
-//! with, kept in a file that every zui program on the machine reads.
-//!
-//! The NVIDIA driver keeps the shaders it compiled in a cache of its own for
-//! each program, so the first launch of every new build of every zui program
-//! compiled the record shader again, for about 400 ms on an RTX 2060
-//! (`.audit/probes/startup-speed/`). A `VkPipelineCache` whose data another
-//! program saved hands the driver those pipelines compiled, so a program
-//! that starts from the file that the last zui program wrote compiles none
-//! of the pipelines that program compiled (`.audit/probes/startup-stall/`).
-//!
-//! The data is valid for one device and one driver. The file's name says
-//! which, as `Identity` formats it: the PCI vendor and device, the driver's
-//! version, and the UUID that the driver changes whenever its data would no
-//! longer fit. A header of zui's own comes before the driver's data, with
-//! the same identity, the data's length and its CRC-32, as a tar header
-//! carries the checksum that `std.tar.Header.checkChksum` (std/tar.zig)
-//! checks. A file of another device, a file cut short and a file whose
-//! header does not match are ignored, and the driver never sees them.
-//!
-//! A save writes the whole file under a name of its own and renames it over
-//! the old one, through `std.Io.Dir.createFileAtomic` (std/Io/Dir.zig), so
-//! two programs that save at once leave one of their files whole and never
-//! a torn one. The data only grows within a program, and a file larger than
-//! `max_len` is ignored, so a machine that runs many builds whose shaders
-//! differ starts the file again from one program's pipelines.
-//!
-//! Its shape, a file that is a struct with `init` and `deinit`, follows
-//! `Context.zig`, and finding the user's cache directory follows
-//! `std.zig.resolveGlobalCacheDir` (std/zig.zig).
+//! The pipeline cache of a context's renderers, kept in a file every zui
+//! program on the machine reads, so that a new build skips the shader
+//! compile, about 400 ms on an RTX 2060. A header of length and CRC-32
+//! rejects a short or foreign file, and a save renames a whole file over
+//! the old one, so that none is torn.
 
 const PipelineCache = @This();
 

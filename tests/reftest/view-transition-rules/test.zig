@@ -1,7 +1,5 @@
-//! A click changes the page inside a view transition whose pictures the
-//! sheet's rules move, held 500 milliseconds in: a group that takes two
-//! seconds, an old picture that does not show, a new one that shows whole,
-//! and a picture that a rule with `:only-child` slides in.
+//! A view transition whose pictures the sheet's rules move, held 500
+//! milliseconds in, with `:only-child`.
 
 const zui = @import("zui");
 

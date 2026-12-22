@@ -1,8 +1,6 @@
 //! Positioned elements at level `auto` or 0 paint in declaration order over
-//! everything in flow, and those with a positive `z-index` paint after them
-//! in ascending order, declaration order breaking a tie (CSS 2.2 Appendix E,
-//! steps 8 and 9). A `z-index` inside a stacking context orders only what
-//! that context holds: the box at 100 stays under the box at 1 beside it.
+//! the flow, and those of positive `z-index` after them in order (CSS 2.2
+//! Appendix E, steps 8 and 9), each only within its stacking context.
 
 const zui = @import("zui");
 const style = zui.style;

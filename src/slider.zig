@@ -1,50 +1,8 @@
-//! A slider: a value between two ends that a person sets by a drag of its
-//! thumb, a click on its track, and the keys HTML's range input takes.
-//!
-//! The author keeps the value and hands it to `Ui.slider` each time its
-//! body runs, as the author keeps a text field's text (`field.zig`), and
-//! the `Result` says what the event this body runs for changed it to.
-//!
-//! A slider is four elements, each with a class that a sheet styles it by:
-//!
-//!     .slider            takes the focus, the pointer and the keys
-//!       .slider-track    a row, or a column that fills from its foot
-//!         .slider-fill   as long as the value's share of the track
-//!         .slider-thumb  the row's next child, so it stands at the fill's end
-//!
-//! The length of the fill is the one thing zui sets, as a field of the
-//! element, which a sheet's rules do not move. Everything else is the
-//! sheet's: with a `padding-inline-end` on the track of the thumb's width
-//! the thumb stays inside the track, as that of HTML's range input does,
-//! and with a negative `margin-inline` of half its width its middle is on
-//! the value. `look` is zui's own plain look, rules of the user agent
-//! origin that a window's sheet holds once a body declared a slider, under
-//! every rule of the program's, and a window with no sheet draws the same
-//! look from fields.
-//!
-//! A slider reads in the direction of the elements around it: it reverses
-//! its track where they declared `Ui.styleDirection` right to left, and a
-//! sheet reverses it with `flex-direction`, since a row of zui's does not
-//! follow `direction` by itself. The pointer and the keys ask no direction.
-//! They find the value in what the last layout placed: where
-//! the track's content box is, at which end of it the fill starts, and how
-//! far the thumb's middle is from the fill's end. So the thumb's middle
-//! comes under the pointer whatever a sheet made of the parts.
-//!
-//! The keys are the actions of `actions`, bound in `keymap` in the key
-//! context `context`, which a window takes in its keymap as it takes
-//! `field.keymap`: `zui.input.default_keymap ++ zui.slider.keymap`.
-//!
-//! A slider can move by itself, as the seek bar of a playing video does:
-//! `Options.motion` runs its fill from the value to another over a time, as
-//! an animation through keyframes that `animation.zig` steps with no body.
-//! The slider keeps the animation by its key in `element_state`, from the
-//! first render that moves it for as long as it is declared, and a slider
-//! that never moved keeps nothing.
-//!
-//! `Options` is an options struct with its defaults in place, as
-//! `std.json.ParseOptions` is (std/json/static.zig), and the value snaps
-//! with `std.math.clamp` and `@round` as std/math.zig writes its helpers.
+//! A slider: a value between two ends, set by a drag of its thumb, a click
+//! on its track, or the keys of HTML's range input. The author keeps the
+//! value and hands it to `Ui.slider`, whose `Result` gives the new one. A
+//! sheet styles `.slider`, `.slider-track`, `.slider-fill` and `.slider-thumb`,
+//! and a window takes the keys with `zui.slider.keymap`.
 
 const std = @import("std");
 const Io = std.Io;
@@ -105,14 +63,13 @@ pub const page_steps = 10;
 pub const default_steps = 100;
 
 /// zui's own look of a slider: rules of the user agent origin, which every
-/// rule of a program's sheet wins over, whatever its selector and its
-/// layer, and which `revert` rolls back to (css-cascade-5
-/// §cascading-origins). `declare` offers it, so a program names it nowhere,
-/// and a sheet styles the parts from it.
+/// rule of a program's sheet wins over and `revert` rolls back to
+/// (css-cascade-5 §cascading-origins). `declare` offers it, so a program
+/// names it nowhere.
 pub const look: Look = .{ .css = plain.css };
 
-/// Nothing. A program once put this text, the look in a layer, before its
-/// own sheet, and one that still does gets the look once, from `look`.
+/// Empty. A program that still puts this before its own sheet gets the look
+/// once, from `look`.
 pub const sheet = "";
 
 /// The classes of the parts, which a sheet's selectors name.

@@ -1,12 +1,8 @@
 //! The plain copy of the restyle, which a view takes when it needs none of
-//! the work that `Rules.features` and `Styles.isExtended` name. The
-//! benchmark's sheet runs it for every view, and a window held to it with a
-//! sheet that uses a feature shows none of that feature's work, which the
-//! same window not held to it shows. A feature whose work or data moves
-//! into the plain copy fails the second test.
-//!
-//! Modelled on the tests of `Styles.zig`, with a page of views as
-//! `bench/zui/sheet.zig` declares it.
+//! the work that `Rules.features` and `Styles.isExtended` name. A window held
+//! to it with a sheet that uses a feature shows none of that feature's work,
+//! so a feature whose work or data moves into the plain copy fails the
+//! second test.
 
 const std = @import("std");
 const testing = std.testing;

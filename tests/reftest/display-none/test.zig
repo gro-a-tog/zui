@@ -1,7 +1,5 @@
-//! An element whose `display` is `none` makes no box, and nor does
-//! anything inside it: it takes no gap in a flex container, its margins
-//! take no part in collapsing, a block whose only child is hidden is empty
-//! and lets margins collapse through it, and nothing of it is painted
+//! An element whose `display` is `none` makes no box, nor does anything
+//! inside it: it takes no gap, no part in margin collapsing and no paint
 //! (css-display-3).
 
 const zui = @import("zui");

@@ -1,7 +1,5 @@
-//! Margins in block flow, set by a sheet alone: siblings' vertical margins
-//! collapse, auto margins center a block, a negative margin pulls one out,
-//! the logical shorthands give the physical sides, and a percentage is of
-//! the containing block's width.
+//! Margins in block flow set by a sheet alone: collapsing, auto, negative,
+//! the logical shorthands and a percentage of the containing block's width.
 
 const zui = @import("zui");
 

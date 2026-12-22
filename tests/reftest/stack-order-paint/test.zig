@@ -1,8 +1,5 @@
-//! Flex and grid items paint in the order their `order` gives, as they lay
-//! out: order-modified document order (css-flexbox-1 section 5.4,
-//! css-grid-2 section 9). Each container declares red, green and blue, and
-//! their `order` puts green first and red last, so where two overlap the
-//! later one in that order covers the other.
+//! Flex and grid items paint in order-modified document order, as they lay
+//! out (css-flexbox-1 section 5.4, css-grid-2 section 9).
 
 const zui = @import("zui");
 const grid = zui.grid;

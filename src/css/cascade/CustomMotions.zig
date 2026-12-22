@@ -1,56 +1,8 @@
-//! The transitions of custom properties (css-properties-values-api-1
-//! §animation-behavior-of-custom-properties, css-transitions-1 §3,
-//! css-transitions-2 §transition-behavior-property): what moves the custom
-//! properties of an element from one computed value to the next while no
-//! body runs.
-//!
-//! A registered property of a typed syntax, such as `<length>` or
-//! `<color>`, moves by its computed value, as `registered.Typed.vector`
-//! lays it out. The values of every other custom property interpolate only
-//! discretely: such a property moves only by an item of the transition that
-//! allows discrete motion, and shows its start value until the output of
-//! the timing function reaches one half, then its end value (Web
-//! Animations §animating-properties).
-//!
-//! The cascade calls `follow` for each element whose transition moves
-//! custom properties, with the map its declarations make, which is its
-//! after-change style. An element that showed a map before, its
-//! before-change style, starts a transition of each property whose value
-//! changed and that an item of its transition moves. One under way changes,
-//! reverses or ends as `motion.css.Transition` says, and one whose element
-//! no longer moves it ends at once. `follow` hands back the value each
-//! property under way shows, which the cascade puts in the place of the
-//! element's own declaration of it, so that a `var()` of it, in another
-//! custom property or in any property, reads the value under way. At each
-//! frame after, the window restyles each element that `running` holds,
-//! with no body, until its transitions end.
-//!
-//! An element with no map before, in its first style, starts nothing:
-//! `@starting-style` gives no custom property a value to start from.
-//!
-//! The keyframes of an animation move custom properties too (css-animations-1
-//! §3): `animated` holds each item of an element's animation whose
-//! keyframes declare one, from the moment the element first declares it, as
-//! `animation.Keyframed` holds those of zui's own properties. At each step,
-//! each property its keyframes declare takes the value between the two
-//! keyframes on either side of the animation's progress, along the easing
-//! of the first, with the element's own value at 0 and at 1 where no
-//! keyframe declares it. A registered property of a typed syntax moves by
-//! its computed value, and any other changes half way, as CSS animates a
-//! discrete value. An animated value wins over the element's normal
-//! declarations and loses to its important ones, and a property an
-//! animation applies starts no transition, since its after-change style
-//! holds the animated value.
-//!
-//! A typed property under way shows its value through a live value of
-//! `Customs`, which `show` writes over at each frame, so that the element's
-//! map stays the same and nothing is kept for a value it shows once.
-//!
-//! Modelled on `animation.Table`, whose entries are keyed by element and
-//! property: `running` and `animated` are `std.ArrayList`s that a frame
-//! walks in order and that keep their capacity when a motion ends, and
-//! `showed` an `std.array_hash_map.Auto` (std/array_hash_map.zig), whose
-//! entries a sweep removes by index.
+//! The transitions and animations of custom properties
+//! (css-properties-values-api-1 §animation-behavior-of-custom-properties): a
+//! registered property of a typed syntax moves by its computed value, and any
+//! other switches half way. `follow` gives the value each shows, which the
+//! cascade puts in place of the element's own declaration.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -71,9 +23,8 @@ const CustomMotions = @This();
 /// one, and those of each element together, in the order they started.
 running: std.ArrayList(Running) = .empty,
 /// Where in `running` the transitions of the element after the last that
-/// `follow` reached begin, as they do when the cascade reaches the elements
-/// in the order of `running`, as `Styles.stepCustomMotions` does, so that
-/// `spanOf` finds them with no search.
+/// `follow` reached begin, so that `spanOf` finds them with no search when
+/// the cascade reaches elements in the order of `running`.
 cursor: usize = 0,
 /// The animations through keyframes that declare custom properties, of
 /// each element that declares one.
@@ -261,15 +212,12 @@ pub fn transitionsOf(motions: *const CustomMotions, element: Tape.Key) []const R
     return motions.running.items[span.start..span.end];
 }
 
-/// Moves the live value of each transition of element `element` to where
-/// it is at `now`, with `Customs.moveLive`, which writes no text, for a
-/// frame in which only the window's clock moved for the element: `follow`
-/// would then change, start and end nothing, and show what this shows.
-/// Returns false when that does not hold of its transitions, and then the
-/// cascade follows the element whole, which shows each value again: one
-/// has ended, moves discretely, shows no live value yet, shows one of a
-/// property that inherits, whose map changes with it, or now shows a value
-/// of another form, or an animation moves the element's custom properties.
+/// Moves the live value of each transition of element `element` to where it
+/// is at `now`, writing no text, for a frame in which only the clock moved
+/// for the element. Returns false when a transition has ended, moves
+/// discretely, shows no live value, inherits or changed form, or when an
+/// animation moves the element's custom properties. The cascade then
+/// follows the element whole.
 pub fn stepLive(motions: *CustomMotions, customs: *Customs, element: Tape.Key, now: Io.Timestamp, stamp: u32) bool {
     for (motions.animated.items) |animated| {
         if (animated.element == element) return false;
@@ -337,14 +285,11 @@ pub fn sweep(motions: *CustomMotions, view: Tape.Key, stamp: u32) void {
 }
 
 /// Follows the custom properties of the element at `place` from what it
-/// showed to `target`, the map its declarations make, with the items of its
-/// transition that move custom properties, `list`, and those of its
-/// animation whose keyframes declare them, `animations`, at `now`: starts,
-/// changes and ends its transitions, steps its animations, and returns the
-/// value each property they move shows, which holds until the next call,
-/// those of animations first, so that a transition's value of the same
-/// property comes later and wins. `sheet_source` is the sheet's text,
-/// which `Customs.sourceOf` reads tokens from.
+/// showed to `target`, the map its declarations make, at `now`: starts,
+/// changes and ends the transitions of `list`, steps the animations of
+/// `animations`, and returns the value each moving property shows, valid
+/// until the next call. The animations' values come first, so that a
+/// transition of the same property wins. `sheet_source` is the sheet's text.
 pub fn follow(
     motions: *CustomMotions,
     gpa: Allocator,
@@ -629,13 +574,10 @@ fn animates(motions: *const CustomMotions, element: Tape.Key, animations: []cons
 const max_stops = 32;
 
 /// The value of the property `name` that the animation `item` shows at
-/// `at`, a progress through its iteration, kept in `customs`, or null for
-/// the guaranteed-invalid value: between the two keyframes that declare it
-/// on either side, along the easing of the first, with its value in
-/// `target` at 0 and at 1 where no keyframe declares it (css-animations-1
-/// §3). A registered property of a typed syntax moves by its computed
-/// value, and any other, or one of a value its syntax does not take,
-/// changes half way.
+/// progress `at`, kept in `customs`, or null for the guaranteed-invalid
+/// value: between the keyframes on either side, along the easing of the
+/// first, with its value in `target` at 0 and 1 where no keyframe declares
+/// it (css-animations-1 §3). A value that is not typed changes half way.
 fn animatedValue(
     motions: *CustomMotions,
     gpa: Allocator,

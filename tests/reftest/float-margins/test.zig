@@ -1,9 +1,6 @@
-//! A float's margins: they never collapse, they shorten the lines beside
-//! the float with its margin box, and a percent is of the containing block's
-//! width. Between two margins that collapse, a float stands where an empty
-//! block would, after the margin above it; first in a block whose first
-//! child's margin collapses through the block's top, it stands level with
-//! that child (CSS 2.2 sections 8.3.1 and 9.5.1, rule 4).
+//! A float's margins never collapse, shorten the lines beside it, and take
+//! percents of the containing block's width. Between collapsing margins, a
+//! float stands where an empty block would (CSS 2.2 sections 8.3.1, 9.5.1).
 
 const zui = @import("zui");
 

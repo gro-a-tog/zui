@@ -1,8 +1,6 @@
 //! Fixed table layout from a sheet read at run time (CSS 2.2 section
-//! 17.5.2.1): the first row's widths size the columns, the columns with
-//! none share what is left equally, a width in a later row changes
-//! nothing, and column elements that ask for less than the table has grow
-//! in proportion.
+//! 17.5.2.1): the first row's widths and the column elements size the
+//! columns.
 
 const zui = @import("zui");
 

@@ -1,16 +1,8 @@
 //! Opens a window of one scene of `bench/scenes.md` as the benchmark's web
-//! pages show it at start-up: the small or the large grid, styled and laid
-//! out as its `rebuild` variant lays it out, with every version at 0, or
-//! the table scrolled to its top. The build picks the scene, so that each
-//! is a program of its own, and `bench/run-web.sh` measures its start-up,
-//! its memory and its idle cost beside the pages.
-//!
-//! The scene keeps its 1920 by 1080 logical pixels, and the platform of
-//! `fit.zig` draws it shrunk to fit the window, as each page's CSS
-//! transform does. Once the first frame is up the program prints what the
-//! window shows as one line of JSON (`Report.zig`), then sleeps in the loop
-//! until the window closes, as an app with nothing to do does. When it
-//! closes it logs how often the loop woke.
+//! pages show it at start-up, so that `bench/run-web.sh` measures its
+//! start-up, memory and idle cost beside theirs. The build picks the scene.
+//! Once the first frame is up it prints what the window shows as one line of
+//! JSON (`Report.zig`) and sleeps until the window closes.
 
 const std = @import("std");
 const Io = std.Io;

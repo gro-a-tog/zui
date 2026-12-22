@@ -1,18 +1,8 @@
-//! Typed wrappers over the Vulkan calls that draw a video's picture, which
-//! `vk.zig` beside it has none of: a pipeline that samples a plane of luma
-//! and a plane of color differences, the descriptor set that names the two
-//! planes of one picture, and the draw of one rectangle.
-//!
-//! It also has what lets FFmpeg decode on the renderer's device and the
-//! renderer read the image a picture was decoded into: what `vk.Device`
-//! is made with for it (`Decoding`), the device as FFmpeg takes it
-//! (`Decoding.gpu`), views of the two planes of FFmpeg's image (`Planes`),
-//! and a submission that waits for the decoder and tells it when the
-//! renderer has read (`Timeline`, `submit`).
-//!
-//! It follows `vk.zig`: each wrapper takes Zig values, fills the C
-//! structure, and turns a `VkResult` into `vk.Error`, and a type that owns
-//! device objects takes the device on each call.
+//! Typed wrappers over the Vulkan calls that draw a video's picture from a
+//! plane of luma and a plane of color differences, and that let FFmpeg
+//! decode on the renderer's device: what `vk.Device` is made with
+//! (`Decoding`), views of FFmpeg's planes (`Planes`), and a submission that
+//! waits for the decoder (`Timeline`, `submit`). It follows `vk.zig`.
 
 const std = @import("std");
 const assert = std.lang.assert;
@@ -274,15 +264,9 @@ pub const Pipeline = struct {
     const stages = c.VK_SHADER_STAGE_VERTEX_BIT | c.VK_SHADER_STAGE_FRAGMENT_BIT;
 };
 
-/// What a device is made with so that FFmpeg decodes on it, beside what
-/// the renderer needs of it.
-///
-/// FFmpeg submits its own commands from the threads that decode: the
-/// decoding to the queue that decodes, and the layout of each image it
-/// makes and a copy of a picture into memory to a compute queue. A queue
-/// takes one thread at a time. FFmpeg takes the renderer's queue for its
-/// compute work, under the lock the renderer holds for each of its own
-/// submissions (`Decoding.gpu`), so a device needs no compute family
+/// What a device is made with so that FFmpeg decodes on it. FFmpeg submits
+/// its compute work to the renderer's queue, under the lock the renderer
+/// holds for its own submissions, so a device needs no compute family
 /// beside the renderer's, which an Intel GPU has not.
 pub const Decoding = struct {
     /// The family that decodes, which may be the renderer's.
@@ -461,15 +445,10 @@ pub const Decoding = struct {
     }
 };
 
-/// Whether a message of the validation layer, by the name of its rule, is
-/// about a call that FFmpeg's decoder makes on the device it shares with
-/// the renderer, and not about a call of the renderer's.
-///
-/// FFmpeg makes the images it decodes into with more uses and flags than
-/// the driver lists for the codec's formats: sampled, with a view for each
-/// plane, which is what lets the renderer draw from them. The layer
-/// reports each such image, and the driver makes it and decodes into it.
-/// `.audit/patches/zig-ffmpeg.md` has the message.
+/// Whether a validation message, by its rule, is about a call of FFmpeg's
+/// decoder: FFmpeg makes its images sampled, with a view per plane, which
+/// the driver does not list for the codec's formats, so the layer reports
+/// each image though the driver makes it and decodes into it.
 pub fn isDecoderMessage(rule: ?[*:0]const u8) bool {
     if (!is_enabled) return false;
     const name = std.mem.span(rule orelse return false);

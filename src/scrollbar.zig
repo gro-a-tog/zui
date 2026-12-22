@@ -1,25 +1,8 @@
 //! Overlay scrollbars, as GTK 4 draws them over a scroll container: a thin
-//! bar along the edge that the container scrolls toward, which shows while
-//! the container scrolls or the pointer moves over it, widens with its
-//! track when the pointer comes near the edge, and fades once both stop.
-//! A press on the track pages, and a drag of the thumb scrolls.
-//!
-//! A bar is the window's, not the app's: no body declares it, and showing,
-//! fading, widening and dragging one runs no body and lays out nothing.
-//! The window keeps a bar by the key of its container only while it
-//! shows, so a window whose bars all rest keeps none and pays one test a
-//! frame for them. Each frame that some show, `place` writes their records
-//! into a segment of the scene's own, and `scene.compose` draws them right
-//! after the run of their container, above what it holds and below what
-//! the view paints after it, cut by the container's padding box. A fade
-//! moves the opacity of their placement alone, so the renderer uploads no
-//! record for it.
-//!
-//! The clock is the window's, which `Window.runTimers` sets, as the caret
-//! of `field` blinks on it. The bars and the scratch keep their capacity,
-//! so a steady frame allocates nothing, also while a bar fades. The store
-//! starts `empty` and frees with `deinit(gpa)`, as the unmanaged maps of
-//! std/array_hash_map.zig do.
+//! bar along the far edge that shows while the container scrolls or the
+//! pointer moves over it, widens near the edge, and fades once both stop. A
+//! press on the track pages, and a drag of the thumb scrolls. Bars are the
+//! window's: no body declares one, and none runs or lays out for them.
 
 const std = @import("std");
 const Io = std.Io;
@@ -668,7 +651,6 @@ test "a scroll shows a bar over its container, which fades out a second later, a
     const thumb: Rect = .{ .x = 114, .y = 16, .w = 4, .h = 40 };
     try expectBars(driver, &.{.{ .rect = thumb, .color = default_thumb }});
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
-    // A second scroll moves it, and keeps what the first made.
     try driver.scroll(listed, .{ .y = 50 });
     try expectBars(driver, &.{.{ .rect = .{ .x = 114, .y = 30, .w = 4, .h = 40 } }});
     try expectNoWork(driver);
@@ -688,7 +670,6 @@ test "a scroll shows a bar over its container, which fades out a second later, a
     try expectBars(driver, &.{});
     try testing.expectEqual(1, state.runs);
 
-    // Shown again, it takes no memory more.
     try driver.scroll(listed, .{ .y = -100 });
     try expectNoWork(driver);
     try expectBars(driver, &.{.{ .rect = .{ .x = 114, .y = 2, .w = 4, .h = 40 } }});
@@ -702,12 +683,10 @@ test "a body that moves its container shows the bar, and one that leaves it wher
     try expectBars(driver, &.{.{ .rect = .{ .x = 114, .y = 16, .w = 4, .h = 40 } }});
     try harness.advance(.fromMilliseconds(1300));
     try expectBars(driver, &.{});
-    // A render that asks for the offset the container has moves nothing.
     driver.window.core.invalidate(Core.root);
     try driver.settle();
     try testing.expectEqual(2, state.runs);
     try expectBars(driver, &.{});
-    // One that asks for another shows the bar where it moved to.
     state.pinned = 100;
     driver.window.core.invalidate(Core.root);
     try driver.settle();
@@ -719,10 +698,8 @@ test "the pointer near the edge widens the bar and shows its track, and a press 
     defer harness.deinit();
     var state: Listed.State = .{};
     const driver = try openListed(&harness, &state);
-    // Over the container away from its edge, the pointer shows the bar.
     try driver.moveTo(.{ .x = 60, .y = 80 });
     try expectBars(driver, &.{.{ .rect = .{ .x = 114, .y = 2, .w = 4, .h = 40 } }});
-    // Near the edge, it widens, and the track shows under the thumb.
     try driver.moveTo(.{ .x = 116, .y = 80 });
     try expectBars(driver, &.{
         .{ .rect = .{ .x = 110, .y = 2, .w = 8, .h = 96 }, .color = default_track },
@@ -730,7 +707,6 @@ test "the pointer near the edge widens the bar and shows its track, and a press 
     });
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
 
-    // A press below the thumb pages down by what the container shows.
     const at: Point = .{ .x = 116, .y = 80 };
     try driver.act(&.{
         .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
@@ -744,7 +720,6 @@ test "the pointer near the edge widens the bar and shows its track, and a press 
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
     try testing.expectEqual(1, state.runs);
 
-    // Once the pointer leaves, the bar narrows and fades out.
     try driver.leave();
     try expectBars(driver, &.{.{ .rect = .{ .x = 114, .y = 30, .w = 4, .h = 40 } }});
     try harness.advance(.fromMilliseconds(1300));
@@ -765,18 +740,15 @@ test "a drag of the thumb scrolls its container, keeps the bar while it holds, a
     try driver.moveTo(.{ .x = 100, .y = 48 });
     try testing.expectEqual(Point{ .y = 100 }, try driver.scrollOffset(listed));
     try expectNoWork(driver);
-    // The pointer left the edge, and the bar stays wide while it drags.
     try harness.advance(.fromSeconds(2));
     try expectBars(driver, &.{
         .{ .rect = .{ .x = 110, .y = 2, .w = 8, .h = 96 } },
         .{ .rect = .{ .x = 110, .y = 30, .w = 8, .h = 40 } },
     });
-    // Past the end of the track, it stops at the end.
     try driver.moveTo(.{ .x = 100, .y = 400 });
     try testing.expectEqual(Point{ .y = 200 }, try driver.scrollOffset(listed));
     try driver.release();
     try testing.expectEqual(1, state.runs);
-    // The release ends the drag, and the bar narrows and fades.
     try expectBars(driver, &.{.{ .rect = .{ .x = 114, .y = 58, .w = 4, .h = 40 } }});
     try harness.advance(.fromMilliseconds(1300));
     try expectBars(driver, &.{});
@@ -807,7 +779,6 @@ test "scrollbar-width none shows no bar though the container scrolls, and thin a
     try driver.moveTo(.{ .x = 60, .y = 80 });
     try expectBars(driver, &.{.{ .rect = .{ .x = 115, .y = 18, .w = 3, .h = 32 }, .color = red }});
 
-    // A render that asks for no look gives the bar zui's.
     state.look = .{};
     driver.window.invalidate();
     try driver.settle();

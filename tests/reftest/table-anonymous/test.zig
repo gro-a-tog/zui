@@ -1,7 +1,5 @@
 //! The boxes CSS 2.2 section 17.2.1 makes around stray parts of a table,
-//! from a sheet read at run time: cells with no row get a row, rows with no
-//! group a group, a text and a box in a row a cell around both, and rows in
-//! a block a table that shrinks to fit them, with no spacing.
+//! from a sheet read at run time.
 
 const zui = @import("zui");
 

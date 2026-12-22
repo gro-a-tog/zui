@@ -1,7 +1,4 @@
 //! Tracks spread apart along both axes, and an item across a widened gap.
-//!
-//! Written by `.audit/probes/layout-grid/webkit.zig`, from the case
-//! `content-space` that it also checks the grid module against WebKitGTK with.
 
 const zui = @import("zui");
 const grid = zui.grid;

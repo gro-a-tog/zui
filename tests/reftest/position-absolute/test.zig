@@ -1,10 +1,7 @@
 //! Absolute elements leave flow and are placed in the padding box of the
-//! positioned element around them (css-position-3 sections 2.1 and 3.2):
-//! from each pair of insets, stretched between two insets where their size
-//! is `auto`, centered by `auto` margins between two insets where their
-//! size is set, and shrunk to fit their content beside an `auto` inset (CSS
-//! 2.2 sections 10.3.7 and 10.6.4). The two blocks in flow stack as though
-//! the absolute ones were not there.
+//! positioned element around them (css-position-3 sections 2.1 and 3.2), by
+//! insets, `auto` margins and shrink-to-fit (CSS 2.2 sections 10.3.7 and
+//! 10.6.4).
 
 const zui = @import("zui");
 const style = zui.style;

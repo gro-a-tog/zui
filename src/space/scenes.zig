@@ -1,21 +1,7 @@
-//! The five 3D rendering contexts of the probe in `.audit/probes/css-3d/`,
-//! and its check of a sort against a depth buffer, run over each of them as
-//! a test: a cube of six panels, a carousel of 50 cards, a wall of 1,000
-//! tiles that each turn on their own, the same wall with tiles wide enough
-//! to pass through their neighbors, and the wall turning flat as one.
-//!
-//! The scenes are `scenes.zig` of the probe, and `expectNoWrongPixel` is its
-//! `check.zig`: at sixteen times of a scene's turn, it finds for every pixel
-//! the nearest plane under its center and the plane that the sort's order
-//! draws there last, and a pixel where the last drawn lies behind the
-//! nearest by more than half a pixel of depth is wrong.
-//!
-//! Each is laid out as CSS would lay it out, in CSS pixels, with
-//! `perspective: 1000px` on the element around the context and the
-//! perspective's origin at the middle of a 1280 by 800 viewport. A plane is
-//! a rectangle centered on its element's transform origin, so its matrix is
-//! the accumulated 3D transformation matrix of css-transforms-2 with the
-//! origin already folded in.
+//! Five 3D rendering contexts, each sorted and checked against a depth
+//! buffer as a test: a cube of six panels, a carousel of 50 cards, a wall
+//! of 1,000 tiles that each turn on their own, the same wall with tiles
+//! wide enough to pass through their neighbors, and the wall turning flat.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -128,7 +114,7 @@ const tolerance = 0.5;
 const width: usize = @trunc(viewport[0]);
 const height: usize = @trunc(viewport[1]);
 
-/// What `expectNoWrongPixel` found over the times it checked.
+/// What `check` found over the times it checked.
 const Tally = struct {
     covered: u64 = 0,
     wrong: u64 = 0,

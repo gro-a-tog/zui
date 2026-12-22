@@ -1,10 +1,5 @@
-//! What is left of raw C now that zig-wayland binds the protocols: the
-//! functions of libwayland-client that it has no binding for, and the
-//! untyped pointers that a renderer takes.
-//!
-//! The extern declaration keeps its C name and sits beside the function
-//! that gives it a typed form, as a declaration of std/c.zig sits under
-//! its wrapper in std/posix.zig.
+//! The functions of libwayland-client that zig-wayland has no binding for,
+//! and the untyped pointers that a renderer takes.
 
 const std = @import("std");
 

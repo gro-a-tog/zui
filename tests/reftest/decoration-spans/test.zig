@@ -1,7 +1,6 @@
-//! Decorations in paragraphs: a span's underline goes on across a span
-//! inside it, in the outer span's color, under the line the inner one adds,
-//! a paragraph's underline follows each of its lines, and a link is a span
-//! underlined in its own color.
+//! Decorations in paragraphs: an outer span's underline goes on across an
+//! inner span in its own color, a paragraph's underline follows each line,
+//! and a link is a span underlined in its own color.
 
 const zui = @import("zui");
 

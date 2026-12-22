@@ -1,7 +1,6 @@
-//! `font-variant-position` in Inter, whose superscripts and subscripts
-//! cover the lowercase letters and the digits: runs that take the font's
-//! own, and a run with a capital whose position `font-synthesis` keeps
-//! from being made up.
+//! `font-variant-position` in Inter, which has its own superscripts and
+//! subscripts for lowercase and digits, and a capital that `font-synthesis`
+//! keeps from being made up.
 
 const zui = @import("zui");
 

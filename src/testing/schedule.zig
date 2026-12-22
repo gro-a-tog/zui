@@ -1,33 +1,8 @@
 //! Runs what reaches a window between its frames in an order that a seed
-//! picks: the tasks of workers, the drains of the wakes they post, the
-//! timers that come due, and the frames the platform takes.
-//!
-//! On a machine the threads and the clock choose that order. A worker may
-//! post before a timer comes due or after it, posts drain in the order the
-//! workers made them, and a frame may come between a post and its drain. A
-//! test that runs them in one order meets one of those orders. `Schedule`
-//! runs them in an order its seed picks, so a test that runs many seeds
-//! meets the order a race needs, and a seed that failed runs the same order
-//! again.
-//!
-//! A task stands for the work of a worker thread: a value whose method
-//! `run` the schedule calls on the test's thread when the seed picks it,
-//! and which posts what the worker would post. At each step the schedule
-//! picks one of what can run, each as likely as another: a task that has
-//! not run, a drain of the window's queue while a post waits in it, the
-//! timers that come due first while that is before the end of the run, and
-//! a frame while the window needs one. A drain hands the window its tokens
-//! in an order the seed picks as well. Timers keep their order among
-//! themselves, since one clock decides it.
-//!
-//! `checkSeeds` runs a test function under many seeds and prints the seed
-//! and the steps of the first that fails, and the variable `ZUI_SEED` names
-//! one seed for it to run alone.
-//!
-//! Modelled on std/priority_queue.zig for a type that a function of the
-//! type it holds returns, and on `checkAllAllocationFailures` of
-//! std/testing.zig for a check that runs a test function many times and
-//! prints the run that failed.
+//! picks: workers' tasks, the drains of their wakes, timers and frames. A
+//! test that runs many seeds meets the order a race needs, and a failed
+//! seed runs the same order again. `checkSeeds` prints the seed and steps
+//! of the first failure, and `ZUI_SEED` names one seed to run alone.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -325,7 +300,6 @@ test "a seed runs the same steps each time, and other seeds run other steps" {
     defer other.deinit();
     try waitForWorkers(&other, 9);
     try testing.expect(!eqlSteps(first.steps.items, other.steps.items));
-    // Every task ran once in each, and the timer once.
     for ([_]*const Schedule(Result){ &first, &other }) |schedule| {
         var tasks: u32 = 0;
         var timers: u32 = 0;

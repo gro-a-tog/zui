@@ -1,35 +1,8 @@
-//! A contextual value whose `var()` all read registered properties of a
+//! A contextual value whose `var()`s all read registered properties of a
 //! typed syntax, compiled once into a form with holes, so that a restyle
-//! builds its value from the holes' computed values with no sheet written
-//! or parsed and no class kept.
-//!
-//! `compile` reads the value as `Resolver` reads it, from a sheet of one
-//! class, with each hole at a value chosen for it, and again with one hole
-//! at a time moved to other values. A number of the value that a hole
-//! moves, its leaf, follows the hole as `scale * hole / divisor` over the
-//! others, with a divisor of 1 or of 100 for a percentage read as a share,
-//! a color takes the hole's color, and an integer the hole's integer. Every
-//! value the probes read is checked against what that predicts, and so is
-//! one with every hole moved at once. A hole value past the probes that
-//! read as predicted, such as a negative length where the value takes
-//! none, or a value its shape changes at, is left to `Resolver`, and so is
-//! a value whose leaves follow its holes in any other way, such as the
-//! angle of a `rotate()`, whose matrix holds its sine. `fill` copies the
-//! value read first with each leaf a hole moves set from the holes.
-//!
-//! A `<length-percentage>` hole is compiled for the form of its value, a
-//! length, a percentage or their sum, since its text writes each so
-//! (`Customs.Form`) and a value may take one and not another.
-//!
-//! A value that holds lists is copied with its lists into the allocator
-//! `fill` is given, which the resolver uses again at its next restyle. Only
-//! the images of layers may hold lists here, which `MovingLayers` copies
-//! again for the decor. A value of any other kind that holds a pointer is
-//! left to `Resolver`.
-//!
-//! Modelled on std/hash/auto_hash.zig, whose `hash` walks a value deeply
-//! through its slices by its type: `Scan` reads the leaves and the shape of
-//! a value that way, and `Fill` writes a copy of one with its leaves set.
+//! builds its value from the holes' computed values with no sheet written or
+//! parsed. `compile` fits each leaf to probe values and leaves to `Resolver`
+//! a value the fit does not hold for.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -111,8 +84,7 @@ pub fn deinit(holes: *Holes, gpa: Allocator) void {
 /// pointer, or the images of layers.
 pub fn isFillable(comptime tag: std.meta.Tag(Style.Value)) bool {
     // A switch over every kind of value asks this of each within one
-    // function, whose quota of 1,000 ran out once the kinds of scrolling
-    // joined them.
+    // function, past the default quota of 1,000.
     @setEvalBranchQuota(10_000);
     return tag == .images or !holdsPointer(@FieldType(Style.Value, @tagName(tag)));
 }

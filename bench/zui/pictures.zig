@@ -1,15 +1,8 @@
-//! The pictures scene of `bench/scenes.md`: a window of animated pictures,
-//! each a picture of its own, where every frame moves the window's clock
-//! by the time a frame of a picture shows, so that every picture moves to
-//! its next frame with no body run, nothing laid out and nothing painted.
-//!
-//! Each frame of a picture shows for a tenth of a second, which is what a
-//! file that asks for no delay gets, and each frame of the window moves
-//! the clock by as much. After `f` frames a picture shows its frame
-//! `f mod frames`.
-//!
-//! The JSON printing follows `gradients.zig`, and both take their samples
-//! with `Samples.zig`.
+//! The pictures scene of `bench/scenes.md`: a window of animated pictures
+//! where every frame moves the clock by a tenth of a second, the time a
+//! frame of a picture shows when its file asks for no delay, so each
+//! picture moves to its next frame with no body run, nothing laid out and
+//! nothing painted.
 
 const std = @import("std");
 const Io = std.Io;
@@ -89,11 +82,10 @@ pub const Measurement = struct {
 };
 
 /// Measures `frames` frames with `meter` after `warmup` more. A sample is
-/// what the platform does at a frame: the clock moved by a frame of a
-/// picture, the step of the pictures that the window's frame timers run,
-/// and the frame. It fails the program
-/// when a measured frame did other work than the first or ran a body, or
-/// a picture ends on another frame than the clock's.
+/// one platform frame: the clock moved by a frame of a picture, the step of
+/// the pictures, and the frame. It fails the program when a measured frame
+/// did other work than the first or ran a body, or a picture ends on
+/// another frame than the clock's.
 pub fn measure(gpa: std.mem.Allocator, io: Io, shape: Shape, frames: usize, warmup: usize, meter: Samples.Meter) !Measurement {
     const Window = zui.testing.Window;
     const handles = try gpa.alloc(zui.image.Handle, shape.pictures);

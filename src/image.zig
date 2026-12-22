@@ -1,10 +1,8 @@
 //! Pictures to and from the bytes of a file, and how a view shows one.
 //! `decode` turns an image file into pixels, and `encodePng` and
 //! `writePngFile` turn pixels into a PNG. A window keeps its pictures in a
-//! `Store`, and `Ui.image` draws one in a box.
-//!
-//! The codecs are zigimg's. This is the one file of zui that imports it, so
-//! the rest of zui sees pixels and never a codec.
+//! `Store`, and `Ui.image` draws one in a box. This is the one file of zui
+//! that imports zigimg, so the rest of zui sees pixels and never a codec.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -31,18 +29,12 @@ pub const Source = union(enum) {
     /// body names them, off the frame when it has a wake queue and on it
     /// when it has none, and keeps the picture for as long as it lives.
     bytes: []const u8,
-    /// A picture that the body hands over under a key of its own, from
-    /// bytes it may free once `Ui.image` returns, as a program shows the
-    /// pictures it fetches while it runs. The first time a body names the
-    /// key, the window copies the bytes and decodes them off the frame
-    /// when it has a wake queue, or decodes them on the frame when it has
-    /// none, and frees its copy once decoded. It keeps the picture while a
-    /// view draws it, and after that while its keyed pictures take no more
-    /// than its budget, which `Window.setImageBudget` sets. Then it lets the
-    /// picture go, and a body that names the key again hands the bytes
-    /// again, as `Store` says. A body that has no bytes for the key names
-    /// it with none: the window shows the picture it holds under the key,
-    /// and `Ui.image` says `.missing` when it holds none.
+    /// A picture the body hands over under a key of its own, from bytes it may
+    /// free once `Ui.image` returns. The window copies and decodes them the first
+    /// time a body names the key, off the frame when it has a wake queue. It keeps
+    /// the picture while a view draws it, and after that within the budget
+    /// `Window.setImageBudget` sets. A body with no bytes names the key alone, and
+    /// `Ui.image` says `.missing` when the window holds no picture under it.
     keyed: Keyed,
 };
 
@@ -146,11 +138,10 @@ pub const Frame = struct {
     duration: Io.Duration,
 };
 
-/// The shortest time a frame shows. A file that asks for less, which a GIF
-/// with a delay of zero or of one hundredth of a second does, shows the
-/// frame for `short_frame_duration`, as WebKitGTK and Firefox play it
-/// (`ScalableImageDecoder::frameDurationAtIndex` of WebKit's
-/// `Source/WebCore/platform/image-decoders/ScalableImageDecoder.cpp`).
+/// The shortest time a frame shows. A file that asks for less, as a GIF with
+/// a delay of 0 or 0.01 seconds does, shows the frame for
+/// `short_frame_duration`, as WebKitGTK and Firefox play it (WebKit's
+/// `ScalableImageDecoder::frameDurationAtIndex`).
 pub const min_frame_duration: Io.Duration = .fromMilliseconds(11);
 
 /// How long a frame shows whose file asks for less than
@@ -259,13 +250,10 @@ fn durationOf(seconds: f32) Io.Duration {
     return .fromMicroseconds(whole);
 }
 
-/// How many times the frames of a file play whose loop count zigimg read as
-/// `loop_count`, as WebKitGTK plays them. A GIF's count is how often it
-/// plays again after the first time, so one that gives a count plays once
-/// more than it, and one that gives none plays once
-/// (`GIFImageDecoder::repetitionCount` of WebKit's
-/// `Source/WebCore/platform/image-decoders/gif/GIFImageDecoder.cpp`). The
-/// count of another format is how often it plays in all.
+/// How many times the frames play, from the loop count zigimg read, as
+/// WebKitGTK plays them (WebKit's `GIFImageDecoder::repetitionCount`). A GIF
+/// counts the plays after the first, so it plays once more than its count,
+/// and once with none. Another format counts the plays in all.
 fn playsOf(loop_count: i32, is_gif: bool) ?u32 {
     if (loop_count == zigimg.Image.AnimationLoopInfinite) return null;
     const count: u32 = @intCast(@max(loop_count, 0));
@@ -389,7 +377,6 @@ test "decode reads every frame of an animated GIF, and how long each shows" {
     const animation = image.animation orelse return error.NotAnimated;
     try testing.expectEqual(2, animation.frames.len);
     try testing.expectEqual(image.pixels.ptr, animation.frames[0].pixels.ptr);
-    // The second frame is stripes of black and white.
     try testing.expectEqual(image.pixels.len, animation.frames[1].pixels.len);
     for (0..6) |texel| {
         const pixel = animation.frames[1].pixels[texel * 4 ..][0..4];
@@ -400,7 +387,6 @@ test "decode reads every frame of an animated GIF, and how long each shows" {
     // second.
     try testing.expectEqual(short_frame_duration, animation.frames[0].duration);
     try testing.expectEqual(Io.Duration.fromMilliseconds(100), animation.frames[1].duration);
-    // The file asks for no end.
     try testing.expectEqual(null, animation.plays);
 }
 
@@ -514,9 +500,8 @@ test "decode of an animated GIF returns an error wherever memory runs out" {
             image.deinit(gpa);
         }
     };
-    // zigimg at this commit leaks when an allocation fails inside its GIF
-    // decoder, so an arena takes what it leaves, and the test shows only
-    // that each failure comes back as an error.
+    // zigimg leaks when an allocation fails inside its GIF decoder, so an arena
+    // takes what it leaves, and the test shows only that each failure is an error.
     var index: usize = 0;
     var failed_in_decode = false;
     while (true) : (index += 1) {
@@ -545,22 +530,19 @@ test "decode reads a JPEG" {
 }
 
 test "decode refuses bytes in no format it knows" {
-    // The sample ends its lines. zigimg at this commit runs off the end of
-    // bytes that hold no line end while it looks for an XBM, and then the
-    // error is `InvalidData`.
+    // The sample ends its lines: zigimg runs off the end of bytes with no line
+    // end while it looks for an XBM, and then the error is `InvalidData`.
     try testing.expectError(error.Unsupported, decode(testing.allocator, "<svg xmlns='http://www.w3.org/2000/svg'/>\n"));
     // Too short to tell the format of.
     try testing.expectError(error.InvalidData, decode(testing.allocator, ""));
 }
 
-/// The length of the chunk that ends a PNG. zigimg at this commit leaks the
-/// pixels of a PNG that goes wrong inside that chunk, so the tests of bad
-/// input stop before it.
+/// The length of the chunk that ends a PNG. zigimg leaks the pixels of a PNG
+/// that goes wrong inside that chunk, so the tests of bad input stop before it.
 const png_end_len = 12;
 
 test "decode returns an error for a file that ends early" {
-    // zigimg at this commit panics on some truncated GIFs, so the GIF is
-    // left out.
+    // zigimg panics on some truncated GIFs, so the GIF is left out.
     const files = [_][]const u8{
         fixtures.png[0 .. fixtures.png.len - png_end_len + 1],
         fixtures.jpeg,
@@ -581,8 +563,7 @@ test "decode returns an error for a file that ends early" {
 }
 
 test "decode survives a file with a wrong byte" {
-    // zigimg at this commit panics on some corrupt files in the other four
-    // formats, so they are left out.
+    // zigimg panics on some corrupt files in the other four formats.
     const files = [_]struct { []const u8, usize }{
         .{ fixtures.png, fixtures.png.len - png_end_len },
         .{ fixtures.webp, fixtures.webp.len },
@@ -617,8 +598,8 @@ test "decode frees what it holds when memory runs out" {
             image.deinit(gpa);
         }
     };
-    // zigimg at this commit leaks when an allocation fails inside its JPEG,
-    // GIF and WebP decoders, so those three are left out.
+    // zigimg leaks when an allocation fails inside its JPEG, GIF and WebP
+    // decoders, so those three are left out.
     for ([_][]const u8{ fixtures.png, fixtures.qoi, fixtures.bmp }) |file| {
         try testing.checkAllAllocationFailures(testing.allocator, Check.run, .{file});
     }
@@ -733,10 +714,9 @@ const fixtures = struct {
         "\x38\x4c\x15\x00\x00\x00\x2f\x02\x40\x00\x10\x17\x30\xff\xf3\x3f\xff\xf3\x1f\x80" ++
         "\x87\x67\x80\x44\xf4\x3f\x04\x00";
 
-    /// Two frames of a tenth of a second each, played without end. The
-    /// second is clear wherever the first has the stripe's color already,
-    /// so it shows the stripes only as the decoder composes it over the
-    /// first. `.audit/probes/apng/make-pictures.py` writes the file.
+    /// Two frames of a tenth of a second each, played without end. The second
+    /// is clear wherever the first has the stripe's color already, so it shows
+    /// the stripes only as the decoder composes it over the first.
     const animated_png = "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x03" ++
         "\x00\x00\x00\x02\x08\x06\x00\x00\x00\x9d\x74\x66\x1a\x00\x00\x00\x08\x61\x63\x54" ++
         "\x4c\x00\x00\x00\x02\x00\x00\x00\x00\xf3\x8d\x93\x70\x00\x00\x00\x1a\x66\x63\x54" ++

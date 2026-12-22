@@ -1,9 +1,6 @@
-//! Percent heights from a sheet read at run time, inside containing blocks
-//! whose heights are definite though no element declares a length for
-//! them: a percent of a fixed height, a flex item that stretches across a
-//! row of fixed height, and one that grows down a column (CSS 2.2 §10.5,
-//! css-sizing-3 §2.1, css-flexbox-1 §9.8). Each inner box takes its
-//! percent of the box around it.
+//! Percent heights inside containing blocks whose heights are definite with
+//! no declared length: a fixed height, a stretched flex item and a grown one
+//! (CSS 2.2 §10.5, css-sizing-3 §2.1, css-flexbox-1 §9.8).
 
 const zui = @import("zui");
 

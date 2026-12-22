@@ -1,11 +1,7 @@
 //! `if()` of css-values-5 §if as computed-style tests, through a window
-//! styled by a sheet read at run time: a `style()` test reads the
-//! element's own custom properties, a `supports()` test what zui reads, and
-//! a `media()` test the window, whose change restyles the value with no
-//! body run, where a property declares it and where a custom property
-//! does.
-//!
-//! Modelled on `scheme_examples.zig`, with `examples.zig`'s page.
+//! styled by a sheet read at run time: a `style()` test reads the element's
+//! own custom properties, a `supports()` test what zui reads, and a `media()`
+//! test the window, whose change restyles the value with no body run.
 
 const std = @import("std");
 const testing = std.testing;

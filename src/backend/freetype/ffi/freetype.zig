@@ -1,6 +1,5 @@
-//! FreeType behind typed handles: a library, a face read from memory, and
-//! the bitmap of one rendered glyph. Only this directory names the
-//! translated C, as std/dynamic_library.zig keeps `dlopen` behind `DlDynLib`.
+//! FreeType behind typed handles: a library, a face read from memory, and the
+//! bitmap of one rendered glyph.
 
 const std = @import("std");
 const c = @import("text_c");

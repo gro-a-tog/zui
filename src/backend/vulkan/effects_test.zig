@@ -1,18 +1,8 @@
-//! Effect groups drawn by this renderer and by `zui.software.Renderer`,
-//! and compared pixel by pixel: blurs, color functions, a backdrop blur, a
-//! mask, the shapes of a clip path and blend modes, then drop shadows and
-//! groups inside groups, then droplets joined by a filter element of a
-//! blur and a color matrix, then masks of several layers and a border
-//! image, each in one window at two scales, and the same picture drawn
-//! again from the textures the layers kept.
-//!
-//! The software renderer keeps a group's texture in floats, and this one in
-//! bytes, between the steps of its filters. The two are held to the
-//! tolerance of `space_test.zig`, two steps of 255, as a channel rounded to
-//! a byte between steps strays by up to one step in each.
-//!
-//! Modelled on `space_test.zig`, which draws a window's scene with both
-//! renderers and saves the pictures and their difference.
+//! Effect groups drawn by this renderer and by `zui.software.Renderer` and
+//! compared pixel by pixel, each at two scales, and the same picture drawn
+//! again from the textures the layers kept. They are held to two steps of
+//! 255, since the software renderer keeps a group's texture in floats and
+//! this one in bytes, which strays by up to one step at each filter step.
 
 const std = @import("std");
 const testing = std.testing;

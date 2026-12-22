@@ -1,74 +1,7 @@
-//! The source of a player that decodes a video file: FFmpeg's demuxer and
-//! decoder, through its Zig bindings, which only a build with `-Dvideo`
-//! has.
-//!
-//! `openPath` reads the start of the file for what the player needs
-//! before a picture is decoded: the size, the turn, the length and the
-//! frame rate. Everything else happens on the player's decoding task:
-//! `begin` opens the decoder, on the renderer's GPU when the renderer has
-//! one to share and the GPU decodes the file's codec, and in software
-//! otherwise, and `next` decodes one picture.
-//!
-//! How often a picture's bytes are copied depends on where it is decoded:
-//!
-//! - On the GPU, the decoder writes the picture into an image of the
-//!   renderer's device, and `next` moves the decoder's frame, which names
-//!   it, into the player's slot. Nothing is copied. The GPU decodes H.264,
-//!   HEVC, VP9 and AV1 so. FFmpeg submits its own commands from the
-//!   threads that decode, to the renderer's queue among others, and takes
-//!   the renderer's lock on that queue around each (`ffi/QueueLock.zig`).
-//! - In software, FFmpeg decodes into its own planes, and `next` converts
-//!   them once into the slot's bytes, as NV12 for a renderer that samples
-//!   luma and color differences, or as RGBA. That pass is the one time
-//!   zui writes the picture in memory.
-//!
-//! A file opened with `Options.sound` has its sound decoded beside its
-//! pictures, by the same task and as far as the pictures are: each packet
-//! of the sound's stream that `next` passes on its way to a picture's is
-//! decoded, resampled to the format asked for, and written to the
-//! player's `Sound`. A file opened without decodes no sound.
-//!
-//! A player that plays faster or slower than the file says has the sound
-//! stretched to last as long as its pictures, at the pitch it has:
-//! `setRate` names the rate, and the resampled sound then goes through a
-//! `Stretch` on its way to the `Sound`. The file then keeps `sound_ahead`
-//! of playing in the `Sound` and no more, so that a rate set next is
-//! heard soon:
-//!
-//! - A stretch holds some of its sound back, and at a faster rate an
-//!   output takes the sound beside a picture in less time, so the file
-//!   reads on past the picture it decoded while the `Sound` holds less.
-//!   The packets of pictures it passes wait in `ahead`, and `next` takes
-//!   them from there.
-//! - A file may keep a second of sound in one piece, which at a quarter
-//!   of the rate plays for four, so the sound decoded waits in `waiting`
-//!   while the `Sound` holds enough, and is stretched as the `Sound`
-//!   empties. `topUp` does both, and the decoding task calls it between
-//!   the pictures too.
-//!
-//! At the file's own rate it makes no stretch, reads no packet ahead, and
-//! writes each sound as it decodes it.
-//!
-//! A file may have no pictures. One with only sound decodes its sound by
-//! `topUp` alone, and `next` has no picture for it. One whose sound has a
-//! cover, a single picture attached to it, gives the cover once, at the
-//! place it plays from, and then goes on as a file with only sound. The
-//! times of every stream count from the start of the file, so sound that
-//! starts half a second after the pictures is heard half a second after
-//! them.
-//!
-//! The file is read through `std.Io`, by an `Io.File.Reader` that FFmpeg
-//! reads and seeks through, so the reads are the decoding task's and take
-//! part in its cancelation. A video that a program holds in memory, such
-//! as one it decrypted, is read by `openBytes` through a fixed
-//! `Io.Reader` of its bytes, which seeks by moving its `seek`, and so
-//! plays as a file does with nothing written anywhere.
-//!
-//! Its shape follows std/Io/File/Reader.zig: a struct that owns what it
-//! opened, made by a function that names where the bytes come from, and
-//! closed by `deinit`. `close` comes first when a renderer may still draw
-//! a picture the GPU decoded: it ends every read and decode, and `deinit`
-//! frees what is left once no renderer draws one.
+//! The source of a player that decodes a video file with FFmpeg, which only
+//! a build with `-Dvideo` has. `openPath` reads what the player needs
+//! before a picture, and the decoding task decodes each picture with
+//! `next`, on the renderer's GPU when it can, and the sound beside it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -212,9 +145,7 @@ pub const Options = struct {
     /// to 16.
     thread_count: ?u32 = null,
     /// The format an output of sound takes. Null decodes no sound. With a
-    /// format, a file that has sound gives the player a `Sound`, which
-    /// the player plays, and the player's clock follows what the output
-    /// says it played.
+    /// format, a file that has sound gives the player a `Sound`.
     sound: ?Sound.Format = null,
     /// The sound track that plays, as `track` counts them from zero. Null
     /// takes the one FFmpeg calls the best, which is the file's default
@@ -340,12 +271,9 @@ pub const Gpu = struct {
 const usage_sampled = 0x4;
 const create_mutable_format = 0x8;
 
-/// How much sound the file keeps in the player's `Sound` while it has
-/// more, as the time it plays for, while its sound is stretched. An output
-/// reads a cycle of its graph ahead of the speaker, and the daemon's own
-/// queue on top of that, which is some hundredths of a second together,
-/// and the decoding task tops the sound up each `Player.top_up_period`. A rate
-/// set while this plays is heard once it has played.
+/// How much sound the file keeps in the player's `Sound` while its sound
+/// is stretched. An output reads some hundredths of a second ahead of the
+/// speaker, and a rate set while this plays is heard once it has played.
 pub const sound_ahead: Io.Duration = .fromMilliseconds(200);
 
 /// How much sound waits to be stretched at most. More than that goes to
@@ -454,16 +382,11 @@ fn open(gpa: Allocator, io: Io, source: ffmpeg.Source, options: Options) OpenErr
     };
 }
 
-/// Closes what reads the file or the bytes and what decodes them: the
-/// demuxer with its reader, the decoders, whose threads FFmpeg joins, and
-/// the sound. Nothing reads the file or the bytes once this returns, and
-/// the bytes given to `openBytes` may be freed. Only the device stays, for
-/// a picture that the GPU decoded and a renderer still draws, whose frame
-/// keeps its image: `deinit` frees it. The decoding task must have
-/// returned.
-///
-/// The split follows std/Io/net.zig, where `Stream.shutdown` ends what
-/// flows through a stream that `close` frees later.
+/// Closes what reads and decodes the file: the demuxer, the decoders,
+/// whose threads FFmpeg joins, and the sound. Once it returns the bytes
+/// given to `openBytes` may be freed. The device stays for a picture a
+/// renderer still draws, and `deinit` frees it. The decoding task must
+/// have returned. The split follows `Stream.shutdown` of std/Io/net.zig.
 pub fn close(file: *File, gpa: Allocator) void {
     if (file.is_closed) return;
     file.is_closed = true;
@@ -590,11 +513,10 @@ pub fn submissions(file: *File) u64 {
 pub const BeginError = ffmpeg.Error || Allocator.Error;
 
 /// Opens the decoder, for a renderer that draws from `target`. A device
-/// that cannot be shared with FFmpeg is no error: the file then decodes
-/// in software. A second call, for a renderer that took the window over,
-/// opens the decoder again when the new renderer has a device to share and
-/// the old had none, or the other way about. The caller then seeks to
-/// where it was.
+/// that cannot be shared with FFmpeg is no error: the file then decodes in
+/// software. A second call, for a renderer that took the window over,
+/// reopens the decoder when one renderer has a device to share and the
+/// other has none, and the caller then seeks to where it was.
 pub fn begin(file: *File, gpa: Allocator, target: Player.Target) BeginError!void {
     const shares = file.stream != null and !file.is_cover and target.gpu != null and file.options.decodes_on_gpu and ffmpeg.vulkan.enabled and !file.is_gpu_refused;
     if (file.packet != null and shares == file.is_shared) return;
@@ -642,13 +564,10 @@ pub fn begin(file: *File, gpa: Allocator, target: Player.Target) BeginError!void
     file.faults = 0;
 }
 
-/// The threads that the decoder of the pictures starts when the GPU decodes
-/// them and `Options.thread_count` is null. FFmpeg's threads then parse
-/// the slices' headers and record the GPU's work, while the GPU decodes
-/// the pictures, and each thread keeps a copy of the decoder's state and
-/// an arena of glibc's that stays when the thread ends: about 2 MiB a
-/// thread for H.264 of 1280 by 720, which FFmpeg would start 16 of
-/// (`.audit/probes/video-memory/`).
+/// The threads of a decoder on the GPU when `Options.thread_count` is
+/// null. Each keeps a copy of the decoder's state and a glibc arena that
+/// outlives it, about 2 MiB a thread for H.264 of 1280 by 720, and FFmpeg
+/// would start 16.
 pub const gpu_thread_count = 1;
 
 /// How many threads the decoder of the pictures starts, for a decoder on
@@ -664,12 +583,9 @@ fn threadCount(file: *const File, device: ?*const ffmpeg.vulkan.Device) ?u32 {
     return if (decodesOnGpu(on, file.codec, video.pixel_format)) gpu_thread_count else null;
 }
 
-/// Whether the GPU of `device` decodes pictures of `codec` that the file
-/// stores as `format`: the device decodes the codec, and the decoders of
-/// Vulkan take the format, which is 4:2:0 of 8 bits, or of 10 for any
-/// codec but H.264. A picture of another format, such as H.264 of 10
-/// bits, comes out of FFmpeg's decoder in software, which needs its
-/// threads.
+/// Whether the GPU of `device` decodes pictures of `codec` stored as
+/// `format`: Vulkan's decoders take 4:2:0 of 8 bits, or of 10 for any codec
+/// but H.264. Other formats decode in software.
 fn decodesOnGpu(device: *const ffmpeg.vulkan.Device, codec: ffmpeg.Codec, format: ffmpeg.PixelFormat) bool {
     if (!device.canDecode(codec) or format.isRgb()) return false;
     const shift = format.chromaShift();
@@ -715,17 +631,11 @@ pub fn seek(file: *File, place: Io.Duration) ffmpeg.Error!void {
 }
 
 /// Stretches the sound that goes to the player's `Sound` from here on to
-/// play at `rate` seconds of the file in each second, a rate that
-/// `Sound.isPlayable` allows, or writes it as it is at a rate of 1. The
-/// decoding task calls this.
-///
-/// The sound that went there stretched keeps its rate: what the stretch
-/// held back of it goes there now, as the last of that rate, and that is
-/// `sound_ahead` of playing and what the filter held. Of sound that went
-/// there as it is, at the file's own rate, the file takes back all but
-/// `sound_ahead`, and stretches it with what it decodes next: a file may
-/// keep its sound a second ahead of its pictures, and a rate set would be
-/// heard that much later.
+/// play at `rate`, which `Sound.isPlayable` allows, or writes it as it is
+/// at 1. The decoding task calls this. Sound already stretched keeps its
+/// rate. Of sound at the file's own rate the file takes back all but
+/// `sound_ahead` and stretches it, since a file may keep its sound a second
+/// ahead of its pictures.
 pub fn setRate(file: *File, gpa: Allocator, rate: f32) Allocator.Error!void {
     if (rate == file.rate) return;
     file.endStretch();
@@ -828,14 +738,11 @@ fn leadsWithSound(file: *const File) bool {
     return file.stream == null or (file.is_cover and file.has_cover);
 }
 
-/// Brings the player's `Sound` to `sound_ahead` of playing while the
-/// sound is stretched, from what waits and then from the file, and to
-/// `sound_lead` at the file's own rate when the file has no picture left
-/// to decode its sound by. Returns whether the file has sound left that
-/// the `Sound` has not had. `next` does this for each picture. The
-/// decoding task calls it while it waits for room for a picture, each
-/// `Player.top_up_period`, so that an output does not run dry between two
-/// pictures or after the last. A fault in the sound leaves a gap in it.
+/// Brings the player's `Sound` to `sound_ahead` of playing while the sound
+/// is stretched, and to `sound_lead` when the file has no picture left to
+/// decode its sound by. Returns whether the file has sound left that the
+/// `Sound` has not had. The decoding task calls it each
+/// `Player.top_up_period` so an output does not run dry between pictures.
 pub fn topUp(file: *File, gpa: Allocator) NextError!bool {
     const sound = file.sound orelse return false;
     if (!file.topsUp()) return false;
@@ -861,15 +768,11 @@ fn reportSoundFault(file: *File, err: anyerror) void {
 
 pub const NextError = ffmpeg.Error || Allocator.Error;
 
-/// Decodes the next picture into `picture`, for a renderer that draws
-/// from `target`, and returns whether the file had one. A file with only
-/// sound has none, and one with a cover has the cover once each time it
-/// moves.
-///
-/// A packet or a picture that the decoder refuses as damaged is left out,
-/// and the file plays on from the next one it decodes, as mpv plays it. A
-/// file that gives no picture before `fault_limit` of them, or before its
-/// end, fails with `error.InvalidData`.
+/// Decodes the next picture into `picture`, for a renderer that draws from
+/// `target`, and returns whether the file had one. A cover comes once each
+/// time the file moves. A packet or picture the decoder refuses as damaged
+/// is left out, as mpv does, and a file with no picture before
+/// `fault_limit` of them or its end fails with `error.InvalidData`.
 pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Player.Target) NextError!bool {
     if (file.leadsWithSound()) {
         _ = try file.topUp(gpa);
@@ -923,8 +826,7 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
     const layout = layoutOf(frame);
     if (!file.has_reported) {
         file.has_reported = true;
-        // The thread is the decoding task's, for a probe that reads what
-        // the task costs.
+        // The thread's id lets a profile tell the decoding task apart.
         log.info("{s} decodes on {s}: {d}x{d} {t}, on thread {d}", .{ decoder.name(), if (frame.isHardware()) "the GPU" else "the processor", frame.width(), frame.height(), layout, std.Thread.getCurrentId() });
     }
     // A cover shows from the place the file plays from. A picture whose
@@ -1158,14 +1060,11 @@ fn layoutOf(frame: *const ffmpeg.Frame) ffmpeg.PixelFormat {
     return if (frame.vulkan()) |picture| picture.software_format else frame.pixelFormat();
 }
 
-/// How the luma and the color differences of `frame`, stored as `layout`
-/// and given to the renderer in samples of `depth` bits, turn into
-/// colors.
-///
-/// A frame that names no matrix, or one this player has no numbers for,
-/// takes the one of its size as mpv does: BT.709 from 1280 texels across
-/// or over 576 rows, and BT.601 under. A frame that names no range has
-/// the narrow one, but for the formats of JPEG.
+/// How the luma and color differences of `frame`, stored as `layout` and
+/// given in samples of `depth` bits, turn into colors. With no matrix it
+/// knows, a frame takes BT.709 from 1280 texels across or over 576 rows
+/// and BT.601 under, as mpv does, and with no range the narrow one, but
+/// for JPEG's formats.
 fn colorOf(frame: *const ffmpeg.Frame, layout: ffmpeg.PixelFormat, depth: u8) Player.Color {
     const space: Player.Color.Space = switch (frame.colorSpace()) {
         .bt709 => .bt709,

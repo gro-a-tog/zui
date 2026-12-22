@@ -1,11 +1,6 @@
-//! Texts beside floats that read right to left or end in an ellipsis.
-//! CSS 2.2 section 9.5 shortens each line box beside a float. A row that
-//! reads right to left ends at the right of the room its float leaves, and
-//! a row below the float at the right of the box. A row that does not wrap
-//! and ends in an ellipsis stays beside the float, as WebKit keeps a line
-//! of a block with `white-space: nowrap` and `text-overflow: ellipsis`,
-//! and its ellipsis stands within the room the float leaves it, or within
-//! the box below the float.
+//! Texts beside floats that read right to left or end in an ellipsis
+//! (CSS 2.2 section 9.5). A row that does not wrap stays beside the float,
+//! as WebKit keeps it, with its ellipsis within the room the float leaves.
 
 const zui = @import("zui");
 

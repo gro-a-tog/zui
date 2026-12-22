@@ -1,16 +1,8 @@
-//! Tests of a background clipped to the text of its element, as
-//! css-backgrounds-4 §background-clip's `text` cuts it, from a window on the
-//! software renderer: the gradient shows inside each glyph and nowhere else
-//! in the box, though the text's own color is transparent, and an opacity
-//! around it fades it once.
-//!
-//! The testing text stack draws each glyph as a solid box half the font
-//! size wide and three quarters of it tall, standing on the baseline, and a
-//! space as nothing, so the glyphs of "A B" at 20 pixels cover x 0 to 10
-//! and 20 to 30, y 0 to 15.
-//!
-//! Modelled on `gradients_test.zig`, which declares an element and reads
-//! the pixels the renderer drew.
+//! Tests of a background clipped to its element's text (css-backgrounds-4
+//! `background-clip: text`). The testing stack draws each glyph as a solid box
+//! half the font size wide and three quarters tall on the baseline, and a
+//! space as nothing, so "A B" at 20 pixels covers x 0 to 10 and 20 to 30, and
+//! y 0 to 15.
 
 const std = @import("std");
 const testing = std.testing;
@@ -66,7 +58,6 @@ test "a gradient clipped to the text shows inside its glyphs and nowhere else in
     // 5.5 and 25.5 of the line's 30 pixels along, from red to blue.
     try expectPixel(&window, 5, 7, .rgb(0xd0002f));
     try expectPixel(&window, 25, 7, .rgb(0x2600d9));
-    // The space and the descent under the glyphs show the page.
     try expectPixel(&window, 15, 7, white);
     try expectPixel(&window, 5, 17, white);
 }

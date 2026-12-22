@@ -1,27 +1,8 @@
-//! Opens one window that counts the primes under a bound on another thread
-//! and shows how far the count has got. A click on "Count" starts the work
-//! through `std.Io`, which runs it apart from the window's loop, and a click
-//! on "Cancel" while it runs cancels it. With a number as its argument, as
-//! in `example-worker 1000000`, it counts under that bound in place of
-//! 10000000.
-//!
-//! The work posts the view's `Invalidator` each time the share it has done
-//! moves by a whole percent, and once more with the result. It posts
-//! nothing at the steps in between, which change nothing the window shows.
-//! Each post wakes the loop, which runs the view's body in an event pass
-//! where `Ui.wasWoken` is true, and the body takes the progress and draws
-//! one frame. Between posts the loop sleeps.
-//!
-//! The view keeps its task as std/Progress.zig keeps its update worker: an
-//! optional `Io.Future` that `Io.concurrent` fills, with
-//! `error.ConcurrencyUnavailable` shown and not returned, and that `cancel`
-//! empties when the view goes. The work checks for a cancel between steps
-//! with `Io.checkCancel`, as std/Io.zig asks of a long task that does no
-//! other I/O.
-//!
-//! When the window closes it logs how often the app woke, how many frames it
-//! drew, how many times a view's body ran, how many steps the work took, how
-//! many posts it made, and how many bodies those posts ran.
+//! A window that counts the primes under a bound on another thread through
+//! `std.Io` and shows how far it has got, with a button that cancels the
+//! work. The work posts the view's `Invalidator` at each whole percent and
+//! with its result, and the loop sleeps between posts. `example-worker
+//! 1000000` counts under that bound in place of 10000000.
 
 const std = @import("std");
 const Io = std.Io;
@@ -161,7 +142,8 @@ const bar_width = 480;
 /// detail, and the button that starts and cancels it.
 const Worker = struct {
     /// The work, from the click that starts it until the body takes its
-    /// result or cancels it.
+    /// result or cancels it, kept as std/Progress.zig keeps its update
+    /// worker: `Io.concurrent` fills it, and `deinit` cancels it.
     task: ?Io.Future(Io.Cancelable!u64) = null,
     /// What the work writes as it goes. The view keeps one address, so the
     /// work may point at it until the view cancels it.

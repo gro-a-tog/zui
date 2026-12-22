@@ -1,37 +1,8 @@
-//! Block flow: the block-level boxes of a block formatting context, as
-//! CSS 2.2 lays them out. Section 10.3.3 gives a block's width and its
-//! horizontal margins from the width of its containing block, and section
-//! 10.4 bounds the width by `min-width` and `max-width`. Section 9.4.1
-//! stacks the boxes down the containing block, one under the other, and
-//! section 8.3.1 collapses the vertical margins that adjoin into one.
-//!
-//! This file holds the arithmetic of those sections: `Strut` sums margins
-//! that collapse, `widths` solves the width equation, and `Stack` walks the
-//! children of one block container and places each. `src/layout.zig` walks
-//! the tape and calls them: the width of each child on the pass going down
-//! the widths, the height of each container and the margins that collapse
-//! through it on the pass going up the heights, and each child's place on
-//! the pass going down the heights. Both height passes walk a container's
-//! children with a `Stack`, so the place of a child and the height of its
-//! parent always agree.
-//!
-//! Where WebKitGTK 2.54 departs from CSS 2.2, zui follows WebKitGTK, which
-//! the reference tests compare it with. `.audit/probes/layout-block/edges/`
-//! has the pages that showed each:
-//!
-//! - A last child's bottom margin collapses through a parent whose height is
-//!   `auto` whatever the parent's `min-height`, and when the minimum makes
-//!   the parent taller than its content, the child's margin is dropped,
-//!   where section 8.3.1 asks for a `min-height` of zero.
-//! - A box whose `height` is zero collapses through like one whose height is
-//!   `auto`, when its children all do.
-//!
-//! `Strut` is modelled on the checksums of std/hash/crc.zig: `add` takes a
-//! margin in as `update` takes bytes, and `collapsed` gives the result as
-//! `final` does, by value, so a strut can be read and added to again.
-//! `Scratch` is modelled on `LayoutScratch` in src/Tape.zig, which holds it,
-//! and std/array_list.zig: lists that keep their capacity, freed with the
-//! allocator in `deinit`.
+//! Block flow by CSS 2.2: widths and horizontal margins by §10.3.3 and
+//! §10.4, boxes stacked by §9.4.1, and vertical margins collapsed by §8.3.1,
+//! but past a `min-height` and through a zero `height` as WebKitGTK 2.54
+//! collapses them. Both height passes walk a container with a `Stack`, so a
+//! child's place and its parent's height agree.
 
 const std = @import("std");
 const assert = std.lang.assert;
@@ -359,7 +330,6 @@ test "an over-constrained block keeps its left margin, and its right margin give
 test "min-width and max-width bound the width, and the equation is solved again (CSS 2.2 10.4)" {
     // A maximum on an auto width leaves room that auto margins take.
     try testing.expectEqual(Used{ .margin_left = 50, .width = 200, .margin_right = 50 }, widths(300, .{ .margin_left = null, .width = null, .margin_right = null, .most = 200 }));
-    // A minimum over a width.
     try testing.expectEqual(Used{ .margin_left = 0, .width = 150, .margin_right = 150 }, widths(300, .{ .margin_left = 0, .width = 100, .margin_right = 0, .least = 150 }));
     // The minimum wins over the maximum.
     try testing.expectEqual(Used{ .margin_left = 0, .width = 120, .margin_right = 180 }, widths(300, .{ .margin_left = 0, .width = null, .margin_right = 0, .least = 120, .most = 80 }));

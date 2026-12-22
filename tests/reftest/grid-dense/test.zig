@@ -1,7 +1,4 @@
 //! Dense auto-placement, which fills the holes that wide items leave.
-//!
-//! Written by `.audit/probes/layout-grid/webkit.zig`, from the case
-//! `dense` that it also checks the grid module against WebKitGTK with.
 
 const zui = @import("zui");
 const grid = zui.grid;

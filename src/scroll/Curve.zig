@@ -1,24 +1,8 @@
 //! How a scroll that moves by itself goes from where it starts to where it
-//! rests: the share of the way it has gone by a time since it started.
-//!
-//! A coast is how a flick slows, by GTK 4's curve, the decelerating phase
-//! of `gtk/gtkkineticscrolling.c` with the friction of
-//! `gtk/gtkscrolledwindow.c`: the speed decays by `e^(-friction * t)`, so
-//! the content rests `speed / friction` from where the fingers lifted, and
-//! has gone `1 - e^(-friction * t)` of that way by `t`. A glide is how a
-//! scroll that a program asks for goes: an ease out over a time that grows
-//! with the root of the distance.
-//!
-//! Both have a closed form, so the place at any time comes from the start
-//! in one evaluation and nothing steps from frame to frame. A frame that
-//! arrives late lands where the scroll is by then, and the scroll rests at
-//! the same place whatever the frames were.
-//!
-//! `.audit/probes/kinetic-scroll/README.md` says why GTK's curve and where
-//! this departs from it.
-//!
-//! Modelled on `std.Io.Duration` in std/Io.zig: a plain value that takes
-//! and gives time as values and reads no clock, as `motion/Spring.zig` is.
+//! rests. A coast, how a flick slows, follows GTK 4's curve, whose resting
+//! place a snap needs and knows at the start. A glide, how a scroll that a
+//! program asks for goes, eases out over a time that grows with the root of
+//! the distance. Both have a closed form, so a late frame lands in place.
 
 const std = @import("std");
 const Duration = std.Io.Duration;
@@ -60,7 +44,8 @@ pub fn reach(speed: f32) f32 {
 }
 
 /// The coast of a flick that rests `distance` logical pixels away, on the
-/// axis it goes farther along.
+/// axis it goes farther along. Its speed decays by `e^(-friction * t)`, as
+/// in the decelerating phase of GTK 4's `gtk/gtkkineticscrolling.c`.
 pub fn coast(distance: f32) Curve {
     const far = @abs(distance);
     if (far <= rest) return .{ .kind = .coast, .duration = .zero };

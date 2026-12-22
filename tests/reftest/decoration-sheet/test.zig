@@ -1,7 +1,5 @@
-//! Decorations from a sheet read at run time: the shorthand with a style
-//! and a color, the longhands one by one, an underline under the descents,
-//! an offset an element around hands down, and a link inside a paragraph,
-//! underlined in its own color.
+//! Decorations from a sheet read at run time: the shorthand, the longhands,
+//! an underline under the descents, an inherited offset and a link.
 
 const zui = @import("zui");
 

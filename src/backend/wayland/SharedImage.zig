@@ -1,17 +1,8 @@
 //! An image shown on a `wl_surface` from memory shared with the compositor,
-//! for code that holds the surface that `Window.surface` gave a renderer
-//! and nothing else of the platform, such as a renderer that draws a
-//! window's first frames on the CPU while its GPU starts.
-//!
-//! It binds a `wl_shm` of its own through an event queue of its own, as a
-//! Vulkan driver's window system integration does on the app's display, so
-//! it shares no object with the platform's connection and nothing it does
-//! dispatches the queue that the app's loop reads.
-//!
-//! `init` makes what `deinit` frees, as `std.heap.ArenaAllocator`
-//! (std/heap/ArenaAllocator.zig) pairs them, and `attach` takes a context
-//! and a function known at compile time, as `std.sort.block`
-//! (std/sort/block.zig) does.
+//! for code that holds only the surface that `Window.surface` gave a
+//! renderer, such as one that draws a window's first frames on the CPU. It
+//! binds a `wl_shm` of its own through an event queue of its own, as a
+//! Vulkan driver does, so nothing it does dispatches the app's queue.
 
 const SharedImage = @This();
 
@@ -83,21 +74,15 @@ pub fn deinit(image: *SharedImage) void {
     image.* = undefined;
 }
 
-/// Shows `rgba` over the whole surface: `extent[0]` by `extent[1]` pixels,
-/// row by row from the top, four bytes a pixel, red, green, blue and alpha,
-/// as `zui.software.Renderer.pixels` gives them. An image with a pixel that
-/// is not opaque goes to the compositor with its alpha, so that what the
-/// page leaves clear shows what lies behind the window, as the Vulkan
-/// renderer's premultiplied swapchain shows it. One whose every pixel is
-/// opaque goes without, which the compositor need not blend. The
-/// extent is in device pixels, and an image of the window's `pixelSize`
-/// covers it pixel for pixel. The compositor hears that the pixels of
-/// `changed` differ from what the surface showed, or all of them when it is
-/// null. The commit carries whatever the platform left for the next commit
-/// of the surface, such as a request for a frame.
-///
-/// The compositor rejects a buffer on a window it has not configured, so
-/// call this after the window's first `resize` event.
+/// Shows `rgba` over the whole surface: `extent[0]` by `extent[1]` device
+/// pixels, row by row from the top, with straight alpha, as
+/// `zui.software.Renderer.pixels` gives them. An image with a pixel that is
+/// not opaque goes with its alpha, so that what the page leaves clear shows
+/// what lies behind the window. The compositor hears that the pixels of
+/// `changed` changed, or all of them when it is null. The commit carries
+/// whatever the platform left for the surface's next commit. Call it after
+/// the window's first `resize` event: the compositor rejects a buffer on a
+/// window it has not configured.
 pub fn show(image: *SharedImage, rgba: []const u8, extent: [2]u32, changed: ?[]const zui.scene.PixelRect) (AttachError || error{FileTooBig})!void {
     const width = std.math.cast(u31, extent[0]) orelse return error.FileTooBig;
     const height = std.math.cast(u31, extent[1]) orelse return error.FileTooBig;
@@ -243,8 +228,6 @@ test "an image shown through the surface alone carries the platform's request fo
     try image.show(rgba, extent, null);
     _ = try display_test.expectEvent(&platform, window, .frame_ready);
 
-    // A second image replaces the first where it changed, and the
-    // compositor takes both.
     window.requestFrameOnPresent();
     try image.show(rgba, extent, &.{.{ .x = 4, .y = 4, .w = 8, .h = 8 }});
     _ = try display_test.expectEvent(&platform, window, .frame_ready);

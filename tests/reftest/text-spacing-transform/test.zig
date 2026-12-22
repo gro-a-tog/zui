@@ -1,7 +1,5 @@
-//! Each value of `text-transform` from a sheet read at run time: capitals
-//! with ß, lowercase with a final sigma, capitalized words, the dotted and
-//! dotless i of Turkish in an element whose `lang` says so, and none over
-//! an inherited transform. Full width has its own page.
+//! Each value of `text-transform` from a sheet read at run time, with ß, a
+//! final sigma, Turkish i under `lang`, and none over an inherited one.
 
 const zui = @import("zui");
 

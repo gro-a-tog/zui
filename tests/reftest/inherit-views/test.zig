@@ -1,7 +1,5 @@
-//! A sheet read at run time sets `color` and `font-size` on elements, and
-//! the texts of the views mounted inside them take both, two views down.
-//! Each view's slot is one of the page's unnamed boxes, and the view's
-//! first element the box inside it.
+//! Texts of views mounted two deep inherit the `color` and `font-size` that
+//! a sheet read at run time sets on the elements around them.
 
 const zui = @import("zui");
 

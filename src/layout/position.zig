@@ -1,104 +1,8 @@
-//! Positioning, from css-position-3, and the order a stacking context paints
-//! in, from CSS 2.2 Appendix E.
-//!
-//! Layout. `run` lays out a tape whose elements declare a `Tape.Position`.
-//! An element whose position is `absolute` or `fixed` is out of flow
-//! (css-position-3 section 3.2): its parent lays out as though it were not
-//! there. The elements in flow lay out first, as a part of the tape that
-//! leaves the others out. Each element out of flow then lays out in
-//! declaration order, so that its parent and its containing block are
-//! placed before it, as a part of its own: sized and placed against its
-//! containing block by CSS 2.2 sections 10.3.7 and 10.6.4, in `placeOut`.
-//! Its containing block is the padding box of the nearest positioned
-//! element around it, or the space the tape lays out in (section 2.1 of
-//! css-position-3). Along an axis where both its insets are `auto`, it keeps
-//! its static position, where it would stand in flow (section 2.2). A
-//! `relative` element then moves with everything inside it (section 3.1),
-//! in `moveRelative`. A `sticky` element lays out in flow, and `Sticky`
-//! keeps what a scroll needs to move it at compose time (section 3.4).
-//! An `anchored` element lays out as a `fixed` one does, and `placeAnchored`
-//! puts it beside its anchor by src/overlay/anchor.zig.
-//!
-//! Paint. `plan` writes the order in which paint walks the elements, as
-//! steps that the paint loop of src/scene.zig carries out one after the
-//! other. A stacking context paints its own records, then the stacking
-//! contexts inside it whose `z-index` is negative, then its elements in
-//! flow, then its positioned elements whose `z-index` is `auto` or zero in
-//! declaration order, then those whose `z-index` is positive: steps 1, 2, 3
-//! to 7, 8 and 9 of Appendix E. In a tape with a float, a block container
-//! paints the backgrounds of its blocks in flow, then its floats, each with
-//! what is inside it, then the content of its lines: steps 4, 5 and 7.
-//! Each anchored
-//! element then paints, with what is inside it, in a run of its own, which
-//! src/scene.zig composes above every view: the top layer.
-//!
-//! Views. A view mounted in a slot of another whose root makes no stacking
-//! context hands the positioned elements and stacking contexts of its
-//! root's context to the view around it, as `Lift`s, and `plan` of that
-//! view orders each among its own as a `Proxy`, so that one `z-index`
-//! orders them all, as CSS orders the positioned elements of an element
-//! that makes no stacking context. A view that makes one keeps them. So
-//! does one that hands them, for an element that touches a plane, which the
-//! view around places only as a flat segment, and for each element whose
-//! order against such a one a hand would turn. A
-//! `fixed` element goes on up to the root, which places it against the
-//! window, the initial containing block of css-position-3 section 2.1. A stacking context
-//! comes from a `z-index` on a positioned element or on a flex or grid
-//! item, from `fixed` and `sticky`, and from an opacity under one
-//! (css-position-3 section 4, css-flexbox-1 section 5.4, css-color-4
-//! section 15). One stable sort by stacking context and `z-index` orders
-//! every stacked element at once, so those on one level keep declaration
-//! order. An element painted away from its place in declaration order
-//! paints inside copies of the clips around it that apply to it, which a
-//! scroll moves with the clips they copy. A clip applies to an element
-//! unless the element is out of flow and its containing block is outside
-//! the element that clips, as css-overflow-3 section 3 has it.
-//!
-//! Hit testing. `reach` maps a point into an element's coordinates as paint
-//! placed it, through the clips that apply to it and the offsets of the
-//! sticky elements around it, and `Scratch.rank` holds each element's place
-//! in the order of the last paint, so that the element drawn on top takes
-//! the pointer.
-//!
-//! Where zui departs from CSS:
-//!
-//! - In a tape with no float, steps 3, 4, 6 and 7 of Appendix E are one:
-//!   an element in flow paints with everything in flow inside it, as a flex
-//!   item paints (css-flexbox-1 section 5.4), where a block container
-//!   paints the backgrounds of all its blocks before any text in them. Only
-//!   a float can come between the two, and a tape with one paints them
-//!   apart. Step 6, inline-level boxes that make a stacking context of
-//!   their own, paints within step 7, in tree order.
-//! - A float inside a box that clips paints at the end of that box's run,
-//!   inside its clip, where step 5 paints it with the stacking context's
-//!   other floats.
-//! - A view's root element paints where its slot does, even when it is
-//!   positioned, and zui has no `isolation`: an opacity under one, a
-//!   transform, a `z-index` or a position that makes a stacking context on
-//!   it makes the view one.
-//! - A `fixed` element of a view mounted in another goes to the root view
-//!   whatever stacking context stands between, and no opacity of the views
-//!   between fades it. Along an axis where both its insets are `auto` it
-//!   keeps the static position that layout gave it in its view, where the
-//!   view's slot stands, and no scroll container around the slot moves it.
-//! - What a view keeps of its root's stacking context, as an element
-//!   that touches a plane, paints where the view's slot does among the
-//!   elements of the view around it, and not at its own place in that
-//!   context. The order inside the view is the order of the context.
-//! - A text color that a look gives a text does not reach text that a
-//!   view hands to the view around it.
-//! - A tape with a transform paints in declaration order. An anchored
-//!   element inside an element with a plane paints in that plane, where
-//!   its place in the view puts it, and not in the top layer.
-//! - Where an anchored element fits its content, its content is unbounded.
-//!
-//! `Scratch` is modelled on `LayoutScratch` in src/Tape.zig, which holds the
-//! allocator it grows with as std/heap/arena_allocator.zig does. `run` takes
-//! its context and comptime leaf callback as std/sort.zig takes a context
-//! and `lessThanFn`. The steps of `plan` are a list of tagged instructions
-//! that one loop carries out, as std/zig/Zir.zig lists its instructions,
-//! and the stacked elements are ordered with `std.mem.sort`, which is
-//! stable.
+//! Positioning by css-position-3, and the order a stacking context paints in
+//! by CSS 2.2 Appendix E. `run` lays out the elements in flow, then each
+//! `absolute` and `fixed` one against its containing block (CSS 2.2 §10.3.7
+//! and §10.6.4). `plan` writes the steps of paint, a nested view hands its
+//! stacked elements to the view around it as `Lift`s, and `reach` hit-tests.
 
 const std = @import("std");
 const assert = std.lang.assert;
@@ -266,9 +170,7 @@ pub const Scratch = struct {
     }
 
     /// The record of element `n`, or null when it declared none. A pointer,
-    /// as `std.hash_map`'s `getPtr` gives, since a copy of the record cost
-    /// each absolute box of `.audit/probes/layout-position/cost.zig` about
-    /// fifty instructions on every call.
+    /// since a copy costs each absolute box about fifty instructions a call.
     fn recordOf(scratch: *const Scratch, n: u32) ?*const Tape.Position {
         const at = scratch.index.items[n];
         return if (at == none) null else &scratch.records.items[at];
@@ -489,13 +391,10 @@ fn topBlock(scratch: *const Scratch, space: layout.Space, root: Rect) Rect {
 }
 
 /// The element around `n`, which is `absolute` or `fixed` by `position`,
-/// whose padding box is its containing block: the nearest element around
-/// an `absolute` element that is positioned or that `isTransformContainer`
-/// says contains it, and the nearest that `isTransformContainer` says
-/// contains a `fixed` one (css-position-3 section 2.1, css-transforms-1
-/// section 2). Null when the initial containing block is its containing
-/// block. A tape with no transform answers as it did before transforms
-/// contained anything.
+/// whose padding box is its containing block: the nearest positioned
+/// element or transform container for an `absolute` element, and the
+/// nearest transform container for a `fixed` one (css-position-3 §2.1,
+/// css-transforms-1 §2). Null for the initial containing block.
 pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
     const parents = tape.nodes.items(.parent);
     if (tape.declaredTransforms().len == 0) return if (position == .absolute) positionedAround(scratch, parents, n) else null;
@@ -589,10 +488,9 @@ pub fn run(
 
     var size: geometry.Size = undefined;
     if (scratch.outs.items.len == 0) {
-        // Through a leaf of a type of its own, so that the passes `run`
-        // calls with `context` keep the one caller they had, which LLVM
-        // inlines: a second cost a frame of the benchmark's text scene
-        // 2,006 instructions, on tapes that position nothing.
+        // Through a leaf type of its own, so that the passes keep the one caller
+        // with `context` that LLVM inlines: a second costs the benchmark's text
+        // scene about 2,000 instructions a frame, on tapes that position nothing.
         const Leaf = Whole(Error, @TypeOf(context), leafSize);
         size = try layout.runInFlow(Error, tape, space, Leaf{ .context = context }, Leaf.size);
         moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
@@ -628,17 +526,10 @@ fn findHidden(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
 }
 
 /// Gathers into `scratch.part` the elements of the subtree of `root` that
-/// are in flow from where `root` stands: all of them but those out of flow
-/// and their subtrees, `root` itself aside. `root` is the part's first
-/// element, and its own parent.
-///
-/// An element out of flow inside a paragraph stays, with its subtree. The
-/// text system builds a paragraph from the tape and keeps what it knows of
-/// each element inside by its offset there, which layout reads by its
-/// offset in the part, so the part numbers a paragraph's elements as the
-/// tape does. In the part it makes no box, so a float or an atomic inline
-/// around it lays out as though it were not there, and its own part places
-/// it afterwards.
+/// are in flow from where `root` stands. `root` is the part's first element,
+/// and its own parent. An element out of flow inside a paragraph stays, with
+/// its subtree, since layout reads the text system's data for a paragraph by
+/// offset, but makes no box in the part.
 fn gather(scratch: *Scratch, tape: *const Tape, root: u32) Allocator.Error!void {
     const gpa = scratch.gpa;
     const nodes = tape.nodes.slice();
@@ -651,9 +542,8 @@ fn gather(scratch: *Scratch, tape: *const Tape, root: u32) Allocator.Error!void 
     try scratch.before.resize(gpa, nodes.len + 1);
     const before = scratch.before.items;
 
-    // A tape with no paragraph keeps no element out of flow, so its walk
-    // and its records are made by the copies that look for none, at what
-    // an element cost before a part kept one.
+    // A tape with no paragraph keeps no element out of flow, so it takes the
+    // copies that look for none.
     if (tape.declaredParagraphs().len == 0) {
         _ = try gatherNodes(scratch, tape, ends, root, false);
         try gatherRecords(scratch, tape, ends, root, false);
@@ -682,12 +572,10 @@ fn gather(scratch: *Scratch, tape: *const Tape, root: u32) Allocator.Error!void 
 }
 
 /// The walk of `gather`: notes in `scratch.part_nodes` each element of the
-/// subtree of `root` that the part holds, and in `scratch.before` how many
-/// of them stand before each element of the tape, whose ends are `ends`.
-/// With `in_paragraphs`,
-/// an element out of flow that a paragraph of the part holds stays, and the
-/// walk returns whether one did. Without, every one is left out, with no
-/// look at what is around it.
+/// subtree of `root` that the part holds, and in `scratch.before` how many of
+/// them stand before each element of the tape. With `in_paragraphs`, an
+/// element out of flow that a paragraph of the part holds stays, and the walk
+/// returns whether one did.
 inline fn gatherNodes(scratch: *Scratch, tape: *const Tape, ends: []const u32, root: u32, comptime in_paragraphs: bool) Allocator.Error!bool {
     const gpa = scratch.gpa;
     const before = scratch.before.items;
@@ -723,15 +611,11 @@ inline fn gatherNodes(scratch: *Scratch, tape: *const Tape, ends: []const u32, r
     return has_kept_out;
 }
 
-/// Copies into the part that `gather` is making the record of each element
-/// it holds, renumbered. With `has_kept_out`, an element out of flow that
-/// stays takes no room in flow (CSS 2.2 section 9.6), so its record in the
-/// part says it makes no box, which the passes then leave out, as they
-/// leave out one whose `display` is `none`. One that the paragraph's lines
-/// hold as a float or an atomic inline keeps its record, since the text
-/// system builds them from the tape and layout sizes each such element on
-/// its own, where it takes room from nothing. The records and the elements
-/// out of flow are both in order, and merge.
+/// Copies into the part the record of each element it holds, renumbered.
+/// With `has_kept_out`, an element out of flow that stays takes no room in
+/// flow (CSS 2.2 §9.6), so its record says it makes no box, unless the
+/// paragraph's lines hold it as a float or an atomic inline, which layout
+/// sizes on its own.
 inline fn gatherRecords(scratch: *Scratch, tape: *const Tape, ends: []const u32, root: u32, comptime has_kept_out: bool) Allocator.Error!void {
     const before = scratch.before.items;
     const outs = scratch.outs.items;
@@ -757,9 +641,8 @@ inline fn gatherRecords(scratch: *Scratch, tape: *const Tape, ends: []const u32,
 }
 
 /// `gatherNodes` for a tape that declares a paragraph. Out of line, as
-/// `gatherKeptRecords` is: in line, the walk of a tape with no paragraph
-/// kept the tape's ends on the stack and loaded them twice for each
-/// element out of flow, which the benchmark's boxes paid for.
+/// `gatherKeptRecords` is, since in line it makes the walk of a tape with no
+/// paragraph keep the tape's ends on the stack.
 noinline fn gatherNodesInParagraphs(scratch: *Scratch, tape: *const Tape, ends: []const u32, root: u32) Allocator.Error!bool {
     return gatherNodes(scratch, tape, ends, root, true);
 }
@@ -859,13 +742,10 @@ fn Part(
             return leafSize(part.context, @fromBackingInt(part.nodes[@backingInt(node)]), width);
         }
 
-        /// What a paragraph of the part takes of `shift`, how far the float
-        /// or the atomic inline around it stands from its device pixel on
-        /// its line: along an axis where the part's element stands at its
-        /// static position, it stands where it would in flow, which is
-        /// that far from the pixel its rectangle is on (CSS 2.2 sections
-        /// 10.3.7 and 10.6.4). Along an axis with an inset it stands from
-        /// its containing block's edge.
+        /// What a paragraph of the part takes of `shift`, how far the float or
+        /// atomic inline around it stands from its device pixel: along an axis where
+        /// the part's element keeps its static position it keeps that shift too
+        /// (CSS 2.2 §10.3.7 and §10.6.4), and along an axis with an inset none.
         pub fn shiftOf(part: @This(), shift: LineCache.Corner) LineCache.Corner {
             return .{ .x = if (part.is_static[0]) shift.x else 0, .y = if (part.is_static[1]) shift.y else 0 };
         }
@@ -1044,10 +924,9 @@ fn placeOut(
         else => {},
     };
     const nodes = tape.nodes.slice();
-    // An element of the top layer takes no shortcut, though nothing is
-    // inside it, as a modal's backdrop: `placeLeaf` would size it against
-    // `containingBlock`, which gives an anchored element its view's space
-    // and not the window, and leave out a modal dialog's look.
+    // An element of the top layer takes no shortcut, even with nothing inside
+    // it, as a modal's backdrop: `placeLeaf` would size it against its view's
+    // space and not the window, and leave out a modal dialog's look.
     if (!is_top and isPlainLeaf(tape, nodes, n)) return placeLeaf(scratch, tape, nodes, n, space);
     try gather(scratch, tape, n);
     const cb = if (is_top) topBlock(scratch, space, nodes.items(.rect)[0]) else containingBlock(scratch, tape, nodes, n, record.position, space);
@@ -1127,14 +1006,10 @@ fn placeOut(
 }
 
 /// Lays out element `n`, which is anchored and stands against the window,
-/// as `placeOut` lays out a `fixed` element against the window's viewport,
-/// with a modal dialog's look where it left its fields as they come, and
-/// the top layer places it. Out of line, as `findStacked` of `src/hit.zig`
-/// is, and reached through `placeAnchored`, so that what `run` inlines of
-/// `placeOut` for an element that no top layer holds stays close to what
-/// it was: inline, it cost a frame of 1,000 absolute boxes about two
-/// instructions a box, and here about one, which `bench/compare.py` puts
-/// on the call of `placeOut` in `run`.
+/// as `placeOut` lays out a `fixed` element, with a modal dialog's look
+/// where it left its fields as they come. Out of line, so that what `run`
+/// inlines of `placeOut` stays small: in line, it costs a frame about one
+/// instruction more for each absolute box.
 noinline fn placeTop(
     comptime Error: type,
     scratch: *Scratch,
@@ -1255,12 +1130,10 @@ fn isCutAway(scratch: *const Scratch, tape: *const Tape, n: u32, position: style
     return paragraphs.isCut(standing);
 }
 
-/// Hides each element out of flow that the clamp of a block cut away, as
-/// `isCutAway` finds, once all of them are placed and the paragraphs
-/// inside them have their lines. A pass of its own after the placing, as
-/// `keepStickies` is: the test in `placeOut` cost each box of the
-/// benchmark's absolute boxes about 29 instructions on a tape with no
-/// paragraph, where this costs the tape two tests.
+/// Hides each element out of flow that the clamp of a block cut away, once
+/// all of them are placed and the paragraphs inside them have their lines.
+/// A pass of its own, since the test in `placeOut` costs each absolute box
+/// about 29 instructions on a tape with no paragraph.
 fn hideCutAway(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     const paragraphs = tape.paragraphScratch() orelse return;
     if (paragraphs.declared.items.len == 0) return;
@@ -1323,8 +1196,8 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, nodes: std.MultiArrayList(Tap
     const h = leafExtent(down.sizing, down.space, own.padding.top + own.padding.bottom);
     const across_static = left == null and right == null;
     const down_static = top == null and bottom == null;
-    // A box its insets place along both axes reads no static position, and
-    // the call alone cost each such box about forty instructions.
+    // A box its insets place along both axes reads no static position, and the
+    // call alone costs each such box about forty instructions.
     const static: Point = if (across_static or down_static)
         lineStatic(tape, n, space.scale) orelse staticPosition(scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
     else
@@ -1339,15 +1212,11 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, nodes: std.MultiArrayList(Tap
     rects[n] = .{ .x = low_x, .y = low_y, .w = @round((x + w) * scale) / scale - low_x, .h = @round((y + h) * scale) / scale - low_y };
 }
 
-/// Where the margin box of the outside marker `n` of list item `item`
-/// stands so that the first baseline of its text is the item's: that of
-/// the first text in flow inside the item, the first line box of a
-/// paragraph or the first row of a text, as WebKit puts an outside marker
-/// on the first line box of its item (css-lists-3 §3.4). The marker's part
-/// is laid out, and `margin_top` is its top margin. A paragraph whose line
-/// box holds nothing gives no baseline, since CSS 2.2 §9.4.2 treats such a
-/// line box as not there for all but placing what it holds. Null when the
-/// item holds no text in flow, or `context` gives no baseline for it.
+/// Where the margin box of the outside marker `n` of list item `item` stands
+/// so that its text's first baseline is the item's first, as WebKit places an
+/// outside marker on its item's first line box (css-lists-3 §3.4). A line box
+/// that holds nothing gives no baseline (CSS 2.2 §9.4.2). Null when the item
+/// holds no text in flow, or `context` gives no baseline for it.
 fn markerTop(scratch: *const Scratch, tape: *const Tape, context: anytype, n: u32, item: u32, margin_top: f32) ?f32 {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
@@ -1381,15 +1250,11 @@ fn markerTop(scratch: *const Scratch, tape: *const Tape, context: anytype, n: u3
 }
 
 /// The static position of element `n`, out of flow, whose margin box is
-/// `outer`: where the top left corner of its margin box would stand if it
-/// were in flow, in the view's coordinates (CSS 2.2 section 10.3.7). In a
-/// block container that is under the bottom margin of the last child in
-/// flow before it. In a flex or a grid container, it is where the element
-/// would go as the container's only item, aligned as the container aligns
-/// its items (css-flexbox-1 section 4.1, css-grid-2 section 10.2). An axis
-/// that `across` or `down` does not ask for is the content box's start,
-/// since the walk over the siblings in block flow costs time in proportion
-/// to them.
+/// `outer`: the top left corner of its margin box if it were in flow, in the
+/// view's coordinates (CSS 2.2 §10.3.7). In a flex or a grid container it is
+/// where the container's only item would go (css-flexbox-1 §4.1, css-grid-2
+/// §10.2). An axis that `across` or `down` does not ask for is the content
+/// box's start, since the walk over the siblings costs time.
 fn staticPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32, content: Rect, outer: geometry.Size, across: bool, down: bool) Point {
     // Its insets place it along both axes, so no caller reads this, and the
     // test for a marker below hashes three keys.
@@ -1690,9 +1555,8 @@ fn orderTransform(node: u32, transform: Tape.Transform) std.math.Order {
 
 /// Whether element `n` of `tape` has a plane, is inside an element with
 /// one, or holds one, by the roles of the last paint. Out of line, as
-/// `isInPlane` is: in line, in the loop of `plan` that finds each stacked
-/// element's context, it cost the benchmark's boxes about eight
-/// instructions a box, which reach neither.
+/// `isInPlane` is, since in line it costs each box of `plan` about eight
+/// instructions on tapes with no plane.
 noinline fn touchesPlane(tape: *const Tape, n: u32) bool {
     const declared = tape.declaredTransforms();
     const ends = tape.nodes.items(.end);
@@ -1872,15 +1736,13 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     } else {
         std.mem.sort(u32, scratch.order.items, @as([]const Stacked, scratch.stacked.items), lessStacked);
     }
-    // The length comes from the tape and not from `transforms`. Keeping that
-    // slice alive past the sort made the loop that gathers the stacked
-    // elements cost a frame of 1,000 absolute boxes about 800 instructions
-    // more (bench/compare.py).
+    // The length comes from the tape and not from `transforms`: keeping that
+    // slice alive past the sort costs a frame of 1,000 absolute boxes about 800
+    // instructions.
     if (scratch.hands and tape.declaredTransforms().len != 0) keepAroundKept(scratch);
     // Where each stacking context's members start in the order, which
-    // `Planner.context` reads where two binary searches of the order for
-    // each context cost a frame of 1,000 absolute boxes about 176
-    // instructions a box.
+    // `Planner.context` reads; two binary searches of the order for each context
+    // cost a frame of 1,000 absolute boxes about 176 instructions a box.
     var root_members: u32 = none;
     for (scratch.order.items, 0..) |index, i| {
         const around = scratch.stacked.items[index].context;
@@ -1927,16 +1789,11 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
 }
 
 /// Keeps in a view that hands the stacked elements of its root's stacking
-/// context, beside each one that `isLiftable` keeps there, every one of
-/// that context whose order against a kept one a hand would turn, by the
-/// order of CSS 2.2 Appendix E that `Scratch.order` holds. What the view
-/// keeps paints at its slot's place in the view around it, so of what it
-/// hands, what has a negative level paints under all of it and the rest
-/// over all of it: one with a negative level goes only from before the
-/// first element kept, and one with a level of zero or more only from
-/// after the last. A `fixed` element goes to the root wherever it paints.
-/// The two kept elements are found as `findScalar` and `findScalarLast`
-/// find a value in std/mem.zig.
+/// context, beside each one that `isLiftable` keeps, every one whose order
+/// against a kept one a hand would turn. What the view keeps paints at its
+/// slot's place, so one with a negative level goes only from before the
+/// first element kept, and one with a level of zero or more only from after
+/// the last. A `fixed` element goes to the root wherever it paints.
 fn keepAroundKept(scratch: *Scratch) void {
     const stacked = scratch.stacked.items;
     const order = scratch.order.items;
@@ -1959,11 +1816,10 @@ fn keepAroundKept(scratch: *Scratch) void {
     }
 }
 
-/// Whether stacked element `a` paints before `b` among the stacked elements
-/// of one stacking context: by context, then by level. The sort is stable,
-/// so one level keeps declaration order. The unstable `std.mem.sortUnstable`
-/// with declaration order as a third key cost a frame of 1,000 boxes 27,525
-/// instructions more, by `.audit/probes/layout-position/cost.zig`.
+/// Whether stacked element `a` paints before `b`: by stacking context, then
+/// by level. The sort is stable, so one level keeps declaration order;
+/// `std.mem.sortUnstable` with declaration order as a third key costs a
+/// frame of 1,000 boxes about 27,500 instructions more.
 fn lessStacked(stacked: []const Stacked, a: u32, b: u32) bool {
     const left = stacked[a];
     const right = stacked[b];
@@ -2051,8 +1907,6 @@ fn numberSubtree(scratch: *Scratch, tape: *const Tape, n: u32, next: *u32) Alloc
     scratch.children.shrinkRetainingCapacity(mark);
 }
 
-/// A stacking context to find among the stacked elements that
-/// `Scratch.order` sorts, as `std.sort.lowerBound` takes a key.
 /// The walk that writes the steps of `plan`.
 const Planner = struct {
     scratch: *Scratch,
@@ -2244,14 +2098,11 @@ const Planner = struct {
     }
 
     /// `flow` for a tape with a float, in the order of CSS 2.2 Appendix E:
-    /// inside a block container, the backgrounds of the blocks in flow of
-    /// its block formatting context (step 4), then its floats, each as
-    /// though it made a stacking context (step 5), then the content of its
-    /// lines (step 7). An element whose parent lays it out as a flex, a
-    /// grid or a table item, an atomic inline, and a box that clips paint
-    /// whole, as css-flexbox-1 section 5.4 paints a flex item, and a box
-    /// that clips paints in step 4, with the floats inside it at the end
-    /// of its run.
+    /// inside a block container, the backgrounds of its blocks in flow (step 4),
+    /// then its floats, each as though it made a stacking context (step 5), then
+    /// the content of its lines (step 7). Flex, grid and table items and atomic
+    /// inlines paint whole, as css-flexbox-1 §5.4 paints a flex item, and a box
+    /// that clips paints whole in step 4, with its floats at the end of its run.
     fn flowAroundFloats(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
         const tape = planner.tape;
         const scratch = planner.scratch;
@@ -2451,8 +2302,8 @@ fn isFloating(tape: *const Tape, n: u32) bool {
 /// The elements around an element, from the innermost out, each with
 /// whether its clip applies to the element: every one does, but those
 /// between an element out of flow and its containing block, which
-/// css-overflow-3 section 3 leaves out, and for a `fixed` or an `anchored`
-/// element, those around it. An iterator with a `next`, as `std.mem.TokenIterator` is.
+/// css-overflow-3 §3 leaves out, and for a `fixed` or an `anchored` element,
+/// those around it.
 pub const Applying = struct {
     scratch: *const Scratch,
     tape: *const Tape,

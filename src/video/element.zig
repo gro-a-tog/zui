@@ -1,16 +1,7 @@
-//! An element that draws a video, between a tape and the scene: its record
-//! for paint.
-//!
-//! The video fits the element's content box as `Tape.Image.fit` and
-//! `.position` say, as `image/element.zig` fits a picture, and what of it
-//! reaches past the box is cut away, rounded where the element's `radius`
-//! rounds its content box. The element is one record, `scene.Record.video`,
-//! which holds where the video shows, which part of it shows there, and
-//! which entry of the scene's `videos` it is. It holds nothing of the
-//! picture, so a new picture changes no record, and no paint runs for it.
-//!
-//! It takes the element's entry from its decor, as `image/element.zig`
-//! does.
+//! An element that draws a video: its record for paint, fit to the content
+//! box as `Tape.Image.fit` and `.position` say. The record names an entry
+//! of the scene's `videos` and holds nothing of the picture, so a new
+//! picture changes no record and runs no paint.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -50,8 +41,7 @@ pub fn paint(
     const shown = scene.intersect(placed, content);
     if (!(shown.w > 0 and shown.h > 0)) return null;
 
-    // Room for the record, and back for the elements after this one, as
-    // `image/element.zig` gives it back.
+    // Room for the record, and back for the elements after this one.
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + (nodes.len - n) + tape.decors.items.len);
     if (segmentOf(target, segment)) |at| try table.noteDrawn(gpa, index, at, @intCast(segment.records.items.len));
     const radii = cornersAt(shown, content, contentRadii(nodes.items(.paint)[n].radius, insets));
@@ -88,8 +78,7 @@ fn segmentOf(target: *const scene.Scene, segment: *const scene.Segment) ?u32 {
 }
 
 /// The radii of the content box of an element whose border box has
-/// `radii` and whose content box is `insets` inside it, as
-/// `image/element.zig` works them out.
+/// `radii` and whose content box is `insets` inside it.
 fn contentRadii(radii: geometry.Corners, insets: geometry.Edges) geometry.Corners {
     return .{
         .top_left = @max(radii.top_left - (insets.top + insets.left) / 2, 0),

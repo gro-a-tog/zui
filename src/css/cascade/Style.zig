@@ -1,40 +1,8 @@
-//! The style the cascade computes for one element: each property a sheet
-//! read at run time can set, as the fields of the tape's columns and
-//! records that hold it. `declared` reads what an element's body gave it
-//! back from its tape, `agent` is zui's defaults, which are its user agent
-//! origin, and `initial` is each property's initial value as CSS defines
-//! it, which differs from zui's default for `flex-direction`,
-//! `align-items`, `flex-shrink` and `box-sizing`.
-//!
-//! The properties past rows, columns and paint are CSS's longhands, as
-//! `css.Longhands` names them, so that each cascades on its own: the gaps,
-//! `flex`, the margins and the grid's are composed into the tape's fields
-//! only when the style is written, as `css.compile` composes them into a
-//! class. A flex container's gaps follow its computed direction, and a
-//! grid's template is made of every longhand of the grid it computed.
-//!
-//! A `Value` is what one declaration says of one property: a value that
-//! the cascade puts in place, or one of the CSS-wide keywords, which it
-//! resolves (css-cascade-5 §defaulting-keywords).
-//!
-//! What most elements set stays in line. The groups that few elements set,
-//! a grid's template and its lines, the transforms, the background and mask
-//! layers with the effects, the positioning, the table's fields and the
-//! shadows of the texts, live out of line, as section "How zui stores them" of
-//! `docs/research/css-engine.md` designs: each is a pointer to its group,
-//! null while every field of it is at zui's default, so that an element
-//! that sets none of them copies and compares eight bytes for each. `rare`
-//! reads a group, and `set` writes a copy of it into the arena the caller
-//! hands it, which `Styles` resets with `.retain_capacity` before each
-//! restyle, so that a steady frame allocates nothing, as
-//! std/heap/ArenaAllocator.zig keeps its capacity across resets.
-//!
-//! Modelled on `std.Target.Query` and how `resolveTargetQuery` in
-//! std/zig/system.zig puts what a query sets over the native target: a
-//! struct of every property with its value, and an overlay of what one
-//! declaration sets, field by field, as `style.Look` is put over what an
-//! element declared in looks.zig. `eqlDeep` follows `std.meta.eql` in
-//! std/meta.zig, and compares what slices hold.
+//! The style the cascade computes for one element: each CSS longhand a
+//! sheet read at run time can set, written into the tape's columns and
+//! records only when the style is put. Groups that few elements set live
+//! behind a pointer, null at zui's defaults, in an arena that `Styles`
+//! resets before each restyle.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -62,15 +30,12 @@ const text_wrap = style.text_wrap;
 const Color = geometry.Color;
 const Style = @This();
 
-/// How many bytes a `Style` holds. The cascade computes, copies and
-/// compares one for each element a sheet styles, so a field kept inline
-/// costs every element of every restyle. Lane text-bidi measured two
-/// one-byte properties here at 0.51% of a class change through a sheet. A
-/// group that most elements leave unset goes out of line, as "How zui
-/// stores them" in `docs/research/css-engine.md` designs. A change of the
-/// size sets this number in the commit that makes it, and the commit says
-/// why. The number holds on a 64-bit target, where a pointer takes 8
-/// bytes.
+/// How many bytes a `Style` holds on a 64-bit target. The cascade computes,
+/// copies and compares one for each element a sheet styles, so a field kept
+/// inline costs every element of every restyle: two one-byte properties
+/// here cost 0.51% of a class change through a sheet. A group that most
+/// elements leave unset goes out of line. A commit that changes the size
+/// sets this number and says why.
 const style_size = 368;
 
 comptime {
@@ -80,14 +45,12 @@ comptime {
     ));
 }
 
-/// How many bytes a `Value` holds. Each declaration of a sheet keeps one,
-/// and the cascade resolves, copies and compares one for each property it
-/// sets on each element, so a kind of value wider than the rest costs every
-/// declaration, though few properties take it. Such a kind goes behind a
-/// pointer, as `clip_path` and `image_group` do, or into a kind of its own
-/// that the rare cascade reads, as `calc_size` does. A change of the size
-/// sets this number in the commit that makes it, and the commit says why.
-/// The number holds on a 64-bit target, where a pointer takes 8 bytes.
+/// How many bytes a `Value` holds on a 64-bit target. Each declaration
+/// keeps one, and the cascade resolves, copies and compares one for each
+/// property it sets, so a wide kind costs every declaration. Such a kind
+/// goes behind a pointer, as `clip_path` does, or into a kind of its own
+/// that the rare cascade reads, as `calc_size` does. A commit that changes
+/// the size sets this number and says why.
 const value_size = 72;
 
 comptime {
@@ -190,11 +153,9 @@ table: ?*const Table = null,
 text_spacing: ?*const Spacing = null,
 /// What a percentage of each margin, limit and the basis adds, and the
 /// shares of the padding, as `style.Lengths` holds them, or null while
-/// every one is zero. It is no rare group of properties of its own: each
-/// part goes with the property whose field holds the rest, which `get`
-/// and `set` take together as one `style.Mixed` value or `Size`, so that a
-/// sheet that mixes no percentage with a length sets these properties as
-/// it did before they could.
+/// every one is zero. Each part goes with the property whose field holds
+/// the rest, which `get` and `set` take together as one `style.Mixed` value
+/// or `Size`.
 lengths: ?*const style.Lengths = null,
 
 /// The template of a grid container, which its longhands set one by one:
@@ -243,11 +204,9 @@ pub const Transforms = struct {
 
 /// The longhands of layers that fewer elements set than set a background:
 /// the rest of a mask's lists, a background's attachment, blend mode and
-/// position by axis, a border image, the border of a mask, and a
-/// picture's look. A group of their own, since copied and compared with
-/// `Layers` they cost a frame of the benchmark's `gradients radius`, whose
-/// dots each restyle from the sheet, 3.7% more instructions, and held by
-/// `Layers` rather than the style, which every element pays for.
+/// position by axis, a border image, the border of a mask, and a picture's
+/// look. Kept apart from `Layers`, since copying and comparing them there
+/// cost the benchmark's `gradients radius` scene 3.7% more instructions.
 pub const MoreLayers = struct {
     mask_clip: []const style.paint.BoxEdge = &.{},
     mask_origin: []const style.paint.BoxEdge = &.{},
@@ -303,11 +262,10 @@ pub const Layers = struct {
     mask_size: []const style.paint.LayerSize = &.{},
     mask_position: []const style.paint.Position = &.{},
     mask_repeat: []const classes.Repeats = &.{},
-    /// The scrollbars of a scroll container, which few elements set, out
-    /// of line again, as `more_layers` is.
+    /// The scrollbars of a scroll container, which few elements set, out of
+    /// line.
     scrollbars: ?*const Scrollbars = null,
-    /// How a scroll container scrolls and where it rests, out of line as
-    /// `scrollbars` is.
+    /// How a scroll container scrolls and where it rests, out of line.
     scrolling: ?*const Scrolling = null,
     /// The rare group of the rarer longhands, which a group holds as the
     /// style holds this one.
@@ -319,11 +277,9 @@ pub const Layers = struct {
     outline_color: Color = .rgb(0x000000),
     outline_offset: f32 = 0,
     /// The lines the element draws across the text inside it, as
-    /// `style.TextDecoration` holds them. A color that is null is
-    /// `currentcolor`, which the decoration keeps, so that its lines take
-    /// the color of the text as it moves. The three properties CSS inherits
-    /// are null where the element takes what the elements around it hand
-    /// down, as `caption_side` is.
+    /// `style.TextDecoration` holds them. A null color is `currentcolor`, kept
+    /// so that the lines follow the text's color. The three properties CSS
+    /// inherits are null where the element takes what its ancestors hand down.
     text_decoration_line: style.text_decoration.Lines = .none,
     text_decoration_style: style.text_decoration.LineStyle = .solid,
     text_decoration_color: ?Color = null,
@@ -332,18 +288,14 @@ pub const Layers = struct {
     text_underline_position: ?style.text_decoration.UnderlinePosition = null,
     text_decoration_skip_ink: ?style.text_decoration.SkipInk = null,
     /// What css-display-3's `visibility` (§4) gives the element, as
-    /// `Ui.styleVisibility` declares it, or null for what the elements
-    /// around hand down, as it inherits. It is here and not a field of the
-    /// style's own, since a field more there moves the others, and the
-    /// cascade read them slower for it.
+    /// `Ui.styleVisibility` declares it, or null to inherit. It lives here,
+    /// since a field more in the style itself slowed the cascade's reads.
     visibility: ?style.Visibility = null,
-    /// The shadows of css-text-decor-3 §4 that the texts inside the
-    /// element cast, null where the element takes what the elements around
-    /// it hand down, as CSS inherits it, and empty for `none`. A shadow's
-    /// color is null for `currentcolor`, which the text it shadows gives it
-    /// when paint draws it. It shares the group of the decoration's lines,
-    /// since a group of its own made each `Style` a pointer larger, which
-    /// every element of a restyle copies.
+    /// The shadows of css-text-decor-3 §4 that the texts inside the element
+    /// cast, null to inherit and empty for `none`. A null color is
+    /// `currentcolor`, which paint takes from the text. It shares the group of
+    /// the decoration's lines, since a group of its own made each `Style` a
+    /// pointer larger.
     text_shadow: ?[]const text_shadow.Shadow = null,
 
     /// The decoration these fields declare, or null when they declare none
@@ -395,8 +347,7 @@ pub const Table = struct {
 /// What a scroll container asks of its scrollbars: css-scrollbars-1's
 /// `scrollbar-width` (§2) and `scrollbar-color` (§3), and css-overflow-4's
 /// `scrollbar-gutter` (§3.1). Only a scroll container reads them, so the
-/// group stays behind a pointer of `Layers`, as `MoreLayers` does, and an
-/// element that sets none of them pays nothing for them.
+/// group stays behind a pointer of `Layers`.
 pub const Scrollbars = struct {
     scrollbar_width: scrollbar.Width = .auto,
     /// The colors, or null for what the elements around hand down: it
@@ -407,11 +358,9 @@ pub const Scrollbars = struct {
 };
 
 /// How a scroll container scrolls and where it rests: css-overflow-3's
-/// `scroll-behavior`, css-overscroll-behavior-1's `overscroll-behavior`,
-/// and the properties of css-scroll-snap-1. Only a scroll reads them, in
-/// the window (`scroll.zig`), so the group stays behind a pointer of
-/// `Layers`, as `Scrollbars` does, and an element that sets none of them
-/// pays nothing for them.
+/// `scroll-behavior`, css-overscroll-behavior-1's `overscroll-behavior` and
+/// the properties of css-scroll-snap-1. Only a scroll reads them, so the
+/// group stays behind a pointer of `Layers`.
 pub const Scrolling = scroll.Properties;
 
 /// The rare groups, by the names of their fields.
@@ -437,8 +386,7 @@ pub fn Group(comptime name: Rare) type {
 /// the style's own.
 pub fn rareOf(comptime property: Property) ?Rare {
     // The first call resolves the groups' types and their defaults, which
-    // counts against this quota: 10,000 ran out once the groups of the
-    // layers and of font selection held every longhand of both.
+    // counts against this quota.
     @setEvalBranchQuota(100_000);
     for (std.enums.values(Rare)) |name| {
         if (@hasField(Group(name), @tagName(property))) return name;
@@ -714,12 +662,10 @@ pub const Property = enum(u8) {
     scroll_margin_right,
     scroll_margin_bottom,
     scroll_margin_left,
-    // The parts of a field that a longhand sets on its own, one side of
-    // the padding or of a border's widths, after the fields. A part
-    // cascades on its own, and goes over its field only where it ranks
-    // above the declaration that set the field whole, so that `border`
-    // and `padding` set one property each, as they did before the sides
-    // could be set.
+    // The parts of a field that a longhand sets on its own, one side of the
+    // padding or of a border's widths, after the fields. A part cascades on
+    // its own, and goes over its field only where it ranks above the
+    // declaration that set the field whole.
     padding_top,
     padding_right,
     padding_bottom,
@@ -737,15 +683,11 @@ pub const Property = enum(u8) {
 
     pub const count = @typeInfo(Property).@"enum".field_names.len;
 
-    /// The property that sets this one whole, of which it is a part, or
-    /// null for a property of a field of its own. The parts are the last
-    /// properties, the sides of the padding, those of the border's widths
-    /// and the corners of the radius, so that this compares the property
-    /// with the first of each,
-    /// as `Constant.unwrap` of std/zig/llvm/Builder.zig tells a global from
-    /// a constant, at a cost that no property added before them changes. A
-    /// switch over the parts cost the cascade about a hundred instructions
-    /// for each element once the properties passed 128.
+    /// The property that sets this one whole, of which it is a part, or null
+    /// for a property of a field of its own. The parts are the last
+    /// properties, so this compares the property with the first of them, as
+    /// `Constant.unwrap` of std/zig/llvm/Builder.zig does. A switch over the
+    /// parts cost the cascade about a hundred instructions an element.
     pub fn whole(property: Property) ?Property {
         const index = @backingInt(property);
         if (index < @backingInt(Property.padding_top)) return null;
@@ -1318,16 +1260,12 @@ pub const Value = union(enum) {
 /// `style.Box` that sets nothing, and no inherited property.
 pub const agent: Style = .{};
 
-/// Each property at its initial value, as the specification that defines
-/// it says: `row` for `flex-direction`, `normal` for `justify-content` and
-/// `align-items`, which in a flex container are `flex-start` and `stretch`,
-/// `auto` sizes, 1 for `flex-shrink`, `content-box` for `box-sizing`, and
-/// `medium` for `font-size`. zui keeps no `border-style`, so a border's
-/// initial width is that of `border-style: none`, which computes to 0
-/// (css-backgrounds-3 §border-width), and the initial `currentcolor` of
-/// `border-color` is the element's `color` once the cascade knows it, and
-/// else black, the initial `color`. The initial `display` is `inline`,
-/// which zui lays out as its default until inline flow lands.
+/// Each property at its initial value in its specification: `row` for
+/// `flex-direction`, `normal` for `justify-content` and `align-items`,
+/// `auto` sizes, 1 for `flex-shrink`, `content-box` for `box-sizing` and
+/// `medium` for `font-size`. Each border style is `none`, so a border's
+/// width computes to 0 (css-backgrounds-3 §border-width). `display` keeps
+/// zui's default in place of `inline`.
 pub const initial: Style = .{
     .table = &.{ .caption_side = .top, .empty_cells = .show },
     .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{}, .visibility = .visible, .scrollbars = &.{ .scrollbar_color = .{} } },
@@ -1433,15 +1371,10 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
 
 /// The decor of the element at `node` that this style computed, where
 /// `declared_style` is what its body declared and `declared_decor` its
-/// decor:
-/// that one when the two paint the same, and otherwise one that keeps its
-/// picture and its path. A sheet's layers and mask, composed from their
-/// longhands, are kept in `rules` while the sheet stands, and layers that
-/// are one gradient of two colors are the decor's gradient, as
-/// `css.compile` makes them. A decoration the sheet gives the element goes
-/// into the decorations of `tape`, the element's, in place of the one its
-/// body declared, with `current_color`, the element's color, beside a
-/// decoration in `currentcolor`.
+/// decor: that one when the two paint the same, and otherwise one that
+/// keeps its picture and its path. A sheet's layers are kept in `rules`
+/// while the sheet stands. A decoration the sheet gives goes into `tape`'s
+/// decorations, with `current_color` beside one in `currentcolor`.
 pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current_color: Color) Allocator.Error!?Tape.Decor {
     if (declared_style.paintsAs(computed)) return declared_decor;
     var decor: Tape.Decor = .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
@@ -1505,11 +1438,9 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
 }
 
 /// Puts in `decor` the images that the sheet's longhands of the mask, the
-/// border image and the border of the mask give over those the body
-/// declared, each that the sheet gives in place of the body's, kept in
-/// `rules` while the sheet stands. The mask's layers are kept as a
-/// background's are, in place of those `painting` paints when a motion
-/// moves them.
+/// border image and the border of the mask give in place of the body's,
+/// kept in `rules` while the sheet stands. The mask's layers replace those
+/// `painting` paints when a motion moves them.
 fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: *Rules, decor: *Tape.Decor, painting: ?Tape.Effect) Allocator.Error!void {
     const has_mask = l.mask_image.len != 0;
     const has_border = p.border_image_source != .none;
@@ -1538,12 +1469,10 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     decor.effect.images = if (group.border == null and !group.hasMask()) null else try rules.internImages(gpa, group);
 }
 
-/// The index of the decoration in `tape` of an element whose computed
-/// layers are `computed` and whose declared ones are `declared_layers`, as
-/// `Tape.Effect.text_decoration` names it: the one its body declared when
-/// no sheet set any part of it, and else the one the sheet computed. Its
-/// color stays null for `currentcolor`, as one a body declares does, with
-/// `current` the element's color beside it.
+/// The index in `tape` of the decoration of an element whose computed
+/// layers are `computed` and declared ones `declared_layers`: the body's
+/// when no sheet set any part of it, and else the sheet's. A null color is
+/// `currentcolor`, with `current`, the element's color, beside it.
 fn decorationIndex(gpa: Allocator, tape: *Tape, computed: *const Layers, declared_layers: *const Layers, declared_decor: ?Tape.Decor, current: Color) Allocator.Error!u16 {
     const own = computed.decoration();
     if (std.meta.eql(own, declared_layers.decoration())) return if (declared_decor) |found| found.effect.text_decoration else 0;
@@ -1568,9 +1497,8 @@ pub fn paintsAs(s: *const Style, other: *const Style) bool {
 }
 
 /// Whether two decors, or none, paint the same, a picture's look among
-/// what they paint. It takes them by pointer: by value, each call loaded
-/// every field of both before it compared the first, and each field a
-/// decor gained cost every call more.
+/// what they paint. By pointer, since by value each call loaded every field
+/// of both before it compared the first.
 pub fn eqlDecor(a: *const ?Tape.Decor, b: *const ?Tape.Decor) bool {
     const x = if (a.*) |*found| found else return b.* == null;
     const y = if (b.*) |*found| found else return false;
@@ -1605,11 +1533,10 @@ fn inside(insets: geometry.Edges, border: geometry.Edges) geometry.Edges {
 }
 
 /// What an element's records hold past its columns and decor: its rare
-/// layout and what its lengths hold past their fields, its grid, its 3D
-/// record, its clip, its position and its place on a line, each one or
-/// none, and the alignment of the paragraph it opens, or none. Of the
-/// paragraph it keeps the alignment alone, so that every element restyled
-/// copies and compares two bytes more and not a record.
+/// layout and lengths, its grid, its 3D record, its clip, its position and
+/// its place on a line, each one or none, and the alignment of the
+/// paragraph it opens. Of the paragraph it keeps the alignment alone, so
+/// that every restyled element copies two bytes and not a record.
 pub const Records = struct {
     flexbox: ?Tape.RareLayout = null,
     /// The records few elements hold, each a pointer, so that an element
@@ -1621,11 +1548,10 @@ pub const Records = struct {
     transform: ?*const Tape.Transform = null,
     clip: ?*const Tape.Clip = null,
     position: ?*const Tape.Position = null,
-    /// Its place on a line: its `vertical-align` and the `unicode-bidi`
-    /// of its inline box, which few elements set. In line, the kind and
-    /// the amount of `vertical-align` made every element restyled build and
-    /// compare them, and behind a pointer sheet apply costs 0.09% less and
-    /// sheet class 0.11% less.
+    /// Its place on a line: its `vertical-align` and the `unicode-bidi` of its
+    /// inline box, which few elements set. Behind a pointer, since in line
+    /// every restyled element built and compared them, about 0.1% of the
+    /// benchmark's sheet scenes.
     inline_align: ?*const Tape.InlineAlign = null,
     /// What the rare layout record's lengths hold past their fields, which the
     /// tape keeps beside the record, as `Tape.RareLayout.lengths` says, so
@@ -1640,12 +1566,10 @@ pub const Records = struct {
     /// none.
     paragraph_bidi: ?text.bidi.UnicodeBidi = null,
 
-    /// What an element's record of `Tape.Inherited` hands down beside what
-    /// it declared, its direction and its visibility, in one byte, as
-    /// `std.elf.Elf32.Sym.Other` keeps a symbol's visibility. As two
-    /// optionals of their own, they cost every element restyled a test and
-    /// a comparison more in each of `of`, `isEmpty` and `eql`, which made
-    /// the benchmark's sheet scenes 0.4% dearer.
+    /// What an element's record of `Tape.Inherited` hands down beside what it
+    /// declared, its direction and its visibility, in one byte, as
+    /// `std.elf.Elf32.Sym.Other` keeps a symbol's visibility. As two optionals
+    /// they cost the benchmark's sheet scenes 0.4% in `of`, `isEmpty` and `eql`.
     pub const Handed = bitpack struct(u8) {
         direction: Optional(text.bidi.Direction) = .none,
         visibility: Optional(style.Visibility) = .none,
@@ -2011,8 +1935,6 @@ fn inlineAlignOf(vertical_align: style.VerticalAlign) inline_layout.VerticalAlig
     };
 }
 
-/// A gutter of a template as the cascade holds one: in pixels, and 0 for a
-/// percentage, which no sheet gives a gap yet.
 /// A grid's gutter as a gap of a style: a length or a share.
 fn distanceOf(length: grid.Length) style.Distance {
     return switch (length) {
@@ -2023,11 +1945,10 @@ fn distanceOf(length: grid.Length) style.Distance {
     };
 }
 
-/// The value of `property`, a property of the text's spacing group, of
-/// its wrapping group or `padding`, in this style. Each of these values is built on the stack,
-/// which needs a frame, so `get` reaches them all through this one call:
-/// with two such arms in `get`, LLVM set up the frame where `get` begins,
-/// and every property a restyle compared cost six instructions more.
+/// The value of `property`, a property of the text's spacing group, of its
+/// wrapping group or `padding`. Each is built on the stack, so `get`
+/// reaches them through this one call: two such arms in `get` made LLVM set
+/// up a frame in `get`, six instructions for every property compared.
 noinline fn getWide(s: *const Style, property: Property) Value {
     return switch (property) {
         .padding => s.getLength(.padding),
@@ -2119,11 +2040,9 @@ fn sideOf(comptime property: Property) []const u8 {
 }
 
 /// Writes `value` into the field of `property`, whose field holds a length
-/// and `lengths` what a percentage adds, the padding's share or the
-/// ratio's `auto`, as `setLength` does, and returns whether that was all:
-/// the value adds nothing, and this style has no `lengths`, so that a
-/// value with no sum writes its field and no more. `setOffset` writes the
-/// rest.
+/// and `lengths` what a percentage adds, and returns whether that was all:
+/// the value adds nothing and this style has no `lengths`. `setOffset`
+/// writes the rest.
 inline fn setLengthField(s: *Style, comptime property: Property, value: Value) bool {
     const adds = switch (property) {
         // A size written as `calc-size()` adds its mark only where this
@@ -2160,11 +2079,9 @@ inline fn setLengthField(s: *Style, comptime property: Property, value: Value) b
 }
 
 /// Sets `property`, whose field holds a length and `lengths` what a
-/// percentage adds, the padding's share or the ratio's `auto`, to `value`,
-/// as `set` does. Out of line: inline, its arms made `set` move parts of
-/// every value into registers for floats before it chose an arm, which
-/// cost every property a restyle sets five instructions. It calls
-/// `setOffset` from one place, after the arm.
+/// percentage adds, to `value`, as `set` does. Out of line, since inline
+/// its arms made `set` move each value into float registers first, five
+/// instructions for every property set.
 noinline fn setLength(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
     const is_done = switch (property) {
         inline .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => |tag| s.setLengthField(tag, value),
@@ -2313,9 +2230,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
 }
 
 /// Whether two styles hold the same value of `property`. The values of a
-/// font's variant compare out of line, as few elements set one, so that
-/// their structs and their list of features leave the comparison of every
-/// other value as short as it was.
+/// font's variant compare out of line, as few elements set one.
 pub fn eqlProperty(a: *const Style, b: *const Style, property: Property) bool {
     const value_a = a.get(property);
     const value_b = b.get(property);
@@ -2333,10 +2248,9 @@ noinline fn eqlApart(a: *const Style, b: *const Style, property: Property) bool 
 }
 
 /// Whether `s` holds the value of `property` that `agent` holds, which is
-/// how a property an element left reads: `eqlProperty` against `agent`,
-/// with the agent's value read from a table made at compile time, since a
-/// second `get` cost each comparison about ten instructions in the
-/// benchmark's sheet scenes.
+/// how a property an element left reads. The agent's values come from a
+/// table made at compile time, since a second `get` cost about ten
+/// instructions a comparison.
 pub fn hasAgentValue(s: *const Style, property: Property) bool {
     const value = s.get(property);
     const held = &agent_values[@backingInt(property)];
@@ -2426,14 +2340,11 @@ noinline fn withGutter(s: *const Style, padding: geometry.Edges) geometry.Edges 
     return result;
 }
 
-/// The room that css-overflow-4's `scrollbar-gutter: stable` keeps for the
-/// vertical bar at the right edge of a scroll container, inside its border
-/// (§3.1), or 0, of a style that `classes.hasGutter` says is one. zui's
-/// bars lie over the content, which CSS gives no gutter, so a stable
-/// gutter keeps the room the bar takes when the pointer widens it, which
-/// `scrollbar.gutterOf` says, and the content no longer runs under it. The
-/// room goes into the padding the layout column holds, so layout needs no
-/// field for it, and `both-edges` keeps it at the left too.
+/// The room that css-overflow-4's `scrollbar-gutter: stable` keeps at the
+/// right edge of a scroll container for the vertical bar (§3.1), or 0.
+/// zui's bars lie over the content, so a stable gutter keeps the room the
+/// widened bar takes, which `scrollbar.gutterOf` gives. The room goes into
+/// the padding, and `both-edges` keeps it at the left too.
 fn gutter(s: *const Style) f32 {
     const bars = s.rare(.scrollbars);
     if (bars.scrollbar_gutter == .auto) return 0;
@@ -2498,13 +2409,6 @@ fn recordLengths(s: *const Style, placement: *const Placement) ?style.Lengths {
     return result;
 }
 
-/// The records an element of this style keeps, over `declared`, what its
-/// body declared, and `current`, what the tape holds now, whose fields
-/// that layout and paint write it keeps. A record the element declared
-/// stays, at its defaults where this style sets none, so that putting the
-/// declared records back never adds one. A grid's template that this
-/// style composes anew is one of `rules`, which keeps it while the sheet
-/// stands.
 /// The motion path that the longhands of `transforms` give, kept in
 /// `arena`, or null for none.
 fn offsetOf(arena: Allocator, transforms: *const Transforms) Allocator.Error!?*const style.Offset {
@@ -2514,6 +2418,11 @@ fn offsetOf(arena: Allocator, transforms: *const Transforms) Allocator.Error!?*c
     return offset;
 }
 
+/// The records an element of this style keeps, over `declared_records`, what
+/// its body declared, and `current`, what the tape holds now, whose fields
+/// that layout and paint write it keeps. A declared record stays, at its
+/// defaults where this style sets none, so that putting the declared records
+/// back never adds one.
 pub fn nextRecords(
     s: *const Style,
     gpa: Allocator,
@@ -2833,7 +2742,6 @@ test declared {
     try std.testing.expectEqual(geometry.Edges.all(2), found.border_widths);
     try std.testing.expectEqual(0.5, found.opacity);
     try std.testing.expectEqual(null, found.color);
-    // What it declared, read back, lays out as it did.
     try std.testing.expectEqual(tape.nodes.items(.layout)[0], found.layoutColumn(tape.nodes.items(.layout)[0]));
 }
 
@@ -2841,10 +2749,10 @@ const testing = std.testing;
 const Ui = @import("../../Ui.zig");
 const TestWindow = @import("../../testing.zig").Window;
 
-/// A sheet of every kind of property this lane maps, with no value a class
-/// alone cannot compose, so that a class and a run-time rule of it must
-/// lay out the same. A class sets a margin whole, so a second class gives
-/// all four sides.
+/// A sheet of every kind of property mapped, with no value a class alone
+/// cannot compose, so that a class and a run-time rule of it must lay out
+/// the same. A class sets a margin whole, so a second class gives all four
+/// sides.
 const mapped_sheet =
     \\.row { flex-direction: row; flex-wrap: wrap; gap: 4px 6px; align-content: center; width: 200px; padding: 2px }
     \\.item { margin: 3px auto 1px; flex: 1 0 20px; order: 2; align-self: flex-end; min-width: 10px; max-height: 40px; height: 30px; box-sizing: content-box }
@@ -3011,7 +2919,6 @@ test "a run-time sheet paints every property of style/paint.zig as the classes c
         try expectSameStyle(node, &try declared(arena.allocator(), expected, node), &try declared(arena.allocator(), actual, node));
         try testing.expectEqual(expected.nodes.items(.rect)[node], actual.nodes.items(.rect)[node]);
     }
-    // The sheet reached each element's decor.
     const decors = actual.decors.items;
     try testing.expectEqual(10, decors.len);
     try testing.expectEqual(2, decors[0].effect.backgrounds.len);
@@ -3098,7 +3005,6 @@ test "two rules that each set part of a rare group give an element both parts, a
         try expectSameRecords(.of(expected, node), .of(actual, node));
         try testing.expectEqual(expected.nodes.items(.rect)[node], actual.nodes.items(.rect)[node]);
     }
-    // Each element took the parts of both of its rules.
     const turned = try declared(arena.allocator(), actual, 1);
     try testing.expect(turned.rare(.transforms).transform != null);
     try testing.expectEqual(style.Origin{ .x = 0, .y = 0 }, turned.rare(.transforms).transform_origin);
@@ -3237,7 +3143,7 @@ fn expectSameStyle(node: u32, want: *const Style, got: *const Style) !void {
     }
 }
 
-/// Expects records that declare the same, with the names and lists of a/// Expects records that declare the same, with the names and lists of a
+/// Expects records that declare the same, with the names and lists of a
 /// grid compared by what they hold, since a class's are constants and a
 /// sheet's are read at run time.
 fn expectSameRecords(want: Records, got: Records) !void {
@@ -3267,7 +3173,6 @@ const Declared = struct {
 };
 
 test "the cascade composes a gap by the direction the element computes" {
-    // The body makes the row, which no class could know.
     var window: TestWindow = try .init(testing.allocator, testing.io, Declared, .{}, .{ .sheet = ".lines { row-gap: 3px; column-gap: 7px }" });
     defer window.deinit();
     try window.frame();
@@ -3357,10 +3262,9 @@ test "every property a class maps sets a property of the cascade, so that a run-
     }
 }
 
-/// A sheet of the properties a run-time sheet missed before lane
-/// sheet-coverage: a side of the padding and of a border, a float and a
-/// clear, the alignments of a paragraph and of a box on its line, and a
-/// shape of the pointer, each class composable alone.
+/// A sheet of a side of the padding and of a border, a float and a clear,
+/// the alignments of a paragraph and of a box on its line, and a shape of
+/// the pointer, each class composable alone.
 const coverage_sheet =
     \\.page { width: 300px; display: block }
     \\.sides { padding: 4px; padding-left: 12px; border: 1px solid #000000; border-top: 3px dashed #ff0000; border-right-width: 6px; width: 40px; height: 20px }
@@ -3494,7 +3398,6 @@ test "a sheet's overflow makes a scroll container that the wheel scrolls, and it
     try testing.expectEqual(geometry.Point{ .y = 50 }, try window.scrollOffset(list));
     try window.hover(list);
     try testing.expectEqual(.pointer, window.cursor());
-    // Without the sheet, the list neither scrolls nor shapes the pointer.
     try window.window.setSheet(null, null);
     try window.settle();
     try window.moveTo(.{ .x = 1, .y = 1 });

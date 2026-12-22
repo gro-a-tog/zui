@@ -1,8 +1,5 @@
 //! The examples of css-variables-1 that a page can show, from a sheet read
-//! at run time: a custom property that the cascade picks for each element
-//! and that its descendants inherit, a `var()` that takes its fallback, a
-//! cycle that makes its custom properties guaranteed-invalid, and a
-//! `var()` that makes a value its property does not take, which unsets it.
+//! at run time.
 
 const zui = @import("zui");
 

@@ -1,8 +1,6 @@
-//! The forms of Han of five regions from one face that holds them all:
-//! each line gives its text a language, as a program does with
-//! `Ui.styleText`, and the shaper picks that language's `locl` forms.
-//! Beside them, `font-language-override` from the sheet, and an override
-//! that the program gives over a language.
+//! The forms of Han of five regions from one face: the shaper picks each
+//! language's `locl` forms, given by `Ui.styleText`, by
+//! `font-language-override`, or by an override from the program.
 
 const zui = @import("zui");
 

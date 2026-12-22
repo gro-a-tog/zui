@@ -1,39 +1,8 @@
-//! The shadows that the texts inside an element cast, as css-text-decor-3
-//! §4 draws them: paint copies a text's glyph records, and the lines its
-//! decorations draw across it, under the lines and the glyphs, once for
-//! each shadow, moved by the shadow's offset and in its color.
-//!
-//! `text-shadow` inherits, so a text casts the shadows of the innermost
-//! element around it that a sheet gave a list, `none` among them, or
-//! else those the slot of its view hands it. The cascade writes each such
-//! element's list into `Declared`, and paint walks up from the text to
-//! find it, so that a tape whose sheet gives no shadow keeps no list and
-//! pays one test for each text.
-//!
-//! The shadows paint from the last of the list to the first, so that the
-//! first lies on top, and all of them under the text and every line of its
-//! decorations, lines through among them, as css-text-decor-3 §4 puts them
-//! at a level between the element's background and its text and
-//! decorations. WebKit paints each part's shadow just under that part, and
-//! no shadow of a line through. A shadow with no blur is the glyphs and
-//! lines again. One with a blur is an effect group of
-//! the scene around the glyphs again, whose filter is a Gaussian blur with
-//! a standard deviation of half the radius, as box shadows and
-//! `drop-shadow()` take it, so that both renderers draw it the way they
-//! draw `filter: blur()`, on the GPU in the Vulkan renderer. A text a
-//! plane holds draws its shadows with no blur, since a plane's segment has
-//! no effect groups.
-//!
-//! A shadow whose color is `currentcolor` takes the color of the text it
-//! shadows. Paint keeps where it put each such shadow in `Declared.drawn`,
-//! and a look that colors the text, a fade of its opacity and a transition
-//! of its color rewrite those records with the glyphs' and run no body, as
-//! `text_decoration.Declared.drawn` keeps the lines in `currentcolor`.
-//!
-//! The lists follow std/array_list.zig, the allocator on each call that
-//! grows them and their capacity kept by `clearRetainingCapacity`, so that
-//! a steady frame allocates nothing, and a tape keeps them behind a
-//! pointer made with its first shadow, as it keeps its decorations.
+//! The shadows the texts inside an element cast (css-text-decor-3 §4): copies
+//! of a text's glyph records and decoration lines under them, one a shadow,
+//! moved by its offset and in its color, the first on top. A blurred shadow is
+//! an effect group with a Gaussian blur of half the radius, as box shadows
+//! take it, and a text a plane holds draws no blur.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -247,13 +216,10 @@ pub noinline fn cast(target: *scene.Scene, gpa: Allocator, tape: *Tape, segment:
     var room: u32 = 0;
     for (shadows) |shadow| room += copied + if (isBlurred(shadow) and index != null) @as(u32, 2) else 0;
     if (index) |at| if (target.effects.items.len <= at) try target.effects.appendNTimes(gpa, .{}, at + 1 - target.effects.items.len);
-    // The text and its lines move up past the shadows, which their copies
-    // fill below.
-    // `ensureTotalCapacity`, which other callers keep out of line, makes
-    // the room. `ensureUnusedCapacity` and `addManyAsSlice` each have one
-    // caller in paint's text, which LLVM inlines as that function's last
-    // call, and a second caller here cost the benchmark's text scene 26
-    // instructions a text.
+    // The text and its lines move up past the shadows, whose copies fill below.
+    // `ensureTotalCapacity` makes the room, since a second caller of
+    // `ensureUnusedCapacity` cost the benchmark's text scene 26 instructions a
+    // text.
     const len = records.items.len;
     try records.ensureTotalCapacity(gpa, len + room);
     records.items.len += room;
@@ -354,9 +320,8 @@ const blur_steps = 8;
 const max_deviation = 64;
 
 /// A filter of one Gaussian blur for each step of its standard deviation,
-/// which a group's filter points into: a constant, so that it outlives
-/// every scene that draws it, as a sheet's filters outlive the scenes that
-/// draw them.
+/// which a group's filter points into. A constant, so that it outlives every
+/// scene that draws it.
 const blurs: [max_deviation * blur_steps + 1]style.Filter = table: {
     var filters: [max_deviation * blur_steps + 1]style.Filter = undefined;
     for (&filters, 0..) |*filter, i| filter.* = .{ .blur = @as(f32, @floatFromInt(i)) / blur_steps };
@@ -392,8 +357,7 @@ const Harness = @import("../testing/Harness.zig");
 const Ui = @import("../Ui.zig");
 
 /// A link at 10, 10 whose text "abc" is 16 pixels, which the testing font
-/// draws as three glyphs 24 wide with its baseline at 22, as the link of
-/// `text_shadow_test.zig` draws it.
+/// draws as three glyphs 24 wide with its baseline at 22.
 const Link = struct {
     pub const Props = struct {
         renders: *u32,

@@ -1,13 +1,8 @@
-//! Opens one window with a list of sixty rows, much longer than the window,
-//! in a scroll container between a header and a footer. A wheel or a
-//! touchpad over the list moves the rows, and the list's border cuts them,
-//! so no row shows over the header, the footer or the page. A click selects
-//! the row under the pointer, wherever the list is scrolled to.
-//!
-//! A scroll runs no app code: zui moves the list's rows and composes the
-//! frame again. When the window closes it logs how often the app woke, how
-//! many frames it drew, and how many times a view's body ran, which is how a
-//! scroll shows that it ran nothing.
+//! A list of sixty rows in a scroll container between a header and a
+//! footer. A wheel or a touchpad moves the rows, the list's border cuts
+//! them, and a click selects the row under the pointer wherever the list is
+//! scrolled to. A scroll runs no app code: zui moves the rows and composes
+//! the frame again.
 
 const std = @import("std");
 const zui = @import("zui");

@@ -1,7 +1,4 @@
 //! Two cards that take their rows from the grid, so that their sections line up.
-//!
-//! Written by `.audit/probes/layout-grid/webkit.zig`, from the case
-//! `subgrid-cards` that it also checks the grid module against WebKitGTK with.
 
 const zui = @import("zui");
 const grid = zui.grid;

@@ -106,8 +106,7 @@ const Shelved = struct {
     }
 };
 
-/// An animated GIF of 3 by 2 texels and two frames, as
-/// `animated_test.zig` has it.
+/// An animated GIF of 3 by 2 texels and two frames.
 const striped_gif = "\x47\x49\x46\x38\x39\x61\x03\x00\x02\x00\xf2\x05\x00\x00\x00\x00\xff\x00\x00\x00" ++
     "\xff\x00\xff\xff\x00\x00\x00\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x21\xff\x0b" ++
     "\x4e\x45\x54\x53\x43\x41\x50\x45\x32\x2e\x30\x03\x01\x00\x00\x00\x21\xf9\x04\x00" ++
@@ -155,14 +154,12 @@ test "a body hands a picture over under its key, from bytes it frees, and the wi
     try testing.expectEqual(1, window.core.scene.images.pictures.items.len);
     try testing.expectEqual(2, countImageRecords(&window));
 
-    // While the window holds the key's picture, it reads none of the bytes.
     shelf.is_garbage = true;
     window.invalidate();
     try window.frame();
     try testing.expectEqual([2]image.Shown{ .shown, .shown }, shelf.shown[0..2].*);
     try testing.expectEqual(1, window.core.scene.images.pictures.items.len);
 
-    // A key it holds none for reads them, and they are no picture.
     shelf.keys = &.{8};
     window.invalidate();
     try window.frame();
@@ -196,7 +193,7 @@ test "the pictures no view draws go once they take more than the budget, the one
     var shelf: Shelf = .{ .gpa = gpa };
     var window: TestWindow = try .init(gpa, testing.io, Shelved, .{ .shelf = &shelf }, .{});
     defer window.deinit();
-    // Each picture of 4 by 4 texels takes 64 bytes, and three fit.
+    // Each picture of 4 by 4 texels takes 64 bytes.
     try window.setImageBudget(3 * 64);
     for ([_]u64{ 1, 2, 3 }) |key| {
         shelf.keys = &.{key};
@@ -205,8 +202,6 @@ test "the pictures no view draws go once they take more than the budget, the one
     }
     for ([_]u64{ 1, 2, 3 }) |key| try testing.expect(isKept(&window, key));
 
-    // A fourth takes the window over, and the first, named longest ago,
-    // goes.
     shelf.keys = &.{4};
     window.invalidate();
     try window.frame();
@@ -214,8 +209,6 @@ test "the pictures no view draws go once they take more than the budget, the one
     for ([_]u64{ 2, 3, 4 }) |key| try testing.expect(isKept(&window, key));
     try testing.expectEqual(3 * 64, window.core.scene.images.keyed_bytes);
 
-    // Shown again, the second is the newest of those no view draws, so the
-    // third goes for the fifth.
     shelf.keys = &.{2};
     window.invalidate();
     try window.frame();
@@ -225,7 +218,6 @@ test "the pictures no view draws go once they take more than the budget, the one
     try testing.expect(!isKept(&window, 3));
     for ([_]u64{ 2, 4, 5 }) |key| try testing.expect(isKept(&window, key));
 
-    // The slots of the pictures that went hold the new ones.
     try testing.expectEqual(4, window.core.scene.images.pictures.items.len);
 }
 
@@ -250,7 +242,6 @@ test "a picture a view draws stays whatever the budget, and setImageBudget lets 
     try testing.expect(isKept(&window, 2));
     try testing.expectEqual(64, window.core.scene.images.keyed_bytes);
 
-    // Named again, it is decoded again from the bytes the body hands over.
     shelf.keys = &.{ 1, 2 };
     window.invalidate();
     try window.frame();
@@ -270,7 +261,6 @@ test "an animated picture shown still stays while a view draws its first frame" 
     try testing.expect(isKept(&window, 1));
     try testing.expectEqual(1, countImageRecords(&window));
 
-    // Once no view draws it, it goes, and its still frame with it.
     shelf.keys = &.{};
     window.invalidate();
     try window.frame();
@@ -285,8 +275,7 @@ test "the atlas gives back the room of keyed pictures that no view draws, under 
     var shelf: Shelf = .{ .gpa = gpa, .side = 1100 };
     var window: TestWindow = try .init(gpa, testing.io, Shelved, .{ .shelf = &shelf }, .{ .size = .{ .w = 1200, .h = 1200 }, .wake = &inbox.wake });
     defer window.deinit();
-    // Each takes a page of the atlas, which has four, and the budget keeps
-    // all six.
+    // Each takes one of the atlas's four pages, and the budget keeps all six.
     for (0..6) |key| {
         const keys = [_]u64{key};
         shelf.keys = &keys;
@@ -295,7 +284,6 @@ test "the atlas gives back the room of keyed pictures that no view draws, under 
         while (!isReady(&window, key)) try inbox.deliver(&window);
         try window.frame();
         try testing.expectEqual(image.Shown.shown, shelf.shown[0]);
-        // Its own texels, not a smaller level for want of room.
         try testing.expectEqual([2]u16{ 1100, 1100 }, (try onlyImageRecord(&window)).a[2..4].*);
     }
     for (0..6) |key| try testing.expect(isKept(&window, key));
@@ -430,9 +418,8 @@ test "a list of 10,000 rows, each with a picture the body hands over and frees, 
         offset = @min(offset + height, last_offset);
         try settle(&window, &inbox);
         try expectRowsDrawn(&window, offset, height);
-        // The pictures of the rows the list declares, and what fits in the
-        // budget past them: the decoded pixels, and no bytes of a file,
-        // since each decode freed its copy.
+        // The declared rows' pictures and what fits in the budget past them, with no
+        // file bytes, since each decode freed its copy.
         try testing.expect(store.by_key.count() <= declared + 4);
         try testing.expect(store.pictures.items.len <= declared + 4);
         try testing.expect(heldBytes(store) <= budget + declared * picture_bytes);
@@ -441,8 +428,6 @@ test "a list of 10,000 rows, each with a picture the body hands over and frees, 
     try testing.expect(step > 1000);
     try testing.expect(!isKept(&window, 0));
 
-    // Scrolled back, the first row hands its bytes over again, and its
-    // picture shows.
     const handed = state.handed[0];
     try window.dispatch(.{ .scroll = .{ .position = .{ .x = width / 2, .y = height / 2 }, .delta = .{ .y = -1e9 } } });
     try settle(&window, &inbox);

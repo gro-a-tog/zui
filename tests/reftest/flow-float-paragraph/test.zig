@@ -1,8 +1,6 @@
-//! A float among the runs of a paragraph narrower than the block around
-//! it, from a sheet read at run time. Its text on one line is wider than
-//! the paragraph, so the float shrinks to fit the paragraph's width and its
-//! text wraps there (CSS 2.2 §10.3.5, the containing block of §10.1), and
-//! it goes to the top of the next line, below the words before it (§9.5.1).
+//! A float among the runs of a paragraph narrower than its block shrinks to
+//! the paragraph's width (CSS 2.2 §10.3.5, §10.1) and goes below the words
+//! before it (§9.5.1), from a sheet read at run time.
 
 const zui = @import("zui");
 

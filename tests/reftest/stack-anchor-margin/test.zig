@@ -1,10 +1,7 @@
 //! An anchored element keeps its insets and margins from its anchor, as
-//! `position-area` has them (css-anchor-position-1 section 3.1): the area on
-//! its side of the anchor shrinks by its insets, and its margin box lines
-//! up in what is left. Below the anchor and lined up by its start, the red
-//! box moves down by its top inset and margin and right by its left ones.
-//! Right of the anchor and lined up by its end, the blue box moves right by
-//! its left margin and up by its bottom inset and margin.
+//! `position-area` has them (css-anchor-position-1 section 3.1): the area
+//! on its side of the anchor shrinks by its insets, and its margin box
+//! lines up in what is left.
 
 const zui = @import("zui");
 const style = zui.style;

@@ -1,7 +1,6 @@
-//! Tiles that a keyframe animation of the background and the border color
-//! holds at 0, 1, 2 and 3 seconds of 4, paused there by a negative delay,
-//! and one that `forwards` holds at its end, with the colors mixed as CSS
-//! mixes them, in gamma-encoded sRGB.
+//! Background and border colors held by a keyframe animation at four times
+//! and at its end by `forwards`, mixed as CSS mixes them, in gamma-encoded
+//! sRGB.
 
 const zui = @import("zui");
 

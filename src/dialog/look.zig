@@ -1,18 +1,8 @@
 //! zui's own look of a dialog, twice: as CSS for a window that has a sheet,
-//! and as the fields of each part for a window that has none, as
-//! `src/slider/look.zig` keeps a slider's.
-//!
-//! Both come from the themes of src/theme.zig. The fields take the theme of
-//! the window's color scheme, which the dialog picks by the window's
-//! preferences as a tooltip does, and the CSS is written at compile time
-//! from the light theme, with the dark theme's colors under
-//! `@media (prefers-color-scheme: dark)`, as `theme.Schemes.format` writes a
-//! sheet of both. The default answer is the theme's accent button, an
-//! answer that destroys its danger button, and any other its quiet button,
-//! as `theme.Classes` builds them.
-//!
-//! The functions return a `style.Box` or a text style, as
-//! `src/slider/look.zig` does, for the caller to add what the part is.
+//! and as the fields of each part for a window that has none. Both come from
+//! the themes of src/theme.zig. The default answer takes the accent button,
+//! an answer that destroys takes the danger button, and any other the quiet
+//! button.
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");

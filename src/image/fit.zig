@@ -1,12 +1,6 @@
-//! Where a picture goes inside the box that shows it: CSS's `object-fit`
-//! and `object-position`, from CSS Images Level 3, section 5.5 and 5.6.
-//!
-//! `place` takes the picture's own size and the element's content box and
-//! returns the rectangle the whole picture covers, which may reach past the
-//! box. What reaches past it is cut away where the picture is drawn.
-//!
-//! Pure functions of values, as std/math.zig has them: nothing is kept and
-//! nothing can fail.
+//! Where a picture goes inside the box that shows it: CSS's `object-fit` and
+//! `object-position` (css-images-3 §5.5, §5.6). `place` returns the rectangle
+//! the whole picture covers, which may reach past the box.
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");
@@ -30,10 +24,9 @@ pub const Fit = enum(u3) {
 /// Where a picture goes along one axis of its box, from the box's start
 /// edge.
 pub const Offset = union(enum) {
-    /// A fraction of the room the picture leaves, which is the box's length
-    /// less the picture's: 0 puts it at the start, 1 at the end, as CSS's
-    /// percentages of `object-position` do. The room is negative where the
-    /// picture is the larger.
+    /// A fraction of the room the picture leaves, the box's length less the
+    /// picture's, as in a percentage of `object-position`: 0 at the start, 1 at
+    /// the end. The room is negative where the picture is larger.
     percent: f32,
     /// Logical pixels from the start edge to the picture's.
     fixed: f32,
@@ -91,29 +84,23 @@ pub fn place(fit: Fit, position: Position, size: Size, box: Rect) Rect {
 
 const testing = std.testing;
 
-/// A box of 200 by 100 logical pixels whose top left is at 10, 20.
 const wide_box: Rect = .{ .x = 10, .y = 20, .w = 200, .h = 100 };
 
 test "fill stretches the picture over the box" {
     const picture: Size = .{ .w = 50, .h = 50 };
     try testing.expectEqual(wide_box, place(.fill, .center, picture, wide_box));
-    // Its position has no room to act on.
     try testing.expectEqual(wide_box, place(.fill, .bottom_right, picture, wide_box));
 }
 
 test "contain keeps the proportions and fits inside, centered by default" {
-    // A square in a wide box is as tall as the box, with room on each side.
     try testing.expectEqual(Rect{ .x = 60, .y = 20, .w = 100, .h = 100 }, place(.contain, .center, .{ .w = 50, .h = 50 }, wide_box));
-    // A wider picture is as wide as the box, with room above and below.
     try testing.expectEqual(Rect{ .x = 10, .y = 45, .w = 200, .h = 50 }, place(.contain, .center, .{ .w = 400, .h = 100 }, wide_box));
     try testing.expectEqual(Rect{ .x = 10, .y = 20, .w = 100, .h = 100 }, place(.contain, .top_left, .{ .w = 50, .h = 50 }, wide_box));
     try testing.expectEqual(Rect{ .x = 110, .y = 20, .w = 100, .h = 100 }, place(.contain, .bottom_right, .{ .w = 50, .h = 50 }, wide_box));
 }
 
 test "cover keeps the proportions and covers the box, reaching past it" {
-    // A square in a wide box is as wide as the box and twice as tall.
     try testing.expectEqual(Rect{ .x = 10, .y = -30, .w = 200, .h = 200 }, place(.cover, .center, .{ .w = 50, .h = 50 }, wide_box));
-    // At the top, the bottom half reaches past the box.
     try testing.expectEqual(Rect{ .x = 10, .y = 20, .w = 200, .h = 200 }, place(.cover, .top_left, .{ .w = 50, .h = 50 }, wide_box));
     try testing.expectEqual(Rect{ .x = 10, .y = -80, .w = 200, .h = 200 }, place(.cover, .bottom_right, .{ .w = 50, .h = 50 }, wide_box));
 }
@@ -121,17 +108,13 @@ test "cover keeps the proportions and covers the box, reaching past it" {
 test "none keeps the picture's own size, and a position moves it" {
     const picture: Size = .{ .w = 300, .h = 40 };
     try testing.expectEqual(Rect{ .x = -40, .y = 50, .w = 300, .h = 40 }, place(.none, .center, picture, wide_box));
-    // CSS's `object-position: 25% 75%`: a quarter of the room on the left,
-    // which is negative, and three quarters of it above.
     try testing.expectEqual(Rect{ .x = -15, .y = 65, .w = 300, .h = 40 }, place(.none, .{ .x = .{ .percent = 0.25 }, .y = .{ .percent = 0.75 } }, picture, wide_box));
-    // CSS's `object-position: 8px -4px`.
     try testing.expectEqual(Rect{ .x = 18, .y = 16, .w = 300, .h = 40 }, place(.none, .{ .x = .{ .fixed = 8 }, .y = .{ .fixed = -4 } }, picture, wide_box));
 }
 
 test "scale-down is none for a picture that fits, and contain for one that does not" {
     try testing.expectEqual(Rect{ .x = 90, .y = 50, .w = 40, .h = 40 }, place(.scale_down, .center, .{ .w = 40, .h = 40 }, wide_box));
     try testing.expectEqual(Rect{ .x = 10, .y = 57.5, .w = 200, .h = 25 }, place(.scale_down, .center, .{ .w = 800, .h = 100 }, wide_box));
-    // A picture as large as the box is the same either way.
     try testing.expectEqual(wide_box, place(.scale_down, .center, .{ .w = 200, .h = 100 }, wide_box));
 }
 

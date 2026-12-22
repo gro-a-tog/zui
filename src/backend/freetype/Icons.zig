@@ -1,11 +1,6 @@
-//! The native rasterizer of zui's icons. The core reads an icon into
-//! outlines, `zui.icon.decode`, and this fills each with FreeType, the
-//! rasterizer that draws glyphs, into coverage for the `a8` atlas.
-//!
-//! The text stack holds it, since it holds FreeType, and answers
-//! `rasterizeIcon` with it. Its lists keep their capacity, as those of
-//! std/array_list.zig do, so a raster after the first allocates only in
-//! the parser and in FreeType.
+//! The native rasterizer of zui's icons: fills the outlines that
+//! `zui.icon.decode` reads with FreeType, into coverage for the `a8` atlas.
+//! The text stack holds it and answers `rasterizeIcon` with it.
 
 const Icons = @This();
 
@@ -161,7 +156,6 @@ test "a raster after the first allocates nothing on the Zig side" {
     out.clearRetainingCapacity();
     try icons.rasterize(library, counting.allocator(), gpa, zui.icon.set.search, 48, 48, &out);
     try std.testing.expectEqualSlices(u8, first, out.items);
-    // Each raster parses the document again: its color table and its
-    // buffer, and nothing more.
+    // Each raster parses the document again: its color table and its buffer.
     try std.testing.expectEqual(kept_allocations * 2, counting.allocations);
 }

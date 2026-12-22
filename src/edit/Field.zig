@@ -1,24 +1,8 @@
-//! The state of one text field: where the caret stands, what is selected, and
-//! what an input method is composing.
-//!
-//! The text belongs to the app, and a field keeps no pointer to it. A command
-//! that only moves takes the bytes, a command that changes the text takes the
-//! `std.ArrayList(u8)`, and a command that can grow the text takes an
-//! allocator as well, as std's unmanaged containers do.
-//!
-//! An offset is a count of bytes from the start of the text. The caret and
-//! the anchor stand on grapheme cluster boundaries, so that a caret is never
-//! inside what a reader takes for one character. The app may change the text
-//! between two commands, so every command first brings both offsets inside
-//! the text and onto boundaries, and every command leaves them there. An
-//! offset that a change leaves inside a cluster moves to the end of that
-//! cluster.
-//!
-//! The model has no layout in it. `backward` and `forward` follow the order
-//! of the bytes, which is right to left on screen in right-to-left text, and
-//! a line is a logical line, which ends at a line terminator and not where a
-//! row wraps. A text field that wraps its text, or that takes a click, finds
-//! the offset itself and calls `moveTo`.
+//! The state of one text field: where the caret stands, what is selected,
+//! and what an input method is composing. The text belongs to the app, and
+//! offsets count bytes on grapheme cluster boundaries. Every command first
+//! brings the offsets inside the text and onto boundaries, since the app
+//! may change the text between two commands.
 
 const Field = @This();
 
@@ -511,7 +495,6 @@ test "move by word" {
     try expectMove("|hello world", .word_backward, .collapse, "|hello world");
     try expectMove("he|llo world", .word_forward, .extend, "he^llo| world");
     try expectMove("hello wo|rld", .word_backward, .extend, "hello |wo^rld");
-    // A move by word starts from the caret, selection or none.
     try expectMove("he^llo| world", .word_forward, .collapse, "hello world|");
     try expectMove("hello ^wor|ld", .word_backward, .collapse, "hello |world");
 
@@ -529,10 +512,8 @@ test "move to the start and the end of the line" {
     try expectMove("one\nt|wo", .line_end, .collapse, "one\ntwo|");
     try expectMove("one\ntw|o\nthree", .line_start, .extend, "one\n|tw^o\nthree");
     try expectMove("one\ntw|o\nthree", .line_end, .extend, "one\ntw^o|\nthree");
-    // A carriage return and a line feed end one line between them.
     try expectMove("one\r\ntw|o\r\nthree", .line_start, .collapse, "one\r\n|two\r\nthree");
     try expectMove("one\r\ntw|o\r\nthree", .line_end, .collapse, "one\r\ntwo|\r\nthree");
-    // So does each character that always breaks a line on screen.
     for ([_][]const u8{ "\r", "\x0b", "\x0c", "\u{85}", "\u{2028}", "\u{2029}" }) |terminator| {
         var buffer: [32]u8 = undefined;
         const before = try std.mem.print(&buffer, "a{s}b|c{s}d", .{ terminator, terminator });
@@ -541,7 +522,6 @@ test "move to the start and the end of the line" {
         var end_buffer: [32]u8 = undefined;
         try expectMove(before, .line_end, .collapse, try std.mem.print(&end_buffer, "a{s}bc|{s}d", .{ terminator, terminator }));
     }
-    // A move to an end of the line starts from the caret, selection or none.
     try expectMove("o^ne\ntw|o", .line_start, .collapse, "one\n|two");
     try expectMove("o|ne\ntw^o", .line_end, .collapse, "one|\ntwo");
     try expectMove(wave ++ "|" ++ accented, .line_start, .collapse, "|" ++ wave ++ accented);
@@ -567,7 +547,6 @@ test moveTo {
     try expectMoveTo("ab|c", 0, .extend, "|ab^c");
     try expectMoveTo("a^b|c", 0, .collapse, "|abc");
     try expectMoveTo("|abc", 99, .collapse, "abc|");
-    // An offset inside a cluster moves to the cluster's end.
     try expectMoveTo("|" ++ accented ++ "x", 1, .collapse, accented ++ "|x");
     try expectMoveTo("|" ++ accented ++ "x", 4, .collapse, accented ++ "|x");
     try expectMoveTo("|a" ++ wave ++ "b", 3, .collapse, "a" ++ wave ++ "|b");
@@ -606,7 +585,6 @@ test insert {
     try expectInsert("a|b", wave, "a" ++ wave ++ "|b");
     try expectInsert("a|b", family, "a" ++ family ++ "|b");
     try expectInsert(family ++ "|" ++ wave, accented, family ++ accented ++ "|" ++ wave);
-    // Bytes that are no UTF-8 go in as they are.
     try expectInsert("a|b", "\xff\xe2", "a\xff\xe2|b");
 }
 
@@ -620,12 +598,8 @@ test "insert replaces the selection" {
 }
 
 test "insert leaves the caret after the cluster that the text joined" {
-    // A combining mark joins the letter before the caret.
     try expectInsert("e|x", "\u{301}", "e\u{301}|x");
-    // A skin tone joins the emoji before the caret.
     try expectInsert("👋|", "🏽", wave ++ "|");
-    // A letter joins the combining mark after the caret, and the caret
-    // cannot stay between the two.
     try expectInsert("|\u{301}x", "e", "e\u{301}|x");
     try expectInsert("a|\nb", "\r", "a\r\n|b");
 }
@@ -702,10 +676,7 @@ test "delete to the start and the end of the text" {
 }
 
 test "delete leaves the caret after a cluster that the two sides formed" {
-    // With the `x` gone, the carriage return and the line feed are one
-    // cluster, and the caret cannot stay between them.
     try expectDelete("a\r^x|\nb", .backward, "a\r\n|b");
-    // A woman and a joiner, then a girl: without the `x` they are a family.
     try expectDelete("👩\u{200d}x|👧", .backward, "👩\u{200d}👧|");
 }
 
@@ -718,7 +689,6 @@ test "a preedit is set and cleared whole" {
     try expectClearPreedit("ab{ni|}c", "ab|c");
     try expectClearPreedit("{" ++ wave ++ "|}", "|");
     try expectClearPreedit("ab|c", "ab|c");
-    // Empty bytes end the composition.
     try expectSetPreedit("ab{ni|}c", "", null, "ab|c");
     try expectSetPreedit("ab|c", "", null, "ab|c");
 }
@@ -733,8 +703,6 @@ test "the input method places the caret in the preedit" {
     try expectSetPreedit("ab|c", "nihon", .{ .start = 2, .end = 2 }, "ab{ni|hon}c");
     try expectSetPreedit("ab|c", "nihon", .{ .start = 0, .end = 5 }, "ab{^nihon|}c");
     try expectSetPreedit("ab|c", "nihon", .{ .start = 0, .end = 0 }, "ab{|nihon}c");
-    // Offsets past the preedit stop at its end, and an offset inside a
-    // cluster moves to the cluster's end.
     try expectSetPreedit("ab|c", "ni", .{ .start = 7, .end = 9 }, "ab{ni|}c");
     try expectSetPreedit("|", accented ++ "x", .{ .start = 1, .end = 1 }, "{" ++ accented ++ "|x}");
 }
@@ -752,12 +720,10 @@ test "a move leaves the preedit alone" {
     try expectMove("ab{ni|}c", .backward, .collapse, "ab{n|i}c");
     try expectMove("ab{ni|}c", .text_start, .extend, "|ab{ni^}c");
     try expectMoveTo("ab{ni|}c", 0, .collapse, "|ab{ni}c");
-    // The next preedit still replaces the last one, wherever the caret went.
     try expectSetPreedit("|ab{ni}c", "nu", null, "ab{nu|}c");
 }
 
 test "a command that changes the text clears the preedit first" {
-    // An input method commits by inserting, and the preedit gives way.
     try expectInsert("ab{ni|}c", "日", "ab日|c");
     try expectInsert("ab{ni|}c", "", "ab|c");
     try expectDelete("ab{ni|}c", .backward, "a|c");
@@ -767,8 +733,6 @@ test "a command that changes the text clears the preedit first" {
 
 test "a field that the text changed under comes back inside it" {
     const text = "a" ++ accented;
-    // The caret is past the text and the anchor is inside a cluster, as when
-    // the app has replaced the text.
     const stale: Field = .{ .caret = 99, .anchor = 2, .preedit = .{ .start = 3, .end = 99 } };
     try std.testing.expectEqual(Range{ .start = text.len, .end = text.len }, stale.selection(text));
     try std.testing.expectEqualStrings("", stale.selected(text));
@@ -779,7 +743,6 @@ test "a field that the text changed under comes back inside it" {
     try std.testing.expectEqual(text.len, field.anchor);
     try std.testing.expectEqual(Range{ .start = 3, .end = text.len }, field.preedit.?);
 
-    // A preedit that lies past the text is gone.
     field = .{ .caret = 0, .anchor = 0, .preedit = .{ .start = 50, .end = 60 } };
     field.selectAll(text);
     try std.testing.expectEqual(null, field.preedit);
@@ -825,7 +788,6 @@ test "random commands leave the caret and the anchor on boundaries inside the te
     for (0..400) |_| {
         text.clearRetainingCapacity();
         try appendPieces(gpa, random, &mixed_pieces, &text, random.uintAtMost(usize, 12));
-        // The field starts anywhere, also off a boundary and past the text.
         var field: Field = .{
             .caret = random.uintAtMost(usize, text.items.len + 2),
             .anchor = random.uintAtMost(usize, text.items.len + 2),
@@ -846,10 +808,7 @@ test "random commands leave the caret and the anchor on boundaries inside the te
                 }),
                 6 => field.clearPreedit(&text),
                 else => {
-                    // The app changes the text and does not tell the field,
-                    // whose offsets may now be anywhere. A query still
-                    // answers from inside the text, and the next command
-                    // brings the field back.
+                    // The app changes the text without telling the field.
                     if (random.boolean()) {
                         text.shrinkRetainingCapacity(random.uintAtMost(usize, text.items.len));
                     } else {
@@ -879,10 +838,9 @@ test "deleting backward after an insert restores the text" {
     var inserted: std.ArrayList(u8) = .empty;
     defer inserted.deinit(gpa);
 
-    // Deleting backward takes whole clusters, so inserted text that joins a
-    // cluster with its neighbors cannot come out alone, and a trial in which
-    // that happens proves nothing. Plain text never joins, so there every
-    // trial must restore the text.
+    // Deleting backward takes whole clusters, so text that joins its neighbors
+    // cannot come out alone. Plain text never joins, so there every trial must
+    // restore the text.
     const alphabets = [_]struct { pieces: []const []const u8, joins: bool }{
         .{ .pieces = &plain_pieces, .joins = false },
         .{ .pieces = &mixed_pieces, .joins = true },
@@ -917,8 +875,7 @@ test "deleting backward after an insert restores the text" {
             try std.testing.expectEqualStrings(original.items, text.items);
             restored += 1;
         }
-        // The mixed alphabet joins in about three trials of ten, so half of
-        // them running to the end is a floor that only a fault goes under.
+        // The mixed alphabet joins in about three trials of ten.
         try std.testing.expect(restored >= 500);
     }
 }
@@ -943,7 +900,6 @@ test "a secret edit zeroes the bytes it leaves past the text's end, and the buff
     try std.testing.expectEqualStrings("correct horsexx", text.items[0..15]);
     try std.testing.expect(std.mem.allEqual(u8, first, 0));
 
-    // A deletion and a shorter replacement leave nothing past the end.
     const before = text.items.len;
     field.move(text.items, .backward, .collapse);
     try std.testing.expect(field.deleteSecret(&text, .word_backward));

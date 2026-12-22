@@ -1,7 +1,6 @@
-//! Paragraphs of Hebrew that read right to left: two that wrap and one
-//! that does not. Each line starts at the right of its width, and the
-//! white space a soft wrap leaves at the end of a line hangs past its left
-//! end, as WebKit hangs it.
+//! Paragraphs of Hebrew that read right to left, wrapped and not. Each line
+//! starts at the right, and the white space a soft wrap leaves hangs past
+//! its left end, as WebKit hangs it.
 
 const zui = @import("zui");
 

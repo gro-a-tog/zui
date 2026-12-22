@@ -1,9 +1,6 @@
-//! The input devices of the seat the platform follows: its pointer and its
-//! keyboard. It turns what they report into the core's events, and repeats
-//! a held key.
-//!
-//! A seat is a field of its `Connection` and shares that fixed address,
-//! because its listeners hold a pointer to it.
+//! The pointer and the keyboard of the seat the platform follows, turned
+//! into the core's events, with a held key repeated. A seat lives in its
+//! `Connection` at a fixed address, since its listeners point at it.
 
 const Seat = @This();
 
@@ -334,12 +331,9 @@ fn onPointer(seat: *Seat, event: wl.Pointer.Event) void {
 }
 
 /// Gives the pointer the shape `window` wants, if the pointer is over it,
-/// or hides it while the window's user types, with `wl_pointer.set_cursor`
-/// and no surface, as the protocol hides a pointer. Where the compositor
-/// offers no cursor shape manager a shape does nothing, and the pointer
-/// keeps the image the compositor gave it, until a hide takes that image
-/// away: from then on the pointer takes its shape's image from the cursor
-/// theme, as a client without the shape protocol shows one.
+/// or hides it while the window's user types. Without a cursor shape
+/// manager a shape does nothing until a hide takes the compositor's image
+/// away, and from then on the image comes from the cursor theme.
 pub fn showCursor(seat: *Seat, window: *const Window) void {
     if (seat.pointer_focus != window) return;
     const pointer = seat.pointer orelse return;
@@ -570,8 +564,7 @@ test buttonOf {
 }
 
 // No tool here turns a wheel or holds a key down, so these tests hand the
-// listeners what a compositor would report. The window is real, and so is
-// the path from there to `wait`.
+// listeners what a compositor would report to a real window.
 const display_test = @import("test.zig");
 
 test "a scroll on both axes in one frame is one event" {
@@ -616,7 +609,6 @@ test "a scroll says what it came from, its notches, and that the fingers lifted"
     if (!hasFrames(pointer)) return error.SkipZigTest;
 
     onPointer(seat, .{ .enter = .{ .serial = 0, .surface = window.wl_surface, .surface_x = .fromInt(10), .surface_y = .fromInt(20) } });
-    // Fingers scroll, and lift in a frame that scrolls nothing.
     onPointer(seat, .{ .axis_source = .{ .axis_source = .finger } });
     onPointer(seat, .{ .axis = .{ .time = 700, .axis = .vertical_scroll, .value = .fromInt(4) } });
     onPointer(seat, .frame);
@@ -624,12 +616,10 @@ test "a scroll says what it came from, its notches, and that the fingers lifted"
     onPointer(seat, .{ .axis_stop = .{ .time = 716, .axis = .vertical_scroll } });
     onPointer(seat, .{ .axis_stop = .{ .time = 716, .axis = .horizontal_scroll } });
     onPointer(seat, .frame);
-    // A wheel turns a notch and a half.
     onPointer(seat, .{ .axis_source = .{ .axis_source = .wheel } });
     onPointer(seat, .{ .axis_value120 = .{ .axis = .vertical_scroll, .value120 = 180 } });
     onPointer(seat, .{ .axis = .{ .time = 900, .axis = .vertical_scroll, .value = .fromInt(22) } });
     onPointer(seat, .frame);
-    // A compositor that names no source.
     onPointer(seat, .{ .axis = .{ .time = 950, .axis = .vertical_scroll, .value = .fromInt(1) } });
     onPointer(seat, .frame);
 
@@ -640,7 +630,6 @@ test "a scroll says what it came from, its notches, and that the fingers lifted"
     try std.testing.expectEqual(input.Event.Scroll{ .position = .{ .x = 10, .y = 20 }, .source = .finger, .has_ended = true, .time = 716 }, lifted);
     const turned = try display_test.expectEvent(&platform, window, .scroll_from);
     try std.testing.expectEqual(input.Event.Scroll{ .position = .{ .x = 10, .y = 20 }, .delta = .{ .y = 22 }, .source = .wheel, .time = 900, .notches = .{ .y = 1.5 } }, turned);
-    // No source, and no more than how far.
     const plain = try display_test.expectEvent(&platform, window, .scroll);
     try std.testing.expectEqual(geometry.Point{ .x = 10, .y = 20 }, plain.position);
     try std.testing.expectEqual(geometry.Point{ .y = 1 }, plain.delta);
@@ -655,7 +644,6 @@ test "a shape reaches the compositor when the pointer enters, and at once while 
 
     const seat = &platform.connection.seat;
     if (seat.pointer == null or platform.connection.cursor_shape_manager == null) return error.SkipZigTest;
-    // Away from the window, a shape waits for the pointer.
     onPointer(seat, .{ .leave = .{ .serial = 0, .surface = window.wl_surface } });
     window.setCursor(.text);
     try std.testing.expectEqual(null, seat.cursor_shape);
@@ -762,7 +750,6 @@ test "the keyboard's enter and leave report the focus of a window that no config
     onKeyboard(seat, .{ .leave = .{ .serial = 0, .surface = window.wl_surface } });
     try std.testing.expect(!try display_test.expectEvent(&platform, window, .focus));
 
-    // A keyboard that goes away takes the focus with it.
     onKeyboard(seat, .{ .enter = .{ .serial = 0, .surface = window.wl_surface, .keys = &held } });
     try std.testing.expect(try display_test.expectEvent(&platform, window, .focus));
     if (seat.keyboard == null) return;
@@ -807,7 +794,6 @@ test "a change of the modifiers reaches the window once, and the window the keyb
 
     onKeyboard(seat, modifiersEvent(shift | ctrl));
     try std.testing.expectEqual(input.Mods{ .ctrl = true, .shift = true }, try display_test.expectEvent(&platform, window, .modifiers));
-    // The same modifiers again are no change.
     onKeyboard(seat, modifiersEvent(shift | ctrl));
     try display_test.expectNoEvent(&platform, window, .modifiers);
     onKeyboard(seat, modifiersEvent(shift));
@@ -835,7 +821,6 @@ test "the keyboard's layout reaches the window as the keyboard enters it, and ag
     const german = try display_test.expectEvent(&platform, window, .keyboard_layout);
     try std.testing.expectEqualStrings("German", german.name);
     try std.testing.expectEqual(input.Key.char('['), german.standsFor(.char('ü')).?);
-    // The same group again is no change.
     onKeyboard(seat, group);
     try display_test.expectNoEvent(&platform, window, .keyboard_layout);
 }

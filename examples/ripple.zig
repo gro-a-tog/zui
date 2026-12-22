@@ -1,16 +1,8 @@
-//! Opens one window that draws a ripple where a click lands, every frame of
-//! it moved by `examples/ripple.css`.
-//!
-//! When a click lands, the program gives one of two layers the click's
-//! place as the custom properties `--x` and `--y`, with `Ui.printCustom`,
-//! and the class `grow`, and takes the class from the other layer. The
-//! sheet draws each layer as a radial gradient at `var(--x) var(--y)`,
-//! whose radius, the registered `<length>` `--r`, and tint, the registered
-//! `<color>` `--tint`, its transition moves, so that a circle grows from
-//! the click and fades. No code of the program runs while a ripple grows.
-//! When the window closes it logs how often the app woke, how many frames
-//! it drew, and how many times a view's body ran, which stays at one for
-//! each click however many frames a ripple took.
+//! A ripple where a click lands, moved by `examples/ripple.css`. The click
+//! gives a layer its place as `--x` and `--y` with `Ui.printCustom`, and the
+//! sheet draws the layer as a radial gradient whose registered `--r` and
+//! `--tint` a transition moves, so a circle grows from the click and fades.
+//! No code of the program runs while a ripple grows.
 
 const std = @import("std");
 const zui = @import("zui");

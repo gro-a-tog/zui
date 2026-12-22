@@ -1,7 +1,5 @@
-//! Each value of `vertical-align` on a small box beside a tall one: the
-//! tall box stands on the baseline and makes the line taller, and the small
-//! one sits on the baseline, by its middle, at the line's top and at its
-//! bottom.
+//! Each value of `vertical-align` on a small box beside a tall one that
+//! stands on the baseline and makes the line taller.
 
 const zui = @import("zui");
 

@@ -1,8 +1,5 @@
-//! A sticky element lies where flow puts it until its inset would leave the
-//! scrollport's edge, and then moves no further than that edge, while it
-//! stays inside its parent (css-position-3 section 3.4). The first box
-//! scrolls nothing: a `top` already inside the scrollport moves nothing, and
-//! a `bottom` past the scrollport's bottom pulls its box up into view. With
+//! A sticky element moves no further than its inset from the scrollport's
+//! edge while it stays inside its parent (css-position-3 section 3.4). With
 //! no scroll container around it, the window is the scrollport.
 
 const zui = @import("zui");

@@ -1,8 +1,6 @@
-//! Where a line of text may break, by the Unicode Line Breaking Algorithm of
-//! Unicode Standard Annex #14, with its default rules and no tailoring.
-//!
-//! The rules read the properties of each code point from
-//! `line_break/table.zig`, which `tools/unicode/generate_line_break.zig`
+//! Where a line of text may break, by the Unicode Line Breaking Algorithm
+//! (UAX #14) with its default rules, reading each code point's properties
+//! from `line_break/table.zig`, which `tools/unicode/generate_line_break.zig`
 //! writes from the Unicode Character Database.
 
 const std = @import("std");
@@ -39,21 +37,11 @@ pub const Break = struct {
 };
 
 /// Appends, in rising order, each byte offset in `text` where a new line may
-/// start.
-///
-/// The start of the text is never one of them. Its end is one only when the
-/// text ends in a hard line break, which leaves an empty last line: the
-/// offset is then `text.len` and the break is mandatory.
-///
-/// `text` is UTF-8 and may be invalid. A byte that starts no valid sequence
-/// counts as one code point that allows no break before or after it, as a
-/// word joiner does.
-///
-/// Returns whether a place follows a solidus, as `Break.is_after_solidus`
-/// marks it, so that a caller ranks the breaks of only a text that holds
-/// one, as `hyphenate` says whether it added any.
-///
-/// Asserts that `text` is no longer than a `u32` can count.
+/// start. The start is never one, and the end only after a hard line break,
+/// as a mandatory break at `text.len`. A byte that starts no valid UTF-8
+/// sequence counts as a code point that allows no break, as a word joiner.
+/// Returns whether a place follows a solidus, so that a caller ranks the
+/// breaks of only a text that holds one. Asserts that `text.len` fits a `u32`.
 pub fn opportunities(gpa: Allocator, text: []const u8, out: *std.ArrayList(Break)) Allocator.Error!bool {
     assert(text.len <= std.math.maxInt(u32));
     const first = out.items.len;
@@ -74,11 +62,9 @@ pub fn opportunities(gpa: Allocator, text: []const u8, out: *std.ArrayList(Break
     if (hard_breaks.contains(state.before.properties.class)) {
         try appendPlace(gpa, out, .{ .offset = @intCast(text.len), .mandatory = true });
     }
-    // The solidus is the one character of class SY, and its byte stands in
-    // no other character's UTF-8, so a text without that byte, which is
-    // most, pays one search for it and leaves the loop above as it was: a
-    // test of each place in the loop cost a paragraph of 1,000 words 0.3%
-    // more instructions as `zig build bench-check` counted them.
+    // The solidus is the one character of class SY, and its byte stands in no
+    // other character's UTF-8, so a text without it pays one search: a test of
+    // each place in the loop cost a paragraph of 1,000 words 0.3% more.
     if (std.mem.findScalar(u8, text, '/') == null) return false;
     return markAfterSolidus(text, out.items[first..]);
 }
@@ -106,10 +92,9 @@ noinline fn markAfterSolidus(text: []const u8, places: []Break) bool {
     return has_any;
 }
 
-/// Appends `place` to `out` as `std.ArrayList.append` in std/array_list.zig
-/// does, with the test for room in line: a text has a place for about every
-/// word, and a list that keeps its capacity from frame to frame nearly
-/// always has room, so most places cost a compare and a store, not a call.
+/// Appends `place` to `out` with the test for room in line: a list that keeps
+/// its capacity from frame to frame nearly always has room, so most places
+/// cost a compare and a store, not a call.
 inline fn appendPlace(gpa: Allocator, out: *std.ArrayList(Break), place: Break) Allocator.Error!void {
     if (out.items.len == out.capacity) {
         @branchHint(.unlikely);
@@ -167,16 +152,10 @@ pub fn opportunitiesUnder(gpa: Allocator, text: []const u8, rules: Rules, out: *
     return has_after_solidus and rules.isRanked() and !rules.is_nowrap;
 }
 
-/// Applies `rules` to the places in `out`, from index `first` on, that
-/// end a stretch of `text` from byte `start` up to byte `end`: those after
-/// `start` and no later than `end`, which `opportunities` gave for the
-/// whole of `text` in rising order. A place between two grapheme clusters
-/// that the rules allow is added, one they forbid is dropped, and a
-/// mandatory one stays. A paragraph whose runs ask different rules
-/// applies each run's to its own bytes.
-///
-/// Modelled on `std.ArrayList.replaceRange` in std/array_list.zig, which it
-/// calls with the places it made in place of those it read.
+/// Applies `rules` to the places in `out`, from index `first` on, that end a
+/// stretch of `text` from byte `start` to `end`, as `opportunities` gave them
+/// for all of `text`. A place between two grapheme clusters that the rules
+/// allow is added, one they forbid is dropped, and a mandatory one stays.
 pub fn tailor(gpa: Allocator, text: []const u8, start: u32, end: u32, rules: Rules, out: *std.ArrayList(Break), first: usize) Allocator.Error!void {
     var from = first;
     while (from < out.items.len and out.items[from].offset <= start) from += 1;
@@ -234,25 +213,13 @@ fn decided(text: []const u8, offset: u32, given: ?Break, rules: Rules) ?Break {
 }
 
 /// Adds to the places in `out`, from index `first` on, each place inside a
-/// word of `text` from byte `start` up to byte `end` where the patterns of
-/// `language` let the word break, under `limits`, as `hyphens: auto` asks
-/// (css-text-3 §5.4), and returns whether it added any. `out` holds what
-/// `opportunities` gave for the whole of `text` with the wrapping's rules
-/// applied, as `tailor` leaves it.
-///
-/// A word is a stretch between two places where a line may start with no
-/// emergency. A word that holds a soft hyphen or U+2010 breaks only there,
-/// as §5.4 asks, and since a line may start after either, the stretch
-/// that follows one belongs to its word. A place the patterns give where
-/// one stands already stays as it was, but one that only a word too long
-/// for a line takes becomes the patterns', which rank with the soft wrap
-/// opportunities and before `overflow-wrap`.
-///
-/// The caller asks for no text that does not wrap. Asserts that
-/// `language` is one.
-///
-/// Modelled on `tailor` above, and with it on `std.ArrayList.replaceRange`
-/// in std/array_list.zig.
+/// word of `text` from byte `start` to `end` where the patterns of `language`
+/// break the word under `limits` (css-text-3 §5.4), and returns whether it
+/// added any. `out` holds the places as `tailor` leaves them. A word that
+/// holds a soft hyphen or U+2010 breaks only there, as §5.4 asks. A place
+/// that only an overlong word takes becomes the patterns', which rank before
+/// `overflow-wrap`. The caller asks for no text that does not wrap. Asserts
+/// that `language` is one.
 pub fn hyphenate(
     gpa: Allocator,
     text: []const u8,

@@ -1,11 +1,8 @@
 //! The examples of Selectors Level 4 (`w3c/csswg-drafts`, commit
 //! `5bed33621bd61e5bee7bc963a704d9e942a44358`, `selectors-4/Overview.bs`),
-//! each matched against a window built from the fragment the example gives,
-//! or one that shows what it says, with the section and line of each.
-//!
-//! zui has no HTML, so it compares tags, classes, attribute names and their
-//! values exactly, as XML does, and an example that relies on HTML's
-//! folding of case is written in the case of the fragment.
+//! each matched against a window built from its fragment. zui has no HTML, so
+//! it compares names and values exactly, as XML does, and an example that
+//! relies on HTML's folding of case is written in the case of its fragment.
 
 const std = @import("std");
 const testing = std.testing;

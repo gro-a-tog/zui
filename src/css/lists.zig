@@ -1,25 +1,8 @@
-//! The values of the properties that number things, from CSS Lists and
-//! Counters 3, and the counter styles of CSS Counter Styles 3 that write a
-//! counter's value: those §6 and §7 predefine, those a sheet's
-//! `@counter-style` rules define, and the anonymous ones `symbols()` makes.
-//! Here too are `list-style-position`, `list-style-image`, the lists of
-//! `counter-reset`, `counter-increment` and `counter-set`, and the pairs of
-//! `quotes`.
-//!
-//! Each `read` function takes the tokens of one declaration's value, with
-//! no `!important` and no white space at either end, as `Sheet` keeps
-//! them, and gives null for a value it does not read. A CSS-wide keyword
-//! is the caller's to read.
-//!
-//! A counter style is a `Style`, an index into a `Registry`, which holds
-//! the predefined styles in the order of `Style`'s tags and after them the
-//! sheet's own. `Registry.write` writes a representation to a
-//! `*std.Io.Writer` as `printIntAny` in std/Io/Writer.zig writes an
-//! integer, by the algorithm of §1 ("generate a counter representation"):
-//! the fallback style past the range or where the system cannot write the
-//! value, the pad, and the negative sign. The registry keeps what it owns
-//! in one arena, as std/heap/ArenaAllocator.zig's `State` lets a struct
-//! keep one without its child allocator.
+//! The values of css-lists-3's numbering properties and `quotes`, and the
+//! counter styles of css-counter-styles-3: the predefined ones of §6 and §7,
+//! `@counter-style` rules and `symbols()`. Each `read` takes one
+//! declaration's value tokens and gives null for a value it does not read,
+//! leaving CSS-wide keywords to the caller.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -973,7 +956,7 @@ fn orderAnonymous(at: u32, anonymous: Registry.Anonymous) std.math.Order {
 }
 
 /// The `@counter-style` rules among `rules` and inside the `@layer` blocks
-/// among them, by their rule's index, as `Motions` finds `@keyframes`.
+/// among them, by their rule's index.
 fn findRules(gpa: Allocator, sheet: *const Sheet, rules: Sheet.Children, found: *std.ArrayList(u32)) Allocator.Error!void {
     var it = rules;
     while (it.next()) |r| {

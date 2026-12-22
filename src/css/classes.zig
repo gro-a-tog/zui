@@ -1,80 +1,8 @@
-//! A sheet compiled into zui's styles: each class a rule names becomes a
-//! `style.Partial(style.Box)` and a `style.Inherited`, folded into one
-//! constant in the compiler.
-//!
-//! A rule makes a class when its selector is a class alone, `.card`, or a
-//! class and one state, `.card:hover`, `:active`, `:focus` or `:disabled`,
-//! or when it is nested in such a rule as `&:hover`. A state's rule sets the
-//! element's look for that state, which zui applies by rewriting the
-//! element's records, so it runs no layout and sets only what `style.Look`
-//! has: a background, a gradient, a text color, and the color of a border
-//! or a shadow that keeps the size the class gives it. The declarations
-//! that follow a rule nested in a class's rule belong to the class too.
-//! Every other rule, such as `.list > .item`, stays in `Compiled.sheet`
-//! for the cascade to come, since it matches against the tree and so would
-//! cost work every frame.
-//!
-//! A class's rules inside `@media`, at the top or nested in the class's own
-//! rule, are conditions beside it: `Compiled.class` leaves them out, and
-//! `Compiled.queried` folds a constant for each outcome of them in the
-//! compiler, as if the rules of the conditions that hold were written in
-//! their place, and evaluates the conditions at run time to pick one
-//! (mediaqueries-5). So a class under a breakpoint still costs one
-//! constant.
-//!
-//! A declaration whose property or value zui does not map yet, such as
-//! `table-layout: fixed` or `width: max-content`, is kept in the sheet and
-//! listed in `Compiled.unmapped`, so a test can see what a sheet asks for
-//! that zui does not draw. Later declarations win over earlier ones, as they
-//! do in the cascade for rules of one specificity.
-//!
-//! Values are read by `values.zig` and `color.zig`: every unit, the math
-//! functions and every color. A value that needs no context folds to a
-//! constant, such as `calc(1in - 2px)` or `oklch(60% 0.15 250)`. A value
-//! that needs what only the cascade knows waits, listed with the reason
-//! `context`: `rem` and the viewport units, `currentcolor` and `em` when the
-//! class sets no `color` or `font-size` of its own, and a percentage where
-//! zui's field has no room for one. A math function among them keeps its
-//! simplified tree in `Compiled.calcs`. A class computes its font size,
-//! line height and color before its other properties, as the cascade
-//! computes values, so that `em` and `currentcolor` see its own.
-//!
-//! A class's `var()` takes the custom properties its own rules declare,
-//! then those of the sheet's `:root` rules, as if the element sat right
-//! under the root: a sheet compiles alone, so nothing else can set one. A
-//! custom property that another rule declares, another class's included,
-//! depends on where the element sits, so its `var()` waits for the cascade.
-//! A `var()` whose value is the guaranteed-invalid value makes its property
-//! invalid at computed-value time, which CSS treats as `unset`
-//! (css-variables-1 §invalid-variables): the class sets a property that
-//! does not inherit to its initial value, and gives an inherited one back
-//! to the element's parent with `Class.inherits`, over any class under it.
-//!
-//! A class reads each property that `style.Box` holds a field for, and
-//! the longhands of the properties whose fields depend on each other into
-//! `Longhands` first: `display`, the gaps, `flex`, the margins, the grid,
-//! `overflow` and the insets. `finish` then composes them into the box, as the
-//! cascade composes them at run time from the same values, so that a rule
-//! means one thing in either. A longhand whose field depends on what the
-//! class does not say, such as `row-gap` with no `flex-direction` or a
-//! template with no `display: grid`, waits with the reason `context`, and
-//! the run-time cascade, which knows, takes it. A longhand such as
-//! `margin-top` gives the other sides zui's defaults in the class's own
-//! field, and `Class.parts` names the sides it set, so that `Class.with`
-//! puts it over another class on that side alone, as CSS cascades each
-//! longhand on its own.
-//!
-//! `compile` does at run time what `sheet` does in the compiler, for a
-//! sheet that `Sheet.parse` read, so that a tool can count what real
-//! sheets ask for. Both size their room by a first walk over the sheet, as
-//! `Sheet.parse` and `Sheet.parseComptime` count before they write. The walk
-//! can only guess the room of the math functions that wait, so a sheet
-//! whose side table outgrows the guess compiles again with the room it
-//! counted.
-//!
-//! The merge over the partial follows `style.merge`, and the comptime
-//! entry point follows how `std.fmt.comptimePrint` turns a value known in
-//! the compiler into a constant.
+//! A sheet compiled into zui's styles: each class a rule names, alone or with
+//! one state such as `:hover`, becomes a `style.Partial(style.Box)` and a
+//! `style.Inherited`, folded into one constant in the compiler. Every other
+//! rule stays in `Compiled.sheet` for the cascade, and a declaration zui
+//! cannot map is listed in `Compiled.unmapped` with its reason.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -189,12 +117,9 @@ pub const Class = struct {
         return result;
     }
 
-    /// The class with `over` put over it, as `with` puts it, with the
-    /// lengths group that a merge makes written into `arena`. A merge at
-    /// run time in `with` has nowhere to keep a new group, so where each
-    /// class holds a part of the group that the other leaves, it keeps
-    /// `over`'s alone; this keeps each part that `over` leaves unset, as a
-    /// merge in the compiler does.
+    /// The class with `over` put over it, as `with` puts it, with the merged
+    /// lengths group written into `arena`, so that each part of the group that
+    /// `over` leaves unset is kept, as a merge in the compiler keeps it.
     pub fn withIn(class: Class, arena: Allocator, over: Class) Allocator.Error!Class {
         var result = class.with(over);
         const bottom = (class.box.lengths orelse return result) orelse return result;
@@ -210,13 +135,11 @@ pub const Class = struct {
         return result;
     }
 
-    /// The lengths group of `under` with each part that a field `over`
-    /// sets taken from `over`'s group, or 0 where it holds none, so that a
-    /// later size takes away what an earlier sum added, as the cascade
-    /// takes each field on its own. A merge at run time keeps no new
-    /// group, so there `over`'s group goes over `under`'s whole, as
-    /// `style.merge` puts a field, unless one of the two groups is the
-    /// merge already; `withIn` keeps the new group.
+    /// The lengths group of `under` with each part that a field `over` sets
+    /// taken from `over`'s group, or 0 where it holds none, so a later size
+    /// takes away what an earlier sum added. At run time, with nowhere to keep
+    /// a new group, `over`'s group goes over `under`'s whole, unless one of the
+    /// two is the merge already.
     inline fn mergeLengths(under: style.Partial(style.Box), over: style.Partial(style.Box), set: Parts) ??*const style.Lengths {
         const bottom = (under.lengths orelse return over.lengths) orelse return over.lengths;
         if (!@inComptime()) {
@@ -502,9 +425,7 @@ pub const Overflow = enum(u3) { visible, hidden, clip, scroll, auto };
 /// class composes them into its box once every rule is read, and the
 /// run-time cascade takes each as its own property.
 ///
-/// Modelled on `std.Target.Query`, a struct of what a query sets with the
-/// rest null, which `resolveTargetQuery` in std/zig/system.zig puts over a
-/// default.
+/// Modelled on `std.Target.Query`.
 pub const Longhands = struct {
     display: ?Display = null,
     /// `row-gap` and `column-gap`, which are a flex container's `gap` and
@@ -676,14 +597,12 @@ pub const Longhands = struct {
     /// (§5.2).
     text_box_trim: ?style.text_spacing.TextBox.Trim = null,
     text_box_edge: ?style.text_spacing.TextBox.Edge = null,
-    /// How text wraps, which no field of the box holds either:
-    /// css-text-4's `white-space-collapse` (§4.1), `text-wrap-mode` (§6.1)
-    /// and `text-wrap-style` (§6.2), css-text-3's `overflow-wrap` (§5.5),
-    /// `word-break` (§5.2), `line-break` (§5.3), `hyphens` (§5.4),
-    /// `text-align-last` (§7.2) and `text-justify` (§7.4), css-overflow-3's
-    /// `text-overflow` and css-overflow-4's `line-clamp`, which `max-lines`
-    /// and `-webkit-line-clamp` set too. The cascade keeps them in the
-    /// spacing's group, `css.cascade.Style.Wrapping`.
+    /// How text wraps, which no field of the box holds either: css-text-4's
+    /// `white-space-collapse`, `text-wrap-mode` and `text-wrap-style`,
+    /// css-text-3's `overflow-wrap`, `word-break`, `line-break`, `hyphens`,
+    /// `text-align-last` and `text-justify`, and css-overflow's `text-overflow`
+    /// and `line-clamp`, which `max-lines` and `-webkit-line-clamp` set too. The
+    /// cascade keeps them in `css.cascade.Style.Wrapping`.
     white_space_collapse: ?text_wrap.Collapse = null,
     text_wrap_mode: ?text_wrap.Mode = null,
     text_wrap_style: ?text_wrap.Style = null,
@@ -722,13 +641,11 @@ pub const Longhands = struct {
     scrollbar_width: ?scrollbar.Width = null,
     scrollbar_color: ?scrollbar.Colors = null,
     scrollbar_gutter: ?scrollbar.Gutter = null,
-    /// How a scroll container scrolls and where it rests: css-overflow-3's
-    /// `scroll-behavior`, css-overscroll-behavior-1's `overscroll-behavior`
-    /// by axis, and css-scroll-snap-1's `scroll-snap-type` (§3.1),
-    /// `scroll-snap-align` (§5.1), `scroll-snap-stop` (§5.3) and the sides
-    /// of `scroll-padding` (§4.2) and `scroll-margin` (§5.2). No field of
-    /// the box holds them, since most elements never set one: the cascade
-    /// gives them to the window, where a scroll reads them (`scroll.zig`).
+    /// How a scroll container scrolls and where it rests: `scroll-behavior`,
+    /// `overscroll-behavior` by axis, and css-scroll-snap-1's
+    /// `scroll-snap-type`, `scroll-snap-align`, `scroll-snap-stop`,
+    /// `scroll-padding` and `scroll-margin`. No field of the box holds them:
+    /// the cascade gives them to the window, where a scroll reads them.
     scroll_behavior: ?scrolling.Behavior = null,
     overscroll_behavior_x: ?scrolling.Overscroll = null,
     overscroll_behavior_y: ?scrolling.Overscroll = null,
@@ -876,12 +793,10 @@ pub const LayerLists = struct {
 pub const blank_images: []const style.paint.Image = &.{.none};
 
 /// The layers that `lists` make, one for each image, each taking the next
-/// of each other list, which repeats as often as the images need, into
-/// `out`, which has room for them, as `std.fmt.bufPrint` returns what it
-/// wrote of its buffer. A background layer of `none` keeps its place among
-/// the others until each takes its values, and then only the bottom one
-/// stays, for its clip, as `withoutBlankLayers` says. A mask of `none`
-/// alone has no layers.
+/// of each other list, which repeats as often as the images need, written
+/// into `out`, which has room for them. Only the bottom layer of `none`
+/// stays, for its clip (`withoutBlankLayers`). A mask of `none` alone has
+/// no layers.
 pub fn layersOf(out: []style.Background, lists: LayerLists) []style.Background {
     for (lists.images, out[0..lists.images.len], 0..) |image, *layer, i| {
         const repeat: Repeats = if (lists.repeats.len != 0) lists.repeats[i % lists.repeats.len] else .{};
@@ -987,7 +902,7 @@ fn withoutBlankLayers(layers: []style.Background) []style.Background {
 
 /// The gradient record of `style.Box.gradient` that draws `layers`, when
 /// they are one linear gradient of two colors at its ends that fills the
-/// border box once, as zui drew a background's gradient before layers.
+/// border box once.
 pub fn simpleGradient(layers: []const style.Background) ?style.Gradient {
     if (layers.len != 1) return null;
     const layer = layers[0];
@@ -1514,8 +1429,7 @@ fn namesRoot(parsed: *const Sheet, r: Sheet.Rule) bool {
 /// The most room compiling a sheet's classes takes: a class for each run
 /// of declarations, with room for its name as long as four bytes for each
 /// byte the sheet spells it with, and an unmapped declaration for each
-/// declaration of a run. `walk` counts them, as the parser counts what a
-/// sheet holds before `Sheet.parse` allocates.
+/// declaration of a run. `walk` counts them.
 const Bounds = struct {
     sheet: *const Sheet,
     classes: usize = 0,
@@ -2004,12 +1918,10 @@ const Builder = struct {
         } else if (eql(u8, property, "background-color")) {
             box.background = values.color() orelse return false;
         } else if (eql(u8, property, "background")) {
-            // The shorthand sets the color and the layers both, and resets
-            // whichever it does not name, as CSS's shorthands do. Its
-            // layers go to the longhands, which `compose` makes the
-            // gradient or the layers of. One with no image leaves the
-            // longhands unset, so that the cascade applies only its color
-            // and its gradient.
+            // The shorthand sets the color and the layers both, and resets whichever
+            // it does not name. Its layers go to the longhands. One with no image
+            // leaves them unset, so that the cascade applies only its color and its
+            // gradient.
             const parsed = values.backgroundShorthand() orelse return false;
             box.background = parsed.color;
             box.gradient = @as(?style.Gradient, null);
@@ -2714,35 +2626,15 @@ const Builder = struct {
     }
 
     /// Reads css-fonts-4's `font` shorthand (§2.7) into the text and the
-    /// longhands: the parts that `fonts.readShorthand` finds, its size and
-    /// line height as `font-size` and `line-height` read theirs, and its
-    /// families as `font-family` does. "All subproperties of the font
-    /// property in the Set Explicitly and Reset Implicitly groups are
-    /// first reset to their initial values", which §2.7 lists:
+    /// longhands, after resetting to its initial value each subproperty that
+    /// §2.7 lists and zui reads. `font-palette` and `font-synthesis` cascade
+    /// independently and stay. A system font (§2.1.3) sets the font of zui's
+    /// own text, `style.Inherited.Resolved`, as WebKitGTK gives every system
+    /// keyword the font of GTK's `gtk-font-name`.
     ///
-    /// - Set Explicitly: `font-family`, `font-size`, `font-width`,
-    ///   `font-stretch`, `font-style`, `font-variant-caps` (CSS 2's values
-    ///   alone), `font-weight` and `line-height`.
-    /// - Reset Implicitly: `font-feature-settings`, `font-kerning`,
-    ///   `font-language-override`, `font-optical-sizing`,
-    ///   `font-size-adjust`, `font-variant-alternates`, `font-variant-caps`,
-    ///   `font-variant-east-asian`, `font-variant-emoji`,
-    ///   `font-variant-ligatures`, `font-variant-numeric`,
-    ///   `font-variant-position` and `font-variation-settings`.
-    ///
-    /// zui reads no `font-optical-sizing`, `font-size-adjust` or
-    /// `font-variation-settings`, so it resets every other. `font-palette` and `font-synthesis` cascade independently,
-    /// and it leaves them.
-    ///
-    /// A system font sets the font whole (§2.1.3): the font of zui's own
-    /// text, `style.Inherited.Resolved`, whose generic sans family zui's
-    /// stack serves for `system-ui`, as WebKitGTK gives every system
-    /// keyword the family, size and weight of GTK's `gtk-font-name`.
-    ///
-    /// Sets nothing and returns false when the value breaks the grammar.
-    /// When the size or the line height waits for what only the cascade
-    /// knows, it sets the rest, which the cascade takes as their parts of
-    /// the value, and returns false with the value waiting for context.
+    /// Sets nothing and returns false when the value breaks the grammar. When
+    /// the size or the line height waits for the cascade, it sets the rest and
+    /// returns false with the value waiting for context.
     fn applyFontShorthand(entry: *Entry, values: *Values) bool {
         const inherited = &entry.class.text;
         const at = values.declaration;
@@ -3859,9 +3751,6 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "max-lines", &[_]Longhands.Name{.line_clamp} },
 });
 
-/// Reads `border-block-width`, `border-inline-style` and the rest of
-/// `pair`'s kind: a value for its start side and one for its end side,
-/// which is the start's where it is left out.
 /// Swaps the left and the right sides that `property`, a flow-relative
 /// property of both inline sides, set under `ltr`, which is how it sets
 /// them under `rtl`.
@@ -3993,7 +3882,7 @@ const FlexDirection = struct { direction: style.Direction, reverse: bool };
 const Alignment = enum { auto, normal, stretch, start, end, center, flex_start, flex_end, self_start, self_end, left, right, baseline, last_baseline, space_between, space_around, space_evenly };
 
 /// What `align-items` gives a flex container and a grid container. A grid
-/// aligns no baselines yet, and takes the fallback alignment of one.
+/// aligns no baselines and takes the fallback alignment of one.
 fn itemsAlignment(alignment: Alignment) ?struct { flex: style.AlignCross, grid: grid.SelfAlignment } {
     return switch (alignment) {
         .normal => .{ .flex = .stretch, .grid = .normal },
@@ -4075,9 +3964,6 @@ fn alignContent(alignment: Alignment) ?struct { flex: style.AlignContent, grid: 
     };
 }
 
-/// The enum field that a CSS keyword names, with `_` for `-`, compared as
-/// CSS compares keywords.
-/// The border style a keyword names, or null.
 /// What a string token says inside its quotes, as a slice of the sheet, or
 /// null for one that holds an escape or ends at the end of the sheet.
 fn unquoted(raw: []const u8) ?[]const u8 {
@@ -4249,7 +4135,6 @@ fn decode(raw: []const u8, out: []u8) usize {
     return len;
 }
 
-/// The tokens of one value, read with the whitespace between them skipped.
 /// What a `calc-size()` comes to once its basis is simplified
 /// (css-sizing-4 §7.2.1): the size that `keyword` lays out at, times
 /// `scale`, plus `sum`. A basis of `any`, a length or a percentage keeps no
@@ -4419,12 +4304,11 @@ const Values = struct {
         return v.lengthOf(token);
     }
 
-    /// The size of a `font` shorthand, `<'font-size'>` of css-fonts-4
-    /// §2.5, in pixels: an `<absolute-size>` keyword, or a length that is
-    /// not negative. A `<relative-size>` keyword waits for the parent's
-    /// size, which only the cascade knows, and so does a percentage where
-    /// `percentages` is set. The `font-size` longhand takes lengths alone,
-    /// as it did before the shorthand.
+    /// The size of a `font` shorthand, `<'font-size'>` of css-fonts-4 §2.5, in
+    /// pixels: an `<absolute-size>` keyword, or a length that is not negative.
+    /// A `<relative-size>` keyword waits for the parent's size, which only the
+    /// cascade knows, and so does a percentage where `percentages` is set. The
+    /// `font-size` longhand takes lengths alone.
     fn fontSize(v: *Values) ?f32 {
         const token = v.peek() orelse return null;
         if (token.tag != .ident) return v.length();
@@ -4433,10 +4317,10 @@ const Values = struct {
         return null;
     }
 
-    /// The size of each `<absolute-size>` keyword under a `medium` of
-    /// 16px, zui's initial `font-size`. css-fonts-4 §2.5 suggests the
-    /// ratios 3/5, 3/4, 8/9, 1, 6/5, 3/2, 2 and 3, and WebKitGTK computes
-    /// these whole pixels, as `.audit/probes/font-shorthand/` records.
+    /// The size of each `<absolute-size>` keyword under a `medium` of 16px,
+    /// zui's initial `font-size`. css-fonts-4 §2.5 suggests the ratios 3/5,
+    /// 3/4, 8/9, 1, 6/5, 3/2, 2 and 3, and these are the whole pixels WebKitGTK
+    /// computes from them.
     const absolute_sizes = [_]struct { []const u8, f32 }{
         .{ "xx-small", 9 }, .{ "x-small", 10 }, .{ "small", 13 },    .{ "medium", 16 },
         .{ "large", 18 },   .{ "x-large", 24 }, .{ "xx-large", 32 }, .{ "xxx-large", 48 },
@@ -4765,13 +4649,10 @@ const Values = struct {
         return null;
     }
 
-    /// A keyword of CSS's `cursor`, which names a shape of `style.Cursor`
-    /// with `_` for `-`.
-    /// A value of `text-overflow`: one of `clip` and `ellipsis`, for a
-    /// line's end edge, or two, for its line-left edge and then its
-    /// line-right edge, of which two alike are the one (css-overflow-4
-    /// §4.1). Null for anything after them too, so that a declaration of
-    /// more sets nothing.
+    /// A value of `text-overflow`: one of `clip` and `ellipsis`, for a line's
+    /// end edge, or two, for its line-left edge and then its line-right edge,
+    /// of which two alike are the one (css-overflow-4 §4.1). Null for anything
+    /// after them too, so that a declaration of more sets nothing.
     fn textOverflow(v: *Values) ?text_wrap.Overflow {
         const names = [_]struct { []const u8, text_wrap.Overflow }{ .{ "clip", .clip }, .{ "ellipsis", .ellipsis } };
         const left = v.keyword(text_wrap.Overflow, &names) orelse return null;
@@ -4946,8 +4827,7 @@ const Values = struct {
         var found_color: ?Color = null;
         var found_style: ?style.BorderStyle = null;
         while (v.peek()) |token| {
-            // Solid is zui's default, so it leaves the style unset, as it
-            // did before the other styles were read.
+            // Solid is zui's default, so it leaves the style unset.
             if (v.isKeyword("solid")) continue;
             if (v.isKeyword("none")) {
                 width = 0;
@@ -5101,12 +4981,10 @@ const Values = struct {
         return .{ .over = over, .under = under };
     }
 
-    /// A `tab-size`: a number of spaces or a length, neither negative
-    /// (css-text-3 §4.2).
-    /// A value of `white-space`: one of its five keywords as css-text-4
-    /// §4.2 maps them, or `<white-space-collapse> || <text-wrap-mode>`,
-    /// each at its initial value where it is left out. zui trims nothing,
-    /// so a value that names `white-space-trim` does not read.
+    /// A value of `white-space`: one of its five keywords as css-text-4 §4.2
+    /// maps them, or `<white-space-collapse> || <text-wrap-mode>`, each at its
+    /// initial value where it is left out. zui trims nothing, so a value that
+    /// names `white-space-trim` does not read.
     fn whiteSpace(v: *Values) ?struct { text_wrap.Collapse, text_wrap.Mode } {
         const Pair = struct { text_wrap.Collapse, text_wrap.Mode };
         if (v.maybeKeyword(Pair, &.{
@@ -6604,10 +6482,8 @@ const Values = struct {
         return .{ .grow = grow orelse 1, .shrink = shrink orelse 1, .basis = found_basis orelse .{ .length = .{ .fixed = 0 } } };
     }
 
-    /// A value of `row-gap` or `column-gap`: `normal`, which is 0 outside
-    /// a multi-column container, or a length.
-    /// A gap: `normal`, which is none, or a length or a percentage that
-    /// is not negative.
+    /// A gap: `normal`, which is none, or a length or a percentage that is not
+    /// negative.
     fn gapLength(v: *Values) ?style.Distance {
         if (v.isKeyword("normal")) return .{};
         const gap = v.mixedDistance() orelse return null;
@@ -7367,9 +7243,8 @@ test "a sheet compiled in the compiler equals the same styles written in Zig" {
             .border = .{ .widths = .all(1), .color = .rgba(0xffffff80) },
             .radius = .all(6),
             .width = .{ .percent = 0.5 },
-            // A size with no sum sets the group of sums to none, as
-            // `flex-direction` sets `reverse`, so that it takes away a sum
-            // of a class under it.
+            // A size with no sum sets the group of sums to none, so that it takes away
+            // a sum of a class under it.
             .lengths = @as(?*const style.Lengths, null),
             // So does a gap, whose percentage it sets with its length.
             .gap_percent = 0,
@@ -7604,7 +7479,6 @@ test "box-shadow maps a list of outer and inset shadows with their colors, and l
     try std.testing.expectEqual(null, (style.Box{}).with(app.class("raised").with(app.class("flat")).box).shadow);
     const inset: style.Shadow = .{ .offset = .{ .y = 1 }, .blur = 2, .color = .rgb(0x000000), .inset = true };
     try std.testing.expectEqual(inset, app.class("inset").box.shadow.?.?);
-    // The first shadow of a list is `shadow`, and the rest follow it.
     const two = app.class("two").box;
     try std.testing.expectEqual(style.Shadow{ .offset = .{ .y = 1 }, .blur = 2, .color = .rgb(0x000000) }, two.shadow.?.?);
     try std.testing.expectEqualSlices(style.Shadow, &.{.{ .offset = .{ .x = 2, .y = 2 }, .blur = 4, .spread = 1, .color = .rgb(0xff0000), .inset = true }}, two.more_shadows.?.?.list);
@@ -7789,7 +7663,6 @@ test "a class keeps its @media rules as conditions, with a constant folded for e
         \\.card { @media (prefers-color-scheme: dark) { background-color: #000000 } }
         \\@media print { .note { gap: 3px } }
     );
-    // The class alone is that of no condition.
     try expectSome(geometry.Edges, .all(4), styles.class("card").box.padding);
     try std.testing.expectEqual(null, styles.class("card").box.background);
     const card = comptime styles.queried("card");
@@ -7811,7 +7684,6 @@ test "a class keeps its @media rules as conditions, with a constant folded for e
     try expectSome(Color, .rgb(0x000000), card.pick(narrow_dark).box.background);
     // Each outcome is a constant the compiler folded.
     comptime std.lang.assert(card.outcomes[1].box.padding.?.top == 8);
-    // A class defined only under a condition is queried as well.
     const note = comptime styles.queried("note");
     try std.testing.expectEqual(null, note.pick(wide).box.gap);
 }
@@ -8057,7 +7929,6 @@ test "sizes of content, a ratio with auto, and the legacy names of the gaps" {
     try expectSome(f32, 2, app.class("ratio").box.aspect_ratio);
     try std.testing.expect(lengthsOf(app.class("ratio").box).is_ratio_auto);
     try std.testing.expect(!lengthsOf(app.class("plain").box).is_ratio_auto);
-    // A legacy name sets what the property it stands for sets.
     inline for (.{ .{ "gaps", "same" }, .{ "legacy", "longhands" } }) |names| {
         try std.testing.expectEqual(app.class(names[1]).box.gap, app.class(names[0]).box.gap);
         try std.testing.expectEqual(app.class(names[1]).box.line_gap, app.class(names[0]).box.line_gap);
@@ -8177,7 +8048,6 @@ test "gap and its longhands follow the class's direction" {
     try expectSome(f32, 6, app.class("both").box.gap);
     try expectSome(f32, 6, app.class("both").box.line_gap);
     try expectSome(f32, 0, app.class("normal").box.gap);
-    // A grid takes both as its gutters.
     const template = app.class("grid").box.grid.?.?;
     try std.testing.expectEqual(grid.Length{ .fixed = 4 }, template.row_gap);
     try std.testing.expectEqual(grid.Length{ .fixed = 8 }, template.column_gap);
@@ -8254,9 +8124,7 @@ test "direction and unicode-bidi set which way a class's texts read and what its
     try std.testing.expectEqual(text.bidi.UnicodeBidi.isolate, app.class("alone").line.unicode_bidi.?);
     try std.testing.expectEqual(text.bidi.UnicodeBidi.bidi_override, app.class("over").line.unicode_bidi.?);
     try std.testing.expectEqual(text.bidi.UnicodeBidi.isolate_override, app.class("both").line.unicode_bidi.?);
-    // A paragraph takes `unicode-bidi` in its look.
     try std.testing.expectEqual(inline_layout.Look{ .unicode_bidi = .plaintext }, app.class("plain").line.look());
-    // Two classes merge their lines field by field.
     const merged = app.class("rtl").with(app.class("alone")).line;
     try std.testing.expectEqual(text.bidi.Direction.right_to_left, merged.direction.?);
     try std.testing.expectEqual(text.bidi.UnicodeBidi.isolate, merged.unicode_bidi.?);

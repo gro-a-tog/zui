@@ -1,15 +1,7 @@
-//! Three boxes moved by a transform, each holding a red box positioned at
-//! a level and a slot that mounts a view whose root makes no stacking
-//! context, and in which a blue box is positioned at a level of its own. A
-//! transform makes a stacking context and the containing block of the
-//! positioned elements inside it (css-transforms-1 section 2), so the view
-//! hands the blue box to the transformed box, whose context orders it
-//! among the red one, as CSS 2.2 Appendix E does: the blue box at level 2
-//! over the red one at level 1 in the box turned through 90 degrees, under
-//! the red one at level 2 in the translated box, and in the box turned
-//! through 180 degrees, which holds a yellow strip in flow above the slot,
-//! the blue box at level -1, moved up over the strip, paints after the
-//! box's background and under the strip.
+//! A transform makes a stacking context and the containing block of the
+//! positioned elements inside it (css-transforms-1 section 2), so a view
+//! whose root makes none hands its boxes to the transformed box, whose
+//! context orders them as CSS 2.2 Appendix E does.
 
 const std = @import("std");
 const zui = @import("zui");

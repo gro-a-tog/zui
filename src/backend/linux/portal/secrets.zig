@@ -1,29 +1,8 @@
-//! The client's side of the Secret Service, `org.freedesktop.secrets` on
-//! the session bus, which GNOME Keyring, KWallet and KeePassXC serve and
-//! which libsecret speaks: a secret stored under a label with attributes,
-//! found again by the attributes, and deleted. The Secret Service API,
-//! draft 0.2.
-//!
-//! A secret crosses the bus only inside a session of the algorithm
-//! `dh-ietf1024-sha256-aes128-cbc-pkcs7`: the two ends agree on a key by a
-//! Diffie-Hellman exchange in the 1024-bit group of RFC 2409, section 6.2,
-//! with the generator 2, take 16 bytes of it through HKDF with SHA-256 and
-//! neither salt nor info, and encrypt each secret with AES-128 in CBC with
-//! PKCS#7 padding under an initialization vector of its own. `KeyPair`
-//! does the exchange with `std.crypto.ff`, in the shape of
-//! `std.crypto.dh.X25519.KeyPair` (std/crypto/25519/x25519.zig), and
-//! `encrypt` and `decrypt` chain the blocks of `std.crypto.core.aes`,
-//! since std has no CBC of its own. This client opens no `plain` session,
-//! which would put a secret's bytes on the bus for every program that
-//! monitors it.
-//!
-//! `Client.run` makes the calls of one request one after another, each
-//! through the `caller` it is handed, which sends a call and waits for its
-//! reply, as `dbus.Connection.waitReply` takes a handler for what arrives
-//! meanwhile. A service that must ask the person first, to unlock a
-//! keyring, answers with the path of a prompt, and `run` returns it: the
-//! caller shows it with `showPrompt` and runs the request again when the
-//! prompt's `Completed` arrives.
+//! The client's side of the Secret Service API, draft 0.2: store a secret
+//! under a label and attributes, find it by them, and delete it. A secret
+//! crosses the bus only in a `dh-ietf1024-sha256-aes128-cbc-pkcs7` session,
+//! never a `plain` one, which any bus monitor reads: Diffie-Hellman of RFC
+//! 2409 §6.2, HKDF-SHA-256, and AES-128-CBC, which std lacks, with PKCS#7.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

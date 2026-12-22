@@ -1,8 +1,6 @@
 //! Closed contours stroked in dashes whose last dash runs through the
-//! contour's start: a square with mitred corners, a triangle with round
-//! joins, a circle of two arcs, and a square whose one dash is longer than
-//! it. SVG 2 §stroke-dashing joins the last dash of a closed subpath to
-//! its first, so each corner at the start has a join and no caps.
+//! start, which SVG 2 §stroke-dashing joins to the first, so each corner at
+//! the start has a join and no caps.
 
 const std = @import("std");
 const zui = @import("zui");

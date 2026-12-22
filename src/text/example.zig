@@ -1,12 +1,5 @@
-//! Draws one frame of text with the software renderer and saves it as a
-//! PNG, to show what `Ui.write` and `Ui.print` lay out and paint with no
-//! GPU, no window and no font.
-//!
-//! The text stack is the testing one, so every glyph is a solid box half as
-//! wide as the font size. The picture shows where text goes, how it wraps,
-//! and that its glyphs reach a renderer, not what letters look like.
-//!
-//! Build it and run it from the repository root:
+//! Draws one frame of text with the software renderer and the testing text
+//! stack, whose glyphs are boxes, and saves it as a PNG. From the repository root:
 //!
 //!     zig build text-example
 //!     zig-out/bin/text-example text.png

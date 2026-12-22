@@ -1,8 +1,6 @@
 //! Cells that several rules of a sheet read at run time style at once,
-//! where specificity decides between them and then the order of the
-//! rules: a type and a class over a class, two classes over a later one,
-//! an id over classes, a child combinator with a position, `:not()`, and
-//! attribute selectors. The elements declare only what selectors read.
+//! where specificity and then order decide. The elements declare only what
+//! selectors read.
 
 const zui = @import("zui");
 

@@ -1,7 +1,6 @@
 //! Three pairs of droplets that a click moves together, drawn through a
-//! filter element of a blur and a color matrix that steepens alpha, held
-//! 500 milliseconds in: a pair half way that stays two, a pair joined by a
-//! neck, and a pair at rest that is one blob.
+//! filter of a blur and a color matrix that steepens alpha, held 500
+//! milliseconds in: apart, joined by a neck, and one blob.
 
 const zui = @import("zui");
 
@@ -21,8 +20,7 @@ const steep: zui.style.paint.ColorMatrix = .{ .{ 1, 0, 0, 0, 0 }, .{ 0, 1, 0, 0,
 /// The page's `<filter id="goo">`.
 pub const filters: []const zui.style.paint.FilterElement = &.{.{ .id = "goo", .primitives = &.{ .{ .blur = 6.5 }, .{ .color_matrix = &steep } } }};
 
-/// Whether a click turned the page on, as the page's `onclick` toggles its
-/// class.
+/// Whether a click turned the page on, as its `onclick` toggles its class.
 var is_on = false;
 
 pub fn declare(ui: *zui.Ui) void {

@@ -1,7 +1,6 @@
-//! A list that follows its end, and is longer than it is high, shows its end
-//! as a new list: the last row stands on its bottom padding, and the rows
-//! above it run up past its top, as `justify-content: flex-end` lets
-//! overflowing items run past the start of a column.
+//! A list that follows its end and is longer than it is high shows its end
+//! as a new list, the rows above running up past its top, as
+//! `justify-content: flex-end` lets them.
 
 const zui = @import("zui");
 
