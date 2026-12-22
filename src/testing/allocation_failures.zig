@@ -1,20 +1,12 @@
 //! A check that every allocation of a frame can fail: the frame fails with
 //! `error.OutOfMemory`, the window draws the next frames as if the failure
-//! had never been, and closing it leaks nothing.
+//! had never been, and closing it leaks nothing (`docs/design.md`,
+//! "Errors").
 //!
-//! zui keeps the first allocation failure of a frame and fails the frame,
-//! and a later frame does the work again (`docs/design.md`, "Errors"). Each
-//! stage needs its own care for that: a list half grown, a mark cleared
-//! before the work it stands for, a record kept for a view that never
-//! rendered. A test of one failure shows one path. This runs them all.
-//!
-//! Modelled on `checkAllAllocationFailures` of std/testing.zig: a test
-//! function runs once to count the allocations, and then once for each of
-//! them with it failing, with `std.testing.FailingAllocator` and every
-//! resize failing, so that a list that grows allocates and the count holds.
-//! Where std fails any allocation of the function, this fails only those of
-//! the frame that the function hands to `Run.frame`, so that the function
-//! can open its window and set up what the frame changes.
+//! As `checkAllAllocationFailures` of std/testing.zig does, a test function
+//! runs once to count the allocations and then once for each, failing it.
+//! Unlike std, this fails only the allocations of the frame the function
+//! hands to `Run.frame`, so the function can open its window first.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

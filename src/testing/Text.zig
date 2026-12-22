@@ -1,15 +1,12 @@
 //! A text stack for tests, which needs no font.
 //!
 //! Each code point is one glyph whose advance is half the font size, so a
-//! test can work out every position by hand. The one exception is "<=",
-//! which is one glyph, U+2264, as a programming font ligates the two, so
-//! that a test can tell what was shaped as one text from what was not. A
-//! run that reads right to left comes out reversed, with its brackets
-//! mirrored, as a real stack shapes one. A rasterized glyph is a solid
-//! box, and white space has no bitmap. An icon covers its whole raster, as
-//! `zui.icon.record` asks of a backend, and so does a path. The stack counts the calls made to it,
-//! as `std.testing.FailingAllocator` counts allocations, so that a test can
-//! tell cached work from repeated work.
+//! test can work out every position by hand. "<=" is one glyph, U+2264, as
+//! a programming font ligates it, so a test can tell what was shaped as one
+//! text. A right-to-left run comes out reversed with its brackets mirrored.
+//! A glyph, an icon or a path rasterizes as a solid box, and white space has
+//! no bitmap. The stack counts the calls made to it, so a test can tell
+//! cached work from repeated work.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

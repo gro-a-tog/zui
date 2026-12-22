@@ -2,33 +2,13 @@
 //! applies frame by frame and a fresh window builds in one frame: what the
 //! two show must be the same.
 //!
-//! A window keeps what it can between frames: the tapes of the views it
-//! skips, the lines it shaped, what the cascade matched, the records it
-//! drew. Each of those is a cache that a frame must bring up to date with
-//! what changed, and one that keeps a value an edit changed shows only
-//! after that edit, in that window. A fresh window has no history, so it
-//! shows what the edited tree is. `check` compares the two after each edit:
-//! the views by key, each element's place in its view, its key, its text
-//! and its rectangle from layout, and every record the scene draws.
-//!
-//! A case is a few nodes, each a box, a text or a slot that mounts a view of
-//! its own, with a few small fields each, a few rules of a sheet over three
-//! classes, and edits that set a field of a node or turn a rule on or off.
-//! A node whose `is_gone` is set declares nothing, so an edit of that field
-//! adds or removes it, and the indices stay put for the edits after it. A
-//! view's props carry a revision that an edit of any node inside it moves
-//! on, as an app's state does, so the window skips every other view. An
-//! edit reaches the window as a render from the root, or as a wake of the
-//! view that declares the node, as a worker's post does, which runs that
-//! view in an event pass first and lets it keep what it drew.
-//!
-//! On a difference, `shrink` drops edits, nodes and rules and sets fields
-//! back to their defaults while the difference stays, and `Case.format`
-//! prints what is left as Zig, which a test keeps with `checkCase`.
-//!
-//! Modelled on src/css/match/random.zig for the trees and the seeds, and
-//! on the reduction of delta debugging for the shrinking: drop a part, keep
-//! the smaller case when it still fails, and repeat until no part can go.
+//! Every cache a window keeps between frames must catch every edit, so
+//! after each edit `check` compares the window with a fresh one: the views
+//! by key, each element's place, key, text and rectangle, and every record
+//! drawn. An edit reaches the window as a render from the root or as a wake
+//! of the view that declares the node. On a difference, `shrink` reduces the
+//! case as delta debugging does, and `Case.format` prints it as Zig for
+//! `checkCase`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -771,7 +751,6 @@ test "a shrunk case keeps its difference and prints as the Zig of a case" {
         \\}
     , printed);
 
-    // Lists left empty keep their defaults and are not printed.
     const bare: Case = .{ .nodes = &.{.{}} };
     try testing.expectEqualStrings(
         \\.{
@@ -781,7 +760,6 @@ test "a shrunk case keeps its difference and prints as the Zig of a case" {
         \\}
     , try std.mem.print(&buffer, "{f}", .{bare}));
 
-    // Removing a node takes the nodes inside it and their edits with it.
     const smaller = Kept.init(case).withoutNode(2);
     try testing.expectEqual(2, smaller.node_len);
     try testing.expectEqual(1, smaller.edit_len);
@@ -789,8 +767,6 @@ test "a shrunk case keeps its difference and prints as the Zig of a case" {
 }
 
 test "a background that a wake changes in a view inside another is drawn" {
-    // Found by the random trees, shrunk and printed, when a kept tape did
-    // not compare what its elements paint.
     try checkCase(testing.allocator, testing.io, .{
         .nodes = &.{
             .{},
