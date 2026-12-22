@@ -1,19 +1,8 @@
-//! Opens one window with a label that reads "Clicked N times" and a button
-//! under it that adds one to N. It is the first call site of
-//! `docs/design.md`, "Usage", made to run. With a number as its argument,
-//! as in `example-counter 2`, it opens that many windows, each a counter of
-//! its own, named "Counter 1", "Counter 2" and on.
-//!
-//! The button is a function over `*Ui`, and its looks are data: the pointer
-//! on it, a press, and the keyboard's focus each paint it another way and
-//! run no app code. Tab moves the focus to it, and Enter or Space then
-//! clicks it through the default keymap. It says once that it is a button,
-//! so a screen reader finds it by its role, names it by its label, and can
-//! press it.
-//!
-//! When the window closes it logs how often the app woke, how many frames it
-//! drew, and how many times a view's body ran, which is how a hover shows
-//! that it ran nothing.
+//! A label that reads "Clicked N times" and a button that adds one to N:
+//! the first example of `docs/design.md`, "Usage". `example-counter 2`
+//! opens two windows, each a counter of its own. The button is a function
+//! over `*Ui` whose hover, press and focus looks run no app code, and a
+//! screen reader finds it by its role and can press it.
 
 const std = @import("std");
 const zui = @import("zui");

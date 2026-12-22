@@ -1,14 +1,8 @@
-//! Opens a window of three sections, each a header and a panel. A click on
-//! a header opens its panel from no height to the height of its text, and a
-//! second click closes it, by a transition of `height` to and from `auto`
-//! that `interpolate-size: allow-keywords` allows, all in
-//! `examples/accordion.css`.
-//!
-//! The program changes a class when a click lands. The frame of the click
-//! lays the panel out at `auto` to find the height it moves to, and no
-//! frame after it runs app code. When the window closes the example logs
-//! how often the app woke, how many frames it drew, how many times a view's
-//! body ran, and how many tapes were laid out.
+//! Three sections, each a header and a panel that a click opens from no
+//! height to the height of its text and closes again, by a transition of
+//! `height` to and from `auto` that `interpolate-size: allow-keywords`
+//! allows in `examples/accordion.css`. Only the frame of the click lays the
+//! panel out at `auto`, and no frame after it runs app code.
 
 const std = @import("std");
 const zui = @import("zui");
