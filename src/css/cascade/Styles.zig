@@ -2749,25 +2749,32 @@ fn followsState(styles: *const Styles, core: *const Core, element: tree.Element,
     return view.followers.items[i].states.contains(state);
 }
 
-/// Matches again the elements on `pending` and restyles alone those whose
-/// rules changed, and those on `stated`, then the views whose slots handed
-/// them another group, and empties both lists. An element of a view this
-/// pass restyled whole is up to date.
+/// Matches again the elements on `pending`, then restyles alone those whose
+/// rules changed and those on `stated`, then the queued views, and empties
+/// both lists. All match before any restyles, so that a view restyled whole
+/// reads every element's new rules and its elements need no restyle alone.
 fn settle(styles: *Styles, core: *Core) Allocator.Error!void {
     const gpa = core.gpa;
     std.mem.sort(tree.Element, styles.pending.items, {}, orderElement);
     const generates = styles.makesBoxes();
+    var changed: usize = 0;
     var last: ?tree.Element = null;
     for (styles.pending.items) |element| {
         if (last != null and std.meta.eql(last.?, element)) continue;
         last = element;
         if (styles.isRestyled(element.view)) continue;
         styles.stats.rematched += 1;
-        if (try styles.matched.rematch(gpa, core, &styles.rules.index, element)) try styles.restyleElement(core, element);
+        if (try styles.matched.rematch(gpa, core, &styles.rules.index, element)) {
+            styles.pending.items[changed] = element;
+            changed += 1;
+        }
         // The rules of the boxes generated for the element match from it.
         if (generates) for (styles.generatedBoxes(core, element)) |found| if (found) |box| {
-            if (try styles.matched.rematch(gpa, core, &styles.rules.index, box)) try styles.restyleElement(core, box);
+            if (try styles.matched.rematch(gpa, core, &styles.rules.index, box)) try styles.stated.append(gpa, box);
         };
+    }
+    for (styles.pending.items[0..changed]) |element| {
+        if (!styles.isRestyled(element.view)) try styles.restyleElement(core, element);
     }
     for (styles.stated.items) |element| {
         if (!styles.isRestyled(element.view)) try styles.restyleElement(core, element);
