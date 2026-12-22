@@ -1,37 +1,8 @@
-//! Where each rasterized glyph sits in the atlas textures.
-//!
-//! The atlas packs glyph bitmaps into pages of `scene.atlas_page_size`, up to
-//! `scene.atlas_max_pages` for each `scene.AtlasFormat`. It holds no texels.
-//! A glyph it has not seen is rasterized by the text stack, and its texels go
-//! to the scene as a `scene.AtlasUpload` for the renderer to copy.
-//!
-//! A page is a stack of shelves, and a shelf is a row of cells of one height.
-//! A cell is the glyph's bitmap inside a border of one clear texel. The upload
-//! carries the border, so a renderer that filters never reads a neighbor, nor
-//! what the page held before `clear`.
-//!
-//! One atlas feeds one renderer, because the texels of a glyph are uploaded
-//! once, to the scene that first asked for it.
-//!
-//! Icons share the pages with glyphs. A raster of an icon is keyed by its
-//! document and its size in a map of its own, so a lookup of a glyph never
-//! hashes an icon's key, nor the reverse.
-//!
-//! Pictures share the `rgba8` pages with color glyphs, in bands of their own.
-//! A glyph keeps its room until `clear`, but a picture comes and goes, so a
-//! band is a row of cells that `removeImage` gives back: each band keeps the
-//! runs of its columns that are free, a band whose every column is free
-//! merges with the free bands beside it, and a free band at the bottom of
-//! its page gives its rows back to the page. A free band is cut to the
-//! height of the picture that takes it next. The atlas does not know which
-//! picture a cell holds: `image.Store` does, and says which to remove.
-//!
-//! Paths come and go the same way, so their rasters take bands of the `a8`
-//! pages, beside the glyphs' shelves, with `addCoverage`, and give them back
-//! with `removeCoverage`. `path.Cache` says which.
-//!
-//! The container follows std/hash_map.zig: `empty`, and the allocator on each
-//! call that needs one.
+//! Where each glyph, icon, picture and path raster sits in the atlas pages.
+//! It holds no texels: a new glyph's go to the scene once as an upload, inside
+//! a clear border of one texel, so one atlas feeds one renderer. A glyph keeps
+//! its room until `clear`, and pictures and path rasters take bands that
+//! `removeImage` and `removeCoverage` give back.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -52,11 +23,9 @@ bitmap: std.ArrayList(u8) = .empty,
 generation: u32 = 0,
 /// How many times `get` and `getIcon` ran.
 lookups: u64 = 0,
-/// The glyphs `get` found last, each in one of the two slots of the set
-/// that a hash of its key picks, which it reads before `glyphs`: a compare
-/// of one integer for each slot, where the map probes and compares each
-/// field of a key. A key that two later ones share a set with is found in
-/// `glyphs` again. Empty until the first `get`.
+/// The glyphs `get` found last, in sets of two slots that a hash of the key
+/// picks, which it reads before `glyphs` with one integer compare a slot.
+/// Empty until the first `get`.
 recent: []Recent = &.{},
 /// The last glyph `get` found whose key does not pack.
 wide: Glyph = undefined,
@@ -65,11 +34,9 @@ images_uploaded: u64 = 0,
 
 pub const empty: Atlas = .{};
 
-/// Hashes a glyph's key as one integer, as `std.hash.int` hashes one, where
-/// `std.hash_map.AutoContext` feeds each field to Wyhash on its own: the
-/// key's two-bit field gives it padding, so it has no unique bytes to hash
-/// in one go. Every glyph of a paragraph laid out again asks the atlas, and
-/// the field-by-field hash took 29% of such a frame.
+/// Hashes a glyph's key as one integer, as `std.hash.int` does. The key's
+/// padding leaves no unique bytes to hash at once, and `AutoContext`'s hash of
+/// each field took 29% of a frame that laid a paragraph out again.
 pub const GlyphContext = struct {
     pub fn hash(_: GlyphContext, key: text.GlyphKey) u64 {
         const face = @as(u64, key.glyph) | (@as(u64, @backingInt(key.font)) << 32) | (@as(u64, key.subpixel_x) << 48);
@@ -88,10 +55,9 @@ const Recent = struct {
     glyph: Glyph = undefined,
 };
 
-/// The sets of two slots of `recent` as a power of two: room for the glyphs
-/// of a few faces at a few sizes, at each of the four places within a
-/// pixel, in 48 KiB. With one slot to a hash, the 324 glyphs of a paragraph
-/// in three faces met often enough in a slot to miss 500 times a frame.
+/// The sets of two slots of `recent` as a power of two: room for a few faces
+/// at a few sizes and four places within a pixel, in 48 KiB. One slot to a
+/// hash missed 500 times a frame on a paragraph of 324 glyphs in three faces.
 const recent_bits = 10;
 
 /// A glyph's key in one integer that is never 0, or null when its glyph or
@@ -401,14 +367,10 @@ pub fn clear(atlas: *Atlas) void {
     atlas.generation +%= 1;
 }
 
-/// Finds where a glyph sits. A glyph the atlas has not seen is rasterized
-/// with `stack`, a pointer to a text stack, and its texels are appended to
-/// `target` as an upload.
-///
-/// When no page has room, `get` calls `clear` first. Compare `generation`
-/// before and after to learn that it did.
-///
-/// A glyph larger than `max_glyph_size` is kept as an empty one.
+/// Finds where a glyph sits, rasterizing one the atlas has not seen with
+/// `stack` and appending its texels to `target` as an upload. When no page has
+/// room it calls `clear` first, which `generation` shows. A glyph larger than
+/// `max_glyph_size` is kept as an empty one.
 pub inline fn get(atlas: *Atlas, gpa: Allocator, stack: anytype, key: text.GlyphKey, target: *scene.Scene) !Glyph {
     atlas.lookups += 1;
     // Both ways end in one pointer, so that a caller that inlines this
@@ -462,13 +424,10 @@ fn find(atlas: *Atlas, gpa: Allocator, stack: anytype, key: text.GlyphKey, targe
     return glyph;
 }
 
-/// Finds where icon `drawn` sits when it is rasterized `width` by `height`
-/// device pixels. A raster the atlas has not seen is made with
-/// `rasterizer`, a pointer to a type that declares `rasterizeIcon`, as
-/// `icon.record` describes it, and its texels go to `target` as an upload.
-///
-/// It may call `clear` and keeps an icon too large for a page as an empty
-/// one, as `get` does.
+/// Finds where icon `drawn` sits rasterized `width` by `height` device pixels,
+/// making a raster it has not seen with `rasterizer`, which declares
+/// `rasterizeIcon` as `icon.record` describes it. It clears and keeps a large
+/// icon as `get` does.
 pub fn getIcon(atlas: *Atlas, gpa: Allocator, rasterizer: anytype, drawn: icon.Icon, width: u16, height: u16, target: *scene.Scene) !Glyph {
     atlas.lookups += 1;
     const key: icon.Key = .{ .id = drawn.id, .width = width, .height = height };
@@ -552,13 +511,11 @@ pub const Texels = struct {
     }
 };
 
-/// Finds room for `texels` in a band of the `rgba8` pages, and appends them
-/// to `target` as an upload, inside a clear border as a glyph's are. Returns
-/// null when no page has room. It never calls `clear`, since the pictures
-/// already in the atlas are on screen until their owner removes them, and it
-/// never gives a glyph's room to a picture, nor the reverse.
-///
-/// Asserts that neither side is zero or past `max_glyph_size`.
+/// Finds room for `texels` in a band of the `rgba8` pages and appends them to
+/// `target` as an upload, or returns null when no page has room. It never
+/// calls `clear`, since the pictures already in the atlas stay on screen until
+/// their owner removes them. Asserts that neither side is zero or past
+/// `max_glyph_size`.
 pub fn addImage(atlas: *Atlas, gpa: Allocator, texels: Texels, target: *scene.Scene) Allocator.Error!?ImageCell {
     const cell = try atlas.addCell(gpa, .rgba8, texels.width, texels.height, texels.stride, texels.bytes, target) orelse return null;
     atlas.images_uploaded += 1;
@@ -571,12 +528,10 @@ pub fn removeImage(atlas: *Atlas, cell: ImageCell) void {
     atlas.removeCell(.rgba8, cell);
 }
 
-/// Finds room for the raster of a path, `width` by `height` bytes of
-/// coverage row by row, in a band of the `a8` pages, and appends it to
-/// `target` as an upload inside a clear border, as `addImage` does for a
-/// picture. Returns null when no page has room, and never calls `clear`.
-///
-/// Asserts that neither side is zero or past `max_glyph_size`.
+/// Finds room for a path's raster, `width` by `height` bytes of coverage, in a
+/// band of the `a8` pages and uploads it as `addImage` does. Returns null when
+/// no page has room, and never calls `clear`. Asserts that neither side is
+/// zero or past `max_glyph_size`.
 pub fn addCoverage(atlas: *Atlas, gpa: Allocator, width: u16, height: u16, coverage: []const u8, target: *scene.Scene) Allocator.Error!?ImageCell {
     return atlas.addCell(gpa, .a8, width, height, width, coverage, target);
 }
@@ -789,7 +744,6 @@ test "a full page opens the next, and a full atlas starts over with a new genera
     try std.testing.expectEqual(0, over.page);
     try std.testing.expectEqual(scene.AtlasRect{ .x = 1, .y = 1, .w = half, .h = half }, over.rect);
 
-    // Every glyph from before is gone, in both formats.
     const calls = boxes.rasterize_calls;
     _ = try atlas.get(gpa, &boxes, Boxes.key(half, half, 0, .a8), &target);
     _ = try atlas.get(gpa, &boxes, Boxes.key(8, 8, 900, .rgba8), &target);
@@ -855,7 +809,6 @@ test "an icon's raster shares the pages with glyphs, under a key of its own" {
     try std.testing.expectEqual(3, covers.calls);
     try std.testing.expectEqual(4, target.uploads.items.len);
 
-    // Starting over forgets icons too.
     atlas.clear();
     _ = try atlas.getIcon(gpa, &covers, drawn, 16, 16, &target);
     try std.testing.expectEqual(4, covers.calls);
@@ -960,7 +913,6 @@ test "a free band between glyph shelves merges, is cut to the next picture, and 
     try std.testing.expectEqual(scene.AtlasRect{ .x = 1, .y = 1, .w = 50, .h = 5 }, short.rect);
     const tall = (try atlas.addImage(gpa, .of(5, 35, &texels), &target)).?;
     try std.testing.expectEqual(scene.AtlasRect{ .x = 1, .y = 8, .w = 5, .h = 35 }, tall.rect);
-    // The band's room is no glyph's.
     const next_glyph = try atlas.get(gpa, &boxes, Boxes.key(4, 4, 1, .rgba8), &target);
     try std.testing.expectEqual(glyph.rect.y, next_glyph.rect.y);
 }
@@ -1060,7 +1012,6 @@ test "a path's raster takes a band of the a8 pages beside glyphs, and its room c
     atlas.removeCoverage(first);
     const third = (try atlas.addCoverage(gpa, 3, 2, &coverage, &target)).?;
     try std.testing.expectEqual(first, third);
-    // The bands of the a8 pages are not the rgba8 pages' bands.
     const picture = (try atlas.addImage(gpa, .of(1, 1, &solid(1, 9)), &target)).?;
     try std.testing.expectEqual(scene.AtlasRect{ .x = 1, .y = 1, .w = 1, .h = 1 }, picture.rect);
 }

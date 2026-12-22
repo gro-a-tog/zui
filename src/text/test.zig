@@ -97,7 +97,6 @@ test "a view that declares only text is placed and drawn" {
     const records = try window.renderer.records(gpa);
     defer gpa.free(records);
     try testing.expectEqual(2, records.len);
-    // The default color is opaque black.
     try testing.expectEqual(Color.rgb(0x000000), records[0].color);
     try testing.expectEqual(Rect{ .x = 10, .y = 0, .w = 10, .h = 15 }, records[1].rect);
 }
@@ -443,7 +442,6 @@ test "a resize that narrows a paragraph wraps it again and runs no body" {
         try testing.expectEqual(Rect{ .x = 0, .y = 48, .w = 8, .h = 12 }, glyphs[57].rect);
     }
 
-    // Wider again, it is two rows again.
     try window.resize(.{ .w = 400, .h = 300 }, 1);
     try window.frame();
     try testing.expectEqual(1, runs);

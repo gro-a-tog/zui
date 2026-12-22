@@ -1,22 +1,8 @@
-//! The text that CSS's `text-transform` shows (css-text-3 §2.1): each
-//! letter in its uppercase, lowercase or titlecase form by Unicode's full
-//! case mappings, which may change the length of a text, as ß becomes SS,
-//! and each character that has one in its full-width form.
-//!
-//! Layout shapes the transformed text, and a caret and a selection keep
-//! the offsets of the text the body declared, which `mapOffset` and
-//! `sourceOffset` carry between the two.
-//!
-//! The mappings come from uucode, which builds them from UnicodeData.txt
-//! and SpecialCasing.txt, in table "2" of `build/unicode.zig`. A language's
-//! own rules are SpecialCasing.txt's conditional mappings: in Turkish and
-//! Azeri the dotted and the dotless i. uucode keeps one conditional mapping
-//! for each code point, the last the file gives, so where Lithuanian and
-//! Turkic both map a letter, as I, it keeps the Turkic one.
-//!
-//! Modelled on `std.ascii.upperString` and `lowerString` in std/ascii.zig,
-//! with the copy appended to a list, as `std.ArrayList.appendSlice` grows
-//! one, since a mapping may lengthen the text.
+//! The text that CSS's `text-transform` shows (css-text-3 §2.1), by Unicode's
+//! full case mappings, which may change its length, and full-width forms.
+//! `mapOffset` and `sourceOffset` carry a caret's offsets between the declared
+//! and the shown text. uucode keeps one conditional mapping a code point, the
+//! last in SpecialCasing.txt, so Turkic wins where it and Lithuanian both map.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

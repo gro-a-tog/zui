@@ -1,19 +1,8 @@
-//! Shaped lines, kept between frames.
-//!
-//! A line is found by one hash of its bytes, its font, its size and its line
-//! height, or with no hash at all through the `text.LineRef` an earlier
-//! lookup returned. A
-//! slot keeps its index for as long as its line lives, and its generation
-//! changes when the line is evicted, so a reference to an evicted line reads
-//! as a miss. A line keeps its bytes, and a lookup compares them, so two
-//! texts with one hash are never taken for each other.
-//!
-//! Lines are kept in the order they were last used. When the lines hold more
-//! bytes than the budget, the ones used longest ago go first.
-//!
-//! The container follows std/hash_map.zig: the allocator on each call that
-//! needs one. The order of use is std/DoublyLinkedList.zig with slot indexes
-//! in place of node pointers, because the slots move when their list grows.
+//! Shaped lines, kept between frames and found by one hash of their bytes,
+//! font, size and line height, or with no hash through the `text.LineRef` an
+//! earlier lookup returned. An evicted line's slot changes its generation, so
+//! an old reference misses. When the lines hold more bytes than the budget,
+//! the ones used longest ago go first.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -144,24 +133,20 @@ pub const Line = struct {
     /// row's `x` is its pen less how far into the rows it starts, and its
     /// top is in `tops`.
     is_around: bool = false,
-    /// Whether the line is one text's alone, under a key that no other
-    /// finds, so that `cutAs` may file rows a clamp cut under the text's
-    /// own rule. The system sets it after `insert`, as it does
-    /// `has_fallback`.
+    /// Whether the line is one text's alone, under a key that no other finds, so
+    /// that `cutAs` may file rows a clamp cut under the text's own rule. The
+    /// system sets it after `insert`.
     is_own: bool = false,
-    /// Whether its breaks hold only the mandatory ones, as a sheet's
-    /// `nowrap` leaves them, so that a text that a sheet stops wrapping or
-    /// no longer does finds the line that holds its breaks. The system sets
-    /// it after `insert`, as it does `is_own`.
+    /// Whether its breaks hold only the mandatory ones, as a sheet's `nowrap`
+    /// leaves them, so that a text a sheet stops or starts wrapping finds the line
+    /// that holds its breaks. The system sets it after `insert`.
     is_nowrap: bool = false,
     /// Whether the stack drew part of the text in a face other than the
     /// one asked for, whose ascent and descent its metrics hold too.
     has_fallback: bool = false,
-    /// The top of each row that `cutAround` cut, from the top of the first
-    /// row's band, in device pixels: room for a top for each break once a
-    /// cut around asked for it, kept for the next. A pointer with no
-    /// length, as the room is as long as `breaks`, so that the line keeps
-    /// the 256 bytes that the cache finds a slot of with one shift.
+    /// The top of each row that `cutAround` cut, from the top of the first row's
+    /// band, in device pixels, with room for one a break. A pointer with no
+    /// length, as the room is as long as `breaks`, so the line stays 256 bytes.
     tops: ?[*]f32 = null,
     /// What makes only the rows that a fallback face draws in taller, for a
     /// line of `line-height: normal` that the stack drew partly in faces
@@ -178,12 +163,10 @@ pub const Line = struct {
     /// `System` shaped it. A cut that asks for an ellipsis needs it. The
     /// glyphs stay with `System`, which alone draws them.
     ellipsis_width: ?f32,
-    /// The width of the hyphen the line's rows end in where a soft hyphen
-    /// or a break by the patterns ends them, in the line's font at its
-    /// size, once `System` shaped it for a line whose `breaking` shows
-    /// one, and which of the system's hyphens it is: its index and one,
-    /// or 0 for a line with none. A mark may be no width wide, as that of
-    /// `hyphenate-character: ""` is.
+    /// The width of the hyphen that ends the line's rows at a soft hyphen or a
+    /// break by the patterns, in the line's font at its size, and which of the
+    /// system's hyphens it is: its index plus one, or 0 for none. A hyphen may be
+    /// no width wide, as `hyphenate-character: ""` is.
     hyphen_width: f32 = 0,
     hyphen_mark: u32 = 0,
 
@@ -247,15 +230,12 @@ pub const Line = struct {
         return std.math.order(glyph, b.glyph);
     }
 
-    /// Fills `xs` with where each glyph of `row` stands from the left of
-    /// the rows, once the row is in visual order by rules L1 and L2 of UAX
-    /// #9, with `levels` and `advances` as room for the row's levels and
-    /// widths. `ellipsis_width` is the width of the ellipsis that ends the
-    /// row, or 0. Asserts that the line has levels.
-    ///
-    /// In text that reads right to left, the white space that hangs at the
-    /// row's end goes past its start, on the left, the ellipsis stands
-    /// first, and the row ends where the widest one does.
+    /// Fills `xs` with where each glyph of `row` stands from the left of the rows,
+    /// once the row is in visual order by rules L1 and L2 of UAX #9, with `levels`
+    /// and `advances` as scratch. `ellipsis_width` is the width of the ellipsis
+    /// that ends the row, or 0. Asserts that the line has levels. In text that
+    /// reads right to left, the hanging white space goes past the row's start, on
+    /// the left, and the ellipsis stands first.
     pub fn placeRow(line: *const Line, row: wrap.Row, ellipsis_width: f32, levels: []bidi.Level, xs: []f32, advances: []f32) void {
         const glyphs = line.glyphs[row.first..row.end];
         const pen = line.rowPen(row);
@@ -275,15 +255,11 @@ pub const Line = struct {
     }
 
     /// Fills `xs` as `placeRow` does for a row that shows an ellipsis
-    /// `ellipsis_width` wide at its start or in its middle, for the glyphs
-    /// it shows, and returns where the ellipsis stands from the left of
-    /// the rows. The glyphs it leaves out get no place. Each side of the
-    /// ellipsis is in visual order on its own, the start the row keeps
-    /// stands on the side the row reads from and the end on the other, so
-    /// that text that reads right to left shows the end it keeps at the
-    /// left, and the white space that hangs at the row's end goes past
-    /// the end it keeps, as in `placeRow`. Asserts that the row keeps its
-    /// end. Out of line, as few rows leave out their start.
+    /// `ellipsis_width` wide at its start or middle, and returns where the
+    /// ellipsis stands. Glyphs it leaves out get no place. Each side of the
+    /// ellipsis is in visual order on its own, the kept start on the side the row
+    /// reads from. Asserts that the row keeps its end. Out of line, as few rows
+    /// leave out their start.
     pub noinline fn placeElided(line: *const Line, row: wrap.Row, ellipsis_width: f32, levels: []bidi.Level, xs: []f32, advances: []f32) f32 {
         assert(row.keepsEnd());
         const head_len = row.headEnd() - row.first;
@@ -331,14 +307,11 @@ pub const Line = struct {
         return line.rows[0..line.row_count];
     }
 
-    /// The limit to cut the rows at for a width to wrap to. Every width that
-    /// holds the whole content gives the same limit, so the rows and the
-    /// records made from them outlive a change of width that moves nothing.
-    ///
-    /// A text keeps the fraction of its width, and layout snaps the edges of
-    /// the box that fits it to device pixels, which can leave that box up to
-    /// `wrap.snap` narrower than the text. A width that close holds the
-    /// whole content, so a text laid out on one row stays on one.
+    /// The limit to cut the rows at for a width to wrap to. Every width that holds
+    /// the whole content gives the same limit, so rows and records outlive a
+    /// change of width that moves nothing. A width up to `wrap.snap` short counts
+    /// as whole, since layout's snapping can make a box that much narrower than
+    /// its text.
     pub fn limitFor(line: *const Line, width: ?f32) f32 {
         const limit = width orelse return std.math.inf(f32);
         return if (limit + wrap.snap > line.content_width) std.math.inf(f32) else limit;
@@ -376,21 +349,17 @@ pub const Line = struct {
         line.limit = limit;
         line.rule = rule;
         line.wrapped = line.sizeOf(cut_rows);
-        // Rows that read right to left and may show an ellipsis end at the
-        // right of their limit, as the line box of a block that does not
-        // hold its content is the block's width and its content stands
-        // at its start (css-text-3 §7.1), so that the room an ellipsis
-        // leaves goes at their left.
+        // Rows that read right to left and may show an ellipsis end at the right of
+        // their limit, as a line box is its block's width (css-text-3 §7.1), so the
+        // room an ellipsis leaves goes at their left.
         if (rule.ellipsis != .none and line.isRightToLeft() and !std.math.isInf(limit)) line.wrapped.w = @max(line.wrapped.w, limit);
         line.records_scale = 0;
         line.is_around = false;
     }
 
-    /// Cuts the rows for a box `width` device pixels wide by `rule`, which
-    /// a clamp of a block around the text laid over `asked`, the rule the
-    /// text asks for, and files them under `asked`, so that a `cut` by
-    /// `asked` at that width finds them as they are. For a line no other
-    /// text shares, whose cut is the text's alone.
+    /// Cuts the rows for a box `width` device pixels wide by `rule`, which a clamp
+    /// laid over `asked`, and files them under `asked`, so that a `cut` by `asked`
+    /// at that width finds them. Only for a line no other text shares.
     pub fn cutAs(line: *Line, width: f32, rule: wrap.Cut, asked: wrap.Cut) void {
         line.recut(if (rule.isWidthBound()) line.limitFor(width) else std.math.inf(f32), rule);
         line.fileUnder(width, asked);
@@ -409,11 +378,9 @@ pub const Line = struct {
         line.limit = std.math.nan(f32);
     }
 
-    /// How far below the top of the first row's band the top of row
-    /// `index` stands: one line height a row, or where `cutAround` put it,
-    /// which moves a row down past the floats that leave it no room, or
-    /// below the rows above it in a line whose rows a fallback face makes
-    /// taller.
+    /// How far below the top of the first row's band the top of row `index`
+    /// stands: a line height a row, or where `cutAround` or a taller fallback face
+    /// put it.
     pub fn rowTop(line: *const Line, index: usize) f32 {
         if (line.is_around) return line.tops.?[index];
         if (line.tall) |tall| return tall.marks[index];
@@ -473,16 +440,12 @@ comptime {
     ));
 }
 
-/// How far the corner of a text's box stood from the device pixel that
-/// layout put it on, across and down, in device pixels, each part from
-/// -0.5 up to 0.5: what the rounding of the box's edges took away. A line's
-/// records are made for one, since a glyph lands where its own place on the
-/// screen rounds to, as WebKit rounds a baseline once from the box's
-/// unrounded top (`TextBoxPainter::textOriginFromPaintRect`) and Skia a pen
-/// to a quarter of a pixel from where it stands
-/// (`SkGlyphPositionRoundingSpec::HalfAxisSampleFreq`). An `f16` holds each
-/// part, which keeps a 64th of a pixel, WebKit's `LayoutUnit`, exactly, so
-/// that a `Line` keeps one in the four bytes it had left.
+/// How far the corner of a text's box stood from the device pixel layout put
+/// it on, each part from -0.5 to 0.5, in device pixels. A line's records are
+/// made for one corner, since a glyph lands where its own screen place rounds
+/// to, as WebKit (`TextBoxPainter::textOriginFromPaintRect`) and Skia
+/// (`SkGlyphPositionRoundingSpec::HalfAxisSampleFreq`) round. An `f16` part
+/// holds a 64th of a pixel, WebKit's `LayoutUnit`, exactly, in four bytes.
 pub const Corner = bitpack struct(u32) {
     x: f16 = 0,
     y: f16 = 0,
@@ -509,12 +472,11 @@ pub const Corner = bitpack struct(u32) {
     }
 };
 
-/// What a line of `line-height: normal` that the stack drew partly in
-/// faces other than the font's keeps, so that only the rows those faces
-/// draw in grow to hold them, as WebKitGTK builds each line box from the
-/// fonts on it (CSS 2.2 §10.8, css-inline-3 §4.2). The line's
-/// `line_height` and `baseline` hold every face, as a cut around floats
-/// takes them. Lengths are in device pixels.
+/// What a line of `line-height: normal` drawn partly in fallback faces keeps,
+/// so that only the rows those faces draw in grow, as WebKitGTK builds each
+/// line box from the fonts on it (CSS 2.2 §10.8, css-inline-3 §4.2). The
+/// line's `line_height` and `baseline` still hold every face. Lengths are in
+/// device pixels.
 pub const Tall = struct {
     /// The font's own ascent and descent, rounded, which a row that holds
     /// no stretch of `fallbacks` keeps.
@@ -585,26 +547,17 @@ pub const Band = struct {
     has_beside: bool,
 };
 
-/// `wrap.rows` with each row cut no longer than the band `around` gives
-/// it, as CSS 2.2 section 9.5 shortens a line box beside a float, and only
-/// at mandatory breaks where `rule.wrap` is false. A row whose first piece
-/// that no break cuts, the whole row where the text does not wrap, is
-/// wider than its band beside a float moves down past the first float
-/// beside it, again until the piece fits or no float stands beside it, as
-/// a line box too short for any content is shifted down. A text that does
-/// not wrap and ends its rows in an ellipsis keeps each row beside the
-/// float, for `cutAround` to shorten within its band, as WebKit keeps a
-/// line of a block with `white-space: nowrap` and `text-overflow:
-/// ellipsis`. Writes each row's top to `tops`, from the top of the first
-/// band, and leaves each row's `x` at its pen.
+/// `wrap.rows` with each row cut no longer than the band `around` gives it, as
+/// CSS 2.2 §9.5 shortens a line box beside a float, breaking only at mandatory
+/// breaks where `rule.wrap` is false. A row whose first unbreakable piece is
+/// wider than its band moves down past the floats beside it until it fits or
+/// none is left. A row that does not wrap and ends in an ellipsis stays beside
+/// the float, as WebKit keeps it, for `cutAround` to shorten. Writes each
+/// row's top to `tops` and leaves each row's `x` at its pen.
 ///
-/// `around` declares `band(top, bottom) Band`, the room beside the stretch
-/// from `top` down to `bottom`, and `below(top, bottom) ?f32`, where the
-/// first float beside that stretch ends, as the context of
-/// `std.sort.insertionContext` declares what it needs.
-///
-/// Asserts what `wrap.rows` asserts, and that `tops` holds a top for each
-/// break.
+/// `around` declares `band(top, bottom) Band` and `below(top, bottom) ?f32`,
+/// where the first float beside that stretch ends. Asserts what `wrap.rows`
+/// asserts, and that `tops` holds a top for each break.
 fn rowsAround(breaks: []const wrap.Break, rule: wrap.Cut, line_height: f32, around: anytype, out: []wrap.Row, tops: []f32) []wrap.Row {
     assert(breaks[breaks.len - 1].mandatory);
     assert(out.len >= breaks.len);
@@ -692,18 +645,12 @@ pub fn lineLevels(bytes: []const u8, glyphs: []const text.ShapedGlyph, glyph_lev
     }
 }
 
-/// Rule L2 of UAX #9 for the glyphs of one row, in place: moves `xs`, where
-/// each of `glyphs` stands in the row, to where it stands once the row is
-/// in visual order by `levels`, as `bidi.reorderSpans` does. `pen` is the
-/// pen of the first glyph on the line, and `shaped` the level each glyph
-/// was shaped at.
-///
-/// A glyph stands at its pen plus the offset the stack gave it, and a glyph
-/// shaped right to left stands at its pen less it, so that mirroring puts
-/// it back. Each stretch turns within the room of its glyphs' pens, which
-/// an offset of its outermost glyph does not move, and each glyph then
-/// takes its offset back, as WebKit draws a kerned first letter of a line
-/// that reads right to left.
+/// Rule L2 of UAX #9 for the glyphs of one row, in place: moves `xs` to where
+/// each glyph stands once the row is in visual order by `levels`. `pen` is the
+/// pen of the line's first glyph, and `shaped` the level each glyph was shaped
+/// at. Each stretch turns within the room of its glyphs' pens, and each glyph
+/// then takes its offset back, as WebKit draws a kerned first letter of a
+/// right-to-left line.
 pub fn reorderRow(glyphs: []const text.ShapedGlyph, pen: f32, shaped: []const bidi.Level, levels: []const bidi.Level, xs: []f32, advances: []const f32) void {
     assert(glyphs.len == xs.len);
     assert(shaped.len == xs.len);
@@ -743,8 +690,8 @@ pub fn count(cache: *const LineCache) usize {
 }
 
 /// Evicts every line, which a window needs when a font may now find another
-/// face. The cache keeps its room, as `clearRetainingCapacity` of std's
-/// hash map does, and a reference to a line it held is to no line.
+/// face. The cache keeps its room, and a reference to a line it held is to no
+/// line.
 pub fn clearRetainingCapacity(cache: *LineCache, gpa: Allocator) void {
     while (cache.oldest != none) cache.evict(gpa, cache.oldest);
 }
@@ -875,12 +822,10 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
     return .{ .index = index, .generation = line.generation };
 }
 
-/// Has only the rows of `line` that hold a stretch of `faces` grow, for a
-/// line whose metrics hold every face, as `System` inserts a line of
-/// `line-height: normal` that it drew partly in other faces: keeps the
-/// stretches beside the line and cuts it again by them. The bytes count
-/// against the budget from the next `insert`, as `reserveRecords` counts
-/// them. Asserts that the line keeps no stretches yet.
+/// Has only the rows of `line` that hold a stretch of `faces` grow, for a line
+/// of `line-height: normal` drawn partly in other faces: keeps the stretches
+/// beside the line and cuts it again. The bytes count against the budget from
+/// the next `insert`. Asserts that the line keeps no stretches yet.
 pub fn growRows(cache: *LineCache, gpa: Allocator, line: *Line, faces: Faces) Allocator.Error!void {
     assert(line.tall == null);
     const tall = try createTall(gpa, faces, line.breaks.len);
@@ -909,20 +854,12 @@ pub fn reserveRecords(cache: *LineCache, gpa: Allocator, line: *Line, needed: us
 }
 
 /// Cuts the rows of `line` for a box `width` wide by `rule`, as `Line.cut`
-/// does, but each row in the band that `around` gives it beside the floats
-/// around the text, as CSS 2.2 section 9.5 shortens each line box beside a
-/// float and moves down one that has no room for its content, by
-/// `rowsAround`. A row starts at the left of its band, or ends at its right
-/// in text that reads right to left, an ellipsis shortens a row to its
-/// band, and the rows past `rule.max_rows` are dropped. The rows stand as
-/// the cut for `width` until `Line.forgetCut`, so that `emit` and
-/// `measure` for that width find them, and the size of the rows holds
-/// each band's start and each row's top.
-///
-/// The line keeps the room for its rows' tops from one cut to the next, as
-/// `reserveRecords` keeps the room for its records, so a steady frame
-/// allocates nothing. Asserts that a rule with an ellipsis finds the
-/// line's ellipsis shaped.
+/// does, but each in the band `around` gives it beside the floats, by
+/// `rowsAround`. A row starts at its band's left, or ends at its right in text
+/// that reads right to left, an ellipsis shortens a row to its band, and rows
+/// past `rule.max_rows` are dropped. The rows stand until `Line.forgetCut`.
+/// The line keeps the room for the rows' tops, so a steady frame allocates
+/// nothing. Asserts that a rule with an ellipsis finds the ellipsis shaped.
 pub fn cutAround(cache: *LineCache, gpa: Allocator, line: *Line, width: f32, rule: wrap.Cut, around: anytype) Allocator.Error!void {
     const tops = (line.tops orelse room: {
         const room = try gpa.alloc(f32, line.breaks.len);
@@ -1224,7 +1161,6 @@ test "many lines through a small cache leave it whole" {
     // A line comes in before the oldest goes, so one more slot than lines.
     try std.testing.expectEqual(17, cache.slots.items.len);
 
-    // The order of use holds each line once, from both ends.
     var forward: usize = 0;
     var slot = cache.newest;
     var last = none;
@@ -1254,7 +1190,6 @@ test "a line measures whole, and wrapped to a width" {
         .{ .first = 8, .end = 11, .x = 64, .width = 24 },
     }, line.rowSlice());
 
-    // The whole size is at hand without cutting the rows again.
     try std.testing.expectEqual(geometry.Size{ .w = 88, .h = 16 }, line.measure(null, .{}));
     try std.testing.expectEqual(2, line.rowSlice().len);
     try std.testing.expectEqual(geometry.Size{ .w = 24, .h = 48 }, line.measure(30, .{}));
@@ -1276,7 +1211,6 @@ test "records made for the rows go stale when the rows change, and only then" {
 
     line.cut(null, .{});
     line.records_scale = 1;
-    // Any width that holds the whole line leaves the rows alone.
     line.cut(88, .{});
     line.cut(1000, .{});
     _ = line.measure(null, .{});
@@ -1376,8 +1310,6 @@ test "a row whose first piece has no room beside a float moves down past it, and
     try std.testing.expectEqual(40, line.rowTop(1));
     try std.testing.expectEqual(geometry.Size{ .w = 56, .h = 56 }, line.wrapped);
 
-    // `cut` for the same width finds the rows, and after `forgetCut` it
-    // cuts them a row a line height again.
     line.cut(64, .{});
     try std.testing.expectEqual(40, line.rowTop(1));
     line.forgetCut();
@@ -1478,12 +1410,10 @@ test "a row that does not wrap moves down past a float that leaves it too little
 }
 
 test reorderRow {
-    // Kaf and lamed as HarfBuzz shapes them from Liberation Sans, in sixty-
-    // fourths: the kern of the pair moves kaf, which reads first, 41 units
-    // left of its pen, so its x is 41 right of the line's start. The pair
-    // turns within the room of its pens, from 0 to 2119, and kaf takes its
-    // offset back, as WebKit draws it, rather than the whole pair standing
-    // 41 units right.
+    // Kaf and lamed as HarfBuzz shapes them from Liberation Sans, in 64ths: the
+    // pair's kern moves kaf, which reads first, 41 units left of its pen. The pair
+    // turns within the room of its pens, from 0 to 2119, and kaf takes its offset
+    // back, as WebKit draws it.
     const glyphs = [_]text.ShapedGlyph{
         .{ .glyph = 1, .font = @fromBackingInt(0), .x = 41, .y = 0, .advance = 1034, .cluster = 0 },
         .{ .glyph = 2, .font = @fromBackingInt(0), .x = 1034, .y = 0, .advance = 1085, .cluster = 2 },

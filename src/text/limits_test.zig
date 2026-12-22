@@ -1,11 +1,7 @@
-//! How wide a text declared in Zig is and where it wraps, as tests of what
-//! a user of zui sees: elements declared in a window on the testing
-//! backend, whose text stack makes every glyph half as wide as the font
-//! size and a row as high as it, 8 and 16 pixels here, so each test works
-//! its numbers out by hand. A text that sets no `wrap` wraps, its own
-//! `wrap` or a sheet's `white-space` overrides that, and a text that fits
-//! its content takes `min(max-content, max(min-content, room))` of
-//! css-sizing-3 §5.1 in a plain stack, a flexbox and a grid.
+//! How wide a text declared in Zig is and where it wraps, on the testing
+//! backend, whose glyphs are half as wide as the font size and rows as high. A
+//! text that fits its content takes `min(max-content, max(min-content, room))`
+//! of css-sizing-3 §5.1 in a stack, a flexbox and a grid.
 
 const std = @import("std");
 const testing = std.testing;
@@ -207,11 +203,9 @@ test "a box that fits its content shrinks to its column, and a text in it wraps"
     try testing.expectEqual(Rect{ .x = 5, .y = 5, .w = 50, .h = 48 }, rectOf(&window, 2));
 }
 
-/// A text stack that draws "W" in a face of its own, which reaches 16
-/// above the baseline and 8 below at 16 pixels where the font reaches 12
-/// and 4, as a stack draws a character its font lacks in another face,
-/// and counts each glyph it draws so, as the FreeType stack counts its
-/// runs. Every other call passes to the testing stack.
+/// A text stack that draws "W" in a face of its own, which reaches 16 above
+/// the baseline and 8 below at 16 pixels where the font reaches 12 and 4, and
+/// counts each glyph it draws so. Every other call passes to the testing stack.
 const FallbackText = struct {
     inner: TestText,
     runs: u32 = 0,

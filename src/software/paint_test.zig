@@ -1,9 +1,6 @@
-//! Tests of what `style/paint.zig` draws, against the specifications, from
-//! a window on the software renderer: each declares one element and reads
-//! the pixels of the picture the renderer drew.
-//!
-//! Each test's comment names the rule it checks. The numbers come from the
-//! rules, worked out by hand.
+//! Tests of what `style/paint.zig` draws, against the specifications, read
+//! pixel by pixel from the software renderer. The expected numbers are worked
+//! out by hand from the rules the comments name.
 
 const std = @import("std");
 const testing = std.testing;
@@ -99,7 +96,6 @@ test "a dashed side lays whole dashes at its corners and dashes and gaps three w
     try drawn.expect(38, 1, white);
     try drawn.expect(86, 1, white);
     try drawn.expect(96, 1, red);
-    // Inside the border, the background.
     try drawn.expect(14, 10, white);
 }
 

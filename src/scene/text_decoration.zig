@@ -1,43 +1,8 @@
-//! The lines that an element draws across the text inside it, as CSS Text
-//! Decoration 3 and 4 draw them: paint appends them for each text inside an
-//! element whose decor has a `text_decoration`, from where layout put the
-//! text and the glyphs it shaped.
-//!
-//! The lines cross every text inside the element and inside the inline and
-//! block boxes in its flow, in the element's color (css-text-decor-3
-//! §2.1). They stop at a view mounted inside it, whose tape paints its own,
-//! at an atomic inline, at a float and at a box out of flow. Each text
-//! takes them at its own baseline and from its own font, as WebKit draws
-//! them for each text box.
-//!
-//! Where a line goes and how thick it is follow WebKit, measured against
-//! WebKitGTK 2.54 in `.audit/probes/text-decoration/`: an auto thickness of
-//! a sixteenth of the font size, an underline below the baseline by half of
-//! that, an overline at the top of the font's ascent, a line through at the
-//! middle of the font's strikeout, each edge pushed down to a whole device
-//! pixel. Dots are squares as wide as the line is thick with gaps as long,
-//! dashes twice as long with gaps as long, and a wave is WebKit's chain of
-//! cubic curves, drawn as one quad for each column of device pixels.
-//!
-//! An underline and an overline skip the ink of the glyphs they cross by
-//! the ink boxes their records cover, which leaves a gap the width of a
-//! glyph where its outline would leave a narrower one, as the probe's
-//! README says. A line through skips none, as WebKit draws them.
-//!
-//! Each text takes its lines where paint draws it: the underlines and
-//! overlines of every element around it whose lines reach it just before
-//! its glyphs, and the lines through just after, the outermost element's
-//! first, as CSS 2.2 Appendix E and css-text-decor-3 §2.6 order them. An
-//! element painted in its own stacking order, as a positioned one is,
-//! draws its lines there.
-//!
-//! A line whose color is `currentcolor` takes the color of the text it
-//! crosses where that text takes its color from the decorating element or
-//! from one around it, so that it shows what a transition of the color
-//! shows of the text. Paint keeps where it put each such line in
-//! `Declared.drawn`, and a look that colors the element, a fade of its
-//! opacity and a transition of its color rewrite those records with the
-//! glyphs' and run no body (css-text-decor-3 §2.3).
+//! The lines an element draws across the text inside it (css-text-decor-3 and
+//! 4), in its color, at each text's own baseline and font. Placement follows
+//! WebKitGTK 2.54: an auto thickness of a sixteenth of the font size, an
+//! underline half that below the baseline, and edges on whole device pixels.
+//! Underlines and overlines skip the ink of the glyphs they cross.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -64,16 +29,11 @@ pub const Part = enum { under, over };
 /// outermost draw none.
 const max_around = 16;
 
-/// Appends the lines of `part` that the elements around text element `n` of
-/// `tape` draw across it, the outermost first, to `segment`, and returns a
-/// rectangle that holds them, or null when it draws none. Paint calls it
-/// with `.under` before it draws the text's glyphs and with `.over` after,
-/// so that each text's lines lie under and over its own glyphs and over
-/// the backgrounds painted before it, those of the inline boxes and blocks
-/// inside the decorating element among them. What paint fades the text
-/// with fades its lines too. `system` is the text system, as
-/// `text/element.zig` takes it, for the lines of the text and the metrics
-/// of its font.
+/// Appends to `segment` the lines of `part` that the elements around text
+/// element `n` of `tape` draw across it, the outermost first, and returns a
+/// rectangle that holds them, or null when it draws none. Paint calls it with
+/// `.under` before the text's glyphs and `.over` after. What fades the text
+/// fades its lines too.
 pub fn paintAround(
     target: *scene.Scene,
     gpa: Allocator,
@@ -122,20 +82,18 @@ fn lookOf(tape: *const Tape, decor: u32, n: u32, part: Part) ?Look {
     return .{ .declared = declared, .inherited = inheritedOf(tape, decor), .color = color, .follows = declared.color == null };
 }
 
-/// The color of the lines in `currentcolor` that the element of decor
-/// `decor` in `tape` draws across text element `n` as its columns hold it:
-/// the text's color where the text takes it from that element or from one
-/// around it, which a transition of the element's color moves, and else
-/// the color the element gave its text where it declared the decoration.
+/// The color of the lines in `currentcolor` that the element of decor `decor`
+/// draws across text element `n`: the text's color where the text takes it
+/// from that element or one around it, and else the color the element gave
+/// its text where it declared the decoration.
 pub fn restColor(tape: *const Tape, decor: u32, n: u32) Color {
     const run = tape.texts.items[tape.nodes.items(.payload)[n]];
     if (run.color_source <= tape.decors.items[decor].node) return run.color;
     return Declared.get(tape, decor).?.color;
 }
 
-/// Says that paint moved the records it drew for text element `n` of
-/// `tape` from `from` on by `by`, as `text_shadow.cast` moves a text's lines
-/// past its shadows, so that the lines in `currentcolor` stay found. The
+/// Says that paint moved the records it drew for text element `n` of `tape`
+/// from `from` on by `by`, so that the lines in `currentcolor` stay found. The
 /// text's lines are the last that `drawnOf` holds.
 pub fn moveDrawn(tape: *const Tape, n: u32, from: u32, by: u32) void {
     const declared = tape.decorations orelse return;
@@ -193,11 +151,9 @@ pub const Drawn = struct {
     }
 };
 
-/// The decors of the elements around text element `n` of `tape` whose
-/// lines reach it, innermost first, in `out`: each element up to the first
-/// whose own lines reach the text and those of the elements around it stop
-/// there, as `stopsAt` says. The walk goes up `parent`, as
-/// `looks.lookColor` walks to the element a text takes its color from.
+/// The decors of the elements around text element `n` of `tape` whose lines
+/// reach it, innermost first, in `out`: each element up to the first whose own
+/// lines reach the text and those around it stop there, as `stopsAt` says.
 fn decoratingAround(tape: *const Tape, n: u32, out: []u32) []u32 {
     const parents = tape.nodes.items(.parent);
     var count: usize = 0;
@@ -217,18 +173,11 @@ fn decoratingAround(tape: *const Tape, n: u32, out: []u32) []u32 {
     return out[0..count];
 }
 
-/// The decorations one tape declares, which `Ui.decorateText` copies in
-/// and paint reads back, each with the color of its element's text. A
-/// decor names its decoration by one past its index, in
-/// `Tape.Effect.text_decoration`.
-///
-/// A tape holds them behind a pointer made with its first decoration, as it
-/// holds its paths, so that a tape with none is no larger, and the first
-/// decoration of a render empties those of an earlier one, as `forgetStale`
-/// finds, as `path/Declared.zig` does. The list follows
-/// std/array_list.zig: the allocator on each call that grows it, and
-/// capacity kept by `clearRetainingCapacity`, so that a body that declares
-/// no more than the last time allocates nothing.
+/// The decorations one tape declares, which `Ui.decorateText` copies in and
+/// paint reads back, each with the color of its element's text. A decor names
+/// its decoration by one past its index. A tape holds them behind a pointer
+/// made with its first decoration, and the first decoration of a render
+/// empties those of the last.
 pub const Declared = struct {
     entries: std.ArrayList(Entry) = .empty,
     /// The lines in `currentcolor` that the last paint drew, which each
@@ -299,13 +248,10 @@ pub const Declared = struct {
         if (declared.last_decor == Tape.Decor.none or decor >= declared.last_decor) declared.last_decor = decor;
     }
 
-    /// The index past `entry` in the decorations that `held`, a tape's
-    /// field, points at, for a decor that a sheet restyled to name: of an
-    /// entry the same as it, which it shares, or of one appended. A sheet's
-    /// decorations stay until a render empties the list, so a sheet that
-    /// gives the same decoration to many elements, or to one again, keeps
-    /// one, as `Rules.internLayers` keeps a sheet's layers. 0 when the tape
-    /// keeps `capacity` already.
+    /// The index past `entry` in the decorations `held` points at, for a decor a
+    /// sheet restyled to name: of an equal entry, which it shares, or of one
+    /// appended, so that a sheet that gives one decoration to many elements keeps
+    /// one. 0 when the tape keeps `capacity` already.
     pub fn intern(gpa: Allocator, held: *?*Declared, entry: Entry) Allocator.Error!u16 {
         const declared = try of(gpa, held);
         for (declared.entries.items, 1..) |kept, index| {
@@ -406,8 +352,7 @@ fn orderPosition(n: u32, record: Tape.Position) std.math.Order {
     return std.math.order(n, record.node);
 }
 
-/// Which paragraph of a tape the texts of a walk in declaration order are
-/// in, as `scene.zig`'s `InlineCursor` finds it.
+/// Which paragraph of a tape the texts of a walk in declaration order are in.
 const Paragraphs = struct {
     declared: []const Tape.Paragraph,
     ends: []const u32,
@@ -562,11 +507,9 @@ const Painter = struct {
             const units = kept.shaped.units.items;
             const u = std.sort.binarySearch(inline_layout.Unit, units, n - paragraph, orderUnit) orelse return;
             const unit = units[u];
-            // The lines of one decorating box keep one position and one
-            // thickness on a line (css-text-decor-4 §2), so a text in a
-            // box inside the decorating box takes them from that box:
-            // from its baseline, which `vertical-align` may have moved
-            // the text's own from, and by its font.
+            // The lines of one decorating box keep one position and thickness on a line
+            // (css-text-decor-4 §2), so a text in a box inside it takes them from that
+            // box's baseline, which `vertical-align` may have moved, and by its font.
             const boxes = kept.shaped.boxes.items;
             const outer = decorator -| paragraph;
             var shift: f32 = 0;
@@ -712,12 +655,10 @@ const Painter = struct {
         }
     }
 
-    /// Appends a wave from `left` to `right` as WebKit's
-    /// `strokeWavyTextDecoration` strokes it: cubic curves, each two steps
-    /// long, through a control point below the axis and one above, which
-    /// start two steps before the line and are cut at its ends. Each column
-    /// of device pixels takes one quad, as tall as the stroke is across the
-    /// curve there.
+    /// Appends a wave from `left` to `right` as WebKit's `strokeWavyTextDecoration`
+    /// strokes it: cubic curves two steps long, through a control point below the
+    /// axis and one above, cut at the line's ends. Each column of device pixels
+    /// takes one quad, as tall as the stroke is across the curve there.
     fn paintWave(painter: *Painter, span: Span, placed: Placed, left: f32, right: f32) Allocator.Error!void {
         const step = span.size / 4.5;
         const distance = span.size * 1.5 / 16;
@@ -753,12 +694,10 @@ const Dash = struct {
     period: f32,
 };
 
-/// Where the ink of the glyphs of a span crosses a line, glyph by glyph
-/// from the start of the span: the columns of device pixels that the
-/// coverage the text stack rasterizes for a glyph reaches in the rows the
-/// line covers, as WebKit intersects a glyph's outline with the line. A
-/// glyph whose bitmap, which the atlas keeps the place of, stays clear of
-/// the rows is not rasterized again.
+/// Where the ink of the glyphs of a span crosses a line, glyph by glyph from
+/// the span's start: the columns of device pixels a glyph's coverage reaches
+/// in the line's rows, as WebKit intersects a glyph's outline with the line. A
+/// glyph whose bitmap stays clear of the rows is not rasterized again.
 fn Ink(comptime System: type) type {
     return struct {
         system: *System,
@@ -797,15 +736,11 @@ fn Ink(comptime System: type) type {
             return null;
         }
 
-        /// Where the ink of glyph `key` starts and ends between the rows
-        /// `first` and `end`, in device pixels from the left of its
-        /// bitmap, or null where it has none there. The ink's edge in a row
-        /// lies as far inside the pixel at the row's end as that pixel is
-        /// clear, which is where the outline crosses the row's middle on
-        /// average, and the edge where the band starts and ends lies
-        /// halfway between the middles of the rows on either side, so that
-        /// an outline that slants out across the band's edge counts as
-        /// far out as it reaches, as WebKit intersects it.
+        /// Where the ink of glyph `key` starts and ends between rows `first` and
+        /// `end`, in device pixels from its bitmap's left, or null where it has
+        /// none. A row's edge lies as far inside its end pixel as that pixel is
+        /// clear, and the band's ends lie halfway between the middles of the rows
+        /// on either side, as WebKit intersects an outline that slants across them.
         fn columns(ink: *Self, key: text.GlyphKey, first: f32, end: f32) System.Error!?[2]f32 {
             const bitmap = &ink.system.atlas.bitmap;
             bitmap.clearRetainingCapacity();
@@ -867,16 +802,12 @@ const Rows = struct {
     }
 };
 
-/// The stretches of a line that the ink `Cuts` finds leaves clear, as
-/// WebKit's `translateIntersectionPointsToSkipInkBoundaries` finds them:
-/// each crossing of ink cuts the line from a thickness before it to a
-/// thickness after, cuts that meet merge, and a stretch no longer than the
-/// thickness is dropped. It follows `std.mem.SplitIterator`: `next`
-/// returns each stretch from the left, then null. `Cuts` declares `next`,
-/// which returns each crossing from the left, then null.
-///
-/// The glyphs of a span are in the order of the text, which a span that
-/// reads one way puts in the order of their x, so the cuts come in order.
+/// The stretches of a line that the crossings of `Cuts` leave clear, as
+/// WebKit's `translateIntersectionPointsToSkipInkBoundaries` finds them: each
+/// crossing cuts from a thickness before it to a thickness after, cuts that
+/// meet merge, and a stretch no longer than the thickness drops. `next`
+/// returns each stretch from the left, then null, and `Cuts.next` each
+/// crossing from the left, which a span in one direction gives in order.
 pub fn Clear(comptime Cuts: type) type {
     return struct {
         cuts: *Cuts,
@@ -958,8 +889,7 @@ fn hull(a: Rect, b: Rect) Rect {
 const testing = std.testing;
 
 test "lines go where WebKitGTK 2.54 puts them for Inter" {
-    // The baselines, sizes and metrics of the probe's pages, whose rows the
-    // README gives.
+    // The baselines, sizes and metrics of pages that WebKitGTK 2.54 drew.
     const inter: text.DecorationMetrics = .{ .strikeout_position = 671.0 / 2048.0, .strikeout_thickness = 140.0 / 2048.0, .underline_position = 348.0 / 2048.0, .underline_thickness = 140.0 / 2048.0 };
     const Case = struct { kind: Kind, size: f32, baseline: f32, ascent: f32, declared: TextDecoration = .{}, inherited: Inherited = .{}, placed: Placed };
     const cases = [_]Case{
@@ -999,14 +929,12 @@ test "an underline leaves a gap a thickness wide around the ink it crosses" {
             return crossings.left[0];
         }
     };
-    // Two crossings whose cuts meet, and one alone.
     var crossings: Crossings = .{ .left = &.{ .{ 10, 18 }, .{ 19, 23 }, .{ 40, 48 } } };
     var clear: Clear(Crossings) = .init(&crossings, 1, 0, 60);
     try testing.expectEqual([2]f32{ 0, 9 }, (try clear.next()).?);
     try testing.expectEqual([2]f32{ 24, 39 }, (try clear.next()).?);
     try testing.expectEqual([2]f32{ 49, 60 }, (try clear.next()).?);
     try testing.expectEqual(null, try clear.next());
-    // A stretch no longer than the thickness is dropped.
     var close: Crossings = .{ .left = &.{ .{ 2, 10 }, .{ 12, 20 } } };
     var crowded: Clear(Crossings) = .init(&close, 1, 0, 22);
     try testing.expectEqual([2]f32{ 21, 22 }, (try crowded.next()) orelse [2]f32{ 21, 22 });
@@ -1373,11 +1301,9 @@ fn lineColor(driver: *const Harness.Driver, rect: Rect) !Color {
 }
 
 test "a restyle that gives an element the decoration a motion writes for another keeps its own" {
-    // The animation starts at the green that a declares, and b's hover
-    // gives b an underline in that green, which no look can draw, so that
-    // the restyle of b's hover interns b's decoration as a's. The take-in
-    // after the restyle gives a a copy of its own, which the animation
-    // writes.
+    // The animation starts at the green a declares, and b's hover gives b an
+    // underline in that green, so the restyle interns b's decoration as a's. The
+    // take-in after it gives a a copy of its own, which the animation writes.
     const sheet =
         \\@keyframes lines { from { text-decoration-color: #00ff00 } to { text-decoration-color: #0000ff } }
         \\.a { text-decoration: underline #00ff00; animation: lines 1s linear }

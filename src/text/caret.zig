@@ -1,38 +1,8 @@
-//! Where a caret can stand in a shaped line, and which of those places is
-//! nearest to a point.
-//!
-//! A caret stands on a grapheme cluster boundary, as `edit.Field` keeps it.
-//! On screen it stands at the leading edge of the shaped cluster that starts
-//! there: the left edge in left-to-right text and the right edge in
-//! right-to-left text. A boundary inside a shaped cluster, such as one
-//! between the letters of a ligature, gets a share of the cluster's width
-//! for each grapheme cluster before it. The end of the text stands at the
-//! trailing edge of the last cluster in text order.
-//!
-//! In text that mixes directions, the glyphs come placed in visual order
-//! with the level UAX #9 gave each, so a cluster reads right to left where
-//! its level is odd. A boundary where the level changes has two places on
-//! screen, after the cluster before it and before the cluster after it, and
-//! the caret stands at the one of the cluster whose level is lower, as
-//! WebKit's text input puts it. The start and the end of the text stand
-//! with the paragraph, whose level is the base level: at the line's start
-//! and end edges when the text there has a higher level. So the caret has a
-//! place at each edge of a run of the other direction, and Home and End,
-//! which go to the start and the end of the text, put it at the ends of the
-//! line. `.audit/probes/edit-finish/README.md` has the walks of WebKitGTK
-//! 2.54 that show it.
-//!
-//! `visualNeighbor` finds the place an arrow key moves a caret to on
-//! screen, as a browser's field moves it: to the nearest place to its left
-//! or right, whichever way the text there reads. `spans` finds the
-//! stretches of the line that a part of the text covers, which a selection
-//! paints: one in text that reads one way, and one for each piece where
-//! the part crosses a change of direction.
-//!
-//! The caller owns the lists, and each function that grows one takes the
-//! allocator, as std's unmanaged containers do (std/array_list.zig). A
-//! lookup by offset is `std.sort.lowerBound` over the edges in text order,
-//! and the spans come in order by `std.sort.insertion` (std/sort.zig).
+//! Where a caret can stand in a shaped line, and which place is nearest a
+//! point. A caret stands on a grapheme cluster boundary, at the leading edge
+//! of the cluster that starts there. Where the level changes, it stands with
+//! the cluster of lower level, as WebKitGTK 2.54's text input puts it, so the
+//! caret has a place at each edge of a run of the other direction.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -96,13 +66,10 @@ const Ends = struct {
 };
 
 /// Fills `out` with one edge for each grapheme cluster boundary of `bytes`,
-/// the start and the end included, in text order. `glyphs` are the glyphs
-/// `bytes` shaped to, where they stand on screen, each with the offset of
-/// its cluster. `levels` is the embedding level of each glyph, or empty
-/// for glyphs in visual order whose direction their neighbours tell.
-/// `base_level` is the level of the paragraph, odd when it reads right to
-/// left. `clusters` is room to work in, which keeps its capacity between
-/// calls as `out` does, and holds the shaped clusters in text order after.
+/// the ends included, in text order. `glyphs` stand where they do on screen,
+/// each with its cluster's offset, and `levels` holds each glyph's level, or
+/// is empty for glyphs whose neighbours tell their direction. `clusters` is
+/// scratch, and holds the shaped clusters in text order after.
 pub fn edges(
     gpa: Allocator,
     glyphs: []const text.ShapedGlyph,
@@ -135,14 +102,11 @@ pub const Span = struct {
     right: f32,
 };
 
-/// Fills `out` with the stretches of the line that the part of `bytes`
-/// from `start` to `end` covers on screen, left to right, each as wide as
-/// it reaches: one where the part reads one way, and one for each piece of
-/// it that a change of direction puts elsewhere on the line. `clusters`
-/// are the shaped clusters in text order, as `edges` leaves them, and
-/// `start` and `end` are grapheme cluster boundaries. A boundary inside a
-/// shaped cluster, such as one between the letters of a ligature, cuts it
-/// by a share of its width for each grapheme cluster, as `edges` places a
+/// Fills `out` with the stretches of the line, left to right, that the part
+/// of `bytes` from `start` to `end` covers: one where the part reads one way,
+/// and one for each piece a change of direction puts elsewhere. `clusters`
+/// are as `edges` leaves them, and `start` and `end` are grapheme cluster
+/// boundaries. A boundary inside a shaped cluster cuts it as `edges` places a
 /// caret there.
 pub fn spans(
     gpa: Allocator,
@@ -249,12 +213,10 @@ pub fn rowClusters(gpa: Allocator, glyphs: []const text.ShapedGlyph, levels: []c
 }
 
 /// Returns the grapheme cluster boundary of one row nearest to `x`.
-/// `clusters` are the row's, in text order, and `bytes` is the text up to
-/// where the row ends, which is where its last cluster ends. A point past
-/// either end of the row gives the boundary at that end, and a point in a
-/// shaped cluster that holds several grapheme clusters, such as a ligature,
-/// gives each a share of its width, as `edges` places a caret there. A row
-/// with no cluster gives the length of `bytes`.
+/// `clusters` are the row's, in text order, and `bytes` the text up to the
+/// row's end. A point past either end gives the boundary at that end, and a
+/// point in a shaped cluster of several grapheme clusters gives each a share
+/// of its width. A row with no cluster gives `bytes.len`.
 pub fn offsetAt(clusters: []const Cluster, bytes: []const u8, x: f32) u32 {
     var best: usize = bytes.len;
     var best_distance = std.math.inf(f32);
@@ -664,7 +626,6 @@ test "a part of mixed text covers a stretch for each piece a change of direction
     try expectSpans(&.{.{ .left = 28, .right = 42 }}, glyphs, &mixed.levels, mixed.bytes, 3, 7);
     // Gimel to "c": the left end of the Hebrew, and the space and "c".
     try expectSpans(&.{ .{ .left = 21, .right = 28 }, .{ .left = 42, .right = 56 } }, glyphs, &mixed.levels, mixed.bytes, 7, 11);
-    // All of it is one stretch.
     try expectSpans(&.{.{ .left = 0, .right = 63 }}, glyphs, &mixed.levels, mixed.bytes, 0, mixed.bytes.len);
 }
 

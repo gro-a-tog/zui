@@ -1,14 +1,6 @@
-//! The native rasterizer of the paths a view's code builds. The core hands
-//! over a path in device pixels with its dashes cut, as
-//! `zui.path.element` says, and this fills or strokes it with FreeType, the
-//! rasterizer that draws glyphs and icons, into coverage for the `a8`
-//! atlas.
-//!
-//! The text stack holds it, since it holds FreeType, and answers
-//! `rasterizePath` with it, as it answers `rasterizeIcon` with `Icons.zig`,
-//! on which this is modelled. Its lists keep their capacity, as those of
-//! std/array_list.zig do, so a raster after the first allocates only in
-//! FreeType.
+//! The native rasterizer of the paths a view's code builds: fills or strokes
+//! a path in device pixels, its dashes cut, with FreeType into coverage for
+//! the `a8` atlas. The text stack holds it and answers `rasterizePath` with it.
 
 const Paths = @This();
 
@@ -58,8 +50,8 @@ pub fn rasterize(
 const testing = std.testing;
 const Point = zui.geometry.Point;
 
-/// The software renderer and this text stack, under the frame pipeline a
-/// real window runs, as `tests/reftest/main.zig` puts them together.
+/// The software renderer and this text stack under the frame pipeline a real
+/// window runs.
 const Backend = struct {
     pub const Renderer = zui.software.Renderer;
     pub const Text = @import("Text.zig");
@@ -110,8 +102,8 @@ const Drawing = struct {
         return 255 - pixel[1];
     }
 
-    /// Writes the picture to the file that `ZUI_PATH_PICTURES` names a
-    /// directory for, when it names one, as evidence for a person.
+    /// Writes the picture into the directory that `ZUI_PATH_PICTURES` names, when
+    /// it names one.
     fn save(drawing: *const Drawing, name: []const u8) !void {
         const directory = testing.environ.getPosix("ZUI_PATH_PICTURES") orelse return;
         var dir = try std.Io.Dir.cwd().createDirPathOpen(testing.io, directory, .{});
@@ -187,11 +179,9 @@ test "a stroke turns a corner in each join, and ends in each cap" {
     defer drawing.deinit();
     try drawing.save("joins-caps.png");
 
-    // Each corner's outside reaches to 48, 12. The pixel from 46, 13, near
-    // that tip, lies inside the miter alone, and the one from 44, 15 inside
-    // the round join too, whose farthest corner is 7.1 from the corner of
-    // the path, of the 8 it reaches. A bevel cuts both off along the line
-    // from 48, 20 to 40, 12.
+    // Each corner's outside reaches to 48, 12. The pixel from 46, 13 lies inside
+    // the miter alone, and the one from 44, 15 inside the round join too. A bevel
+    // cuts both off along the line from 48, 20 to 40, 12.
     try testing.expectEqual(255, drawing.ink(46, 13));
     try testing.expectEqual(0, drawing.ink(80 + 46, 13));
     try testing.expectEqual(255, drawing.ink(80 + 44, 15));

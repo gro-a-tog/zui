@@ -1,16 +1,8 @@
 //! The white space processing of css-text-3 §4.1.1, as css-text-4's
-//! `white-space-collapse` asks for it: the bytes a text shows once its
-//! collapsible spaces, tabs and segment breaks are processed, which it is
-//! shaped and broken as.
-//!
-//! Spaces, tabs and segment breaks are ASCII, so the processing reads and
-//! writes bytes, and every other byte is copied as it is. A segment break
-//! is a line feed, a carriage return, or the two together, which count as
-//! one.
-//!
-//! Modelled on `std.mem.collapseRepeatsLen` in std/mem.zig, one pass that
-//! writes each byte it keeps once, here into the caller's list, as
-//! `transform.append` writes a transformed text.
+//! `white-space-collapse` asks for it: the bytes a text shows, and is shaped
+//! and broken as, once its collapsible spaces, tabs and segment breaks are
+//! processed. A segment break is a line feed, a carriage return, or the two
+//! together, which count as one.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

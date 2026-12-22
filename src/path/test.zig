@@ -1,9 +1,6 @@
-//! Tests of paths through the whole frame on the testing backend: a body
-//! that declares paths, layout, paint, the cache of rasters, and the atlas.
-//! The testing stack covers every raster in full, so these read where the
-//! records go and how often a path is rasterized. What a raster covers is
-//! FreeType's, and `src/backend/freetype/Paths.zig` reads it pixel by
-//! pixel.
+//! Tests of paths through the whole frame on the testing backend. The testing
+//! stack covers every raster in full, so these read where the records go and
+//! how often a path is rasterized. `backend/freetype/Paths.zig` tests coverage.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -73,13 +70,11 @@ test "a path draws a glyph record for its fill and one for its stroke, the strok
     const records = try window.renderer.records(gpa);
     defer gpa.free(records);
     try testing.expectEqual(2, records.len);
-    // The fill covers the square, from the content box's corner.
     try testing.expectEqual(scene.Record.Kind.glyph, records[0].kind);
     try testing.expectEqual(red, records[0].color);
     try testing.expectEqual(Rect{ .x = 4, .y = 4, .w = 20, .h = 20 }, records[0].rect);
     try testing.expectEqual([2]u16{ 20, 20 }, records[0].a[2..4].*);
-    // The stroke reaches a unit past the square, and the content box cuts
-    // what reaches past its corner.
+    // The stroke reaches a unit past the square, and the content box cuts it.
     try testing.expectEqual(blue, records[1].color);
     try testing.expectEqual(Rect{ .x = 4, .y = 4, .w = 21, .h = 21 }, records[1].rect);
     try testing.expectEqual(2, window.text.stack.rasterize_path_calls);
@@ -126,7 +121,6 @@ test "a path drawn the same in every frame rasterizes once, and the fill rule an
         .{ .path = drawn, .look = .{ .stroke = .{ .color = red } } },
         .{ .path = drawn, .look = .{ .stroke = .{ .color = red, .join = .bevel } } },
         .{ .path = drawn, .look = .{ .stroke = .{ .color = red, .dashes = &.{ 2, 1 } } } },
-        // The same as the first, in another color.
         .{ .path = drawn, .look = .{ .fill = blue } },
     };
     var runs: u32 = 0;
@@ -154,7 +148,6 @@ test "a path that changes rasterizes again, gives back the room of the last, and
     const gpa = testing.allocator;
     var builders: [3]path.Builder = @splat(.empty);
     defer for (&builders) |*builder| builder.deinit(gpa);
-    // Three paths of one size: a square, and two triangles in it.
     _ = try square(gpa, &builders[0], 30);
     for (builders[1..], [_]f32{ 30, 0 }) |*builder, x| {
         try builder.moveTo(gpa, .{ .x = x });
@@ -170,8 +163,6 @@ test "a path that changes rasterizes again, gives back the room of the last, and
     const first = records[0].a;
     gpa.free(records);
 
-    // The next path goes beside the first, whose room comes back once the
-    // segment that drew it painted without it.
     shapes = &.{.{ .path = builders[1].path(), .look = .{ .fill = red } }};
     window.invalidate();
     try window.frame();
@@ -240,7 +231,6 @@ test "a view that stops drawing paths gives their room back at its next paint" {
     try window.frame();
     try testing.expectEqual(4, window.core.scene.paths.rasters.count());
 
-    // The first view draws no path now, and gives back its four rasters.
     first = &.{};
     version += 1;
     window.invalidate();
@@ -248,8 +238,6 @@ test "a view that stops drawing paths gives their room back at its next paint" {
     try testing.expectEqual(0, window.core.scene.paths.rasters.count());
     try testing.expectEqual(4, window.core.scene.paths.given_back);
 
-    // A fifth takes the room they gave back, and the atlas does not start
-    // over.
     second = big[4..5];
     version += 1;
     window.invalidate();
@@ -333,7 +321,6 @@ test "a path's box sizes itself from its view box, or from how far the path reac
         .{ .y = 22, .w = 60, .h = 20 },
         .{ .y = 42 },
     }, rects);
-    // An empty path draws nothing.
     const records = try window.renderer.records(gpa);
     defer gpa.free(records);
     try testing.expectEqual(3, records.len);

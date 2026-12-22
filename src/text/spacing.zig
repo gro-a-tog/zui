@@ -1,18 +1,8 @@
-//! The room CSS's spacing puts between the glyphs of a text, in device
-//! pixels: letter spacing after each typographic character unit, word
-//! spacing on each word separator (css-text-3 §8.2 and §8.1), and the stops
-//! a tab advances to (§4.2).
-//!
-//! The system shapes a segment as it would with no spacing, and `apply`
-//! then moves its glyphs apart before `wrap.place` measures them, so that a
-//! row breaks where the spaced text reaches the edge, and a caret and the
-//! glyphs' records read the spaced positions. A stack that declares
-//! `shapeWith` shapes a letter spaced text with its optional ligatures
-//! off, as css-text-3 asks. With any other, a ligature that stands for
-//! several units takes the letter spacing of each of them after it.
-//!
-//! Free functions over a slice of glyphs, as std/mem.zig keeps functions
-//! over slices, beside `wrap.place`, which reads the glyphs next.
+//! The room CSS's spacing puts between the glyphs of a text, in device pixels:
+//! letter and word spacing (css-text-3 §8.2, §8.1) and tab stops (§4.2).
+//! `apply` moves a shaped segment's glyphs apart before `wrap.place` measures
+//! them, so a row breaks where the spaced text reaches the edge. A stack with
+//! `shapeWith` shapes letter-spaced text without optional ligatures.
 
 const std = @import("std");
 const style = @import("../style.zig");
@@ -104,10 +94,9 @@ pub const Device = struct {
     }
 };
 
-/// A space of the font a segment is shaped in: how wide it is, which a
-/// word spacing's share and a tab size in spaces read, and its glyph, which
-/// a tab shows, since a font may draw a box for a tab, which it maps to no
-/// glyph, and a tab is white space.
+/// A space of the font a segment is shaped in: its width, which a word
+/// spacing's share and a tab size in spaces read, and its glyph, which a tab
+/// shows, since a font may draw a box for a tab.
 pub const Space = struct {
     advance: f32 = 0,
     glyph: u32 = 0,
@@ -121,13 +110,10 @@ pub fn needsSpace(content: []const u8, device: Device) bool {
     return device.word_share != 0;
 }
 
-/// Moves apart the glyphs of one segment, `content`, as the stack shaped
-/// them: clusters from 0, positions from the segment's start, in the order
-/// of the text. Each typographic character unit, a grapheme cluster, takes
-/// `device.letter` after its last glyph, each word separator its word
-/// spacing, and each tab the room to the next stop past it, counted from
-/// the segment's start, which a row starts at, and shows the glyph of
-/// `space`, a space of the segment's font.
+/// Moves apart the glyphs of one segment, `content`, as the stack shaped them,
+/// in text order with positions from the segment's start. Each grapheme
+/// cluster takes `device.letter` after its last glyph, each word separator its
+/// word spacing, and each tab the room to its next stop, with `space`'s glyph.
 pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, device: Device, space_of: Space) void {
     const space = space_of.advance;
     const interval = device.tabInterval(space);
@@ -257,7 +243,6 @@ test "a tab advances to the next stop, counted in spaces with their spacing, or 
     apply("ab\tc", &spaces, .{ .tab = 4 }, .{ .advance = 10, .glyph = ' ' });
     try testing.expectEqual(20, spaces[2].advance);
     try testing.expectEqual(40, spaces[3].x);
-    // The tab shows the space's glyph.
     try testing.expectEqual(' ', spaces[2].glyph);
     var pixels = testGlyphs("a\tb", 10);
     apply("a\tb", &pixels, .{ .tab = 15, .tab_spaces = false }, .{ .advance = 12 });

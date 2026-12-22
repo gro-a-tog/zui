@@ -1,23 +1,8 @@
-//! How a text wraps, as a sheet says it: where its spaces collapse and its
-//! lines break, where a word may break, how its last line aligns, and how
-//! text that does not fit ends. The properties are css-text-4's
-//! `white-space-collapse` (§4.1) and `text-wrap-mode` and `text-wrap-style`
-//! (§6.1, §6.2), css-text-3's `overflow-wrap` (§5.5), `word-break` (§5.2),
-//! `line-break` (§5.3), `hyphens` (§5.4), `text-align-last` (§7.2) and
-//! `text-justify` (§7.4), and css-overflow's `text-overflow` and
-//! `line-clamp`.
-//!
-//! A text holds them as one `Wrapping`, which rides in its
-//! `style.TextSpacing`, so that a text whose elements set none of them
-//! holds none and lays out as it does with no sheet. Every field at its
-//! default is how zui lays a text out where no sheet speaks, which is not
-//! always CSS's initial value: a text keeps its spaces and its line feeds,
-//! wraps as `style.Text.wrap` says, and breaks after a soft hyphen with no
-//! hyphen shown. `initial` holds CSS's initial values.
-//!
-//! Modelled on `std.json.ParseOptions` in std/json/static.zig: a struct of
-//! enums, each with its default, packed here into eight bytes so that the
-//! window's table of spacings keys it as one integer.
+//! How a text wraps, as a sheet says it: css-text-4's `white-space-collapse`
+//! and `text-wrap-*`, css-text-3's `overflow-wrap`, `word-break`,
+//! `line-break`, `hyphens`, `text-align-last` and `text-justify`, and
+//! css-overflow's `text-overflow` and `line-clamp`, in eight bytes. Each
+//! default is how zui lays out a text no sheet styles; `initial` holds CSS's.
 
 const std = @import("std");
 const line_break = @import("line_break.zig");
@@ -127,12 +112,9 @@ pub const Hyphens = enum(u2) {
     none,
     /// A break after a soft hyphen, which shows a hyphen there.
     manual,
-    /// As `manual`, and a word with no soft hyphen and no hyphen in it
-    /// breaks where the patterns of its language allow, with a hyphen
-    /// shown there too. The language is the `Hyphenation.language` beside
-    /// the wrapping. A text with none, as one whose `lang` the build holds
-    /// no patterns for, breaks as `manual`, which §5.4 lets a user agent
-    /// answer by.
+    /// As `manual`, and a word with no soft hyphen and no hyphen in it breaks
+    /// where the patterns of `Hyphenation.language` allow, with a hyphen shown.
+    /// A text with no patterns breaks as `manual`, which §5.4 allows.
     auto,
 
     /// Whether a line ending at a soft hyphen shows a hyphen.
@@ -233,12 +215,10 @@ pub const Wrapping = bitpack struct(u64) {
     /// together, as css-overflow-4 counts the lines of a block across the
     /// blocks inside it. Meaningless while `clamp` holds no number.
     clamp_owner: u16 = 0,
-    /// Whether `mode` comes from an important declaration of the element
-    /// that holds the text, which ranks it over a text's own
-    /// `style.Text.wrap`, as the cascade ranks an important declaration
-    /// over an element's own fields. A normal one, or one an element
-    /// further out made that the text inherits, ranks under them. The
-    /// cascade sets it, and does not hand it down.
+    /// Whether `mode` comes from an important declaration of the element that
+    /// holds the text, which ranks it over the text's own `style.Text.wrap`, as
+    /// the cascade ranks an important declaration over an element's own fields.
+    /// The cascade sets it, and does not hand it down.
     is_mode_important: bool = false,
 
     /// How zui lays a text out where no sheet speaks.

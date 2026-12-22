@@ -1,14 +1,8 @@
 //! The paths one tape declares, which `Ui.path` copies in and paint reads
-//! back, so that a path need not outlive the call that declares it.
-//!
-//! A tape holds them behind a pointer made with its first path, as it holds
-//! its transforms, so that a tape with none is no larger. A tape that
-//! empties itself for the next render leaves them, which costs a tape with
-//! none nothing, and the first path of the next render empties them, as
-//! `forgetStale` finds. The lists follow
-//! std/array_list.zig: the allocator on each call that grows one, and
-//! capacity kept by `clearRetainingCapacity`, so that a body that declares
-//! no more than the last time allocates nothing.
+//! back, so that a path need not outlive the call that declares it. A tape
+//! holds them behind a pointer made with its first path, so a tape with none
+//! is no larger. The first path of a render empties the last render's paths
+//! and keeps their capacity.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -178,7 +172,6 @@ test "the paths of an earlier render are forgotten at the next render's first pa
     defer declared.deinit(gpa);
     var decors = [_]Tape.Decor{ .init(0, .{}), .init(1, .{}) };
 
-    // A render declares two paths, drawn by the two decors.
     declared.forgetStale(&decors);
     decors[0].path = try declared.append(gpa, .empty, .{});
     declared.drawnBy(0);
@@ -188,11 +181,9 @@ test "the paths of an earlier render are forgotten at the next render's first pa
     declared.forgetStale(&decors);
     try std.testing.expectEqual(2, declared.entries.items.len);
 
-    // The next render's tape has its decors anew, which name no path.
     decors = .{ .init(0, .{}), .init(1, .{}) };
     declared.forgetStale(&decors);
     try std.testing.expectEqual(0, declared.entries.items.len);
-    // And so does a render with fewer decors than the last path's index.
     decors[0].path = try declared.append(gpa, .empty, .{});
     declared.drawnBy(1);
     declared.forgetStale(decors[0..1]);

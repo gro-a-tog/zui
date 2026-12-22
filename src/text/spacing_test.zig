@@ -1,9 +1,6 @@
-//! The spacing and the case of text in a frame, on the testing backend,
-//! whose text stack makes every glyph half as wide as the font size and a
-//! line as high as it, so each test works its numbers out by hand: letter
-//! and word spacing in the measure and the wrap, tab stops, a transform
-//! shaped in place of the text, a paragraph's indent, and a caret on the
-//! offsets of the text the body declared.
+//! The spacing and case of text in a frame, on the testing backend, whose
+//! glyphs are half as wide as the font size and lines as high: letter and word
+//! spacing, tab stops, transforms, indents, and carets on the declared text.
 
 const std = @import("std");
 const testing = std.testing;
@@ -222,10 +219,8 @@ test "a frame of a spaced text that did not change allocates nothing" {
     const cold = failing;
     try window.frame();
     try testing.expect(failing.allocations > cold.allocations);
-    // The second frame gives the lists of the last frame their capacity,
-    // as it does for a text with no spacing, so the measured frames start
-    // after it. Each runs the body again, which declares what it declared
-    // before, so the spaced line comes from the cache.
+    // The second frame gives the lists their capacity, so the measured frames
+    // start after it, and each takes the spaced line from the cache.
     window.invalidate();
     try window.frame();
     for (0..10) |_| {

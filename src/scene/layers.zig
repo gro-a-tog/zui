@@ -1,21 +1,8 @@
-//! The records of an element's background layers and of its mask: each
-//! layer sized, placed and tiled in its boxes as css-backgrounds-3
-//! §backgrounds says, a gradient as the spans between its stops, and a
-//! picture as image records cut to the box it paints in.
-//!
-//! A gradient of n stops is n - 1 ramp records over each tile, as
-//! `scene.Record.Ramp` says, with its stops placed by css-images-3
-//! §color-stop-fixup. The box a layer paints in clips it to its corners'
-//! curves, as css-backgrounds-3 §corner-clipping clips a background once
-//! and not each tile. A tile cut by that box keeps the box's corners where
-//! its own corners meet them and are round enough to hold the curve. A tile
-//! that reaches into a curve some other way is drawn in pieces, one for
-//! each corner it reaches, each cut by its corner as `scene.Record.Ramp.Cut`
-//! says. A picture's tiles are cut to that box's rectangle, and each of its
-//! records holds that box and its radii, as `scene.Record.cutBy` says.
-//!
-//! A namespace of functions over the records list of a segment, as
-//! `image/element.zig` is.
+//! The records of an element's background layers and its mask, each layer
+//! sized, placed and tiled in its boxes (css-backgrounds-3 §backgrounds). A
+//! gradient is n - 1 ramp records over each tile, with stops placed by
+//! css-images-3 §color-stop-fixup. The layer's box clips it to its corners'
+//! curves once, not each tile (§corner-clipping).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -91,13 +78,9 @@ pub const Boxes = struct {
         return result;
     }
 
-    /// The box that a layer whose `background-clip` is `which` is clipped
-    /// to. A layer clipped to the text paints in the border box, and the
-    /// glyphs cut it, as `scene.zig` draws them into its mask. No layer
-    /// clipped to the border's area comes here: `scene.zig` hands each
-    /// over as one clipped to the text, with boxes whose `border_clip` is
-    /// the whole border box, so that the paint of every other layer does
-    /// not ask about it.
+    /// The box a layer whose `background-clip` is `which` is clipped to. A layer
+    /// clipped to the text paints in the border box, and the glyphs cut it.
+    /// `scene.zig` hands a `border-area` layer over as one clipped to the text.
     pub fn clipOf(boxes: Boxes, which: style.paint.BoxEdge) Rect {
         return switch (which) {
             .border_box, .text => boxes.border_clip,
@@ -174,11 +157,9 @@ pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: Picture
     return drawn;
 }
 
-/// Asks `store` to tell the view with `key` when a picture that `effect`'s
-/// layers or mask names arrives, for each one that is loading, so that the
-/// view runs again and paints it, as `Ui.image` asks for its own picture.
-/// A picture a sheet names by `url()` starts to load here the first time,
-/// off the frame when `wake` is given.
+/// Asks `store` to tell the view with `key` when each loading picture that
+/// `effect`'s layers or mask names arrives. A picture a sheet names by `url()`
+/// starts to load here the first time, off the frame when `wake` is given.
 pub fn waitForPictures(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, effect: Tape.Effect, key: Tape.Key) Allocator.Error!void {
     for (effect.backgrounds) |layer| try waitFor(store, gpa, io, wake, layer.image, key);
     const images = effect.images orelse return;
@@ -404,14 +385,10 @@ pub const Piece = struct {
     cut: ?Record.Ramp.Cut = null,
 };
 
-/// The pieces that draw `shown`, a tile cut to `painted`, a box with
-/// `radii`, into `out`. A tile that reaches into no corner's curve, or
-/// only into the curves of corners it shares with the box and whose radii
-/// a renderer would draw as large on the tile, as `scene.isFitted` says,
-/// is one piece with those corners rounded and the rest square, as a quad
-/// draws its own. Any other is cut
-/// at the box's middle between each two corners it reaches, and each piece
-/// is cut by the corner it reaches, as `Record.Ramp.Cut` says.
+/// The pieces that draw `shown`, a tile cut to `painted`, a box with `radii`,
+/// into `out`. A tile that reaches no curve, or only the curves of corners it
+/// shares that a renderer would draw as large on it (`scene.isFitted`), is one
+/// piece. Any other is cut between each two corners it reaches.
 pub fn piecesOf(shown: Rect, painted: Rect, radii: geometry.Corners, out: *[4]Piece) []Piece {
     // A renderer scales the radii of the box's own quad where they overlap
     // along a side, and the layers follow the curves it draws.
@@ -547,24 +524,18 @@ pub fn place(stops: []const style.Stop, basis: f32, out: []f32) []f32 {
     return placed;
 }
 
-/// Appends the ramps of a gradient whose tile is `tile`, drawn in
-/// `pieces`, as `piecesOf` gives them, between the stops of `expansion`
-/// when the gradient has one, and between its own otherwise. Room for the
-/// ramps of one piece is there already. The gradient is drawn `own` large
-/// and stretched to the tile. A linear gradient stretched is the linear
-/// gradient of the stretched box whose direction the stretch turns, since
-/// css-images-3 §linear-gradients draws the line's ends through the
-/// corners of any box, and a radial one is the ellipse with its radii
-/// stretched. A conic one takes each point's angle in its own box, from
-/// the point's offset with the stretch taken back out.
+/// Appends the ramps of a gradient whose tile is `tile`, in `pieces`, between
+/// the stops of `expansion` or its own. The gradient is drawn `own` large and
+/// stretched to the tile: a linear one turns its direction with the stretch,
+/// since css-images-3 draws the line's ends through any box's corners, a radial
+/// one stretches its radii, and a conic one takes each angle in its own box.
 fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.paint.Image, tile: Rect, own: geometry.Size, pieces: []const Piece, expansion: ?*const Expanded) Allocator.Error!void {
     const stops = stopsOf(image);
     if (stops.len == 0) return;
     const count = if (expansion) |found| found.len else stops.len;
-    // `appendLayer` makes room for one piece of each tile. A tile split in
-    // pieces needs more, and this asks with the call `appendLayer` makes,
-    // since a new call of `ensureUnusedCapacity` took it out of line in
-    // `paintText` and cost the benchmark's `small text` 1.8%.
+    // `appendLayer` makes room for one piece of each tile. More pieces ask with
+    // the same call, since another `ensureUnusedCapacity` call cost the
+    // benchmark's `small text` 1.8%.
     if (pieces.len > 1) try records.ensureTotalCapacity(gpa, records.items.len + pieces.len * @max(count, 2));
     var positions: [max_stops]f32 = undefined;
     var shape: Record.Ramp.Shape = undefined;
@@ -713,15 +684,11 @@ fn lineLength(direction: geometry.Point, tile: Rect) f32 {
     return @max(@abs(tile.w * direction.x) + @abs(tile.h * direction.y), 1e-3);
 }
 
-/// The stops a gradient paints between when it mixes colors in another way
-/// than a ramp draws them, which is straight in sRGB with alpha multiplied
-/// in: in another color space (css-color-4 §12), or past a transition hint
-/// (css-images-4 §color-transition-hint). Between two of its stops it puts
-/// stops as close as a ramp's straight line needs to follow the curve the
-/// colors take within `tolerance` of a step of 255 in each channel, as
-/// WebKit and Blink turn a hint into nine stops, but as many as the curve
-/// asks for. The places are as `place` gives them, from 0 to 1 along the
-/// gradient.
+/// The stops a gradient paints between when it mixes colors other than as a
+/// ramp does, straight in premultiplied sRGB: in another color space
+/// (css-color-4 §12) or past a hint (css-images-4 §color-transition-hint). It
+/// puts as many stops between two as a straight line needs to follow the
+/// curve within `tolerance`, where WebKit and Blink turn a hint into nine.
 const Expanded = struct {
     colors: [max_expanded]geometry.Color,
     at: [max_expanded]f32,
@@ -960,12 +927,10 @@ fn radiiOf(gradient: style.Radial, c: geometry.Point, tile: Rect) [2]f32 {
 }
 
 /// Appends the image records of one tile of a picture, `rect`, cut to
-/// `shown`: one for each tile in the atlas of `level`, the level of the
-/// picture that the tile's size samples, as `Store.uploadFor` picks it.
-/// Each is cut by
-/// `painted`, the box the layer paints in, rounded by `radii`, as
-/// css-backgrounds-3 §corner-clipping clips a background, so that a corner
-/// rounder than the tile under it rounds the tiles it reaches.
+/// `shown`: one for each atlas tile of `level`, the level the tile's size
+/// samples. Each is cut by `painted`, rounded by `radii` (css-backgrounds-3
+/// §corner-clipping), so a corner rounder than the tile rounds the tiles it
+/// reaches.
 fn appendPicture(records: *std.ArrayList(Record), level: Store.Level, rect: Rect, shown: Rect, painted: Rect, radii: geometry.Corners) void {
     const is_round = radii.top_left > 0 or radii.top_right > 0 or radii.bottom_right > 0 or radii.bottom_left > 0;
     const columns, const rows = level.tileCounts();
@@ -987,8 +952,7 @@ fn appendPicture(records: *std.ArrayList(Record), level: Store.Level, rect: Rect
     }
 }
 
-/// What tile `index` of a picture covers along one axis, as the `span` of
-/// `image/element.zig` measures it.
+/// What tile `index` of a picture covers along one axis.
 const Cut = struct { start: f32, length: f32, first: u16, texels: u16 };
 
 fn cut(start: f32, length: f32, scale: f32, index: usize, extent: u32, low: f32, box: f32) ?Cut {
@@ -1028,7 +992,6 @@ const testing = std.testing;
 
 test place {
     var out: [8]f32 = undefined;
-    // With no positions, the stops spread evenly from 0 to 1.
     try testing.expectEqualSlices(f32, &.{ 0, 0.5, 1 }, place(&.{ .{ .color = .rgb(0) }, .{ .color = .rgb(0) }, .{ .color = .rgb(0) } }, 100, &out));
     // A position in pixels is a share of the basis, and one behind a stop
     // ahead of it moves up to it.
@@ -1116,7 +1079,6 @@ test "a gradient in oklch mixes its colors in Oklch, round the hue the shorter w
     try testing.expectApproxEqAbs(186, middle[0], 1);
     try testing.expectApproxEqAbs(0, middle[1], 1);
     try testing.expectApproxEqAbs(194, middle[2], 1);
-    // sRGB's middle is half of each.
     try testing.expectApproxEqAbs(127.5, rampColorAt(in_srgb.items, 0.5)[0], 0.01);
 
     // The longer way round goes through green.
@@ -1144,17 +1106,13 @@ test "a transition hint bends the mix so that the two colors are half and half a
 
 test tileSize {
     const area: geometry.Size = .{ .w = 200, .h = 100 };
-    // A gradient takes the area's size where the layer gives none.
     try testing.expectEqual(area, tileSize(.auto, null, area).?);
-    // A picture keeps its proportion: `contain` fits it inside, `cover`
-    // covers the area.
     try testing.expectEqual(geometry.Size{ .w = 100, .h = 100 }, tileSize(.contain, .{ .w = 50, .h = 50 }, area).?);
     try testing.expectEqual(geometry.Size{ .w = 200, .h = 200 }, tileSize(.cover, .{ .w = 50, .h = 50 }, area).?);
     try testing.expectEqual(geometry.Size{ .w = 40, .h = 20 }, tileSize(.{ .size = .{ .width = .{ .length = .pixels(40) } } }, .{ .w = 80, .h = 40 }, area).?);
 }
 
-/// A window's wake queue whose loop is an event that a test waits on, as
-/// `image/test.zig` has one.
+/// A window's wake queue whose loop is an event that a test waits on.
 const Inbox = struct {
     wake: @import("../input.zig").Wake = .init(notify),
     woken: std.Io.Event = .unset,
@@ -1201,7 +1159,6 @@ test "a picture in a background layer wakes its view when it arrives" {
     try window.frame();
     try testing.expectEqual(1, runs);
     try testing.expectEqual(0, imageRecords(&window.core.scene));
-    // The load ends off the frame, and the view runs again and paints it.
     try inbox.deliver(&window);
     try testing.expect(window.needsFrame());
     try window.frame();

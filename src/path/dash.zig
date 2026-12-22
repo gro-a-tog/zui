@@ -1,17 +1,8 @@
 //! Cuts a path into dashes, as SVG's `stroke-dasharray` and
-//! `stroke-dashoffset` say, for a backend whose stroker draws no dashes, as
-//! FreeType's does not.
-//!
-//! Curves become runs of lines first, within a tolerance. Each dash is an
-//! open contour, so the stroker gives it a cap at each end. On a closed
-//! contour, a dash that runs through the contour's start is one dash, which
-//! turns there with a join, as SVG 2 §stroke-dashing joins the last dash of
-//! a closed subpath to its first: the first dash is moved onto the end of
-//! the last, and a dash that runs all the way round is closed.
-//!
-//! It appends to a builder that the caller keeps, as `std.ArrayList.print`
-//! appends to its list, so that a builder kept between calls allocates
-//! nothing once it is large enough.
+//! `stroke-dashoffset` say, for a stroker that draws none, as FreeType's.
+//! Curves become runs of lines. Each dash is an open contour, capped at each
+//! end. On a closed contour, a dash through the start is one dash that turns
+//! there with a join (SVG 2 §stroke-dashing).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -23,14 +14,11 @@ const path = @import("../path.zig");
 /// lines, which is what a finer one looks like at any size worth drawing.
 pub const max_dashes = 1 << 16;
 
-/// Appends the dashes of `drawn` to `out`, each an open contour, and
-/// returns true. Each contour of `drawn` starts at `offset` into `pattern`,
-/// which repeats, and a pattern of odd length repeats once more before it
-/// starts over. Curves become lines that stray from them by at most
-/// `tolerance`, in the units of `drawn`.
-///
-/// Returns false and appends nothing when the dashes draw solid lines: a
-/// pattern that is empty, has a negative length, adds up to zero, or would
+/// Appends the dashes of `drawn` to `out`, each an open contour, and returns
+/// true. Each contour starts at `offset` into `pattern`, which repeats, an odd
+/// pattern twice over. Curves become lines within `tolerance`, in the units of
+/// `drawn`. Returns false and appends nothing when the dashes draw solid
+/// lines: the pattern is empty, has a negative length, sums to zero, or would
 /// cut more than `max_dashes` dashes.
 pub fn dash(
     gpa: Allocator,
@@ -101,9 +89,8 @@ const Step = union(enum) {
 };
 
 /// Hands `visitor`, a pointer to a type that declares
-/// `step(visitor, Step) !void`, the path as runs of lines that stray from its
-/// curves by at most `tolerance`, as std/sort.zig hands its context each
-/// comparison.
+/// `step(visitor, Step) !void`, the path as runs of lines within `tolerance`
+/// of its curves.
 fn walkLines(drawn: path.Path, tolerance: f32, visitor: anytype) Allocator.Error!void {
     var start: Point = .{};
     var at: Point = .{};
@@ -257,11 +244,9 @@ const Cutter = struct {
         try cutter.out.lineTo(cutter.gpa, to);
     }
 
-    /// Joins the dash being drawn, at the end of a closed contour, to the
-    /// contour's first dash, when that one starts at the contour's start:
-    /// the first dash's lines go onto the end of this one, and the first
-    /// dash comes out. A dash that is the first one goes all the way round,
-    /// and closes.
+    /// At the end of a closed contour, joins the dash being drawn to the
+    /// contour's first dash when that one starts at the contour's start. A dash
+    /// that is itself the first goes all the way round and closes.
     fn join(cutter: *Cutter) Allocator.Error!void {
         const verb = cutter.dash_verb orelse return;
         const first = cutter.first_verb orelse return;
@@ -334,7 +319,6 @@ test "a line cuts into dashes that start at the offset into the pattern" {
     const xs = [_]f32{ 0, 4, 6, 10, 12, 16, 18, 20 };
     for (xs, dashes.points) |x, point| try testing.expectApproxEqAbs(x, point.x, 1e-4);
 
-    // An offset of 5 starts a unit into the gap.
     out.clearRetainingCapacity();
     try testing.expect(try dash(gpa, source.path(), &.{ 4, 2 }, 5, 0.1, &out));
     const shifted = [_]f32{ 1, 5, 7, 11, 13, 17, 19, 20 };
@@ -370,9 +354,8 @@ test "a closed contour dashes along its closing line, and a curve as lines" {
     try source.lineTo(gpa, .{ .x = 10, .y = 10 });
     try source.close(gpa);
     try testing.expect(try dash(gpa, source.path(), &.{ 1, 1 }, 0, 0.1, &out));
-    // The perimeter is 34.1, so 18 dashes, the last along the closing line,
-    // which runs on through the start into the first, as one dash that
-    // ends where the first did.
+    // The perimeter is 34.1, so 18 dashes, the last running on through the start
+    // into the first.
     var dashes: usize = 0;
     for (out.path().verbs) |verb| dashes += @intFromBool(verb == .move);
     try testing.expectEqual(17, dashes);
@@ -410,8 +393,6 @@ test "the dashes of a closed contour meet at its start with a join, as one dash"
     var moves: usize = 0;
     for (dashes.verbs) |verb| moves += @intFromBool(verb == .move);
     try testing.expectEqual(4, moves);
-    // The last dash starts on the left side and turns the corner at 0, 0,
-    // which it holds as a point between its lines, onto the top.
     const last_move = std.mem.findScalarLast(path.Verb, dashes.verbs, .move).?;
     var point: usize = 0;
     for (dashes.verbs[0..last_move]) |verb| point += verb.pointCount();
@@ -420,7 +401,6 @@ test "the dashes of a closed contour meet at its start with a join, as one dash"
     try testing.expectEqual(Point{ .x = 2, .y = 0 }, dashes.points[point + 2]);
     try testing.expectEqual(point + 3, dashes.points.len);
 
-    // A dash longer than the contour goes round and closes.
     out.clearRetainingCapacity();
     try testing.expect(try dash(gpa, source.path(), &.{ 50, 10 }, 0, 0.1, &out));
     try testing.expectEqual(path.Verb.close, out.path().verbs[out.path().verbs.len - 1]);
@@ -438,7 +418,6 @@ test "a pattern that draws solid lines cuts nothing" {
     try testing.expect(!try dash(gpa, source.path(), &.{ 4, -1 }, 0, 0.1, &out));
     try testing.expect(!try dash(gpa, source.path(), &.{ 1, 1 }, 0, 0.1, &out));
     try testing.expectEqual(0, out.path().verbs.len);
-    // A dash of no length draws nothing, and its gap still counts.
     out.clearRetainingCapacity();
     source.clearRetainingCapacity();
     try addLine(gpa, &source, .{ .x = 0, .y = 0 }, .{ .x = 10, .y = 0 });

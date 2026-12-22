@@ -1,31 +1,8 @@
 //! The typographic pseudo-elements of css-pseudo-4 §2 in a paragraph's
-//! content, lines and records: the first line, whose look reaches each run
-//! on it that takes that look from the paragraph, and the first letter, a
-//! box of its own around the first typographic letter unit and the
-//! punctuation beside it, as `css/cascade/typographic.zig` computed them
-//! into `layout.inline.Firsts`.
-//!
-//! Building the content of such a paragraph splits a run at the end of a
-//! first line whose look moves glyphs and around the first letter, and
-//! gives each part the look of its pseudo-element (`Unit.pseudo`) and the
-//! metrics of its font. A first line whose look moves glyphs is laid out
-//! twice, as `text/element.zig` asks: once with every run in its look,
-//! which says where it ends, as WebKit lays a first line out in the first
-//! line's style, and once with only the runs before that end in the look,
-//! and the break there forced. A first letter that floats leaves the line
-//! as a float of its own, shaped apart. A first line whose look only
-//! colors builds the content once, and paint alone gives it its color.
-//!
-//! Paint takes the first line's color for the records of the first line
-//! of each run that takes its color from the paragraph, and the first
-//! letter's for the letter's, and paints the first line's background and
-//! the box of a first letter that floats.
-//!
-//! The scan of the first letter reads the text a grapheme cluster at a
-//! time, as `edit/grapheme.zig`'s iterator hands them out, modelled on
-//! std/unicode.zig's `Utf8Iterator`. The rest extends `text/element.zig`,
-//! whose functions call these out of line, so that a paragraph with
-//! neither pseudo-element pays one test.
+//! content, lines and records: the first line, whose look reaches each run on
+//! it that takes that look from the paragraph, and the first letter, a box of
+//! its own around the first typographic letter unit and its punctuation. The
+//! functions run out of line, so a paragraph with neither pays one test.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -97,13 +74,10 @@ fn isPunctuation(cluster: []const u8) bool {
     };
 }
 
-/// `run`, a run of the paragraph at element `paragraph` whose anchor is
-/// `anchor`, as it stands on the first line, whose look is `look`: each
-/// value of the look reaches the run where the run takes that value from
-/// the paragraph, since an inline box around it that sets its own stands
-/// between it and the first line (§2.3.3). A run tells where its color
-/// comes from, and for its font, its size and its line height it takes
-/// them from the paragraph when it holds the paragraph's.
+/// `run`, of the paragraph at element `paragraph` whose anchor is `anchor`,
+/// as it stands on the first line, whose look is `look`: each value of the
+/// look reaches the run where the run takes that value from the paragraph
+/// (§2.3.3).
 pub fn lineRun(look: inline_layout.FirstLook, anchor: Tape.Text, paragraph: u32, run: Tape.Text) Tape.Text {
     var made = run;
     if (look.size) |size| {
@@ -172,15 +146,11 @@ pub fn isTransforming(firsts: Firsts) bool {
     return false;
 }
 
-/// Appends to the text of `shaped` what the run at element `n` of the
-/// paragraph `declared` shows, in a paragraph whose first line or first
-/// letter changes the case, and ends the run's unit, the last, there. The
-/// text before byte `line_end` of the paragraph's text stands on the first
-/// line, and takes the case the first line gives the run, and the first
-/// letter of the paragraph's first run the case the letter gives it; the
-/// rest takes the run's own. Lines laid out to find where the first line
-/// ends lay out every run in the first line's case, so the text before
-/// that end is the same in both. Out of line, as `runOf` says.
+/// Appends to the text of `shaped` what the run at element `n` shows in a
+/// paragraph whose first line or first letter changes the case, and ends the
+/// run's unit there. Text before byte `line_end` takes the first line's case,
+/// the first letter the letter's, and the rest the run's. Out of line, as
+/// `runOf` says.
 pub noinline fn appendRun(gpa: Allocator, tape: *const Tape, declared: Tape.Paragraph, firsts: Firsts, n: u32, shaped: *inline_layout.Shaped, line_end: u32) Allocator.Error!void {
     const run = tape.texts.items[tape.nodes.items(.payload)[n]];
     const bytes = tape.textBytes(run);
@@ -220,13 +190,11 @@ fn isColorHanded(run: Tape.Text, paragraph: u32) bool {
     return run.color_source <= paragraph;
 }
 
-/// The run that unit `unit` of the paragraph `declared` of `tape` shapes
-/// and paints as: its element's run in the look of its pseudo-element. A
-/// first letter stands on the first line, inside the inline boxes around
-/// its run, so its look goes over the run as the first line gives it.
-/// Out of line, as are the other functions `buildParagraph` calls for a
-/// paragraph with a first line or a first letter, so that it builds every
-/// other paragraph as it did.
+/// The run that unit `unit` of the paragraph `declared` shapes and paints as:
+/// its element's run in the look of its pseudo-element. A first letter stands
+/// on the first line, so its look goes over the first line's. Out of line, as
+/// is everything `buildParagraph` calls for a paragraph with a first line or
+/// letter, so that it builds every other paragraph as it did.
 pub noinline fn runOf(tape: *const Tape, declared: Tape.Paragraph, firsts: Firsts, unit: Unit) Tape.Text {
     const run = tape.texts.items[tape.nodes.items(.payload)[declared.node + unit.element]];
     if (unit.pseudo == .none) return run;
@@ -235,14 +203,12 @@ pub noinline fn runOf(tape: *const Tape, declared: Tape.Paragraph, firsts: First
     return firsts.letter.?.look.apply(on_line);
 }
 
-/// Splits the units of paragraph `p`, which `buildParagraph` made from its
-/// elements and has yet to shape, for what `firsts` gives the paragraph's
-/// first line and first letter: a run around the first letter, and a run
-/// across the end of a first line whose look moves glyphs, where
-/// `Typographic.line_end` says it ends. Each part takes the look of its
-/// pseudo-element and the metrics of its font, which shaping and the
-/// height of a line read, and a first letter that floats becomes a float of
-/// its own, shaped here. Out of line, as `runOf` says.
+/// Splits the units of paragraph `p`, not yet shaped, for its first line and
+/// first letter: a run around the first letter, and a run across the end of a
+/// first line whose look moves glyphs, at `Typographic.line_end`. Each part
+/// takes its pseudo-element's look and font metrics, and a floating first
+/// letter becomes a float of its own, shaped here. Out of line, as `runOf`
+/// says.
 pub noinline fn splitUnits(
     system: anytype,
     gpa: Allocator,
@@ -314,14 +280,11 @@ fn hasFrame(letter: inline_layout.FirstLetter) bool {
     return frame.left != 0 or frame.right != 0 or frame.top != 0 or frame.bottom != 0;
 }
 
-/// Gives the first letter of paragraph `p`, which does not float, an
-/// inline box of its own around its unit, as css-pseudo-4 §2.2 makes
-/// `::first-letter` an inline box: its border and padding grow its
-/// fragment from its font's content area, its start and end edges and its
+/// Gives the first letter of paragraph `p`, which does not float, an inline
+/// box of its own around its unit, as css-pseudo-4 §2.2 asks: its border and
+/// padding grow its fragment from its font's content area, its edges and
 /// margins take room on the line, and `paintRun` paints its background and
-/// border under its glyphs. The box is the run's element's, inside the box
-/// around the run, and its edges stand in `edges` where its unit starts and
-/// ends, inside the edges of the boxes around it.
+/// border under its glyphs.
 fn boxLetter(
     system: anytype,
     gpa: Allocator,
@@ -474,16 +437,12 @@ pub fn lineEnd(kept: *const inline_layout.Kept, firsts: Firsts) u32 {
     return if (line.look.isSized()) kept.typographic.line_end else Typographic.whole;
 }
 
-/// Whether paragraph `p`, whose lines were just laid out at `limit`, is to
-/// be built and laid out again for where its first line ends, and steps
-/// `Typographic.line_state` toward it. WebKit lays a first line out in the
-/// first line's style (css-pseudo-4 §2.3.2), so a look that moves glyphs
-/// moves its break. Lines laid out with every run in that look give the
-/// byte where the first line ends; the content is then split there and its
-/// break forced, and the lines laid out from that are the paragraph's. The
-/// end stands while the content and the limit do, so a steady frame lays
-/// nothing out again. Out of line, and asked only in a tape whose sheet
-/// styles a first line or a first letter.
+/// Whether paragraph `p`, whose lines were just laid out at `limit`, is to be
+/// built and laid out again for where its first line ends, and steps
+/// `Typographic.line_state` toward it. WebKit lays a first line out in its
+/// own style (css-pseudo-4 §2.3.2), so a look that moves glyphs moves its
+/// break. The end stands while the content and the limit do, so a steady
+/// frame lays nothing out again. Out of line, as `runOf` says.
 pub noinline fn isLineEndMoved(paragraphs: *inline_layout.Scratch, p: u32, limit: f32) bool {
     const firsts = paragraphs.firstsOf(paragraphs.declared.items[p].node) orelse return false;
     const line = firsts.line orelse return false;

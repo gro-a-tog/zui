@@ -1,6 +1,5 @@
-//! HarfBuzz behind typed handles: a font file in memory, a font made from
-//! it, and a buffer that shapes text. Only this directory names the
-//! translated C, as std/dynamic_library.zig keeps `dlopen` behind `DlDynLib`.
+//! HarfBuzz behind typed handles: a font file in memory, a font made from it,
+//! and a buffer that shapes text.
 
 const std = @import("std");
 const c = @import("text_c");
@@ -197,11 +196,9 @@ pub const Feature = extern struct {
     }
 };
 
-/// A language as HarfBuzz holds one, which chooses the OpenType language
-/// system a font's features are looked up in, as `locl` reads it to pick
-/// the forms a language writes its characters in. HarfBuzz interns each
-/// language once for the life of the process, so two of one tag are one
-/// pointer and making one again allocates nothing.
+/// A language as HarfBuzz holds one, which picks the OpenType language system
+/// a font's features are looked up in, as `locl` needs. HarfBuzz interns each
+/// language for the life of the process, so making one again allocates nothing.
 pub const Language = struct {
     handle: c.hb_language_t,
 

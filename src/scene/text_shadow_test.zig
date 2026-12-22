@@ -1,10 +1,6 @@
-//! Tests of the shadows of css-text-decor-3 §4 that a sheet gives the
-//! texts: where paint puts them, how they inherit, and how a look, a
-//! state's rule and a transition change them without a body.
-//!
-//! Modelled on `text_decoration_test.zig`, which drives a view through
-//! `testing.Harness`, hovers it, moves the clock and reads the records it
-//! paints.
+//! Tests of the shadows of css-text-decor-3 §4 that a sheet gives the texts:
+//! where paint puts them, how they inherit, and how a look, a state's rule and
+//! a transition change them without a body.
 
 const std = @import("std");
 const testing = std.testing;

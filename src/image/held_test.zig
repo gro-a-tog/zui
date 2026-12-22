@@ -1,7 +1,6 @@
-//! Tests of a keyed picture that a body names with no bytes, as a program
-//! does once it let go of the bytes of a picture that the window may still
-//! hold: the window shows the picture it holds under the key, and says
-//! `.missing`, and keeps nothing of the key, when it holds none.
+//! Tests of a keyed picture that a body names with no bytes: the window shows
+//! the picture it holds under the key, or says `.missing` and keeps nothing
+//! of the key when it holds none.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -124,7 +123,6 @@ test "a key the window holds nothing for, named with no bytes, is missing, and t
     try testing.expectEqual(0, window.core.scene.images.pictures.items.len);
     try testing.expectEqual(0, countImageRecords(&window));
 
-    // Its bytes, handed over next, decode as a first call's do.
     shelf.has_bytes = true;
     window.invalidate();
     try window.frame();
@@ -172,8 +170,6 @@ test "a key named with no bytes counts as named, so the budget lets go of one na
     try window.frame();
     try testing.expectEqual(image.Shown.shown, shelf.rendered[0]);
 
-    // A fourth takes the window over, and the second goes, since the first
-    // was named since.
     shelf.keys = &.{4};
     shelf.has_bytes = true;
     window.invalidate();

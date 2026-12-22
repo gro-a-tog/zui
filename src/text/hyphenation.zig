@@ -1,19 +1,7 @@
-//! The patterns that `hyphens: auto` breaks a word by, and what a text
-//! holds of css-text-4's hyphenation: the language whose patterns break
-//! its words, `hyphenate-limit-chars` (§6.3.2) and `hyphenate-character`
-//! (§6.3.1).
-//!
-//! The patterns are those of the library hyphenz, for the languages the
-//! build names with `-Dhyphenation` (`build/hyphenation.zig`). This is the
-//! one file that imports it. A build that names no language has none of
-//! the library: `Language.of` then finds no patterns for any tag, and
-//! `hyphens: auto` breaks as `manual` does, which css-text-3 §5.4 lets a
-//! user agent answer for a language it holds no resource for.
-//!
-//! Modelled on std/Thread.zig, which chooses its implementation where it
-//! is compiled and gives every target one interface, and for `Language` on
-//! `std.zig.Ast.Node.OptionalIndex` in std/zig/Ast.zig, an index with one
-//! value that stands for none.
+//! The patterns that `hyphens: auto` breaks a word by, from the library hyphenz
+//! for the languages `-Dhyphenation` names, and what a text holds of css-text-4
+//! hyphenation (§6.3.1, §6.3.2). A build with no language finds no patterns,
+//! and `hyphens: auto` breaks as `manual` does, which css-text-3 §5.4 allows.
 
 const std = @import("std");
 const assert = std.lang.assert;
@@ -73,11 +61,9 @@ pub const Limits = extern struct {
 };
 
 /// css-text-4's `hyphenate-character`: the string a line shows at its end
-/// where a word breaks, or `auto` for the hyphen of the text's font.
-///
-/// Holds a few bytes in place, as `std.Io.net.Interface.Name` in
-/// std/Io/net.zig holds its bytes, so that a spacing keeps it with no
-/// allocation and the table of spacings keys it by its bytes.
+/// where a word breaks, or `auto` for the hyphen of the text's font. Holds its
+/// bytes in place, so that a spacing keeps it with no allocation and the table
+/// of spacings keys it by its bytes.
 pub const Character = extern struct {
     /// `auto_len` for `auto`.
     len: u8 = auto_len,
@@ -184,7 +170,6 @@ test breaks {
     if (american == .none) return error.SkipZigTest;
     var found: [8]usize = undefined;
     try testing.expectEqualSlices(usize, &.{ 2, 6 }, collect(american, "hyphenation", .auto, &found));
-    // The punctuation around a word is no letter of it.
     try testing.expectEqualSlices(usize, &.{ 3, 7 }, collect(american, "(hyphenation),", .auto, &found));
     // A word shorter than the first limit breaks nowhere, and the other
     // two keep a break that far from the word's ends.

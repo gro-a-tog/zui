@@ -1,10 +1,7 @@
 //! Tests of the records an element's shadows paint, as css-backgrounds-3
 //! §shadow-layers orders them: outer shadows under the background, inset
-//! shadows over it and under the border, and the first shadow of the list
-//! on top of the others of its kind.
-//!
-//! Modelled on the tests at the end of `../scene.zig`, which drive a view
-//! through `testing.Window` and read the records it paints.
+//! shadows over it and under the border, and the first shadow of the list on
+//! top of the others of its kind.
 
 const std = @import("std");
 const testing = std.testing;
@@ -173,7 +170,6 @@ test "an inset shadow alone paints over its background, and a look recolors it" 
         .quad(.{ .rect = box, .background = gray }),
         .insetShadow(.{ .rect = box, .offset = .{ .y = 1 }, .blur = 2, .color = dark }),
     }, rest);
-    // It draws inside its box, and nothing past it.
     try testing.expectEqual(box, scene.drawnRect(rest[1]));
 
     try window.dispatch(.{ .pointer_move = .{ .x = 20, .y = 20 } });
