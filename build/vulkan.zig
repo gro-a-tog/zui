@@ -32,6 +32,8 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         .imports = &imports,
     });
     tests_module.addImport("build_options", options.createModule());
+    // The tests of a window open one with the Wayland platform.
+    tests_module.addImport("wayland", @import("wayland.zig").module(b, zui));
     addShaders(b, tests_module);
 
     const tests = b.addTest(.{ .name = "vulkan", .root_module = tests_module });
@@ -40,6 +42,13 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     run_tests.setCwd(b.path("."));
     const gpu_step = b.step("test-vulkan", "Run the Vulkan renderer's tests, which need a GPU");
     gpu_step.dependOn(&run_tests.step);
+
+    // The same tests, only those whose name says the GPU has no room.
+    const room_tests = b.addTest(.{ .name = "vulkan-room", .root_module = tests_module, .filters = &.{"room"} });
+    const run_room_tests = @import("tests.zig").run(b, room_tests);
+    run_room_tests.setCwd(b.path("."));
+    const room_step = b.step("test-gpu-room", "Run the Vulkan renderer's tests of a GPU with no room, which need a GPU");
+    room_step.dependOn(&run_room_tests.step);
 
     // The tests of many renderers on one context run in a process of their
     // own. The driver stays loaded while any instance lives, and the other
