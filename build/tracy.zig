@@ -1,15 +1,9 @@
 //! The build steps of profiling: `-Dtracy`, which links Tracy's client into
-//! zui, `-Dtrace-marks`, which makes `zui.trace`'s marks print for the
-//! probes, Tracy's tools that record and read a capture without the
-//! viewer, and the tests of the Vulkan renderer's RenderDoc hook.
-//!
-//! Tracy comes from upstream at v0.13.1, the release the owner's engine
-//! takes, so that one viewer serves both: the forge has no fork of it. It is
-//! a lazy dependency that only `-Dtracy` fetches, and a project that fetches
-//! zui fetches no Tracy unless it asks. The client goes in as the engine's
-//! `build/modules.zig` puts it in: `public/tracy/TracyC.h` translated with
-//! translate-c's `Translator`, and `public/TracyClient.cpp` compiled into the
-//! module.
+//! zui, `-Dtrace-marks`, which makes `zui.trace`'s marks print, Tracy's
+//! tools that record and read a capture without the viewer, and the tests
+//! of the Vulkan renderer's RenderDoc hook. Tracy is upstream v0.13.1, a
+//! lazy dependency that only `-Dtracy` fetches: `public/tracy/TracyC.h` is
+//! translated and `public/TracyClient.cpp` compiled into the module.
 
 const std = @import("std");
 const Translator = @import("translate_c").Translator;
@@ -30,10 +24,9 @@ pub fn import(b: *std.Build, zui: *std.Build.Module) void {
     const client = b.package.modules.get("tracy_c") orelse return;
     const tracy = b.dependencyLazy("tracy", .{}) catch return;
     zui.addImport("tracy_c", client);
-    // Unlike the engine's, the client samples no hardware counters. Tracy
-    // takes the CPU's counters of instructions, cycles, caches and branches
-    // for the whole process from its start, and the benchmark counts
-    // instructions with the same counters, which then read short.
+    // The client samples no hardware counters. Tracy takes the CPU's counters
+    // of instructions, cycles, caches and branches for the whole process from
+    // its start, and the benchmark's counts of instructions would read short.
     zui.addCSourceFile(.{
         .file = tracy.path("public/TracyClient.cpp"),
         .flags = &.{ "-DTRACY_ENABLE", "-DTRACY_NO_SAMPLE_RETIREMENT", "-DTRACY_NO_SAMPLE_CACHE", "-DTRACY_NO_SAMPLE_BRANCH" },
@@ -44,9 +37,8 @@ pub fn import(b: *std.Build, zui: *std.Build.Module) void {
 }
 
 /// Returns the module of the two options, which every copy of the core
-/// shares, as `native.zig` returns one native backend for every call. The
-/// first call declares the options, and with `-Dtracy` also makes Tracy's
-/// translated header, under the name `tracy_c`.
+/// shares. The first call declares the options, and with `-Dtracy` also
+/// makes Tracy's translated header, under the name `tracy_c`.
 fn optionsModule(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
     if (b.package.modules.get("trace_options")) |made| return made;
     const tracy = b.option(bool, "tracy", "Link Tracy's profiler client into zui, for the viewer of Tracy 0.13.1 (see src/trace.zig)") orelse false;
@@ -64,7 +56,7 @@ fn optionsModule(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
         .c_source_file = dependency.path("public/tracy/TracyC.h"),
         .target = zui.resolved_target orelse b.graph.host,
         .optimize = zui.optimize orelse .debug,
-        // Fields start from zero, as Zig's own translation had them.
+        // Fields start from zero, so that a struct can be made with `.{}`.
         .default_init = true,
     });
     translated.defineCMacro("TRACY_ENABLE", null);
@@ -139,7 +131,7 @@ fn addRenderDocTests(b: *std.Build, zui: *std.Build.Module) void {
         .c_source_file = b.graph.cwdRelativePath("/usr/include/renderdoc_app.h"),
         .target = target,
         .optimize = optimize,
-        // Fields start from zero, as Zig's own translation had them.
+        // Fields start from zero, so that a struct can be made with `.{}`.
         .default_init = true,
     });
     const tests = b.addTest(.{ .name = "renderdoc", .root_module = b.createModule(.{

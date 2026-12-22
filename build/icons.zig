@@ -1,19 +1,8 @@
-//! The build steps of zui's icons: SVG turned into TinyVG at build time.
-//!
-//! The build converts every SVG file of `assets/icons/` with the forge's
-//! svg2tvg into a module whose declarations are `zui.icon.Icon` values, one
-//! for each file, named after it. The core reaches it as `zui.icon.set`.
-//! The step `icons` does the same for any directory and installs the Zig
-//! file it makes. `Icons`, which zui's `build.zig` hands a package that
-//! depends on zui, does it for a directory of that package's own.
-//!
-//! A converter warning fails the build. svg2tvg logs an element it does not
-//! know, such as `clipPath`, and goes on without it, so an icon would ship
-//! looking unlike its SVG.
-//!
-//! This file is also the converter: the build compiles it as a program for
-//! the machine that builds, and `main` runs only there. The build runner
-//! never reaches `main`, so it never meets the `svg2tvg` import.
+//! The build steps of zui's icons: every SVG file of `assets/icons/`,
+//! converted with the forge's svg2tvg into a module of `zui.icon.Icon` values
+//! named after the files, which the core reaches as `zui.icon.set`. A
+//! converter warning fails the build. This file is also the converter; only
+//! the program built from it reaches `main` and its `svg2tvg` import.
 
 const std = @import("std");
 
@@ -80,12 +69,9 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
 }
 
 /// Gives `zui`, a copy of the core module, what `zui.icon` imports: the
-/// forge's `svg2tvg`, which reads an icon's TinyVG, and `icon_set`, zui's
-/// own icons. Each copy gets an `icon_set` that imports that copy, so that
-/// its icons are of the copy's own `Icon` type. Its svg2tvg comes from a
-/// namespace below the copy's, beside the converter's, since a namespace
-/// sees the packages of those above it and the two differ in target and
-/// mode.
+/// forge's `svg2tvg`, and `icon_set`, zui's own icons of that copy's `Icon`
+/// type. Its svg2tvg comes from a namespace below the copy's, since it
+/// differs from the converter's in target and mode.
 pub fn import(b: *std.Build, zui: *std.Build.Module) void {
     const svg2tvg = b.createNamespace().dependency("svg2tvg", .{ .target = zui.resolved_target.?, .optimize = zui.optimize.? });
     zui.addImport("svg2tvg", svg2tvg.module("svg2tvg"));
@@ -157,15 +143,11 @@ fn lessThan(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
 }
 
-/// The converter, built for the machine that builds and in one mode,
-/// whatever zui is built for, with its svg2tvg from a namespace of its own
-/// as `import` takes each copy's. Zig's own code generator builds it, as it
-/// builds every program of the safe mode.
-///
-/// The package makes it once and installs it, so that `Icons.init` in a
-/// dependent's build finds it with `std.Build.Dependency.artifact`, which
-/// looks among what the package installs. A later call looks there the
-/// same way and returns the one it finds.
+/// The converter, built by Zig's own code generator for the machine that
+/// builds and in one mode, with its svg2tvg from a namespace of its own. The
+/// package installs it once, so that `Icons.init` in a dependent's build
+/// finds it with `std.Build.Dependency.artifact`, and a later call returns
+/// that one.
 fn converterExe(b: *std.Build) *std.Build.Step.Compile {
     for (b.package.install_tls.step.dependencies.items) |step| {
         const install = step.cast(std.Build.Step.InstallArtifact) orelse continue;

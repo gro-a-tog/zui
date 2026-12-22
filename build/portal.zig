@@ -2,8 +2,7 @@
 //! the XDG desktop portal, `org.freedesktop.Application` and the Secret
 //! Service over zui's D-Bus client, its tests, the fake portal and secret
 //! service that a proof serves on a private bus, and the demo window that
-//! follows the portal. `build/native.zig` calls `add` and imports `module` into the
-//! native backend.
+//! follows the portal.
 
 const std = @import("std");
 const tests = @import("tests.zig");

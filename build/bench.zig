@@ -107,19 +107,14 @@ fn addWindows(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step)
 
 /// The step that fails when a scene of the benchmark costs more
 /// instructions per frame than its baseline allows, and with `-Dupdate`
-/// writes the counts there instead. The baseline is `bench/baseline.zon`,
-/// and `bench/baseline-video.zon` in a build with `-Dvideo`: FFmpeg needs
-/// libc, and in a program that links libc std takes libc's ways for what
-/// it otherwise does itself, which counts more instructions in most scenes
-/// though none shows a video (`.audit/probes/video/README.md`). `-Dgains` writes each
-/// scene's lower count, the baseline's or the run's, so that recording a
-/// gain writes in no cost that crept in under the tolerance beside it. The program measures every
-/// scene each time, so its run never comes from the cache, and it holds
-/// the build's lock while it runs.
+/// writes the counts there instead. With `-Dvideo` the baseline is
+/// `bench/baseline-video.zon`, since std in a program that links libc for
+/// FFmpeg takes libc's ways and counts more in most scenes. `-Dgains` writes
+/// each scene's lower count, so that a gain writes in no cost that crept in
+/// under the tolerance. The run is never cached and holds the build's lock.
 ///
-/// A project that fetches zui runs this function too, and its copy of zui
-/// holds nothing under `bench/`. So the baseline is a file argument, which
-/// only the program reads, when the step runs.
+/// The baseline is a file argument, read only when the step runs, since a
+/// project that fetches zui runs this function too and has no `bench/`.
 fn addCheck(b: *std.Build, exe: *std.Build.Step.Compile) void {
     // `build/video.zig` puts the bindings of FFmpeg among the package's
     // modules only with `-Dvideo`.
@@ -144,10 +139,8 @@ fn addCheck(b: *std.Build, exe: *std.Build.Step.Compile) void {
     }
 }
 
-/// The program that draws a frame of text on the CPU and saves it as a PNG.
-/// It is the text lane's, and lives here because this is that lane's file
-/// under build/. It shows on the testing backend what the `text` variant of
-/// the benchmark draws.
+/// The program that draws a frame of text on the CPU and saves it as a PNG:
+/// what the `text` variant of the benchmark draws, on the testing backend.
 fn addTextExample(b: *std.Build, zui: *std.Build.Module) void {
     const example = b.addExecutable(.{
         .name = "text-example",

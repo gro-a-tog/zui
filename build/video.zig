@@ -1,27 +1,11 @@
 //! The build steps of video: `-Dvideo`, which gives zui the Zig bindings of
-//! FFmpeg that `zui.video` decodes with and the output through PipeWire
-//! that plays a file's sound, the shaders that draw a picture on the
-//! Vulkan renderer, and the tests that decode the sample files.
-//!
-//! The bindings are a lazy dependency that only `-Dvideo` fetches, as
-//! `tracy.zig` fetches Tracy only with `-Dtracy`, so a project that fetches
-//! zui and plays no video fetches, builds and links nothing of FFmpeg. A
-//! project that plays one passes `.video = true` where it names zui in
-//! `b.dependency`.
-//!
-//! The output is `src/backend/pipewire/`, which links the system's
-//! libpipewire-0.3 as `wayland.zig` links `wayland-client`, and whose
-//! headers the package translate-c translates, as `vulkan.zig` has Vulkan's
-//! translated. Only `-Dvideo` on Linux gives it to the core, so a program
-//! that plays no video links nothing of PipeWire. `-Dvideo-sound=false`
-//! leaves it out of a program that plays video, which then plays in
-//! silence and runs on a machine without the library.
-//!
-//! FFmpeg and its bindings are built in the fast mode whatever mode zui is
-//! built in. A decoder is the inner loop of a player, and FFmpeg built for
-//! debugging decodes several times slower than the pictures of a file come
-//! due, so a debug build of a program would show a video that stutters and
-//! say nothing about the program.
+//! FFmpeg that `zui.video` decodes with and the PipeWire output that plays a
+//! file's sound, the shaders that draw a picture, and the tests that decode
+//! the sample files. The bindings are a lazy dependency that only `-Dvideo`
+//! fetches; a project passes `.video = true` where it names zui in
+//! `b.dependency`. `-Dvideo-sound=false` leaves PipeWire out, so video plays
+//! in silence on a machine without it. FFmpeg builds in the fast mode in any
+//! build, since a debug FFmpeg decodes slower than a file's pictures come due.
 
 const std = @import("std");
 const Translator = @import("translate_c").Translator;
@@ -62,7 +46,7 @@ fn pipewire(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
         .c_source_file = b.path("src/backend/pipewire/ffi/pipewire.h"),
         .target = target,
         .optimize = optimize,
-        // Fields start from zero, as Zig's own translation had them.
+        // Fields start from zero, so that a struct can be made with `.{}`.
         .default_init = true,
         .link_system_libs = &.{.{ .name = "libpipewire-0.3" }},
     });
@@ -88,11 +72,10 @@ pub fn addShaders(b: *std.Build, renderer: *std.Build.Module) void {
     }
 }
 
-/// Returns the module of the option, which every copy of the core shares,
-/// as `tracy.zig` returns its options for every call. The first call
-/// declares the option, and with `-Dvideo` also takes the bindings of
-/// FFmpeg, which a project that depends on zui then finds under the name
-/// `ffmpeg`, as it finds the renderer under `vulkan`.
+/// Returns the module of the option, which every copy of the core shares.
+/// The first call declares the option, and with `-Dvideo` also takes the
+/// bindings of FFmpeg, which a project that depends on zui then finds under
+/// the name `ffmpeg`.
 fn optionsModule(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
     if (b.package.modules.get("video_options")) |made| return made;
     const video = b.option(bool, "video", "Play video files with zui.video, which fetches and links FFmpeg and links PipeWire (see src/video.zig)") orelse false;

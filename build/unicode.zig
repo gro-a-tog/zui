@@ -1,33 +1,17 @@
-//! The build steps of the Unicode data that text needs.
-//!
-//! The data comes from uucode, which parses the Unicode Character Database
-//! while zui is built and makes the table that `build_config` asks for. The
-//! core reads it through its `uucode` import.
+//! The build steps of the Unicode data that text needs, from uucode, which
+//! parses the Unicode Character Database while zui is built. The core reads
+//! it through its `uucode` import.
 
 const std = @import("std");
 
 /// The file that tells uucode what to build, in the form its own build
 /// script writes for a list of fields. `src/edit/grapheme.zig` reads the
-/// first three fields of table "0", and `src/edit/word.zig` reads the last.
-/// `src/text/bidi.zig` reads table "1".
-///
-/// uucode would give the four fields of table "0" a table of two stages,
-/// which keeps four bytes for each code point of every distinct block and
-/// made a small release program 156 KB larger than zui's own table had.
-/// With a third stage each distinct row is kept once. That costs 18 KB over
-/// the old table, and the walks over a megabyte of text took about the same
-/// time.
-///
-/// The bidirectional properties have a table of their own, so that a row of
-/// table "0" stays as small as it was, and a text that is all left to right
-/// never reads table "1" past its first byte at or over 0x80.
-///
-/// `src/text/transform.zig` reads table "2", the case mappings that
-/// `text-transform` needs, which only a text with a transform reads.
-///
-/// `src/text.zig` reads table "3", whether a character has an emoji
-/// variation sequence and shows as emoji by default, which only a text
-/// with `font-variant-emoji` reads.
+/// first three fields of table "0" and `src/edit/word.zig` the last,
+/// `src/text/bidi.zig` table "1", `src/text/transform.zig` table "2", and
+/// `src/text.zig` table "3". Table "0" has three stages, since two keep four
+/// bytes for each code point of every distinct block, which made a small
+/// release program about 156 KB larger. Each other table serves one feature,
+/// so a text that uses none of them leaves those tables alone.
 const build_config =
     \\const config = @import("config.zig");
     \\
