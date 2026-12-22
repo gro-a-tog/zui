@@ -2111,9 +2111,10 @@ pub fn scrollToWith(ui: *Ui, node: Node, offset: geometry.Point, options: Scroll
     }
 }
 
-/// Scrolls `list` the least distance that shows row `row` whole, or to its
-/// top before a frame has measured the list. A sheet's `scroll-behavior:
-/// smooth` makes it glide, as `scrollToRowWith` says.
+/// Scrolls `list` the least distance that shows row `row` whole, with the
+/// padding before the first row or after the last, or to its top before a
+/// frame has measured the list. A sheet's `scroll-behavior: smooth` makes it
+/// glide, as `scrollToRowWith` says.
 pub fn scrollToRow(ui: *Ui, list: List, row: usize) void {
     ui.scrollToRowWith(list, row, .{});
 }

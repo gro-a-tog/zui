@@ -739,7 +739,11 @@ fn settle(core: *Core, index: u32, at: u32) void {
             .below => -std.math.inf(f32),
             .near => offset,
         };
-        offset = shown.reveal(.{ .x = clip.rect.x + clip.offset.x, .y = rect.y, .h = rect.h }).y;
+        // The padding before the first row and after the last shows with it.
+        const row_index = state.reveal.?.row;
+        const from = if (row_index == 0) clip.rect.y else rect.y;
+        const to = if (row_index + 1 == count) clip.rect.y + clip.content.h else rect.y + rect.h;
+        offset = shown.reveal(.{ .x = clip.rect.x + clip.offset.x, .y = from, .h = to - from }).y;
         if (scroll.glides(core, clip.key, state.reveal.?.behavior)) {
             // It glides from where it is, or from its own height away when
             // the row is farther off than that, so that the rows it passes
@@ -1059,6 +1063,8 @@ const Log = struct {
         estimate: f32 = 20,
         alignment: Alignment = .top,
         follow: Follow = .none,
+        /// The list's padding, on every side.
+        padding: f32 = 0,
         edit: Edit = .none,
         /// Whether the body leaves the list out.
         is_hidden: bool = false,
@@ -1121,6 +1127,7 @@ const Log = struct {
             .overscan = 2,
             .alignment = state.alignment,
             .follow = state.follow,
+            .box = .{ .width = .fill, .height = .fill, .padding = .all(state.padding) },
         });
         defer ui.close(list.node);
         state.list = list;
@@ -1288,6 +1295,34 @@ test "a measured list scrolls a row whole into view the least distance" {
     try log.click(.{ .id = .named("bar") });
     try testing.expectEqual(shown, try rowRect(log, 592));
     try testing.expectEqual(20, (try rowRect(log, 590)).y);
+}
+
+test "a measured list scrolled to its first or its last row shows the padding beyond it, and follows its end from there" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Log.Data = try .init(testing.allocator, 100);
+    defer state.deinit(testing.allocator);
+    state.padding = 12;
+    state.follow = .end;
+    const log = try openLog(&harness, &state);
+
+    // The list's 100 start at 20, and its padding ends at 32 and at 108.
+    state.edit = .{ .reveal = 0 };
+    try log.click(.{ .id = .named("bar") });
+    try testing.expectEqual(32, (try rowRect(log, 0)).y);
+    // A row between the two comes in at the list's edge.
+    state.edit = .{ .reveal = 50 };
+    try log.click(.{ .id = .named("bar") });
+    try testing.expectEqual(120, bottomOf(try rowRect(log, 50)));
+    state.edit = .{ .reveal = 99 };
+    try log.click(.{ .id = .named("bar") });
+    try testing.expectEqual(108, bottomOf(try rowRect(log, 99)));
+
+    // The list stands at its end, so it follows the rows that arrive.
+    try state.add(testing.allocator, 5);
+    log.window.invalidate();
+    try log.settle();
+    try testing.expectEqual(108, bottomOf(try rowRect(log, 104)));
 }
 
 test "rows of a list aligned to its bottom stand at its bottom, and a new one shows its end" {
