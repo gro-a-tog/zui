@@ -2683,7 +2683,7 @@ fn Pass(
             // just prepared, noted whether any has an aspect ratio.
             if (pass.scratch.has_ratio) {
                 @branchHint(.unlikely);
-                pass.prepareRatios(axis, n, items, basis);
+                pass.prepareRatios(axis, n, items, inner, basis);
             }
             if (axis == .vertical) pass.markDefiniteItems(n, items);
             const has_maxima = maxima.items.len != mark;
@@ -2778,9 +2778,10 @@ fn Pass(
         /// the limits of its cross size transfer (css-sizing-4 §5.1, "Size
         /// transfers"). Its automatic minimum is no less than the size the
         /// ratio gives it, which is its min-content size (css-flexbox-1
-        /// §4.5). `prepare` left the base size in each position and the
+        /// §4.5), and no more than its maximum, a share of `inner` where it is
+        /// a percent. `prepare` left the base size in each position and the
         /// least size in each extent.
-        noinline fn prepareRatios(pass: Self, comptime axis: Axis, n: usize, items: Items, basis: ?f32) void {
+        noinline fn prepareRatios(pass: Self, comptime axis: Axis, n: usize, items: Items, inner: f32, basis: ?f32) void {
             const columns = pass.columns;
             var each = items;
             while (each.next()) |c| {
@@ -2794,6 +2795,8 @@ fn Pass(
                 };
                 const rect = &columns.rect[c];
                 const has_floor = pass.hasContentFloor(axis, c);
+                const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
+                const most = resolveLimit(axis.maximum(flexbox), axis.maximumOffset(columns.lengthsOf(flexbox)), extra, inner, std.math.inf(f32));
                 const given = pass.transferred(axis, c) orelse if (axis == .horizontal) pass.stretchedWidth(n, c, basis) else null;
                 if (!is_automatic) {
                     // The content size suggestion of an item with a ratio
@@ -2803,14 +2806,14 @@ fn Pass(
                     // §4.5).
                     const size = given orelse continue;
                     const specified = if (flexbox.flex.basis == .auto) axis.position(rect).* else std.math.inf(f32);
-                    if (has_floor) axis.extent(rect).* = @max(axis.extent(rect).*, @min(specified, size));
+                    if (has_floor) axis.extent(rect).* = @max(axis.extent(rect).*, @min(specified, size, most));
                     continue;
                 }
                 if (given) |size| {
                     // What `prepare` left is the item's content, or the
                     // ratio's size already.
                     axis.position(rect).* = if (has_floor) @max(axis.position(rect).*, size) else size;
-                    if (has_floor) axis.extent(rect).* = @max(axis.extent(rect).*, size);
+                    if (has_floor) axis.extent(rect).* = @max(axis.extent(rect).*, @min(size, most));
                     continue;
                 }
                 if (axis != .horizontal) continue;
@@ -2819,7 +2822,7 @@ fn Pass(
                 axis.position(rect).* = @max(@min(axis.position(rect).*, limits.most), limits.least);
                 // css-flexbox-1 §4.5 clamps the content size suggestion by
                 // the limits of the cross size that the ratio converts.
-                if (has_floor) axis.extent(rect).* = @max(@min(axis.extent(rect).*, limits.most), limits.least);
+                if (has_floor) axis.extent(rect).* = @min(@max(@min(axis.extent(rect).*, limits.most), limits.least), most);
             }
         }
 
@@ -7196,6 +7199,31 @@ test "a block's aspect ratio sends the limits of its height to its automatic wid
         .{ .x = 0, .y = 120, .w = 150, .h = 0 },
         .{ .x = 0, .y = 150, .w = 100, .h = 50 },
         .{ .x = 0, .y = 150, .w = 100, .h = 50 },
+    }, tape);
+}
+
+test "an aspect ratio raises no automatic minimum past the item's own maximum (css-flexbox-1 §4.5)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .display = .block, .width = .{ .fixed = 300 } });
+    const column = try append(&tape, .box, root, .{ .display = .flex, .direction = .column, .width = .{ .fixed = 200 }, .height = .{ .fixed = 80 } });
+    _ = try append(&tape, .box, column, .{ .width = .{ .fixed = 100 }, .aspect_ratio = 1, .max_height = .{ .fixed = 40 }, .flex = .initial });
+    _ = try append(&tape, .box, column, .{ .width = .{ .fixed = 100 }, .height = .max_content, .aspect_ratio = 1, .max_height = .{ .percent = 0.5 }, .flex = .initial });
+    const row = try append(&tape, .box, root, .{ .display = .flex, .direction = .row });
+    _ = try append(&tape, .box, row, .{ .height = .{ .fixed = 100 }, .aspect_ratio = 1, .max_width = .{ .fixed = 40 }, .flex = .initial });
+    // Nor does the minimum that a minimum height transfers.
+    _ = try append(&tape, .box, row, .{ .min_height = .{ .fixed = 100 }, .aspect_ratio = 1, .max_width = .{ .fixed = 40 }, .flex = .initial });
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 300, .h = 180 },
+        .{ .x = 0, .y = 0, .w = 200, .h = 80 },
+        .{ .x = 0, .y = 0, .w = 100, .h = 40 },
+        .{ .x = 0, .y = 40, .w = 100, .h = 40 },
+        .{ .x = 0, .y = 80, .w = 300, .h = 100 },
+        .{ .x = 0, .y = 80, .w = 40, .h = 100 },
+        .{ .x = 40, .y = 80, .w = 40, .h = 100 },
     }, tape);
 }
 

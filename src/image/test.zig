@@ -845,27 +845,30 @@ test "a picture held to a share of its parent, or by a side it is given, keeps i
     try testing.expectEqualSlices([2]f32, &sizes, &drawn);
 }
 
-/// A row that stretches its children, with one picture held to a share of it.
-const StretchingRow = struct {
-    pub const Props = struct { source: *const ?image.Source };
+/// A parent of 400 by 60 that lays out along `direction` and stretches its
+/// children, with one picture held to shares of it.
+const Holder = struct {
+    pub const Props = struct { source: *const ?image.Source, direction: style.Direction };
 
-    pub fn render(_: *StretchingRow, ui: *Ui, props: Props) !void {
-        const row = ui.open(.{ .direction = .row, .align_cross = .stretch, .width = .{ .fixed = 400 }, .height = .{ .fixed = 300 } });
-        defer ui.close(row);
-        if (props.source.*) |source| _ = ui.image(source, .{ .max_width = .{ .percent = 0.25 } }, .{});
+    pub fn render(_: *Holder, ui: *Ui, props: Props) !void {
+        const parent = ui.open(.{ .direction = props.direction, .align_cross = .stretch, .width = .{ .fixed = 400 }, .height = .{ .fixed = 60 } });
+        defer ui.close(parent);
+        if (props.source.*) |source| _ = ui.image(source, .{ .max_width = .{ .percent = 0.25 }, .max_height = .{ .percent = 1 } }, .{});
     }
 };
 
-test "a row that stretches its children leaves a picture held to a share of it in proportion" {
+test "a parent that stretches its children leaves a picture held to a share of it in proportion" {
     const gpa = testing.allocator;
-    var source: ?image.Source = null;
-    var window: TestWindow = try .init(gpa, testing.io, StretchingRow, .{ .source = &source }, .{ .size = .{ .w = 400, .h = 300 } });
-    defer window.deinit();
-    source = .{ .handle = try window.addImage(try makePicture(gpa, 120, 60, gray)) };
-    try window.frame();
+    for ([_]style.Direction{ .row, .column }) |direction| {
+        var source: ?image.Source = null;
+        var window: TestWindow = try .init(gpa, testing.io, Holder, .{ .source = &source, .direction = direction }, .{ .size = .{ .w = 400, .h = 60 } });
+        defer window.deinit();
+        source = .{ .handle = try window.addImage(try makePicture(gpa, 120, 60, gray)) };
+        try window.frame();
 
-    const records = try imageRecords(gpa, &window);
-    defer gpa.free(records);
-    try testing.expectEqual(1, records.len);
-    try testing.expectEqual([2]f32{ 100, 50 }, .{ records[0].rect.w, records[0].rect.h });
+        const records = try imageRecords(gpa, &window);
+        defer gpa.free(records);
+        try testing.expectEqual(1, records.len);
+        try testing.expectEqual([2]f32{ 100, 50 }, .{ records[0].rect.w, records[0].rect.h });
+    }
 }
