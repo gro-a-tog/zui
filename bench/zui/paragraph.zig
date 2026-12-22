@@ -1,22 +1,13 @@
-//! The paragraph scene of `bench/scenes.md`, written the way an app uses
-//! zui: one view whose body declares a paragraph of 1,000 words in 50 runs,
-//! in a column of a width its props give.
+//! The paragraph scene of `bench/scenes.md`: one view whose body declares
+//! a paragraph of 1,000 words in 50 runs, on the testing text stack, whose
+//! glyphs are boxes half the font size wide.
 //!
-//! - `cold`: new words in every frame, so the body runs and the paragraph
-//!   is shaped, broken into lines, laid out and painted from nothing.
-//! - `warm`: the same words, and a width that goes from one of two to the
-//!   other, so the body runs and the paragraph is cut into lines again from
-//!   the shapes it kept, and every line moves.
+//! - `cold`: new words each frame, shaped, broken, laid out and painted
+//!   from nothing.
+//! - `warm`: the same words at the other of two widths, cut into lines
+//!   again from the shapes kept.
 //! - `unchanged`: the same words at the same width, with the body run
-//!   again, which finds the paragraph as it left it.
-//!
-//! It runs on the testing text stack, as the grid's `text` variant does,
-//! whose glyphs are boxes half the font size wide. A frame of `warm` or
-//! `unchanged` asks the stack nothing, and the JSON says how many calls the
-//! measured frames made.
-//!
-//! The JSON printing follows `table.zig`, and both take their samples with
-//! `Samples.zig`.
+//!   again.
 
 const std = @import("std");
 const Io = std.Io;
@@ -45,8 +36,8 @@ pub const Words = struct {
     ends: [run_count]usize = undefined,
 
     /// The runs of the frame seeded with `seed`: each word two to nine
-    /// letters, which a linear congruential generator picks, as
-    /// `.audit/probes/layout-inline/cost.zig` and gpui's side pick them.
+    /// letters, which a linear congruential generator picks, as gpui's side
+    /// picks them.
     pub fn fill(words: *Words, seed: u32) void {
         var state: u32 = seed *% 2654435761 +% 1;
         var len: usize = 0;
@@ -233,8 +224,7 @@ pub fn measure(gpa: std.mem.Allocator, io: Io, variant: Variant, frames: usize, 
 }
 
 /// Whether `records` are a glyph for each letter of `words`, in the order
-/// of the text, each in the color of its run. This is how a run shows that
-/// the frame it timed painted the words it declared.
+/// of the text, each in the color of its run.
 pub fn matches(words: *const Words, records: []const zui.scene.Record) bool {
     if (records.len != words.letterCount()) return false;
     var at: usize = 0;

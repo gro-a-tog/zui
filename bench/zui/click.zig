@@ -1,15 +1,8 @@
-//! Opens the small grid of `bench/scenes.md` in a window, styled and with a
-//! view for each row as its `one-cell` variant lays it out, and changes one
-//! cell at each click of the pointer's left button: the next cell in order
-//! takes its next version, and so its next color. gpui's window of the same
-//! scene is `gpui-bench click` (`bench/gpui/src/click.rs`), and
-//! `bench/latency.py` times the time from the release of a button to the
-//! frame that shows the change reaching the screen on both.
-//!
-//! The scene keeps its 1920 by 1080 logical pixels, and the platform of
-//! `fit.zig` draws it shrunk to fit the window, as `window.zig` does. Once
-//! the first frame is up the program prints `ready` on a line of its own,
-//! then sleeps in the loop until the window closes.
+//! Opens the small grid of `bench/scenes.md` with a view for each row, and
+//! changes the next cell's color at each click of the left button, so that
+//! `bench/latency.py` times a click to the screen here and on
+//! `gpui-bench click`. Once the first frame is up it prints `ready` and
+//! sleeps until the window closes.
 
 const std = @import("std");
 const Io = std.Io;

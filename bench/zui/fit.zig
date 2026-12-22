@@ -1,20 +1,8 @@
 //! A platform whose windows lay their scene out at the size it was designed
-//! for and draw it shrunk or grown to fit the window, as each web page of
-//! the benchmark scales its scene with a CSS transform (`fit` in
-//! `bench/web/pages/bench.js`).
-//!
-//! `bench/scenes.md` lays every scene out in 1920 by 1080 logical pixels,
-//! and the window of the isolated compositor is 1280 by 720. This platform
-//! tells the app that each window is as large as the design, and that each
-//! logical pixel of it covers the window's scale times the ratio that fits
-//! the design inside the window, two thirds there. zui then lays the scene
-//! out at the design's size and snaps its edges to device pixels, and the
-//! renderer draws a buffer of the window's own size. Positions in events go
-//! from the window's pixels to the design's, and the caret goes back.
-//!
-//! A wrapper that forwards to the value it holds and changes what some of
-//! its calls return, as `std.testing.FailingAllocator` wraps its
-//! `internal_allocator` (std/testing/FailingAllocator.zig).
+//! for, 1920 by 1080, and draw it scaled to fit the window, as each web
+//! page of the benchmark scales its scene with a CSS transform. Event
+//! positions go from the window's pixels to the design's. Wraps `Inner` as
+//! `std.testing.FailingAllocator` wraps its `internal_allocator`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
