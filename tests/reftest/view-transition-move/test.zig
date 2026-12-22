@@ -1,7 +1,6 @@
-//! A click changes the page inside a view transition, held 500 milliseconds
-//! into the second it takes: a named card half way from its old box to its
-//! new one, with its old and its new picture each at half their opacity
-//! and added to each other, and a bar with no name in the root's pictures.
+//! A view transition held half way: a named card between its old and new
+//! boxes with both pictures at half opacity, added, and a bar with no name
+//! in the root's pictures.
 
 const zui = @import("zui");
 

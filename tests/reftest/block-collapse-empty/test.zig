@@ -1,9 +1,6 @@
-//! Margins collapse through a block with no height, no minimum, no border
-//! or padding and no children that do not, together with the margins on
-//! both sides of it: through an empty block, through a block of height zero
-//! whose child is empty, and through blocks inside blocks. A minimum height
-//! stops it, and an empty child's margins collapse with its parent's bottom
-//! margin past the parent's top padding (CSS 2.2 section 8.3.1).
+//! Margins collapse through an empty block, through nested empty blocks and
+//! past a parent's top padding, and a minimum height stops them (CSS 2.2
+//! section 8.3.1).
 
 const zui = @import("zui");
 

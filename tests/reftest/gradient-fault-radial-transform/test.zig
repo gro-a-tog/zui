@@ -1,7 +1,6 @@
-//! A radial gradient under the transform of its box: a turn, a skew, a
-//! turn about the vertical axis, and a circle off center in a turned box.
-//! The center, the radii and the shape follow the transform, as
-//! css-transforms-1 paints a box into its transformed plane.
+//! A radial gradient under its box's transform: the center, the radii and
+//! the shape follow the transform, as css-transforms-1 paints a box into its
+//! transformed plane.
 
 const zui = @import("zui");
 

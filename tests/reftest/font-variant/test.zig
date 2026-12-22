@@ -1,8 +1,6 @@
-//! A font's features from a sheet read at run time: ligatures on and off,
-//! figures in old style and of one width, the features a
-//! `font-feature-settings` names and the `font-variant` shorthand, and a
-//! letter spacing that turns the optional ligatures off. Small capitals
-//! have a page of their own, font-variant-caps.
+//! A font's features from a sheet read at run time: ligatures, figures,
+//! `font-feature-settings`, the `font-variant` shorthand, and a letter
+//! spacing that turns the optional ligatures off.
 
 const zui = @import("zui");
 

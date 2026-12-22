@@ -1,9 +1,7 @@
-//! The providers of two windows of one app against real buses, which the
-//! test starts: one in the place of the session bus and one in the place of
-//! the accessibility bus. The test plays the launcher on the first, the
-//! registry and a screen reader on the second, and the two windows that hand
-//! their providers their trees, in the order the context calls them. The
-//! build runs it with `zig build test-atspi`, since it needs `dbus-daemon`.
+//! The providers of two windows of one app against a session bus and an
+//! accessibility bus that the test starts, on which the test plays the
+//! launcher, the registry and a screen reader. `zig build test-atspi` runs
+//! it, since it needs `dbus-daemon`.
 
 const std = @import("std");
 const testing = std.testing;
@@ -187,7 +185,6 @@ test "a reader finds one application with a frame for each window, clicks in one
     var second_open = true;
     defer if (second_open) second.deinit();
 
-    // The context reads the status, which says that no tool listens.
     {
         const get_all = try receiveCall(&launcher);
         try testing.expect(get_all.isCall(properties_interface, "GetAll"));
@@ -200,13 +197,11 @@ test "a reader finds one application with a frame for each window, clicks in one
         launcher.out.endArray(status);
         try launcher.send();
     }
-    // While no tool listens, the app is not on the accessibility bus.
     try io.sleep(.fromMilliseconds(50), .awake);
     try testing.expect(!first.isActive());
     try testing.expect(!second.isActive());
     try testing.expectEqual(2, try countUniqueNames(&reader));
 
-    // A tool starts listening. The context asks for the bus and embeds.
     try sendStatus(&launcher, true);
     {
         const get_address = try receiveCall(&launcher);
@@ -215,8 +210,6 @@ test "a reader finds one application with a frame for each window, clicks in one
         try launcher.out.writeString(a11y.address());
         try launcher.send();
     }
-    // Every window hears that a tool listens before the app embeds, and
-    // sends its whole tree. The first window has the keyboard's focus.
     try waitUntil(&first, isActive);
     try testing.expect(second.isActive());
     try testing.expect(first_window.posts.load(.monotonic) >= 1);
@@ -267,8 +260,6 @@ test "a reader finds one application with a frame for each window, clicks in one
         try registry.send();
     }
 
-    // One application, whose children are the two frames, named by the
-    // windows' titles. Each frame's label is its own window's.
     var path_buffer: [64]u8 = undefined;
     var name_buffer: [64]u8 = undefined;
     var serial = try reader.beginCall(provider_name, Application.root_path, properties_interface, "Get", "ss");
@@ -297,7 +288,6 @@ test "a reader finds one application with a frame for each window, clicks in one
     _ = try body.readVariant();
     try testing.expectEqual(7, try body.readInt(i32));
 
-    // The frame of the window with the focus is active, and the other not.
     for ([_]struct { *const atspi.Provider, bool }{ .{ &first, true }, .{ &second, false } }) |pair| {
         serial = try reader.beginCall(provider_name, Application.nodePath(&path_buffer, pair[0].window.number, accessibility.window_id), Application.accessible_interface, "GetState", "");
         body = (try call(&reader, serial)).decoder();
@@ -308,8 +298,6 @@ test "a reader finds one application with a frame for each window, clicks in one
         try testing.expectEqual(pair[1], low & (1 << 1) != 0);
     }
 
-    // The reader clicks the second window's button, and only that window
-    // takes the click.
     serial = try reader.beginCall(provider_name, Application.nodePath(&path_buffer, second.window.number, id(3)), Application.action_interface, "DoAction", "i");
     try reader.out.writeInt(i32, 0);
     body = (try call(&reader, serial)).decoder();
@@ -319,9 +307,8 @@ test "a reader finds one application with a frame for each window, clicks in one
     try testing.expectEqual(null, second.takeRequest());
     try testing.expect(!first.hasRequest());
 
-    // The reader starts listening for names. The registry tells everyone,
-    // and once the reader hears it, so has the context, which reads its
-    // socket in order: the ping returns after the context took the signal.
+    // The context reads its socket in order, so once the reader hears the
+    // registry's signal, so has the context.
     try reader.addMatch("type='signal',interface='org.a11y.atspi.Registry'");
     try registry.beginSignal("/org/a11y/atspi/registry", "org.a11y.atspi.Registry", "EventListenerRegistered", "ssas");
     try registry.out.writeString(reader.uniqueName());
@@ -332,8 +319,6 @@ test "a reader finds one application with a frame for each window, clicks in one
     serial = try reader.beginCall(provider_name, Application.root_path, "org.freedesktop.DBus.Peer", "Ping", "");
     _ = try call(&reader, serial);
 
-    // The second window renders the new count, and the reader hears the
-    // new name from that window's label.
     const counted = counterNodes("Counter 2", "Clicked 6 times", false);
     try second.update(&.{ .nodes = counted[1..2], .focus = null });
     var message = try receiveSignal(&reader, object_events, "PropertyChange");
@@ -345,8 +330,6 @@ test "a reader finds one application with a frame for each window, clicks in one
     try testing.expectEqualStrings("s", try body.readVariant());
     try testing.expectEqualStrings("Clicked 6 times", try body.readString());
 
-    // The first window loses the keyboard's focus, which the reader hears
-    // as its frame no longer active, and as the window deactivated.
     const unfocused = counterNodes("Counter 1", "Clicked 0 times", false);
     try first.update(&.{ .nodes = unfocused[0..1], .focus = null });
     message = try receiveSignal(&reader, object_events, "StateChanged");
@@ -363,8 +346,6 @@ test "a reader finds one application with a frame for each window, clicks in one
     try testing.expectEqualStrings("s", try body.readVariant());
     try testing.expectEqualStrings("Counter 1", try body.readString());
 
-    // The second window closes, and the reader hears its frame leave the
-    // application, from where it stood.
     const second_number = second.window.number;
     second.deinit();
     second_open = false;
@@ -385,7 +366,6 @@ test "a reader finds one application with a frame for each window, clicks in one
     _ = try body.readVariant();
     try testing.expectEqual(1, try body.readInt(i32));
 
-    // The tool stops listening, and the app leaves the bus.
     try sendStatus(&launcher, false);
     try waitUntil(&first, isInactive);
     var remaining: usize = 3;

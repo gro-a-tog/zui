@@ -1,11 +1,7 @@
-//! Two boxes moved by a transform. The first holds a red box positioned at
-//! level 2 and a blue one at level 1 declared after it, which overlap, and
-//! a purple box `fixed` 10 from the bottom right corner. A transform makes
-//! a stacking context and the containing block of every positioned and
-//! fixed element inside it (css-transforms-1 section 2), so the red box
-//! paints over the blue one and the purple box stands in the transformed
-//! box's corner. The second holds a list scrolled 40 down whose header is
-//! sticky at its top (css-position-3 section 3.4).
+//! A transform makes a stacking context and the containing block of every
+//! positioned and fixed element inside it (css-transforms-1 section 2), and
+//! a sticky header inside a transformed box sticks to its scroll container
+//! (css-position-3 section 3.4).
 
 const zui = @import("zui");
 const style = zui.style;

@@ -1,7 +1,6 @@
-//! Outlines: solid with an offset, dashed, and one drawn inside the box by
-//! a negative offset, each taking no space. And a border whose left and
-//! right are `none`, which CSS computes to no width, so zui's side declares
-//! those widths 0: a side of style `none` keeps its width in zui.
+//! Outlines with offsets, dashed and inside the box, each taking no space.
+//! CSS computes a side of style `none` to no width, which zui does not, so
+//! the page declares those widths 0.
 
 const zui = @import("zui");
 

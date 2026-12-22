@@ -1,15 +1,8 @@
 //! Which files under `css/` are reference tests, by the rules of
-//! web-platform-tests' manifest (tools/manifest/sourcefile.py, `SourceFile`
-//! and its `manifest_items`): a file whose page links a `match` or a
-//! `mismatch` reference is a reference test, unless its path or its name
-//! makes it something else first. A test of paged media, whose name has
-//! the flag `print` or whose path a `print` directory, is a reference test
-//! that zui does not run.
-//!
-//! The order of the checks is the manifest's: a path that holds no tests,
-//! then a manual, visual or crash test by its name, then a page whose
-//! `flags` say it needs a person, then a page of testharness.js, and then
-//! the references.
+//! web-platform-tests' manifest (tools/manifest/sourcefile.py) and in its
+//! order: a file whose page links a `match` or `mismatch` reference, unless
+//! its path or name makes it something else first. A test of paged media
+//! is a reference test that zui does not run.
 
 const std = @import("std");
 const Document = @import("Document.zig");

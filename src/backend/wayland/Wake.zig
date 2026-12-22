@@ -1,8 +1,7 @@
 //! A descriptor that any thread makes readable, to wake the thread that
-//! polls it together with the display.
-//!
-//! The names follow `std.Io.Event`. The state lives in an eventfd and not in
-//! a futex, because `poll` has to wait on it and on a socket at once.
+//! polls it together with the display. The names follow `std.Io.Event`, and
+//! the state lives in an eventfd and not in a futex, because `poll` has to
+//! wait on it and on a socket at once.
 
 const Wake = @This();
 

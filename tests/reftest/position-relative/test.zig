@@ -1,8 +1,6 @@
-//! A relative element moves by its insets after flow places it, with
-//! everything inside it, and the elements around it stay where flow put
-//! them: `left` wins over `right`, `top` over `bottom`, and a percent is of
-//! the containing block (css-position-3 section 3.1). The positioned
-//! elements paint over those in flow (CSS 2.2 Appendix E).
+//! A relative element moves by its insets after flow places it, `left`
+//! over `right` and `top` over `bottom` (css-position-3 section 3.1), and
+//! paints over those in flow (CSS 2.2 Appendix E).
 
 const zui = @import("zui");
 const style = zui.style;

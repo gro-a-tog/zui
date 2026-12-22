@@ -1,16 +1,8 @@
-//! Opens one window with a list of todos: a field to add one, filters for
-//! the ones still to do and the ones done, a box to tick and a button to
-//! delete on each row, and a count of what is left, with the list in a scroll
-//! container. It is call site 2 of `.audit/arena-core/candidate-1/usage.zig`
-//! made to run, and the test at the end is call site 10.
-//!
-//! The app owns the todos and the text being typed. The filter and the
-//! field's caret are state of the root view. Each row is a view keyed by the
-//! todo's id, so a tick or a delete runs that row's body in an event pass,
-//! then renders the root, and only the rows whose todo changed run again.
-//!
-//! When the window closes it logs how often the app woke, how many frames it
-//! drew, and how many times a view's body ran.
+//! A todo list: a field to add one, filters, a box to tick and a button to
+//! delete on each row, and a count of what is left. The app owns the todos,
+//! the root view keeps the filter and the caret, and each row is a view
+//! keyed by its todo's id, so a tick runs that row's body and only rows
+//! whose todo changed run again.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -238,9 +230,8 @@ test "todo list: add, complete, filter and delete" {
     try w.expectText("2 items left");
     try w.expectText("Buy milk");
 
-    // A tick and an untick. A body in an event pass declares into one of
-    // two lists that take turns, so the first two passes that reach a row
-    // grow them, and the third, a tick again, finds them grown.
+    // An event pass declares into one of two lists that take turns, so a
+    // tick and an untick grow both, and the third pass finds them grown.
     const milk = todos.items.items[0].id;
     try w.click(.{ .id = .named("toggle"), .in = .index(milk) });
     try w.expectText("1 items left");

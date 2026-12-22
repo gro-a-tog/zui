@@ -1,11 +1,8 @@
 //! One node of a parsed condition of `@media`, `@container` or `@supports`.
-//! A condition is a tree whose nodes sit in one list and name each other by
-//! index, as the nodes of std/zig/Ast.zig do: a node names the first node
-//! inside it, and each node the next one inside the same parent.
-//!
-//! `parse.zig` writes them and `evaluate.zig` reads them. A feature keeps
-//! its value with its unit, so that a length in `em` or `vw` resolves when
-//! the condition is evaluated, against what it is evaluated for.
+//! The nodes sit in one list and name each other by index, as in
+//! std/zig/Ast.zig: a node names its first child and its next sibling.
+//! A feature keeps its value with its unit, so that `em` or `vw` resolves
+//! when the condition is evaluated.
 
 const std = @import("std");
 const Sheet = @import("../Sheet.zig");

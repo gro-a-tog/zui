@@ -1,13 +1,7 @@
 //! AT-SPI's numbering of roles and states, and how a node of zui's tree maps
 //! onto it. The numbers are those of `AtspiRole` and `AtspiStateType` in
-//! at-spi2-core's `atspi-constants.h`, version 2.58, where a tool reads
-//! them: a role is a `u32` on the wire, and the states are a set of bits
-//! sent as two `u32`. The names are what `GetRoleName` answers and what a
-//! `StateChanged` signal carries, which libatspi turns into an event name
-//! such as `object:state-changed:focused`.
-//!
-//! Named constants with their wire values, as std/os/linux.zig keeps
-//! the kernel's.
+//! at-spi2-core 2.58's `atspi-constants.h`: a role is a `u32` on the wire,
+//! and the states are a set of bits sent as two `u32`.
 
 const std = @import("std");
 

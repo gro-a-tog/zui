@@ -1,12 +1,7 @@
 //! Tests of a clip whose element rounds its corners, as css-backgrounds-3
-//! §corner-clipping asks: what the element holds shows inside the curve of
-//! its padding edge and nowhere outside it, a clip inside another keeps
-//! both curves, and a scroll moves what the container holds and not its
-//! curve. They read the record that `paint` writes and the curves that
-//! `compose` hands a renderer, and the pixels the software renderer draws.
-//!
-//! Modelled on `text_clip_test.zig`, which declares an element and reads
-//! the pixels the renderer drew.
+//! §corner-clipping asks: what the element holds shows only inside the curve
+//! of its padding edge, a clip inside another keeps both curves, and a scroll
+//! moves what the container holds and not its curve.
 
 const std = @import("std");
 const testing = std.testing;
@@ -79,7 +74,6 @@ test "a rounded box that clips shows its child inside its curve and nothing outs
     defer window.deinit();
     window.core.scene.background = white;
     try window.frame();
-    // The middle and the middle of each side are inside the circle.
     try expectPixel(&window, 20, 20, blue);
     try expectPixel(&window, 0, 20, blue);
     try expectPixel(&window, 39, 20, blue);
@@ -176,8 +170,6 @@ test "compose hands a renderer the curve of a rounded clip in window coordinates
     try testing.expectEqual(scene.Curve.none, curve.parent);
     try testing.expectEqual(@as(u16, 20 * scene.Record.fixed_steps), curve.radii[0]);
     try testing.expectEqual(@as(u16, 4 * scene.Record.fixed_steps), curve.widths[0]);
-    // The child's placement is cut by it, and no item draws the curve's
-    // own record.
     var cut: usize = 0;
     for (drawn.items.items) |item| {
         const records = drawn.segments.items[item.segment].records.items[item.first..][0..item.len];
@@ -209,10 +201,8 @@ test "a rounded clip inside another keeps both curves" {
     window.core.scene.background = white;
     try window.frame();
     try expectPixel(&window, 20, 20, blue);
-    // The inner clip cuts the top-left corner, the outer the bottom-right.
     try expectPixel(&window, 1, 1, white);
     try expectPixel(&window, 38, 38, white);
-    // The two corners neither rounds stay square.
     try expectPixel(&window, 39, 0, blue);
     try expectPixel(&window, 0, 39, blue);
     const drawn = &window.core.scene;
@@ -246,7 +236,6 @@ test "a scroll moves what a rounded container holds and not its curve" {
     // is in the second row, red, and its row 20 the content's 50, blue.
     try expectPixel(&window, 20, 5, red);
     try expectPixel(&window, 20, 20, blue);
-    // The corners are cut where the container is.
     try expectPixel(&window, 1, 1, white);
     try expectPixel(&window, 38, 38, white);
     try testing.expectEqual(geometry.Rect{ .w = 40, .h = 40 }, window.core.scene.curves.items[0].rect);

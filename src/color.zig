@@ -1,14 +1,8 @@
 //! Color math over `geometry.Color`: other spaces to work in, and the
-//! operations a component derives its looks with.
-//!
-//! Every function here is pure and runs at compile time as well as at run
-//! time, so a palette that is a constant costs nothing in a frame. The
-//! conversions raise the compiler's branch quota far enough for a constant
-//! of two hundred colors. A larger one raises it further itself.
-//!
-//! Each space is a small value type with an `init`, a `fromColor` and a
-//! `toColor`, shaped as `std.math.Complex` in std/math/complex.zig is. Alpha
-//! is straight in all of them, from 0 to 1.
+//! operations a component derives its looks with. Every function is pure and
+//! runs at compile time, so a constant palette costs nothing in a frame. The
+//! conversions raise the branch quota enough for a constant of two hundred
+//! colors. Alpha is straight in every space, from 0 to 1.
 
 const std = @import("std");
 const geometry = @import("geometry.zig");
@@ -146,10 +140,10 @@ pub const Oklab = struct {
         };
     }
 
-    /// The nearest color sRGB can show, found as CSS Color 4 maps a color
-    /// into a gamut. Lightness and hue stay, and the color moves toward gray
-    /// until cutting its channels off at their ends is a change too small to
-    /// see. Cutting them off from the start would change the hue.
+    /// The nearest color sRGB can show, by the gamut mapping of CSS Color 4:
+    /// lightness and hue stay, and the color moves toward gray until cutting its
+    /// channels off is a change too small to see. Cutting them off at once would
+    /// change the hue.
     pub fn toColor(self: Oklab) Color {
         @setEvalBranchQuota(compile_time_branches);
         if (!(self.l > 0)) return withAlpha(black, self.alpha);
@@ -197,14 +191,11 @@ pub const Oklab = struct {
         return @sqrt(l * l + a * a + b * b);
     }
 
-    /// The Oklab distance a color may move when its channels are cut off,
-    /// half of what CSS Color 4 takes for the smallest difference an eye
-    /// notices. It cannot be zero: near the blue corner the edge of the
-    /// gamut runs almost along the line to gray, so a color that leaves the
-    /// gamut by a hair would give up chroma it has room for. Below 0.005 a
-    /// mix that starts at blue jumps by tens of steps of 8 bits. From there
-    /// up it moves as evenly as cutting off alone, and a larger tolerance
-    /// only costs lightness and hue.
+    /// The Oklab distance a color may move when its channels are cut off, half
+    /// of what CSS Color 4 takes for the smallest difference an eye notices.
+    /// Near the blue corner the gamut's edge runs almost along the line to gray,
+    /// and below 0.005 a mix that starts at blue jumps by tens of 8-bit steps. A
+    /// larger tolerance only costs lightness and hue.
     const clip_tolerance = 0.01;
 
     /// Halving the share of the chroma this many times places it more
@@ -475,7 +466,6 @@ test "every space returns the color it was given, over a sweep of the RGB cube" 
 }
 
 test "a color sRGB cannot show keeps its hue and lightness and loses chroma" {
-    // Twice the chroma of the most vivid sRGB blue, which no channel can hold.
     const wanted: Oklch = .init(0.6, 0.6, 264);
     const shown: Oklch = .fromColor(wanted.toColor());
     try std.testing.expectApproxEqAbs(wanted.l, shown.l, 0.012);
@@ -498,11 +488,9 @@ test mix {
     try std.testing.expectEqual(b, mix(a, b, 3));
     try std.testing.expectEqual(a, mix(a, b, std.math.nan(f32)));
 
-    // `color-mix(in oklab, black, white)` is the gray of half the lightness.
     try std.testing.expectEqual(Color.rgb(0x636363), mix(black, white, 0.5));
     try std.testing.expectEqual(mix(black, white, 0.25), mix(white, black, 0.75));
 
-    // A transparent end gives its alpha and none of its color.
     try std.testing.expectEqual(Color.rgba(0xff000080), mix(.rgb(0xff0000), .rgba(0x00ff0000), 0.5));
     try std.testing.expectEqual(Color.transparent, mix(.rgba(0xff000000), .rgba(0x00ff0000), 0.5));
 }
@@ -512,8 +500,6 @@ test "mix moves steadily from one end to the other" {
     while (sweep.next()) |color| {
         if (sweep.index % 97 != 0) continue;
         const other: Color = .{ .r = color.b, .g = 255 - color.r, .b = color.g, .a = 255 };
-        // A thousandth of the way moves a dark channel a few steps, since
-        // sRGB is steep near zero, and no further.
         try std.testing.expect(largestStep(color, mix(color, other, 0.001)) <= 6);
         try std.testing.expect(largestStep(other, mix(color, other, 0.999)) <= 6);
         try std.testing.expect(largestStep(color, mix(color, color, 0.5)) <= 1);
@@ -522,7 +508,6 @@ test "mix moves steadily from one end to the other" {
         const end = Oklab.fromColor(other).l;
         for (1..9) |eighth| {
             const l = Oklab.fromColor(mix(color, other, @as(f32, @floatFromInt(eighth)) / 8)).l;
-            // Lightness never turns back, within what one step of 8 bits moves it.
             try std.testing.expect(if (end >= last) l >= last - 0.01 else l <= last + 0.01);
             last = l;
         }
@@ -530,8 +515,6 @@ test "mix moves steadily from one end to the other" {
 }
 
 test "a mix that starts at the blue corner moves evenly" {
-    // The edge of the gamut runs almost along the line from blue to gray,
-    // so a search for the exact edge gives up tens of steps at once here.
     const blue: Color = .rgb(0x0000ff);
     for ([_]Color{ .rgb(0x00ffff), .rgb(0xffff00), white }) |end| {
         var last = blue;
@@ -556,8 +539,6 @@ test lighten {
     try std.testing.expectApproxEqAbs(Oklab.fromColor(accent).l + 0.1, Oklab.fromColor(lighten(accent, 0.1)).l, 0.012);
     try std.testing.expectApproxEqAbs(Oklab.fromColor(accent).l - 0.1, Oklab.fromColor(darken(accent, 0.1)).l, 0.012);
 
-    // Blue has no room to lighten in sRGB, so it gives up chroma and keeps
-    // its hue, where cutting the channels off would turn it toward violet.
     const blue: Color = .rgb(0x0000ff);
     const lighter: Oklch = .fromColor(lighten(blue, 0.3));
     try std.testing.expectApproxEqAbs(Oklch.fromColor(blue).l + 0.3, lighter.l, 0.012);
@@ -577,10 +558,7 @@ test over {
     try std.testing.expectEqual(bottom, over(.rgba(0xabcdef00), bottom));
     try std.testing.expectEqual(Color.transparent, over(.rgba(0xabcdef00), .rgba(0x10203000)));
 
-    // Black at 128 of 255 leaves white 127 of its 255.
     try std.testing.expectEqual(Color.rgb(0x7f7f7f), over(.rgba(0x00000080), white));
-    // Red at 128 over blue at 128: alpha 128 + 128 * 127 / 255 = 191.7, of
-    // which red holds 128 parts and blue 63.7.
     try std.testing.expectEqual(Color.rgba(0xaa0055c0), over(.rgba(0xff000080), .rgba(0x0000ff80)));
 }
 
@@ -645,6 +623,5 @@ test "a palette computed at compile time equals the same one computed at run tim
     for (at_compile_time, runtime_seeds) |palette, seed| {
         try std.testing.expectEqual(palette, examplePalette(seed));
     }
-    // The palette is not a row of one color, so equality says something.
     try std.testing.expect(largestStep(at_compile_time[0][4], at_compile_time[0][5]) > 20);
 }

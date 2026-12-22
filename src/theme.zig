@@ -1,24 +1,8 @@
-//! A theme: the colors, text sizes, spacing steps and radii that an app's
-//! components share, derived from a few seeds, and the classes of the
-//! common elements, built from them.
-//!
-//! A `Theme` is a plain value, and zui keeps no current one. An app holds a
-//! theme in its state or hands one down in props, where it hashes like any
-//! other prop, so a view runs again when its theme changes. `Theme.init`
-//! runs at compile time, so a theme that is a constant costs nothing in a
-//! frame.
-//!
-//! `Theme.init` expands its seeds as `std.Random.Xoshiro256.init` in
-//! std/Random/Xoshiro256.zig expands one integer into a generator's state,
-//! and the named themes and scales are declarations on their type, as
-//! `std.Io.Threaded.UseSendfile.default` is. `Classes.init` builds its boxes
-//! from a theme the same way, as one value made at compile time.
-//!
-//! `Schemes` holds a theme for each color scheme. A body picks one by the
-//! preferences of its window, which the desktop says, and a sheet takes
-//! both as custom properties, which follow the window's color scheme with
-//! no body run. Its `format` writes them, as `std.SemanticVersion.format`
-//! (std/SemanticVersion.zig) writes a version for `{f}`.
+//! A theme: the colors, text sizes, spacing steps and radii an app's
+//! components share, derived from a few seeds, and the classes of the common
+//! elements. A `Theme` is a plain value that an app holds in its state or
+//! hands down in props, and zui keeps no current one. `Schemes` holds one for
+//! each color scheme and formats both as custom properties for a sheet.
 
 const std = @import("std");
 const color = @import("color.zig");
@@ -276,16 +260,14 @@ fn awayFrom(rest: Color, text: Color) States {
     };
 }
 
-/// The boxes and texts of the common elements, built from one theme's
-/// tokens. Each is a class: a box to open as it is or to put fields over
-/// with `style.Box.with`, a partial to put over such a box, or a look for
+/// The boxes and texts of the common elements, built from one theme. Each is
+/// a class: a box to open as it is or to put fields over with
+/// `style.Box.with`, a partial to put over such a box, or a look for
 /// `Ui.write`. A box's own text goes in the `*_text` style beside it, which
-/// `Ui.styleText` sets on the element so that its texts take it.
+/// `Ui.styleText` sets on the element.
 ///
-/// Classes are a plain value, as a theme is. Built in a container-level
-/// constant, as `const classes: Classes = .init(.light);` builds them, or
-/// behind `comptime` in a function, they cost nothing in a frame, and
-/// neither does a merge of them behind `comptime`.
+/// Built at compile time, as `const classes: Classes = .init(.light);` builds
+/// them, classes and their merges cost nothing in a frame.
 pub const Classes = struct {
     /// The window's own area, which fills it, with the body text over it.
     surface: style.Box,

@@ -1,10 +1,7 @@
 //! The instructions per frame that each scene of the benchmark cost when a
 //! commit last accepted its cost, as `bench/baseline.zon` holds them, and
-//! the check of a run against them.
-//!
-//! The file is ZON, which `std.zon.parse.fromSlice` reads and
-//! `std.zon.stringify.serialize` writes, one scene to a line, so accepting
-//! a cost shows in a diff as the lines of the scenes it moved.
+//! the check of a run against them. The file is ZON with one scene to a
+//! line, so accepting a cost shows in a diff as the lines it moved.
 
 const Baseline = @This();
 
@@ -29,17 +26,10 @@ pub const Scene = struct {
 pub const empty: Baseline = .{ .zig_version = "", .cpu = "", .scenes = &.{} };
 
 /// How much more, in percent, a scene may cost than its baseline before the
-/// check fails.
-///
-/// A hundred runs of every scene, each in a process of its own, at a load
-/// average of 23 to 32, gave each scene the same median to the instruction,
-/// and five runs at 17 moved one median by one instruction
-/// (`.audit/probes/speed-guard/README.md`). A frame takes the same path
-/// through the same code each time, the counter leaves out what the kernel
-/// does, and a check reads no clock. One instruction of the smallest scene,
-/// a turn of the wheel at about 1,900, is 0.05%, and a tenth of a percent is
-/// the least that stays clear of it in every scene. It lets no more cost than
-/// that in without a change to the baseline.
+/// check fails. A scene's median count is the same to the instruction from
+/// run to run, even under load, and one instruction of the smallest scene,
+/// about 1,900, is 0.05%, so a tenth of a percent is the least that stays
+/// clear of it.
 pub const tolerance_percent = 0.1;
 
 pub const ParseError = error{ OutOfMemory, ParseZon };
@@ -65,14 +55,10 @@ pub fn find(baseline: Baseline, name: []const u8) ?u64 {
 }
 
 /// The baseline with each scene it names at the lower of its own count and
-/// the count of `now`, so that recording what a change gained writes in no
-/// cost that the change, or one before it, added under the tolerance. A
-/// scene the run did not measure keeps its count, and a scene the baseline
-/// does not name stays out, since neither is a gain. The list of scenes is
-/// allocated with `allocator`, as `std.mem.concat` allocates its result.
-/// When `now` was measured by a program another compiler built or one built
-/// for another CPU, its counts do not compare with the baseline's, and this
-/// returns `error.Incomparable`.
+/// that of `now`, so that recording a gain writes in no cost added under
+/// the tolerance. Scenes the run did not measure or the baseline does not
+/// name stay as they are. Allocates the list of scenes with `allocator`.
+/// Returns `error.Incomparable` when another compiler or CPU measured `now`.
 pub fn gains(baseline: Baseline, now: Baseline, allocator: Allocator) error{ OutOfMemory, Incomparable }!Baseline {
     if (!std.mem.eql(u8, baseline.zig_version, now.zig_version) or !std.mem.eql(u8, baseline.cpu, now.cpu)) return error.Incomparable;
     const scenes = try allocator.alloc(Scene, baseline.scenes.len);
@@ -114,13 +100,9 @@ pub const Verdict = struct {
     }
 };
 
-/// Checks the counts of a run, `now`, against `baseline`.
-///
-/// It writes a line to `out` for every scene, with its baseline, its count
-/// now and the change, and a line to `failures` for every scene that fails
-/// the check, with the same three numbers. A scene fails when it costs
-/// more than the tolerance allows, when the baseline does not name it, and
-/// when the baseline names it and the run did not measure it.
+/// Checks the counts of a run, `now`, against `baseline`, writing a line to
+/// `out` for every scene and to `failures` for every scene that fails: one
+/// that costs more than the tolerance allows, is new, or is gone.
 pub fn check(baseline: Baseline, now: Baseline, out: *Writer, failures: *Writer) Writer.Error!Verdict {
     var verdict: Verdict = .{};
     try out.print("{s: <28} {s: >10} {s: >10} {s: >9}\n", .{ "scene", "baseline", "now", "change" });

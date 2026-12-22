@@ -1,16 +1,8 @@
-//! The name of every CSS property, sorted. Most come from the W3C's index
-//! of all properties, `https://www.w3.org/Style/CSS/all-properties.en.json`,
-//! fetched on 2026-12-01: each specification's properties at every
-//! maturity, from an editor's draft to a recommendation. Custom properties,
-//! `--*`, are left out, since their names are the author's.
-//!
-//! The index leaves out properties that other specifications define and
-//! that real sheets use, so these are added: the legacy aliases `word-wrap`,
-//! `grid-gap`, `grid-row-gap` and `grid-column-gap` of CSS Text Level 3 and
-//! CSS Box Alignment Level 3; the styling properties of SVG 2, chapter
-//! "Styling", that no CSS specification defines, from `color-interpolation`
-//! to `y`; `touch-action` of Pointer Events Level 3; and `text-size-adjust`
-//! of CSS Mobile Text Size Adjustment Level 1.
+//! The name of every CSS property, sorted, from the W3C's index of all
+//! properties (`https://www.w3.org/Style/CSS/all-properties.en.json`) at
+//! every maturity, without custom properties, and with what the index
+//! leaves out: legacy aliases such as `word-wrap`, the styling properties
+//! of SVG 2, `touch-action` and `text-size-adjust`.
 
 pub const names = [_][]const u8{
     "-webkit-line-clamp",

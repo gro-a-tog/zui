@@ -1,9 +1,7 @@
-//! zui's screen reader provider on Linux: AT-SPI2, spoken over zui's own
-//! D-Bus client, so that a screen reader such as Orca can read a zui window
-//! and press its buttons. `docs/research/accessibility.md` says what a
-//! provider must answer and why the owner chose to write one in Zig.
-//!
-//! A namespace of its parts, as std/http.zig is of HTTP's.
+//! The AT-SPI2 screen reader provider, spoken over zui's own D-Bus client,
+//! so that a screen reader such as Orca can read a zui window and press its
+//! buttons. It is written in Zig to need no C library: AccessKit is built
+//! from Rust and GDBus brings GLib.
 
 const std = @import("std");
 

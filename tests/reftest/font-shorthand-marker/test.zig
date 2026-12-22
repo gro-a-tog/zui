@@ -1,8 +1,5 @@
-//! Outside markers whose font the `font` shorthand sets, from a sheet read
-//! at run time, in an item that holds nothing and one whose paragraph's
-//! line holds only an empty inline box. That line is not there for the
-//! marker (CSS 2.2 §9.4.2), which stands in both as in the item that holds
-//! nothing, though the line has a baseline.
+//! Outside markers in an empty item and in one whose line holds only an
+//! empty inline box, which is not there for the marker (CSS 2.2 §9.4.2).
 
 const zui = @import("zui");
 

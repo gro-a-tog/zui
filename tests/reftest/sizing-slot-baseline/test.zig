@@ -1,8 +1,6 @@
-//! A row on its baselines holds a slot whose view holds a text below a
-//! padding of 10, and a text after it. The slot stands on the baseline of
-//! its view's text, as a box stands on that of its first text (css-align-3
-//! section 9.1), and the text beside it moves down to meet it. A second row holds a slot whose view has no text, which stands on
-//! its bottom edge as a box with no text does.
+//! A slot in a row on its baselines stands on the baseline of its view's
+//! text, as a box does on its first text (css-align-3 section 9.1), and on
+//! its bottom edge when its view has no text.
 
 const zui = @import("zui");
 

@@ -1,9 +1,5 @@
-//! A strip of six cards 90 wide that must snap sideways, scrolled by 130,
-//! which rests on the second card at 90, over three lists of rows 240
-//! high. The first list snaps along the other axis and stays at the 110 it
-//! was scrolled by, the second snaps by proximity and stays at 110, far
-//! from any row's top, and the third, scrolled by 230, rests on the row
-//! that starts at 240.
+//! A strip that must snap sideways over lists that snap along the other
+//! axis, by proximity, and mandatorily, each resting where its type says.
 
 const zui = @import("zui");
 

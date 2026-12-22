@@ -1,7 +1,4 @@
 //! As many columns as fit, by an auto-fill repeat of minmax, with gaps.
-//!
-//! Written by `.audit/probes/layout-grid/webkit.zig`, from the case
-//! `auto-fill` that it also checks the grid module against WebKitGTK with.
 
 const zui = @import("zui");
 const grid = zui.grid;

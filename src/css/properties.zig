@@ -1,7 +1,6 @@
-//! Every CSS property, and what zui does with each: the properties that a
-//! class of a sheet sets on `style.Box` or hands down as `style.Inherited`,
-//! and the rest, which a parsed sheet keeps for the cascade to come. A test
-//! or a later lane reads `mapped` and `unmapped` as values.
+//! Every CSS property, and what zui does with each: the properties a class
+//! sets on `style.Box` or hands down as `style.Inherited`, and the rest,
+//! which a parsed sheet keeps for the cascade.
 
 const std = @import("std");
 const tokenizer = @import("tokenizer.zig");
@@ -39,8 +38,8 @@ pub fn lookup(raw: []const u8) ?Name {
         // css-overflow-4 §4.2 keeps `-webkit-line-clamp` for the pages
         // that clamp with it, which zui reads as `line-clamp`.
         if (tokenizer.eqlKeyword(raw, "-webkit-line-clamp")) return @fromBackingInt(@as(u16, comptime indexOf("line-clamp")));
-        // css-ui-4 §6.2 has browsers keep `-webkit-user-select` as an alias
-        // of `user-select`, which pages still write for Safari.
+        // css-ui-4 §6.2 keeps `-webkit-user-select` as an alias of
+        // `user-select`.
         if (tokenizer.eqlKeyword(raw, "-webkit-user-select")) return @fromBackingInt(@as(u16, comptime indexOf("user-select")));
         return .vendor;
     }
@@ -66,9 +65,9 @@ fn indexOf(comptime name: []const u8) usize {
     return std.sort.binarySearch([]const u8, &names, name, orderName).?;
 }
 
-/// The legacy names that css-align-3 §8.3 keeps for the gaps, each with
-/// the property it is an alias of, which a declaration that names it
-/// names instead, as CSS parses a legacy name alias.
+/// The legacy names that css-align-3 §8.3 keeps for the gaps, each with the
+/// property it is an alias of, which a declaration that names it names
+/// instead.
 const aliases = [_]struct { []const u8, []const u8 }{
     .{ "grid-column-gap", "column-gap" },
     .{ "grid-gap", "gap" },
@@ -235,9 +234,9 @@ pub const mapped = [_]Mapping{
     .{ .property = "flex-shrink", .target = .box, .fields = &.{"flex"} },
     .{ .property = "flex-wrap", .target = .box, .fields = &.{"wrap"} },
     .{ .property = "float", .target = .box, .fields = &.{"float"} },
-    // The shorthand of a font (css-fonts-4 §2.7) sets its size, weight
-    // and line height, which the texts inherit, and the longhands of
-    // `font-family` and the rest below, which the cascade keeps apart.
+    // The `font` shorthand (css-fonts-4 §2.7) sets the size, weight and line
+    // height the texts inherit, and the longhands below, which the cascade
+    // keeps apart.
     .{ .property = "font", .target = .inherited, .fields = &.{ "size", "weight", "line_height" } },
     // The family of a font is no field of the box: the cascade keeps it
     // beside the spacing of text, and hands it down in the font.
@@ -359,8 +358,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "overflow-wrap", .target = .box, .fields = &.{} },
     .{ .property = "overflow-x", .target = .box, .fields = &.{ "clip", "scroll" } },
     .{ .property = "overflow-y", .target = .box, .fields = &.{ "clip", "scroll" } },
-    // How a scroll goes on past a container's end, how a container goes
-    // where a program sends it and where it rests are no fields of the box:
+    // Overscroll, scroll behavior and scroll snapping are no fields of the box:
     // the cascade gives them to the window, where a scroll reads them.
     .{ .property = "overscroll-behavior", .target = .box, .fields = &.{} },
     .{ .property = "overscroll-behavior-block", .target = .box, .fields = &.{} },
@@ -471,9 +469,9 @@ pub const mapped = [_]Mapping{
 
 /// The properties that name an element for a view transition
 /// (css-view-transitions-1 §view-transition-name, and `view-transition-class`
-/// and `view-transition-group` of level 2). zui maps none of them to a
-/// field: a transition reads them from the rules that match an element when
-/// it starts (`view_transition/names.zig`), so an element pays for none.
+/// and `view-transition-group` of level 2). A transition reads them from the
+/// matched rules when it starts, so they map to no field and no element pays
+/// for them.
 pub const Transition = enum {
     name,
     class,
@@ -507,13 +505,10 @@ const transition_name: Name = @fromBackingInt(@as(u16, indexOf("view-transition-
 const transition_class: Name = @fromBackingInt(@as(u16, indexOf("view-transition-class")));
 const transition_group: Name = @fromBackingInt(@as(u16, indexOf("view-transition-group")));
 
-/// The properties of css-text-4 that say how `hyphens: auto` breaks a word
-/// and what a line shows where it does: `hyphenate-limit-chars` (§6.3.2)
-/// and `hyphenate-character` (§6.3.1). zui maps neither to a field: a
-/// restyle reads them from the rules that apply to an element
-/// (`hyphenation.zig`) and puts them into the spacing of its texts, and
-/// only for a sheet that asks for hyphenation, so an element pays for
-/// none.
+/// `hyphenate-limit-chars` (css-text-4 §6.3.2) and `hyphenate-character`
+/// (§6.3.1). A restyle reads them from the matched rules, only for a sheet
+/// that asks for hyphenation, so they map to no field and no element pays
+/// for them.
 pub const Hyphenation = enum {
     limit_chars,
     character,
@@ -653,7 +648,6 @@ test lookup {
     try std.testing.expectEqual(Name.custom, lookup("--accent"));
     try std.testing.expectEqual(Name.vendor, lookup("-webkit-appearance"));
     try std.testing.expectEqual(null, lookup("colour"));
-    // A legacy name is the property it is an alias of.
     try std.testing.expectEqualStrings("gap", lookup("grid-gap").?.text().?);
     try std.testing.expectEqualStrings("row-gap", lookup("Grid-Row-Gap").?.text().?);
     try std.testing.expectEqualStrings("column-gap", lookup("grid-column-gap").?.text().?);

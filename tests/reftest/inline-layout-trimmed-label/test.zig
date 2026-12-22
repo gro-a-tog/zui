@@ -1,7 +1,6 @@
-//! A button whose label `text-box: trim-both cap alphabetic` cuts to the
-//! capitals of its text and to its baseline, beside one whose label keeps
-//! the leading of its line, and a block of two lines that `text-box-trim:
-//! trim-end` ends at the descent of its last line (css-inline-3 §5).
+//! `text-box: trim-both cap alphabetic` cuts a label to its capitals and
+//! baseline, and `text-box-trim: trim-end` ends a block at its last line's
+//! descent (css-inline-3 §5).
 
 const zui = @import("zui");
 

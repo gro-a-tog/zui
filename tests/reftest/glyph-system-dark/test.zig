@@ -1,9 +1,7 @@
-//! Text in the system's default face, dark on light, at 11, 12, 13 and 15 pixels and at
-//! 48, drawn as zui draws text by default: FreeType darkens the stems, and
-//! the renderer corrects each glyph's coverage by the luminance of its
-//! color. WebKitGTK does neither, so the pixels along the stems of small
-//! text differ, and the text at 48 pixels, which darkening leaves alone,
-//! differs least.
+//! Text in the system's default face, dark on light, at 11, 12, 13, 15 and
+//! 48 pixels, drawn as zui draws text by default: FreeType darkens the stems
+//! and the renderer corrects coverage by luminance. WebKitGTK does neither,
+//! so small text differs along its stems.
 
 const zui = @import("zui");
 

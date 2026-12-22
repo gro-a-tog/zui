@@ -1,12 +1,8 @@
 //! Tests of the lines of a text decoration that follow their color: a look
 //! that changes the decorating element's `color` or `text-decoration-color`
-//! recolors its lines with its text and runs no body, and a transition of
-//! the color that its body declares moves the lines with the glyphs
-//! (css-text-decor-3 §2.3).
-//!
-//! Modelled on the window tests at the end of `../animation.zig`, which
-//! drive a view through `testing.Harness`, hover it, move the clock and
-//! read the records it paints.
+//! recolors its lines with its text and runs no body, and a transition of the
+//! color its body declares moves the lines with the glyphs (css-text-decor-3
+//! §2.3).
 
 const std = @import("std");
 const testing = std.testing;

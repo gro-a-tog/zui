@@ -1,19 +1,8 @@
-//! The pipes that carry a selection's text between this client and another
-//! while the text is on its way, in both directions.
-//!
-//! A paste or a drop reads a pipe that the other client writes, and a copy
-//! or a drag of this client's writes one that the other client reads. Either side may be slow, and the other
-//! client may be this one, so no read or write may block the loop: a client
-//! that blocks writing its own paste never gets back to the loop that reads
-//! it. `Connection.wait` polls each pipe together with the display, and a
-//! pipe that is ready is read or written as far as it goes now, through
-//! `std.Io.File.readStreaming` and `writeStreaming` on a descriptor that
-//! does not block. A paste reaches its window as an event once the writer
-//! has closed the pipe, so the window gets the text whole.
-//!
-//! It reads several streams at once without one holding up another, as
-//! std/Io/File/MultiReader.zig does, and keeps each stream's bytes in a list
-//! of its own.
+//! The pipes that carry a selection's data between this client and another,
+//! in both directions. No read or write may block the loop, since the other
+//! client may be this one: `Connection.wait` polls each pipe with the
+//! display, and a pipe that is ready is read or written as far as it goes
+//! now. A paste reaches its window as one event once the writer closes it.
 
 const Transfers = @This();
 
@@ -209,10 +198,9 @@ fn read(transfers: *Transfers, pipe: *Pipe) !bool {
 
 /// Writes what the pipe takes now. Returns whether everything went out.
 fn write(transfers: *Transfers, pipe: *Pipe) !bool {
-    // A write to a pipe whose reader went away raises SIGPIPE, which ends
-    // the process. Ignored for the length of the write, it leaves
-    // `error.BrokenPipe` instead, and the handler the app had comes back
-    // after, as Qt's Wayland clipboard does it.
+    // A write to a pipe whose reader went away raises SIGPIPE, which ends the
+    // process. Ignored during the write, as Qt's Wayland clipboard does, it
+    // gives `error.BrokenPipe` instead.
     const ignore: posix.Sigaction = .{ .handler = .{ .handler = posix.SIG.IGN }, .mask = posix.sigemptyset(), .flags = 0 };
     var previous: posix.Sigaction = undefined;
     posix.sigaction(.PIPE, &ignore, &previous);

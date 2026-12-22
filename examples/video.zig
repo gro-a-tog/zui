@@ -1,48 +1,20 @@
-//! Opens one window that plays a video: the file named on the command
-//! line, or `examples/video/clip.mp4`, in a box of 640 by 360 that the
-//! picture fits into whole, with a row of buttons under it that play and
-//! pause it, move it a second back or on, move it to 2.5 seconds, play it
-//! at another speed, and loop it. The speed button steps from the file's
-//! own rate to twice, a half, four times and a quarter of it, and reads
-//! the rate a click sets. A line under the buttons says what the player
-//! was told last, where it then was, and its rate.
+//! A window that plays a video: the file named on the command line, or
+//! `examples/video/clip.mp4` from the repository's root, in a 640 by 360
+//! box, with the example's own buttons to play, pause, seek, change speed
+//! and loop. A playing video runs no body, since the window's clock shows
+//! each picture. Without `-Dvideo` it plays 250 made-up pictures.
 //!
-//! The buttons are the example's own boxes: zui draws no controls for a
-//! video. The line changes when a button is clicked and when the video
-//! ends, and at no other time, since a playing video runs no body: the
-//! window's clock shows each picture when its time comes.
+//! - `--software` decodes on the processor where the GPU could;
+//! - `--play` starts playing at once, `--loop` starts looping, and
+//!   `--rate=2` starts at twice the file's rate, or the rate it names;
+//! - `--sound` plays the sound through PipeWire, which the pictures then
+//!   follow, and adds buttons for the volume; without it nothing reaches a
+//!   sound daemon;
+//! - `--probe` opens no window and says what the player makes of a file, as
+//!   `video/probe.zig` describes.
 //!
-//! A build with no `-Dvideo` has no FFmpeg, and the window then plays 250
-//! made-up pictures, each two fields of color, and takes no file.
-//!
-//! Each time the body runs it logs what the line says and how often the
-//! app has woken until then, so the wakes between two clicks are the
-//! difference of two lines. When the window closes the example logs how
-//! often the app woke, how many frames it drew and how many bodies it ran,
-//! and how many pictures the player showed and dropped. With a file it
-//! also logs, when the first picture is decoded, whether the GPU or the
-//! processor decodes it.
-//!
-//! `--software` decodes on the processor also where the GPU could,
-//! `--play` starts playing at once, `--loop` starts looping, and
-//! `--rate=2` starts at twice the file's rate, or at the rate it names.
-//!
-//! `--sound` plays the file's sound through PipeWire, and the pictures
-//! then follow the sound. The window gains a second row of buttons that
-//! mute the sound and make it quieter or louder, the line says how loud
-//! the sound is, or why nothing plays it, and each run of the body also
-//! logs which picture shows and the rate. The sound plays at each rate
-//! of the speed button, at the pitch it has. When the window closes the
-//! example logs how often the output found less sound than it asked for,
-//! and how often the clock took another rate from the sound. Without the
-//! flag the example decodes no sound and reaches no sound daemon, so that
-//! nothing plays where nobody asked for it.
-//!
-//! `--probe` opens no window: it says what the player makes of a file,
-//! as `video/probe.zig` beside this file describes.
-//!
-//! Run it from the repository's root, since it names its sample by the
-//! path from there.
+//! It logs each run of the body with the app's wakes, and on close its
+//! wakes, frames, runs, and the pictures shown and dropped.
 
 const std = @import("std");
 const zui = @import("zui");

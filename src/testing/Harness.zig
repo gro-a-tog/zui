@@ -1,30 +1,8 @@
 //! Drives windows on the testing backend as a user does, with no display.
-//!
-//! A test opens a window, finds an element by its id, and clicks it, hovers
-//! it, presses keys over it or types into it. Each action sends real
-//! `input.Event` values through `Window.dispatch` and then runs `frame`
-//! until the window has nothing left to draw, so what the test reads next is
-//! what a user would see.
-//!
-//! The harness counts what the windows allocate, through the counting that
-//! `std.testing.FailingAllocator` does, so a test can check that an action
-//! allocated nothing. The windows keep a pointer to that counter, so the
-//! harness stays where it is once it has opened a window, as an allocator
-//! such as `std.heap.ArenaAllocator` does.
-//!
-//! The windows run on a clock that only `advance` moves, so a test of a
-//! timer says how much time passes and waits for none of it. A press of the
-//! pointer counts one more than the press before only while that press is
-//! as recent on this clock as `Pointer.MultiClick` says.
-//!
-//! The windows draw on the testing backend with a provider that keeps the
-//! tree a screen reader would read, so a test can turn a reader on, read the
-//! tree back, and invoke a node's action as a reader does.
-//!
-//! Modelled on std/testing.zig for the `expect` style of failing with an
-//! error after printing what was wanted and what was found, as
-//! `expectStringStartsWith` does, and on std/heap/arena_allocator.zig for a
-//! struct that wraps the allocator it is given.
+//! Each action sends real `input.Event` values through `Window.dispatch`
+//! and runs frames until the window is idle, so a test reads what a user
+//! would see. The harness must not move once it has opened a window, and
+//! the windows' clock moves only by `advance`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -304,14 +282,10 @@ pub const Driver = struct {
     }
 
     /// Presses and releases a key, written as a keymap writes it:
-    /// `"ctrl+shift+tab"`. With no modifier held, a key that types a
-    /// character types it right after the press, as a platform reports the
-    /// text of a press: `"space"` types a space. With a modifier held it
-    /// types nothing, since what it would type depends on the layout.
-    ///
-    /// With a modifier held, the platform first reports the modifiers held
-    /// and, after the release, none, as a compositor does when the
-    /// modifier keys go down before the key and up after it.
+    /// `"ctrl+shift+tab"`. With no modifier held, a key that types a character
+    /// types it after the press: `"space"` types a space. With a modifier held
+    /// it types nothing, and the platform reports the modifiers before the key
+    /// and none after it, as a compositor does.
     pub fn key(driver: *Driver, comptime spec: []const u8) !void {
         const keystroke = comptime keystrokeOf(spec);
         const down: input.Event = .{ .key = .{ .keystroke = keystroke, .pressed = true, .repeat = false } };
@@ -624,8 +598,6 @@ fn isInside(core: *const Core, index: u32, node: u32, id: Tape.Id) bool {
     }
 }
 
-/// Where view `index` draws in the window: the content box of its slot,
-/// where the scroll containers around the slot move it.
 /// Where the coordinates of element `n` of view `index` start in the
 /// window: its view's origin, but along an axis where the window places a
 /// `fixed` element around it, the window's own. A view mounted in another
@@ -670,7 +642,7 @@ const look = struct {
     const ring: Color = .rgb(0x93c5fd);
 };
 
-/// The button of the design's usage, drawn as a box until text lands.
+/// The button of `docs/design.md`'s usage, drawn as a box with no label.
 fn button(ui: *Ui, id: Tape.Id) bool {
     const node = ui.open(.{
         .id = id,
@@ -746,8 +718,6 @@ test "a click on a row's button counts, shows in the next frame, and runs only t
     try w.click(.{ .id = .named("increment"), .in = .index(1) });
     try testing.expectEqual([3]u32{ 0, 1, 0 }, counts.rows);
     try testing.expectEqual(10, (try w.find(.{ .id = .named("total") })).rect.w);
-    // The event pass ran the board and the second row. The render ran the
-    // board, which mounts the rows, and only the second row's props changed.
     const frame = w.lastFrame();
     try testing.expectEqual(1, frame.frames);
     try testing.expectEqual(2, frame.stats.event_views);
@@ -835,8 +805,6 @@ test "hover and press change the records of one element and run no body and no l
     const hovered = try w.records(gpa);
     defer gpa.free(hovered);
     try w.press(.{ .id = .named("increment"), .in = .index(0) });
-    // The press wrote the active look and gave the button the focus, which
-    // is two writes of one record.
     try testing.expectEqual(Core.FrameStats{ .records_patched = 2 }, w.lastFrame().stats);
     const pressed = try w.records(gpa);
     defer gpa.free(pressed);
@@ -852,8 +820,6 @@ test "hover and press change the records of one element and run no body and no l
     try testing.expectEqual(1, changed);
     try testing.expectEqual([4]u32{ 1, 1, 1, 1 }, counts.renders);
 
-    // Released off the button: no click, and the look goes back to rest
-    // except for the focus.
     try w.leave();
     try w.release();
     try testing.expectEqual([3]u32{ 0, 0, 0 }, counts.rows);
@@ -890,7 +856,6 @@ test "a warm action allocates nothing" {
     var counts: Counts = .{};
     const w = try harness.openWindow(Board, .{ .counts = &counts }, .{ .size = .{ .w = 300, .h = 200 } });
 
-    // The first of each has lists to grow.
     try w.click(.{ .id = .named("increment"), .in = .index(0) });
     try testing.expect(w.lastFrame().allocations > 0);
     try w.key("tab");

@@ -1,11 +1,7 @@
-//! Inline boxes that overhang their line by half a pixel: a box in text of
-//! 24 pixels is 29 pixels high and one in text of 18 is 22, on lines 20
-//! pixels apart, so the first stands 4.5 pixels above its line and the
-//! second a whole one. WebKit rounds each edge of a box from where it
-//! stands on the page, a half up (`snapRectToDevicePixels`), and not from
-//! the corner of its paragraph, where an edge at -4.5 would round the other
-//! way. The third paragraph starts half a pixel down and the fourth half a
-//! pixel across, which moves each edge's fraction with it.
+//! Inline boxes that overhang their line by half a pixel. WebKit rounds
+//! each edge of a box from where it stands on the page, a half up
+//! (`snapRectToDevicePixels`), not from its paragraph's corner, where an
+//! edge at -4.5 would round the other way.
 
 const zui = @import("zui");
 

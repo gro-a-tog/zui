@@ -1,9 +1,6 @@
-//! Long texts written straight into a block beside floats. CSS 2.2 section
-//! 9.5 shortens each line box beside a float and moves down a line box too
-//! short for its first piece. In the first box a row beside both floats has
-//! no room and moves down to the bottom of the short float, and the rows
-//! below the tall one take the whole width. In the second, every row beside
-//! a float taller than most of the text keeps the room it leaves.
+//! Long texts written straight into a block beside floats, each line box
+//! shortened beside a float and moved down when too short for its first
+//! piece (CSS 2.2 section 9.5).
 
 const zui = @import("zui");
 

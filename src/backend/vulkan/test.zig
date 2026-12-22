@@ -1,19 +1,8 @@
-//! Tests of the renderer through what a user of it sees: a scene goes in,
-//! and pixels come back. They need a GPU, so `zig build test-vulkan` runs
-//! them and `zig build test` does not.
-//!
-//! A debug build loads the validation layer and logs what it reports as
-//! errors, and the test runner fails a test that logged one. So every test
-//! here also checks that the renderer used Vulkan as the layer demands.
-//!
-//! What a pixel holds follows from one rule of the record shader. A quad
-//! covers a pixel by how far the pixel's center is inside the quad's edge:
-//! all of it from half a pixel inside, none of it from half a pixel outside,
-//! and in between the share that grows evenly with the distance. The center
-//! of pixel 10 is at 10.5. So a quad from 16 to 48 fills the pixels 16 to 47
-//! and leaves 15 and 48 alone, a quad from 10.5 covers half of pixel 10, and
-//! a quad from 10.25 covers three quarters of it. `shaders/test.zig` tests
-//! the shader itself. These tests are about what the renderer hands it.
+//! Tests of the renderer through what a user sees: a scene goes in and
+//! pixels come back. They need a GPU, so `zig build test-vulkan` runs them.
+//! A debug build fails a test the validation layer reports an error for. A
+//! quad covers all of a pixel whose center is half a pixel inside its edge,
+//! none half a pixel outside, and linearly between.
 
 const std = @import("std");
 const testing = std.testing;

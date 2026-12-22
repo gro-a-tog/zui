@@ -1,7 +1,5 @@
 //! The separated border model from a sheet read at run time (CSS 2.2
-//! section 17.6.1): each cell keeps its own border, border-spacing apart
-//! across and down, inside the table's padding and border, and in the
-//! second table an empty cell paints nothing, as `empty-cells: hide` asks.
+//! section 17.6.1): `border-spacing` and `empty-cells: hide`.
 
 const zui = @import("zui");
 

@@ -1,8 +1,6 @@
 //! The text form of a keystroke, as a keymap writes it: `ctrl+shift+p`.
-//!
-//! Modelled on std/zig/number_literal.zig: `parse` returns a `Result` whose
-//! failure says what is wrong, and the caller words the message. It runs at
-//! compile time for `input.keymap` and equally at run time.
+//! `parse` returns a `Result` whose failure says what is wrong, as
+//! std/zig/number_literal.zig does, at compile time and at run time.
 
 const std = @import("std");
 const input = @import("../input.zig");
@@ -123,8 +121,6 @@ test "a failure holds the part that is wrong" {
     try std.testing.expectEqualStrings("ctrl+", parse("ctrl+").failure.unknown_key);
     try std.testing.expectEqualStrings("\xff", parse("\xff").failure.unknown_key);
     try std.testing.expectEqualStrings("D", parse("ctrl+D").failure.upper_case_key);
-    // The padding of `input.Mods` and the functions of `input.Key` have
-    // names too, and none of them is a modifier or a key.
     try std.testing.expectEqualStrings("_", parse("_+d").failure.unknown_modifier);
     try std.testing.expectEqualStrings("caps_lock", parse("caps_lock+d").failure.unknown_modifier);
     try std.testing.expectEqualStrings("char", parse("char").failure.unknown_key);

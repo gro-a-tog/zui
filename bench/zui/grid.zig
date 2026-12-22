@@ -183,8 +183,8 @@ pub const State = struct {
     }
 
     /// Declares the cells of `row`, each with its label inside it when
-    /// `with_labels` says so. The choice is made at compile time, so that a
-    /// grid with no text runs the code it ran before text existed.
+    /// `with_labels` says so, which is known at compile time so that a grid
+    /// with no text runs no code of text.
     fn declareCells(state: *const State, ui: *Ui, row: usize, comptime with_labels: bool) void {
         const grid = state.grid;
         const versions = state.versions[row * grid.cells ..][0..grid.cells];
@@ -295,18 +295,14 @@ pub const Scrolled = struct {
 pub const window_options: zui.testing.Window.Options = .{ .size = .{ .w = 1920, .h = 1080 } };
 
 /// How many pixels left of its cell's painted edge a glyph's bitmap may
-/// start. Paint rounds a quad's edge to the nearest pixel, and puts a
-/// bitmap at the whole pixel under its pen with the rest of the pen in the
-/// bitmap's quarter-pixel phase. So a label on the fractional edge of a cell
-/// with no border has its bitmap a pixel left of the cell's background,
-/// with its ink where layout put the cell's edge.
+/// start: paint rounds a quad's edge to the nearest pixel, and puts a
+/// bitmap at the whole pixel under its pen.
 pub const glyph_slack = 1;
 
 /// Whether `records` are the grid's rectangles in paint order, each row and
 /// then its cells, in the colors the state gives them, and nothing else.
 /// With `with_labels`, each cell is followed by one glyph inside it, within
-/// `glyph_slack` on the left, for each byte of its label. This is how a run
-/// shows that the frame it timed painted the state it was given.
+/// `glyph_slack` on the left, for each byte of its label.
 pub fn matches(state: *const State, records: []const zui.scene.Record, with_labels: bool) bool {
     const grid = state.grid;
     var next: usize = 0;

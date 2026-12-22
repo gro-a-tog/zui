@@ -1,14 +1,8 @@
-//! The table scene of `bench/scenes.md`, written the way an app uses zui: a
-//! virtual list of 100,000 rows of five cells, each row a view, scrolled by
-//! a wheel a little in every frame.
-//!
-//! Most frames move the list's offset inside the rows it declared, and run
-//! no body. Every few frames the offset leaves that margin, and the table's
-//! body runs and mounts the rows around it. The two kinds of frame cost
-//! different amounts, so `run` times and reports each kind apart.
-//!
-//! The JSON printing follows `main.zig`, which runs the grid scene the same
-//! way, and both take their samples with `Samples.zig`.
+//! The table scene of `bench/scenes.md`: a virtual list of 100,000 rows of
+//! five cells, each row a view, scrolled by a wheel a little each frame.
+//! Most frames move the offset inside the rows declared and run no body;
+//! every few frames the body runs and mounts the rows around the offset.
+//! `run` times and reports the two kinds apart.
 
 const std = @import("std");
 const Io = std.Io;
@@ -100,8 +94,7 @@ pub const Row = struct {
 /// Whether `records` are the rows that show in a window 1080 high when the
 /// list is scrolled down by `offset`, in paint order, each row and then its
 /// cells, in their colors and at their places. The rows declared past the
-/// window's edges are not placed. This is how a run shows that the frame it
-/// timed painted the rows the offset shows.
+/// window's edges paint nothing.
 pub fn matches(records: []const zui.scene.Record, offset: f32) bool {
     const first: usize = @trunc(@floor(offset / row_height));
     const end: usize = @min(@as(usize, @trunc(@ceil((offset + 1080) / row_height))), rows);

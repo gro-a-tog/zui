@@ -1,14 +1,8 @@
-//! Marshals values into the bytes of one message, in little-endian order.
-//! The D-Bus Specification 0.43, "Marshaling (Wire Format)": each value
-//! starts on its natural boundary counted from the first byte of the
-//! message, padding is the fewest zero bytes that reach it, and an array
-//! carries its length in bytes ahead of its elements.
-//!
-//! The calls follow `std.json.Stringify` (std/json/Stringify.zig): a value
-//! is written with one call, and a container is opened and closed around
-//! the values it holds. An array's length is known only once its elements
-//! are written, so the bytes go to a buffer that `endArray` patches, and
-//! the buffer keeps its capacity from one message to the next.
+//! Marshals values into the bytes of one message, in little-endian order,
+//! per the D-Bus Specification 0.43, "Marshaling (Wire Format)". An array's
+//! length is known only once its elements are written, so the bytes go to a
+//! buffer that `endArray` patches, which keeps its capacity from one message
+//! to the next.
 
 const Encoder = @This();
 

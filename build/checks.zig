@@ -11,9 +11,9 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // the repository publishes. Their test makes a repository of its own.
     lint_step.dependOn(&script(b, ".githooks/test.sh").step);
 
-    // Every lane and the lander run the same commands, each in a checkout
-    // of its own, so each stops and finds its processes by their ids. The
-    // test of the scripts that see to it makes a repository and a lane.
+    // Every checkout runs the same commands, so each stops and finds its own
+    // processes by their ids. The test of the scripts that see to it makes a
+    // repository of its own.
     lint_step.dependOn(&script(b, ".audit/swarm/test.sh").step);
     lint_step.dependOn(&script(b, "lint/checks/no-pattern-kill.sh").step);
 
@@ -27,7 +27,7 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // repository keeps may cite one.
     lint_step.dependOn(&script(b, "lint/checks/no-scratch-paths.sh").step);
 
-    // An exact test count in a recipe goes stale whenever any lane adds a
+    // An exact test count in a recipe goes stale whenever someone adds a
     // test, so recipes state floors.
     lint_step.dependOn(&script(b, "lint/checks/recipe-counts.sh").step);
 
@@ -65,12 +65,12 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     lint_step.dependOn(&script(b, "lint/checks/probe-patches.sh").step);
 
     // A probe that builds zui by hand names none of zui's imports and stops
-    // compiling when the core takes one, so it builds through the package
-    // of .audit/probes/probe-builds/.
+    // compiling when the core takes one, so it builds through the probes'
+    // shared package.
     lint_step.dependOn(&script(b, "lint/checks/probe-builds.sh").step);
 
-    // The owner takes no Rust software into zui, so Rust lives only as a
-    // rival that the benchmark or a probe measures.
+    // zui takes no Rust software, so Rust lives only as a rival that the
+    // benchmark or a probe measures.
     lint_step.dependOn(&script(b, "lint/checks/no-rust.sh").step);
 
     // Meniscus is a product of the CSS engine, so zui's code draws it by no
@@ -81,18 +81,16 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // a function's address names no type, and a header keeps a type tag.
     lint_step.dependOn(&script(b, "lint/checks/no-function-identity.sh").step);
 
-    // A test the owner let go of the record of web-platform-tests waits
-    // under its reason, and leaves the list once it passes again.
+    // A test taken out of the record of web-platform-tests waits under its
+    // reason, and leaves the list once it passes again.
     lint_step.dependOn(&script(b, "lint/checks/wpt-waiting.sh").step);
 }
 
-/// Runs a shell script from the repository root, with everything it prints
-/// on stderr, which the build runner prints once the step ends, whether it
-/// passed or failed. A step that writes to the terminal itself holds the
-/// terminal while it runs (`lib/compiler/Maker/Step/Run.zig` locks stderr
-/// for a step whose stdio it inherits), so until 2026-12-16 the checks and
-/// the linter ran one after another; with their output piped, side by side.
-/// The step fails on any exit code but 0, as before.
+/// Runs a shell script from the repository root with everything it prints
+/// on stderr, which the build runner prints when the step ends. A step that
+/// inherits stdio holds the terminal while it runs
+/// (`lib/compiler/Maker/Step/Run.zig`), so piped output lets the checks run
+/// side by side. The step fails on any exit code but 0.
 fn script(b: *std.Build, path: []const u8) *std.Build.Step.Run {
     const run = b.addSystemCommand(&.{ "sh", "-c", "exec sh \"$0\" \"$@\" 1>&2" });
     run.addFileArg(b.path(path));

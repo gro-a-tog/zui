@@ -1,9 +1,6 @@
 //! Corners whose radii overlap along a side, which css-backgrounds-3
-//! §corner-overlap scales together by the side over their sum, and
-//! corners rounder than half a side, which keep their curves past its
-//! middle: on a plain box, under a border, around an inset shadow and a
-//! spread shadow, behind a gradient, in a layer clipped to the padding
-//! box, and two opposite corners that meet in a lens.
+//! §corner-overlap scales together, on plain boxes, borders, shadows,
+//! gradients and clipped layers.
 
 const zui = @import("zui");
 

@@ -1,7 +1,5 @@
-//! A class compiled from a sheet that sets one side of a field goes over
-//! another class on that side alone, as CSS cascades each longhand on its
-//! own: `margin-top`, `padding-left` and `border-bottom-width` over a class
-//! that sets the margin, the padding and the border whole.
+//! A class from a sheet that sets one side of a field overrides another
+//! class on that side alone, as CSS cascades each longhand on its own.
 
 const zui = @import("zui");
 

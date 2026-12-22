@@ -1,7 +1,5 @@
-//! Forty elements, one inside another, each of which sets its own text
-//! color with `styleText`, and a text at some of the depths in the color
-//! of the element around it. A fixed stack of 32 text styles failed the
-//! frame at the thirty-third.
+//! Forty nested elements, each setting its own text color with `styleText`,
+//! and texts at some depths, past 32 included, in their parent's color.
 
 const zui = @import("zui");
 

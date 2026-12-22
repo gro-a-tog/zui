@@ -1,8 +1,6 @@
-//! Texts written straight into a block, with no paragraph, beside floats.
-//! The first wraps in the room the left float leaves, as CSS 2.2 section
-//! 9.5 shortens the line boxes beside a float. The second does not wrap
-//! and is wider than the room beside the right float, so it goes below
-//! that float, as a line box with no room for its content does.
+//! Texts written straight into a block beside floats: one wraps in the
+//! room a float leaves, and one that does not wrap and is too wide goes
+//! below the float (CSS 2.2 section 9.5).
 
 const zui = @import("zui");
 

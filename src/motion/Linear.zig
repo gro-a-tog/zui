@@ -1,14 +1,8 @@
 //! A linear easing, as css-easing-2 §2.1 defines `linear()`: control points
 //! that each pair a part of the time with a part of the change, joined by
 //! straight lines. `linear(0, 0.25 75%, 1)` spends three quarters of the
-//! time on the first quarter of the change.
-//!
-//! The points are borrowed: a constant in Zig points at an array the
-//! compiler keeps, and a sheet read at run time keeps its points as long as
-//! it keeps the rules that name them.
-//!
-//! Modelled on `std.math.big.int.Const`, a value over a slice that its
-//! owner keeps, with the math done by methods that read the slice.
+//! time on the first quarter of the change. The points are borrowed, and
+//! their owner keeps them as long as the easing.
 
 const std = @import("std");
 const assert = std.lang.assert;
@@ -133,8 +127,6 @@ test "canonicalize gives the ends their inputs, raises one below those before it
 }
 
 test "at follows the lines between the points, and the lines past the ends" {
-    // linear(0, 0.25 75%, 1): a quarter of the change in three quarters of
-    // the time, and the rest in the last quarter.
     const slow: Linear = .{ .points = &.{ .{ .input = 0, .output = 0 }, .{ .input = 0.75, .output = 0.25 }, .{ .input = 1, .output = 1 } } };
     try testing.expectEqual(@as(f32, 0), slow.at(0));
     try testing.expectApproxEqAbs(@as(f32, 0.125), slow.at(0.375), 1e-6);
@@ -143,11 +135,9 @@ test "at follows the lines between the points, and the lines past the ends" {
     try testing.expectEqual(@as(f32, 1), slow.at(1));
     try testing.expectApproxEqAbs(@as(f32, 1.0 / 3.0), slow.slope(0.5), 1e-6);
     try testing.expectApproxEqAbs(@as(f32, 3), slow.slope(0.9), 1e-6);
-    // Past the last point, along the line through the last two.
     try testing.expectApproxEqAbs(@as(f32, 1.3), slow.at(1.1), 1e-5);
     try testing.expectApproxEqAbs(@as(f32, -1.0 / 30.0), slow.at(-0.1), 1e-6);
 
-    // Two points at one input jump there, and the later one holds at it.
     const jump: Linear = .{ .points = &.{ .{ .input = 0, .output = 0 }, .{ .input = 0.5, .output = 0 }, .{ .input = 0.5, .output = 1 }, .{ .input = 1, .output = 1 } } };
     try testing.expectEqual(@as(f32, 0), jump.at(0.25));
     try testing.expectEqual(@as(f32, 1), jump.at(0.5));

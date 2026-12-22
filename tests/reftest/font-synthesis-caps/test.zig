@@ -1,7 +1,6 @@
-//! Small capitals that a face lacks, made up from its capitals at a smaller
-//! size, in Inter, which has no `smcp`: `small-caps`, `all-small-caps`,
-//! petite capitals that fall back on them, the `font-variant` shorthand,
-//! and a `font-synthesis` that turns them off.
+//! Small capitals made up from Inter's capitals, which has no `smcp`, by
+//! `font-variant-caps` and its shorthand, and turned off by
+//! `font-synthesis`.
 
 const zui = @import("zui");
 

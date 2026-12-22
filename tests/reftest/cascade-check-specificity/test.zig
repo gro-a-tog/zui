@@ -1,8 +1,5 @@
 //! The examples of Selectors 4 §specificity-rules that a page can show,
-//! from a sheet read at run time: `:is()` counts its most specific
-//! argument whatever matched, `:where()` counts nothing, `:nth-child(of)`
-//! counts its argument and a pseudo-class, and `:not()` its most specific
-//! argument, each against a rule it beats or loses to.
+//! from a sheet read at run time.
 
 const zui = @import("zui");
 

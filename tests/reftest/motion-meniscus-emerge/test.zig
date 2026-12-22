@@ -1,7 +1,6 @@
-//! Three popovers that a click opens from their buttons, drawn with the
-//! buttons through a filter element of a blur and a color matrix that
-//! steepens alpha, held 0.1, 0.25 and 0.7 of a second in: a blob joined to
-//! its button by a neck, a larger one rising clear, and the popover at rest.
+//! Three popovers that a click opens from their buttons, drawn through a
+//! filter of a blur and a color matrix that steepens alpha, held at three
+//! times: a blob joined by a neck, one rising clear, and one at rest.
 
 const zui = @import("zui");
 

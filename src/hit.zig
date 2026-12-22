@@ -1,56 +1,8 @@
-//! Which element is under a point.
-//!
-//! The answer comes from what the last frame left behind: the rectangle
-//! layout gave each element, and the slot each view is mounted in. Paint
-//! order decides who is on top. An element declared later paints later, and
-//! what a view paints stands at its slot among its parent's elements: over
-//! every element up to the slot and under every one after it.
-//!
-//! Only the elements that have a `Tape.Target` are looked at, so a test
-//! costs in proportion to the mounted views and the targets in them, and not
-//! to the elements. An element takes the pointer anywhere in its rectangle,
-//! round corners included. A box that declares a pointer shape or that it
-//! can be dragged keeps that in its element's `payload`, as a `Handle`, and
-//! takes the pointer as a clickable element does. Its target's flag
-//! `handle` says so, and a test reads the flags alone.
-//!
-//! Inside a scroll container, an element is where the container's offset
-//! moves it, and a point outside the clip of a container or a box that
-//! clips reaches nothing inside it. The offsets and clips are those of the
-//! last paint, as the scene shows them.
-//!
-//! An element inside a plane of CSS's 3D space is hit where its plane draws
-//! it: the point goes into the plane through the inverse of the plane's
-//! matrix on screen, and the element's rectangle is tested there. A 3D
-//! rendering context stands in its view's paint order where its root
-//! element does. Inside it, the pieces that the sort ordered are tried from
-//! the front, each where its half-planes hold the point, and the first that
-//! holds an element there wins, so the element hit is the one drawn in
-//! front at that point. A plane that hides its back while it shows it is
-//! neither drawn nor hit. A transformed element outside a 3D context is a
-//! context of its own, hit the same way.
-//!
-//! A view whose elements position themselves, declare a `z-index` or float
-//! paints in the order of its stacking contexts, and is hit in the same
-//! order: the element that the last paint drew last at a point takes it,
-//! each element moved as paint placed it, through the clips that apply to
-//! it and the offsets of the sticky elements around it.
-//!
-//! The top layer comes before all of it. An open anchored element, with what
-//! is inside it, draws above every view, so `find` tries the open elements
-//! first, from the last opened back. A point on one where no element takes
-//! it reaches nothing under it, as an element with a background takes a
-//! press in a browser.
-//!
-//! A view whose tape changed since its layout is passed over, with the
-//! views it mounts, until the next frame lays it out, since that layout
-//! may move its elements and a restyle may have changed the clips and
-//! transforms that only layout and paint write down. `isBlind` says when
-//! that holds for every view.
-//!
-//! `find` walks each list back from its end and stops at the first match, as
-//! `findScalarLast` does in std/mem.zig. `Ancestors` is an iterator with a
-//! `next`, as `TokenIterator` is there.
+//! Which element is under a point, from what the last frame left behind:
+//! layout's rectangles, the slots, and the last paint's offsets, clips and 3D
+//! planes. The element on top is the one the last paint drew last there, and
+//! the top layer comes before every view. Only a `Tape.Target` is looked at,
+//! and a view whose tape changed since its layout is passed over.
 
 const std = @import("std");
 const geometry = @import("geometry.zig");
@@ -75,10 +27,9 @@ pub const Hit = struct {
     target: u32,
 };
 
-/// What a box declares for the pointer beyond its target's flags. A box has
-/// no other use for its element's `payload`, and the flags have room only
-/// for whether it declares anything, `Tape.Target.Flags.handle`, so the
-/// payload holds it, packed as `Tape.Target.Flags` packs flags.
+/// What a box declares for the pointer beyond its target's flags, packed into
+/// its element's `payload`, which a box has no other use for. The flag
+/// `Tape.Target.Flags.handle` says whether it declares anything.
 pub const Handle = bitpack struct(u32) {
     cursor: style.Cursor = .default,
     draggable: bool = false,
@@ -101,9 +52,8 @@ pub fn handleOf(tape: *const Tape, node: u32) Handle {
 
 /// Whether a test finds nothing in any view: the root waits for its layout,
 /// and only an open anchored element whose own view is laid out takes a
-/// point. Between frames, a view waits for its layout only after a
-/// restyle, a new size or a motion asked for one, and each of them marks
-/// every view around it, out to the root.
+/// point. A restyle, a new size or a motion that asks for a layout marks
+/// every view around it out to the root.
 pub fn isBlind(core: *const Core) bool {
     return core.views.items(.dirty)[Core.root].layout;
 }
@@ -120,10 +70,7 @@ pub fn find(core: *const Core, point: Point, wanted: Tape.Target.Flags) ?Hit {
 }
 
 /// `find` while an anchored element is open: the top layer first, then the
-/// views. Out of line, as `findStacked` is: with the top layer tried after
-/// `find` built its columns, a frame of the benchmark's scroll scene, which
-/// tests a point three times, cost 93 instructions more, where the test of
-/// an empty list before them costs it about three a test.
+/// views. Out of line, so that `find` pays only for a test of an empty list.
 noinline fn findOver(core: *const Core, point: Point, wanted: Tape.Target.Flags) ?Hit {
     const views: Views = .of(core);
     switch (findTop(core, &views, point, wanted)) {
@@ -147,8 +94,8 @@ pub const Topped = union(enum) {
 
 /// Where `point`, in window coordinates, falls in the top layer: the open
 /// anchored elements are tried from the last opened back, each where its
-/// view's origin was at the last frame. One whose view waits for its
-/// layout is passed over, as `findIn` passes over such a view.
+/// view's origin was at the last frame. One whose view waits for its layout
+/// is passed over.
 fn findTop(core: *const Core, views: *const Views, point: Point, wanted: Tape.Target.Flags) Topped {
     const open = core.overlays.open.items;
     var i = open.len;
@@ -165,12 +112,10 @@ fn findTop(core: *const Core, views: *const Views, point: Point, wanted: Tape.Ta
     return .through;
 }
 
-/// Anchored element `node` of view `index` and what is inside it at
-/// `point`, in the view's coordinates: the element drawn on top there in
-/// the order of the last paint, as `findStacked` finds it, among its own
-/// elements, the views mounted inside it, and what those views hand the
-/// view, as `findAmong` walks them. No clip around the anchored element
-/// cuts it.
+/// Anchored element `node` of view `index` and what is inside it at `point`,
+/// in the view's coordinates: the element drawn on top there in the order of
+/// the last paint, among its own elements, the views mounted inside it, and
+/// what those views hand it. No clip around the anchored element cuts it.
 fn findAnchored(views: *const Views, drawn: *const scene.Scene, index: u32, node: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) Topped {
     const tape = &views.tape[index];
     const nodes = tape.nodes.slice();
@@ -211,10 +156,8 @@ fn findAnchored(views: *const Views, drawn: *const scene.Scene, index: u32, node
             best = place;
         }
     }
-    // A positioned element of a view inside it whose stacking context is
-    // the view's, such as a player's bar in a dialog, paints where the
-    // view places it, after the slot's own view where declaration order
-    // stands in for the order of paint.
+    // A positioned element of a view inside it whose stacking context is the
+    // view's paints where the view places it, after the slot's own view.
     if (tape.positionScratch()) |scratch| {
         for (scratch.proxies.items, 0..) |proxy, p| {
             if (proxy.node < node or proxy.node >= end) continue;
@@ -232,9 +175,8 @@ fn findAnchored(views: *const Views, drawn: *const scene.Scene, index: u32, node
     return if (contains(rects[node], at)) .blocked else .through;
 }
 
-/// The columns of the views that a hit test reads, taken once for each
-/// test. A slice of every column of the rows, handed down whole, cost each
-/// test the address of all eighteen.
+/// The columns of the views that a hit test reads, taken once for each test
+/// rather than handing every column of the rows down.
 const Views = struct {
     dirty: []const view.Dirty,
     tape: []const Tape,
@@ -254,24 +196,17 @@ const Views = struct {
     }
 };
 
-/// The element on top at `point` in view `index` and the views under it.
-/// `point` is in the view's own coordinates. With `is_flat`, the view is
-/// mounted inside a plane, which draws it and the views under it flat and
-/// none of their 3D contexts.
-///
-/// The columns come by pointer, and `noalias` says that nothing writes them
-/// while the test runs, as `Window.layoutView` takes its rows, so that the
-/// walk over a view's slots keeps them in registers across the calls into
-/// the views it mounts.
+/// The element on top at `point` in view `index` and the views under it,
+/// with `point` in the view's own coordinates. With `is_flat`, the view is
+/// mounted inside a plane, which draws it and the views under it flat.
+/// `noalias` says nothing writes the columns during the test, so the walk
+/// keeps them in registers across the calls into the views it mounts.
 ///
 /// With `inlined`, the tape declares a paragraph, and each inline box takes
 /// the pointer on every line it reaches. With `hiding`, the tape hides
 /// elements, or its slot hands it a hidden visibility, and the test passes
-/// over them, as `findHidden` asks. With `curves`, a clip of the tape may
-/// round its padding edge, and a point past the curve reaches nothing
-/// inside the clip, as `findInline`, `findHidden` and `findStacked` ask for
-/// a tape that `Tape.markRoundClip` marked, which they have already taken
-/// out of the walk of every other tape.
+/// over them. With `curves`, a clip of the tape may round its padding edge,
+/// and a point past the curve reaches nothing inside the clip.
 fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool, comptime curves: bool, noalias views: *const Views, noalias drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     // A tape that changed since its layout has no rectangles yet.
     if (views.dirty[index].layout) return null;
@@ -350,8 +285,8 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
     return if (own) |target| .{ .view = index, .target = target } else null;
 }
 
-/// `findIn` for a view that declares a paragraph. Out of line, as
-/// `findStacked` is, so that a view with no paragraph pays for none of it.
+/// `findIn` for a view that declares a paragraph. Out of line, so that a view
+/// with no paragraph pays for none of it.
 noinline fn findInline(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     if (views.tape[index].hasRoundClip()) return findIn(false, true, false, true, views, drawn, index, point, wanted, scale);
     return findIn(false, true, false, false, views, drawn, index, point, wanted, scale);
@@ -371,11 +306,9 @@ fn isOnFragment(tape: *const Tape, n: u32, point: Point, scale: f32) bool {
 }
 
 /// `findIn` for a view that hides elements, or whose slot hands it a hidden
-/// visibility. A hidden element takes no pointer, and an element inside it
-/// that shows, in its tape or in a view mounted in it, does. It hits in
-/// declaration order, as a view with no positioned element is hit. Out of
-/// line, as `findStacked` is, so that a view that hides nothing pays for
-/// none of it.
+/// visibility. A hidden element takes no pointer, and a shown element inside
+/// it does. It hits in declaration order. Out of line, so that a view that
+/// hides nothing pays for none of it.
 noinline fn findHidden(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     if (views.tape[index].hasRoundClip()) return findIn(false, false, true, true, views, drawn, index, point, wanted, scale);
     return findIn(false, false, true, false, views, drawn, index, point, wanted, scale);
@@ -384,12 +317,11 @@ noinline fn findHidden(views: *const Views, drawn: *const scene.Scene, index: u3
 /// `findIn` for a view whose last paint followed its stacking contexts: the
 /// element hit is the one with the highest place in the order of that
 /// paint, and a view mounted in a slot stands at the slot's place. Out of
-/// line, as `findSpatial` is, so that a view with no positioned element pays
-/// for none of it. With `is_flat`, as `findIn` says.
+/// line, so that a view with no positioned element pays for none of it.
+/// With `is_flat`, as `findIn` says.
 noinline fn findStacked(comptime is_flat: bool, views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
-    // That order is declaration order for a tape that its curves alone took
-    // to it, which `findIn` hits as it hits any other, cut by the curves,
-    // at a cost that ends with the first element it hits.
+    // That order is declaration order for a tape that only its curves took
+    // here, which `findIn` hits, cut by the curves.
     if (isRoundOnly(&views.tape[index])) return findIn(is_flat, false, false, true, views, drawn, index, point, wanted, scale);
     return findAmong(views, drawn, index, position.none, point, wanted, scale);
 }
@@ -520,9 +452,8 @@ fn isStacked(tape: *const Tape) bool {
 
 /// `findIn` for a view whose last paint gave it planes. Its elements that
 /// no plane holds are hit as `findIn` hits them, and each of its 3D
-/// contexts stands where its root element does. Out of line, as
-/// `scene.paintSpatial` is, so that a view with no plane pays for none of
-/// it.
+/// contexts stands where its root element does. Out of line, so that a view
+/// with no plane pays for none of it.
 noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     const tape = &views.tape[index];
     if (isStacked(tape)) return findStackedSpatial(views, drawn, index, point, wanted, scale);
@@ -943,10 +874,9 @@ fn reachInside(comptime curves: bool, tape: *const Tape, innermost: u32, point: 
     return .{ .x = point.x + total.x, .y = point.y + total.y };
 }
 
-/// `reach` for the elements of one tape, which keeps its last answer.
-/// Siblings mostly stand in the same clips, as the rows of a list do, and
-/// finding the clips around each of them again cost most of a frame that
-/// scrolled a list of 64 rows.
+/// `reach` for the elements of one tape, keeping its last answer. Siblings
+/// mostly stand in the same clips, and finding the clips again for each cost
+/// most of a frame that scrolled a list of 64 rows.
 const Reacher = struct {
     tape: *const Tape,
     point: Point,
@@ -1168,15 +1098,10 @@ test "the element under a point is the innermost one that takes the pointer" {
     const panel = named(top, "panel");
 
     try testing.expectEqual(named(panel, "button"), keyAt(core, 20, 15));
-    // The padding around the button is the panel's.
     try testing.expectEqual(panel, keyAt(core, 5, 5));
     try testing.expectEqual(panel, keyAt(core, 60, 15));
-    // A label is neither clickable nor has a hover look, so the panel under
-    // it takes the pointer.
     try testing.expectEqual(panel, keyAt(core, 20, 50));
-    // A hover look alone takes the pointer.
     try testing.expectEqual(named(top, "strip"), keyAt(core, 110, 50));
-    // The row itself takes nothing.
     try testing.expectEqual(null, keyAt(core, 150, 50));
 }
 
@@ -1245,7 +1170,6 @@ test "a body that ran out of memory halfway leaves nothing to hit" {
     const rects = try gpa.dupe(Rect, core.tapeOf(Core.root).nodes.items(.rect));
     defer gpa.free(rects);
 
-    // The body declares more than the tape holds, and the tape cannot grow.
     count = 40;
     failing.fail_index = failing.alloc_index;
     window.invalidate();
@@ -1341,20 +1265,16 @@ test "a view's elements are hit where its slot stands among its parent's" {
     const slot = named(top, "slot");
     const inner = named(Tape.hashKey(slot, .none, 0), "inner");
 
-    // The slot is at 10, 20 and the view's content starts 5 further in.
     try testing.expectEqual(named(top, "before"), keyAt(core, 12, 12));
     try testing.expectEqual(slot, keyAt(core, 12, 22));
     try testing.expectEqual(inner, keyAt(core, 20, 30));
-    // The inner element is 20 wide from x = 15, past the slot's padding.
     try testing.expectEqual(slot, keyAt(core, 14, 30));
     try testing.expectEqual(inner, keyAt(core, 15, 30));
     try testing.expectEqual(inner, keyAt(core, 34, 30));
     try testing.expectEqual(slot, keyAt(core, 35, 30));
     try testing.expectEqual(slot, keyAt(core, 20, 24));
     try testing.expectEqual(inner, keyAt(core, 20, 25));
-    // Beside the inner element the view takes nothing, and the slot does.
     try testing.expectEqual(slot, keyAt(core, 50, 30));
-    // The view runs past its slot and under the element declared after it.
     try testing.expectEqual(named(top, "after"), keyAt(core, 20, 55));
     try testing.expectEqual(inner, keyAt(core, 20, 70));
     try testing.expectEqual(null, keyAt(core, 50, 70));
@@ -1404,8 +1324,6 @@ test "the ancestors of a hit are its own target and those around it, through the
 
     var ancestors: Ancestors = .init(core, find(core, .{ .x = 20, .y = 30 }, pointer).?);
     try testing.expectEqual(named(Tape.hashKey(slot, .none, 0), "inner"), keyOf(core, ancestors.next().?));
-    // The frame around the inner element and the column around the slot
-    // have no target, so the walk passes over them.
     try testing.expectEqual(slot, keyOf(core, ancestors.next().?));
     try testing.expectEqual(null, ancestors.next());
     try testing.expectEqual(null, ancestors.next());
@@ -1419,8 +1337,7 @@ const Harness = @import("testing.zig").Harness;
 const Mat4 = space.Mat4;
 
 /// Two clickable panels that pass through each other inside a stage seen
-/// through a perspective, as the crossing panels of `space/test.zig` do,
-/// each counting its clicks.
+/// through a perspective, each counting its clicks.
 const Crossing = struct {
     pub const Props = struct { clicks: *[2]u32 };
 
@@ -1490,7 +1407,6 @@ test "a click where one crossing panel shows in front of the other hits that pan
     // The sort splits one panel where the other passes through it, so each
     // shows in front of the other on one side of the line where they meet.
     try testing.expectEqual(3, core.scene.spatial.items[core.views.items(.segment)[Core.root]].pieces.items.len);
-    // The first panel, though the second is declared after it.
     try clickAt(driver, whereInFront(core, 0).?);
     try testing.expectEqual([2]u32{ 1, 0 }, clicks);
     try clickAt(driver, whereInFront(core, 1).?);
@@ -1587,13 +1503,10 @@ test "the pointer reaches what a rounded clip holds inside its curve and nothing
     try testing.expectEqual(inside, keyAt(core, 20, 20));
     try testing.expectEqual(inside, keyAt(core, 0.5, 20));
     try testing.expectEqual(inside, keyAt(core, 20, 39.5));
-    // A point 5.9 from the circle's center along the diagonal is past its
-    // edge, which reaches 14.1 along each axis.
     try testing.expectEqual(null, keyAt(core, 2, 2));
     try testing.expectEqual(null, keyAt(core, 38, 2));
     try testing.expectEqual(null, keyAt(core, 38, 38));
     try testing.expectEqual(null, keyAt(core, 2, 38));
-    // Just inside the curve at 45 degrees.
     try testing.expectEqual(inside, keyAt(core, 6, 6));
 }
 
@@ -1601,9 +1514,6 @@ test "the pointer stays out of a rounded clip past its curve after its view pain
     var window: TestWindow = try .init(testing.allocator, testing.io, Rounded, .{}, .{ .size = .{ .w = 100, .h = 60 } });
     defer window.deinit();
     try window.frame();
-    // The paint marked the tape before its walk, so the tape paints and is
-    // hit in the order of its stacking contexts, as `findStacked` finds,
-    // after the first paint and after the paint that a resize brings.
     const core = &window.core;
     try testing.expect(isStacked(&core.views.items(.tape)[Core.root]));
     try window.resize(.{ .w = 110, .h = 60 }, 1);
@@ -1623,8 +1533,6 @@ test "a positioned element inside a rounded clip takes no pointer past its curve
     var window: TestWindow = try .init(testing.allocator, testing.io, Rounded, .{ .is_positioned = true }, .{ .size = .{ .w = 100, .h = 60 } });
     defer window.deinit();
     try window.frame();
-    // The tape positions an element, so it paints and is hit in the order
-    // of its stacking contexts, as `findStacked` finds.
     const core = &window.core;
     try testing.expect(isStacked(&core.views.items(.tape)[Core.root]));
     const inside = named(named(top, "box"), "inside");
@@ -1644,8 +1552,6 @@ test "a rounded clip keeps the pointer out past the curve of its padding edge, i
     const core = &window.core;
     const inside = named(named(top, "box"), "inside");
     try testing.expectEqual(inside, keyAt(core, 20, 20));
-    // 6, 6 is 19.8 from the center, inside the border's curve of 20, but
-    // past the padding edge's of 16.
     try testing.expectEqual(null, keyAt(core, 6, 6));
     try testing.expectEqual(inside, keyAt(core, 9, 9));
 }
@@ -1657,7 +1563,6 @@ test "a scroll moves what a rounded container holds under the pointer and not it
     try window.frame();
     const core = &window.core;
     const list = named(top, "list");
-    // Scrolled by 30, the window's 20 is the content's 50, in row 2.
     try testing.expectEqual(Tape.hashKey(list, .index(2), 0), keyAt(core, 20, 20));
     try testing.expectEqual(null, keyAt(core, 2, 2));
     try testing.expectEqual(null, keyAt(core, 38, 38));
@@ -1675,13 +1580,12 @@ test "a slot that clips with rounded corners lets the pointer into its view only
 }
 
 /// A page that mounts a view whose top element, the frame, is positioned
-/// relative and makes no stacking context, as a video's message is. In the
-/// frame a view in a slot lays a bar, positioned absolute, over the
-/// frame's foot, and after the slot a corner, positioned absolute, holds a
-/// tool over the bar's end. With `is_raised` the tool is a plane, as the
-/// press motion of a sheet makes one, `corner_level` and `bar_level` are
-/// the z-index of the corner and of the bar, and with `is_faded` the bar
-/// has an opacity under one.
+/// relative and makes no stacking context. In the frame a view in a slot lays
+/// a bar, positioned absolute, over the frame's foot, and after the slot a
+/// corner, positioned absolute, holds a tool over the bar's end. With
+/// `is_raised` the tool is a plane, `corner_level` and `bar_level` are the
+/// z-index of the corner and of the bar, and with `is_faded` the bar has an
+/// opacity under one.
 const Covered = struct {
     pub const Props = struct {
         is_raised: bool,
@@ -1770,8 +1674,6 @@ test "a positioned element that a view declares after a slot takes the pointer o
         defer window.deinit();
         try window.frame();
         const core = &window.core;
-        // The frame is at 10, 10, 200 by 100. The bar covers its foot, from
-        // y = 70, and the tool stands from 180, 80 to 200, 100.
         const frame = named(named(top, "message"), "frame");
         const tool = named(named(frame, "corner"), "tool");
         const bar = named(Tape.hashKey(named(frame, "player"), .none, 0), "bar");
@@ -1787,11 +1689,10 @@ test "a positioned element that a view declares after a slot takes the pointer o
 }
 
 /// A modal dialog over the whole window that mounts a player: a clickable
-/// element as large as the dialog and a bar over its foot with a button,
-/// as `zui.video.controls` declares them. The bar is `absolute` and the
-/// player makes no stacking context, so the player's view hands the bar to
-/// the dialog's view. With `is_raised`, a tool of the dialog's own beside
-/// the player is a plane, as a sheet's press motion makes one.
+/// element as large as the dialog and a bar over its foot with a button. The
+/// bar is `absolute` and the player makes no stacking context, so the
+/// player's view hands the bar to the dialog's view. With `is_raised`, a tool
+/// of the dialog's own beside the player is a plane.
 const Theater = struct {
     pub const Props = struct { clicks: *[2]u32, is_raised: bool };
 
@@ -1829,12 +1730,8 @@ test "a positioned element that a view in a modal dialog hands to the dialog tak
         var harness: Harness = .init(testing.allocator, testing.io, .{});
         defer harness.deinit();
         const driver = try harness.openWindow(Theater, .{ .clicks = &clicks, .is_raised = is_raised }, .{ .size = .{ .w = 600, .h = 400 } });
-        // The player is 600 by 380 over the tool. Its bar stands from
-        // 24, 310 to 576, 356, and the button at the bar's left end, from
-        // 24, 310 to 54, 338.
         try clickAt(driver, .{ .x = 39, .y = 324 });
         try testing.expectEqual([2]u32{ 0, 1 }, clicks);
-        // Past the bar the picture takes the click.
         try clickAt(driver, .{ .x = 300, .y = 100 });
         try testing.expectEqual([2]u32{ 1, 1 }, clicks);
     }

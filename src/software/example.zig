@@ -1,8 +1,5 @@
-//! Draws one frame with the software renderer and saves it as a PNG, to show
-//! what each kind of record looks like and how a program gets a picture of a
-//! scene with no GPU and no window.
-//!
-//! Build it and run it from the repository root:
+//! Draws one frame with the software renderer and saves it as a PNG, with no
+//! GPU and no window. Run it from the repository root:
 //!
 //!     zig build software-example
 //!     zig-out/bin/software-example frame.png
@@ -72,7 +69,6 @@ fn addUpload(gpa: Allocator, scene: *Scene, format: zui.scene.AtlasFormat, rect:
 
 fn addQuads(gpa: Allocator, scene: *Scene) !void {
     const shapes = try addSegment(gpa, scene, &.{
-        // A panel behind everything else.
         .quad(.{
             .rect = .{ .x = 8, .y = 8, .w = 304, .h = 184 },
             .background = .rgb(0x282c34),
@@ -80,9 +76,7 @@ fn addQuads(gpa: Allocator, scene: *Scene) !void {
             .border_widths = .all(1),
             .corner_radii = .all(12),
         }),
-        // A plain rectangle.
         .quad(.{ .rect = .{ .x = 24, .y = 24, .w = 56, .h = 40 }, .background = .rgb(0x61afef) }),
-        // Rounded corners and a border.
         .quad(.{
             .rect = .{ .x = 92, .y = 24, .w = 56, .h = 40 },
             .background = .rgb(0x98c379),
@@ -90,7 +84,6 @@ fn addQuads(gpa: Allocator, scene: *Scene) !void {
             .border_widths = .all(3),
             .corner_radii = .all(10),
         }),
-        // A radius for each corner and a width for each side.
         .quad(.{
             .rect = .{ .x = 160, .y = 24, .w = 56, .h = 40 },
             .background = .rgb(0xc678dd),
@@ -107,7 +100,6 @@ fn addQuads(gpa: Allocator, scene: *Scene) !void {
             .border_widths = .all(4),
             .corner_radii = .all(1000),
         }),
-        // Three translucent circles, each over the ones before it.
         .quad(.{ .rect = .{ .x = 24, .y = 78, .w = 40, .h = 40 }, .background = .rgba(0xe06c75b3), .corner_radii = .all(20) }),
         .quad(.{ .rect = .{ .x = 46, .y = 78, .w = 40, .h = 40 }, .background = .rgba(0x98c379b3), .corner_radii = .all(20) }),
         .quad(.{ .rect = .{ .x = 35, .y = 96, .w = 40, .h = 40 }, .background = .rgba(0x61afefb3), .corner_radii = .all(20) }),
@@ -216,9 +208,7 @@ fn addImages(gpa: Allocator, scene: *Scene) !void {
         .image(.{ .x = 124, .y = 150, .w = image_size / scale, .h = image_size / scale }, source, 0, .rgb(0xffffff)),
         // Six device pixels for each texel.
         .image(.{ .x = 144, .y = 130, .w = 48, .h = 48 }, source, 0, .rgb(0xffffff)),
-        // The same, with a tint that keeps no blue.
         .image(.{ .x = 200, .y = 130, .w = 48, .h = 48 }, source, 0, .rgb(0xffff00)),
-        // The same, with a tint that is half transparent.
         .image(.{ .x = 256, .y = 130, .w = 48, .h = 48 }, source, 0, .rgba(0xffffff80)),
     });
     try addItem(gpa, scene, images, everywhere);

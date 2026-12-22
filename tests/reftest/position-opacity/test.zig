@@ -1,9 +1,7 @@
-//! An opacity under one makes a stacking context that paints at level 0
-//! (css-color-4 section 15), so a `z-index` of 10 inside it orders only what
-//! it holds, and the box at level 1 paints over it. Stacking contexts and
-//! positioned elements at level 0 paint in declaration order. No faded
-//! element here holds two boxes that overlap, where zui fades each record
-//! on its own and CSS fades the group.
+//! An opacity under one makes a stacking context at level 0 (css-color-4
+//! section 15) that orders only what it holds. No faded element holds two
+//! boxes that overlap, since zui fades each record on its own and CSS fades
+//! the group.
 
 const zui = @import("zui");
 const style = zui.style;

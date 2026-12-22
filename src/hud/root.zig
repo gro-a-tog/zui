@@ -1,12 +1,7 @@
 //! The frame overlay, a panel that a window draws over itself to show what
 //! its last frames cost, and the clock that times a frame's stages.
-//!
-//! A window whose renderer presents to a screen shows it when a person
-//! presses `toggle` and hides it at the next press, or when its program
-//! calls `Window.setOverlay`. It costs a frame nothing until it is first
-//! shown, and a window whose renderer presents nothing, as the testing
-//! backend's does, compiles it out. `Overlay.zig` says what it shows and
-//! how it draws itself.
+//! `toggle` or `Window.setOverlay` shows it. It costs nothing until first
+//! shown, and a renderer that presents nothing compiles it out.
 
 const input = @import("../input.zig");
 
@@ -31,9 +26,7 @@ const Ui = @import("../Ui.zig");
 const testing_backend = @import("../testing.zig");
 
 /// The testing backend with a renderer that presents, as a window's on a
-/// screen does, so that its window can show the overlay. A wrapper over
-/// `internal_renderer`, as `std.testing.FailingAllocator` wraps its
-/// `internal_allocator` (std/testing/FailingAllocator.zig).
+/// screen does, so that its window can show the overlay.
 const Presenting = struct {
     pub const Text = testing_backend.Backend.Text;
     pub const Renderer = struct {
@@ -107,12 +100,10 @@ test "the toggle shows the overlay over a frame that runs no body, and hides it 
     try testing.expect(window.core.scene.items.items.len > items);
     try testing.expectEqual(overlay.segment, window.core.scene.items.getLast().segment);
     try testing.expect(!window.needsFrame());
-    // The panel opens on that frame, which it measured.
     try testing.expectEqual(1, overlay.count);
     try testing.expectEqual(0, overlay.last().?.bodies);
     try testing.expectEqual(0, overlay.last().?.laid_out);
 
-    // A frame that runs a body is measured, and the panel stays last.
     revisions[1] = 1;
     window.invalidate();
     try window.frame();

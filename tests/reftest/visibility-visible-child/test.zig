@@ -1,9 +1,6 @@
 //! A hidden element hands its visibility down: a child that asks for
-//! `visible` shows, in its place inside the hidden parent's padding, and
-//! one that asks for nothing stays hidden (CSS 2.2 §11.2). The second line
-//! holds the children in a view mounted in the hidden element, and one
-//! more in a view that view mounts, which hide and show element by element
-//! as the first line's do.
+//! `visible` shows and one that asks for nothing stays hidden (CSS 2.2
+//! §11.2), through mounted views too.
 
 const zui = @import("zui");
 

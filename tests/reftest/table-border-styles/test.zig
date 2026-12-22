@@ -1,13 +1,8 @@
-//! Collapsed borders in each style from a sheet read at run time, each
-//! edge drawn in the style that won it (CSS 2.2 sections 17.6.2.1 and
-//! 17.6.3): dashed, dotted and double lines, groove and ridge, and inset
-//! and outset, which a collapsed border draws as ridge and groove. A cell's
-//! background reaches under the halves of its borders. The last table
-//! gives its last cell a double border wider than the solid ones around
-//! it, the last since zui paints the collapsed borders before that cell's
-//! content, where WebKit paints them over it. The
-//! dashed table's boxes are sized so that every dash ends on a whole pixel,
-//! since WebKit draws a dashed line with no antialiasing.
+//! Collapsed borders in each style from a sheet read at run time (CSS 2.2
+//! sections 17.6.2.1 and 17.6.3); inset and outset draw as ridge and groove.
+//! A wide double border goes on the last cell only, since zui paints the
+//! collapsed borders before its content and WebKit over it. The dashed
+//! table's dashes end on whole pixels, since WebKit does not antialias them.
 
 const zui = @import("zui");
 

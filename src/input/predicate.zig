@@ -3,26 +3,10 @@
 //! `key == value` and `key != value` where a context sets that value for
 //! that key, or does not. `!`, `&&` and `||` combine, and parentheses
 //! group. `a b` holds where `b` holds inside an element where `a` holds, and
-//! `a > b` where `b` holds on a child of one: one key context out, as CSS's
-//! child combinator is one element out.
-//!
-//! The combinators bind loosest, then `||`, then `&&`, then `!`, as gpui's
-//! `>` binds looser than its `||`: `pane > editor && mode == full` is a
-//! child of a pane that is a full editor.
-//!
-//! A predicate holds at a level of the path: level 0 is the window, outside
-//! every context, and level `n` the `n`th context from the window in. A
-//! binding's predicate takes the deepest level where it holds, and the
-//! deepest wins. `!a` holds where `a` holds at no level, as gpui's `!`
-//! does, so it holds at the deepest level. gpui's `!` holds nowhere on a
-//! path with no context, and this one holds at the window there, so that
-//! `!menu` works in a window that declares none.
-//!
-//! Modelled on std/zig/number_literal.zig, as keystroke.zig is: `parse`
-//! returns a `Result` whose failure says what is wrong, and runs at compile
-//! time for `input.keymap` and equally at run time for `input.Keymap`. The
-//! parsed predicate is a flat list of operations, each after its operands,
-//! which an evaluation walks with no allocation.
+//! `a > b` where `b` holds on a child of one. The combinators bind loosest,
+//! then `||`, then `&&`, then `!`. The deepest level of the path where a
+//! predicate holds wins, and unlike gpui's, `!a` holds at the window on a
+//! path with no context.
 
 const std = @import("std");
 const Tape = @import("../Tape.zig");
@@ -305,8 +289,6 @@ test "and, or and not combine at one level, and not looks at every level" {
     try testing.expectEqual(null, levelOf("editor && pane", path, null));
     try testing.expectEqual(3, levelOf("editor && !menu", path, null));
     try testing.expectEqual(null, levelOf("editor && !pane", path, null));
-    // Not holds at every level, the window's among them, when what it
-    // negates holds at none.
     try testing.expectEqual(3, levelOf("!menu", path, null));
     try testing.expectEqual(0, levelOf("!menu", &.{}, null));
     try testing.expectEqual(null, levelOf("!editor", path, null));

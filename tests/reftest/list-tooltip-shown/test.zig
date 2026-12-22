@@ -1,6 +1,5 @@
-//! A tooltip shows once the pointer has rested on its element for its delay:
-//! after a move onto the blue box and 500 milliseconds, the dark box stands
-//! 4 under it, in the top layer. The page shows it by a transition of
+//! A tooltip shows 4 under its element, in the top layer, after the pointer
+//! rests there 500 milliseconds. The page shows it by a transition of
 //! `visibility` that waits 450 milliseconds after `:hover`.
 
 const zui = @import("zui");

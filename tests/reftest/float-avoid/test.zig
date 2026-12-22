@@ -1,9 +1,6 @@
-//! Boxes that start a block formatting context of their own stand clear of
-//! the floats of the one they are in, as CSS 2.2 section 9.5 has it: a flow
-//! root whose width is `auto` narrows to the room beside a float and its
-//! text wraps there, one with a width too wide for that room moves down
-//! below the float, and a flex container narrows beside a right float as a
-//! flow root does beside a left one.
+//! Boxes that start a block formatting context stand clear of the floats
+//! around them (CSS 2.2 section 9.5): they narrow beside a float, or move
+//! below it when too wide.
 
 const zui = @import("zui");
 

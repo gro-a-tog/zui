@@ -1,11 +1,8 @@
-//! Tests of the renderers of one context, the way an app's windows use
-//! them: many come and go in one process, and some are alive at once.
-//!
-//! A renderer that loaded the driver for itself failed on about its 30th in
-//! a process built with `-Doptimize=fast`, as `Context.zig` explains. These
-//! tests run in `zig build test-vulkan` as a program of their own, because
-//! the renderer's other tests keep an instance alive the whole time, and
-//! while one lives the driver is never unloaded and the fault cannot show.
+//! Tests of the renderers of one context as an app's windows use them: many
+//! come and go in one process, and some are alive at once. They run as a
+//! program of their own, since while another test's instance lives the
+//! driver is never unloaded, and the fault they look for, a renderer that
+//! loads the driver itself failing on about its 30th, cannot show.
 
 const std = @import("std");
 const testing = std.testing;
@@ -126,7 +123,6 @@ test "renderers of one context that are alive at once each keep their own pictur
         try expectHalfFilled(&first, 16, .rgb(0x2040c0));
         try expectHalfFilled(&second, 8, .rgb(0xffcc00));
     }
-    // The second has closed, as a window does, and the first draws on.
     try first.draw(&first_scene);
     try expectHalfFilled(&first, 16, .rgb(0x2040c0));
 }

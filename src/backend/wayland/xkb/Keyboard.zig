@@ -605,7 +605,6 @@ test "a dead key and a letter compose into one character" {
     try expectPress(.char('e'), .{}, "é", tap(&keyboard, evdev.e));
     try expectPress(.char('e'), .{}, "e", tap(&keyboard, evdev.e));
 
-    // A modifier pressed in the middle does not break the sequence.
     _ = tap(&keyboard, evdev.apostrophe);
     _ = keyboard.key(evdev.left_shift, true);
     try expectPress(.char('e'), .{ .shift = true }, "É", tap(&keyboard, evdev.e));
@@ -614,8 +613,6 @@ test "a dead key and a letter compose into one character" {
     _ = tap(&keyboard, evdev.apostrophe);
     try expectPress(.space, .{}, "'", tap(&keyboard, evdev.space));
 
-    // A modifier pressed after the sequence does not type its character
-    // again.
     _ = tap(&keyboard, evdev.apostrophe);
     try expectPress(.char('e'), .{}, "é", tap(&keyboard, evdev.e));
     try expectPress(unidentified, .{}, null, tap(&keyboard, evdev.left_shift));
@@ -625,7 +622,6 @@ test "a key that continues no sequence ends it and types nothing" {
     var keyboard = try initTest("us", "intl");
     defer keyboard.deinit();
 
-    // No sequence of `en_US.UTF-8` takes a dead acute and then `q`.
     _ = tap(&keyboard, evdev.apostrophe);
     try expectPress(.char('q'), .{}, null, tap(&keyboard, evdev.q));
     try expectPress(.char('q'), .{}, "q", tap(&keyboard, evdev.q));
@@ -642,7 +638,6 @@ test "a modifier key does not repeat and a letter does" {
     try std.testing.expect(!keyboard.key(evdev.left_ctrl, true).repeats);
     _ = keyboard.key(evdev.left_ctrl, false);
     try std.testing.expect(keyboard.key(evdev.a, true).repeats);
-    // A repeat is a second press with no release between, and it types again.
     try expectPress(.char('a'), .{}, "a", keyboard.key(evdev.a, true));
 }
 
@@ -720,7 +715,6 @@ test "keymap text as a compositor sends it" {
     );
     try expectPress(.char('a'), .{}, "a", tap(&keyboard, evdev.q));
 
-    // A keymap that does not compile leaves the last one in place.
     try std.testing.expectError(error.InvalidKeymap, keyboard.setKeymap("xkb_keymap {"));
     try std.testing.expectError(error.InvalidKeymap, keyboard.setKeymapFromNames("no-such-layout", ""));
     try expectPress(.char('a'), .{}, "a", tap(&keyboard, evdev.q));

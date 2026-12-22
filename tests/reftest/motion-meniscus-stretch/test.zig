@@ -1,7 +1,6 @@
-//! Three knobs that a click sends across their tracks, each between two
-//! spacers whose widths move on curves of their own, held 0.2, 0.5 and 0.7
-//! of the way through: the knob stretches toward where it goes and its
-//! back catches up.
+//! Three knobs that a click sends across their tracks between spacers on
+//! curves of their own, held at three times: the knob stretches toward
+//! where it goes and its back catches up.
 
 const zui = @import("zui");
 

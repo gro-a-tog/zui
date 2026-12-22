@@ -1,9 +1,6 @@
-//! Values that the program gives at run time meet `var()` as a sheet's do:
-//! one that reads the sheet's custom property, one that takes the fallback
-//! of a property no one sets, two in a cycle, which makes both
-//! guaranteed-invalid so that a `var()` of one takes its own fallback, and
-//! one that is no declaration, which leaves the sheet's value. WebKit drops
-//! the last from the `style` attribute as it parses it.
+//! Values that the program gives at run time meet `var()` as a sheet's do,
+//! with fallbacks and cycles. WebKit drops a value that is no declaration
+//! from the `style` attribute as it parses it.
 
 const zui = @import("zui");
 

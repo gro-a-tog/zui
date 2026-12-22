@@ -1,80 +1,8 @@
-//! Inline formatting contexts: a paragraph of runs in several styles, with
-//! inline boxes and atomic inlines among them, cut into line boxes.
-//!
-//! Shaping leaves a paragraph's content on one long line, as the line cache
-//! leaves a text: every glyph in logical order with its pen position, each
-//! place a line may end as a `wrap.Break`, and for each glyph the run or the
-//! atomic inline it comes from. That is a `Content`. `Lines.layOut` cuts it
-//! at a width and builds the line boxes, each part as the specification
-//! named says:
-//!
-//! - Lines end at the last opportunity before the width, as css-text-3
-//!   §5.1 asks, and the white space at the end of a line hangs (§4.1.3).
-//! - A line box is as tall as the layout bounds of the inline boxes on it,
-//!   by CSS 2.2 §10.8.1: an inline box's font gives its ascent A and its
-//!   descent D, its line height less A + D is the leading, and half of it
-//!   goes above and half below. The paragraph's own font is the strut that
-//!   starts each line, its root inline box (css-inline-3 §4.2).
-//! - `vertical-align` (CSS 2.2 §10.8.1): `baseline` puts a box's baseline on
-//!   its parent's, `middle` puts the middle of the box half the parent's
-//!   x-height above the parent's baseline, and `top` and `bottom` put the
-//!   top or the bottom of the box's subtree on the line box's, which grows
-//!   to hold it.
-//! - An atomic inline is an icon, a view, or a box whose `display` is
-//!   `inline_block`, `inline_flex` or `inline_table` (css-display-3 §2.1).
-//!   An icon and a view have no baseline, so the bottom of their box stands
-//!   on the baseline (CSS 2.2 §10.8.1). A box stands on the baseline of the
-//!   last line box in flow inside an `inline_block` and of the first inside
-//!   the other two, as CSS 2.2 §10.8.1, css-flexbox-1 §8.5 and CSS 2.2
-//!   §17.5.1 take them, and on its bottom margin edge where it has none.
-//! - A float and an atomic inline are block containers of their own
-//!   (CSS 2.2 §9.2.4 and §9.5): a paragraph inside one breaks its own lines
-//!   in the box's width, with its own line height, and layout lays the box
-//!   out as a part with the paragraphs it holds before the lines around it,
-//!   however deep such boxes stand in one another (`Scratch.enter`).
-//! - `text-align` (css-text-3 §7.1): `start`, `end`, `left`, `right` and
-//!   `center` move a line within the width, `start` and `end` by the
-//!   paragraph's direction. `justify` (§7.4) shares the room a line leaves
-//!   among its word separators, on every line but the last and those a
-//!   forced break ends. A line too long for the width stays at the start.
-//! - Bidirectional text (UAX #9 and css-writing-modes-4 §2.4): a line is
-//!   cut on the logical text and then put in visual order by rules L1 and
-//!   L2, each glyph moved within the room of the stretch it reads in. An
-//!   inline box split across levels has one fragment on the line from its
-//!   leftmost glyph to its rightmost, with its start edge on the side its
-//!   own direction starts.
-//! - An inline box split across lines has its start edge on its first
-//!   fragment and its end edge on its last, and each fragment paints its
-//!   own background (css-break-3 §5.4, `box-decoration-break: slice`).
-//! - Beside the floats of its block formatting context, a line box is
-//!   shortened to the room they leave at its top, as tall as the
-//!   paragraph's strut, and a line with no room for its first piece of
-//!   content moves down past the floats beside it (CSS 2.2 §9.5). `Lines`
-//!   holds those floats in `around`, which layout fills.
-//! - A float declared among the runs leaves the line, and a unit of no
-//!   width marks its place. It goes to the top of the line that holds it
-//!   where the room there holds it beside the content before it, and to
-//!   the top of the next line otherwise (§9.5.1), and the lines beside it
-//!   are cut in the room it leaves. In the walk of a block formatting
-//!   context, layout adds it to that context's floats.
-//!
-//! Where zui departs from CSS:
-//!
-//! - A float or an atomic inline among the runs is sized in the width the
-//!   paragraph had in the last layout, and the first layout of a paragraph
-//!   with one, or one whose width changed, lays the view out twice.
-//! - A paragraph that no walk of a block formatting context asks holds its
-//!   own floats in its height, as a flow root does, where CSS lets them run
-//!   past a paragraph that is a block in flow.
-//!
+//! Inline formatting contexts: a paragraph of runs, inline boxes and atomic
+//! inlines, cut into line boxes by CSS 2.2 §10.8 and css-inline-3. Shaping
+//! leaves a paragraph on one long line as a `Content`, and `Lines.layOut`
+//! cuts it at a width into line boxes that it stacks, aligns and places.
 //! Lengths are in device pixels, as the text stack reports them.
-//!
-//! `Lines` keeps its lists as the unmanaged lists of std/array_list.zig do,
-//! with the allocator on each call that grows them, and `Scratch` keeps the
-//! allocator it grows with, as std/heap/arena_allocator.zig does.
-//! `Scratch.Level` sets a part's surroundings aside with `std.mem.swap` of
-//! std/mem.zig, and its levels are made once with `create`, as
-//! std/heap/arena_allocator.zig keeps the buffers it made.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -172,13 +100,10 @@ pub const VerticalAlign = bitpack struct(u16) {
 };
 
 /// How far below the baseline of the box of element `outer` the baseline
-/// of box `inner` of `boxes` stands, in device pixels at `scale`: the sum
-/// of what `vertical-align` moves each box from `inner` up to that one by,
-/// as `Lines.stack` adds them. `outer` is an offset from the paragraph's
-/// element, as `Box.element` is, and the root inline box stands for an
-/// element that is none of the boxes around `inner`. Null where one of
-/// them stands against the top or the bottom of its line, which only the
-/// line knows.
+/// of box `inner` of `boxes` stands, in device pixels at `scale`, as
+/// `Lines.stack` adds the shifts of the boxes between. `outer` is an offset
+/// from the paragraph's element, as `Box.element` is. Null where one of the
+/// boxes stands against the top or the bottom of its line.
 pub fn shiftWithin(boxes: []const Box, inner: u32, outer: u32, scale: f32) ?f32 {
     var shift: f32 = 0;
     var b = inner;
@@ -326,15 +251,12 @@ pub const FirstLetter = struct {
     }
 };
 
-/// The triangle WebKitGTK 2.54 draws for a disclosure marker. Its
-/// `RenderListMarker` draws the marker's text, the glyph that
-/// `CSSRegisteredCounterStyle` gives `disclosure-closed` (U+25B6) or
-/// `disclosure-open` (U+25BC) and a space, in the `system-ui` font. On the
-/// machines the reference pages run on that font is Liberation Sans, which
-/// has U+25BC and the space, and U+25B6 falls back to DejaVu Sans. The
-/// numbers are those glyphs' outlines and advances, in units of
-/// `Disclosure.em` of the font size, from the start of the marker's text on
-/// its baseline, with y upward.
+/// The triangle WebKitGTK 2.54 draws for a disclosure marker: the glyph of
+/// `disclosure-closed` (U+25B6, from DejaVu Sans) or `disclosure-open`
+/// (U+25BC, from Liberation Sans) and a space, in `system-ui`, which is
+/// Liberation Sans where the reference pages run. The numbers are those
+/// glyphs' outlines and advances in units of `Disclosure.em` of the font
+/// size, from the start of the marker's text on its baseline, y upward.
 pub const Disclosure = struct {
     advance: f32,
     left: f32,
@@ -368,14 +290,10 @@ pub const Disclosure = struct {
 };
 
 /// The glyphs of an inside marker of `shape`, as `shaped` gives its text,
-/// with the advances of what WebKitGTK 2.54 draws in their place, written
-/// to `buffer`, or `shaped` when it has more glyphs than `buffer` holds.
-/// The text of a disclosure marker advances as its glyph and Liberation
-/// Sans's space do, and a bullet's as WebKit's `RenderListMarker` makes an
-/// inside bullet's box: the ascent of its font in whole pixels, `ascent`,
-/// with no room after it. The first glyph takes the shape's advance and the
-/// last the space's, and those between none, so the text takes the width
-/// whatever font shaped it. `size` and `ascent` are in device pixels.
+/// with the advances of what WebKitGTK 2.54 draws in their place, written to
+/// `buffer`, or `shaped` when it has more glyphs than `buffer` holds. A
+/// bullet advances the font's ascent in whole pixels, `ascent`, as WebKit's
+/// `RenderListMarker` sizes it. `size` and `ascent` are in device pixels.
 pub fn markerGlyphs(buffer: []text.ShapedGlyph, shaped: []const text.ShapedGlyph, shape: Tape.Bullet.Shape, size: f32, ascent: f32) []const text.ShapedGlyph {
     if (shaped.len == 0 or shaped.len > buffer.len) return shaped;
     const glyphs = buffer[0..shaped.len];
@@ -633,8 +551,6 @@ pub const Fragment = struct {
     rect: geometry.Rect,
 };
 
-/// A paragraph cut into line boxes at one width, with where each glyph,
-/// each unit and each inline box ends up.
 /// What `text-box-trim` leaves of a paragraph's line boxes (css-inline-3
 /// §5.3): how far above the baseline of its first line the content box
 /// starts, and how far below the baseline of its last line it ends, in
@@ -788,9 +704,8 @@ pub const Lines = struct {
         var widest: f32 = 0;
         const last = lines.lines.items.len - 1;
         var on: OnLine = .start;
-        // In line, as they were before `layOutAround` called them too, which
-        // left them out of line here and cost the benchmark's warm
-        // paragraph 1% more instructions a frame.
+        // Forced in line, since `layOutAround` calls them too: out of line they
+        // cost the benchmark's warm paragraph 1% more instructions a frame.
         for (lines.lines.items, 0..) |*line, index| {
             line.top = top;
             on.advance(content.units, line.*);
@@ -815,12 +730,10 @@ pub const Lines = struct {
     }
 
     /// Cuts the line boxes to `trim`, as css-inline-3 §5.3 trims a block
-    /// container: every line moves up by what the first line holds above
-    /// its over edge, so that the edge stands at the top of the content
-    /// box, and the height ends at the under edge of the last line. An
-    /// edge outside its line box, as a line height under the font's own
-    /// leaves it, moves the other way. The floats the paragraph placed
-    /// among its lines move with them. Out of line, as few paragraphs trim.
+    /// container: the lines move up so that the first line's over edge is the
+    /// content box's top, and the height ends at the last line's under edge.
+    /// The floats the paragraph placed among its lines move with them. Out of
+    /// line, as few paragraphs trim.
     noinline fn trimEdges(lines: *Lines) void {
         const items = lines.lines.items;
         if (items.len == 0) return;
@@ -840,14 +753,10 @@ pub const Lines = struct {
         }
     }
 
-    /// `layOut` for a paragraph with no float beside it whose anchor sets
-    /// how it wraps or indents it: lines cut to the room that `text-indent`
-    /// leaves each, at the emergency breaks of `overflow-wrap` where a word
-    /// does not fit a line alone, chosen as `text-wrap-style` asks, ended
-    /// in a hyphen at a soft hyphen under `hyphens`, no more of them than
-    /// `line-clamp` keeps, each one too wide and the last one kept ending
-    /// in an ellipsis as `text-overflow` and `line-clamp` ask, and aligned
-    /// as `text-align-last` and `text-justify` say.
+    /// `layOut` for a paragraph with no float beside it whose anchor sets how
+    /// it wraps or indents it: `text-indent`, `overflow-wrap`, `text-wrap-style`,
+    /// `hyphens`, `line-clamp`, `text-overflow`, `text-align-last` and
+    /// `text-justify`.
     fn layOutWrapped(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
         const wrapping = lines.wrapping;
         const uses_emergency = usesEmergency(wrapping, limit);
@@ -941,13 +850,11 @@ pub const Lines = struct {
         return true;
     }
 
-    /// Cuts the lines again at the narrowest width that keeps their
-    /// number, as `text-wrap-style: balance` asks, for a paragraph of no
-    /// more than `wrap.max_balanced_rows` lines. An indent stays as wide,
-    /// as a share of the paragraph's own width. Where a clamp ends at the
-    /// last line, which `is_clamped` or `goes_on` says, only the content
-    /// that the clamp and its block ellipsis leave is balanced, with room
-    /// for the ellipsis after it, as css-overflow-4 §5.3 balances it.
+    /// Cuts the lines again at the narrowest width that keeps their number, as
+    /// `text-wrap-style: balance` asks, for a paragraph of no more than
+    /// `wrap.max_balanced_rows` lines. Where a clamp ends at the last line, only
+    /// the content the clamp leaves is balanced, with room for its ellipsis
+    /// (css-overflow-4 §5.3).
     fn balance(lines: *Lines, gpa: Allocator, content: Content, rooms: Rooms, uses_emergency: bool, hyphen: Hyphen, is_clamped: bool) Allocator.Error!void {
         const count = lines.lines.items.len;
         if (count < 2 or count > wrap.max_balanced_rows or std.math.isInf(rooms.limit)) return;
@@ -1001,15 +908,11 @@ pub const Lines = struct {
         line.has_ellipsis = true;
     }
 
-    /// Where `line`, the last that a clamp shows, ends before the block
-    /// ellipsis of `line-clamp` within `limit`, as css-overflow-4 §4.2
-    /// places it: at its own end where the ellipsis fits after it, or
-    /// else at the last soft wrap opportunity on it that leaves room for
-    /// the ellipsis, where an opportunity that only `overflow-wrap` gives
-    /// does not count. Where none does, at the clusters that leave room,
-    /// as `endInEllipsis` shortens a line, since every character is then
-    /// such an opportunity. The line's start is none, whatever ended the
-    /// line before it.
+    /// Where `line`, the last that a clamp shows, ends before the block ellipsis
+    /// of `line-clamp` within `limit` (css-overflow-4 §4.2): at its own end where
+    /// the ellipsis fits, else at its last soft wrap opportunity that leaves
+    /// room, not counting those only `overflow-wrap` gives, else at the clusters
+    /// that leave room.
     fn blockEllipsisEnd(lines: *const Lines, content: Content, line: Line, limit: f32) wrap.Break {
         const room = limit - lines.ellipsis_width;
         const width = line.width - if (line.has_hyphen) lines.hyphen_width else 0;
@@ -1041,9 +944,9 @@ pub const Lines = struct {
     }
 
     /// `layOut` for a paragraph with levels, whose lines go into visual order
-    /// once they are cut. A loop of its own keeps the loop of every other
-    /// paragraph as it was: one that branched to `placeReordered` cost the
-    /// benchmark's warm paragraph 0.2% more instructions a frame.
+    /// once they are cut. A loop of its own, since a branch to `placeReordered`
+    /// in the common loop costs the benchmark's warm paragraph 0.2% more
+    /// instructions a frame.
     fn layOutReordered(lines: *Lines, gpa: Allocator, content: Content, limit: f32, side: TextAlign) Allocator.Error!void {
         try cut(gpa, content.breaks, limit, &lines.lines);
         var top: f32 = 0;
@@ -1062,15 +965,12 @@ pub const Lines = struct {
         lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
     }
 
-    /// `layOut` for a paragraph beside floats: each line in turn is cut to
-    /// the room that the floats of `around` and the line's indent leave
-    /// beside its top, as tall as the strut, and placed and aligned within
-    /// that room. A line that does not fit its room moves down to where the
-    /// next float beside it ends, as CSS 2.2 §9.5 moves a line box with no
-    /// room for its content, and a line taller than the strut is cut again
-    /// in the room beside its whole height. Each line wraps, ends and
-    /// aligns in its own room as `layOutWrapped` has a line do, but for
-    /// `text-wrap-style`, which WebKitGTK leaves alone beside a float.
+    /// `layOut` for a paragraph beside floats: each line is cut to the room
+    /// that the floats of `around` and its indent leave beside its top, and a
+    /// line that does not fit moves down to where the next float beside it ends
+    /// (CSS 2.2 §9.5). A line taller than the strut is cut again in the room
+    /// beside its whole height. `text-wrap-style` does not apply beside a float,
+    /// as in WebKitGTK.
     fn layOutAround(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
         if (lines.float_sizes.items.len != 0) return layOutFloating(lines, gpa, content, limit, text_align);
         lines.lines.clearRetainingCapacity();
@@ -1128,18 +1028,12 @@ pub const Lines = struct {
         return lines.lines.items.len + 1 == most;
     }
 
-    /// `layOutAround` for a paragraph that declares floats among its runs,
-    /// which it places as it cuts the lines that hold them, by CSS 2.2
-    /// §9.5.1: a float goes to the top of its line, beside the content
-    /// before it on that line, where the room there holds both, and to the
-    /// top of the next line otherwise, which is no higher than the line of
-    /// the content before it (rule 6). A line it is placed beside is cut
-    /// again in the room it leaves, and each line after it is cut beside it
-    /// as beside the floats of `around`. The paragraph's height holds its
-    /// floats, as a flow root's holds them, unless the walk of its block
-    /// formatting context asked for it, which places them among its own.
-    /// The floats past the lines a clamp keeps go below them, outside the
-    /// height.
+    /// `layOutAround` for a paragraph that declares floats among its runs, which
+    /// it places as it cuts the lines that hold them (CSS 2.2 §9.5.1): a float
+    /// goes to the top of its line where the room there holds it beside the
+    /// content before it, and to the top of the next line otherwise. The height
+    /// holds the floats unless the walk of the block formatting context asked
+    /// for it. Floats past the lines a clamp keeps go below, outside the height.
     fn layOutFloating(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
         lines.lines.clearRetainingCapacity();
         try lines.lines.ensureTotalCapacity(gpa, content.breaks.len);
@@ -1465,17 +1359,12 @@ pub const Lines = struct {
         }
     }
 
-    /// `bidi.reorderSpans` over the glyphs of `line`, whose starts `xs`
-    /// are their pens from the line's and whose levels are `levels`, with
-    /// each edge of an inline box that the line holds whole turned with
-    /// the glyph beside it: its start edge and margin before its first
-    /// glyph and its end edge and margin after its last. A stretch then
-    /// turns within the room of its boxes' edges too, so a box's edges stay
-    /// inside the line where the box opens or closes a stretch, as WebKit
-    /// keeps them. An edge goes with its glyph only where that glyph's
-    /// level is the lowest of the box's and has the parity of the box's
-    /// direction, so that the glyph turns as often as the box does and the
-    /// start edge lands on the side the box's direction starts.
+    /// `bidi.reorderSpans` over the glyphs of `line`, whose starts `xs` are
+    /// their pens from the line's and whose levels are `levels`, with each edge
+    /// of an inline box that the line holds whole turned with the glyph beside
+    /// it, so that a box's edges stay inside the line where it opens or closes a
+    /// stretch, as WebKit keeps them. An edge goes with its glyph only where
+    /// that glyph's level is the box's lowest and has its direction's parity.
     fn reorderWithEdges(content: Content, line: Line, levels: []const bidi.Level, xs: []f32, advances: []f32) void {
         for (content.boxes[1..]) |box| {
             const edges = edgesOf(content, line, levels, box) orelse continue;
@@ -1956,13 +1845,11 @@ const Ending = struct {
     room: f32 = 0,
 };
 
-/// Cuts a long line into lines as `cut` does, each to its room in
-/// `rooms`, ending a line at a break after a solidus only when no break
-/// of higher rank since the line started keeps it within its room, at an
-/// emergency break, where `uses_emergency`, only when no other break does,
-/// as `wrap.cutRows` cuts rows, at a soft hyphen only where `hyphen` fits
-/// after it or the line has nowhere else to end, and ending the content as
-/// `ending` says.
+/// Cuts a long line into lines as `cut` does, each to its room in `rooms`,
+/// taking a break after a solidus only when no break of higher rank keeps
+/// the line within its room, an emergency break, where `uses_emergency`,
+/// only when no other break does, and a soft hyphen only where `hyphen` fits
+/// after it or the line has nowhere else to end.
 fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_emergency: bool, hyphen: Hyphen, ending: Ending, out: *std.ArrayList(Line)) Allocator.Error!void {
     out.clearRetainingCapacity();
     try out.ensureTotalCapacity(gpa, breaks.len);
@@ -2084,10 +1971,8 @@ const LineIndent = struct {
 
 /// Cuts a long line into lines one at a time, each no wider than the limit
 /// it is asked with where it can, as `cut` cuts them all at one limit. It is
-/// a value, so a copy cuts again from where the copy was made.
-///
-/// Modelled on `std.mem.TokenIterator`: `next` returns the next line or
-/// null, and the state is a few fields.
+/// a value, so a copy cuts again from where the copy was made. Modelled on
+/// `std.mem.TokenIterator`.
 const Cutter = struct {
     breaks: []const wrap.Break,
     /// The next break to look at.
@@ -2131,13 +2016,9 @@ const Cutter = struct {
         return null;
     }
 
-    /// `next` for a paragraph whose wrapping may end a line at an
-    /// emergency break, or whose breaks hold one after a solidus, which it
-    /// ends a line at only when no break of higher rank since the line
-    /// started keeps it within `limit`, at an emergency break, where
-    /// `uses_emergency`, only when no other break does, and at a soft
-    /// hyphen only where its hyphen fits too or the line has nowhere else
-    /// to end, as `cutWrapped` cuts lines with `hyphen`.
+    /// `next` for a paragraph whose wrapping may end a line at an emergency
+    /// break, or whose breaks hold one after a solidus, which ranks them as
+    /// `cutWrapped` does.
     fn nextWrapped(cutter: *Cutter, limit: f32, uses_emergency: bool, hyphen: Hyphen) ?Line {
         while (cutter.index < cutter.breaks.len) {
             const b = cutter.breaks[cutter.index];
@@ -2192,8 +2073,6 @@ const Cutter = struct {
 };
 
 /// The floats among a paragraph's units that are not placed yet, in order.
-/// An iterator whose `peek` looks at the next without taking it, as
-/// `std.mem.TokenIterator.peek` does, and whose `advance` takes it.
 const FloatCursor = struct {
     units: []const Unit,
     /// The next unit to look at.
@@ -2333,8 +2212,6 @@ pub const Edge = struct {
 /// the edges of the inline boxes, each moving the pen by its margin, border
 /// and padding. A line that ends at an opportunity keeps the end edges
 /// before it, and the next line takes the start edges after it.
-///
-/// Modelled on `wrap.place`, which does this for the segments of a text.
 pub const Builder = struct {
     shaped: *Shaped,
     /// In the order of the text, and at one offset, in the order of the
@@ -3016,16 +2893,12 @@ pub const Scratch = struct {
         return lines.lines.items.len == 0 and lines.max_lines == 0;
     }
 
-    /// Where the box out of flow that `standing` stands for would be were
-    /// it in flow, in device pixels from the corner of its paragraph's
-    /// content box, which is its static position (CSS 2.2 §10.3.7 and
-    /// §10.6.4): an inline-level box where the line's pen stood, at the top
-    /// of its line, and a block-level one at the start of a line of its
-    /// own, which is the line it stands on when nothing comes before it
-    /// there and the next otherwise. A box after the paragraph's last glyph
-    /// stands at the end of the last line, and after the forced break that
-    /// ends the paragraph it would start a line below the last. Null where
-    /// the lines say nothing of it, as those a clamp cut do not.
+    /// Where the box out of flow that `standing` stands for would be in flow,
+    /// in device pixels from the corner of its paragraph's content box: its
+    /// static position (CSS 2.2 §10.3.7 and §10.6.4). An inline-level box stands
+    /// where the pen stood at the top of its line, and a block-level one at the
+    /// start of a line of its own. Null where the lines say nothing of it, as
+    /// for one a clamp cut.
     pub fn staticOf(scratch: *const Scratch, standing: Standing, is_block: bool) ?geometry.Point {
         const kept = &scratch.kept.items[standing.paragraph];
         const lines = &kept.lines;
@@ -3085,14 +2958,11 @@ pub const Scratch = struct {
         return @backingInt(record.vertical_align) | (@as(u32, @backingInt(record.unicode_bidi)) << 16);
     }
 
-    /// The paragraph whose lines hold element `n` of `tape`, which is
-    /// inside paragraph `p`, as an index into `declared`: `p`, or, where
-    /// `n` is inside a float or an atomic inline among the runs of `p`,
-    /// the paragraph inside that box whose lines hold it, and so on down,
-    /// since such a box is a block container of its own (CSS 2.2 §9.2.4).
-    /// Null for such a box and for an element inside one that no
-    /// paragraph there holds, which paint as any element does, at the
-    /// rectangle layout gave them.
+    /// The paragraph whose lines hold element `n` of `tape`, which is inside
+    /// paragraph `p`, as an index into `declared`: `p`, or the paragraph inside
+    /// the float or atomic inline of `p` that holds it, and so on down (CSS 2.2
+    /// §9.2.4). Null for such a box, and for an element inside one that no
+    /// paragraph there holds.
     pub fn holderOf(scratch: *const Scratch, tape: *const Tape, p: u32, n: usize) ?u32 {
         const ends = tape.nodes.items(.end);
         const declared = scratch.declared.items;
@@ -3224,18 +3094,11 @@ pub fn isAtomic(tape: *const Tape, n: u32) bool {
 }
 
 /// How far below the top of the margin box of atomic inline `n` of `tape`
-/// its baseline lies, in device pixels, from the rectangles layout gave
-/// the elements inside it, which `kept` holds for the paragraph at element
-/// `paragraph`. An `inline_block` takes the baseline of its last line box
-/// in flow (CSS 2.2 §10.8.1), and an `inline_flex` and an `inline_table`
-/// that of their first (css-flexbox-1 §8.5, CSS 2.2 §17.5.1). A line box is
-/// one of a paragraph the box holds, as `scratch` keeps its lines, or a
-/// text's, whose first and last lines put the baseline as a paragraph's
-/// strut does. One with neither, or that scrolls, stands on its bottom
-/// margin edge.
-///
-/// `system` is the text system, as `text/element.zig` takes it, which gives
-/// a font's metrics.
+/// its baseline lies, in device pixels: that of its last line box in flow
+/// for an `inline_block` (CSS 2.2 §10.8.1), of its first for an
+/// `inline_flex` and an `inline_table` (css-flexbox-1 §8.5, CSS 2.2
+/// §17.5.1), and its bottom margin edge where it has none or scrolls.
+/// `system` is the text system, which gives a font's metrics.
 pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, scale: f32) @TypeOf(system.*).Error!?f32 {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
@@ -3372,16 +3235,11 @@ pub const Fragments = struct {
         return result;
     }
 
-    /// The rectangle where paint draws `fragment` of a paragraph whose
-    /// content box has its corner at `origin`, in logical pixels, with each
-    /// edge on the nearest device pixel, as src/scene.zig draws each
-    /// fragment but the first. `origin` is on a device pixel, and the
-    /// content box stood `at` device pixels from it before layout put it
-    /// there. An edge rounds from where it stands on the page, a half up,
-    /// as WebKit's `snapRectToDevicePixels` rounds it, and not from the
-    /// paragraph's corner: an edge half a pixel above a paragraph whose
-    /// top is at 108 goes to 102, where the corner alone would send it
-    /// from -6.5 to -7.
+    /// The rectangle where paint draws `fragment` of a paragraph whose content
+    /// box has its corner at `origin`, in logical pixels. `origin` is on a
+    /// device pixel and the content box stood `at` device pixels from it, and
+    /// each edge rounds a half up from where it stands on the page, as WebKit's
+    /// `snapRectToDevicePixels` does, not from the paragraph's corner.
     pub fn rectOf(fragment: Fragment, origin: geometry.Point, at: geometry.Point, scale: f32) geometry.Rect {
         const rect = fragment.rect;
         const left = @floor(rect.x + at.x + 0.5);
@@ -5402,24 +5260,21 @@ const AddressPage = struct {
     }
 };
 
-/// What every page of `AddressPage` sets first: a block whose text takes
-/// its width, in the 16 pixel font whose glyphs the testing stack makes 8
-/// wide. It sets no `white-space`, which would give the text a spacing: a
-/// test whose sheet adds nothing takes the path of a text and a paragraph
-/// that set no wrapping, and one that sets `overflow-wrap` or `word-break`
-/// takes the path of a styled one.
+/// What every page of `AddressPage` sets first: a block in the 16 pixel
+/// font, with no `white-space`, so a sheet that adds nothing takes the path
+/// of a paragraph that sets no wrapping.
 const address_block = ".p { display: block; font-size: 16px }\n";
 
-/// The words of the chat message that showed where a web address breaks,
-/// shortened: 22 characters before the address, which is 31 long, with
-/// soft wrap opportunities after "https://", "example.org/" and "patches/".
+/// A chat message's words, shortened: 22 characters before the address,
+/// which is 31 long, with soft wrap opportunities after "https://",
+/// "example.org/" and "patches/".
 const address_words = "Could you look at it? https://example.org/patches/412";
 const address_start = 22;
 
 /// Where the glyphs of each row of `AddressPage` with `props`, styled by
 /// `address_block` and `sheet`, end across, from the first row down, as the
 /// renderer's records place them, and the width layout gave the element
-/// that holds them. Modelled on `rowEnds` in `text/hyphenation_examples.zig`.
+/// that holds them.
 fn addressRows(props: AddressPage.Props, comptime sheet: []const u8, buffer: *[64]f32) !struct { []const f32, f32 } {
     var window: TestWindow = try .init(testing.allocator, testing.io, AddressPage, props, .{ .sheet = address_block ++ sheet });
     defer window.deinit();
@@ -5462,8 +5317,7 @@ test "a web address that fits a line of its own moves to the next line whole, an
     // that ends there leaves "example.org/patches/412" to the next. The
     // break after the slash ranks below the space before the address, so
     // the line ends at the space, after "it?" at 168, and the address,
-    // 248 wide, fits the next line whole, as in the chat client's message
-    // that `.audit/probes/url-break/` shows.
+    // 248 wide, fits the next line whole.
     inline for (.{ "", "overflow-wrap: anywhere", "overflow-wrap: break-word", "word-break: break-word" }) |wrapping| {
         try expectAddressRows(".p { width: 256px; " ++ wrapping ++ " }", &.{ 168, 248 });
     }

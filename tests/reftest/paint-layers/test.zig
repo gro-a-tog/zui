@@ -1,8 +1,7 @@
-//! Layered backgrounds: a tiled gradient over a gradient over a color, a
-//! layer sized and placed and repeated along one axis, and layers cut to
-//! the padding box and the content box with rounded corners. The
-//! checkerboard's tiles are 15 pixels, since at 16 the centers of pixels
-//! fall exactly on its stops, where WebKit's rounding picks either color.
+//! Layered backgrounds: tiled, sized, placed, repeated along one axis, and
+//! cut to the padding and content boxes. The checkerboard's tiles are 15
+//! pixels, since at 16 pixel centers fall on its stops, where WebKit's
+//! rounding picks either color.
 
 const zui = @import("zui");
 

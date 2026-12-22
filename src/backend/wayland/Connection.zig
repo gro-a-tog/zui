@@ -1,22 +1,8 @@
-//! The connection to the compositor and what the windows of one platform
-//! share: the globals, the seat, the events that wait for `wait`, and the
-//! descriptor that wakes it.
-//!
-//! Listeners hold a pointer to the connection, so it keeps one address from
-//! `create` to `destroy`, as a connection of `std.http.Client` does. The loop
-//! in `wait` follows `batchAwaitConcurrent` in std/Io/Threaded.zig: a
-//! deadline, a poll, and another round when the poll ended early.
-//!
-//! `wait` blocks in `std.posix.ppoll` and not through `std.Io`. An `Io`
-//! operation would read the socket itself, and libwayland has to do that
-//! read under its own lock. The poll also waits on the pipes that carry
-//! pastes and copies, which are then read and written through `std.Io`.
-//!
-//! An event that carries text points into `texts`, which keeps the bytes
-//! from the listener that queued the event until the next `wait`, as
-//! `Entry.name` of a `std.Io.Dir.Reader` keeps its bytes until the next
-//! `read`. A queued event holds where its bytes are, and gets the slice
-//! when `wait` hands it out, so that `texts` may grow meanwhile.
+//! The connection to the compositor and what one platform's windows share:
+//! the globals, the seat, the events `wait` returns, and the descriptor that
+//! wakes it. It keeps one address, since listeners point at it. `wait`
+//! blocks in `ppoll`, not `std.Io`, since libwayland reads the socket under
+//! its own lock. An event's text points into `texts` until the next `wait`.
 
 const Connection = @This();
 
@@ -203,11 +189,8 @@ pub fn create(gpa: Allocator, io: Io, options: Options) CreateError!*Connection 
     // The compositor answers the registry with every global it has.
     if (display.roundtrip() != .SUCCESS) return connection.displayError();
     if (connection.failure) |err| return err;
-    // And each display it has bound with what it says of the display, so
-    // that the list holds them before any window opens, and the background
-    // effect manager with what it can do, so that a window that asks for
-    // blur takes the way it keeps, and the icon manager with the sizes it
-    // wants, so that a window's first icon goes at them.
+    // And with what each display, the background effect manager and the icon
+    // manager say of themselves, so that the first window finds it.
     if (connection.outputs.outputs.items.len != 0 or connection.background_effect_manager != null or connection.icon_manager != null) {
         if (display.roundtrip() != .SUCCESS) return connection.displayError();
         if (connection.failure) |err| return err;
@@ -641,7 +624,6 @@ test offers {
     try std.testing.expect(offers(seat, wl.Seat));
     try std.testing.expect(!offers(seat, wl.Shm));
 
-    // Each global the platform binds, by the name a compositor gives it.
     const decoration: Global = .{ .name = 11, .interface = "zxdg_decoration_manager_v1", .version = 1 };
     try std.testing.expect(offers(decoration, zxdg.DecorationManagerV1));
     try std.testing.expect(offers(.{ .name = 1, .interface = "wl_compositor", .version = 6 }, wl.Compositor));

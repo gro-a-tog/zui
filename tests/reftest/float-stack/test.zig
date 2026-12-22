@@ -1,9 +1,5 @@
-//! Left and right floats stacking: each goes no higher than the one before
-//! it, as high as the room beside the floats of its whole height holds it,
-//! and then as far to its side as it goes; a float with no room beside the
-//! others goes down to where the first of them ends; and the paragraph after
-//! them wraps around all of them (CSS 2.2 section 9.5.1, rules 2, 3, 5, 8
-//! and 9).
+//! Left and right floats stacking, and the paragraph after them wrapping
+//! around all of them (CSS 2.2 section 9.5.1, rules 2, 3, 5, 8 and 9).
 
 const zui = @import("zui");
 

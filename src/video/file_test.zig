@@ -107,7 +107,6 @@ test "a seek in a file shows the picture at the place sought" {
         try testing.expectEqual(62, try numberOf(player.showing().?));
         try testing.expectEqual(Io.Duration.fromMilliseconds(2480), player.showing().?.time);
 
-        // And back, before the picture it shows.
         player.seek(.fromMilliseconds(400));
         player.waitQueued(1);
         try testing.expect(player.step(at(20)));
@@ -233,7 +232,6 @@ test "a file's sound comes out as its tones, resampled, in order and as far as i
         }
         try testing.expect(loudest > 0.05);
 
-        // After a seek the sound starts at the place sought.
         try file.seek(.fromMilliseconds(3000));
         _ = sound.sync(io, true);
         heard.clearRetainingCapacity();
@@ -293,8 +291,6 @@ test "a player of a file gives its output the sound of the place it plays, and f
     _ = player.step(at(40));
     try testing.expectEqual(taken.place.toMilliseconds() + 15, player.position().toMilliseconds());
 
-    // A seek gives no sound until the picture of the place shows, and then
-    // the sound of that place.
     player.seek(.fromMilliseconds(2000));
     try testing.expectEqual(0, sound.read(io, &out).moments);
     player.waitQueued(Player.queue_len);
@@ -352,18 +348,14 @@ test "a file's sound at another rate comes out as its tones at their own pitch, 
             var first: ?Io.Duration = null;
             const ahead = File.sound_ahead.nanoseconds;
             while (try file.next(gpa, &picture, .{})) {
-                // With each picture the sound has a fifth of a second to
-                // play, though the filter holds some back, and not much
-                // more, though the file keeps a second of sound in one
-                // piece. The last of the file has no more.
+                // With each picture the sound has about a fifth of a second to play,
+                // and the last of the file has no more.
                 const held = sound.waiting(io).nanoseconds;
                 errdefer std.debug.print("{d} ns of sound beside the picture of {d} ms\n", .{ held, picture.time.toMilliseconds() });
                 if (!file.has_read_all) try testing.expect(held >= ahead);
                 if (!file.is_sound_ended) try testing.expect(held <= ahead * 2);
-                // An output takes the sound beside the picture.
                 try readStretched(sound, &heard, &first, rate, momentsBeside(format, rate));
             }
-            // What waits after the last picture comes as the sound empties.
             while (try file.topUp(gpa)) try readStretched(sound, &heard, &first, rate, null);
             try readStretched(sound, &heard, &first, rate, null);
             try testing.expectEqual(0, sound.dropped);
@@ -459,8 +451,6 @@ test "a file whose rate changes ends the stretched sound where the sound of the 
     var heard: std.ArrayList(f32) = .empty;
     defer heard.deinit(gpa);
 
-    // Each part of the file at a rate of its own. A part's sound starts
-    // at the place where the part before it ended.
     var ends: f64 = 0;
     var last: f32 = 0;
     var step: f32 = 0;
@@ -505,8 +495,6 @@ test "a file whose rate changes ends the stretched sound where the sound of the 
         ends = starts + @as(f64, @floatFromInt(of_part.items.len / 2)) * rate / sample_rate;
         last = of_part.items[of_part.items.len - 2];
     }
-    // At the file's own rate again the sound that waited for the stretch
-    // goes on as it is, after the last of the stretch, to the file's end.
     try file.setRate(gpa, 1);
     try testing.expectEqual(null, file.stretch);
     try testing.expectEqual(0, file.waiting.items.len);
@@ -525,7 +513,6 @@ test "a file whose rate changes ends the stretched sound where the sound of the 
     // since a codec's last sound trails off.
     const tenth = format.sample_rate / 10 * 2;
     try testing.expectApproxEqAbs(77.0, @as(f64, @floatFromInt(risesOf(heard.items[heard.items.len - 2 * tenth ..][0..tenth], 2))), 2);
-    // And none inside the whole.
     for (0..heard.items.len / 2 - 1) |moment| {
         try testing.expect(@abs(heard.items[moment * 2 + 2] - heard.items[moment * 2]) <= step * 1.5);
     }
@@ -568,8 +555,6 @@ test "a player of a file plays its sound at the rate set, and at a rate set whil
     try testing.expectEqual(0, player.stats.turns);
     const starved = sound.starved;
 
-    // At half the rate the sound that was decoded for twice the rate
-    // plays out first, and then the clock turns with the sound.
     player.setRate(0.5);
     const before = player.position().toMilliseconds();
     now = try playFor(player, now, 60);
@@ -583,13 +568,11 @@ test "a player of a file plays its sound at the rate set, and at a rate set whil
     const went = player.position().toMilliseconds() - before;
     try testing.expect(went > 300 and went < 1200);
 
-    // And back at the file's own rate, where no filter runs.
     player.setRate(1);
     now = try playFor(player, now, 60);
     try testing.expectEqual(1, player.clock.rate);
     try testing.expectEqual(2, player.stats.turns);
     try testing.expectEqual(null, player.source.file.stretch);
-    // The output never ran dry, and nothing of the sound was left out.
     try testing.expectEqual(starved, sound.starved);
     try testing.expectEqual(0, sound.dropped);
     try testing.expectEqual(0, player.stats.stalls);
@@ -678,14 +661,12 @@ test "a file deeper than 8 bits keeps its bits in planes for a renderer that dra
             while (at_sample < picture.bytes.len) : (at_sample += 2) {
                 const sample = std.mem.readInt(u16, picture.bytes[at_sample..][0..2], .little);
                 if (sample & 0x00c0 != 0) has_low_bits = true;
-                // Nothing is under the file's own bits.
                 try testing.expectEqual(0, sample & ((@as(u16, 1) << @intCast(16 - case.depth)) - 1));
             }
         }
         try testing.expectEqual(50, count);
         try testing.expect(has_low_bits);
     }
-    // A renderer that draws only bytes gets bytes.
     var file = try openCompat("h264-10.mp4", .{ .decodes_on_gpu = false });
     defer file.deinit(testing.allocator);
     const shallow: Player.Target = .{ .format = .planes };
@@ -898,7 +879,6 @@ fn readToEnd(file: *File, heard: *std.ArrayList(f32), first: *?Io.Duration) !voi
 
 test "a file with only sound has no picture and plays its sound" {
     for ([_][]const u8{ "only-sound.mp3", "only-sound.m4a", "only-sound.opus", "only-sound.flac", "only-sound.wav" }) |name| {
-        // Opened for no sound, it has nothing to play.
         try testing.expectError(error.NoVideo, openCompat(name, .{}));
         var file = try openCompat(name, .{ .sound = .{} });
         defer file.deinit(testing.allocator);
@@ -974,10 +954,8 @@ test "a player of a file with only sound plays to the file's end with nothing to
     player.waitQueued(1);
     try testing.expect(!player.step(at(0)));
     try testing.expectEqual(null, player.showing());
-    // The sound starts to flow at the next frame. The output of a test
-    // says nothing of where the sound is, so the clock waits the hold
-    // out, a fifth of a second, and then runs by itself to the end of the
-    // file, which is the end of its sound.
+    // The test's output says nothing of where the sound is, so the clock
+    // waits out the hold, a fifth of a second, and then runs to the end.
     _ = player.step(at(100));
     _ = player.step(at(400));
     _ = player.step(at(1400));
@@ -1008,8 +986,6 @@ test "a file lists its sound tracks, and its options choose the one that plays" 
             try testing.expectEqualStrings("Main", first.title.?);
             try testing.expectEqualStrings("Kommentar", second.title.?);
         }
-        // With nothing chosen, the one the file marks plays, and the
-        // first where it marks none above the other.
         const chosen = player.chosenTrack().?;
         if (std.mem.endsWith(u8, name, ".mkv")) {
             try testing.expectEqual(1, chosen);
@@ -1035,7 +1011,6 @@ test "a file lists its sound tracks, and its options choose the one that plays" 
             const rises: f64 = @floatFromInt(risesOf(heard.items, 2));
             try testing.expectApproxEqAbs(@as(f64, if (wanted == 0) 990 else 1980), rises, 30);
         }
-        // A track the file has not plays no sound, as `--aid` of mpv.
         var file = try openCompat(name, .{ .sound = .{}, .track = 2 });
         defer file.deinit(testing.allocator);
         try testing.expectEqual(null, file.sound);
@@ -1103,7 +1078,6 @@ test "a window plays a file with only sound through its output, and its clock st
             if (ended_at == null and player.state == .ended) ended_at = now;
         }
         errdefer std.debug.print("{s}: the sound flowed at {?d} ms and the player ended at {?d} ms, at {d} ms\n", .{ name, flowed_at, ended_at, player.position().toMilliseconds() });
-        // The sound flows into the output from the first frames on.
         try testing.expect((flowed_at orelse 3000) <= 200);
         try testing.expectEqual(.ending, player.flow);
         try testing.expectEqual(.ending, (player.output orelse return error.TestUnexpectedResult).mode);
@@ -1137,7 +1111,6 @@ test "a player of a video in memory seeks to its middle and back to its start" {
         errdefer std.debug.print("{s}: sought to 2 s, it shows picture {d} at {d} ms\n", .{ name, numberOf(player.showing().?) catch 0, player.showing().?.time.toMilliseconds() });
         try testing.expectEqual(50, try numberOf(player.showing().?));
 
-        // And back to the start.
         player.seek(.zero);
         player.waitQueued(1);
         try testing.expect(player.step(at(20)));
@@ -1210,7 +1183,6 @@ test "a player of bytes destroyed while a frame holds its picture reads none of 
     player.waitQueued(1);
     try testing.expect(player.step(at(0)));
     const threads = try decoderThreads(io);
-    // The decoder works on threads of its own while the video plays.
     if (threads) |count| try testing.expect(count >= 1);
 
     // A seek to a picture 59 after its key frame, at 8 s, gives the task
@@ -1233,9 +1205,6 @@ test "a player of bytes destroyed while a frame holds its picture reads none of 
     @memset(bytes, 0xaa);
     const threads_left = try decoderThreadsLeft(io);
     const is_kept = std.hash.Wyhash.hash(0, held.bytes) == seen;
-    // The frame is done with the picture. On master the task still ran,
-    // and the release waited for it to read the poisoned bytes to their
-    // end and wake the window.
     player.release(slot);
 
     const late_posts = watch.late_posts.load(.acquire);
@@ -1291,7 +1260,6 @@ test "destroying the last player gives back to the system what the threads of it
     player.begin(.{});
     player.waitQueued(Player.queue_len);
     const playing = try arenasResident(io);
-    // The player is no window's, so no other player shows beside it.
     player.destroy();
     const closed = try arenasResident(io);
     // glibc shrinks an arena by itself when it frees a large block at the

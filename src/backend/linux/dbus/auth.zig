@@ -1,17 +1,6 @@
-//! The client's side of the authentication protocol, with the one mechanism
-//! a Unix socket needs. The D-Bus Specification 0.43, "Authentication
-//! Protocol": the client sends a NUL byte, then lines that end in `\r\n`.
-//! With `EXTERNAL` it sends its user id as decimal digits in hex, the
-//! server checks it against the credentials the kernel gives it for the
-//! socket and answers `OK` with its GUID, and the client's `BEGIN` ends the
-//! exchange. The message stream starts with the next byte. Between `OK` and
-//! `BEGIN` a client that will pass file descriptors sends
-//! `NEGOTIATE_UNIX_FD`, which the server answers with `AGREE_UNIX_FD` or an
-//! `ERROR`.
-//!
-//! It reads and writes through `std.Io.Reader` and `std.Io.Writer`
-//! (std/Io/Reader.zig, std/Io/Writer.zig), so a test can drive it with
-//! fixed buffers and a connection with its socket.
+//! The client's side of the authentication protocol, with the `EXTERNAL`
+//! mechanism that a Unix socket needs, per the D-Bus Specification 0.43,
+//! "Authentication Protocol".
 
 const std = @import("std");
 const Io = std.Io;
@@ -74,9 +63,8 @@ pub fn authenticate(reader: *Io.Reader, writer: *Io.Writer, uid: u32, options: O
         return authenticated;
     }
     if (std.mem.startsWith(u8, line, "REJECTED")) return error.Rejected;
-    // "ERROR" or "DATA" in answer to an initial response that EXTERNAL
-    // needs no more than. Either way this client has nothing else to try,
-    // and it ends the exchange the way the state diagram says.
+    // EXTERNAL has nothing more to send after an ERROR or DATA, so end the
+    // exchange as the state diagram says.
     try writer.writeAll("CANCEL\r\n");
     try writer.flush();
     return error.ProtocolViolation;

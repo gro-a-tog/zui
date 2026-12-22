@@ -99,7 +99,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
 /// Vulkan under the name `vulkan_c`, for `src/backend/vulkan/ffi/` only. A
 /// compilation that includes it links libc and Vulkan. Every call returns
 /// the same module, which a project that depends on zui finds under the
-/// name `vulkan`, as `build/wayland.zig` returns the platform's.
+/// name `vulkan`.
 pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
     if (b.package.modules.get("vulkan")) |renderer| return renderer;
     const target = zui.resolved_target orelse b.graph.host;
@@ -108,7 +108,7 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
         .c_source_file = b.path("src/backend/vulkan/ffi/vulkan.h"),
         .target = target,
         .optimize = optimize,
-        // Fields start from zero, as Zig's own translation had them.
+        // Fields start from zero, so that a struct can be made with `.{}`.
         .default_init = true,
         .link_system_libs = &.{.{ .name = "vulkan" }},
     });

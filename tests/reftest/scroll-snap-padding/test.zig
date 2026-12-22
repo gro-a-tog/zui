@@ -1,8 +1,5 @@
-//! Three lists 200 high that must snap, each six rows 80 high and scrolled
-//! by 100. The first has a padding of 30 at its top and rests with a row's
-//! top 30 under it, at 130. The second's rows have a margin of 10 over
-//! them, and it rests at 70. The third has a padding of a fifth of its
-//! height at its bottom, and rests with a row's bottom 40 over it, at 80.
+//! Lists that must snap, scrolled by 100, whose snap positions move by the
+//! container's scroll padding and the rows' scroll margin.
 
 const zui = @import("zui");
 

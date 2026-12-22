@@ -17,14 +17,10 @@ const tiles_page = 2;
 const palette = [_]Color{ .rgb(0xe06c75), .rgb(0xe5c07b), .rgb(0x98c379), .rgb(0x56b6c2), .rgb(0x61afef), .rgb(0xc678dd) };
 
 /// Replaces `drawn` with the demo picture for a window `size` logical pixels
-/// large, at `scale` device pixels for each of them. `progress`, from 0 to
-/// 1, moves the one part that moves. `with_uploads` adds the texels of the
-/// two atlas bitmaps, which the first draw of a renderer needs.
-///
-/// Every segment gets `generation`. A renderer keeps a copy of a segment
-/// until its generation changes, so a caller that builds the picture again
-/// passes a new one. `io` runs the core that paints the part an app would
-/// declare.
+/// large, at `scale`. `progress`, from 0 to 1, moves the one part that
+/// moves, and `with_uploads` adds the atlas texels a renderer's first draw
+/// needs. Every segment gets `generation`, so a caller that builds the
+/// picture again passes a new one.
 pub fn build(gpa: Allocator, io: std.Io, drawn: *scene.Scene, size: Size, scale: f32, progress: f32, with_uploads: bool, generation: u32) !void {
     drawn.deinit(gpa);
     drawn.* = .empty;

@@ -1,14 +1,7 @@
-//! What speaks for one zui window to the screen readers of a Linux desktop,
-//! by the seam that `zui.backend.checkAccessibility` describes: AT-SPI2
-//! over zui's own D-Bus client.
-//!
-//! The provider of each window is a handle on what its app's `Context`
-//! keeps of the window, as a `std.Progress.Node` (std/Progress.zig) is a
-//! handle on what the one progress task keeps of a node. The context's
-//! task does every D-Bus call, so the window's own calls do none: they read
-//! a flag, take the actions a tool asked for, and copy an update into a
-//! list that keeps its capacity. All the windows of an app are frames of
-//! one application, as a tool reads it.
+//! Speaks for one zui window to the screen readers of a Linux desktop, by
+//! the seam that `zui.backend.checkAccessibility` describes. A provider is a
+//! handle on what its app's `Context` keeps of the window. The context's task
+//! makes every D-Bus call, so the window's own calls make none.
 
 const Provider = @This();
 
@@ -30,8 +23,7 @@ window: *Context.Window,
 /// Starts the provider of a window that opens, whose loop `wake` wakes.
 /// The window joins the application as a frame once it hands over a tree.
 pub fn init(gpa: Allocator, io: Io, context: *Context, wake: ?*input.Wake) Allocator.Error!Provider {
-    // The context allocates with what it was made with, and waits with its
-    // own io.
+    // The context allocates and waits with its own allocator and io.
     _ = gpa;
     _ = io;
     return .{ .window = try context.open(wake) };

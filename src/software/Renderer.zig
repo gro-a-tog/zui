@@ -1,55 +1,26 @@
-//! A renderer that draws a scene on the CPU, into an image of its own, so
-//! that a test or an agent can look at a frame with no GPU and no window.
+//! A renderer that draws a scene on the CPU into its own image, so a test or an
+//! agent can look at a frame with no GPU and no window. It is the reference for
+//! what a record looks like, keeps the last frame, and redraws only the scene's
+//! damage. The rules:
 //!
-//! This is the reference for what a record looks like. It favors code that
-//! reads as the rule over code that runs fast. The rules are these.
-//!
-//! - A record's rectangle plus its placement's offset, times the scene's
-//!   scale, is where it lands in device pixels. A pixel is drawn from the
-//!   position of its center.
-//! - A placement's clip cuts hard. Each of its edges moves to the nearest
-//!   boundary between two device pixels, as the edges of a GPU's scissor
-//!   rectangle do.
-//! - A quad covers a pixel by the signed distance from the pixel's center to
-//!   the quad's edge, over a band one device pixel wide that is centered on
-//!   the edge. The band reaches half a pixel outside the rectangle.
-//! - A gradient is a quad whose background, at each pixel's center, mixes
-//!   its two colors premultiplied by how far along its line the center is.
-//!   Its border is drawn over that background.
-//! - A shadow with a blur covers a pixel by the closed-form blur of a
-//!   rounded rectangle that gpui's shader uses, Raph Levien's, at the
-//!   pixel's center, and draws over its rectangle grown by three standard
-//!   deviations and half a pixel. With no blur it is a quad with no border.
-//! - A glyph or an image covers the pixels whose centers are inside its
-//!   rectangle. The rectangle maps onto its source texels evenly, and a
-//!   pixel mixes the four texels nearest to its center, as a linear GPU
-//!   sampler does. With one texel for each device pixel, at a whole
-//!   position, every pixel gets exactly its texel.
-//! - Colors blend premultiplied, source over destination, on sRGB bytes as
-//!   they are, and the image keeps 8 bits a channel between records, as a
-//!   GPU target does.
-//!
-//! The math of a quad and of a shadow is gpui's, from "Shader techniques"
-//! in `docs/research/gpui-rendering-text-platform.md`.
-//!
-//! - A record of a 3D context goes through its plane's matrix, as the
-//!   probe's `.audit/probes/css-3d/raster.zig` drew one: each pixel's
-//!   center goes back into the plane, where a quad's distance and border
-//!   are measured as above, and the distance turns into device pixels by
-//!   the Jacobian of the map, so an edge is smoothed over one device pixel
-//!   at any angle. A pixel whose point is outside one of the piece's
-//!   half-planes is left alone with no smoothing, so the two pieces of a
-//!   split plane meet with no seam.
-//!
-//! - A rounded clip cuts what its placements draw by the curve of its
-//!   element's padding edge, which is the inner edge of the element's
-//!   quad, and covers a pixel near a corner by the same distance and band
-//!   as that edge. Away from its corners the clip's rectangle cuts, as
-//!   above. Nested rounded clips multiply into each other.
-//!
-//! The image keeps the last frame, so a draw clears and draws only the
-//! scene's damage, each rectangle of it as a clip on every placement. A draw
-//! after the image was made, or made again at a new size, draws all of it.
+//! - A record lands at its rectangle plus its placement's offset, times the
+//!   scene's scale. A pixel is drawn from its center.
+//! - A placement's clip cuts hard, its edges moved to the nearest pixel
+//!   boundary, as a GPU's scissor rectangle does.
+//! - A quad covers a pixel by the signed distance from its center to the edge,
+//!   over a band one device pixel wide centered on the edge.
+//! - A gradient mixes its two colors premultiplied at each pixel's center, and
+//!   its border is drawn over that.
+//! - A blurred shadow covers a pixel by Raph Levien's closed-form blur of a
+//!   rounded rectangle, as gpui's shader does.
+//! - A glyph or an image mixes the four texels nearest each pixel's center, as
+//!   a linear GPU sampler does.
+//! - Colors blend premultiplied, source over destination, on sRGB bytes, kept
+//!   at 8 bits a channel between records, as a GPU target does.
+//! - A record of a 3D context maps each pixel's center back into its plane and
+//!   smooths its edge over one device pixel by the map's Jacobian.
+//! - A rounded clip cuts by the curve of its element's padding edge, over the
+//!   same band as a quad's edge. Nested rounded clips multiply.
 
 const Renderer = @This();
 
@@ -178,13 +149,10 @@ pub fn resize(renderer: *Renderer, size: [2]u32) Allocator.Error!void {
     renderer.is_kept = false;
 }
 
-/// Copies the scene's atlas uploads, and for each rectangle of the scene's
-/// damage clears it to the scene's background and draws every item in
-/// order inside it. An image that holds nothing to keep is drawn whole, and
-/// a scene with no damage draws nothing.
-///
-/// Asserts that every upload lies inside an atlas page, and that every glyph
-/// and image names a page that an atlas can hold.
+/// Copies the scene's atlas uploads, then clears each rectangle of the scene's
+/// damage to the background and draws every item inside it. An image with
+/// nothing kept is drawn whole. Asserts that every upload lies inside an atlas
+/// page, and that every glyph and image names a page an atlas can hold.
 pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "software draw" });
     defer zone.end();
@@ -225,11 +193,9 @@ pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     renderer.is_kept = true;
 }
 
-/// Draws every item in order, cut to `cut`. What lies between the records
-/// that open and close an effect group draws into the group's texture,
-/// uncut, since a filter reads past what shows, and the texture is
-/// composited, cut, at its close. A group whose texture was kept is
-/// composited from it, and its records are passed over.
+/// Draws every item in order, cut to `cut`. An effect group's records draw
+/// uncut into its texture, since a filter reads past what shows, and the
+/// texture is composited, cut, at its close. A kept texture is composited as is.
 fn drawItems(renderer: *Renderer, scene: *const Scene, cut: Rect) Allocator.Error!void {
     const items = scene.items.items;
     const has_videos = scene.videos.entries.items.len != 0;
@@ -384,12 +350,10 @@ const Kept = struct {
     }
 };
 
-/// Works out the stamp of every effect group the items draw, keeps a
-/// texture for each, drops those of groups that are gone, and adds to
-/// `areas` all of each group whose records changed, since a filter or a
-/// blend spreads a change past the records that changed, and all of each
-/// group with a backdrop filter that the areas reach, since it reads what
-/// is behind it.
+/// Works out the stamp of every effect group, keeps a texture for each, drops
+/// those of groups that are gone, and adds to `areas` the whole of each group
+/// whose records changed or whose backdrop filter the areas reach, since a
+/// filter spreads a change past the records that changed.
 fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Allocator.Error!void {
     for (renderer.kept.items) |*kept| kept.is_seen = false;
     const items = scene.items.items;
@@ -699,16 +663,11 @@ fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group
     }
 }
 
-/// Draws a backdrop whose filter runs a row at a time, as
-/// `effects.RowFilter` says, with no plane of what is behind it. Each row
-/// of `area` that a row of `box` reads goes from the canvas through the
-/// color functions before the blur and across into a ring, and each row of
-/// `box` comes down out of the ring once its radius below it went across,
-/// through the color functions after the blur, onto the canvas inside the
-/// box's rounded corners `quad` and `cut`. A row goes across before any row
-/// it is within the radius of comes down, so the canvas still holds what
-/// was behind the box where a row goes across, and each pixel gets the sum
-/// that the plane gives it.
+/// Draws a backdrop whose filter runs a row at a time (`effects.RowFilter`),
+/// keeping no plane of what is behind it: each row goes across into a ring
+/// before any row within its radius comes down onto the canvas inside the
+/// box's corners, so the canvas still holds what was behind where a row goes
+/// across, and each pixel gets the sum a plane gives it.
 fn drawBackdropRows(renderer: *Renderer, row_filter: effects.RowFilter, area: PixelRect, box: Box, quad: Quad, cut: Box, scale: f32) Allocator.Error!void {
     const width: usize = area.w;
     const height: usize = area.h;
@@ -758,11 +717,9 @@ fn readRow(renderer: *const Renderer, area: PixelRect, row: usize, start: usize,
     }
 }
 
-/// Makes `list` hold `len` items whose values do not matter, with room for
-/// exactly that many unless it had more. As `ensureTotalCapacityPrecise` in
-/// std's `array_list.zig`, but a list that must grow frees what it held
-/// first, since none of it is kept, so that the old room and the new are
-/// never held together.
+/// Makes `list` hold `len` items whose values do not matter, with exactly that
+/// room unless it had more. Unlike `ensureTotalCapacityPrecise`, a list that
+/// must grow frees first, so the old room and the new are never held together.
 fn resizeExact(comptime T: type, list: *std.ArrayList(T), gpa: Allocator, len: usize) Allocator.Error!void {
     if (list.capacity < len) {
         list.clearAndFree(gpa);
@@ -832,14 +789,11 @@ fn texelLength(format: AtlasFormat) usize {
     };
 }
 
-/// Copies the scene's uploads into the atlas pages, each page first grown
-/// to the lowest row that an upload of the scene reaches, once. The atlas
-/// packs a page from its top down (`text/Atlas.zig`), so a page writes the
-/// rows its texels use. A page takes room for all its rows at its first
-/// upload, as `ensureTotalCapacityPrecise` of std's `array_list.zig` does,
-/// and never grows its memory: memory that is never written takes none of
-/// the system's, and a page grown a few rows at a time by `realloc` lands
-/// in glibc's heap, which keeps it once it is freed.
+/// Copies the scene's uploads into the atlas pages, each grown once to the
+/// lowest row an upload reaches; the atlas packs from the top down. A page
+/// takes room for all its rows at its first upload and never grows: memory
+/// never written costs nothing, while a page grown by `realloc` lands in
+/// glibc's heap, which keeps it once freed.
 fn copyUploads(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     var reached: std.EnumArray(AtlasFormat, [atlas_max_pages]usize) = .initFill(@splat(0));
     for (scene.uploads.items) |upload| {
@@ -1153,11 +1107,9 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
     }
 }
 
-/// The device pixels, as a box, that the rectangle `rect` of a plane can
-/// reach through `map`, grown by one for the smoothing, or null when it is
-/// wholly behind the viewer. A corner behind the viewer would wrap through
-/// infinity, so the rectangle is cut where w is small first, as
-/// `space.Bsp.addPlane` cuts a plane.
+/// The device pixels, as a box, that `rect` of a plane can reach through `map`,
+/// grown by one for the smoothing, or null when it is wholly behind the viewer.
+/// The rectangle is cut where w is small first, as `space.Bsp.addPlane` does.
 fn reachOf(map: space.Homography, rect: Rect) ?Box {
     const corners = [4][3]f32{
         map.apply(rect.x, rect.y),
@@ -1229,8 +1181,8 @@ fn holds(half_planes: []const space.HalfPlane, point: Vec2) bool {
 }
 
 /// A quad in the coordinates of its plane, which `colorAt` measures in the
-/// plane and smooths over one device pixel on screen. The probe's
-/// `raster.zig` `Quad`, which follows `coverage` in `record.frag`.
+/// plane and smooths over one device pixel on screen, as `coverage` in
+/// `record.frag` does.
 const Projected = struct {
     center: Vec2,
     half: Vec2,
@@ -1492,16 +1444,12 @@ const PixelIterator = struct {
     }
 };
 
-/// What the coverage of a glyph of text becomes by the luminance of its
-/// color: Skia's correcting table, `SkTMaskGamma_build_correcting_lut` in
-/// its `src/core/SkMaskGamma.cpp`, with Skia's defaults, the sRGB curve and
-/// a contrast of one half. The table guesses that the ground is the text's
-/// luminance turned over, white under black text and black under white, and
-/// gives the coverage that, blended in sRGB over that ground, makes the
-/// pixel that blending in linear light would. The contrast first adds to
-/// the coverage of dark text, which linear light thins. Every other record
-/// blends in sRGB. `record.frag` corrects in the same way, and
-/// `.audit/probes/stem-darkening/README.md` says why this table.
+/// What the coverage of a glyph becomes by the luminance of its color: Skia's
+/// correcting table (`SkTMaskGamma_build_correcting_lut`) with its defaults,
+/// the sRGB curve and a contrast of one half. Blended in sRGB over the ground
+/// the table guesses, the text's luminance turned over, it gives the pixel
+/// linear light would, so text is as heavy dark on light as light on dark.
+/// Every other record blends in sRGB. `record.frag` corrects the same way.
 const Correction = struct {
     /// The luminance of the text and of the ground the table guesses, as
     /// sRGB encodes them and in linear light.
@@ -1639,14 +1587,10 @@ const Quad = struct {
             return along[0] * along[1];
         }
 
-        /// The share of the pixel centered `from_center` from the
-        /// rectangle's center that it covers, with `corners` the radii of
-        /// each corner across and down, top-left, top-right, bottom-right
-        /// and bottom-left. Each corner of `nearCorners` whose curve's box
-        /// holds the pixel cuts it, the deepest cut counting, and the edges
-        /// are the rectangle's own, so a corner rounder than half a side
-        /// keeps its curve past the middle of it. Where only the corner of
-        /// the pixel's quarter holds it, this is `coverage`.
+        /// The share of the pixel `from_center` from the rectangle's center that it
+        /// covers, with `corners` the radii of each corner across and down. Each
+        /// corner of `nearCorners` whose curve's box holds the pixel cuts it, the
+        /// deepest cut counting, so a corner rounder than half a side keeps its curve.
         fn coverageNear(rectangle: Rectangle, from_center: Vec2, corners: [4]Vec2) f32 {
             const edges = @abs(from_center) - rectangle.half_size;
             var distance = @reduce(.Max, edges);
@@ -1813,13 +1757,10 @@ const Gradient = struct {
     }
 };
 
-/// A quad whose border draws each side in its style, as
-/// css-backgrounds-3 §border-style draws them, with the rules and the
-/// shades of WebKit's `BorderPainter`: a pixel of the border belongs to the
-/// side whose edge it is nearest, each distance a share of that side's
-/// width, which splits a corner on the line from its outer to its inner
-/// corner. The background reaches under the border, and a side's style
-/// says where over it the border's color shows.
+/// A quad whose border draws each side in its style (css-backgrounds-3
+/// §border-style), with the rules and shades of WebKit's `BorderPainter`: a
+/// border pixel belongs to the side whose edge is nearest as a share of that
+/// side's width. The background reaches under the border.
 const Styled = struct {
     quad: Quad,
     box: Box,
@@ -1855,14 +1796,10 @@ const Styled = struct {
         return quad.background * splat4(inner) + styled.borderAt(point) * splat4(band);
     }
 
-    /// The border at `point`, over the background. A pixel belongs to the
-    /// side `sideAt` gives it, but at a corner the record marks, the line
-    /// between the two sides is antialiased, as WebKit's
-    /// `clipBorderSidePolygon` clips each side, and the sides are drawn one
-    /// after the other, the top or the bottom first, as its
-    /// `paintBorderSides` draws them. A side that another record of the
-    /// border draws is drawn as its share of that order: the record's bit
-    /// for the corner says whether it comes after that one.
+    /// The border at `point`, over the background. A pixel belongs to the side
+    /// `sideAt` gives it, but at a corner the record marks, the line between the
+    /// sides is antialiased and the sides drawn top or bottom first, as WebKit's
+    /// `paintBorderSides` does. The record's bit for the corner orders it.
     fn borderAt(styled: Styled, point: Vec2) Premultiplied {
         const background = styled.quad.background;
         const from_center = point - styled.quad.outer.center;
@@ -1902,12 +1839,9 @@ fn mixOver(from: Premultiplied, to: Premultiplied, share: f32) Premultiplied {
     return from + (to - from) * splat4(share);
 }
 
-/// The share of the pixel centered on `point` that lies on the side of the
-/// top or the bottom, `h`, of the line between it and the left or the
-/// right, `v`, at their corner: the line from the outer corner to the inner
-/// one, which passes where a point is as far from each edge as a share of
-/// each side's width, as `sideAt` divides them. A side with no width has
-/// none of the corner.
+/// The share of the pixel centered on `point` on the side of `h`, the top or
+/// the bottom, of the line from the outer corner to the inner one at its
+/// corner with `v`. A side with no width has none of the corner.
 fn mitreShare(box: Box, widths: [4]f32, h: usize, v: usize, point: Vec2) f32 {
     const distances: [4]f32 = .{ point[1] - box.min[1], box.max[0] - point[0], box.max[1] - point[1], point[0] - box.min[0] };
     const width_h = widths[h];
@@ -1918,12 +1852,10 @@ fn mitreShare(box: Box, widths: [4]f32, h: usize, v: usize, point: Vec2) f32 {
     return std.math.clamp(0.5 + distance, 0, 1);
 }
 
-/// The side of a border box a point of its border belongs to, 0 to 3 for
-/// top, right, bottom and left: the one whose edge is nearest, as a share
-/// of that side's width. A side with no width is never nearest. A point as
-/// near to two sides belongs to the left over the top and the bottom, and to
-/// those over the right, as the aliased mitres of WebKit's
-/// `clipBorderSidePolygon` give it where the two sides' colors differ.
+/// The side, 0 to 3 for top, right, bottom and left, that a point of the
+/// border belongs to: the nearest edge as a share of its side's width. A side
+/// with no width is never nearest. Ties go to the left over the top and the
+/// bottom, and to those over the right, as WebKit's aliased mitres give it.
 fn sideAt(box: Box, widths: [4]f32, point: Vec2) usize {
     const distances: [4]f32 = .{ point[1] - box.min[1], box.max[0] - point[0], box.max[1] - point[1], point[0] - box.min[0] };
     var best: usize = 0;
@@ -2040,11 +1972,10 @@ fn patternOffset(pattern: f32, line: f32) f32 {
 
 const Shade = enum { darken, lighten };
 
-/// The color an inset, outset, groove or ridge border shows in place of
-/// `color` on a side that sinks or rises, as WebKit's
-/// `calculateBorderStyleColor`, `Color::darkened` and `Color::lightened`
-/// make it: a dark color is lightened even on a side that sinks, and a very
-/// light one is kept on a side that rises.
+/// The color an inset, outset, groove or ridge border shows for `color` on a
+/// side that sinks or rises, as WebKit's `calculateBorderStyleColor` makes it:
+/// a dark color is lightened even where it sinks, a very light one kept where
+/// it rises.
 fn shadeOf(color: Color, toward: Shade) Color {
     const luminance = relativeLuminance(color);
     if (luminance <= 0.014443844) {
@@ -2088,11 +2019,8 @@ fn relativeLuminance(color: Color) f32 {
 }
 
 /// The shape one span of a gradient covers: its rectangle with its own
-/// corners, or, when a corner of the box it paints in cuts it, its
-/// rectangle with square corners and hard seams inside the curve of that
-/// corner, as `scene.Record.Ramp.Cut` says. In the units of the box it is
-/// made from: device pixels when drawn flat, and the plane's logical
-/// pixels when drawn through a plane.
+/// corners, or square with hard seams where a corner of the box it paints in
+/// cuts it (`scene.Record.Ramp.Cut`), in the units of the box it is made from.
 const RampShape = struct {
     center: Vec2,
     half_size: Vec2,
@@ -2216,14 +2144,10 @@ fn sideFactor(side: f32, sum: f32) f32 {
     return if (sum > side) @max(side, 0) / sum else 1;
 }
 
-/// The corners of a rectangle, top-left, top-right, bottom-right or
-/// bottom-left from 0, whose curves can cut the point `from_center` from
-/// its center: the corner of its quarter, and the two beside that one along
-/// its sides, which a corner rounder than half a side reaches past the
-/// middle with. css-backgrounds-3 §corner-overlap leaves a side room for
-/// the curves at both its ends, so the corner across the diagonal cuts
-/// nothing there. When no radius is over half its side, only the
-/// quarter's own corner can.
+/// The corners, 0 to 3 from the top-left, whose curves can cut the point
+/// `from_center` from a rectangle's center: its quarter's corner and the two
+/// beside it, which a corner rounder than half a side reaches. The corner
+/// across the diagonal never does (css-backgrounds-3 §corner-overlap).
 fn nearCorners(from_center: Vec2) [3]usize {
     const is_left = from_center[0] < 0;
     const is_top = from_center[1] < 0;
@@ -2315,12 +2239,9 @@ const RampFill = struct {
     }
 };
 
-/// A shadow with a blur in device pixels: Raph Levien's closed form for a
-/// rounded rectangle convolved with a Gaussian, as gpui's shader has it.
-/// The shape is a superellipse at each corner whose distance goes through
-/// the error function along each axis, which is close to the true blur for
-/// any radius and exact for a rectangle with square corners far from its
-/// corners.
+/// A shadow with a blur, in device pixels: Raph Levien's closed form for a
+/// rounded rectangle convolved with a Gaussian, as gpui's shader has it. Close
+/// for any radius, and exact for square corners away from the corners.
 const Shadow = struct {
     center: Vec2,
     /// Half the size, with the longer side pulled in to make the shape less
@@ -2405,14 +2326,11 @@ const Shadow = struct {
     }
 };
 
-/// An inset shadow, as `Record.insetShadow` holds one: what of the padding
-/// box lies outside the hole, blurred, as css-backgrounds-3 §shadow-shape
-/// draws one. The blur of everything outside the hole is one less the blur
-/// of the hole, since a Gaussian's weights add up to one, so the hole is a
-/// `Shadow` and the padding box a quad's inner shape, which antialiases it
-/// as a quad's border surrounds it. A hole's corner is round, of the mean
-/// of the two radii the padding box's corner has there, shrunk by the
-/// spread, as WebKit's `RoundedRect::inflateWithRadii` shrinks it.
+/// An inset shadow, as `Record.insetShadow` holds one: the padding box outside
+/// the hole, blurred (css-backgrounds-3 §shadow-shape), drawn as one less the
+/// blurred hole, since a Gaussian's weights sum to one. A hole's corner takes
+/// the mean of the two radii there, shrunk by the spread, as WebKit's
+/// `RoundedRect::inflateWithRadii` does.
 const InsetShadow = struct {
     /// The border box, whose border surrounds the padding box.
     box: Quad,
@@ -2501,10 +2419,8 @@ fn spanOf(half_size: Vec2) Vec2 {
 }
 
 /// An estimate of the signed distance from a point to an ellipse, negative
-/// inside. An ellipse has no closed-form distance. This is its implicit
-/// function divided by the length of its gradient, which is exact for a
-/// circle and has a slope of one at the edge of any ellipse, so the edge is
-/// antialiased over one pixel all the way around.
+/// inside: its implicit function over the length of its gradient, exact for a
+/// circle and of slope one at any ellipse's edge, so the edge antialiases evenly.
 fn ellipseDistance(from_center: Vec2, radii: Vec2) f32 {
     const k0 = length(from_center / radii);
     const k1 = length(from_center / (radii * radii));
@@ -3644,7 +3560,6 @@ test "partial frames draw the picture a whole redraw draws, at scale 1 and 2" {
         cells[3] = 0x10;
         pair.window.invalidate();
         try pair.settle();
-        // The cells fade as a whole, and their own records stand.
         fade = 0.5;
         pair.window.invalidate();
         try pair.settle();
@@ -3776,7 +3691,6 @@ test "a backdrop that runs a row at a time draws the bytes that a plane of what 
             defer by_plane.deinit();
             try by_plane.draw();
             try testing.expectEqualSlices(u8, by_plane.renderer.pixels(), by_rows.renderer.pixels());
-            // The backdrop drew: the glass's middle is no stripe's color.
             const middle = by_rows.renderer.pixels()[((by_rows.renderer.size[1] / 2) * by_rows.renderer.size[0] + by_rows.renderer.size[0] / 2) * 4 ..][0..4];
             for ([_][3]u8{ .{ 0xe5, 0x48, 0x4d }, .{ 0x3e, 0x63, 0xdd }, .{ 0xf5, 0xd9, 0x0a } }) |stripe| try testing.expect(!std.mem.eql(u8, &stripe, middle[0..3]));
         }
@@ -3871,12 +3785,10 @@ test "an atlas page grows to the rows its uploads reach, and keeps what they hel
     try addTexels(&scene, .a8, 1, .{ .x = 0, .y = 40, .w = 1, .h = 1 }, &.{50});
     try renderer.draw(&scene);
     try testing.expectEqual(41 * atlas_page_size, renderer.pages.get(.a8)[1].items.len);
-    // The page grew in the room it took at its first upload.
     try testing.expectEqual(room.ptr, renderer.pages.get(.a8)[1].allocatedSlice().ptr);
     try testing.expectEqual(atlas_page_size * atlas_page_size, room.len);
     try testing.expectEqual(40, renderer.texel(.a8, 1, .{ 4, 6 })[0]);
     try testing.expectEqual(50, renderer.texel(.a8, 1, .{ 0, 40 })[0]);
-    // A row no upload reached reads as zero, past the page's rows as well.
     try testing.expectEqual(0, renderer.texel(.a8, 1, .{ 0, 20 })[0]);
     try testing.expectEqual(0, renderer.texel(.a8, 1, .{ 5, 2000 })[0]);
 }

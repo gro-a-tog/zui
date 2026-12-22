@@ -1,14 +1,8 @@
-//! Build steps for the shaders that draw a `scene.Record`, which live in
-//! `src/backend/vulkan/shaders/`.
-//!
-//! `compileGlsl` turns a GLSL shader into SPIR-V with the glslang that the
-//! `glslang_zig` package builds, so the build asks the system for no shader
-//! tool.
-//!
-//! `test-shaders` compiles the GLSL pair that way and the Zig shader with the
-//! self-hosted SPIR-V backend, draws records with each on a GPU through a
-//! small Vulkan host, and checks pixels. It needs a Vulkan device and the
-//! validation layer, so it stays out of the shared `test` step.
+//! Build steps for the shaders that draw a `scene.Record`, in
+//! `src/backend/vulkan/shaders/`. GLSL compiles to SPIR-V with the glslang
+//! of the `glslang_zig` package, so the build needs no shader tool of the
+//! system. `test-shaders` draws records with the GLSL pair and the Zig shader
+//! on a GPU and checks pixels, so it stays out of the shared `test` step.
 
 const std = @import("std");
 const Translator = @import("translate_c").Translator;
@@ -24,7 +18,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         .c_source_file = b.path(directory ++ "harness/vulkan.h"),
         .target = target,
         .optimize = optimize,
-        // Fields start from zero, as Zig's own translation had them.
+        // Fields start from zero, so that a struct can be made with `.{}`.
         .default_init = true,
         .link_system_libs = &.{.{ .name = "vulkan" }},
     });

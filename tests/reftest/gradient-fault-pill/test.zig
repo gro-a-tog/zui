@@ -1,7 +1,6 @@
-//! A pill button with a border and two linear gradient layers over a
-//! color, and a thicker one whose upper layer covers half of it. Every
-//! layer is clipped to the curve of the border box's corners, as
-//! css-backgrounds-3 §corner-clipping clips a background.
+//! Pill buttons with linear gradient layers over a color, each clipped to
+//! the curve of the border box's corners (css-backgrounds-3
+//! §corner-clipping).
 
 const zui = @import("zui");
 

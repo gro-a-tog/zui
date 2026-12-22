@@ -1,7 +1,6 @@
 //! The automatic minimum of a flex item that holds a paragraph
-//! (css-flexbox-1 §4.5). The row is 150 wide and its second item takes 140
-//! and does not shrink, so the first gives up all it can: it stops at its
-//! longest word, and its paragraph, which fills it, wraps there.
+//! (css-flexbox-1 §4.5): squeezed by a sibling that does not shrink, it
+//! stops at its longest word, where its paragraph wraps.
 
 const zui = @import("zui");
 

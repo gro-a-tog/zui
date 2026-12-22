@@ -1,7 +1,5 @@
-//! The system keywords of the `font` shorthand from a sheet read at run
-//! time, each under a parent of another style, weight and line height,
-//! which a system font sets whole (css-fonts-4 §2.1.3), and a family that
-//! bears the name of a system color.
+//! The system keywords of the `font` shorthand, which set a font whole
+//! (css-fonts-4 §2.1.3), and a family named as a system color.
 
 const zui = @import("zui");
 

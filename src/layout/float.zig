@@ -1,36 +1,8 @@
-//! Floats and `clear`, as CSS 2.2 section 9.5 places them in a block
-//! formatting context.
-//!
-//! A float's margin box is an `Area`, and the floats of one block formatting
-//! context are a list of areas in the order their elements are declared.
-//! This file holds the arithmetic over that list:
-//!
-//! - `place` puts the next float where the rules of section 9.5.1 put it:
-//!   no higher than the place the flow gives it or the top of any float
-//!   before it (rules 4 to 6), as high as it fits (rule 8), and then as far
-//!   to its side as it goes (rule 9), beside the floats it meets only where
-//!   the room between them holds it (rules 1 to 3 and 7).
-//! - `room` gives the band that the floats beside a stretch of height leave
-//!   of a width, which shortens a line box (section 9.5).
-//! - `below` gives where the next of the floats beside a stretch ends, which
-//!   a line box with no room for its content moves down to (section 9.5).
-//! - `clearance` gives the bottom of the lowest float that a `clear` names,
-//!   which a box that clears goes below (section 9.5.2).
-//! - `lowest` gives the bottom of the lowest float, which the root of a block
-//!   formatting context grows to hold (section 10.6.7).
-//!
-//! src/layout.zig walks a block formatting context that holds floats once
-//! its widths are known, placing each float and each block in turn and
-//! laying the paragraphs out around the floats before them, and
-//! src/layout/inline.zig cuts each line box in the room `room` leaves it.
-//! A text written straight into a block has each of its rows cut in the
-//! room beside it by src/text/element.zig, which `Scratch.texts` keeps for
-//! paint.
-//!
-//! The functions over a list of areas take a slice and are O(n) in it, as
-//! `std.mem.min` and `std.mem.max` are. `Scratch` is modelled on
-//! `block.Scratch` and std/array_list.zig: lists that keep their capacity,
-//! freed with the allocator in `deinit`.
+//! Floats and `clear`, as CSS 2.2 §9.5 places them in a block formatting
+//! context. A float's margin box is an `Area`, and the floats of one context
+//! are a list of areas in declaration order. `place` puts the next float
+//! (§9.5.1), `room` gives what the floats leave a line box, and `clearance`
+//! where a box that clears goes (§9.5.2). Each is O(n) in the list.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

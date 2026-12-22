@@ -1,8 +1,6 @@
-//! Four boxes with a stripe along their top that a click turns, held 500
-//! milliseconds in: a full turn half way, a full turn three quarters of
-//! the way by a negative delay, two turns at a quarter past one, and a
-//! translation with a turn. Each pair of lists names the same functions,
-//! so the transition moves them one by one and the turns show.
+//! Boxes that a click turns, held 500 milliseconds in. Each pair of lists
+//! names the same functions, so the transition moves them one by one and
+//! the turns show.
 
 const zui = @import("zui");
 
@@ -15,8 +13,7 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     };
 }
 
-/// Whether a click turned the page on, as the page's `onclick` toggles its
-/// class.
+/// Whether a click turned the page on, as its `onclick` toggles its class.
 var is_on = false;
 
 fn box(ui: *zui.Ui, comptime name: []const u8) void {

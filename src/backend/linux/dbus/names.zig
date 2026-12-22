@@ -1,10 +1,5 @@
-//! The rules for the names a message carries. The D-Bus Specification 0.43,
-//! "Valid Object Paths" under "Type System", and "Valid Names" under
-//! "Message Protocol": interface names, bus names, member names and error
-//! names.
-//!
-//! Each check takes a slice and answers, as `std.unicode.utf8ValidateSlice`
-//! (std/unicode.zig) does.
+//! The rules for the names a message carries, per the D-Bus Specification
+//! 0.43, "Valid Object Paths" and "Valid Names".
 
 const std = @import("std");
 

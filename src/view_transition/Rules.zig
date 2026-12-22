@@ -1,14 +1,8 @@
 //! The rules of the sheet that select a pseudo-element of a view
 //! transition, `::view-transition-group()` and the three inside it
-//! (css-view-transitions-1 §pseudo), and what they give one of them.
-//!
-//! The cascade matches no element to such a rule, so it costs a restyle
-//! nothing. A transition finds them when it starts: each is an entry of
-//! the cascade's index, whose rank orders its declarations among the
-//! others, and `css/Motions.zig` has read its declarations of `animation`
-//! as it reads those of every rule.
-//!
-//! Modelled on `names.zig` beside it.
+//! (css-view-transitions-1 §pseudo). The cascade matches no element to
+//! them, so they cost a restyle nothing, and a transition finds them when
+//! it starts.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

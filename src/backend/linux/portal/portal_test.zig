@@ -1,13 +1,5 @@
 //! The desktop against a fake portal and a fake secret service on a real
-//! bus, which each test starts with `dbus.testing.Bus`: the settings read
-//! at start and followed when they change, a file chosen and one
-//! cancelled, a link opened, a second launch that hands its link to the
-//! first, a notification shown, replaced, withdrawn and acted on, one with
-//! a picture in the form each version of the portal takes and one whose
-//! picture the portal refuses, a secret stored, read back, and deleted, the
-//! screen kept awake and let go, and a desktop with none of the services.
-//! The build runs these with `zig build test-portal`, since they
-//! need `dbus-daemon`.
+//! bus. `zig build test-portal` runs these, since they need `dbus-daemon`.
 
 const std = @import("std");
 const testing = std.testing;
@@ -338,14 +330,11 @@ test "a window keeps the screen awake through the portal's Inhibit with the idle
     const released = try fixture.line("Close inhibition");
     defer gpa.free(released);
     try testing.expectEqualStrings("Close inhibition, held 0", released);
-    // The second hold asked for no second inhibition.
     const logged = try fixture.fake.logged(gpa);
     defer gpa.free(logged);
     try testing.expectEqual(1, std.mem.count(u8, logged, "Inhibit parent"));
-    // Nothing answers a hold or its release.
     try testing.expectEqual(null, window.takeAnswer());
 
-    // Held again, the window's close ends the inhibition.
     try window.ask(&awake(true), "wayland:abc");
     try awaitLoggedTimes(&fixture, "Inhibit parent", 2);
     window.close();
@@ -474,7 +463,6 @@ test "a second launch hands its links to the first and is told to end, and the f
     try testing.expectStringEndsWith(file, "/notes/a%20b.txt");
     try testing.expectEqualStrings("zui-test-token", handed.activate.token);
 
-    // A launch with no argument asks only to see the program.
     var third: Program = undefined;
     try third.start(bus.address());
     defer third.stop();
@@ -544,7 +532,6 @@ test "a notification is shown, replaced under its id and withdrawn, and what a p
     try ask(&program.desktop, .none, .{ .withdraw = "message" });
     try awaitLogged(&fixture, "RemoveNotification message");
     try testing.expect(!try fixture.hasLogged("RemoveNotification message unknown"));
-    // Nothing failed, so nothing more reached the app.
     try testing.expectEqual(null, program.desktop.takeEvent());
     // A notification with no picture, category or hint asks the portal
     // for nothing more.
@@ -617,7 +604,6 @@ test "a picture reaches a portal of version 2 as a sealed file, square and small
     defer gpa.free(taken);
     try testing.expectEqualSlices(u8, expected, taken);
 
-    // The portal took it, so nothing reached the app.
     try testing.expectEqual(null, program.desktop.takeEvent());
 }
 
@@ -671,7 +657,6 @@ test "a portal that refuses the picture shows the theme icon instead, or none, a
     try testing.expectEqualStrings("AddNotification other title='Ada' body='Are you coming?' priority='normal' default-action='default' category='im.received' display-hint=hide-content-on-lockscreen,show-as-new,", bare);
     try testing.expectEqual(null, program.desktop.takeEvent());
 
-    // A picture that is not a picture shows the theme icon at once.
     try ask(&program.desktop, .none, .{ .notify = chatMessage("broken", "not a picture", "avatar-default") });
     try awaitLogged(&fixture, "AddNotification broken ");
     const broken = try fixture.line("AddNotification broken ");
@@ -739,8 +724,6 @@ test "a secret is stored, read back by a second connection, replaced, and delete
     try testing.expectEqual(.stored, std.meta.activeTag(stored.secret.result));
     try testing.expect(try keyring.hasLogged("CreateItem 2 label='Matrix token of @me:example.org' attributes=2 bytes=18\n"));
 
-    // A later run of the program is another connection, with a session
-    // and a key of its own.
     var reader: Program = undefined;
     try reader.start(keyring.bus.address());
     defer reader.stop();
@@ -775,7 +758,6 @@ test "a secret is stored, read back by a second connection, replaced, and delete
     defer deleted_again.deinit(gpa);
     try testing.expectEqual(.missing, std.meta.activeTag(deleted_again.secret.result));
 
-    // Each program opened one session, encrypted.
     const logged = try keyring.fake.logged(gpa);
     defer gpa.free(logged);
     try testing.expectEqual(2, std.mem.count(u8, logged, "OpenSession dh-ietf1024-sha256-aes128-cbc-pkcs7\n"));

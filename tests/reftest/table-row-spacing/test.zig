@@ -1,9 +1,7 @@
-//! Rows, a group of rows, columns and a group of columns from a sheet read
-//! at run time, each painting its background under every cell it holds and
-//! not in the spacing between the cells, as WebKit paints them (CSS 2.2
-//! section 17.5.1): a cell that spans two rows takes its first row's
-//! background, an empty cell that hides takes none, and a row with fewer
-//! cells than the table has columns paints none where it has no cell.
+//! Rows, columns and their groups from a sheet read at run time paint
+//! their backgrounds under the cells they hold and not in the spacing, as
+//! WebKit paints them (CSS 2.2 section 17.5.1), with spanning, hidden and
+//! missing cells.
 
 const zui = @import("zui");
 

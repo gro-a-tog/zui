@@ -1,9 +1,7 @@
-//! Rounded corners where sides of two colors meet: a border of four widths
-//! and four colors, one of four colors and one width, and one whose right
-//! side alone has its own color, with corners of two radii. WebKit clips
-//! each side to its half of a rounded corner with an antialiased edge and
-//! draws the top and the bottom before the left and the right, so the
-//! diagonal mixes the two colors with the background.
+//! Rounded corners where sides of two colors meet. WebKit clips each side
+//! to its half of a rounded corner with an antialiased edge and draws the
+//! top and bottom first, so the diagonal mixes both colors with the
+//! background.
 
 const zui = @import("zui");
 

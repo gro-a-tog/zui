@@ -92,18 +92,15 @@ test "a click on the track and a drag of the thumb put the thumb's middle under 
     const on = try rectOf(driver, track);
     const root = try rectOf(driver, level);
 
-    // Three quarters along the track.
     try driver.clickAt(level, .{ .x = (on.x - root.x) + on.w * 0.75, .y = root.h / 2 });
     try testing.expectApproxEqAbs(0.75, log.value, 0.001);
     try testing.expectApproxEqAbs(on.x + on.w * 0.75, middleX(try rectOf(driver, thumb)), 0.51);
 
-    // A drag of the thumb back by half the track.
     try driver.drag(thumb, .{ .x = -on.w * 0.5, .y = 30 }, 4);
     // The press was on the whole pixel the thumb's middle is drawn at.
     try testing.expectApproxEqAbs(0.25, log.value, 0.005);
     try testing.expectEqual(1, log.releases);
 
-    // Past either end, the value is the end.
     try driver.drag(thumb, .{ .x = -500, .y = 0 }, 2);
     try testing.expectEqual(0, log.value);
     try driver.drag(thumb, .{ .x = 900, .y = 0 }, 2);
@@ -127,7 +124,6 @@ test "the arrows step a slider, Page Up and Page Down step ten times as far, and
     try testing.expectEqual(70, log.value);
     try driver.key("page_up");
     try testing.expectEqual(100, log.value);
-    // At an end a step changes nothing, and the body hears of no change.
     const changes = log.changes;
     try driver.key("right");
     try testing.expectEqual(100, log.value);
@@ -182,12 +178,10 @@ test "a slider that reads right to left fills from its right, and its left arrow
     try driver.key("right");
     try driver.key("right");
     try testing.expectApproxEqAbs(0.89, log.value, 0.005);
-    // Up is more whichever way it reads.
     try driver.key("up");
     try testing.expectApproxEqAbs(0.9, log.value, 0.005);
     try driver.key("home");
     try testing.expectEqual(0, log.value);
-    // Empty, it still knows its start is at the right.
     try driver.key("left");
     try testing.expectApproxEqAbs(0.01, log.value, 0.0001);
 }
@@ -245,7 +239,6 @@ test "a tool that reads the window is told a slider's role, its name and, in the
     try driver.key("end");
     _ = try driver.findAccessible(.{ .role = .slider, .name = "Level, 100 percent" });
 
-    // What the author says the value reads as takes the place of the share.
     var named_log: Log = .{};
     const named = try harness.openWindow(Panel, .{ .log = &named_log, .options = &.{ .value = 30, .max = 120, .name = "Seek", .value_text = "0:30 of 2:00", .disabled = true } }, .{ .size = .{ .w = 300, .h = 200 } });
     try named.enableAccessibility();
@@ -306,10 +299,8 @@ test "a sheet styles each part of a slider by its class, its states among them, 
     try testing.expectApproxEqAbs(155.0 / 220.0, log.value, 0.003);
     try testing.expectApproxEqAbs(185, middleX(try rectOf(driver, thumb)), 0.51);
 
-    // The pointer is over the thumb, which shows the sheet's hover look.
     try testing.expectEqual(geometry.Color.rgb(0xff00ff), (try colorOf(driver, try rectOf(driver, thumb))).?);
 
-    // While the thumb is dragged the slider has the state `dragging`.
     const at = (try driver.find(thumb)).center();
     try driver.act(&.{
         .{ .pointer_move = at },
@@ -361,16 +352,13 @@ test "a slider in a window with no sheet looks as zui's sheet draws it" {
         defer harness.deinit();
         var log: Log = .{};
         const plain = try harness.openWindow(Panel, .{ .log = &log, .options = options }, .{});
-        // The page's padding is a field in Zig, which the sheet leaves. A
-        // sheet that says nothing leaves the slider to its look, which
-        // the slider gives the window as rules.
+        // A sheet that says nothing leaves the slider to its look.
         const sheeted = try harness.openWindow(Panel, .{ .log = &log, .options = options }, .{ .sheet = "" });
         const drawn = try visibleRecords(plain);
         defer testing.allocator.free(drawn);
         const styled = try visibleRecords(sheeted);
         defer testing.allocator.free(styled);
         try testing.expectEqualSlices(scene.Record, drawn, styled);
-        // The track, the fill and the thumb.
         try testing.expectEqual(3, drawn.len);
     }
 }
@@ -425,7 +413,6 @@ test "a slider that moves runs its fill and its thumb to the value it is given, 
     try testing.expectApproxEqAbs(on.w * 0.85, (try rectOf(driver, fill)).w, 0.51);
     try harness.advance(.fromSeconds(2));
     try testing.expectEqual(on.w, (try rectOf(driver, fill)).w);
-    // At its end it stays, and asks for no frame.
     try harness.advance(.fromSeconds(1));
     try testing.expectEqual(on.w, (try rectOf(driver, fill)).w);
     try testing.expect(!driver.window.hasFrameTimers());
@@ -457,7 +444,6 @@ test "a slider that moves starts again from the value each render hands it, and 
     try harness.advance(.fromSeconds(3));
     try testing.expectApproxEqAbs(on.w * 0.4, (try rectOf(driver, fill)).w, 0.51);
 
-    // At rest it stands at its value and asks for no frame.
     options.motion = null;
     driver.window.invalidate();
     try harness.advance(.fromSeconds(1));
@@ -480,7 +466,6 @@ test "a slider's warm frame allocates nothing, at rest and while it moves" {
         const options: slider.Options = .{ .value = 0.5, .name = "Level", .motion = motion };
         const driver = try harness.openWindow(Panel, .{ .log = &log, .options = &options }, .{});
         try driver.focus(level);
-        // Warm: each key renders the body, and each advance steps the fill.
         for (0..3) |_| {
             try driver.key("right");
             try driver.key("left");

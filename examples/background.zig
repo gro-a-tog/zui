@@ -1,27 +1,8 @@
-//! A program that goes on when its window closes, as a chat client does.
-//!
-//! It takes the name `dev.zui.background` on the session bus. A second
-//! launch finds the first, hands it its arguments and ends, and the first
-//! shows the link it was handed and raises its window. The desktop file
-//! beside this one, `background/dev.zui.background.desktop`, makes the
-//! program the handler of links that start with `zui-background:`, so a
-//! click on one anywhere is such a launch.
-//!
-//! "Close to the background" closes the window and the program stays.
-//! Three seconds later a timer of the app's own, which no window keeps,
-//! shows a notification with two buttons. "Open" opens the window again,
-//! with the token the desktop sent so that the compositor raises it, and
-//! "Quit" ends the program. With no window open the loop sleeps in the
-//! platform, and only the timer, a launch and the notification wake it.
-//!
-//! The three buttons of the middle row keep a secret in the desktop's
-//! keyring, read it back and forget it. The answer comes to the app as an
-//! event, so no body waits for the keyring. The window says what came back
-//! and never shows the secret, which is made up.
-//!
-//! The loop is `App.poll` and `App.takeEvent` by hand, where most programs
-//! call `App.runWith`, since it also starts the timer when the last window
-//! has closed. Each line the program logs says one thing that reached it.
+//! A program that goes on when its window closes. It takes
+//! `dev.zui.background` on the session bus, so a second launch hands the
+//! first its arguments, and `background/dev.zui.background.desktop` makes it
+//! the handler of `zui-background:` links. Its loop is `App.poll` and
+//! `App.takeEvent` by hand, where most programs call `App.runWith`.
 
 const std = @import("std");
 const zui = @import("zui");

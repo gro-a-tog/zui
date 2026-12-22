@@ -1,8 +1,6 @@
 //! `vertical-align` on cells from a sheet read at run time (CSS 2.2 section
-//! 17.5.3): beside a tall cell, content at the top, the middle and the
-//! bottom of its row, and two cells on the row's baseline, one of which has
-//! more padding above its box, so that the other moves down to its
-//! baseline. A cell with no content keeps no baseline.
+//! 17.5.3): top, middle, bottom and baseline beside a tall cell. A cell
+//! with no content keeps no baseline.
 
 const zui = @import("zui");
 

@@ -1,7 +1,6 @@
-//! A background color under a border that shows the page through it, with
-//! a bottom layer of `none` whose clip the color takes: the padding box,
-//! the content box, the same from the shorthand, a gradient layer over a
-//! layer of `none`, and no clip, which draws the color under the border.
+//! A background color under a see-through border takes the clip of a
+//! bottom layer of `none`, from the longhand and the shorthand, and draws
+//! under the border with no clip.
 
 const zui = @import("zui");
 

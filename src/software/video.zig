@@ -1,23 +1,7 @@
-//! How the software renderer draws a video: the color of the player's
-//! picture under a point of the record that stands for it.
-//!
-//! `Renderer.zig` walks the pixels of the record and blends what `colorAt`
-//! returns, as it blends an image's texels. The picture is read where the
-//! player keeps it, so the software renderer copies no picture: each pixel
-//! it draws is read from the decoder's own bytes.
-//!
-//! It asks a player for pictures stored as RGBA when it first draws one,
-//! since the decoder turns a whole picture's colors faster than this
-//! turns them for each pixel. A picture in planes, which a player that
-//! another renderer started first holds, it draws as that renderer does:
-//! it mixes the luma of the four texels around the point, mixes the color
-//! differences of the four pairs around it where the picture says they
-//! lie, and turns the three by the picture's matrix. A picture on a GPU
-//! draws nothing.
-//!
-//! It samples as `Renderer.sample` beside it does, and its shape, a small
-//! struct made once for a record and asked once a pixel, follows the
-//! `Source` there.
+//! How the software renderer draws a video: the color of the player's picture
+//! under a point of the record, read from the decoder's bytes with no copy. It
+//! asks for RGBA pictures, since the decoder converts faster than this would.
+//! A planar picture is sampled plane by plane, and a GPU picture draws nothing.
 
 const std = @import("std");
 const scene = @import("../scene.zig");
@@ -175,11 +159,9 @@ test "a sampler reads the stored picture turned upright" {
     var sampler: Sampler = .whole(&picture, 0);
     try std.testing.expectEqual(@Vector(4, f32){ 1, 0, 0, 1 }, sampler.colorAt(.{ 0.25, 0.5 }));
     try std.testing.expectEqual(@Vector(4, f32){ 0, 1, 0, 1 }, sampler.colorAt(.{ 0.75, 0.5 }));
-    // A quarter turn clockwise puts the stored left at the top.
     sampler.turns = 1;
     try std.testing.expectEqual(@Vector(4, f32){ 1, 0, 0, 1 }, sampler.colorAt(.{ 0.5, 0.25 }));
     try std.testing.expectEqual(@Vector(4, f32){ 0, 1, 0, 1 }, sampler.colorAt(.{ 0.5, 0.75 }));
-    // The right half of the video alone.
     sampler.turns = 0;
     sampler.origin = .{ 0.5, 0 };
     sampler.extent = .{ 0.5, 1 };

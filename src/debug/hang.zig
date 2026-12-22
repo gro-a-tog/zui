@@ -1,31 +1,8 @@
-//! A watch on a main loop that hangs: a task of its own that reports when
-//! the loop has neither finished a frame nor gone back to waiting within a
-//! set time, and names the stage the loop is in from the zones and the last
-//! mark of `zui.trace`.
-//!
-//! Debug builds have it, and a release build that asks with
-//! `-Dhang-monitor`, which `-Dhang-monitor=false` turns off in a debug
-//! build. A build without it has no code of it and no bytes: `Watch` is
-//! then an empty struct whose calls do nothing.
-//!
-//! The loop calls `busy` when it wakes and when it finishes a frame, and
-//! `idle` before it waits. The task wakes four times in each limit, and
-//! once the loop has been busy for longer than the limit since it last
-//! called either, it logs a warning with how long, the zones the loop's
-//! thread is inside, outermost first, and its last mark, such as
-//! `frame > update > render > counter.Counter`. It reports each hang once.
-//!
-//! `zui.trace` calls `enter` and `leave` around each zone and `note` for
-//! each mark. Its calls take no context, as Tracy's take none, so the zones
-//! of each thread are in a stack of that thread's, and the task reads the
-//! stack of the thread that last called `busy`. That stack is the only
-//! state of zui's that no value owns, and only a build with the watch has
-//! it.
-//!
-//! Modelled on src/backend/linux/portal/Desktop.zig: a task started with
-//! `io.concurrent` and stopped with `cancel`, as std/Progress.zig runs its
-//! updates, over state on the heap that the loop and the task share
-//! through atomics.
+//! A watch on a main loop that hangs: a task that reports, once, when the
+//! loop has been busy past a limit, with the `zui.trace` zones its thread
+//! is inside and its last mark. Debug builds have it, and others with
+//! `-Dhang-monitor`. The loop calls `busy` when it wakes and finishes a
+//! frame, and `idle` before it waits.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -243,7 +220,6 @@ test "a loop that stays busy past the limit is reported once, inside the zones i
     try testing.expectStringStartsWith(watch.lastReport(), "the main loop has run for ");
     try testing.expectStringEndsWith(watch.lastReport(), "inside frame > update > examples.Sleeper, after the mark frame-start");
 
-    // A loop that waits does not hang.
     try testing.io.sleep(.fromMilliseconds(100), .awake);
     try testing.expectEqual(1, watch.reports());
 }

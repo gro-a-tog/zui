@@ -1,15 +1,8 @@
 //! A hardware counter of the instructions the calling thread retires in
-//! user space. The benchmark reads it before and after each frame it times.
-//!
-//! A count of instructions moves by far less than a percent between runs,
-//! however loaded the machine is, where the time of the same frame moves
-//! by tens of percent. That makes it something a check can hold a change
-//! to.
-//!
-//! The type owns the counter's file descriptor the way
-//! `std/os/linux/IoUring.zig` owns its ring's: `init` opens it and returns
-//! std's errors for the system call, which `std.posix.perf_event_open`
-//! decodes, and `deinit` closes it.
+//! user space, read before and after each frame the benchmark times. A
+//! count moves by far less than a percent between runs however loaded the
+//! machine is, where a frame's time moves by tens of percent. Owns its file
+//! descriptor as `std/os/linux/IoUring.zig` owns its ring.
 
 const Counter = @This();
 
@@ -73,11 +66,9 @@ test "a counter counts more instructions for more work, and the same within two 
     }
     try std.testing.expect(counts[0] >= 1000);
     try std.testing.expect(counts[2] > counts[1]);
-    // Debug code takes the same path through the same loop each time, and
-    // the counter leaves out what the kernel does. On a loaded machine the
-    // two counts were still one instruction apart in 2 of 33 runs, an
-    // instruction counted on the far side of a context switch, so they may
-    // differ by two. A change to the loop's own work moves them by hundreds.
+    // The same loop retires the same instructions, but one may be counted
+    // on the far side of a context switch, so the counts may differ by two.
+    // A change to the loop's own work moves them by hundreds.
     const apart = @max(counts[0], counts[1]) - @min(counts[0], counts[1]);
     try std.testing.expect(apart <= 2);
 }

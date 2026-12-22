@@ -1,10 +1,7 @@
-//! Text after boxes whose widths have a fraction of a pixel: bars a quarter,
-//! a half and three quarters of a pixel over a whole width, texts, whose
-//! widths are the sum of their glyphs' advances, a gap of six and a half
-//! pixels, and inline boxes with a fraction of padding. WebKit keeps where
-//! the next text starts as it is and rounds each glyph's pen from the page
-//! (`SkGlyphPositionRoundingSpec`), so the text stands at the quarter of a
-//! pixel its place has, and never at the pixel its box rounds to.
+//! Text after boxes whose widths have a fraction of a pixel. WebKit keeps
+//! where the next text starts and rounds each glyph's pen from the page
+//! (`SkGlyphPositionRoundingSpec`), so text stands at the quarter pixel its
+//! place has, never at the pixel its box rounds to.
 
 const zui = @import("zui");
 

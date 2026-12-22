@@ -1,15 +1,8 @@
-//! Opens a window with a button, a spinner and a panel. A click on the
-//! button slides the panel open and fades it in, by a transition of its
-//! width and its opacity, and a click while it moves sends it back from
-//! where it is, as css-transitions-1 reverses a transition. The spinner
-//! turns forever, by an animation through keyframes of its transform.
-//!
-//! No frame of the slide, the fade or the turn runs app code: the slide
-//! lays the window out again, the fade paints it, and the turn moves the
-//! spinner's plane. When the window closes the example logs how often the
-//! app woke, how many frames it drew, how many times a view's body ran,
-//! and how many tapes were laid out and segments painted, which is how the
-//! slide shows that it ran no body.
+//! A button, a spinner and a panel. A click slides the panel open and fades
+//! it in by a transition of its width and opacity, and a click mid-slide
+//! sends it back from where it is, as css-transitions-1 reverses one. The
+//! spinner turns by keyframes of its transform. No frame of the slide, the
+//! fade or the turn runs app code.
 
 const std = @import("std");
 const zui = @import("zui");

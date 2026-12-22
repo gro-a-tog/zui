@@ -1,31 +1,8 @@
 //! The custom properties a sheet registers with `@property`
-//! (css-properties-values-api-1 §3), and the computed values their syntax
-//! gives them.
-//!
-//! A registration gives a custom property a syntax, whether it inherits,
-//! and an initial value. `read` takes the valid `@property` rules of a
-//! sheet, the last of each name winning (§3). A rule is valid when its
-//! name is a custom property's, it has `syntax` and `inherits`, and it has
-//! an `initial-value` that its syntax takes and that needs nothing of an
-//! element, which only the universal syntax may leave out (§3.1-3.3).
-//!
-//! The syntaxes are those of one type: `<length>`, `<number>`,
-//! `<integer>`, `<percentage>`, `<length-percentage>`, `<color>`,
-//! `<angle>`, `<time>`, and the universal `*`. A syntax string of more
-//! than one component, or with a multiplier, is one zui does not read, and
-//! its rule registers nothing.
-//!
-//! `compute` reads a value as a registered property's computed value
-//! (§2.4): a length in pixels, an angle in degrees, a time in seconds, a
-//! color in sRGB, and a calculation of lengths and percentages as one of
-//! each. Such a value is `Typed`, which a transition interpolates through
-//! `vector` and `fromVector`, and `format` writes back as CSS text. A value
-//! the syntax takes whose units need what only the element knows, such as
-//! `em`, is kept as written, and moves as a discrete value does.
-//!
-//! Modelled on std/SemanticVersion.zig: a value type that parses from text
-//! and writes itself back with a `format` method, and on `Motions`, which
-//! reads one kind of rule of a sheet into a list.
+//! (css-properties-values-api-1 §3), the last of each name winning, and the
+//! computed values their syntax gives them (§2.4). zui reads syntaxes of one
+//! type, such as `<length>`, and the universal `*`, and a rule with any
+//! other syntax registers nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -181,9 +158,9 @@ pub const Typed = union(enum) {
         }
     }
 
-    /// The numbers a transition moves: a color as CSS interpolates a legacy
-    /// one, in gamma-encoded sRGB with its alpha multiplied in (css-color-4
-    /// §12), as `animation` moves every other color.
+    /// The numbers a transition moves. A color is interpolated as CSS
+    /// interpolates a legacy one, in gamma-encoded sRGB with its alpha
+    /// multiplied in (css-color-4 §12).
     pub fn vector(typed: Typed) Vector {
         var v: Vector = @splat(0);
         switch (typed) {
@@ -203,9 +180,8 @@ pub const Typed = union(enum) {
         return v;
     }
 
-    /// The value of syntax `syntax` that `v` holds, as `vector` writes it.
-    /// An integer rounds to the nearest, as §interpolation of css-values-4
-    /// has it.
+    /// The value of syntax `syntax` that `v` holds, as `vector` writes it. An
+    /// integer rounds to the nearest (css-values-4 §interpolation).
     pub fn fromVector(syntax: Syntax, v: Vector) Typed {
         return switch (syntax) {
             .universal => unreachable,

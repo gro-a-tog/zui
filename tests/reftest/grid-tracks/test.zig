@@ -1,7 +1,4 @@
 //! Fixed and flexible columns with gaps, and rows as high as the words that wrap in them.
-//!
-//! Written by `.audit/probes/layout-grid/webkit.zig`, from the case
-//! `fixed-fr-gaps` that it also checks the grid module against WebKitGTK with.
 
 const zui = @import("zui");
 const grid = zui.grid;

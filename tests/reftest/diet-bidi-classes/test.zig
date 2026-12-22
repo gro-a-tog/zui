@@ -1,9 +1,6 @@
-//! `direction` and `unicode-bidi` from classes compiled out of a sheet,
-//! the same sheet as the page's: a paragraph reads right to left with a
-//! Latin word and a number inside it, an inline box isolates its Hebrew
-//! from what follows, the same box embedded lets the parenthesis join its
-//! run, and `bidi-override` reads every character of a paragraph right to
-//! left.
+//! `direction` and `unicode-bidi` from classes compiled out of the page's
+//! sheet: a paragraph that reads right to left, an isolated and an embedded
+//! inline box, and `bidi-override`.
 
 const zui = @import("zui");
 

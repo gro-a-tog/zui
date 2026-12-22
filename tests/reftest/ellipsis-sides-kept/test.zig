@@ -1,16 +1,7 @@
-//! A text that keeps its end, or its two ends, around the ellipsis
-//! (`style.Text.Overflow.ellipsis_start` and `ellipsis_middle`): a file
-//! name and a line of Hebrew, each in a box 160 wide, and a name that
-//! fits. The start of a line that reads right to left is at its right, so
-//! the end it keeps stands at the left of the ellipsis, and the room left
-//! over goes after the row's end, at the right of one that reads left to
-//! right and the left of one that reads right to left.
-//!
-//! CSS has no ellipsis at the start of a line or in its middle, so
-//! WebKitGTK's side writes the text zui keeps, the ellipsis among it, as
-//! one string. What zui keeps is whole clusters, those that fit half the
-//! room left of the ellipsis for the start, then the end in what the
-//! start left, then the start again, with no blank beside the ellipsis.
+//! A text that keeps its end, or both ends, around the ellipsis
+//! (`style.Text.Overflow.ellipsis_start` and `ellipsis_middle`), reading
+//! either way. CSS has no such ellipsis, so WebKitGTK's side writes the
+//! text zui keeps, ellipsis included, as one string.
 
 const zui = @import("zui");
 

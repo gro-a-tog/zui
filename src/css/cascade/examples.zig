@@ -1,9 +1,8 @@
-//! The examples of css-cascade-5 as computed-style tests. Each declares
-//! elements in a window on the testing backend, styles the window with a
-//! sheet read at run time, runs a frame, and reads what the cascade
-//! computed for an element back from its tape. Where an example of the
-//! specification names a property zui does not map, the test takes a
-//! property it does, in the same arrangement of rules, and says which.
+//! The examples of css-cascade-5 as computed-style tests, each styling a
+//! window on the testing backend with a sheet read at run time and reading
+//! what the cascade computed back from the tape. Where an example names a
+//! property zui does not map, the test takes one it does, in the same
+//! arrangement of rules, and says which.
 
 const std = @import("std");
 const testing = std.testing;

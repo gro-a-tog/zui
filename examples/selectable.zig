@@ -1,23 +1,8 @@
-//! Opens one window of text a person can select: drag across it, double
-//! click a word, triple click a paragraph, hold Shift and click to extend,
-//! and press Ctrl+C to copy. On Wayland a selection also goes to the
-//! primary selection when the button comes up, which a middle click
-//! pastes.
-//!
-//! The sheet says what selects and how it looks. The note under the title
-//! is `user-select: none`, so a drag across it leaves it out. The command
-//! is `user-select: all`, so a click on any of it takes all of it. A
-//! selection that starts in the boxed quotation stays inside it, since the
-//! box is `user-select: contain`. The second paragraph paints its
-//! selection as its `::selection` rule says, and every other text takes
-//! the desktop's accent color. The button's label is no text to select,
-//! as zui's look for an element that takes a click has it.
-//!
-//! The line at the foot counts the bytes selected, which its body reads
-//! with `Ui.selectedText`: a drag runs no body, and the line runs once
-//! when the button comes up. When the window closes it logs how often the
-//! app woke, how many frames it drew, and how many times a view's body
-//! ran.
+//! Text a person can select by a drag, a double or triple click, or Shift
+//! and a click, and copy with Ctrl+C. On Wayland a selection also goes to
+//! the primary selection. The sheet sets `user-select: none`, `all` and
+//! `contain` and a `::selection` rule on its texts. The line at the foot
+//! reads `Ui.selectedText`, and a drag runs no body.
 
 const std = @import("std");
 const zui = @import("zui");

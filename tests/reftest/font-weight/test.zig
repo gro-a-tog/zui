@@ -1,7 +1,6 @@
-//! Weights from a sheet read at run time: Inter, a variable font, at each
-//! weight from 100 to 900, and Roboto, of a regular and a bold face, at
-//! weights between them, which take the face that css-fonts-4 §5.2 picks,
-//! and `bolder` and `lighter` of the weight a parent hands down.
+//! Weights from a sheet read at run time: Inter, a variable font, from 100
+//! to 900, Roboto's two faces picked by css-fonts-4 §5.2, and `bolder` and
+//! `lighter`.
 
 const zui = @import("zui");
 

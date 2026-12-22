@@ -1,13 +1,8 @@
 //! A video drawn by this renderer and by `zui.software.Renderer`, compared
 //! pixel by pixel, and what the renderer copies for it. The players play
-//! made-up pictures, as NV12 for this renderer and as RGBA for the software
-//! one, so a comparison also holds the matrix that turns luma and color
-//! differences into colors against the colors the pictures were made of.
-//!
-//! Only a build with `-Dvideo` has the shaders, so only it runs these.
-//!
-//! Modelled on `space_test.zig`, which draws a window's scene with both
-//! renderers.
+//! made-up pictures, as NV12 here and as RGBA there, so a comparison also
+//! holds the YUV matrix to the colors the pictures were made of. Only a
+//! build with `-Dvideo` has the shaders, so only it runs these.
 
 const std = @import("std");
 const builtin = @import("builtin");

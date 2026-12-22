@@ -1,7 +1,6 @@
-//! A family list from a sheet read at run time: a list whose first name is
-//! no family takes the next, a character the first family lacks comes from
-//! the next family that has it, and a quoted name is the family it names.
-//! Roboto is cut to lack `&` and `@`, which Inter has.
+//! A family list from a sheet read at run time: an unknown first name, a
+//! character the first family lacks, and a quoted name. Roboto is cut to
+//! lack `&` and `@`, which Inter has.
 
 const zui = @import("zui");
 

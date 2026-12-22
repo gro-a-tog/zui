@@ -1,33 +1,8 @@
 //! One view's elements in declaration order, as struct-of-arrays columns.
-//!
-//! An element stores the index one past its last descendant in `end`. The
-//! children of element `n` start at `n + 1`, the next sibling of child `c` is
-//! `end[c]`, and the walk stops at `end[n]`. Layout writes each element's
-//! rectangle into the same rows.
-//!
-//! Modelled on std/zig/Ast.zig: `nodes` is a `MultiArrayList`, and a node
-//! refers to anything of variable size by index. A text element names its
-//! text as a node of std/zig/Zir.zig names a string: by where it starts in
-//! one list of bytes. What few elements have past layout and paint lives in
-//! a list beside `nodes`, as `extra_data` does in Ast.zig, so that an
-//! element which lacks it pays nothing for it: `targets` for input,
-//! `selectables` for what selectors read, `clips` for clipping and
-//! scrolling, `decors` for shadows, gradients, opacity, pictures and
-//! what `style/paint.zig` holds,
-//! `transforms` for 3D transforms, `accessibles` for what a tool that reads
-//! the window sees, `rare_layouts` and `grids` for flexbox, `display` and CSS
-//! grid, and `inherited` for what an element hands down to its descendants,
-//! the direction its texts read in among it, and `customs` for the custom
-//! properties its body gives it at run time.
-//! What elements declare of positioning and `z-index` lives in the layout
-//! scratch, as `LayoutScratch.position`.
-//!
-//! A tape that an event pass reached may keep what it held in a spare tape
-//! as its body runs again, as a segment of the scene keeps what it was
-//! drawn with: `keepInto` empties it into the spare, `eqlKept` then tells
-//! whether the render declared the same, and `restore` gives back the tape
-//! that was laid out and painted, so that the window lays out, paints and
-//! draws nothing for it.
+//! An element stores in `end` the index one past its last descendant, so the
+//! children of `n` start at `n + 1` and the next sibling of `c` is `end[c]`.
+//! What few elements have lives in a list beside `nodes`, so that an element
+//! which lacks it pays nothing for it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -77,10 +52,8 @@ pub const Class = Atom(3);
 
 /// A custom state of an element, as `:state(loading)` names it
 /// (css-custom-state §state-pseudo). An element declares one among its
-/// classes, as an atom of a seed of its own that no class selector gives:
+/// classes, as an atom that no class selector gives:
 /// `.classes = &.{ .named("card"), Tape.custom_state.named("loading") }`.
-/// The tape, the index and the invalidation sets then treat it as they
-/// treat a class.
 pub const custom_state = struct {
     pub fn named(comptime name: []const u8) Class {
         return comptime fromName(name);
@@ -92,13 +65,10 @@ pub const custom_state = struct {
     }
 };
 
-/// A name that selectors match, as a hash of the name, as `Id` names an
-/// element. `named` takes the hash in the compiler from a literal, and
-/// `fromName` at run time from bytes, so a body's literal, a string the app
-/// builds, a sheet compiled at build time and a sheet read at run time all
-/// give one value for one name, with no table of names shared between them.
-/// Each kind of name hashes with its own seed, so a tag and a class of the
-/// same name differ, and neither equals an `Id`.
+/// A name that selectors match, as a hash of the name. `named` hashes a
+/// literal at compile time and `fromName` bytes at run time to the same value,
+/// so no table of names is shared. Each kind of name has its own seed, so a
+/// tag and a class of the same name differ, and neither equals an `Id`.
 fn Atom(comptime seed: u64) type {
     return enum(u64) {
         none = 0,
@@ -137,11 +107,8 @@ pub fn hashKey(parent: Key, id: Id, ordinal: u32) Key {
 }
 
 /// A box that a sheet's `::before`, `::after` or `::marker` makes. `Ui`
-/// declares it as the first or the last child of its element, as
-/// css-pseudo-4 §generated-content places them, for an element that the
-/// sheet may give one, and the cascade styles it from the rules of its
-/// pseudo-element. A list item's marker comes first, before its `::before`
-/// box (css-pseudo-4 §3).
+/// declares it as the first or the last child of its element
+/// (css-pseudo-4 §generated-content), and a marker comes before `::before`.
 pub const Generated = enum(u2) {
     before,
     after,
@@ -179,11 +146,8 @@ pub fn generatedOf(nodes: std.MultiArrayList(Element).Slice, node: u32) ?Generat
     return null;
 }
 
-/// The boxes generated for the element at `node` of the columns `nodes`,
-/// as indices into them and by the tags of `Generated`: its `::before`
-/// box, its first child or the child after a paragraph's anchor, or after
-/// its marker, its `::after` box, its last child, and its marker, the
-/// first child or the child after the anchor.
+/// The boxes generated for the element at `node`, as indices into `nodes`,
+/// by the tags of `Generated`.
 pub fn generatedBoxes(nodes: std.MultiArrayList(Element).Slice, node: u32) [3]?u32 {
     var boxes: [3]?u32 = @splat(null);
     const kinds = nodes.items(.kind);
@@ -254,10 +218,8 @@ pub const Grid = struct {
     column: grid.Placement = .{},
     row: grid.Placement = .{},
     justify_self: grid.SelfAlignment = .auto,
-    /// Written by layout: whether the element lays out a grid of its own,
-    /// is a subgrid of the grid it is in, or is only an item, and for a grid
-    /// of its own, its layout among the `grid_layouts` of `LayoutScratch`
-    /// and its items in `grid_items`.
+    /// Written by layout: whether the element lays out a grid of its own, is a
+    /// subgrid, or is only an item.
     role: Role = .item,
     layout: u32 = 0,
     first: u32 = 0,
@@ -281,11 +243,10 @@ pub const Grid = struct {
     }
 };
 
-/// What an element declares of its layout past the rows and columns that
-/// `Layout` holds: flexbox, CSS's box sizing, its `display`, floats,
-/// tables and `vertical-align`. Few elements declare any of it, so it
-/// lives in `rare_layouts`, and an element that lacks it pays nothing for
-/// it. One with every field at its default lays out as one without.
+/// What an element declares of its layout past `Layout`: flexbox, box sizing,
+/// `display`, floats, tables and `vertical-align`. Few elements declare any,
+/// so it lives in `rare_layouts`. One with every field at its default lays
+/// out as one without.
 pub const RareLayout = struct {
     /// The element, as an index into `nodes`.
     node: u32,
@@ -309,27 +270,21 @@ pub const RareLayout = struct {
     contain: Contain = .none,
     float: style.Float = .none,
     clear: style.Clear = .none,
-    /// What its lengths hold past their fields, as `style.Box.lengths`
-    /// says, as an index into the `lengths` of `LayoutScratch`, or `none`
-    /// for a record that holds none. Few records hold any, and in line
-    /// they made every record 80 bytes larger, which every restyle copied
-    /// and compared.
+    /// What its lengths hold past their fields, as an index into the `lengths`
+    /// of `LayoutScratch`, or `none`. In line they made every record 80 bytes
+    /// larger, which every restyle copied and compared.
     lengths: u32 = none,
     /// Whether its padding has a share of its containing block's width in
     /// its lengths, which layout asks of every record.
     has_padding_share: bool = false,
-    /// Whether it clips its children, as `style.Box.clip` and a sheet's
-    /// `overflow` other than `visible` say, which makes it a scroll
-    /// container to flexbox's automatic minimum, as CSS's `overflow:
-    /// hidden` does (css-flexbox-1 §4.5). zui's `clip` stands for `hidden`
-    /// and `clip` alike, and takes the first, which sheets mostly mean.
+    /// Whether it clips its children, which makes it a scroll container to
+    /// flexbox's automatic minimum (css-flexbox-1 §4.5). zui's `clip` stands for
+    /// `hidden` and `clip` alike, and takes the first.
     is_clipping: bool = false,
-    /// Written by layout: what the shares of its padding added to the
-    /// padding in its `Layout`, which layout takes away before it resolves
-    /// them again, and which the cascade takes away to read what the body
-    /// declared. In the record, not beside its lengths, since a copy of a
-    /// tape that layout makes shares its `LayoutScratch` and keeps what
-    /// the shares added in its own records.
+    /// Written by layout: what the shares of its padding added to the padding in
+    /// its `Layout`, which layout and the cascade take away to read what the body
+    /// declared. It lives in the record since a copy of a tape shares its
+    /// `LayoutScratch`.
     padding_added: geometry.Edges = .{},
     /// The fractions of its content box that its gaps add, as
     /// `style.Box.gap_percent` and `line_gap_percent` say.
@@ -437,13 +392,10 @@ pub const Text = struct {
     /// for what the font's metrics give.
     line_height: f32,
     color: geometry.Color,
-    /// Where `color` comes from, which says which looks reach the text: the
-    /// innermost element around it that set a text color, with
-    /// `Ui.styleText` or by a sheet, as an index into `nodes`, or the root
-    /// when none did, since the root stands for the slot of the view and
-    /// what the slot hands down. `own_color` when the text set its color
-    /// itself. A look's `color` on this element, or on one inside it and
-    /// around the text, colors it.
+    /// Where `color` comes from: the innermost element around the text that set
+    /// a text color, as an index into `nodes`, or the root when none did, or
+    /// `own_color` when the text set it itself. A look's `color` on that element,
+    /// or on one between it and the text, colors it.
     color_source: u32 = 0,
     /// Which of `font`, `size`, `line_height` and `color` the text set
     /// itself. A restyle keeps those and takes the rest from the elements
@@ -477,24 +429,14 @@ pub const Text = struct {
     /// text rewrites.
     first_record: u32 = 0,
     end_record: u32 = 0,
-    /// What the text declared of `wrap`, `overflow` and `max_lines`, kept
-    /// while the wrapping of its spacing puts its own over them. It sits
-    /// in what was padding, so a text is no larger for it.
+    /// What the text declared of `wrap`, `overflow` and `max_lines`, kept while
+    /// the wrapping of its spacing puts its own over them. It fits in padding.
     declared: DeclaredCut = .{},
 
-    /// Puts what `wrapping`, the wrapping of the text's spacing, says of
-    /// how its rows are cut over what the text declared: whether they
-    /// wrap, as `Wrapping.isWrapping` ranks a mode against the text's own
-    /// `wrap`, whether one shows an ellipsis, and how many show where the
-    /// text declared no number of its own, which ranks over a sheet's as a
-    /// text's own font does. What it declared stays in `declared`, so
-    /// that another wrapping, or none, starts from it again. Not for the
-    /// anchor of a paragraph, whose lines the paragraph cuts.
-    ///
-    /// The text takes the value of `text-overflow` at the end edge of its
-    /// line, by its `direction`. An ellipsis there keeps the side of the
-    /// row the text declared one on, since no value of CSS names a side,
-    /// and `clip` puts it away.
+    /// Puts what `wrapping`, the wrapping of the text's spacing, says of how its
+    /// rows are cut over what the text declared, which stays in `declared`. An
+    /// ellipsis keeps the side the text declared, since no CSS value names one.
+    /// Not for the anchor of a paragraph, whose lines the paragraph cuts.
     pub fn wrapAs(run: *Text, wrapping: style.text_wrap.Wrapping) void {
         run.unwrap();
         if (wrapping.mode == .auto and wrapping.overflow == .unset and !wrapping.clamp.is_set) return;
@@ -547,10 +489,9 @@ pub const Text = struct {
     };
 };
 
-/// A `::marker` text that a counter style of a bullet shows, which paint
-/// draws as a shape in the place of its glyph, as css-counter-styles-3
-/// §6.1 lets a user agent draw disc, circle and square, and the triangles
-/// of `disclosure-open` and `disclosure-closed`.
+/// A `::marker` text that paint draws as a shape in place of its glyph, as
+/// css-counter-styles-3 §6.1 lets a user agent draw disc, circle, square and
+/// the disclosure triangles.
 pub const Bullet = struct {
     /// The text, as an index into `nodes`.
     node: u32,
@@ -575,12 +516,10 @@ pub const Icon = struct {
     record: u32 = Target.no_record,
 };
 
-/// What an element that lays its children out as a paragraph declared:
-/// runs of text, inline boxes, icons and views on lines, as an inline
-/// formatting context of css-inline-3 holds them. Its first child is its
-/// anchor, a text of no bytes in the paragraph's own style, which is the
-/// strut of each line, and through which layout asks the text system for
-/// the paragraph's size. Every other text inside it is a run.
+/// What an element that lays its children out as a paragraph declared, an
+/// inline formatting context of css-inline-3. Its first child is its anchor,
+/// a text of no bytes in the paragraph's style, which is the strut of each
+/// line and through which layout sizes the paragraph. Other texts are runs.
 pub const Paragraph = struct {
     /// The element, as an index into `nodes`.
     node: u32,
@@ -632,27 +571,23 @@ pub const Own = bitpack struct(u8) {
     }
 };
 
-/// What an element declared of the properties its descendants inherit,
-/// with `Ui.styleText`, which is how a restyle with no body finds what the
-/// element hands down. Most elements declare none of it and have no
-/// record. A text and an icon keep what they set themselves in their own
-/// row, as `Own`.
+/// What an element declared with `Ui.styleText` of the properties its
+/// descendants inherit, which a restyle with no body reads. A text and an
+/// icon keep what they set themselves in their own row, as `Own`.
 pub const Inherited = struct {
     /// The element, as an index into `nodes`.
     node: u32,
     declared: style.Inherited,
-    /// The direction it declared with `Ui.styleDirection`, or null. It is
-    /// kept apart from `declared`, which the cascade compares for every
-    /// element, and which it made 2% dearer in the benchmark's sheet scenes.
+    /// The direction it declared with `Ui.styleDirection`, or null. It is kept
+    /// apart from `declared`, which the cascade compares for every element: in
+    /// it, it made the sheet scenes 2% dearer.
     direction: ?text.bidi.Direction = null,
-    /// The fields it put over its box with `style.Box.with`, which a sheet
-    /// read at run time takes as its own declarations even where they hold
-    /// zui's default. A list of its own cost every view that keeps its
-    /// tape, sheet or none, which the benchmark's text scene showed.
+    /// The fields it put over its box with `style.Box.with`, which a sheet read
+    /// at run time takes as its own declarations even where they hold zui's
+    /// default. A list of its own cost every view that keeps its tape.
     attached: style.Box.Attached = .empty,
-    /// The visibility it declared with `Ui.styleVisibility` or a sheet gave
-    /// it, or null for what the elements around it hand down. It sits where
-    /// the record had padding.
+    /// The visibility it declared with `Ui.styleVisibility` or a sheet gave it,
+    /// or null for what the elements around it hand down.
     visibility: ?style.Visibility = null,
 };
 
@@ -683,11 +618,10 @@ pub const Target = struct {
     /// look. It is past the end of every segment.
     pub const no_record = std.math.maxInt(u32);
 
-    /// What a target keeps of a `style.Look`: the value of each field the
-    /// look sets, and in `set` which those are. Kept so, the three looks of
-    /// a target take the room they took before a look could set a color,
-    /// which every walk over the targets pays for in a frame. `init` fails
-    /// to compile when `style.Look` gains a field that this lacks.
+    /// What a target keeps of a `style.Look`: the value of each field the look
+    /// sets, and in `set` which those are, so that three looks stay small for
+    /// every walk over the targets. `init` fails to compile when `style.Look`
+    /// gains a field that this lacks.
     pub const Look = struct {
         background: geometry.Color = undefined,
         border_color: geometry.Color = undefined,
@@ -726,9 +660,8 @@ pub const Target = struct {
         }
     };
 
-    /// Sixteen bits, since the eight that fit a byte ran out. A target
-    /// keeps the room it had, as its flags stand in the padding after
-    /// `node`.
+    /// Sixteen bits that stand in the padding after `node`, so a target keeps
+    /// its size.
     pub const Flags = bitpack struct(u16) {
         clickable: bool = false,
         /// The element has a hover look.
@@ -743,10 +676,9 @@ pub const Target = struct {
         scrolls: bool = false,
         /// A look of the element sets a color.
         tints: bool = false,
-        /// The element is a box that declares a pointer shape or that it can
-        /// be dragged, which its `payload` holds as a `hit.Handle`. The flag
-        /// lets a hit test pass over every other element without reading
-        /// its payload.
+        /// The element is a box that declares a pointer shape or that it can be
+        /// dragged, which its `payload` holds as a `hit.Handle`, so a hit test
+        /// reads no other element's payload.
         handle: bool = false,
         /// The element declares a transition or an animation, which moves
         /// its record with no paint, as a look rewrites it.
@@ -846,10 +778,9 @@ pub const Effect = struct {
     border_colors: ?style.BorderColors = null,
     outline: ?style.Outline = null,
     backgrounds: []const style.Background = &.{},
-    /// The shadows past the first, as `style.Box.more_shadows` lists them,
-    /// as a pointer and a count, which sits where the struct had padding,
-    /// so that every decor grows by eight bytes and not by a slice's
-    /// sixteen. `moreShadows` gives them as a slice.
+    /// The shadows past the first, as a pointer and a count that fit in
+    /// padding, so a decor grows by eight bytes and not by a slice's sixteen.
+    /// `moreShadows` gives them as a slice.
     more_shadows_ptr: [*]const style.Shadow = &[_]style.Shadow{},
     more_shadows_len: u32 = 0,
     clip_path: ?*const style.ClipPath = null,
@@ -857,14 +788,9 @@ pub const Effect = struct {
     backdrop_filter: []const style.Filter = &.{},
     images: ?*const style.Images = null,
     blend: style.Blend = .normal,
-    /// The lines the element draws across the text inside it, which
-    /// `Ui.decorateText` or a sheet's `text-decoration` gives it, as one
-    /// past its index into the tape's `decorations`, or 0 for none. Paint
-    /// draws them once the element's descendants have painted, as
-    /// `scene/text_decoration.zig` says. No field of `style.Box` holds
-    /// them, and an index sits where the struct had padding, which a
-    /// decoration itself would not: a decor larger by 40 bytes made a frame
-    /// of the benchmark's `sheet apply` cost 0.09% more instructions.
+    /// The lines the element draws across the text inside it, as one past its
+    /// index into the tape's `decorations`, or 0 for none. An index fits in
+    /// padding: a decor 40 bytes larger cost `sheet apply` 0.09%.
     text_decoration: u16 = 0,
 
     pub fn init(box: style.Box) Effect {
@@ -896,8 +822,7 @@ pub const Effect = struct {
 
 /// What an element declares of positioning and stacking: how it is placed,
 /// its insets and its `z-index`. Few elements declare any, so it lives in
-/// `LayoutScratch.position`, and an element that lacks it pays nothing for
-/// it.
+/// `LayoutScratch.position`.
 pub const Position = struct {
     /// The element, as an index into `nodes`.
     node: u32,
@@ -982,10 +907,9 @@ pub const Transform = struct {
         /// A 3D transformed element in the context of the plane around it,
         /// which is drawn back to front with the context's other planes.
         participant,
-        /// A transformed element, or one that starts a context, inside a
-        /// plane whose context it is not part of. It is drawn flat into that
-        /// plane, as a painting effect, and the planes of a context it
-        /// starts are drawn there in paint order.
+        /// A transformed element, or one that starts a context, inside a plane
+        /// whose context it is not part of. It is drawn flat into that plane, and
+        /// the planes of a context it starts are drawn there in paint order.
         flattened,
     };
 
@@ -1029,14 +953,8 @@ pub const Selectable = struct {
     attributes: Run,
 
     /// A state an element declares, as an input, a display or a location
-    /// pseudo-class reads it: `:disabled` and `:enabled`, `:checked`,
-    /// `:open` and `:closed`, `:invalid` and `:valid`, `:read-only` and
-    /// `:read-write`, `:placeholder-shown`, `:required` and `:optional`,
-    /// `:indeterminate`, `:default`, `:autofill`, `:in-range`,
-    /// `:out-of-range`, `:blank`, `:link` and `:any-link`, `:target`,
-    /// `:modal`, `:fullscreen` and `:popover-open`. Hover, press and focus
-    /// are no declared states: the pointer and the focus know them by the
-    /// element's key.
+    /// pseudo-class reads it. Hover, press and focus are not declared: the
+    /// pointer and the focus know them by the element's key.
     pub const State = enum {
         disabled,
         checked,
@@ -1083,9 +1001,8 @@ pub const Selectable = struct {
 };
 
 /// What an element declared with `Ui.describe` for a tool that reads the
-/// window, such as a screen reader. A text and a slot are seen too, and need
-/// no record: the tool finds them by their kind. Records are written only
-/// while a tool listens, so a tape has none otherwise.
+/// window. A text and a slot need no record, as the tool finds them by
+/// kind. Records are written only while a tool listens.
 pub const Accessible = struct {
     /// The element, as an index into `nodes`.
     node: u32,
@@ -1138,9 +1055,8 @@ pub const Declared = struct {
 };
 
 /// An element that clips its children: a scroll container, or a box that
-/// declared `clip`. A scroll container's offset is state that zui keeps for
-/// the element: a render that declares the element again under the same key
-/// takes it over, and a render that leaves the element out drops it.
+/// declared `clip`. A render that declares the element again under the same
+/// key takes over its scroll offset.
 pub const Clip = struct {
     /// The element, as an index into `nodes`.
     node: u32,
@@ -1149,19 +1065,13 @@ pub const Clip = struct {
     /// `none`.
     parent: u32,
     scroll: style.Scroll,
-    /// What css-scrollbars-1's `scrollbar-width` asks of the bars the
-    /// window draws over the clip, which `Ui.styleScrollbar` sets. It sits
-    /// in the padding after `scroll`, so a clip keeps its size: at 96 bytes
-    /// with the colors too, a frame of the benchmark's table that scrolls
-    /// cost 2% more, in hit tests that walk the clips. A scroll reads it
-    /// with the clip, so a container that asks for no bar costs a scroll
-    /// one test.
+    /// What css-scrollbars-1's `scrollbar-width` asks of the bars the window
+    /// draws over the clip. It fits in the padding after `scroll`: at 96 bytes
+    /// a clip made a scroll of the benchmark's table 2% dearer.
     scrollbar: style.ScrollbarWidth = .auto,
-    /// Written by paint: whether the element's padding edge has a curve,
-    /// which then cuts what the clip holds, as css-backgrounds-3
-    /// §corner-clipping asks, and keeps the pointer from what it holds
-    /// outside the curve. The radii are the element's, so the clip keeps a
-    /// byte and its size: a clip is walked by every hit test inside it.
+    /// Written by paint: whether the element's padding edge has a curve, which
+    /// cuts what the clip holds and keeps the pointer from it outside the curve
+    /// (css-backgrounds-3 §corner-clipping). The radii are the element's.
     is_round: bool = false,
     /// How far the children are moved up and to the left, in logical
     /// pixels. Paint keeps it between zero and what `content` allows.
@@ -1180,8 +1090,7 @@ pub const Clip = struct {
     pub const none = std.math.maxInt(u32);
 
     comptime {
-        // `is_round` took a byte of padding: every hit test inside a clip
-        // walks it, and a larger clip costs a scroll of the table.
+        // Every hit test inside a clip walks it, so a larger clip costs a scroll.
         std.lang.assert(@sizeOf(Clip) == 88);
     }
 
@@ -1213,11 +1122,10 @@ pub const Clip = struct {
         return .{ .x = std.math.clamp(offset.x, 0, most.x), .y = std.math.clamp(offset.y, 0, most.y) };
     }
 
-    /// The offset nearest to this clip's that shows `rect` whole, along
-    /// the axes the clip scrolls, or its top and its left edge where it is
-    /// larger than the clip. `rect` is in the coordinates of the clip's own
-    /// `rect`, before the offset moves anything. The content may not reach
-    /// that far, which `clamp` settles.
+    /// The offset nearest to this clip's that shows `rect` whole along the axes
+    /// the clip scrolls, or its top and left edge where it is larger than the
+    /// clip. `rect` is in the coordinates of the clip's own `rect`, before the
+    /// offset moves anything, and `clamp` keeps the result within the content.
     pub fn reveal(clip: Clip, rect: geometry.Rect) geometry.Point {
         var offset = clip.offset;
         if (clip.scroll.isHorizontal()) offset.x = nearest(offset.x, rect.x - clip.rect.x, (rect.x + rect.w) - (clip.rect.x + clip.rect.w));
@@ -1234,15 +1142,10 @@ pub const Clip = struct {
     }
 };
 
-/// The rows of a virtual list: a scroll container whose children are rows
-/// of one height, of which its body declares only a run. It is kept with
-/// the container's clip.
-///
-/// The body declares the rows that show, one more on each side, which is
-/// the row the keyboard's focus moves to next, and `overscan` more. A
-/// scroll runs the body again only once the rows declared stop holding the
-/// rows that show and the one on each side, so a scroll of up to `overscan`
-/// rows either way runs no body.
+/// The rows of a virtual list: a scroll container whose children are rows,
+/// of which its body declares only a run: those that show, one more on each
+/// side, and `overscan` more. A scroll of up to `overscan` rows either way
+/// runs no body.
 pub const List = struct {
     /// How many rows the list has.
     count: u32,
@@ -1318,11 +1221,9 @@ texts: std.ArrayList(Text) = .empty,
 bytes: std.ArrayList(u8) = .empty,
 /// One for each element of kind `icon`, in declaration order.
 icons: std.ArrayList(Icon) = .empty,
-/// The texts and the bytes of the render before this one. A body mostly
-/// declares the texts it declared before. A text that stands at the same
-/// place with the same bytes, font, size and line height takes over the
-/// line and the size that were found for it then, so that a view which runs
-/// again hashes and measures only the texts that changed.
+/// The texts and the bytes of the render before this one. A text that
+/// stands at the same place with the same bytes, font, size and line height
+/// takes over the line and the size found for it then.
 last_texts: std.ArrayList(Text) = .empty,
 last_bytes: std.ArrayList(u8) = .empty,
 /// The elements that input can reach, in declaration order.
@@ -1330,10 +1231,8 @@ targets: std.ArrayList(Target) = .empty,
 /// The elements that declare anything selectors read, in declaration order.
 selectables: std.ArrayList(Selectable) = .empty,
 /// The classes and the attributes of those elements, each element's in one
-/// run, and the attributes' values end to end. The body may free or change
-/// what it declared them from as soon as it returns. Only a record reaches
-/// into them, and they empty at a render's first record, so a render that
-/// declares none leaves those of an earlier one.
+/// run, and the attributes' values end to end. They empty at a render's
+/// first record, so a render that declares none leaves an earlier one's.
 classes: std.ArrayList(Class) = .empty,
 attributes: std.ArrayList(Attribute) = .empty,
 values: std.ArrayList(u8) = .empty,
@@ -1345,11 +1244,8 @@ last_clips: std.ArrayList(Clip) = .empty,
 rare_layouts: std.ArrayList(RareLayout) = .empty,
 /// What elements declared of CSS grid.
 grids: std.ArrayList(Grid) = .empty,
-/// What layout keeps for the rare layouts and the grids, which a tape that
-/// has either always has, or null for a tape that never had one. Few tapes
-/// have any, and behind a pointer its 160 bytes cost every other tape 8. A
-/// tape larger by as much changed the instructions of no frame of the
-/// benchmark.
+/// What layout keeps for the rare layouts and the grids, or null for a tape
+/// that never had one. Behind a pointer, its 160 bytes cost other tapes 8.
 layout_scratch: ?*LayoutScratch = null,
 /// The window's spacings, which the `spacing` of a text names, or null
 /// while no text of the tape names one. The window keeps the table where
@@ -1359,16 +1255,12 @@ spacings: ?*const style.text_spacing.Table = null,
 /// declaration order.
 decors: std.ArrayList(Decor) = .empty,
 /// The elements that declare a transform, a transform style or a
-/// perspective, in declaration order, or null for a tape that never had
-/// one. The list is behind a pointer because a tape 24 bytes larger made
-/// the frame cost more where no element declares one: 12 instructions of
-/// the 1,841 a scroll of the benchmark costs, measured with `zig build
-/// bench-check`, where a pointer costs none.
+/// perspective, or null for a tape that never had one. Behind a pointer,
+/// since a tape 24 bytes larger cost a scroll 12 instructions of 1,841.
 transforms: ?*std.ArrayList(Transform) = null,
-/// The paths the elements draw, in declaration order, or null for a tape
-/// that never had one, behind a pointer as `transforms` is. `Ui.path`
-/// empties it at a render's first path, since a line here cost the
-/// benchmark's `table past` 0.11%.
+/// The paths the elements draw, or null for a tape that never had one,
+/// behind a pointer as `transforms` is. `Ui.path` empties it at a render's
+/// first path, since emptying it with the tape cost `table past` 0.11%.
 paths: ?*Paths = null,
 /// The decorations the elements draw across their text, in declaration
 /// order, or null for a tape that never had one, behind a pointer as
@@ -1384,17 +1276,14 @@ accessibles: std.ArrayList(Accessible) = .empty,
 /// The elements that declared what their descendants inherit, in
 /// declaration order.
 inherited: std.ArrayList(Inherited) = .empty,
-/// The custom properties the elements declared with `Ui.setCustom`, or
-/// null for a tape that never had one. A tape that has them has a list of
-/// transforms too, empty or not, as `putCustom` says, so that
-/// `clearRetainingCapacity` empties them behind the test it makes for the
-/// transforms.
+/// The custom properties the elements declared with `Ui.setCustom`, or null
+/// for a tape that never had one. A tape that has them has a list of
+/// transforms too, so `clearRetainingCapacity` empties them behind its
+/// test for transforms.
 customs: ?*CustomValues = null,
-/// The `::marker` texts of the tape that paint draws as shapes, which the
-/// counters walk writes with their texts and keeps across runs of the body
-/// that declare the same markers, or null for a tape that never had one.
-/// It gives the tape a list of transforms too, empty or not, so that only
-/// the walk of a tape that has one paints its bullets.
+/// The `::marker` texts of the tape that paint draws as shapes, or null for
+/// a tape that never had one. It gives the tape a list of transforms too,
+/// so that only the walk of a tape that has one paints its bullets.
 bullets: ?*std.ArrayList(Bullet) = null,
 
 pub const empty: Tape = .{};
@@ -1478,13 +1367,9 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.grids.clearRetainingCapacity();
 }
 
-/// Empties the tape for the next run of its view's body to render, as
-/// `clearRetainingCapacity` does, and keeps what it held for `eqlKept` and
-/// `restore`: the texts, the bytes and the clips in its lists of the render
-/// before, and every other list in `spare`, whose lists it takes, emptied,
-/// to declare into, as `keepDrawn` in Window.zig swaps the records of a
-/// segment with those it was drawn with. Returns false when the spare had
-/// no room for what the elements declared of positioning, which
+/// Empties the tape as `clearRetainingCapacity` does, and keeps what it held
+/// in `spare` for `eqlKept` and `restore`, taking the spare's emptied lists.
+/// Returns false when the spare had no room for the positions, which
 /// `reserveSpare` makes, and the render cannot be compared.
 pub fn keepInto(tape: *Tape, spare: *Tape) bool {
     const is_whole = swapSpared(tape, spare);
@@ -1506,23 +1391,17 @@ pub fn restore(tape: *Tape, spare: *Tape) void {
     swapValues(std.ArrayList(Clip), &tape.clips, &tape.last_clips);
 }
 
-/// Swaps `a` and `b` as wholes. `std.mem.swap` swaps them byte by byte,
-/// which LLVM turns into moves where it inlines it, as
-/// `clearRetainingCapacity` does. Calls of it here, on the same types, made
-/// it outline the swap, and each render of the benchmark's table then
-/// swapped its lists of the render before a byte at a time, which cost a
-/// frame of table past 427 instructions.
+/// Swaps `a` and `b` as wholes. `std.mem.swap`, outlined here, swapped the
+/// lists a byte at a time, which cost a frame of `table past` 427
+/// instructions.
 inline fn swapValues(comptime T: type, a: *T, b: *T) void {
     const held = a.*;
     a.* = b.*;
     b.* = held;
 }
 
-/// Gives `spare` room for every list the tape holds that `keepInto` keeps
-/// there, as `notePainted` in Window.zig gives the records a paint swaps in
-/// the capacity this one needed, so that a render that declares into the
-/// spare's lists allocates nothing when it declares no more than the tape
-/// holds now.
+/// Gives `spare` room for every list that `keepInto` keeps there, so that a
+/// render that declares no more than the tape holds now allocates nothing.
 pub fn reserveSpare(tape: *const Tape, spare: *Tape, gpa: Allocator) Allocator.Error!void {
     const info = @typeInfo(Tape).@"struct";
     inline for (info.field_names, info.field_types) |name, Field| {
@@ -1583,11 +1462,8 @@ pub fn reserveSpare(tape: *const Tape, spare: *Tape, gpa: Allocator) Allocator.E
 }
 
 /// Whether the tape declares what it declared before `keepInto` kept it in
-/// `spare`: the same elements in the same order, with every field their
-/// bodies declared, and the same records in every list beside them. What
-/// layout and paint write into them, which `writtenBy` names, does not
-/// count. The lengths come first, and then the colors and the text, which
-/// a render that changes something changes most often.
+/// `spare`: the same elements and records, leaving out what layout and paint
+/// write, which `writtenBy` names.
 pub fn eqlKept(tape: *const Tape, spare: *const Tape) bool {
     const info = @typeInfo(Tape).@"struct";
     if (tape.nodes.len != spare.nodes.len) return false;
@@ -1640,10 +1516,8 @@ pub fn eqlKept(tape: *const Tape, spare: *const Tape) bool {
 }
 
 /// Whether `layouts`, which a render declared, are `kept`, into which the
-/// layout before wrote what the shares of padding of `records` added, as
-/// `resolvePadding` of layout.zig adds them to what a body declared, so
-/// that a tape with a share is kept as any other is. The records go in the
-/// order of their elements.
+/// layout before added the shares of padding of `records`, as
+/// `resolvePadding` of layout.zig does. The records go in element order.
 fn eqlSharedLayouts(layouts: []const Layout, kept: []const Layout, records: []const RareLayout) bool {
     if (layouts.len != kept.len) return false;
     var next: usize = 0;
@@ -1690,10 +1564,8 @@ fn eqlPaths(a: *const Tape, b: *const Tape) bool {
 const no_dashes: []const f32 = &.{};
 
 /// Swaps every list that `keepInto` keeps in the spare between `a` and `b`.
-/// What the elements declare of positioning, and what the rare layout records
-/// name of their lengths, live with what layout keeps, which stays with its
-/// tape, so those swap on their own. Returns whether they did: false when
-/// `a` holds some, and `b` has no room for them.
+/// The positions and the lengths live with what layout keeps and swap on
+/// their own: returns false when `a` holds some and `b` has no room for them.
 fn swapSpared(a: *Tape, b: *Tape) bool {
     inline for (@typeInfo(Tape).@"struct".field_names) |name| {
         if (comptime !isSpared(name)) continue;
@@ -1713,9 +1585,8 @@ fn swapSpared(a: *Tape, b: *Tape) bool {
 }
 
 /// Whether `keepInto` keeps field `name` in the spare. The texts, the bytes
-/// and the clips it keeps in the tape's own lists of the render before, as
-/// every render does, and what layout and the cascade keep stays with the
-/// tape, as does the window's table of spacings.
+/// and the clips go to the tape's own lists of the render before, and what
+/// layout and the cascade keep stays with the tape.
 fn isSpared(comptime name: []const u8) bool {
     const stays = [_][]const u8{ "texts", "bytes", "clips", "last_texts", "last_bytes", "last_clips", "layout_scratch", "spacings", "text_shadows", "bullets" };
     // Every field of the tape asks, and each compares its name with each
@@ -1740,9 +1611,8 @@ fn isList(comptime Field: type) bool {
 }
 
 /// The fields of a record of type `T` that layout and paint write, or that
-/// a render takes over from the render before for them, which no body
-/// declares. A field a body declares and that is not here counts in
-/// `eqlKept`, so a field added to a record counts until it is named here.
+/// a render takes over from the render before. A field not named here
+/// counts in `eqlKept`.
 fn writtenBy(comptime T: type) []const []const u8 {
     return switch (T) {
         Element => &.{"rect"},
@@ -1773,10 +1643,9 @@ fn isWritten(comptime T: type, comptime name: []const u8) bool {
     return false;
 }
 
-/// Whether `a` and `b` hold the same records, compared as `eqlBits` does
-/// with the fields `writtenBy` names left out. Records whose bytes are
-/// their value go through `std.mem.eql` on the bytes, as `std.mem.eql`
-/// itself does for a type with a unique representation.
+/// Whether `a` and `b` hold the same records, compared as `eqlBits` does,
+/// leaving out the fields `writtenBy` names. Records whose bytes are their
+/// value are compared as bytes, as `std.mem.eql` does.
 fn eqlItems(comptime T: type, a: []const T, b: []const T) bool {
     if (a.len != b.len) return false;
     if (comptime writtenBy(T).len == 0 and isBitwise(T)) return std.mem.eql(u8, std.mem.sliceAsBytes(a), std.mem.sliceAsBytes(b));
@@ -1815,9 +1684,8 @@ fn isBitwise(comptime T: type) bool {
 }
 
 /// Whether `a` and `b` are the same, field by field, as `std.meta.eql`
-/// compares them (std/meta.zig), except that a float is compared by its
-/// bits. A body that declares the same declares the same bits, and two
-/// floats that compare equal, as 0 and -0 do, may still draw apart.
+/// compares them, except that a float is compared by its bits: 0 and -0
+/// compare equal and may still draw apart.
 fn eqlBits(a: anytype, b: @TypeOf(a)) bool {
     const T = @TypeOf(a);
     switch (@typeInfo(T)) {
@@ -1864,10 +1732,8 @@ fn eqlBits(a: anytype, b: @TypeOf(a)) bool {
     }
 }
 
-/// What layout keeps for the rare layouts and the grids of a tape.
-///
-/// Modelled on std/heap/arena_allocator.zig, which keeps the allocator it
-/// grows with and frees with it in `deinit`.
+/// What layout keeps for the rare layouts and the grids of a tape. It keeps
+/// the allocator it grows with, as std/heap/arena_allocator.zig does.
 pub const LayoutScratch = struct {
     /// The allocator the rare layouts and grids were declared with. Layout
     /// takes none, and it grows these lists while it lays out.
@@ -1878,18 +1744,13 @@ pub const LayoutScratch = struct {
     flexbox_index: std.ArrayList(u32) = .empty,
     /// The same for `grids`, with `Grid.none`.
     grid_index: std.ArrayList(u32) = .empty,
-    /// What the lengths of the rare layout records hold past their fields, as
-    /// `style.Box.lengths` says, which a record names by its `lengths`, as
-    /// a node of std/zig/Ast.zig names the rare data it has in
-    /// `extra_data`. The first record of a render empties it, so a list
-    /// whose tape holds no record holds what nothing names. Here, with what
-    /// layout keeps, since a tape that lays out by flexbox has this scratch
-    /// already, and a list on every tape made every tape larger.
+    /// What the lengths of the rare layout records hold past their fields,
+    /// which a record names by its `lengths`, as a node of std/zig/Ast.zig
+    /// names its `extra_data`. The first record of a render empties it.
     lengths: std.ArrayList(style.Lengths) = .empty,
-    /// What layout keeps for each grid container, by the order the tape
-    /// declares them in, across renders, so that a grid laid out again
-    /// finds its placement and its lists as it left them. Never shorter
-    /// than it was.
+    /// What layout keeps for each grid container, in declaration order, across
+    /// renders, so that a grid laid out again finds its placement and lists as
+    /// it left them. Never shorter than it was.
     grid_layouts: std.ArrayList(grid.Layout) = .empty,
     /// Scratch of layout: the items of every grid container, the elements
     /// they are, and the subgrids among them.
@@ -1912,11 +1773,9 @@ pub const LayoutScratch = struct {
     /// What layout and paint keep for the tables, or null for a tape that
     /// never laid one out.
     tables: ?*css_table.Scratch = null,
-    /// Written by layout: the largest main size of each flex item whose
-    /// maximum along its container's direction is a size of content, which
-    /// only a measure finds, so that the sharing of free space, which
-    /// measures nothing, can read it. A container takes away what its
-    /// items noted once it has shared out its lines, as a stack.
+    /// Written by layout: the largest main size of each flex item whose maximum
+    /// along its container's direction is a size of content, which only a
+    /// measure finds. A container takes away what its items noted, as a stack.
     content_maxima: std.ArrayList(ContentMaximum) = .empty,
     /// Written by layout: whether an element measured in this layout has a
     /// limit that is a size of content, so that a flex container looks
@@ -1929,37 +1788,28 @@ pub const LayoutScratch = struct {
     /// Written by layout: whether `parents` holds the parents of the tape
     /// being laid out, which it does once the tape has a block container.
     has_parents: bool = false,
-    /// Written by layout: each element's parent, where `has_parents` says
-    /// so, through which layout finds the row that an item with an aspect
-    /// ratio stretches in. Past the layout that wrote it, it names memory
-    /// the tape may have moved.
+    /// Written by layout: each element's parent, where `has_parents` says so.
+    /// Past the layout that wrote it, it names memory the tape may have moved.
     parents: []const u32 = &.{},
     /// Written by the positioned layout: the width a share of the root's
-    /// padding is of while it lays out an element out of flow, which lays
-    /// out in the room its insets leave though its padding is of its
-    /// containing block (CSS 2.2 §8.4), or null where it is the space's
-    /// width. Kept here rather than in `layout.Space`, whose field every
-    /// view's layout paid to fill.
+    /// padding is of while it lays out an element out of flow (CSS 2.2 §8.4),
+    /// or null where it is the space's width. Kept here, not in `layout.Space`,
+    /// which every view's layout fills.
     padding_basis: ?f32 = null,
     /// Written by layout: whether a flex or a grid container of the last
     /// layout has items that their `order` moves, which paint follows too.
     is_ordered: bool = false,
-    /// Written by paint: whether a clip of the tape rounded its padding
-    /// edge in a paint, which from then on takes every paint of the tape
-    /// and its hit test in the order of its stacking contexts, as
-    /// `markRoundClip` says.
+    /// Written by paint: whether a clip of the tape rounded its padding edge,
+    /// which from then on paints and hit tests the tape in the order of its
+    /// stacking contexts, as `markRoundClip` says.
     has_round_clip: bool = false,
     /// Written by layout: whether an element of the tape it laid out last
     /// has a share of its containing block's width in its padding, which a
     /// copy of a tape then hands back with its rectangles.
     has_padding_share: bool = false,
-    /// Written by layout: how far the corner of each leaf stood from the
-    /// device pixel its `rect` went on, by the leaf's node, of which paint
-    /// reads a text's and places its rows from it. A
-    /// paragraph's anchor holds the paragraph's. It is not a column of
-    /// `nodes`, so that an element of a tape with no text stores nothing
-    /// for it, as `flexbox_index` is none. Empty for a tape that has not
-    /// been laid out with a text.
+    /// Written by layout: how far the corner of each leaf stood from the device
+    /// pixel its `rect` went on, by node, from which paint places a text's rows.
+    /// Empty for a tape not laid out with a text.
     corners: std.ArrayList(text.LineCache.Corner) = .empty,
 
     /// A flex item and its largest main size.
@@ -2017,10 +1867,9 @@ fn ensureLayoutScratch(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     tape.layout_scratch = scratch;
 }
 
-/// Gives the tape a corner for each of its nodes, as
-/// `LayoutScratch.corners` keeps them, before a layout that writes them,
-/// and makes its `layout_scratch` with `gpa` when it has none. A node the
-/// tape did not have starts with none.
+/// Gives the tape a corner for each of its nodes before a layout that
+/// writes them, and makes its `layout_scratch` with `gpa` when it has none.
+/// A node the tape did not have starts with none.
 pub fn ensureCorners(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     const scratch = tape.layout_scratch.?;
@@ -2039,17 +1888,15 @@ pub fn cornerOf(tape: *const Tape, n: usize) text.LineCache.Corner {
     return if (n < corners.len) corners[n] else .{};
 }
 
-/// Keeps an element's rare layout record, with what its lengths hold
-/// past their fields, or null for none, and the allocator that layout grows
-/// its scratch with. The first record of a render empties the lengths that
-/// the records of the render before named.
+/// Keeps an element's rare layout record, with what its lengths hold past
+/// their fields, or null. The first record of a render empties the lengths
+/// that the records of the render before named.
 pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, lengths: ?*const style.Lengths) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     if (flexbox.display.isTable()) try tape.markTable(gpa);
     const scratch = tape.layout_scratch.?;
     if (tape.rare_layouts.items.len == 0) scratch.lengths.clearRetainingCapacity();
-    // Room first, so that the record is written once, into the list, as
-    // `append` of std/array_list.zig writes its item.
+    // Room first, so that the record is written once, into the list.
     try tape.rare_layouts.ensureUnusedCapacity(gpa, 1);
     var index: u32 = RareLayout.none;
     if (lengths) |found| {
@@ -2064,10 +1911,9 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
     record.lengths = index;
 }
 
-/// Writes `lengths` as what rare layout record `i` holds past its fields:
-/// over what it held, or as new. No lengths over some write an empty one,
-/// which lays out as none, so that a record keeps what it names and putting
-/// the records a body declared back allocates nothing.
+/// Writes `lengths` as what rare layout record `i` holds past its fields.
+/// Null writes an empty one, which lays out as none, so that putting back
+/// the records a body declared allocates nothing.
 pub fn putLengths(tape: *Tape, gpa: Allocator, i: usize, lengths: ?*const style.Lengths) Allocator.Error!void {
     const record = &tape.rare_layouts.items[i];
     const list = &tape.layout_scratch.?.lengths;
@@ -2094,10 +1940,9 @@ pub fn declaredLengths(tape: *const Tape) []style.Lengths {
     return scratch.lengths.items;
 }
 
-/// Gives a tape that declares a table a list of transforms, empty or not,
-/// as `appendPosition` gives it one, so that paint takes the tape out of
-/// the walk that every other tape takes, where the cells of a collapsing
-/// table paint their collapsed borders, at no cost to the others.
+/// Gives a tape that declares a table a list of transforms, as
+/// `appendPosition` does, so that paint takes it out of the common walk
+/// into one where collapsed borders paint, at no cost to other tapes.
 pub fn markTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     if (tape.transforms != null) return;
     const made = try gpa.create(std.ArrayList(Transform));
@@ -2106,13 +1951,9 @@ pub fn markTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
 }
 
 /// Gives a tape one of whose clips rounds its padding edge a list of
-/// transforms, empty or not, as `markTable` gives a table's tape one, and
-/// sets `LayoutScratch.has_round_clip`, so that this paint and every one
-/// after it follows the tape's stacking contexts and cuts by the curve, and
-/// the hit test takes the tape out of the walk that every other tape
-/// takes, where a clip is its rectangle alone, at no cost to the others.
-/// Out of line, as it runs once for a tape, so that the search for a clip
-/// that curves saves no register for it.
+/// transforms, as `markTable` does, and sets `LayoutScratch.has_round_clip`,
+/// so that paint and the hit test take the tape out of the common walk.
+/// Out of line, as it runs once for a tape.
 pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     try tape.markTable(gpa);
@@ -2134,12 +1975,9 @@ pub fn appendGrid(tape: *Tape, gpa: Allocator, record: Grid) Allocator.Error!voi
 }
 
 /// Keeps what an element declared of positioning and stacking, in the
-/// tape's `layout_scratch`. The tape gets a list of transforms too, empty or
-/// not, so that the tests on the path of every frame that pass over a tape
-/// with no transform, in `clearRetainingCapacity` and in a hit test, pass
-/// over a tape with no positioned element as well. A field of its own made
-/// every tape 8 bytes larger, which cost a frame of the benchmark's text
-/// scene 2,014 instructions, as `zig build bench-check` counted them.
+/// tape's `layout_scratch`. The tape gets a list of transforms too, so that
+/// the tests that pass over a tape with no transform pass over it as well.
+/// A field of its own cost the text scene 2,014 instructions a frame.
 pub fn appendPosition(tape: *Tape, gpa: Allocator, record: Position) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     if (tape.transforms == null) {
@@ -2164,10 +2002,9 @@ pub fn positionScratch(tape: *const Tape) ?*position.Scratch {
     return scratch.position;
 }
 
-/// Keeps what a paragraph declared, in the tape's `layout_scratch`. The tape
-/// gets a list of transforms too, empty or not, as `appendPosition` gives
-/// it one, so that paint takes a tape with a paragraph out of the walk that
-/// every other tape takes, at no cost to them.
+/// Keeps what a paragraph declared, in the tape's `layout_scratch`. The
+/// tape gets a list of transforms too, as `appendPosition` says, so that
+/// paint takes it out of the common walk.
 pub fn appendParagraph(tape: *Tape, gpa: Allocator, record: Paragraph) Allocator.Error!void {
     const paragraphs = try tape.ensureParagraphScratch(gpa);
     try paragraphs.declared.append(gpa, record);
@@ -2253,13 +2090,10 @@ pub fn textBytes(tape: *const Tape, run: Text) []const u8 {
     return tape.bytes.items[run.start..][0..run.len];
 }
 
-/// Writes `bytes` over the bytes of text `index` and drops its shaped line,
-/// with no body run, and returns whether it did: a text of another length
-/// is left as it is, since the texts after it name their bytes by where
-/// they start. The caller marks the view to lay out again. A paragraph
-/// builds its content again, as `forgetLines` has it do. Follows
-/// `replaceRangeAssumeCapacity` of std/array_list.zig, for a range that
-/// keeps its length.
+/// Writes `bytes` over the bytes of text `index`, drops its shaped line,
+/// and returns whether it did: a text of another length is left as it is,
+/// since later texts name their bytes by where they start. The caller marks
+/// the view to lay out again.
 pub fn rewriteText(tape: *Tape, index: u32, bytes: []const u8) bool {
     const run = &tape.texts.items[index];
     if (run.len != bytes.len) return false;
@@ -2353,13 +2187,10 @@ pub fn hasImages(tape: *const Tape) bool {
     return false;
 }
 
-/// Whether an element of the tape declares a `lang` attribute, which gives
-/// the texts inside it their language. The attributes are those of this
-/// render only while it declared a selectable, as `appendSelectable` empties
-/// them at the first. Out of line, as most tapes hold no attributes and its
-/// caller tests that first: inlined into `Styles.restyleView`, the loop
-/// changed the code the restyle gives each element, and cost a sheet that
-/// no `lang` touches about 0.04% of a frame.
+/// Whether an element of the tape declares a `lang` attribute. The
+/// attributes are an earlier render's when this one declared no selectable.
+/// Out of line: inlined into `Styles.restyleView`, it cost a sheet with no
+/// `lang` about 0.04% a frame.
 pub noinline fn hasLanguage(tape: *const Tape) bool {
     if (tape.attributes.items.len == 0 or tape.selectables.items.len == 0) return false;
     for (tape.attributes.items) |attribute| {
@@ -2472,11 +2303,9 @@ pub fn declarePopoverOpen(tape: *Tape, gpa: Allocator, node: u32) Allocator.Erro
 }
 
 /// Adds `states` to the states of the element at `node`, the last element
-/// appended, as an element that learns them only once it is open declares
-/// them. An element that declared nothing else for selectors gets a record
-/// of its own, with no classes and no attributes. It appends that record
-/// itself and leaves `appendSelectable` one caller, which inlines it into
-/// `Ui.appendSelectable`, where every element that declares a class goes.
+/// appended. An element with no record gets one with no classes and no
+/// attributes, appended here so that `appendSelectable` keeps one caller
+/// and inlines into it.
 pub fn declareStates(tape: *Tape, gpa: Allocator, node: u32, states: Selectable.States) Allocator.Error!void {
     if (states.count() == 0) return;
     const records = tape.selectables.items;
@@ -2526,9 +2355,7 @@ pub fn declaredBy(tape: *const Tape, node: u32) Declared {
 }
 
 /// Keeps what the element at `node` declared for a tool that reads the
-/// window. A second description of the same element replaces the first.
-/// The name goes into `bytes`, so the caller's bytes need not outlive the
-/// call.
+/// window, over any earlier description of it. The name is copied.
 pub fn describe(tape: *Tape, gpa: Allocator, node: u32, description: accessibility.Description) Allocator.Error!void {
     try tape.accessibles.ensureUnusedCapacity(gpa, 1);
     var name: ?Accessible.Name = null;
@@ -2552,10 +2379,8 @@ pub fn describe(tape: *Tape, gpa: Allocator, node: u32, description: accessibili
 }
 
 /// Keeps `value` as the custom property `name` of the element at `node`,
-/// over the value it gave it before in this render. The tape gets a list of
-/// transforms too, empty or not, as `appendPosition` gives it one, so that
-/// `clearRetainingCapacity` empties the custom properties behind the test
-/// it makes for the transforms, at no cost to a tape with neither.
+/// over its earlier value in this render. The tape gets a list of
+/// transforms too, as `customs` says.
 pub fn putCustom(tape: *Tape, gpa: Allocator, node: u32, name: []const u8, value: []const u8) Allocator.Error!void {
     const customs = try tape.ensureCustoms(gpa);
     try customs.put(gpa, node, name, value);
@@ -2583,20 +2408,16 @@ pub fn customsOf(tape: *const Tape, node: u32) []const CustomValues.Entry {
     return customs.ofNode(node);
 }
 
-/// Keeps `declared` as what the element at `node` hands down to its
-/// descendants, in place of what it declared before in this render.
 /// Keeps the direction element `node` declared with `Ui.styleDirection`,
-/// in its record of what it hands down. A second declaration for the same
-/// element goes over the first.
+/// in its record of what it hands down, over an earlier declaration.
 pub fn declareDirection(tape: *Tape, gpa: Allocator, node: u32, direction: text.bidi.Direction) Allocator.Error!void {
     const record = try tape.inheritedRecord(gpa, node);
     record.direction = direction;
 }
 
-/// Keeps the visibility element `node` declared, in its record of what it
-/// hands down, as `declareDirection` keeps a direction. A tape that declares
-/// one has a list of transforms, as one with custom properties has, so that
-/// what tests for a hidden element tests behind the test for transforms.
+/// Keeps the visibility element `node` declared, as `declareDirection`
+/// keeps a direction. The tape gets a list of transforms too, so that the
+/// tests for a hidden element stand behind the test for transforms.
 pub fn declareVisibility(tape: *Tape, gpa: Allocator, node: u32, visibility: ?style.Visibility) Allocator.Error!void {
     if (tape.transforms == null) {
         const made = try gpa.create(std.ArrayList(Transform));
@@ -2735,15 +2556,12 @@ test eqlKept {
     const tape = &kept.tape;
     try std.testing.expect(tape.eqlKept(&kept.spare));
 
-    // What layout and paint write does not count.
     for (tape.nodes.items(.rect)) |*rect| rect.* = .{ .w = 5 };
     tape.texts.items[0].first_record = 3;
     tape.texts.items[0].has_content = true;
     tape.targets.items[0].record = 4;
     try std.testing.expect(tape.eqlKept(&kept.spare));
 
-    // Each kind of field a body declares does: layout, paint, text and a
-    // look, and a float by its bits, so that -0 is not 0.
     const layouts = tape.nodes.items(.layout);
     layouts[0].gap = -0.0;
     try std.testing.expect(!tape.eqlKept(&kept.spare));
@@ -2773,8 +2591,6 @@ test restore {
     var kept: Kept = undefined;
     try kept.init(gpa);
     defer kept.deinit(gpa);
-    // The tape takes back what was laid out, with its rectangles, and the
-    // next render carries the texts over from it.
     kept.tape.restore(&kept.spare);
     try std.testing.expectEqual(geometry.Rect{ .w = 40, .h = 20 }, kept.tape.nodes.items(.rect)[0]);
     try std.testing.expectEqualStrings("hi", kept.tape.textBytes(kept.tape.texts.items[0]));
@@ -2789,7 +2605,6 @@ test "a change of what an element declares of positioning alone is caught, and t
     defer spare.deinit(gpa);
     try declareSample(&tape, gpa);
     try tape.appendPosition(gpa, .{ .node = 0, .position = .relative, .inset = .{ .top = .{ .fixed = 10 } }, .z_index = 1 });
-    // With no room in the spare, the positions cannot be kept.
     try std.testing.expect(!tape.keepInto(&spare));
     try std.testing.expectEqual(0, tape.declaredPositions().len);
 
@@ -2799,15 +2614,12 @@ test "a change of what an element declares of positioning alone is caught, and t
     try std.testing.expect(tape.keepInto(&spare));
     try std.testing.expectEqual(0, tape.declaredPositions().len);
 
-    // The render moves the element down by one more pixel and declares
-    // nothing else that differs.
     try declareSample(&tape, gpa);
     try tape.appendPosition(gpa, .{ .node = 0, .position = .relative, .inset = .{ .top = .{ .fixed = 11 } }, .z_index = 1 });
     try std.testing.expect(!tape.eqlKept(&spare));
     tape.positionScratch().?.records.items[0].inset.top = .{ .fixed = 10 };
     try std.testing.expect(tape.eqlKept(&spare));
 
-    // Taken back, the tape has the declaration it was laid out with.
     tape.positionScratch().?.records.items[0].z_index = 2;
     tape.restore(&spare);
     try std.testing.expectEqual(1, tape.declaredPositions()[0].z_index);
@@ -2820,29 +2632,23 @@ test hashKey {
     try std.testing.expect(first != hashKey(root, .none, 1));
     try std.testing.expect(hashKey(first, .none, 0) != first);
     try std.testing.expect(hashKey(root, .named("save"), 0) != first);
-    // A named element keeps its key wherever it stands among its siblings.
     try std.testing.expectEqual(hashKey(root, .named("save"), 0), hashKey(root, .named("save"), 7));
     try std.testing.expectEqual(hashKey(root, .index(3), 0), hashKey(root, .index(3), 1));
 }
 
 test "a clip reveals a rectangle by the least scroll, and shows the top of one taller than itself" {
     const clip: Clip = .{ .node = 0, .key = @fromBackingInt(1), .parent = Clip.none, .scroll = .vertical, .offset = .{ .y = 50 }, .rect = .{ .x = 0, .y = 10, .w = 100, .h = 100 } };
-    // From 60 to 160 shows already.
     try std.testing.expectEqual(geometry.Point{ .y = 50 }, clip.reveal(.{ .y = 70, .w = 10, .h = 20 }));
     try std.testing.expectEqual(geometry.Point{ .y = 30 }, clip.reveal(.{ .y = 40, .w = 10, .h = 20 }));
     try std.testing.expectEqual(geometry.Point{ .y = 90 }, clip.reveal(.{ .y = 180, .w = 10, .h = 20 }));
     try std.testing.expectEqual(geometry.Point{ .y = 190 }, clip.reveal(.{ .y = 200, .w = 10, .h = 300 }));
-    // It moves nothing to the side, which this clip does not scroll.
     try std.testing.expectEqual(geometry.Point{ .y = 50 }, clip.reveal(.{ .x = 500, .y = 70, .w = 10, .h = 20 }));
 }
 
 test List {
-    // Rows 20 high from 4 below the top of a clip 100 high.
     var list: List = .{ .count = 1000, .row_height = 20, .overscan = 2, .lead = 4 };
     try std.testing.expectEqual(List.Rows{ .first = 0, .end = 5 }, list.shown(0, 100));
     try std.testing.expectEqual(List.Rows{ .first = 0, .end = 8 }, list.window(0, 100));
-    // Scrolled by 30, the clip shows from 26 into the second row to 6 into
-    // the seventh.
     try std.testing.expectEqual(List.Rows{ .first = 1, .end = 7 }, list.shown(30, 100));
     try std.testing.expectEqual(List.Rows{ .first = 0, .end = 10 }, list.window(30, 100));
     try std.testing.expectEqual(List.Rows{ .first = 995, .end = 1000 }, list.shown(1e6, 100));
@@ -2850,8 +2656,6 @@ test List {
 
     list.rows = list.window(0, 100);
     try std.testing.expect(list.covers(0, 100));
-    // Scrolled by 44, the seventh row ends at the clip's bottom, and the
-    // eighth, the last declared, is the one past the edge.
     try std.testing.expect(list.covers(44, 100));
     try std.testing.expect(!list.covers(45, 100));
     list.rows = list.window(1e6, 100);
@@ -2877,13 +2681,11 @@ test Id {
 }
 
 test Class {
-    // A name read at run time reaches the atom its literal has.
     var name: [4]u8 = "card".*;
     _ = &name;
     try std.testing.expectEqual(Class.named("card"), Class.fromName(&name));
     try std.testing.expect(Class.named("card") != Class.named("cards"));
     try std.testing.expect(Class.fromName("") != .none);
-    // One name is a different atom for each kind of name, and no id.
     try std.testing.expect(@backingInt(Tag.named("card")) != @backingInt(Class.named("card")));
     try std.testing.expect(@backingInt(Attribute.Name.named("card")) != @backingInt(Class.named("card")));
     try std.testing.expect(@backingInt(Id.named("card")) != @backingInt(Class.named("card")));
@@ -2897,7 +2699,7 @@ test {
 
 /// A value of `T` that differs from `value`, or null for a type that the
 /// test below does not change, such as a slice or a union. It walks the
-/// type as `std.meta.eql` does in std/meta.zig.
+/// type as `std.meta.eql` does.
 fn otherValue(comptime T: type, comptime value: T) ?T {
     return switch (@typeInfo(T)) {
         .bool => !value,
@@ -2939,13 +2741,9 @@ fn someValue(comptime T: type) ?T {
 }
 
 // `Ui.append` keeps a record beside an element only when the box's
-// predicate says so, and each predicate is a list of fields kept by hand
-// beside the record's `init`. A field that `init` reads and the predicate
-// leaves out is dropped: on 2026-12-02 a cell whose display a sheet set
-// lost the spans its body declared, since its predicate, then named
-// `isFlexbox`, named no span. Each field of `Box` here is changed from its
-// default alone, and a record that comes out different must be one its
-// predicate keeps.
+// predicate says so. Each field of `Box` is changed from its default
+// alone, and a record that comes out different must be one its predicate
+// keeps.
 test "a field that changes a box's record is one whose predicate keeps the record" {
     const Box = style.Box;
     const default: Box = .{};
@@ -2981,14 +2779,12 @@ test "a wrapping goes over what a text declared and comes off again" {
     try std.testing.expectEqual(style.Wrap.words, run.wrap);
     try std.testing.expectEqual(style.Text.Overflow.ellipsis, run.overflow);
     try std.testing.expectEqual(3, run.max_lines);
-    // Another wrapping starts from what the text declared.
     run.wrapAs(.{ .mode = .nowrap });
     try std.testing.expectEqual(style.Wrap.none, run.wrap);
     try std.testing.expectEqual(style.Text.Overflow.visible, run.overflow);
     try std.testing.expectEqual(null, run.max_lines);
     run.unwrap();
     try std.testing.expectEqual(Text.DeclaredCut{}, run.declared);
-    // A number of rows the text declared ranks over a clamp.
     run.max_lines = 2;
     run.wrap = .words;
     run.wrapAs(.{ .overflow = .ellipsis, .clamp = .of(5, false) });
@@ -2998,8 +2794,6 @@ test "a wrapping goes over what a text declared and comes off again" {
     try std.testing.expectEqual(style.Wrap.words, run.wrap);
     try std.testing.expectEqual(style.Text.Overflow.visible, run.overflow);
     try std.testing.expectEqual(2, run.max_lines);
-    // A wrap the text set itself ranks over a normal mode, and under an
-    // important one of the element that holds it.
     run.wrap = .none;
     run.wrapAs(.{ .mode = .wrap });
     try std.testing.expectEqual(style.Wrap.none, run.wrap);
@@ -3011,8 +2805,6 @@ test "a wrapping goes over what a text declared and comes off again" {
 
 test "a text takes the value of text-overflow at its end edge, and keeps the side it declared" {
     var run: Text = .{ .start = 0, .len = 0, .font = .{}, .size = 16, .line_height = 0, .color = .rgb(0), .wrap = .none, .overflow = .visible };
-    // `clip ellipsis` ends a line that reads left to right in one, and
-    // `ellipsis clip` one that reads right to left.
     run.wrapAs(.{ .overflow = .ellipsis_right });
     try std.testing.expectEqual(style.Text.Overflow.ellipsis, run.overflow);
     run.wrapAs(.{ .overflow = .ellipsis_left });
@@ -3022,8 +2814,6 @@ test "a text takes the value of text-overflow at its end edge, and keeps the sid
     try std.testing.expectEqual(style.Text.Overflow.ellipsis, run.overflow);
     run.wrapAs(.{ .overflow = .ellipsis_right });
     try std.testing.expectEqual(style.Text.Overflow.visible, run.overflow);
-    // An ellipsis of a sheet keeps the side the text declared, a clamp's
-    // too, and `clip` puts it away.
     run.unwrap();
     run.overflow = .ellipsis_middle;
     run.wrapAs(.{ .overflow = .ellipsis });

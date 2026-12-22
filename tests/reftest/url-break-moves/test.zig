@@ -1,9 +1,7 @@
 //! A web address that fits a line of its own but not the end of the line
-//! before it, in a block's text, in a paragraph's run and in an inline box,
-//! under each wrapping that leaves the break after a solidus ranked:
-//! `overflow-wrap` normal, `anywhere` and `break-word`, and `word-break:
-//! break-word`. The address moves to the next line whole, since the break
-//! after "https://" ranks below the space before it (css-text-3 §5.1).
+//! before moves to the next line whole under each wrapping that ranks the
+//! break after a solidus, since that break ranks below the space before it
+//! (css-text-3 §5.1).
 
 const zui = @import("zui");
 

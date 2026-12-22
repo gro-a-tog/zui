@@ -62,9 +62,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
 
 /// The directories of `directory`, a path from the build root, that hold a
 /// `test.zig`, sorted, so that the generated list is the same on every
-/// machine. Null when the directory is missing. A page is added by adding
-/// its directory, and no list names it by hand, as `svgNames` in
-/// build/icons.zig lists the icons.
+/// machine. Null when the directory is missing.
 fn pageNames(b: *std.Build, directory: []const u8) ?[]const []const u8 {
     const io = b.graph.io;
     var dir = b.package.root.openDir(io, directory, .{ .iterate = true }) catch |err| switch (err) {

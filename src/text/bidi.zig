@@ -1,25 +1,8 @@
-//! The Unicode Bidirectional Algorithm, by Unicode Standard Annex #9: the
-//! embedding level of each character of a paragraph, and the order in which
-//! a line of it reads from left to right.
-//!
-//! `resolve` runs the rules from P2 to I2 over a paragraph of UTF-8, with
-//! the controls that a style adds, and gives each byte its level. A line
-//! takes rule L1 from `lineLevels` and rule L2 from `reorder`, once a
-//! paragraph is broken into lines on its logical text. Rule L4, mirroring,
-//! is `mirror`, and a text stack applies it as it shapes a run whose level
-//! is odd. Rule L3 is left out, as the annex allows.
-//!
-//! The properties of each code point come from uucode, which makes them
-//! from the Unicode Character Database when zui is built, in a table of its
-//! own that `build/unicode.zig` names: the Bidi_Class, the
-//! Bidi_Paired_Bracket and its type, and the Bidi_Mirroring_Glyph. The test
-//! data of the annex, `BidiTest.txt` and `BidiCharacterTest.txt` of the
-//! version in `unicode_version`, passes in full.
-//!
-//! The work lists are in `Scratch`, which keeps their capacity, and every
-//! function that grows one takes the allocator, as std's unmanaged lists do
-//! (std/array_list.zig). The shape follows `line_break.zig`, which does the
-//! same for UAX #14.
+//! The Unicode Bidirectional Algorithm (UAX #9): the embedding level of each
+//! character of a paragraph, and the order a line of it reads in. `resolve`
+//! runs rules P2 to I2, `lineLevels` L1, `reorder` L2 and `mirror` L4, which a
+//! text stack applies as it shapes an odd run. L3 is left out, as the annex
+//! allows. The annex's `BidiTest.txt` and `BidiCharacterTest.txt` pass in full.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -251,20 +234,12 @@ const Run = struct {
 };
 
 /// Gives each byte of `bytes`, one paragraph of UTF-8 with no paragraph
-/// separator before its end, its embedding level in `levels`, and returns
-/// the paragraph's level. `controls`, in the order of their offsets, are
-/// the controls a style places between the bytes.
-///
-/// Leaves `levels` empty when every level is 0, which is when the
-/// paragraph is left to right and holds nothing that reads right to left
-/// or opens an embedding, so that such text costs one pass over its bytes.
-/// A byte of a unit that X9 removes takes the level of the unit before it,
-/// or the paragraph's at the start, as the annex's implementation notes
-/// suggest for one that is kept (§5.2).
-///
-/// Bytes that are not UTF-8 read as the replacement character, one for
-/// each byte, as `utf8.decodeFirst` reads them. Asserts that `bytes` is no
-/// longer than a `u32` can count.
+/// separator before its end, its embedding level in `levels`, and returns the
+/// paragraph's level. `controls`, in offset order, are the controls a style
+/// places between the bytes. Leaves `levels` empty when every level is 0, so
+/// such text costs one pass. A byte of a unit X9 removes takes the level of
+/// the unit before it, as §5.2 suggests. Bytes that are not UTF-8 read as one
+/// replacement character each. Asserts that `bytes.len` fits a `u32`.
 pub fn resolve(
     gpa: Allocator,
     scratch: *Scratch,
@@ -323,8 +298,8 @@ fn appendUnit(gpa: Allocator, scratch: *Scratch, class: Class, bracket: Bracket,
 /// Arabic number, or a control of the annex. No byte under 0x80 is one.
 fn hasRightToLeft(bytes: []const u8) bool {
     var at: usize = 0;
-    // The ASCII before the first byte at or over 0x80 is passed over a
-    // vector at a time, as `std.mem.eql` compares.
+    // The ASCII before the first byte at or over 0x80 is passed over a vector at
+    // a time.
     if (std.simd.suggestVectorLength(u8)) |size| {
         const Chunk = @Vector(size, u8);
         const high: Chunk = @splat(0x80);
@@ -911,12 +886,11 @@ pub fn reorder(levels: []const Level, order: []u32) void {
     }
 }
 
-/// L2 over spans rather than indexes: moves each of `xs`, the starts of
-/// spans `advances` wide on one line, laid out in logical order, to where
-/// the span reads once the line is in visual order. Each stretch at a level
-/// is mirrored within the room its spans take, from the highest level down
-/// to the lowest odd one, so a span reversed an odd number of times reads
-/// right to left, and the gaps between spans of one stretch stay with it.
+/// L2 over spans: moves each of `xs`, the starts of spans `advances` wide on
+/// one line in logical order, to where the span reads in visual order. Each
+/// stretch is mirrored within the room its spans take, from the highest level
+/// down to the lowest odd one, so the gaps between spans of a stretch stay
+/// with it.
 pub fn reorderSpans(levels: []const Level, xs: []f32, advances: []const f32) void {
     assert(levels.len == xs.len);
     assert(xs.len == advances.len);

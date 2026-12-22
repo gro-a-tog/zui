@@ -1,17 +1,8 @@
-//! What is wrong with a sheet, and where: the parse errors of CSS Syntax
-//! Level 3, the selectors outside the grammar of Selectors Level 4, the
-//! names CSS does not define, and the declarations zui does not read.
-//!
-//! A strict parse, as `Sheet.parse` and `Sheet.parseComptime` run one,
-//! stops at the first error and keeps it in `tag` and `loc`. A recovering
-//! parse, as `Sheet.parseRecovering` and a window's `setSheet` run one,
-//! drops what CSS drops for each error and reads on, and `errors` holds
-//! every one of them in the sheet's order, each with what it dropped.
-//!
-//! Modelled on `std.zon.parse.Diagnostics`, which a caller hands to the
-//! parse and reads after it, and on `std.zig.Ast.Error`, which keeps a tag
-//! and a place for each error of a tree and makes the message only when
-//! someone formats it.
+//! What is wrong with a sheet, and where: parse errors of CSS Syntax Level 3,
+//! unsupported selectors, unknown names and unread declarations. A strict
+//! parse keeps its first error in `tag` and `loc`, and a recovering parse
+//! drops what CSS drops, reads on, and keeps every error in `errors`.
+//! Modelled on `std.zon.parse.Diagnostics`.
 
 const std = @import("std");
 const tokenizer = @import("tokenizer.zig");
@@ -124,11 +115,9 @@ pub const Tag = enum {
     after_pseudo_element,
     /// A combinator with no compound selector after it.
     dangling_combinator,
-    // What the cascade finds when it reads the declarations of a sheet that
-    // parsed, which no strict parse reports.
-    /// A property CSS defines, or a vendor's, that zui does not draw yet.
-    /// It is a gap of zui's, where `unknown_property` is a name no
-    /// specification has.
+    // Found by the cascade in a sheet that parsed. No strict parse reports these.
+    /// A property CSS or a vendor defines that zui does not draw yet, where
+    /// `unknown_property` is a name no specification has.
     unmapped_property,
     /// A value zui cannot read for a property it draws: one the property's
     /// grammar refuses, or one zui does not draw yet.
@@ -179,8 +168,8 @@ pub fn format(diagnostics: *const Diagnostics, w: *std.Io.Writer) std.Io.Writer.
     try diagnostics.write(w, diagnostics.tag, diagnostics.loc);
 }
 
-/// Formats one of `errors` as `line:column: message`, with what the error
-/// dropped after it, as `std.zon.parse.Diagnostics.fmt` formats its own.
+/// Formats one of `errors` as `line:column: message`, followed by what the
+/// error dropped.
 pub fn fmt(diagnostics: *const Diagnostics, err: Error) Formatter {
     return .{ .diagnostics = diagnostics, .err = err };
 }

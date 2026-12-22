@@ -1,9 +1,6 @@
-//! A flex item's automatic minimum, from a sheet read at run time: items
-//! that would shrink below the box they hold stop at it, unless they
-//! declare a minimum of 0, scroll, or declare a smaller width, along a row
-//! and down a column (css-flexbox-1 §4.5). Across a row, an item that
-//! stretches and declares a minimum of 0 takes the line's height below its
-//! content, as CSS's automatic minimum of 0 across the direction has it.
+//! A flex item's automatic minimum (css-flexbox-1 §4.5), from a sheet read
+//! at run time: items stop at the box they hold unless they declare a
+//! minimum of 0, scroll, or declare a smaller width.
 
 const zui = @import("zui");
 

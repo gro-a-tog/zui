@@ -1,8 +1,6 @@
-//! The spaces at the end of a line under `white-space: pre-wrap` hang
-//! (css-text-4 §4.3.2), in paragraphs whose font the `font` shorthand
-//! sets, from a sheet read at run time: they take no part in fitting the
-//! line or in justifying it, though the inline box they are in ends right
-//! after them, so "cc" touches the right edge of both paragraphs.
+//! Spaces at the end of a line under `white-space: pre-wrap` hang
+//! (css-text-4 §4.3.2): they take no part in fitting or justifying the
+//! line, though their inline box ends after them.
 
 const zui = @import("zui");
 

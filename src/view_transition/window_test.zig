@@ -2,9 +2,6 @@
 //! pixels at the start, in the middle and at the end, an element that
 //! leaves and one that enters, a transition that a second one skips, the
 //! sheet's rules for the pseudo-elements, and what a transition costs.
-//!
-//! Modelled on `scene/layers_test.zig`, which declares a page and reads
-//! the pixels the renderer drew.
 
 const std = @import("std");
 const testing = std.testing;
@@ -156,7 +153,6 @@ test "a named element moves from where it was to where it is and fades into what
     try shown.expect(40, 20, red, 0);
     try shown.expect(140, 20, white, 0);
 
-    // At its start the transition shows the old state.
     try shown.click();
     try testing.expect(shown.isPlaying());
     try shown.expect(40, 20, red, 2);
@@ -170,7 +166,6 @@ test "a named element moves from where it was to where it is and fades into what
     try shown.expect(40, 20, white, 2);
     try shown.expect(150, 20, white, 2);
 
-    // At its end the window shows the new state by itself.
     try shown.advance(125);
     try testing.expect(!shown.isPlaying());
     try shown.expect(140, 20, blue, 0);
@@ -230,7 +225,6 @@ test "the sheet's rules for the pseudo-elements replace the cross-fade and the t
     try shown.click();
     // The new picture alone, with no fade, where the old element was.
     try shown.expect(40, 20, blue, 2);
-    // Half way through a second, half way along.
     try shown.advance(500);
     try shown.expect(90, 20, blue, 2);
     try shown.expect(60, 20, white, 2);

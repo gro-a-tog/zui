@@ -1,65 +1,19 @@
-//! Runs the reference tests: draws each test's elements with zui, compares
-//! the picture with WebKitGTK's picture of the same page, and fails when one
-//! differs. `zig build reftest` renders the references and runs this.
+//! Runs the reference tests: draws each test with zui and fails when its
+//! picture differs from WebKitGTK's picture of the same page.
 //!
 //!     reftest <references-dir> <out-dir> [name...]
 //!
 //! `<references-dir>` holds `<name>.png` for each test, as `reference.sh`
-//! writes them. For each test, `<out-dir>` gets `<name>.zui.png`,
-//! `<name>.webkit.png` and `<name>.diff.png`, and `report.txt` gets one line.
-//! Names after the two directories run those tests alone.
+//! writes them. `<out-dir>` gets `<name>.zui.png`, `<name>.webkit.png`,
+//! `<name>.diff.png` and `report.txt`. Names run those tests alone.
 //!
-//! A test is a directory beside this file with `test.html` and `test.zig`.
-//! `test.zig` declares `pub fn declare(ui: *zui.Ui) void`, the same
-//! elements and styles as the page, inside the body that `Page` opens in a
-//! window of `size` whose background is white. The build lists every
-//! directory here that holds a `test.zig`, so a page is added by adding its
-//! directory, and no list here names it. A directory with a `test.html` and
-//! no `test.zig`, or the reverse, fails the run.
-//!
-//! A page whose `<style id="sheet">` holds rules for zui to read at run
-//! time styles zui's window with the same text, through `Options.sheet`,
-//! as `pageSheet` finds it. The other `<style>` of such a page puts its
-//! resets in a layer before the sheet's, `@layer zui`, which stands for
-//! zui's defaults, so that the sheet's layers and keywords roll back to the
-//! same values on both sides.
-//!
-//! A page whose `<meta name="sizes" content="360x300 560x300 800x300">`
-//! lists sizes is drawn and compared once at each, as `pageSizes` reads
-//! them, against `<name>@<width>x<height>.png`, and reported as a test of
-//! that name, so that a page of media and container queries is checked on
-//! each side of its breakpoints. A page whose
-//! `<meta name="prefers" content="dark">` asks for a dark color scheme
-//! gives zui's window that preference, as `pagePreferences` reads it, and
-//! one whose preferences hold `reduce` asks for less motion.
-//!
-//! A test whose page names font files of its own directory in `url()`
-//! declares them in `pub const files`, a slice of `zui.text.File` that it
-//! embeds, which the window's text stack takes, as `reference.py` hands
-//! WebKit the same files.
-//!
-//! A test whose page declares `<filter>` elements that its sheet names with
-//! `url(#id)` declares the same in `pub const filters`, a slice of
-//! `zui.style.paint.FilterElement`, which the window takes as
-//! `Options.filters`.
-//!
-//! A page whose `<meta name="input" content="...">` holds steps has them
-//! done to both sides before the pictures are taken, as `pageInput` reads
-//! them, so that a test can show what hover, press, a click and focus
-//! match. A step `wait <ms>` holds both sides that long into what the steps
-//! before it started: zui's window takes a frame on a clock moved on by
-//! that much, and `reference.py` pauses WebKit's transitions and
-//! animations at that time, so that a page shows a transition at a sampled
-//! time.
-//!
-//! A test whose two sides differ for a reason zui has yet to fix declares
-//! `pub const known_difference`, a sentence that says the reason. The run
-//! reports it as known and does not fail for it. Once it passes, the run
-//! fails until the declaration goes, so a fix cannot go unnoticed.
-//!
-//! Modelled on Zig's test runner, `lib/compiler/test_runner.zig`, which runs
-//! each test of a list, counts what passed, and fails the process when one
-//! failed.
+//! A test is a directory with `test.html` and `test.zig`, which declares
+//! `pub fn declare(ui: *zui.Ui) void` and may declare `files`, `filters`,
+//! `system_fonts`, `stem_darkening` and `known_difference`, why the two
+//! sides differ, on which the run fails once the test passes. The page's
+//! `<style id="sheet">` styles zui's window too, its other `<style>` puts
+//! its resets in `@layer zui`, and its `<meta>` tags `sizes`, `prefers` and
+//! `input` set its sizes, preferences and input.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -68,14 +22,13 @@ const zui = @import("zui");
 const compare = @import("compare.zig");
 const NativeText = @import("text");
 
-/// Every test, by the name of its directory, which build/reftest.zig lists
-/// from the directories beside this file that hold a `test.zig`.
+/// Every test, by the name of its directory, as build/reftest.zig lists
+/// them.
 const tests = @import("pages").tests;
 
 /// The backward branches that reading the pages at compile time may take.
-/// The harness reads them in `inline for` loops over `tests`, and the reads
-/// of one loop count toward one quota, so each read raises it to cover
-/// every page, and a page added before another cannot use up the other's.
+/// The reads of one `inline for` over `tests` share one quota, so each
+/// raises it to cover every page.
 const pages_quota = quota: {
     var total: usize = 0;
     for (0..tests.len) |i| total += @embedFile(tests[i][0] ++ "/test.html").len;
@@ -93,17 +46,14 @@ const Backend = struct {
     pub const Text = NativeText;
 };
 
-/// The window's text stack has the machine's fonts turned off, so that every
-/// family is the Inter that the pages load with `@font-face`, and draws
-/// glyphs with no stem darkening and no correction of their coverage, as
-/// WebKitGTK draws them.
+/// The machine's fonts are off, so every family is the Inter that the pages
+/// load, and glyphs are drawn as WebKitGTK draws them, with no stem
+/// darkening and no coverage correction.
 const text_options: zui.text.System(Backend.Text).Options = .{ .stack = .{ .system_fonts = false, .stem_darkening = false } };
 
-/// The text options of test `Test`: the machine's fonts stay on for a test
-/// that declares `system_fonts`, whose text needs a script Inter lacks, as
-/// Hebrew and Arabic do, so that both sides fall back to the same installed
-/// face. Such a test names Inter for the rest of its text. A test that
-/// declares `stem_darkening` draws text as zui draws it by default.
+/// The text options of `Test`: `system_fonts` keeps the machine's fonts on
+/// for a script Inter lacks, so both sides fall back to the same face, and
+/// `stem_darkening` draws text as zui does by default.
 fn textOptions(comptime Test: type) zui.text.System(Backend.Text).Options {
     var options = text_options;
     if (@hasDecl(Test, "system_fonts") and Test.system_fonts) options.stack.system_fonts = true;
@@ -113,9 +63,8 @@ fn textOptions(comptime Test: type) zui.text.System(Backend.Text).Options {
 }
 
 /// The root view of a test's window: the page's body, a column as large as
-/// the window whose children start at its top left and fit their content,
-/// and inside it the test's elements. Every page styles its body the same:
-/// `display: flex; flex-direction: column; align-items: flex-start`.
+/// the window, as every page styles its body: `display: flex;
+/// flex-direction: column; align-items: flex-start`.
 fn Page(comptime Test: type) type {
     return struct {
         pub const Props = struct {};
@@ -314,7 +263,8 @@ fn pictureName(comptime name: []const u8, comptime page_size: PageSize) []const 
 }
 
 /// The preferences the `<meta name="prefers" content="...">` of test
-/// `name`'s page asks for: `dark` for a dark color scheme.
+/// `name`'s page asks for: `dark` for a dark color scheme and `reduce` for
+/// less motion.
 fn pagePreferences(comptime name: []const u8) zui.css.query.Preferences {
     comptime {
         const page = @embedFile(name ++ "/test.html");
@@ -380,11 +330,9 @@ fn pageInput(comptime name: []const u8) []const Step {
     }
 }
 
-/// Does `steps` to `window`, and draws frames until it needs none, as an
-/// app draws one for each that a change asks for. The window's clock starts
-/// at zero, and each `wait` draws the frame of what came before it, moves
-/// the clock on and draws the frame of that time, as an app does when the
-/// platform takes a frame.
+/// Does `steps` to `window` and draws frames until it needs none. The clock
+/// starts at zero, and each `wait` draws a frame, moves the clock on, and
+/// draws the frame of that time.
 fn act(window: anytype, steps: []const Step) !void {
     if (steps.len == 0) return;
     var now: Io.Timestamp = .zero;

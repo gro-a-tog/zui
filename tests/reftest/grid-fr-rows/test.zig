@@ -1,7 +1,4 @@
 //! Flexible rows in a container of a fixed height, around an auto row.
-//!
-//! Written by `.audit/probes/layout-grid/webkit.zig`, from the case
-//! `fr-rows` that it also checks the grid module against WebKitGTK with.
 
 const zui = @import("zui");
 const grid = zui.grid;

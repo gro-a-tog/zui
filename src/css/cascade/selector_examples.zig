@@ -1,8 +1,7 @@
-//! The cascade of what lane css-selectors adds: the declarations straight
-//! inside `@scope`, layers past the old limit, `@import`, `@custom-media`
-//! and the importance of an element's own `cursor`, each checked by the
-//! style an element computes, with the section of the specification it
-//! follows.
+//! The cascade of the declarations straight inside `@scope`, many layers,
+//! `@import`, `@custom-media` and the importance of an element's own
+//! `cursor`, each checked by the style an element computes, with the
+//! section of the specification it follows.
 
 const std = @import("std");
 const testing = std.testing;

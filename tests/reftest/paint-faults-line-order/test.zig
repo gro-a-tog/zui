@@ -1,7 +1,6 @@
-//! Thick lines in colors other than the text's where they cross the
-//! glyphs: an underline raised into the descents with no skip of their
-//! ink and a thick overline lie under the glyphs, a line through lies over
-//! them, and all three at once keep that order.
+//! Thick decoration lines in colors other than the text's: an underline and
+//! an overline lie under the glyphs, a line through lies over them, and all
+//! three at once keep that order.
 
 const zui = @import("zui");
 

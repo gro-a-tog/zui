@@ -1,18 +1,8 @@
-//! Running one reference test: zui draws the test and its references in a
-//! window of the software renderer, 800 by 600 pixels as wptrunner's are,
-//! and compares the pictures as wptrunner's `RefTestImplementation` does
-//! (tools/wptrunner/wptrunner/executors/base.py): a depth-first walk over
-//! the pairs to compare, where a pair that holds goes on to the references
-//! of its right side, and the test passes when a pair holds whose right
-//! side has none. A `match` pair holds when the pictures are equal and a
-//! `mismatch` pair when they are not, equal as `fuzzy.isEqual` says under
-//! the difference the left page allows.
-//!
-//! `Renderer` keeps what one worker reuses across tests: the font files,
-//! the user agent sheet and the pictures it drew last, since many tests
-//! share a reference. Modelled on `tests/reftest/main.zig`, whose `run`
-//! draws one test in a window and compares it, and on std/Build/Cache.zig
-//! for the pictures it keeps by path.
+//! Runs one reference test: zui draws the test and its references at 800
+//! by 600, as wptrunner does, and walks the pairs to compare as wptrunner's
+//! `RefTestImplementation` does, under the difference the left page allows.
+//! `Renderer` keeps the fonts, the user agent sheet and the last pictures
+//! across the tests of one worker, since many tests share a reference.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -342,12 +332,10 @@ pub fn Renderer(comptime Backend: type) type {
     };
 }
 
-/// The canvas's color: the root element's background, or the body's when
-/// the root's is transparent, as css-backgrounds-3 §2.11.2 propagates it.
-/// Null when both are transparent, and when the element whose background
-/// it would be has no box, as §2.11 leaves the canvas transparent for one
-/// of `display: none`. An image or a gradient does not go to the canvas,
-/// which the report lists among the departures.
+/// The canvas's color: the root's background, or the body's when the
+/// root's is transparent (css-backgrounds-3 §2.11.2), and null when both
+/// are or that element has no box. Images and gradients do not reach the
+/// canvas, which the report lists among the departures.
 fn canvasOf(arena: Allocator, plan: *const declare.Plan, core: anytype) !?zui.geometry.Color {
     const document = &plan.page.document;
     const root_node = plan.tape_nodes[0];

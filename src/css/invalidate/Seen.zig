@@ -1,16 +1,7 @@
 //! What the pointer and the keyboard were doing when a window's sheet last
-//! followed them, kept by key, so that the next time it follows them it
-//! finds the elements whose user action states changed, however the views'
-//! tapes moved between.
-//!
-//! An element whose state changed is one in a chain of `match.Input` now
-//! and not before, or before and not now: the hovered elements, the active
-//! elements and the focused element with every element around it. Moving
-//! the pointer from one button to its neighbour changes the two buttons
-//! and nothing around them.
-//!
-//! Modelled on `Pointer`, which keeps the elements it is over by key in a
-//! list beside the one it builds, and compares the two.
+//! followed them, kept by key, so that the next time it finds the elements
+//! whose user action states changed however the tapes moved: the hovered and
+//! active elements, and the focused one with its ancestors.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

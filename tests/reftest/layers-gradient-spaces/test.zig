@@ -1,8 +1,6 @@
-//! Gradients from a sheet read at run time that mix their colors in a color
-//! space of css-color-4 §12: Oklch the shorter and the longer way round,
-//! Oklab, Lab, HSL with an increasing hue and linear sRGB, a radial and a
-//! conic gradient in Oklch, and a stop past sRGB's legacy syntax, which
-//! mixes the gradient in Oklab by default.
+//! Gradients from a sheet read at run time that mix their colors in the
+//! color spaces of css-color-4 §12, and a stop past sRGB's legacy syntax,
+//! which mixes the gradient in Oklab by default.
 
 const zui = @import("zui");
 

@@ -40,16 +40,11 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(&@import("build/tests.zig").run(b, type_tag_tests).step);
 
-    // The linter is a package of its own, in lint/, and runs as a child
-    // build. This build never compiles its build script, so a linter that
-    // lags Zig master fails `zig build lint` and nothing else. The child
-    // prints its errors in the minimal style of `lib/compiler/Maker.zig`,
-    // which leaves out the command that failed: zlinter's names every Zig
-    // file of the repository, about 30 KB on one line, and buried the
-    // findings above it, past the last 40 lines that capture.sh prints.
-    // zlinter prints its findings on stdout, which goes to stderr here, so
-    // that the build runner prints them once the step ends and runs the
-    // checks of build/checks.zig beside it, as `script` there says.
+    // The linter is a package of its own, in lint/, run as a child build,
+    // so a linter that lags Zig master fails `zig build lint` and nothing
+    // else. The child prints its errors in the minimal style, which leaves
+    // out zlinter's command line of every Zig file, and its findings go to
+    // stderr so that the build runner prints them when the step ends.
     const lint = b.addSystemCommand(&.{ "sh", "-c", "exec \"$0\" build lint --error-style minimal -- \"$@\" 1>&2", b.graph.zig_exe });
     lint.setCwd(b.path("lint"));
     lint.addPassthruArgs();
@@ -83,11 +78,9 @@ pub fn build(b: *std.Build) void {
     addPrograms(b, optimize);
 }
 
-/// Gives every program that a top-level step installs the choice of
-/// `-Dstrip`, found as `addPrograms` finds them, so that a new program needs
-/// no list. A program's root module decides for the whole of it
-/// (`std.Build.Step.Compile`), and with no choice each keeps what its
-/// optimize mode gives it: debug information in every mode but `small`.
+/// Applies `-Dstrip` to every program that a top-level step installs. With
+/// no choice, each keeps what its optimize mode gives: debug information in
+/// every mode but `small`.
 fn stripPrograms(b: *std.Build, strip: ?bool) void {
     const choice = strip orelse return;
     for (b.package.top_level_steps.values()) |top_level| {
@@ -98,31 +91,13 @@ fn stripPrograms(b: *std.Build, strip: ?bool) void {
     }
 }
 
-/// The step `programs`, which compiles every program that a top-level step
-/// installs, as land.sh does at each landing, and links none of them.
-/// `.audit/swarm/land.sh` runs it, since the tests, the linters and the
-/// reference pages each build only the programs they run: on 2026-12-02
-/// lane paint-gaps made a shadow's blur `f16`, and `vulkan-demo` stopped
-/// compiling while every check of a landing passed.
-///
-/// Each program gets a second compile step of its root module, whose binary
-/// no step asks for, so Zig analyses every function the program reaches and
-/// makes no machine code and no file (`-fno-emit-bin`, which
-/// `lib/compiler/Maker/Step/Compile.zig` passes for such a step). Linking
-/// every program took most of the 13 minutes the step took at the landing
-/// of hyphens on 2026-12-15, and zig's own linker makes each Debug program
-/// about 300 MB. The step no longer catches what only the code generator or
-/// the linker finds, such as a symbol that no library defines.
-///
-/// The step also fails on each compile step that the build makes in the
-/// safe mode, in a build asked for another mode, when LLVM would build it.
-/// LLVM spends most of its time on one core, and Zig's own code generator
-/// builds such a program in a fraction of the time with the same safety
-/// checks (`.audit/probes/test-time/README.md`). The two benchmark
-/// programs build in the fast mode, whose baselines count LLVM's code.
-///
-/// It reads the graph of every module, which std caches, so it runs after
-/// every module has its imports.
+/// The step `programs`: compiles every program that a top-level step
+/// installs, since each other step builds only the programs it runs. The
+/// copies emit no binary, so the step misses what only the linker finds.
+/// It also fails on a compile step that LLVM builds in the safe mode, which
+/// Zig's own code generator builds far faster with the same checks. It reads
+/// each module's graph, which std caches, so it runs after every module has
+/// its imports.
 fn addPrograms(b: *std.Build, optimize: std.lang.Optimize) void {
     const programs = b.step("programs", "Compile every program that a step installs, as land.sh does at each landing, without making a binary");
     const arena = b.graph.arena;

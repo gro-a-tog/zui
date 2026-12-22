@@ -1,50 +1,8 @@
-//! The keyboard as a window sees it: how a key press reaches an action or
-//! the focused element, the chord a press may be part of, the bodies that
-//! watch every keystroke, what the keyboard's layout types, and the pointer
-//! that hides while the user types.
-//!
-//! A key press goes through `input.resolve` with the window's keymap and
-//! the key contexts on the focus path, outermost first. A binding that
-//! takes the keystrokes runs its action: zui handles `focus_next`,
-//! `focus_prev` and `dismiss` itself, `activate` on a focused clickable
-//! element is a click, and any other action runs an event pass on the way
-//! to the focused element's view, or to the root when nothing is focused,
-//! where `Ui.wasAction` and `Ui.action` report it. A key that no binding
-//! takes runs an event pass for the focused element alone, and the text it
-//! types follows it there. A press that no key of this layout makes is
-//! tried again as the key the US layout has in its place, as
-//! input/Layout.zig says.
-//!
-//! A press that a longer binding could still take waits: it reaches no body
-//! and runs no app code, and a timer of the window's, one second unless the
-//! app sets another, wakes the loop once for it. The next press goes on
-//! with the chord. When the chord breaks off, or the timer fires, the
-//! longest start of it that a binding takes runs, and what is left goes on
-//! as typed, each key with the text it typed, as gpui replays pending
-//! input. A chord whose focus moved is dropped.
-//!
-//! A body that asks `Ui.interceptedKeystroke` sees each keystroke before
-//! the keymap does and may stop it with `Ui.stopKeystroke`, and one that
-//! asks `Ui.observedKeystroke` sees each one once the keymap is done with
-//! it, with the action it ran, as gpui's `intercept_keystrokes` and
-//! `observe_keystrokes` do. Each runs in an event pass of its own, and a
-//! body that stops asking stops being run.
-//!
-//! A body starts an action from code with `Ui.dispatchAction`, which waits
-//! here until the event pass under way ends and then runs as a binding's
-//! action runs, as gpui's `Window::dispatch_action` defers one.
-//!
-//! While a modal dialog shows, the keys stay inside it, as an HTML page's
-//! do around a modal dialog: the focus path ends at the dialog, so that the
-//! bindings of the contexts around it do not apply, a binding that applies
-//! everywhere applies only when it names one of zui's own actions that
-//! work inside the dialog, and no body that watches every keystroke sees
-//! one.
-//!
-//! The state is a struct of unmanaged lists with `deinit(gpa)`, as
-//! std/zig/Ast.zig keeps its lists and TextInput.zig keeps the window's
-//! text, and the functions that change it take the window, as those of
-//! Pointer.zig do.
+//! The keyboard as a window sees it: how a key press reaches an action or the
+//! focused element, chords, the bodies that watch every keystroke, and the
+//! pointer that hides while the user types. A press that a longer binding
+//! could still take waits until `timeout`. While a modal dialog shows, the
+//! keys stay inside it.
 
 const Keyboard = @This();
 
@@ -114,14 +72,11 @@ layout_keycaps: std.ArrayList(input.Layout.Keycap) = .empty,
 /// Typing into a text field hid the pointer, which shows again when it
 /// moves.
 is_pointer_hidden: bool = false,
-/// Whether the window shows where the focus is, as the heuristics of
-/// Selectors 4 for `:focus-visible` decide it from how the user last acted
-/// (§9.4): a keystroke turns it on, a press of the pointer that moves the
-/// focus turns it off, and a move that neither made, by a body or by the
-/// top layer, leaves it as it is. It is on before any input, as WebKit
-/// shows a focus that a page's script gives before any. src/focus.zig sets
-/// and clears it, as std/Progress.zig sets and clears `need_clear`, and
-/// src/css/match/Input.zig reads it.
+/// Whether the window shows where the focus is, by the heuristics of
+/// Selectors 4 §9.4 for `:focus-visible`: a keystroke turns it on, a press of
+/// the pointer that moves the focus turns it off, and any other move leaves
+/// it. It is on before any input, as WebKit shows a focus that a script gives
+/// before any.
 is_focus_shown: bool = true,
 /// The actions that bodies started with `Ui.dispatchAction` and that have
 /// not run, in the order they were started, each with its own copy of its
@@ -207,8 +162,8 @@ pub fn takePress(keyboard: *Keyboard) Press {
 pub fn keyDown(core: *Core, keystroke: input.Keystroke, is_repeat: bool) Allocator.Error!void {
     focus.setModifiers(core, keystroke.mods);
     const keyboard = &core.keyboard;
-    // Tested here and done out of line, as std/Io/Writer.zig's `writeByte`
-    // tests its buffer and drains it only when it is full.
+    // Tested here and done out of line, as `std.Io.Writer.writeByte` drains
+    // its buffer only when it is full.
     if (!keyboard.is_focus_shown and isInteraction(keystroke)) focus.showFocus(core);
     keyboard.press = .passed;
     if (keyboard.waiting_len != 0) {
@@ -221,8 +176,7 @@ pub fn keyDown(core: *Core, keystroke: input.Keystroke, is_repeat: bool) Allocat
             return;
         }
     }
-    // A modifier on its way to a keystroke is no keystroke to watch, as
-    // gpui reports it as a change of the modifiers.
+    // A modifier on its way to a keystroke is no keystroke to watch.
     const is_watched = keystroke.key != input.Key.unidentified;
     if (is_watched and try show(core, .{ .keystroke = keystroke, .stage = .before })) {
         keyboard.press = .took;
@@ -425,8 +379,7 @@ pub fn dispatch(core: *Core, action: input.Action, data: []const u8) Allocator.E
 
 /// Runs the actions that bodies started from code, in the order they were
 /// started, each as `runAction` runs a binding's, and those that their
-/// passes start after them. src/event_pass.zig calls this after a pass
-/// that started one.
+/// passes start after them.
 pub fn runDispatched(core: *Core) Allocator.Error!void {
     const keyboard = &core.keyboard;
     if (keyboard.is_dispatching) return;
@@ -482,8 +435,8 @@ fn lastPath(keyboard: *const Keyboard) input.predicate.Path {
 }
 
 /// Finds the focus path before a frame runs bodies, for the queries of the
-/// bodies, as gpui answers them from the frame it rendered last. A window
-/// with nothing focused, before and now, has nothing to find.
+/// bodies. A window with nothing focused, before and now, has nothing to
+/// find.
 pub fn notePath(core: *Core) Allocator.Error!void {
     if (core.focused == null and core.keyboard.path.items.len == 0) return;
     _ = try focusPath(core);
@@ -803,7 +756,6 @@ test "a chord runs its action at its last keystroke, and its wait runs no app co
     try testing.expectEqual(0, window.lastFrame().frames);
     try testing.expectEqual(runs, log.runs);
     try testing.expectEqual(null, log.key);
-    // The window wakes once, when the chord's time is up.
     try testing.expectEqual(harness.now.addDuration(default_timeout), window.window.nextDeadline().?);
 
     try window.key("ctrl+c");
@@ -847,7 +799,6 @@ test "a chord that breaks off sends on what no binding takes, and one that ends 
     try testing.expectEqualStrings("gx", log.text.slice());
     try testing.expectEqual(1, log.line);
 
-    // A binding's data reaches the body.
     try window.key("ctrl+g");
     try testing.expectEqual(12, log.line);
 }
@@ -895,7 +846,6 @@ test "a body sees each keystroke before the keymap and after it, and may stop on
     try testing.expectEqual(1, log.observed_len);
     try testing.expectEqual(input.Watched{ .keystroke = .{ .key = .char('c'), .mods = .{ .ctrl = true } }, .stage = .after, .action = comment }, log.observed[0]);
 
-    // A stopped keystroke reaches neither the keymap nor the box.
     try window.key("x");
     try testing.expectEqual(3, log.intercepted);
     try testing.expectEqual(1, log.observed_len);
@@ -907,13 +857,11 @@ test "a body sees each keystroke before the keymap and after it, and may stop on
     try testing.expectEqual(input.Watched{ .keystroke = .{ .key = .char('y') }, .stage = .after, .action = null }, log.observed[1]);
     try testing.expectEqualStrings("y", log.text.slice());
 
-    // A modifier's own press, on its way to a keystroke, is none to watch.
     const intercepted = log.intercepted;
     try window.act(&.{.{ .key = .{ .keystroke = .{ .key = input.Key.unidentified, .mods = .{ .ctrl = true } }, .pressed = true, .repeat = false } }});
     try testing.expectEqual(intercepted, log.intercepted);
     try testing.expectEqual(2, log.observed_len);
 
-    // A body that stops asking is no longer run for a keystroke.
     log.is_watching = false;
     try window.key("z");
     try testing.expectEqual(0, window.window.core.keyboard.watchers.items.len);
@@ -929,7 +877,6 @@ test "an action is available from the focus where a binding or a body takes it" 
     try window.focus(box_a);
     try testing.expect(!try isAvailable(core, duplicate, false));
     try testing.expect(!try isAvailable(core, rename, false));
-    // The root's body asks about the comment, so it is available anywhere.
     try testing.expect(try isAvailable(core, comment, false));
     try testing.expect(try isAvailable(core, input.actions.activate, false));
     try testing.expect(!try isAvailable(core, input.actions.dismiss, false));
@@ -948,13 +895,11 @@ test "a body that asks what the focus can do runs again when the focus moves, un
 
     try window.focus(box_a);
     try testing.expectEqual(false, log.is_duplicate_available);
-    // Ctrl+D is bound in the panel, which holds box b.
     try window.focus(box_b);
     try testing.expectEqual(true, log.is_duplicate_available);
     try window.focus(box_a);
     try testing.expectEqual(false, log.is_duplicate_available);
 
-    // A body whose last render did not ask runs no more for a move.
     log.asks_available = false;
     window.window.invalidate();
     try window.settle();
@@ -978,14 +923,11 @@ test "a shortcut shows the keys of the keyboard's layout, and a key the layout l
     try testing.expectEqual(runs + 1, log.runs);
     try testing.expectEqualStrings("German", window.window.core.keyboard.layout.name);
 
-    // The German layout types no [, so Ctrl+Ü, at its place, sends what
-    // Ctrl+[ is bound to.
     try window.focus(box_b);
     try window.key("ctrl+ü");
     try testing.expectEqual(1, log.renames);
     try testing.expectEqual(null, log.key);
 
-    // The same layout again changes nothing and runs no body.
     const after = log.runs;
     try window.act(&.{.{ .keyboard_layout = input.Layout.german_sample }});
     try testing.expectEqual(after, log.runs);

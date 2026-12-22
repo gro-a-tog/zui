@@ -1,6 +1,5 @@
 //! Fontconfig behind typed handles: the installed fonts, ranked for a
-//! request. Only this directory names the translated C, as
-//! std/dynamic_library.zig keeps `dlopen` behind `DlDynLib`.
+//! request.
 
 const std = @import("std");
 const c = @import("text_c");
@@ -138,12 +137,10 @@ pub const Config = struct {
         return .{ .handle = c.FcFontList(config.handle, pattern, objects) orelse return error.OutOfMemory };
     }
 
-    /// Whether Fontconfig's rules make `family` a strong alias of `name`:
-    /// one of the families a request of `name` prefers up to the last that
-    /// the rules bind strongly, such as a face whose metrics match those of
-    /// a family that is not installed. Modelled on `strongAliasesForFamily`
-    /// of WebKit's FontCacheFreeType.cpp, which accepts such a face for a
-    /// family by name.
+    /// Whether Fontconfig's rules make `family` a strong alias of `name`: one of
+    /// the families a request of `name` prefers, up to the last the rules bind
+    /// strongly, such as a face with the same metrics as a missing family. As
+    /// `strongAliasesForFamily` in WebKit's FontCacheFreeType.cpp.
     pub fn isStrongAlias(config: Config, name: [:0]const u8, family: []const u8) error{OutOfMemory}!bool {
         const pattern = c.FcPatternCreate() orelse return error.OutOfMemory;
         defer c.FcPatternDestroy(pattern);

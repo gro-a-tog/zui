@@ -1,15 +1,7 @@
-//! RenderDoc's in-app API, loaded from the system's `librenderdoc.so` as
-//! std/dynamic_library.zig loads a library, which captures a frame the
-//! program asks for into a file that RenderDoc's replay opens, with each
-//! draw, texture and buffer in it.
-//!
-//! zui loads it only when asked, with `ZUI_RENDERDOC`, so a program that
-//! is not asked opens no library and pays one look at the environment when
-//! its Vulkan context is made. RenderDoc's header is not needed to build
-//! zui: the table of version 1.6.0 of the API is declared here, in the
-//! order of `RENDERDOC_API_1_6_0` in `renderdoc_app.h`, and
-//! `zig build test-renderdoc` compares it with the installed header. Only
-//! this directory holds RenderDoc's C types and casts.
+//! RenderDoc's in-app API, loaded from `librenderdoc.so` when
+//! `ZUI_RENDERDOC` asks, to capture a frame into a file RenderDoc opens. The
+//! table of `RENDERDOC_API_1_6_0` is declared here so that zui builds without
+//! RenderDoc's header, and `zig build test-renderdoc` checks it.
 
 const RenderDoc = @This();
 
@@ -85,7 +77,7 @@ pub fn version(renderdoc: RenderDoc) std.SemanticVersion {
 }
 
 /// Where captures go: RenderDoc appends the frame's number and `.rdc` to
-/// `template`, such as `/tmp/notes` for `/tmp/notes_frame12.rdc`.
+/// `template`, such as `captures/notes` for `captures/notes_frame12.rdc`.
 pub fn setCaptureFileTemplate(renderdoc: RenderDoc, template: [:0]const u8) void {
     renderdoc.api.setCaptureFilePathTemplate(template.ptr);
 }

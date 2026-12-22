@@ -1,23 +1,8 @@
-//! The cascade's side of css-text-decor-3's `text-shadow`: what a sheet
-//! gives each element goes into the list of its tape that paint reads,
-//! `scene.text_shadow.Declared`.
-//!
-//! The property inherits. An element whose rules set it, `none` among
-//! the values, has an entry, and an element whose rules set none has
-//! none, so that paint finds the shadows of a text by walking up to the
-//! innermost element with an entry. A view takes those of the element its
-//! slot sits in, which `begin` hands it from the tape of the view around.
-//!
-//! A restyle of a whole view fills the list again from `begin` to `finish`,
-//! which says that the view paints again when what it gives changed. One
-//! of a single element changes its entry alone with `noteAlone`. The
-//! values point into the sheet, so `forgetAll` empties every list before
-//! the sheet goes.
-//!
-//! Modelled on `typographic.zig`, whose `begin` and `finish` bracket the
-//! restyle of a view, with lists that keep their capacity as
-//! `std.ArrayList.clearRetainingCapacity` lets them, so that a steady frame
-//! allocates nothing.
+//! The cascade's side of css-text-decor-3's `text-shadow`: what a sheet gives
+//! each element goes into its tape's `scene.text_shadow.Declared`, and only an
+//! element whose rules set the property has an entry, so paint finds a text's
+//! shadows at the innermost element with one. The values point into the
+//! sheet, so `forgetAll` empties every list before the sheet goes.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

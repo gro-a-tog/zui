@@ -1,15 +1,8 @@
-//! Where a declaration of a sheet read at run time stands, for a person
-//! who reads why an element looks as it does: the line of the sheet, the
-//! selector of its rule, and the declaration as written. And the
-//! declarations of the sheet that apply to one element, by property, each
-//! property's winner first, as the cascade ranks them.
-//!
-//! The cascade keeps no origin beside its declarations: the order each
-//! `Rules.Application` holds is its declaration's index in the sheet,
-//! whose tokens give its place, so keeping an origin costs nothing until
-//! an inspector asks for one. A line counts from 1, as `Diagnostics`
-//! counts it with `std.zig.findLineColumn`, and text is read through the
-//! sheet's indices, as std/zig/Ast.zig reads a node's source.
+//! Where a declaration of a sheet read at run time stands, for an inspector:
+//! the line of the sheet, the selector of its rule and the declaration as
+//! written, and the declarations that apply to one element by property, each
+//! property's winner first. The cascade keeps no origin: a declaration's
+//! index in the sheet gives its place, so an origin costs nothing until asked.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

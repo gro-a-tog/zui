@@ -1,7 +1,6 @@
-//! Three boxes that a click gives a list of transform functions that does
-//! not pair with their own, and a second click gives back their own while
-//! they move, held after the second click: each goes back by matrices from
-//! the matrix it shows, in the part of its time it had run.
+//! Boxes given a transform list that does not pair with their own and sent
+//! back while they move: each goes back by matrices from the matrix it
+//! shows, in the part of its time it had run.
 
 const zui = @import("zui");
 

@@ -1,7 +1,5 @@
 //! Bars that a click grows along `linear()` easings, held 600 milliseconds
-//! in: one slow then fast, one fast then slow, one that jumps at the middle
-//! and one that overshoots, a color along the first, and a keyframe
-//! animation along it, paused 600 milliseconds in.
+//! in, and a color and a paused keyframe animation along the first.
 
 const zui = @import("zui");
 
@@ -14,8 +12,7 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     };
 }
 
-/// Whether a click turned the page on, as the page's `onclick` toggles its
-/// class.
+/// Whether a click turned the page on, as its `onclick` toggles its class.
 var is_on = false;
 
 pub fn declare(ui: *zui.Ui) void {

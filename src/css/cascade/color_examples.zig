@@ -1,10 +1,8 @@
-//! The examples of css-color-4 on computed colors as computed-style tests,
-//! each at run time through a window styled by a sheet, and in the
-//! compiler where a class of a sheet compiled at build time takes it. zui
-//! keeps a computed color as 8-bit sRGB, so a color the specification
-//! computes in another space is compared converted, within one step of
-//! each channel. The example numbers are those of
-//! `.audit/probes/css-cascade-check/README.md`.
+//! The examples of css-color-4 on computed colors, numbered by their place
+//! among the `example` blocks of `Overview.bs` in `w3c/csswg-drafts` at
+//! commit `000c02cea947cebdde12450a7532e349636e75ae`, as computed-style
+//! tests. zui keeps a computed color as 8-bit sRGB, so a color computed in
+//! another space is compared converted, within one step of each channel.
 
 const std = @import("std");
 const testing = std.testing;

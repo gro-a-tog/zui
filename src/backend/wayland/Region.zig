@@ -1,14 +1,8 @@
 //! A window's rectangle with its corners rounded, as the rectangles whose
 //! union a `wl_region` holds. A region takes no curve, so each corner is a
-//! staircase: a band one logical pixel tall for each row of the corner,
-//! as wide as the curve is at the middle of that row, with the rows of the
-//! same width joined into one rectangle, and one rectangle between the
-//! corners. That is as near to the curve as a protocol that takes a region
-//! comes.
-//!
-//! An iterator that `next` moves on and that ends with null, as
-//! `std.mem.WindowIterator` (std/mem.zig) is, so that building a region
-//! takes no memory of zui's.
+//! staircase of bands one logical pixel tall, each as wide as the curve at
+//! the middle of its row, with rows of one width joined. An iterator, so
+//! that building a region takes no memory of zui's.
 
 const Region = @This();
 
@@ -137,13 +131,10 @@ test "rounded corners leave out what lies outside the curve, and as many pixels 
     try testing.expectApproxEqAbs((4 - std.math.pi) * 14 * 14, left_out, 12);
 
     var rects = region;
-    // The top row is the narrowest, cut where the curve meets its middle.
     const top = rects.next().?;
     try testing.expectEqual(0, top.y);
     try testing.expectEqual(region.insetAt(0), top.x);
     try testing.expect(top.x > 0 and top.x < 14);
-    // Rows of one width are one rectangle, so there are fewer of them than
-    // rows of the corners.
     var count: u32 = 1;
     while (rects.next()) |_| count += 1;
     try testing.expect(count < 2 * 14 + 1);

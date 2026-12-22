@@ -1,8 +1,6 @@
-//! Time as the motion math takes it. A caller passes `std.Io.Timestamp` and
-//! `std.Io.Duration` values, and the formulas work in seconds.
-//!
-//! `std.Io.Duration` converts to and from whole units only, so the
-//! conversions with a fraction are here, named as its own are.
+//! Time as the motion math takes it: a caller passes `std.Io.Timestamp`
+//! and `std.Io.Duration` values, and the formulas work in seconds. The
+//! conversions with a fraction, which `Duration` lacks, are here.
 
 const std = @import("std");
 const Duration = std.Io.Duration;

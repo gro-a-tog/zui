@@ -1,9 +1,6 @@
-//! Custom properties that the program gives its elements at run time with
+//! Custom properties that the program gives its elements with
 //! `Ui.setCustom` and `Ui.printCustom`, as an inline style attribute gives
-//! them: one that wins over the sheet's normal declaration and is
-//! inherited, one that loses to the sheet's important declaration, a width
-//! printed at run time, and a value that reads the sheet's custom property
-//! with `var()`.
+//! them.
 
 const zui = @import("zui");
 

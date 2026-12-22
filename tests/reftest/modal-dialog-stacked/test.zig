@@ -1,7 +1,5 @@
 //! A modal dialog declared inside another stands over it with a backdrop
-//! of its own, which dims the outer dialog and the page twice. The sheet
-//! sizes and centres the outer one, and places the inner one by its
-//! insets, where it fits its content.
+//! of its own, which dims the outer dialog and the page twice.
 
 const zui = @import("zui");
 

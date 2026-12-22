@@ -1,19 +1,8 @@
 //! CSS's shared 3D space: the vectors and 4x4 matrices of 3D transforms, the
-//! map between a plane and the screen, and the order in which the planes of
-//! a 3D rendering context are drawn, back to front, split where they cross.
-//! `docs/research/css-3d.md` has the design and its measurements.
-//!
-//! std has no vector math of this kind. `Vec3`, `Vec4` and `Mat4` are the
-//! owner's `geom` package, `src/vec3.zig`, `src/vec4.zig` and `src/mat4.zig`
-//! at commit `51d6102`, cut to what zui calls, by way of the probe's copy in
-//! `.audit/probes/css-3d/geom.zig`. geom takes `mulAdd` from its `tween`
-//! package, and this copy uses `@mulAdd` in its place. They are value types
-//! whose methods return new values, as `std.math.Complex` is.
-//!
-//! A `Mat4` applies to a column vector and its fourth column translates, as
-//! the matrices of css-transforms-2 do, so `a.times(b)` applies `b` first.
-//! The constructors after `times` are CSS's transform functions, from
-//! "Mathematical Description of Transform Functions" in css-transforms-2.
+//! map between a plane and the screen, and the back-to-front order of a 3D
+//! rendering context's planes, split where they cross. A `Mat4` applies to a
+//! column vector, as css-transforms-2's do, so `a.times(b)` applies `b` first.
+//! `Vec3`, `Vec4` and `Mat4` come from the `geom` package at `51d6102`.
 
 const std = @import("std");
 const geometry = @import("geometry.zig");
@@ -125,20 +114,13 @@ pub const Mat4 = extern struct {
         return flat;
     }
 
-    /// Whether a plane that this accumulated 3D transformation matrix
-    /// places shows its back to the viewer. css-transforms-2 (`Overview.bs`,
-    /// lines 943 to 946) reads the component in row 3, column 3 of the
-    /// matrix, which is right only for a viewer infinitely far away: under
-    /// a perspective, a plane less than a quarter turn from facing the
-    /// viewer can face away from where the viewer stands. The plane's
-    /// normal, (0, 0, 1, 0) as the plane z = 0 holds it, goes through the
-    /// inverse transpose of the matrix, perspective and all, and its z is
-    /// the component in row 3, column 3 of the inverse: the cofactor there
-    /// over the determinant. The back shows when the two have opposite
-    /// signs, as Chromium tests it. A matrix with no inverse lays the plane
-    /// edge on, and shows no back. A translation or a positive scale
-    /// applied after the matrix keeps the answer, so a matrix to device
-    /// pixels gives the same one.
+    /// Whether a plane that this accumulated 3D matrix places shows its back to
+    /// the viewer. css-transforms-2 reads row 3, column 3 of the matrix, which is
+    /// right only for a viewer infinitely far away. This takes the plane's normal
+    /// through the inverse transpose, perspective and all, and compares the signs
+    /// of the cofactor there and the determinant, as Chromium does. A matrix with
+    /// no inverse shows no back. A translation or a positive scale applied after
+    /// the matrix keeps the answer.
     pub fn showsBack(self: Mat4) bool {
         const det = self.determinant();
         if (det == 0) return false;
@@ -292,7 +274,6 @@ pub const HalfPlane = extern struct {
 /// plane. A point `(x, y)` of the plane lands at `h * (x, y, 1)`, divided
 /// by its third coordinate. It is the rows of a 4x4 matrix for x, y and w,
 /// and its columns for x, y and the translation, since the plane has z = 0.
-/// From the probe's `raster.zig`.
 pub const Homography = struct {
     h: [3][3]f32,
 
@@ -379,15 +360,11 @@ test "a plane shows its back past a quarter turn, whatever the perspective it is
 }
 
 test "a plane that faces away from where a perspective puts the viewer shows its back, though it turns less than a quarter" {
-    // The viewer stands 100 in front of the origin. A plane at x = 500
-    // turned half a radian about y faces toward x and away from the
-    // viewer, who sees its back. Turned the other way, or at x = -500, it
-    // faces the viewer.
+    // The viewer stands 100 in front of the origin.
     const seen = Mat4.perspective(100);
     try std.testing.expect(seen.times(Mat4.rotationY(0.5).about(.{ .x = 500, .y = 0, .z = 0 })).showsBack());
     try std.testing.expect(!seen.times(Mat4.rotationY(-0.5).about(.{ .x = 500, .y = 0, .z = 0 })).showsBack());
     try std.testing.expect(!seen.times(Mat4.rotationY(0.5).about(.{ .x = -500, .y = 0, .z = 0 })).showsBack());
-    // A plane seen edge on, which no matrix can take back, shows no back.
     try std.testing.expect(!Mat4.scaling(.{ .x = 0, .y = 1, .z = 1 }).showsBack());
 }
 

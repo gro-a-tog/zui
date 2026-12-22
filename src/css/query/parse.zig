@@ -1,30 +1,8 @@
-//! Parses the preludes of `@media`, `@container` and `@supports` into the
-//! nodes of `Node.zig`:
-//!
-//! - `media`: a `<media-query-list>` of mediaqueries-5 §mq-syntax, with the
-//!   range syntax of §mq-range-context and the `min-` and `max-` prefixes
-//!   of §mq-min-max. A query that does not parse is `not all`, and the
-//!   others of its list stand (§error-handling).
-//! - `container`: the `<container-condition>#` of css-conditional-5
-//!   §container-rule, each a name, a query, or both: of size features,
-//!   `style()` queries of custom properties (§style-container), and
-//!   `scroll-state()` queries (§scroll-state-container).
-//! - `supports`: a `<supports-condition>` of css-conditional-3
-//!   §at-supports, with `selector()` of css-conditional-4 and `font-tech()`
-//!   and `font-format()` of css-conditional-5. A `decider` says whether zui
-//!   supports each declaration and selector, once, as the sheet is read.
-//!
-//! What is inside parentheses and reads as none of a condition, a feature
-//! or a declaration is a `<general-enclosed>`, whose truth is unknown in a
-//! media or container query and false in `@supports`.
-//!
-//! Modelled on std/zig/Parse.zig, a recursive descent over a list of tokens
-//! that appends nodes to a list. It departs from it in one place: a
-//! parenthesis is first read as a condition or a feature, and read again as
-//! a `<general-enclosed>` when that fails, which the grammar asks for. The
-//! nodes go to a `selector.Buffer`, which counts what it cannot hold, so
-//! that a parse into no room says how much a second one needs, as
-//! `parser.zig` writes a sheet.
+//! Parses the preludes of `@media` (mediaqueries-5 §mq-syntax), `@container`
+//! (css-conditional-5 §container-rule) and `@supports` (css-conditional-3
+//! §at-supports) into the nodes of `Node.zig`. A media query that does not
+//! parse is `not all`, and a `<general-enclosed>` is unknown in a query and
+//! false in `@supports`.
 
 const std = @import("std");
 const Node = @import("Node.zig");

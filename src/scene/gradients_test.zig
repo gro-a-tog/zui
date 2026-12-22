@@ -1,14 +1,8 @@
-//! Tests of what a box's background draws where a transform turns it and
-//! where its border's rounded corners clip it, from a window on the
-//! software renderer: a radial gradient follows the turn, each layer and
-//! the color keep inside the curve of the box `background-clip` names, as
-//! css-backgrounds-3 §corner-clipping says, and a plain gradient spans the
-//! padding box and starts again under the border, as §background-origin
-//! and §background-repeat place an image.
-//!
-//! Modelled on `../software/paint_test.zig`, which declares one element and
-//! reads the pixels the renderer drew, and on `shadows_test.zig` for the
-//! warm frame.
+//! Tests of a box's background where a transform turns it and its border's
+//! rounded corners clip it, read from the software renderer: a radial gradient
+//! follows the turn, each layer and the color keep inside the curve
+//! (css-backgrounds-3 §corner-clipping), and a gradient placed in the padding
+//! box repeats under the border.
 
 const std = @import("std");
 const testing = std.testing;
@@ -98,7 +92,6 @@ test "a radial gradient in a turned box is brightest at the box's center and fad
         try testing.expect(color.r > 0x7a and color.r < 0xa2);
     }
     try testing.expect(@max(across.r, along.r) - @min(across.r, along.r) < 12);
-    // Past the near side, nothing of the gradient is left.
     try drawn.expect(@intFromFloat(@round(100 - 29 * @sin(turn))), @intFromFloat(@round(60 + 29 * @cos(turn))), slate, 16);
 }
 
@@ -121,7 +114,6 @@ test "a layer under a border that shows through stays inside the border box's ro
     for ([_][2]usize{ .{ 2, 2 }, .{ 77, 2 }, .{ 77, 77 }, .{ 2, 77 } }) |corner| {
         try drawn.expect(corner[0], corner[1], white, 3);
     }
-    // The middle of a side shows the layer under the border.
     // The layer under the border, 40% of 0f172a and 60% of red.
     const under: Color = .rgb(0x9f0911);
     try drawn.expect(40, 4, under, 3);
@@ -147,8 +139,6 @@ test "an element's color takes the box that its bottom layer's background-clip n
     const border_over_page: Color = .rgb(0x9fa2aa);
     try drawn.expect(40, 5, border_over_page, 3);
     try drawn.expect(5, 40, border_over_page, 3);
-    // The bottom of the padding box shows the color, which the veil has
-    // faded to nothing over.
     try drawn.expect(40, 66, .rgb(0x7c3aed), 4);
 }
 

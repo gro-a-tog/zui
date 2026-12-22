@@ -1,9 +1,6 @@
-//! A box that clips holds what is in flow inside it, a relative element
-//! included, but not an absolute element whose containing block is outside
-//! it (css-overflow-3 section 3): the first box is not positioned, so the
-//! window places its absolute child, which shows whole. The second box is
-//! positioned and clips its absolute children, the one at level 5 too,
-//! which paints over everything after it and is still cut by the box.
+//! A box that clips holds what is in flow inside it, but not an absolute
+//! element whose containing block is outside it (css-overflow-3 section 3),
+//! whatever its `z-index`.
 
 const zui = @import("zui");
 const style = zui.style;

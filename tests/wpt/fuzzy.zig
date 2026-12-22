@@ -1,20 +1,8 @@
-//! How web-platform-tests compares the picture of a test with the picture
-//! of its reference: pixel by pixel on red, green and blue, counting the
-//! pixels that differ and the largest difference in one channel, and how a
-//! page's `<meta name="fuzzy">` lets the two differ by a range of each.
-//!
-//! The rules are those of wptrunner, which the results of web-platform-tests
-//! come from: `get_differences` and `check_pass` of
-//! `tools/wptrunner/wptrunner/executors/base.py`, and the parsing of the
-//! meta element in `tools/manifest/sourcefile.py`. Two pictures with no
-//! fuzziness match only when no pixel differs. With fuzziness they match
-//! when no pixel differs and the range of pixels starts at zero, or no
-//! channel differs and the range of differences starts at zero, or both
-//! counts lie in their ranges, ends included.
-//!
-//! Modelled on `compare.zig` of the reference harness, which takes the same
-//! `Picture`, and on std/SemanticVersion.zig for a value that parses from
-//! text and formats itself with `{f}`.
+//! How web-platform-tests compares a test's picture with its reference's,
+//! as `get_differences` and `check_pass` of wptrunner's `executors/base.py`
+//! do, and how a `<meta name="fuzzy">` lets them differ by a range of pixels
+//! and of the largest channel difference, ends included. Without one,
+//! pictures match only when no pixel differs.
 
 const std = @import("std");
 const Picture = @import("compare").Picture;

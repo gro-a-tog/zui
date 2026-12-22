@@ -1,8 +1,6 @@
-//! `inherit` and `unset` of `color` and `font-size` in a sheet read at run
-//! time take the parent's values, `initial` takes the values CSS starts
-//! them at, black and sixteen pixels, and an important `inherit` wins over
-//! the color an element sets itself with `styleText`, which stands for the
-//! page's inline style.
+//! `inherit`, `unset` and `initial` of `color` and `font-size` in a sheet
+//! read at run time, and an important `inherit` over a color set with
+//! `styleText`, the page's inline style.
 
 const zui = @import("zui");
 

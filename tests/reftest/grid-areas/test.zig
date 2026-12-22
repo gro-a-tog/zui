@@ -1,7 +1,4 @@
 //! A page of four named areas.
-//!
-//! Written by `.audit/probes/layout-grid/webkit.zig`, from the case
-//! `areas` that it also checks the grid module against WebKitGTK with.
 
 const zui = @import("zui");
 const grid = zui.grid;

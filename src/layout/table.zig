@@ -1,44 +1,8 @@
-//! CSS tables for one table: the grid its rows and cells make, the widths of
-//! its columns, the heights of its rows, where each cell sits in them, and
-//! the borders of the collapsing model. Each part names the section of CSS
-//! 2.2 chapter 17 or of css-tables-3 it follows.
-//!
-//! A `Table` is built from the boxes of a table in the order they come, by
-//! `gather` from a tape or by the calls it makes, and then sized one axis at
-//! a time in the order of zui's layout passes:
-//!
-//!   1. `addColumn`, `startGroup`, `startRow` and `addCell` build the grid:
-//!      a cell takes the first slot of its row that no cell above covers
-//!      with its rows (CSS 2.2 §17.5, the HTML table model).
-//!   2. `collapse` chooses the border of each edge of the grid in the
-//!      collapsing model (§17.6.2.1) and gives each cell and the table the
-//!      half of each border that lies inside it (§17.6.2).
-//!   3. `measure` finds each column's least and largest width from the
-//!      cells' content widths, which the caller fills in, and the table's
-//!      (§17.5.2.2, css-tables-3 §computing-column-measures), and
-//!      `sizeColumns` shares a width among the columns, by automatic or by
-//!      fixed layout (§17.5.2.1).
-//!   4. `sizeRows` finds each row's height from the cells' content heights,
-//!      which the caller fills in, and the rows' baselines (§17.5.3), and
-//!      `stretchRows` gives a taller table's room to its rows.
-//!
-//! CSS 2.2 leaves how automatic layout shares a width among the columns to
-//! the user agent (§17.5.2.2), and WebKitGTK is the answer key of zui's
-//! reference tests, so `measure`, `sizeColumns` and `sizeRows` follow
-//! WebKit's `AutoTableLayout`, `FixedTableLayout` and
-//! `RenderTableSection`: a cell that spans columns gives its width to them
-//! by their largest widths, a width over the columns' largest goes to them
-//! in proportion to those, and a cell that spans rows adds what its rows
-//! lack to its last row. Chromium follows the guesses of css-tables-3
-//! instead, which give other widths to a table narrower than its columns'
-//! largest widths.
-//!
-//! Lengths are in logical pixels, and each cell's width and height are
-//! those of its border box. A `Table` keeps its lists as the unmanaged
-//! lists of std/array_list.zig do, with the allocator on each call that
-//! grows them, so that laying the same table out again allocates nothing.
-//! `Scratch` keeps a table for each one a tape has, and the allocator, as
-//! `LayoutScratch` in src/Tape.zig does. std has no layout code.
+//! One CSS table by CSS 2.2 chapter 17: its grid, column widths, row heights,
+//! cell places and collapsed borders. Automatic layout, which §17.5.2.2
+//! leaves to the user agent, follows WebKit's `AutoTableLayout`,
+//! `FixedTableLayout` and `RenderTableSection`. Lengths are in logical
+//! pixels, and a cell's size is its border box's.
 
 const std = @import("std");
 const assert = std.lang.assert;
@@ -1662,13 +1626,11 @@ pub const Scratch = struct {
 
     /// Makes element `n`, which is `part` of `table`, paint its background
     /// under each cell it holds and no border, as WebKit's
-    /// `RenderTableCell::paintBackgroundsBehindCell` paints the background
-    /// of a cell's column group, column, row group and row over the cell's
-    /// border box. So it shows neither in the spacing between cells nor
-    /// where no cell is (CSS 2.2 §17.5.1, the table layers). A cell takes
-    /// the column and the row it starts in, and an empty cell that hides
-    /// in the separated model takes none. An element with a decor keeps
-    /// it over its whole rectangle, and loses only its border.
+    /// `RenderTableCell::paintBackgroundsBehindCell` does, so it shows neither
+    /// in the spacing nor where no cell is (CSS 2.2 §17.5.1). A cell takes the
+    /// column and the row it starts in, and an empty cell that hides in the
+    /// separated model takes none. An element with a decor keeps it over its
+    /// whole rectangle and loses only its border.
     fn underCells(scratch: *Scratch, tape: *const Tape, table: *const Table, n: u32, part: Part) Allocator.Error!void {
         if (n == none) return;
         const gpa = scratch.gpa;
@@ -1708,15 +1670,12 @@ pub const Scratch = struct {
         });
     }
 
-    /// The substitutes of a collapsing table and its cells, and its
-    /// collapsed borders. A cell paints its background over its border
-    /// box, under the halves of its collapsed borders, as WebKit's
-    /// `RenderTableCell::paintBoxDecorations` does, so that the gaps of a
-    /// dashed border show it. A border of an edge covers the joints at its
-    /// ends as far as the borders across them reach, draws in the style
-    /// that won its edge, and paints in the order of what it won its edge
-    /// with, so that at a joint the one that ranks first lies over the
-    /// others, as WebKit paints them.
+    /// The substitutes of a collapsing table and its cells, and its collapsed
+    /// borders. A cell paints its background over its border box, under the
+    /// halves of its borders, as WebKit's `RenderTableCell::paintBoxDecorations`
+    /// does. Each edge's border covers the joints at its ends as far as the
+    /// borders across them reach, and at a joint the one that ranks first
+    /// paints last.
     fn collapsedSubstitutes(scratch: *Scratch, table: *const Table, rects: []const geometry.Rect) Allocator.Error!void {
         const gpa = scratch.gpa;
         const scale = table.options.scale;

@@ -1,10 +1,7 @@
-//! Values that read registered custom properties a motion moves, built
-//! from `Holes`: that each is the value a sheet that writes it out reads,
-//! and that a frame that moves one allocates nothing, keeps no class and
-//! restyles no view.
-//!
-//! Modelled on `custom_examples.zig`, with the counts of
-//! std/testing/FailingAllocator.zig for the frame that allocates nothing.
+//! Values that read registered custom properties a motion moves, built from
+//! `Holes`: that each is the value a sheet that writes it out reads, and that
+//! a frame that moves one allocates nothing, keeps no class and restyles no
+//! view.
 
 const std = @import("std");
 const testing = std.testing;

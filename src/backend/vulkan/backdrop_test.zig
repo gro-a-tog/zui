@@ -1,22 +1,7 @@
-//! A window behind glass, drawn frame by frame from its damage as a
-//! window's renderer draws it, and each frame compared byte for byte with
-//! the same scene drawn whole by a renderer of its own. The glass is an
-//! element that blurs what is behind it with the chat client's shell's
-//! `backdrop-filter: blur(23px) saturate(125%)`, over stripes and a swatch
-//! whose color changes, and its rows change under the pointer.
-//!
-//! The renderer keeps the filtered picture of what is behind the glass. A
-//! frame that changes only what is inside the glass draws only the rows
-//! it changed and runs no filter, and one that changes what is behind it
-//! filters only around the change. Each of these is a test of its own, so
-//! that a failure names what broke. The same walk over glass that only a
-//! clip path makes a group shows that a change inside such a group draws
-//! only where it changed, and that a new clip, which changes no record,
-//! draws the whole group again.
-//!
-//! Modelled on `effects_test.zig`, which draws a window's scene with two
-//! renderers and compares the pictures, and on the tables of cases of
-//! std/sort.zig, which put one list through every implementation.
+//! A window behind glass drawn frame by frame from its damage and compared
+//! byte for byte with the scene drawn whole. A change inside the glass runs
+//! no filter, a change behind it filters only around the change, and a new
+//! clip path of a group draws the whole group again.
 
 const std = @import("std");
 const testing = std.testing;

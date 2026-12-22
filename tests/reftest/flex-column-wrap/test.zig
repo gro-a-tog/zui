@@ -1,7 +1,5 @@
-//! A column that wraps, which finds its lines going down and then places
-//! them across: gaps along and between lines, and children of no width of
-//! their own that stretch to the widest of their line, with a child inside
-//! one that stretches to it in turn.
+//! A column that wraps: gaps along and between lines, and children of no
+//! width of their own that stretch to the widest of their line.
 
 const zui = @import("zui");
 

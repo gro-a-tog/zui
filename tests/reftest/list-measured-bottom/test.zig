@@ -1,6 +1,5 @@
-//! Rows that do not fill a list aligned to its bottom stand at its bottom, as
-//! `justify-content: flex-end` stands them, above its padding. The list
-//! first guesses each row at 5, and puts the room above them right once
+//! Rows that do not fill a list aligned to its bottom stand at its bottom.
+//! The list guesses each row at 5 and corrects the room above them once
 //! paint has measured them, within the same frame.
 
 const zui = @import("zui");

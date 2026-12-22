@@ -1,8 +1,6 @@
-//! A different style on each side of one border. Where two sides of
-//! different styles meet, WebKit clips each to its half of the corner with
-//! an antialiased edge and draws them one after the other, so the
-//! background shows through a seam along the diagonal; zui gives each pixel
-//! of the corner to one side.
+//! A different style on each side of one border. Where two styles meet,
+//! WebKit clips each to its half of the corner with an antialiased seam;
+//! zui gives each pixel of the corner to one side.
 
 const zui = @import("zui");
 

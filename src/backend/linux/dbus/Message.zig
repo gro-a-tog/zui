@@ -1,14 +1,7 @@
-//! One message as it arrived: its header fields read out, and its body still
-//! marshalled. The D-Bus Specification 0.43, "Message Format": the header
-//! is `yyyyuua(yv)`, padded to 8, and the body follows in the byte order
-//! the first byte names. "Header Fields" says which field each kind of
-//! message needs and of what type, and "Message Types" says what each kind
-//! is for.
-//!
-//! A parsed message points into the bytes it was parsed from, as `Entry`
-//! of a `std.Io.Dir.Reader` (std/Io/Dir.zig) points into the reader's
-//! buffer, and stays valid while they do. `writeHeader` and `finish` make
-//! the bytes of a message to send.
+//! One message as it arrived: its header fields read out and its body still
+//! marshalled, per the D-Bus Specification 0.43, "Message Format". A parsed
+//! message points into the bytes it was parsed from and stays valid while
+//! they do. `writeHeader` and `finish` make the bytes of a message to send.
 
 const Message = @This();
 
@@ -357,11 +350,9 @@ test "the header is padded to 8 and the body starts there" {
 test "a message missing a required field is refused" {
     var encoder: Encoder = .init(testing.allocator);
     defer encoder.deinit();
-    // A signal must name its interface.
     try writeHeader(&encoder, .{ .kind = .signal, .serial = 1, .path = "/a", .member = "Changed" });
     try testing.expectError(error.InvalidMessage, parse(finish(&encoder)));
 
-    // An error must name the call it answers.
     encoder.reset();
     try writeHeader(&encoder, .{ .kind = .@"error", .serial = 1, .error_name = "org.example.Error.Failed" });
     try testing.expectError(error.InvalidMessage, parse(finish(&encoder)));

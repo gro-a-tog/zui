@@ -1,7 +1,5 @@
 //! A length and a percentage in one `calc()` from a sheet read at run
-//! time, which layout resolves against the box it finds: widths in a
-//! column, one in `em` of the element's font size, a sum divided, widths
-//! along a row and heights across it, and a width in a block.
+//! time, which layout resolves against the box it finds.
 
 const zui = @import("zui");
 

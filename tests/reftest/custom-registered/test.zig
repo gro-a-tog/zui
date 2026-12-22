@@ -1,8 +1,5 @@
-//! Four tiles whose registered custom properties, a `<length>` and a
-//! `<color>`, a click on the page moves by their computed values in a
-//! second, held 100, 350, 600 and 850 milliseconds in: the widths and the
-//! colors that the sheet reads from them with `var()`, three of them
-//! started part of the way in by a negative delay.
+//! Registered custom properties that a transition moves by their computed
+//! values, held at four times, some started part way by a negative delay.
 
 const zui = @import("zui");
 
@@ -15,8 +12,7 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     };
 }
 
-/// Whether a click turned the page on, as the page's `onclick` toggles its
-/// class.
+/// Whether a click turned the page on, as its `onclick` toggles its class.
 var is_on = false;
 
 pub fn declare(ui: *zui.Ui) void {

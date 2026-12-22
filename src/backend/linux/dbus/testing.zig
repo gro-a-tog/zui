@@ -1,8 +1,5 @@
-//! What a test needs to run the client against a real message bus: a
-//! `dbus-daemon` of its own, which listens in a directory or a name that
-//! no other bus uses and which offers no service to start, so a test
-//! reaches no bus of the desktop it runs on. A namespace for tests, as
-//! std/testing.zig is.
+//! Runs the client against a `dbus-daemon` of the test's own, which offers no
+//! service to start, so a test reaches no bus of the desktop it runs on.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -22,16 +19,13 @@ pub const Bus = struct {
     /// or on a name in Linux's abstract namespace.
     pub const Listen = enum { path, abstract };
 
-    /// The longest path of a socket that `dbus-daemon` listens on. Version
-    /// 1.16.2 refuses one of 100 bytes as "Socket name too long", though
-    /// `sockaddr.un` holds 108.
+    /// `dbus-daemon` 1.16.2 refuses a socket path of 100 bytes as too long,
+    /// though `sockaddr_un` holds 108.
     const max_socket_path = 99;
 
-    /// Starts a bus and waits until it prints its address. Skips the test
-    /// on a machine without `dbus-daemon`, and a test of a bus on a path in
-    /// a checkout so deep that the path of the socket is too long for it,
-    /// as std/tar.zig skips a test of symbolic links where they cannot be
-    /// made.
+    /// Starts a bus and waits until it prints its address. Skips the test on a
+    /// machine without `dbus-daemon`, or where the socket's path would be too
+    /// long.
     pub fn start(io: Io, listen: Listen) !Bus {
         var dir = std.testing.tmpDir(.{});
         errdefer dir.cleanup();
@@ -96,9 +90,7 @@ pub const Bus = struct {
 };
 
 /// Two connections joined by a socket pair, with no bus and no
-/// authentication between them, as the D-Bus Specification allows between
-/// two peers, and which pass file descriptors. A test writes messages with
-/// one and reads them with the other.
+/// authentication between them, which pass file descriptors.
 pub const Pair = struct {
     connections: [2]Connection,
 

@@ -1,9 +1,6 @@
-//! Inline boxes with padding and a border at the start and the end of the
-//! lines of paragraphs that read right to left. The bidi algorithm turns
-//! each line, and each box keeps its start edge, on its right, and its end
-//! edge, on its left, inside the line's content box, as WebKit draws them:
-//! a box of Hebrew that opens a line, one that closes it, and one that
-//! closes it and holds a Latin word, which reads at a higher level.
+//! Inline boxes with padding and a border at the ends of lines that read
+//! right to left: each box keeps its start edge on its right and its end
+//! edge on its left, inside the line's content box, as WebKit draws them.
 
 const zui = @import("zui");
 

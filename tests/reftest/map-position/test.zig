@@ -1,7 +1,5 @@
-//! Positioning set by a sheet alone: a relative box moved by its insets,
-//! absolute boxes placed by theirs inside a relative containing block, the
-//! logical shorthands and a percentage among them, and `z-index` stacking
-//! them over the boxes in flow and over each other.
+//! Positioning set by a sheet alone: relative and absolute boxes, the
+//! logical shorthands, a percentage, and `z-index`.
 
 const zui = @import("zui");
 

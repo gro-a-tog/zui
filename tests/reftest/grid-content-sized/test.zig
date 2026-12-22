@@ -1,7 +1,4 @@
 //! Columns of min-content, max-content and fit-content sizes.
-//!
-//! Written by `.audit/probes/layout-grid/webkit.zig`, from the case
-//! `content-sized` that it also checks the grid module against WebKitGTK with.
 
 const zui = @import("zui");
 const grid = zui.grid;

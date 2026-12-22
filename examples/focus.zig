@@ -1,18 +1,8 @@
-//! Opens one window that shows what a body can learn of the keyboard's
-//! focus and the keys, and moves the focus from code.
-//!
-//! Four fields stand in a row, each labelled with the tab index that
-//! `Ui.tabIndex` gives it, so that Tab visits them in the order 1, 2, 3, 4
-//! and not in the order they are declared. Two more stand in a box that
-//! `Ui.tabGroup` makes a group, which keeps the focus inside it once the
-//! focus is there. A button under the row gives the focus to
-//! the field labelled 4 from code, as a body does with `Ui.focus`.
-//!
-//! Lines above the row say whether the window has the keyboard's focus,
-//! which modifier keys are held, which key a field last heard go up, and
-//! which field last gained and lost the focus. Only the views that ask
-//! run for these: the row's view asks of releases and moves of the focus,
-//! and a view of its own asks of the window and the modifiers.
+//! What a body can learn of the keyboard's focus and the keys, and the
+//! focus moved from code: fields in a tab order of `Ui.tabIndex`, two in a
+//! `Ui.tabGroup` that keeps the focus, and a button that calls `Ui.focus`.
+//! Lines say whether the window has the focus, which modifiers are held and
+//! what the fields last heard, and only the views that ask run for these.
 
 const std = @import("std");
 const zui = @import("zui");

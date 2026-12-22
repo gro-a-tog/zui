@@ -1,28 +1,8 @@
-//! Timers: how a view asks to run again later, or on the next frame.
-//!
-//! A body declares a timer while it renders, with `Ui.runAfter`,
-//! `Ui.runEvery` or `Ui.runNextFrame`, as it declares an element: the
-//! render that declares it keeps it, and the first render that does not
-//! drops it. A timer the view already has keeps its deadline, so a view
-//! that renders for another reason does not put its timer off. A view that
-//! goes takes its timers with it.
-//!
-//! When a timer comes due, its view runs in an event pass where
-//! `Ui.isDue` names the timer, and then renders. The views above it run as
-//! the path to it, as they do for a click. Nothing else runs. A timer that
-//! repeats comes due again a whole number of periods after it was first
-//! due, so it keeps its beat, and a loop that woke late runs it once and
-//! not once for each period it missed.
-//!
-//! Time is the window's clock, which whoever drives the window sets: the
-//! app from `std.Io.Clock.awake`, and `zui.testing.Harness` from a clock a
-//! test moves by hand. A frame timer comes due when the platform takes the
-//! next frame, and the harness takes one in each `advance`.
-//!
-//! The queue is a `std.PriorityQueue` (std/priority_queue.zig) ordered by
-//! deadline, so the app finds how long it may sleep from its first item.
-//! The functions take the window's core, as those of `event_pass` and
-//! `focus` do.
+//! Timers: how a view asks to run again later, or on the next frame. A body
+//! declares one with `Ui.runAfter`, `Ui.runEvery` or `Ui.runNextFrame` each
+//! time it renders, and drops it by not declaring it. A due timer runs its
+//! view in an event pass where `Ui.isDue` names it. Time is the window's
+//! clock, which whoever drives the window sets.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -81,11 +61,10 @@ const frame_deadline: Io.Timestamp = .{ .nanoseconds = std.math.maxInt(i96) };
 const own = std.math.maxInt(u32);
 
 /// Asks that the window's own work `id` run at the next frame the platform
-/// takes, with no view and no body: `view_transition.timer_id` for the
-/// step of a view transition, and `animation.timer_id` for the telling of
-/// motions. Asked again before that frame, it changes nothing. The work
-/// must not ask from inside itself, since `runFrame` runs until no frame
-/// timer is left: it asks after the paint of the frame it caused.
+/// takes, with no view and no body, such as `view_transition.timer_id` or
+/// `animation.timer_id`. Asking again before that frame changes nothing.
+/// The work must not ask from inside itself, since `runFrame` runs until no
+/// frame timer is left; it asks after the paint of the frame it caused.
 pub fn declareOwn(core: *Core, id: Tape.Id) Allocator.Error!void {
     if (find(core, own, id) != null) return;
     try core.timers.push(core.gpa, .{ .deadline = frame_deadline, .period = .zero, .view = own, .id = id, .seen = 0, .kind = .frame });
@@ -119,9 +98,8 @@ pub fn declare(core: *Core, index: u32, id: Tape.Id, kind: Kind, delay: Io.Durat
 }
 
 /// Drops the timers of view `index` that the render ending now did not
-/// declare. `Window` calls it at the end of each render of a window that
-/// has a timer. Out of line, as `hashLong` is in std/hash/xxhash.zig, so
-/// that the render of a window with none pays only for that test.
+/// declare. Out of line, as `hashLong` is in std/hash/xxhash.zig, so that the
+/// render of a window with no timer pays only for the test that calls it.
 pub noinline fn sweep(core: *Core, index: u32) void {
     const renders = core.views.items(.renders)[index];
     // A removal reorders the heap, so each search starts again.
@@ -189,8 +167,8 @@ fn fire(core: *Core, due: Timer) Allocator.Error!void {
     try event_pass.run(core, due.view, .{ .timer = .{ .view = due.view, .id = due.id } });
 }
 
-/// Runs the window's own work `id`. Out of line, as `sweep` is, so that a
-/// timer of a view fires as it did.
+/// Runs the window's own work `id`. Out of line, as `sweep` is, to keep it
+/// off the path that fires a view's timer.
 noinline fn fireOwn(core: *Core, id: Tape.Id) Allocator.Error!void {
     if (id == view_transition.timer_id) return view_transition.step(core);
     return animation.tell(core);

@@ -1,36 +1,19 @@
-//! Opens a notes app styled by `examples/notes.css`, the sheet that the web
-//! pages of the benchmark link too: a sidebar with a search field and the
-//! list of 200 notes, a toolbar whose buttons light under the pointer and
-//! darken when pressed, a menu that the last button opens under itself, and
-//! the selected note, its title and its paragraphs, with a picture in every
-//! tenth note. Typing in the field filters the list by the title and the
-//! text of each note, and a click on a row shows that note.
+//! A notes app styled by `examples/notes.css`: a sidebar with a search field
+//! and 200 notes, a toolbar with a menu, and the selected note. The list,
+//! each row and the note are views with props, so a keystroke runs only the
+//! root, the list and the rows that enter it, and hover and pressed looks
+//! run no app code.
 //!
-//! The app owns the notes, the text of the search field and which note is
-//! shown. The list is a view whose props are the query, the selection and
-//! a count of the edits, each row a view keyed by its note, and the note a
-//! view whose props are the note and its own count of edits. So a keystroke
-//! in the field runs the root, the list and the rows that come into the
-//! list, a selection the list, the two rows whose look changes and the
-//! note, and an edit the list, the edited row and the note. The menu's
-//! button and the rows' hover looks run no app code.
+//! `bench/run-web.sh` runs it beside the same app in gpui, Electron and
+//! Tauri, each making the same notes and changes as `Notes`:
 //!
-//! `bench/run-web.sh` runs it with `--bench`, beside the same app in gpui,
-//! Electron and Tauri:
-//!
-//! - `--bench startup` prints what the window shows once its first frame
-//!   is up, as one line of JSON, and waits until the window closes;
-//! - `--bench edits` adds a hundred characters to the first paragraph of
-//!   the shown note, one a frame, after the first frame, then prints that
-//!   line and waits;
+//! - `--bench startup` prints what the first frame shows as a line of JSON
+//!   and waits until the window closes;
+//! - `--bench edits` types a hundred characters into the shown note, one a
+//!   frame, then prints that line and waits;
 //! - `--bench search|select|edit <frames> <warmup>` times `frames` changes
-//!   of state after `warmup` more, each from the change to the end of the
-//!   frame that shows it, renderer included, and prints their statistics
-//!   as one line of JSON and ends.
-//!
-//! Every side makes the same notes from the same generator, `Notes.make`,
-//! and makes the same changes, `Notes.search`, `Notes.select` and
-//! `Notes.edit`, so the lines of all four agree.
+//!   after `warmup` more, each to the end of the frame that shows it, prints
+//!   their statistics as a line of JSON and ends.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -138,10 +121,9 @@ pub const Notes = struct {
         "velvet", "wander",  "yarrow", "zephyr",  "basil",   "cobalt", "dune",   "fable",
     };
 
-    /// The generator every side shares: a linear congruential generator of
-    /// 32 bits with the constants of Numerical Recipes. std.Random has
-    /// better generators, but JavaScript and Rust must draw the same
-    /// numbers, and this one is a line in each.
+    /// The generator every side shares: a 32-bit linear congruential
+    /// generator with the constants of Numerical Recipes, which JavaScript and
+    /// Rust each write in a line.
     pub const Lcg = struct {
         state: u32 = 0x2545f491,
 
@@ -219,10 +201,9 @@ pub const Notes = struct {
         return n;
     }
 
-    /// What the search keystrokes type and erase. Of the 200 notes, all
-    /// hold `s`, 177 `st` and up to `stone`, 173 `stone `, 33 `stone c` and
-    /// 7 `stone ca` and every longer part, so the list grows and shrinks
-    /// by many rows as the keys go.
+    /// What the search types and erases. Every note holds `s`, 177 hold
+    /// `stone` and 7 hold `stone ca`, so the list grows and shrinks by many
+    /// rows as the keys go.
     pub const searched = "stone candle";
 
     /// Keystroke `frame` of the search: the field types `searched` a letter
@@ -284,10 +265,8 @@ const search_look: zui.field.Look = .{
 };
 
 /// The slot of a view whose element scrolls, which takes the height its
-/// parent leaves. The web pages have no element for a slot. The view's
-/// element fills its slot by the fields its body gives it, `fill` both ways,
-/// which the sheet leaves alone, since a slot is a leaf of its parent's
-/// layout and the view lays out inside it.
+/// parent leaves. The view's element fills its slot with `fill` both ways,
+/// which the sheet leaves alone.
 const growing_slot: zui.style.Box = .{ .flex = .{ .grow = 1, .shrink = 1 }, .min_height = .zero };
 
 /// The window: the sidebar with the field and the list, and the main pane
@@ -332,17 +311,12 @@ const NotesApp = struct {
     }
 };
 
-/// The notes that hold the query, in a virtual list: of the rows, the
-/// body declares those that show and a few past each edge, each a view
-/// keyed by its note.
-///
-/// A scroll container that declares a row for each of the 200 notes costs
-/// about 1.3 milliseconds more in every frame that runs the list, though
-/// the rows that did not change run no body, against 20 notes
-/// (`.audit/probes/web-app/README.md`). `scrollList` is how zui shows a long
-/// list, as `examples/table.zig` does, and gpui's side uses its own,
-/// `uniform_list`. The web pages keep an element for every row, as a page
-/// does with 200 of them.
+/// The notes that hold the query, in a virtual list: the body declares the
+/// rows that show and a few past each edge, each a view keyed by its note.
+/// A scroll container of all 200 rows costs about 1.3 milliseconds more
+/// than one of 20 in each frame that runs the list, though unchanged rows
+/// run no body. gpui's side uses `uniform_list`, and the web pages keep an
+/// element for every row.
 const List = struct {
     /// The notes that held the query when the body last ran, in order. A
     /// fixed array, so that a render allocates nothing for it.

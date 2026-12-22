@@ -1,12 +1,7 @@
 //! A cubic Bezier easing, as CSS defines `cubic-bezier()`: a curve from
 //! (0, 0) to (1, 1) bent by two control points, where x is how much of the
-//! time has passed and y is how much of the change has happened.
-//!
-//! The curve gives x and y for a parameter, and an easing needs y for an x,
-//! so `at` first solves for the parameter.
-//!
-//! Modelled on `std.Io.Duration`: a plain value with its named constants
-//! declared on the type, so that `.ease_out` reads as a value of it.
+//! time has passed and y is how much of the change has happened. The curve
+//! gives x and y for a parameter, so `at` first solves for the parameter.
 
 const std = @import("std");
 const assert = std.lang.assert;
@@ -163,7 +158,6 @@ test "a curve starts at 0 and ends at 1" {
         try std.testing.expectEqual(@as(f32, 1), curve.at(1));
         try std.testing.expectEqual(@as(f32, 0), curve.at(-0.5));
         try std.testing.expectEqual(@as(f32, 1), curve.at(1.5));
-        // Just inside the ends, it is close to them.
         try std.testing.expectApproxEqAbs(@as(f32, 0), curve.at(1e-5), 0.001);
         try std.testing.expectApproxEqAbs(@as(f32, 1), curve.at(1 - 1e-5), 0.001);
     }
@@ -216,7 +210,6 @@ test slope {
     // A curve that leaves straight up has no finite slope there.
     try std.testing.expectEqual(@as(f32, 0), (Bezier{ .x1 = 0, .y1 = 0.5, .x2 = 0.5, .y2 = 1 }).slope(0));
 
-    // Inside the curve the slope is the rate at which `at` changes.
     const h = 1e-3;
     for (presets) |curve| {
         for (1..20) |i| {

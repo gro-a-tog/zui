@@ -1,8 +1,6 @@
-//! Four boxes that a click gives a transform, which the sheet's transition
-//! of `transform` moves them to in a second, held 250 milliseconds in: two
-//! translations, one of them 500 milliseconds in by a negative delay, a
-//! rotation and a scale eased out. Each box moves as a plane, and no box
-//! has a transform before the click.
+//! Boxes that a transition of `transform` moves after a click, held 250
+//! milliseconds in. Each box moves as a plane, and none has a transform
+//! before the click.
 
 const zui = @import("zui");
 
@@ -15,8 +13,7 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     };
 }
 
-/// Whether a click turned the page on, as the page's `onclick` toggles its
-/// class.
+/// Whether a click turned the page on, as its `onclick` toggles its class.
 var is_on = false;
 
 pub fn declare(ui: *zui.Ui) void {

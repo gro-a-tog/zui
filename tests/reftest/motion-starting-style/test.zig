@@ -1,8 +1,5 @@
-//! Four bars with `display: none` that a click shows, held 250
-//! milliseconds in: one that grows and turns blue from a top-level
-//! `@starting-style`, one that grows from a `@starting-style` nested in
-//! its rule, one whose `@starting-style` loses the cascade, and one with
-//! none, which both show at once.
+//! Bars with `display: none` that a click shows, held 250 milliseconds in,
+//! with a top-level, a nested, a losing and no `@starting-style`.
 
 const zui = @import("zui");
 
@@ -15,8 +12,7 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     };
 }
 
-/// Whether a click turned the page on, as the page's `onclick` toggles its
-/// class.
+/// Whether a click turned the page on, as its `onclick` toggles its class.
 var is_on = false;
 
 pub fn declare(ui: *zui.Ui) void {

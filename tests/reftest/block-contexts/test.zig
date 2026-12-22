@@ -1,9 +1,6 @@
-//! A `flow_root`, a scroll container and a flex container start a
-//! formatting context, so their children's margins stay inside them, and
-//! their own margins still collapse with their siblings'. An empty one
-//! lets no margin collapse through it. A box that clips without scrolling
-//! starts none (CSS 2.2 sections 8.3.1 and 9.4.1, css-display-3, CSS
-//! Overflow 3).
+//! Boxes that start a formatting context keep their children's margins
+//! inside, and a box that clips without scrolling starts none (CSS 2.2
+//! sections 8.3.1 and 9.4.1, css-display-3, CSS Overflow 3).
 
 const zui = @import("zui");
 

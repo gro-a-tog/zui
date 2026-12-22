@@ -1,11 +1,6 @@
-//! Tests of the output against a real daemon: the one whose socket
-//! `ZUI_TEST_PIPEWIRE` names, as a path. Without the variable each test
-//! that needs a daemon is skipped, so that none reaches the daemon of
-//! whoever runs them. `sound.sh` of the `verify-zui` skill starts a daemon
-//! of its own for them, with a sink that plays to nothing.
-//!
-//! The source they play is a tone that counts what it gave and keeps what
-//! the output said of it.
+//! Tests of the output against the daemon whose socket path
+//! `ZUI_TEST_PIPEWIRE` names. Without the variable each test that needs a
+//! daemon is skipped, so that none reaches the daemon of whoever runs them.
 
 const std = @import("std");
 const Io = std.Io;
@@ -94,7 +89,6 @@ test "an output plays its source and says when each part of it is heard" {
     const output = try Output.create(testing.allocator, io, &tone, .{ .remote = try remote(), .title = "a tone of 440 Hz" });
     defer output.destroy();
 
-    // Silent, it asks for nothing.
     sleep(io, 300);
     try testing.expectEqual(0, output.cycles.load(.monotonic));
     try testing.expectEqual(0, tone.snapshot(io).given);
@@ -116,7 +110,6 @@ test "an output plays its source and says when each part of it is heard" {
     try testing.expect(@abs(places - times) < 10 * std.time.ns_per_ms);
     try testing.expect(!output.isLost());
 
-    // Silent again, it asks for nothing more.
     output.set(.silent);
     sleep(io, 200);
     const cycles = output.cycles.load(.monotonic);
@@ -125,7 +118,6 @@ test "an output plays its source and says when each part of it is heard" {
     try testing.expectEqual(cycles, output.cycles.load(.monotonic));
     try testing.expectEqual(given, tone.snapshot(io).given);
 
-    // And goes on from where its source is, also after a flush.
     output.flush();
     output.set(.playing);
     try expectWords(io, &tone, 10);
@@ -140,7 +132,6 @@ test "an output that ends plays the last of its source, falls silent, and plays 
     output.set(.playing);
     try expectWords(io, &tone, 10);
 
-    // Half a second is left.
     {
         tone.mutex.lockUncancelable(io);
         defer tone.mutex.unlock(io);
@@ -193,8 +184,6 @@ test "an output told to end when its source has nothing left plays again" {
     try testing.expect(output.drains.load(.monotonic) != 0);
     const given = tone.snapshot(io).given;
 
-    // As a player that plays its file again: it stops the flow, drops what
-    // the output held, and starts the flow.
     {
         tone.mutex.lockUncancelable(io);
         defer tone.mutex.unlock(io);

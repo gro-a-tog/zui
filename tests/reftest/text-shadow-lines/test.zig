@@ -1,10 +1,7 @@
-//! Underlines and overlines that cast the shadows of their text, as
-//! css-text-decor-3 §4 shadows a text and all its decorations: an
-//! underline whose shadow lies above it, an overline whose shadow lies
-//! below it, a blurred shadow under an underline, and two shadows, one in
-//! currentcolor. Each shadow touches no line or glyph but its own copies,
+//! Underlines and overlines that cast the shadows of their text
+//! (css-text-decor-3 §4). Each shadow touches no line or glyph but its own,
 //! since WebKit paints each part's shadow just under that part and the
-//! specification paints all of them under the text and its lines.
+//! specification paints all of them under the text.
 
 const zui = @import("zui");
 

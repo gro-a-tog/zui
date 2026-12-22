@@ -1,8 +1,5 @@
-//! The system colors of css-color-4 under the light scheme and the dark
-//! one, which `color-scheme` picks for an element and its descendants:
-//! each fills a square, and the color of the text that goes on it frames
-//! it. A system color mixed with another and one a relative color reads
-//! end each row.
+//! The system colors of css-color-4 under the light and the dark scheme,
+//! each in a square framed by the color of the text that goes on it.
 
 const zui = @import("zui");
 
@@ -17,9 +14,8 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
 
 const swatches = [_][]const u8{ "canvas", "field", "button", "edge", "highlight", "selected", "mark", "link", "active", "mixed" };
 
-/// The classes of each row and of each cell in it, made once, so that the
-/// page declares its elements in loops that run rather than ones the
-/// compiler unrolls.
+/// Made once, so that the page declares its elements in loops that run
+/// rather than ones the compiler unrolls.
 const row_classes = [_][]const zui.Tape.Class{
     classes(&.{ "row", "light" }),
     classes(&.{ "row", "dark" }),

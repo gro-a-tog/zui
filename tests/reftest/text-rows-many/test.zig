@@ -1,8 +1,5 @@
-//! A text with more rows beside floats than a fixed list of bands held:
-//! at 4 pixels a row, about seventy rows stand beside a float 290 high, and
-//! the first half of them beside a second float on the other side too.
-//! Each row takes the room both floats leave it, as CSS 2.2 section 9.5
-//! shortens each line box beside a float, down to the last row beside one.
+//! A text with about seventy rows beside floats, each taking the room both
+//! floats leave it, as CSS 2.2 section 9.5 shortens each line box.
 
 const zui = @import("zui");
 

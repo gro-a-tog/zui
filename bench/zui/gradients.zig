@@ -1,16 +1,8 @@
 //! The gradients scene of `bench/scenes.md`: a hundred dots, each a radial
-//! gradient whose radius a registered custom property `--r` sizes, and a
-//! transition of `--r` that the sheet starts once, so that every frame
-//! moves the window's clock and restyles each dot from the sheet with no
-//! body run.
-//!
-//! The page takes the class `on` before the first frame measured, which
-//! moves `--r` from `from` to `to` over `seconds` of the window's clock,
-//! and each frame moves the clock by a second. The radius of frame `f`
-//! after the change is `from + (to - from) * f / seconds`.
-//!
-//! The JSON printing follows `sheet.zig`, and both take their samples with
-//! `Samples.zig`.
+//! gradient whose radius a registered custom property `--r` sizes, under a
+//! transition of `--r` from `from` to `to` over `seconds`. Each frame moves
+//! the clock by a second and restyles every dot from the sheet with no body
+//! run, so frame `f` shows `from + (to - from) * f / seconds`.
 
 const std = @import("std");
 const Io = std.Io;

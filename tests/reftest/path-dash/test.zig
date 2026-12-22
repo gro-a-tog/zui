@@ -1,8 +1,6 @@
-//! Paths that a view's code builds, stroked in dashes: a line in a pattern
-//! of two lengths, with an offset, in one of four, and in one of odd length
-//! with round caps, then a closed square that starts in the middle of a
-//! side, a corner whose dash turns it, a circle of two arcs and a parabola,
-//! as SVG's `stroke-dasharray` and `stroke-dashoffset` draw them in the page.
+//! Paths that a view's code builds, stroked in dashes, as SVG's
+//! `stroke-dasharray` and `stroke-dashoffset` draw them: patterns, offsets,
+//! caps, and dashes that turn corners on closed and curved paths.
 
 const std = @import("std");
 const zui = @import("zui");

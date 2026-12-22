@@ -1,8 +1,6 @@
 //! An element whose `display` is `contents` makes no box: its children are
-//! flex items of a flex container, gaps and all, and blocks of a block
-//! container, whose margins collapse across it, and nesting changes
-//! nothing. Its own padding, border, margin and background do nothing
-//! (css-display-3).
+//! items of its parent's flex or block container, and its own padding,
+//! border, margin and background do nothing (css-display-3).
 
 const zui = @import("zui");
 

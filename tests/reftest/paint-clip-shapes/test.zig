@@ -1,8 +1,6 @@
-//! Each shape of `clip-path`: an inset with rounded corners, a circle, an
-//! ellipse off center, and a polygon, each cutting three children, the
-//! middle one wider than the box. No two of them overlap, since WebKit cuts
-//! each thing it draws by the shape on its own, so that where two overlap
-//! at an antialiased edge the one below bleeds through.
+//! Each shape of `clip-path`, each cutting three children. No two overlap,
+//! since WebKit cuts each thing it draws on its own, so the one below bleeds
+//! through an antialiased edge.
 
 const zui = @import("zui");
 

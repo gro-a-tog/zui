@@ -1,10 +1,6 @@
-//! The gaps the lanes that built the cascade left, each as a test of what
-//! a user of zui sees: an element's own fields against a sheet, importance,
-//! inheritance across views, and the rules and queries that waited.
-//!
-//! Each test declares elements in a window on the testing backend, styles
-//! it with a sheet read at run time as `examples.zig` does, and reads back
-//! what the cascade computed.
+//! Tests of what a user of zui sees of the cascade: an element's own fields
+//! against a sheet, importance, inheritance across views, and rules and
+//! queries.
 
 const std = @import("std");
 const testing = std.testing;

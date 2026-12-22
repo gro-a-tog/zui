@@ -1,7 +1,4 @@
 //! Named and negative lines, and implicit columns before and after the explicit ones.
-//!
-//! Written by `.audit/probes/layout-grid/webkit.zig`, from the case
-//! `lines` that it also checks the grid module against WebKitGTK with.
 
 const zui = @import("zui");
 const grid = zui.grid;
