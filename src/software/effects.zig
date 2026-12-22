@@ -1,23 +1,11 @@
 //! What the software renderer does to the texture of an effect group: the
-//! filter functions of filter-effects-1 §filter-functions, the shapes of a
-//! clip path of css-masking-1 §the-clip-path, and the separable blend modes
-//! of compositing-1 §blending. `Renderer.zig` draws a group's records into
-//! a `Layer` and hands it here.
-//!
-//! A layer holds premultiplied colors from 0 to 1, one `Color` a pixel, so
-//! that a chain of filters loses nothing between its steps. A blur is a
-//! Gaussian, sampled over three standard deviations on each side and
-//! applied across and then down, as a separable filter is. The color
-//! filters work on colors with straight alpha in sRGB, as browsers apply
-//! CSS's filter functions.
-//!
-//! The functions take their buffers from the caller, as `std.sort` and
-//! `std.mem` functions take slices, so that a renderer keeps their room
-//! between frames. `scratchLength` says how much room `filter` takes. A
-//! blur keeps the rows it ran across in a `Ring` as tall as its kernel, not
-//! a plane as large as the layer, and a list that `RowFilter` takes runs a
-//! row at a time over what is behind a backdrop, so that it keeps no plane
-//! of its own.
+//! filter functions of filter-effects-1, the clip path shapes of
+//! css-masking-1, and the separable blend modes of compositing-1. A layer
+//! holds premultiplied colors from 0 to 1, so a chain of filters loses nothing
+//! between steps, and the color filters work in straight-alpha sRGB, as
+//! browsers apply them. A blur is a separable Gaussian over three deviations
+//! a side that keeps only a `Ring` of rows as tall as its kernel. The caller
+//! owns the scratch, which `scratchLength` sizes.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -55,11 +43,10 @@ pub const Layer = struct {
 };
 
 /// Applies `filters` in order to `layer`, at `scale` device pixels to a
-/// logical pixel, a `url` as the primitives of the element of `elements` it
-/// names. A list with a `url` that names none applies nothing, as
-/// filter-effects-1 §FilterProperty says. `scratch` must hold
-/// `scratchLength` colors for the list and the layer, and `kernel` takes
-/// the widest blur's taps.
+/// logical pixel, a `url` as the primitives of the element it names in
+/// `elements`. A `url` that names none makes the list apply nothing
+/// (filter-effects-1 §FilterProperty). `scratch` must hold `scratchLength`
+/// colors, and `kernel` takes the widest blur's taps.
 pub fn filter(layer: *Layer, filters: []const style.Filter, elements: []const style.paint.FilterElement, scale: f32, scratch: []Color, kernel: *std.ArrayList(f32), gpa: Allocator) Allocator.Error!void {
     if (!style.Filter.resolves(filters, elements)) return;
     for (filters) |function| {
@@ -109,14 +96,9 @@ pub fn applyColors(functions: []const style.Filter, colors: []Color) void {
 }
 
 /// Blurs `layer` by a Gaussian of standard deviation `deviation` device
-/// pixels, as `blur()` does. Past its edges the layer is transparent.
-/// `scratch` must hold `blurLength` colors for the layer.
-///
-/// It runs across each row and then down each column, as a separable
-/// filter does. The way down to a row reads the rows across within the
-/// kernel's radius and no others, so they wait in a `Ring` of the
-/// kernel's height, and a row that comes down goes back into the layer,
-/// whose row went across already.
+/// pixels, as `blur()` does, transparent past its edges. `scratch` must hold
+/// `blurLength` colors. It runs across each row, keeping the rows within the
+/// kernel's radius in a `Ring`, then down each column back into the layer.
 pub fn blur(layer: *Layer, deviation: f32, scratch: []Color, kernel: *std.ArrayList(f32), gpa: Allocator) Allocator.Error!void {
     if (!(deviation > 0)) return;
     const radius = try makeKernel(kernel, gpa, deviation);
@@ -178,12 +160,10 @@ pub fn blurAcross(kernel: []const f32, from: []const Color, to: []Color) void {
     }
 }
 
-/// The rows that a blur ran across, which its way down reads, in a ring of
-/// `rows` rows of `width` colors: row `i` of the layer is in slot `i % rows`
-/// until row `i + rows` takes the slot. It is as tall as the kernel, or as
-/// the layer when that is shorter, since the way down to a row reads the
-/// kernel's height of rows around it. A row moves on to the next slot as
-/// `bufferIndex` of std's `deque.zig` does, with no division.
+/// The rows a blur ran across, in a ring of `rows` rows of `width` colors:
+/// row `i` is in slot `i % rows` until row `i + rows` takes the slot. As tall
+/// as the kernel, or as the layer when that is shorter. A row moves to the
+/// next slot with no division, as in std's `deque.zig`.
 pub const Ring = struct {
     colors: []Color,
     width: usize,
@@ -246,11 +226,9 @@ pub const Ring = struct {
 };
 
 /// A filter list that runs a row at a time over what is behind a backdrop:
-/// color functions, with one blur among them at most, and neither
-/// `drop-shadow()` nor `url()`. Each pixel it filters then depends on the
-/// pixels of its own row and column within the blur's radius alone, and a
-/// color function on the pixel alone, so a row comes out once the rows
-/// within the radius went across, and no plane of what is behind is kept.
+/// color functions and at most one blur, with no `drop-shadow()` or `url()`.
+/// A row comes out once the rows within the blur's radius went across, so no
+/// plane of what is behind is kept.
 pub const RowFilter = struct {
     /// The color functions before the blur, or all of them when there is no
     /// blur.
@@ -544,11 +522,9 @@ pub fn blendChannel(mode: style.Blend, cb: f32, cs: f32) f32 {
 }
 
 /// The color a picture shows at the pixel centered on `point`, in device
-/// pixels at `scale`: what `layer`, its group's texture, holds where the
-/// picture's `to` maps back onto its `from`, mixed from the four texels
-/// nearest to that point, as a linear sampler mixes them, and multiplied
-/// by the picture's opacity. A picture as large as what it shows, at a
-/// whole position, gives every pixel exactly its texel.
+/// pixels at `scale`: what `layer` holds where the picture's `to` maps back
+/// onto its `from`, mixed from the four nearest texels as a linear sampler
+/// does, times the picture's opacity.
 pub fn samplePicture(layer: *const Layer, shown: *const Picture, point: Vec2, scale: f32) Color {
     const at: Vec2 = shown.sourceOf(point, scale);
     // Texel `i` has its center at `i + 0.5`.
@@ -613,7 +589,6 @@ test "the color functions are the matrices filter-effects-1 gives" {
     try expectColor(.{ 0.2126, 0.2126, 0.2126, 1 }, applyMatrix(colorMatrix(.{ .grayscale = 1 }), .{ 1, 0, 0, 1 }));
     try expectColor(.{ 0.25, 0.25, 0.25, 0.5 }, applyMatrix(colorMatrix(.{ .opacity = 0.5 }), gray));
     try expectColor(.{ 0.5, 0.5, 0.5, 1 }, applyMatrix(colorMatrix(.{ .invert = 1 }), gray));
-    // Half a turn of hue leaves a gray gray.
     try expectColor(gray, applyMatrix(colorMatrix(.{ .hue_rotate = 180 }), gray));
 }
 
@@ -642,8 +617,6 @@ test "a filter element of a blur and a color matrix that steepens alpha joins tw
         var layer: Layer = .{ .x = 0, .y = 0, .width = width, .height = height, .pixels = &pixels };
         try filter(&layer, &filters, &elements, 1, &scratch, &kernel, testing.allocator);
         middle.* = layer.at(24, 10)[3];
-        // Each disc stays whole and white where the blur left it opaque
-        // enough, its color kept.
         try expectColor(.{ 1, 1, 1, 1 }, layer.at(@intFromFloat(24 - gap / 2), 10));
     }
     // Close, the blurs of the two add up between them past the threshold,
@@ -651,7 +624,6 @@ test "a filter element of a blur and a color matrix that steepens alpha joins tw
     try testing.expectEqual(1, middles[0]);
     try testing.expectEqual(0, middles[1]);
 
-    // A list that names an element the window lacks applies nothing.
     var pixels: [width * height]Color = @splat(.{ 0, 0, 0, 0.5 });
     var layer: Layer = .{ .x = 0, .y = 0, .width = width, .height = height, .pixels = &pixels };
     try filter(&layer, &.{ .{ .opacity = 0 }, .{ .url = "gone" } }, &elements, 1, &scratch, &kernel, testing.allocator);
@@ -665,7 +637,6 @@ test "the blend modes mix two opaque colors as compositing-1 defines them" {
     try expectColor(.{ 0.75, 0.625, 1, 1 }, composite(.screen, source, backdrop));
     try expectColor(.{ 0, 0.25, 0.5, 1 }, composite(.difference, source, backdrop));
     try expectColor(.{ 0.5, 0.25, 0.5, 1 }, composite(.darken, source, backdrop));
-    // Over a transparent backdrop every mode is the source.
     try expectColor(source, composite(.multiply, source, @splat(0)));
 }
 
@@ -703,8 +674,8 @@ test "a clip path's shapes cover what css-shapes-1 says" {
     try testing.expectEqual(0, clipCoverage(&ellipse, box, 1, .{ 95.5, 5.5 }));
 }
 
-/// A blur over a whole plane of scratch, across and then down, as
-/// `blur` ran one before it kept a ring, which the ring must sum to the bit.
+/// A blur over a whole plane of scratch, across and then down, which the
+/// ring must match to the bit.
 fn blurPlane(layer: *Layer, deviation: f32, plane: []Color, kernel: *std.ArrayList(f32)) !void {
     const radius = try makeKernel(kernel, testing.allocator, deviation);
     const w = layer.width;
@@ -739,8 +710,6 @@ test "a blur that keeps a ring of rows gives the bits that a blur over a plane g
     const random = prng.random();
     var kernel: std.ArrayList(f32) = .empty;
     defer kernel.deinit(gpa);
-    // Layers shorter than the kernel and taller, at whole deviations and
-    // fractional ones.
     for ([_][2]u32{ .{ 7, 3 }, .{ 30, 40 }, .{ 64, 9 }, .{ 13, 100 } }) |size| {
         for ([_]f32{ 0.4, 1, 2.5, 6 }) |deviation| {
             const count = size[0] * size[1];
@@ -762,7 +731,6 @@ test "a blur that keeps a ring of rows gives the bits that a blur over a plane g
             var by_ring: Layer = .{ .x = 0, .y = 0, .width = size[0], .height = size[1], .pixels = pixels };
             try blur(&by_ring, deviation, ring, &kernel, gpa);
             try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(expected), std.mem.sliceAsBytes(pixels));
-            // A layer taller than the kernel keeps fewer rows than it has.
             if (size[1] > 2 * radiusOf(deviation) + 1) try testing.expect(ring.len < count);
         }
     }
