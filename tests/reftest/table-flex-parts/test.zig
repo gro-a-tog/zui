@@ -1,10 +1,6 @@
-//! Parts of a table in flex containers, from a sheet read at run time,
-//! which css-display-3 section 2.7 makes blocks: a row that stacks its
-//! boxes whatever its flex direction says, a group of rows whose cells get
-//! the row and the table CSS makes inside it, a cell, a caption and a
-//! column that each lay out and paint as a block. A block holding only
-//! cells holds a table CSS makes around them, and a flex container holding
-//! the same cells lays them out as blocks, one under the other.
+//! Parts of a table in flex containers, which css-display-3 section 2.7
+//! makes blocks, from a sheet read at run time. Cells in a block get a
+//! table around them, and in a flex container lay out as blocks.
 
 const zui = @import("zui");
 

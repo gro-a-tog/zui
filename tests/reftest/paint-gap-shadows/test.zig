@@ -1,8 +1,5 @@
-//! Boxes with several shadows, outer and inset: a blurred outer shadow
-//! under an inset ring, two outer shadows at opposite corners, a blurred
-//! inset shadow inside a border, an inset shadow shrunk by its spread under
-//! an outer ring, and an inset shadow beside an outer one grown by its
-//! spread, as css-backgrounds-3 §box-shadow paints them.
+//! Boxes with several outer and inset shadows, blurred and spread, as
+//! css-backgrounds-3 §box-shadow paints them.
 
 const zui = @import("zui");
 

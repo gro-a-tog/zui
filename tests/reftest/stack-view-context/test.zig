@@ -1,11 +1,6 @@
-//! Two boxes, each holding a red box positioned at level 1 and a slot that
-//! mounts a view with a blue box at level 2 and a green one at level 3. On
-//! the left the view's root is positioned with a `z-index` of 0, which
-//! makes a stacking context of it (css-position-3 section 4): it keeps the
-//! two boxes, whose levels order them inside it alone, and it paints at
-//! level 0, under the red box. On the right the root makes none, and the
-//! view hands both boxes to the view around it, where they paint over the
-//! red box.
+//! A view's root positioned with a `z-index` of 0 makes a stacking context
+//! that keeps its boxes (css-position-3 section 4); a root that makes none
+//! hands them to the view around it, where they paint over its boxes.
 
 const zui = @import("zui");
 const style = zui.style;

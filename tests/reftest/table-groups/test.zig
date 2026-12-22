@@ -1,8 +1,6 @@
 //! Groups of rows and of columns from a sheet read at run time (CSS 2.2
-//! sections 17.2 and 17.5.1): the footer is declared first and goes last,
-//! the header is declared after the body and goes first, and a column
-//! group, a column, the groups and a row paint their backgrounds under each
-//! cell, and not in the spacing between the cells.
+//! sections 17.2 and 17.5.1): the footer goes last and the header first,
+//! and each part paints its background under its cells, not the spacing.
 
 const zui = @import("zui");
 

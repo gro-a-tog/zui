@@ -1,7 +1,6 @@
 //! Three sliders under zui's own look, which the page's sheet does not
-//! name: empty, half full and full. The reference draws each as four
-//! plain elements with the classes of the parts, under a copy of the look
-//! in a layer.
+//! name. The reference draws each as plain elements with the classes of the
+//! parts, under a copy of the look in a layer.
 
 const zui = @import("zui");
 

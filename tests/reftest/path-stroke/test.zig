@@ -1,8 +1,6 @@
-//! Paths that a view's code builds, stroked: a corner in a miter, a round
-//! and a bevel join, a sharper corner whose miter passes the limit and is
-//! beveled, then a line in each cap, a closed square filled and stroked over
-//! its fill, whose start gets a join, and a cubic curve, as SVG draws them
-//! in the page.
+//! Paths that a view's code builds, stroked with each join and cap, a miter
+//! past its limit, and a closed square whose start gets a join, as SVG
+//! draws them.
 
 const std = @import("std");
 const zui = @import("zui");

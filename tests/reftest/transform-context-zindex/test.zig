@@ -1,11 +1,6 @@
-//! Two boxes turned by a transform, each holding a yellow strip in flow and
-//! three boxes positioned against it: a green one at level -1 and a red and
-//! a blue one that overlap. A transform makes a stacking context
-//! (css-transforms-1 section 2), so the levels inside it order its own
-//! elements as CSS 2.2 Appendix E does: the green box paints after the
-//! turned box's background and under the strip, and the red box at level 2
-//! over the blue one at level 1 in the first box, the blue box over the red
-//! one in the second, turned through 90 and 180 degrees with them.
+//! A transform makes a stacking context (css-transforms-1 section 2), so
+//! the levels inside it order its own elements, a negative one included, as
+//! CSS 2.2 Appendix E does.
 
 const std = @import("std");
 const zui = @import("zui");

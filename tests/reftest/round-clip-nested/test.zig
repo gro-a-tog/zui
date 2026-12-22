@@ -1,7 +1,4 @@
-//! Rounded clips inside rounded clips, each of which keeps both curves: a
-//! box whose child, rounded and clipping too, starts inside it and runs
-//! past its bottom-right corner, and a box rounded at two opposite corners
-//! around one rounded at the other two.
+//! Rounded clips inside rounded clips, each of which keeps both curves.
 
 const zui = @import("zui");
 

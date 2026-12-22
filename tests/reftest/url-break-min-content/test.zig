@@ -1,11 +1,8 @@
-//! The min-content width of a block's text, a paragraph's run and an inline
-//! box that hold a web address under `overflow-wrap: anywhere`, which counts
-//! a break between any two letters (css-text-3 §5.5), so that the breaks
-//! after its slashes, which rank lower, change nothing. Each box stands in
-//! a cell of a fixed width, which holds the background, since zui rounds a
-//! paragraph's width up to a whole pixel where WebKit keeps a fraction,
-//! which moves the boxes beside it whether or not the text holds a slash,
-//! as `.audit/probes/url-break/README.md` says. The rows show the width.
+//! The min-content width of texts that hold a web address under
+//! `overflow-wrap: anywhere`, which counts a break between any two letters
+//! (css-text-3 §5.5), so the breaks after its slashes change nothing. Each
+//! stands in a fixed cell, since zui rounds a paragraph's width up to a
+//! whole pixel where WebKit keeps a fraction.
 
 const zui = @import("zui");
 

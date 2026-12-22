@@ -1,12 +1,7 @@
-//! Texts whose boxes start at a quarter, a half and three quarters of a
-//! pixel, down, across and both at once. WebKit rounds where a glyph stands
-//! once, from its place on the page: a baseline goes to the nearest pixel
-//! from the box's unrounded top and the row's fraction together
-//! (`TextBoxPainter::textOriginFromPaintRect`), and a pen picks the bitmap
-//! of the quarter of a pixel it stands at on the page
-//! (`SkGlyphPositionRoundingSpec`). The bars and the ticks put each box
-//! off a pixel, and the line heights of 18.5 and of 1.25 times the size put
-//! a row's baseline at a fraction too.
+//! Texts whose boxes start at fractions of a pixel. WebKit rounds where a
+//! glyph stands once, from the page: a baseline to the nearest pixel
+//! (`TextBoxPainter::textOriginFromPaintRect`), and a pen to the quarter
+//! pixel it stands at (`SkGlyphPositionRoundingSpec`).
 
 const zui = @import("zui");
 

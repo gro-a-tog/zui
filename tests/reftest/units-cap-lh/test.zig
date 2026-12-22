@@ -1,9 +1,6 @@
 //! `cap` and `lh` from a sheet read at run time measure each element's own
-//! font: the height of its capitals, and its line height, which `normal`
-//! takes from the font. Bars in Inter stand beside bars in the generic serif,
-//! whose capitals and lines differ, and one bar sets its family in the
-//! rule that measures it. The machine's fonts stay on, so that both sides
-//! find the same installed serif face.
+//! font. System fonts stay on so that both sides find the same installed
+//! serif face.
 
 const zui = @import("zui");
 

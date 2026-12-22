@@ -1,9 +1,6 @@
 //! An absolute element whose insets along an axis are both `auto` keeps its
-//! static position there (css-position-3 section 2.2): in block flow, under
-//! the block before it and that block's bottom margin, and in a flex
-//! container, where the container would put it as its only item, by
-//! `justify-content` and `align-items` (css-flexbox-1 section 4.1). An inset
-//! on the other axis places it from the containing block, here the window.
+//! static position there (css-position-3 section 2.2), in block flow and in
+//! a flex container (css-flexbox-1 section 4.1).
 
 const zui = @import("zui");
 const style = zui.style;

@@ -1,9 +1,6 @@
-//! Three lists 200 high that must snap, each a dark head and six rows 80
-//! high, which the sheet alone makes scroll containers. Each rests on a
-//! snap position from its first layout: the first with a row's top at its
-//! top, scrolled by the head's 70, the second with a row's middle at its
-//! middle, scrolled by 10, and the third, whose head is 150 high, with a
-//! row's bottom at its bottom, scrolled by 30.
+//! Lists that must snap, which the sheet alone makes scroll containers,
+//! each resting on a snap position from its first layout: a row's start,
+//! center and end.
 
 const zui = @import("zui");
 

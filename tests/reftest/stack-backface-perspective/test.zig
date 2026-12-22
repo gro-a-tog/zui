@@ -1,11 +1,7 @@
 //! A plane that hides its back hides wherever its back faces the viewer,
-//! under any perspective (css-transforms-2 section 6). Under a perspective
-//! of 200 that puts the viewer over the stage's middle, the first red plane
-//! is turned 120 degrees about its vertical axis, past a quarter. The
-//! second stands 130 right of the viewer, turned 60 degrees: less than a
-//! quarter, so the component in row 3, column 3 of its matrix is positive,
-//! but it faces away from the viewer, who sees its back. Both hide, and the
-//! page shows the stage and the blue box under it.
+//! under any perspective (css-transforms-2 section 6): also a plane turned
+//! less than a quarter, whose matrix has a positive entry at row 3, column
+//! 3, standing off to the viewer's side.
 
 const zui = @import("zui");
 const std = @import("std");

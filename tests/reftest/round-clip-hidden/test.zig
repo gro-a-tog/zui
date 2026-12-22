@@ -1,8 +1,5 @@
-//! Two boxes with rounded corners that clip, as `overflow: hidden` does:
-//! one with a border, whose child fills its padding box and shows inside
-//! the curve of its padding edge, and one with no border, whose child
-//! runs past it on two sides and shows only inside its curve, as
-//! css-backgrounds-3 §corner-clipping cuts both.
+//! Boxes with rounded corners that clip, as `overflow: hidden` does, with a
+//! border and without, as css-backgrounds-3 §corner-clipping cuts them.
 
 const zui = @import("zui");
 

@@ -1,9 +1,6 @@
 //! `caption-side` and `empty-cells` from a sheet read at run time, which
-//! CSS inherits (CSS 2.2 sections 17.4.1 and 17.6.1.1). An element around
-//! the first and the third table sets both, which their captions and empty
-//! cells take, and a row of the third sets `empty-cells` back to `show` for
-//! its cells. The second table sets both on itself, and its caption and
-//! one of its empty cells set the initial values over them.
+//! CSS inherits (CSS 2.2 sections 17.4.1 and 17.6.1.1), and set back by a
+//! row, a caption and a cell.
 
 const zui = @import("zui");
 

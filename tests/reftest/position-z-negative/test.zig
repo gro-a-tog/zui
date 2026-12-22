@@ -1,9 +1,6 @@
-//! Stacking contexts with a negative `z-index` paint over their stacking
-//! context's own background and under everything in flow in it, the more
-//! negative first (CSS 2.2 Appendix E, step 2). In a flex container, a
-//! `z-index` makes an item a stacking context though it is not positioned
-//! (css-flexbox-1 section 5.4), and the row is no stacking context, so its
-//! item at -1 paints under the row's own background.
+//! Stacking contexts with a negative `z-index` paint over their context's
+//! background and under its flow (CSS 2.2 Appendix E, step 2). A flex
+//! item's `z-index` makes it a stacking context (css-flexbox-1 section 5.4).
 
 const zui = @import("zui");
 const style = zui.style;

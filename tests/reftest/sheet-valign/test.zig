@@ -1,8 +1,5 @@
-//! `vertical-align` from a sheet read at run time: a small box beside a
-//! tall one sits on the baseline, by its middle, at the line's top and at
-//! its bottom, in paragraphs whose lines the sheet centers. Each box is a
-//! mounted view, an atomic inline, whose slot the sheet aligns and whose
-//! element the sheet sizes.
+//! `vertical-align` from a sheet read at run time on mounted views, atomic
+//! inlines whose slots the sheet aligns and whose elements it sizes.
 
 const zui = @import("zui");
 

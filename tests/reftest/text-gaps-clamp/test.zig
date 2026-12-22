@@ -1,13 +1,8 @@
-//! `-webkit-line-clamp: 3` counts the rows of the blocks inside the
-//! clamped block together, as css-overflow-4 §4.1 counts the lines of a
-//! block formatting context and WebKitGTK clamps a vertical `-webkit-box`:
-//! the first block shows its two rows, the second the one left, which ends
-//! in an ellipsis, and the third none. In the second box a block of one
-//! row leaves a paragraph after it two. zui reads the legacy property as
-//! `line-clamp`, and its elements are columns, as a vertical
-//! `-webkit-box` lays its blocks out. Each last row shown leaves room for
-//! its ellipsis: where one does not, css-overflow-4 §4.2 takes whole words
-//! off its end and WebKitGTK's legacy clamp takes letters.
+//! `-webkit-line-clamp: 3` counts the rows of the blocks inside the clamped
+//! block together (css-overflow-4 §4.1), as WebKitGTK clamps a vertical
+//! `-webkit-box`, which zui reads as `line-clamp`. Each last row shown
+//! leaves room for its ellipsis, since css-overflow-4 §4.2 takes off whole
+//! words where WebKitGTK takes letters.
 
 const zui = @import("zui");
 

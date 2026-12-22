@@ -1,9 +1,6 @@
 //! Only the rows of a text of `line-height: normal` that a fallback face
-//! draws in grow to hold that face's ascent and descent with half its line
-//! gap above and below, as CSS 2.2 §10.8 builds each line box from the
-//! fonts on it and WebKitGTK grows only those rows: a text declared in Zig,
-//! which wraps by default, with ideographs on its first row and Latin on
-//! the rows after, and one with them on its last row.
+//! draws in grow to that face's height (CSS 2.2 §10.8), as WebKitGTK grows
+//! them.
 
 const zui = @import("zui");
 

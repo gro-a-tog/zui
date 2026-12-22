@@ -1,7 +1,6 @@
-//! A family of two faces by `unicode-range`, from a sheet read at run
-//! time: each character comes from the face whose range holds it, where
-//! two ranges overlap the face declared last draws, and a value that does
-//! not read leaves its face every character.
+//! A family of two faces by `unicode-range`: each character comes from the
+//! face whose range holds it, the face declared last where ranges overlap,
+//! and a value that does not read leaves its face every character.
 
 const zui = @import("zui");
 

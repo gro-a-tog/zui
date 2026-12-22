@@ -1,8 +1,5 @@
-//! Collapsed borders from a sheet read at run time, and how CSS 2.2
-//! section 17.6.2.1 chooses between the borders that meet at an edge: the
-//! table's wide border wins at its edges, a column's border over the
-//! cells' thinner ones, a cell's wide border over its neighbours', and of
-//! two borders of one width a solid one over a dashed one.
+//! Collapsed borders from a sheet read at run time, and how CSS 2.2 section
+//! 17.6.2.1 chooses between the borders that meet at an edge.
 
 const zui = @import("zui");
 

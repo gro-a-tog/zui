@@ -1,7 +1,5 @@
-//! One side of a border and of the padding at a time, from a sheet read at
-//! run time: each side's shorthand, each side's width alone, the logical
-//! longhands of the padding, sides over the shorthand that set them all,
-//! and a shorthand of a higher specificity over the sides of a later rule.
+//! One side of a border and of the padding at a time from a sheet read at
+//! run time, against the shorthands and across specificity.
 
 const zui = @import("zui");
 

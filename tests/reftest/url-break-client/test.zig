@@ -1,9 +1,7 @@
-//! The message of the chat client that showed where a web address breaks:
-//! a paragraph under `overflow-wrap: anywhere` whose address is an inline
-//! box, at four widths. At 530 and 550 the address fits a line of its own,
-//! and the line before it ends at the space before it, since the break
-//! after its first slash ranks below that space (css-text-3 §5.1), as
-//! `.audit/probes/url-break/README.md` says.
+//! A paragraph under `overflow-wrap: anywhere` whose web address is an
+//! inline box, at four widths. Where the address fits a line of its own,
+//! the line before ends at the space before it, since the break after its
+//! first slash ranks below that space (css-text-3 §5.1).
 
 const zui = @import("zui");
 

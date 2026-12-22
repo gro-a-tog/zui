@@ -1,7 +1,5 @@
-//! Radial gradients: a circle to the farthest corner, an ellipse to its
-//! closest sides away from the center, a circle of a given radius with
-//! three stops, and a repeating one. The layers are constants, since a box
-//! holds a slice of them past the body.
+//! Radial gradients by extent, radius and repetition. The layers are
+//! constants, since a box holds a slice of them past the body.
 
 const zui = @import("zui");
 const Background = zui.style.Background;

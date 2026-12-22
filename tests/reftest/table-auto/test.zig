@@ -1,10 +1,7 @@
 //! Automatic table layout from a sheet read at run time (CSS 2.2 section
-//! 17.5.2.2): a table as wide as its columns at their largest, one wider
-//! that gives the rest to its columns by their largest widths, and one
-//! narrower whose columns share the room by them too, so that the long
-//! cell wraps. Text stands only in the first column, since WebKit draws
-//! text at the fraction of a pixel where a column starts and zui at the
-//! pixel.
+//! 17.5.2.2) in tables at, above and below their columns' largest widths.
+//! Text stands only in the first column, since WebKit draws text at the
+//! fraction of a pixel where a column starts and zui at the pixel.
 
 const zui = @import("zui");
 
