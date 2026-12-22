@@ -1,23 +1,12 @@
 //! The title bar zui draws when the window's decorations are its own: the
-//! window's title, and a button for each of minimize, maximize and close
-//! that the compositor's `wm_capabilities` allows. A drag of the bar moves
-//! the window with `xdg_toplevel.move`, a double click maximizes it or
-//! gives it back its size, and a right click opens the compositor's window
-//! menu with `show_window_menu`.
-//!
-//! It is a view, so it runs again only when what it reads changes: the
-//! window's state and title, which it asks of `windowing`, and the theme in
-//! its props. A sheet styles it through its classes: `zui-title-bar`,
-//! `zui-title`, `zui-title-button` and each button's own, such as
-//! `zui-title-close`, and `zui-backdrop` on the bar while the window is not
-//! the one its user works in, as GTK names that state.
-//!
-//! An app that draws its own title bar opens its window with `title_bar =
-//! .app`. zui then draws only the edges that resize the window around the
-//! root, and the app's bar behaves as zui's does where its body hands the
-//! bar's element to `TitleBar.drive`, as gpui leaves a client-decorated
-//! window's title bar to the app and gives it `start_window_move` and
-//! `show_window_menu`.
+//! title, and a button for each of minimize, maximize and close that the
+//! compositor's `wm_capabilities` allows. A drag moves the window, a double
+//! click maximizes it or gives it back its size, and a right click opens the
+//! compositor's window menu. A sheet styles it through the classes
+//! `zui-title-bar`, `zui-title`, `zui-title-button`, each button's own such
+//! as `zui-title-close`, and `zui-backdrop` while the window is not active.
+//! An app with `title_bar = .app` draws its own bar and hands it to
+//! `TitleBar.drive`.
 
 const Theme = @import("../theme.zig").Theme;
 const Ui = @import("../Ui.zig");
@@ -240,7 +229,6 @@ fn expectNoEdgesUnlessFloating(owner: Owner) !void {
         try move(&window, 200, 150);
     }
 
-    // Floating again, the window has its edges again.
     try setState(&window, .{ .decorations = .client });
     try move(&window, 399, 150);
     try testing.expectEqual(.e_resize, window.core.pointer.shape);
@@ -257,7 +245,6 @@ test "a window whose app draws the title bar gets zui's edges and no bar of zui'
     try move(&window, 399, 150);
     try testing.expectEqual(.e_resize, window.core.pointer.shape);
 
-    // A drag of the app's bar asks for a move once it has gone far enough.
     try move(&window, 100, 20);
     try press(&window, 100, 20, true);
     try move(&window, 140, 30);
@@ -265,7 +252,6 @@ test "a window whose app draws the title bar gets zui's edges and no bar of zui'
     try press(&window, 140, 30, false);
     window.core.shell.asked = .{};
 
-    // A double click asks to maximize.
     for (0..2) |_| {
         try press(&window, 100, 20, true);
         try press(&window, 100, 20, false);
@@ -273,7 +259,6 @@ test "a window whose app draws the title bar gets zui's edges and no bar of zui'
     try testing.expectEqual(true, window.core.shell.asked.maximized);
     try window.frame();
 
-    // The state it reads changes, and the body runs again for it.
     const before = runs;
     try setState(&window, .{ .decorations = .client, .maximized = true });
     try testing.expect(runs > before);
@@ -284,7 +269,6 @@ test reframes {
     try testing.expect(reframes(floating, .{ .decorations = .client, .maximized = true }));
     try testing.expect(reframes(floating, .{}));
     try testing.expect(!reframes(floating, .{ .decorations = .client, .activated = true }));
-    // Under the compositor's decorations zui draws nothing to change.
     try testing.expect(!reframes(.{}, .{ .maximized = true }));
     _ = input;
 }
