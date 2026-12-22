@@ -713,3 +713,162 @@ test "a mipmap's texel is the mean of the four under it, and a clear texel lends
     // half red and half blue.
     try testing.expectEqualSlices(u8, &.{ 0x80, 0, 0x80, 0x80 }, mip.pixels);
 }
+
+/// What a 120 by 60 picture is held to, and the size CSS gives it.
+const Bounds = struct {
+    min_w: f32 = 0,
+    max_w: f32 = std.math.inf(f32),
+    min_h: f32 = 0,
+    max_h: f32 = std.math.inf(f32),
+    size: [2]f32,
+
+    /// The rows of the table in CSS 2.2 §10.4, in its order.
+    const table = [_]Bounds{
+        .{ .size = .{ 120, 60 } },
+        .{ .max_w = 80, .size = .{ 80, 40 } },
+        .{ .max_w = 80, .min_h = 50, .size = .{ 80, 50 } },
+        .{ .min_w = 200, .size = .{ 200, 100 } },
+        .{ .min_w = 200, .max_h = 90, .size = .{ 200, 90 } },
+        .{ .max_h = 30, .size = .{ 60, 30 } },
+        .{ .max_h = 30, .min_w = 70, .size = .{ 70, 30 } },
+        .{ .min_h = 90, .size = .{ 180, 90 } },
+        .{ .min_h = 90, .max_w = 150, .size = .{ 150, 90 } },
+        .{ .max_w = 80, .max_h = 55, .size = .{ 80, 40 } },
+        .{ .max_w = 80, .max_h = 20, .size = .{ 40, 20 } },
+        .{ .min_w = 150, .min_h = 100, .size = .{ 200, 100 } },
+        .{ .min_w = 240, .min_h = 70, .size = .{ 240, 120 } },
+        .{ .min_w = 150, .max_h = 40, .size = .{ 150, 40 } },
+        .{ .max_w = 80, .min_h = 70, .size = .{ 80, 70 } },
+    };
+
+    fn low(length: f32) style.Length {
+        return if (length == 0) .auto else .{ .fixed = length };
+    }
+
+    fn high(length: f32) style.Length {
+        return if (length == std.math.inf(f32)) .auto else .{ .fixed = length };
+    }
+};
+
+test "a picture held to a minimum or a maximum keeps its proportions (CSS 2.2 §10.4)" {
+    const gpa = testing.allocator;
+    var runs: u32 = 0;
+    var sources: []const image.Source = &.{};
+    var sheet: std.Io.Writer.Allocating = .init(gpa);
+    defer sheet.deinit();
+    var boxes: [3 * Bounds.table.len]style.Box = undefined;
+    inline for (Bounds.table, 0..) |bounds, i| {
+        boxes[3 * i] = .{
+            .width = .{ .fit = .{ .min = bounds.min_w, .max = bounds.max_w } },
+            .height = .{ .fit = .{ .min = bounds.min_h, .max = bounds.max_h } },
+        };
+        boxes[(3 * i) + 1] = .{
+            .min_width = Bounds.low(bounds.min_w),
+            .max_width = Bounds.high(bounds.max_w),
+            .min_height = Bounds.low(bounds.min_h),
+            .max_height = Bounds.high(bounds.max_h),
+        };
+        const name = comptime std.fmt.comptimePrint("row{d}", .{i});
+        boxes[(3 * i) + 2] = .{ .classes = &.{.named(name)} };
+        try sheet.writer.print(".{s} {{ min-width: {d}px; min-height: {d}px;", .{ name, bounds.min_w, bounds.min_h });
+        if (bounds.max_w != std.math.inf(f32)) try sheet.writer.print(" max-width: {d}px;", .{bounds.max_w});
+        if (bounds.max_h != std.math.inf(f32)) try sheet.writer.print(" max-height: {d}px;", .{bounds.max_h});
+        try sheet.writer.writeAll(" }\n");
+    }
+    var window: TestWindow = try .init(gpa, testing.io, Gallery, .{ .sources = &sources, .boxes = &boxes, .runs = &runs }, .{ .size = .{ .w = 300, .h = 6000 } });
+    defer window.deinit();
+    try window.setSheet(sheet.written(), null);
+    const handle = try window.addImage(try makePicture(gpa, 120, 60, gray));
+    const shown: [boxes.len]image.Source = @splat(.{ .handle = handle });
+    sources = &shown;
+    try window.frame();
+
+    const records = try imageRecords(gpa, &window);
+    defer gpa.free(records);
+    try testing.expectEqual(boxes.len, records.len);
+    var sizes: [boxes.len][2]f32 = undefined;
+    var expected: [boxes.len][2]f32 = undefined;
+    for (records, &sizes, &expected, 0..) |record, *size, *wanted, i| {
+        size.* = .{ record.rect.w, record.rect.h };
+        wanted.* = Bounds.table[i / 3].size;
+    }
+    try testing.expectEqualSlices([2]f32, &expected, &sizes);
+}
+
+test "a picture held to a share of its parent, or by a side it is given, keeps its proportions" {
+    const gpa = testing.allocator;
+    var runs: u32 = 0;
+    var sources: []const image.Source = &.{};
+    const boxes = [_]style.Box{
+        .{ .max_width = .{ .percent = 0.25 } },
+        .{ .max_width = .{ .percent = 0.25 }, .padding = .all(10) },
+        .{ .max_width = .{ .percent = 0.25 }, .padding = .all(10), .box_sizing = .content_box },
+        .{ .max_width = .{ .percent = 0.25 }, .max_height = .{ .fixed = 20 } },
+        .{ .max_width = .{ .percent = 0.25 }, .height = .{ .fit = .{ .max = 20 } } },
+        .{ .max_width = .{ .percent = 0.25 }, .min_height = .{ .fixed = 50 } },
+        .{ .min_width = .{ .percent = 0.5 } },
+        .{ .width = .{ .fixed = 200 }, .max_width = .{ .percent = 0.25 } },
+        .{ .width = .{ .fixed = 200 }, .max_width = .{ .fixed = 100 } },
+        .{ .height = .{ .fixed = 200 }, .max_height = .{ .fixed = 50 } },
+        .{ .width = .fill, .max_width = .{ .fixed = 100 }, .padding = .all(10) },
+        .{ .width = .{ .percent = 1 }, .max_width = .{ .fixed = 100 }, .padding = .all(10) },
+        .{ .max_width = .{ .fixed = 100 }, .padding = .all(10) },
+        .{ .max_width = .{ .fixed = 100 }, .padding = .all(10), .box_sizing = .content_box },
+        .{ .classes = &.{.named("quarter")} },
+        .{ .classes = &.{.named("padded")} },
+        .{ .classes = &.{.named("wide")} },
+        .{ .classes = &.{.named("full")} },
+    };
+    const sizes = [boxes.len][2]f32{
+        .{ 100, 50 },  .{ 80, 40 },  .{ 100, 50 }, .{ 40, 20 },  .{ 40, 20 },  .{ 100, 50 },
+        .{ 200, 100 }, .{ 100, 50 }, .{ 100, 50 }, .{ 100, 50 }, .{ 80, 40 },  .{ 80, 40 },
+        .{ 80, 40 },   .{ 100, 50 }, .{ 100, 50 }, .{ 80, 40 },  .{ 100, 50 }, .{ 80, 40 },
+    };
+    var window: TestWindow = try .init(gpa, testing.io, Gallery, .{ .sources = &sources, .boxes = &boxes, .runs = &runs }, .{ .size = .{ .w = 400, .h = 3000 } });
+    defer window.deinit();
+    try window.setSheet(
+        \\.quarter { max-width: 25% }
+        \\.padded { max-width: 25%; padding: 10px; box-sizing: border-box }
+        \\.wide { width: 200px; max-width: 100px }
+        \\.full { width: 100%; max-width: 100px; padding: 10px; box-sizing: border-box }
+    , null);
+    const handle = try window.addImage(try makePicture(gpa, 120, 60, gray));
+    const shown: [boxes.len]image.Source = @splat(.{ .handle = handle });
+    sources = &shown;
+    try window.frame();
+
+    const records = try imageRecords(gpa, &window);
+    defer gpa.free(records);
+    try testing.expectEqual(boxes.len, records.len);
+    var drawn: [boxes.len][2]f32 = undefined;
+    for (records, &drawn) |record, *size| size.* = .{ record.rect.w, record.rect.h };
+    try testing.expectEqualSlices([2]f32, &sizes, &drawn);
+}
+
+/// A parent of 400 by 60 that lays out along `direction` and stretches its
+/// children, with one picture held to shares of it.
+const Holder = struct {
+    pub const Props = struct { source: *const ?image.Source, direction: style.Direction };
+
+    pub fn render(_: *Holder, ui: *Ui, props: Props) !void {
+        const parent = ui.open(.{ .direction = props.direction, .align_cross = .stretch, .width = .{ .fixed = 400 }, .height = .{ .fixed = 60 } });
+        defer ui.close(parent);
+        if (props.source.*) |source| _ = ui.image(source, .{ .max_width = .{ .percent = 0.25 }, .max_height = .{ .percent = 1 } }, .{});
+    }
+};
+
+test "a parent that stretches its children leaves a picture held to a share of it in proportion" {
+    const gpa = testing.allocator;
+    for ([_]style.Direction{ .row, .column }) |direction| {
+        var source: ?image.Source = null;
+        var window: TestWindow = try .init(gpa, testing.io, Holder, .{ .source = &source, .direction = direction }, .{ .size = .{ .w = 400, .h = 60 } });
+        defer window.deinit();
+        source = .{ .handle = try window.addImage(try makePicture(gpa, 120, 60, gray)) };
+        try window.frame();
+
+        const records = try imageRecords(gpa, &window);
+        defer gpa.free(records);
+        try testing.expectEqual(1, records.len);
+        try testing.expectEqual([2]f32{ 100, 50 }, .{ records[0].rect.w, records[0].rect.h });
+    }
+}

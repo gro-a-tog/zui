@@ -1289,7 +1289,8 @@ fn appendImage(ui: *Ui, source: images.Source, box: style.Box, look: images.Look
         .ready => {},
     }
     const shown = if (look.is_still and picture.playback != null and ui.mode == .render) try store.stillOf(core.gpa, index) else index;
-    const sized = imageBox(box, @floatFromInt(picture.width), @floatFromInt(picture.height));
+    var lengths: style.Lengths = undefined;
+    const sized = imageBox(box, @floatFromInt(picture.width), @floatFromInt(picture.height), &lengths);
     ui.is_replaced = true;
     const appended = ui.append(.box, sized, 0);
     ui.is_replaced = false;
@@ -1339,7 +1340,8 @@ pub fn videoControls(ui: *Ui, player: *videos.Player, box: style.Box, options: v
 fn appendVideo(ui: *Ui, player: *videos.Player, box: style.Box, look: videos.Look) Allocator.Error!void {
     const core = ui.core;
     const width, const height = player.size();
-    const sized = imageBox(box, @floatFromInt(width), @floatFromInt(height));
+    var lengths: style.Lengths = undefined;
+    const sized = imageBox(box, @floatFromInt(width), @floatFromInt(height), &lengths);
     ui.is_replaced = true;
     const appended = ui.append(.box, sized, 0);
     ui.is_replaced = false;
@@ -1380,7 +1382,8 @@ fn appendPath(ui: *Ui, drawn: paths.Path, box: style.Box, look: paths.Look) Allo
     // walks every point of the path.
     const fits = box.width == .fit or box.height == .fit;
     const content = if (fits) paths.contentSize(drawn, look) else geometry.Size{};
-    const sized = if (content.w > 0 and content.h > 0) imageBox(box, content.w, content.h) else box;
+    var lengths: style.Lengths = undefined;
+    const sized = if (content.w > 0 and content.h > 0) imageBox(box, content.w, content.h, &lengths) else box;
     ui.is_replaced = true;
     const appended = ui.append(.box, sized, 0);
     ui.is_replaced = false;
@@ -1398,39 +1401,93 @@ fn appendPath(ui: *Ui, drawn: paths.Path, box: style.Box, look: paths.Look) Allo
     core.scene.paths.is_used = true;
 }
 
-/// `box` with the sides it leaves to its content sized by a picture of
-/// `w` by `h` texels, as `image` says.
-pub fn imageBox(box: style.Box, w: f32, h: f32) style.Box {
+/// `box` with the sides it leaves to its content sized by a picture of `w` by
+/// `h` texels, held to its limits in proportion (CSS 2.2 §10.4). Layout sizes
+/// a height that waits for a width only it resolves. `lengths` is room for the
+/// `lengths` of the result.
+pub fn imageBox(box: style.Box, w: f32, h: f32, lengths: *style.Lengths) style.Box {
     var sized = box;
     const insets = box.insets();
     const is_content_box = box.box_sizing == .content_box;
     // What a fixed length holds past the content, by the box sizing.
     const extra_w = if (is_content_box) 0 else insets.left + insets.right;
     const extra_h = if (is_content_box) 0 else insets.top + insets.bottom;
-    switch (box.width) {
-        .fit => |limits| sized.width = .{ .fixed = std.math.clamp(switch (box.height) {
-            .fixed => |length| @max(length - extra_h, 0) * w / h,
-            .fit, .grow, .percent, .min_content, .max_content, .fit_content => w,
-        } + extra_w, limits.min, limits.max) },
+    const across: ImageLimits = .of(box.width, box.min_width, box.max_width, extra_w);
+    const down: ImageLimits = .of(box.height, box.min_height, box.max_height, extra_h);
+    const is_height_left = box.height == .fit or box.height.isIntrinsic();
+    const width: ?f32 = switch (box.width) {
+        .fixed => |length| @max(length - extra_w, 0),
+        .fit => switch (box.height) {
+            .fixed => |length| inProportion(down.hold(@max(length - extra_h, 0)), h, w),
+            .grow, .percent => w,
+            .fit, .min_content, .max_content, .fit_content => inProportion(down.hold(h), h, w),
+        },
         // A picture's min-content and max-content widths are its natural
         // width (css-sizing-3 §5.1).
-        .min_content, .max_content, .fit_content => sized.width = .{ .fixed = w + extra_w },
-        .fixed => |length| if (box.height == .fit) {
-            const limits = box.height.fit;
-            sized.height = .{ .fixed = std.math.clamp(@max(length - extra_w, 0) * h / w + extra_h, limits.min, limits.max) };
-        },
-        .grow, .percent => if (box.height == .fit and box.aspect_ratio == 0) {
-            // Layout gives a `fit` height from the width by the ratio, of
-            // the content box under `content_box`.
-            sized.aspect_ratio = w / h;
-            sized.box_sizing = .content_box;
-        },
+        .min_content, .max_content, .fit_content => if (is_height_left) inProportion(down.hold(h), h, w) else w,
+        .grow, .percent => null,
+    };
+    if (width) |length| if (box.width != .fixed) {
+        sized.width = .{ .fixed = across.hold(length) + extra_w };
+    };
+    if (!is_height_left) return sized;
+    if (width) |length| if (isKnownLimit(box.min_width) and isKnownLimit(box.max_width)) {
+        sized.height = .{ .fixed = down.hold(inProportion(across.hold(length), w, h)) + extra_h };
+        return sized;
+    };
+    if (width != null) {
+        // Not `fit`, which a flex row would stretch.
+        sized.height = .max_content;
+        if (box.height == .fit) {
+            if (box.height.fit.min > 0) sized.min_height = .{ .fixed = down.least + extra_h };
+            if (box.height.fit.max < std.math.inf(f32)) sized.max_height = .{ .fixed = down.most + extra_h };
+        }
     }
-    if ((box.width == .fit or box.width.isIntrinsic()) and box.height == .fit) {
-        const limits = box.height.fit;
-        sized.height = .{ .fixed = std.math.clamp(h + extra_h, limits.min, limits.max) };
+    if (box.aspect_ratio == 0) {
+        sized.aspect_ratio = w / h;
+        // The ratio is of the content box, whatever the box sizing.
+        if (!is_content_box) {
+            lengths.* = if (box.lengths) |own| own.* else .{};
+            lengths.is_ratio_auto = true;
+            sized.lengths = lengths;
+        }
     }
     return sized;
+}
+
+/// The least and the most a side of a picture's content box takes, as far as
+/// its lengths say before layout.
+const ImageLimits = struct {
+    least: f32,
+    most: f32,
+
+    fn of(sizing: style.Sizing, minimum: style.Length, maximum: style.Length, extra: f32) ImageLimits {
+        var least: f32 = 0;
+        var most: f32 = std.math.inf(f32);
+        if (sizing == .fit) {
+            least = sizing.fit.min;
+            most = sizing.fit.max;
+        }
+        if (minimum == .fixed) least = @max(least, minimum.fixed);
+        if (maximum == .fixed) most = @min(most, maximum.fixed);
+        return .{ .least = @max(least - extra, 0), .most = @max(most - extra, 0) };
+    }
+
+    /// `length` within the limits. The minimum wins where they disagree.
+    fn hold(limits: ImageLimits, length: f32) f32 {
+        return @max(@min(length, limits.most), limits.least);
+    }
+};
+
+/// Whether `limit` needs no layout to resolve.
+fn isKnownLimit(limit: style.Length) bool {
+    return limit == .auto or limit == .fixed;
+}
+
+/// The other side of a picture whose side of `own` texels is `length` long,
+/// where the other is `other` texels.
+fn inProportion(length: f32, own: f32, other: f32) f32 {
+    return if (length == own) other else length * other / own;
 }
 
 /// Says what `node` is to a tool that reads the window, such as a screen
