@@ -1,28 +1,8 @@
 //! What the pointer and the keyboard are doing to the elements of a window,
 //! as the user action pseudo-classes of Selectors Level 4 read it
-//! (§useraction-pseudos): `:hover`, `:active`, `:focus`, `:focus-visible`
-//! and `:focus-within`.
-//!
-//! An element is hovered when the pointer is over it or over an element
-//! inside it. zui's hit test looks only at targets, so the pointer is on
-//! the innermost target under it, and it and every element around it, out
-//! to the root, are hovered. `cascade.Styles` gives a target to each
-//! element whose `:hover` a rule reads, so that the pointer finds it.
-//!
-//! An element is active while the left button that went down on it is
-//! down and the pointer stays on it, as `Pointer.isPressing` says, and so
-//! is every element around it. A press lands only on an element that is
-//! clickable or draggable, so nothing else is active on its own.
-//!
-//! The focused element is `:focus`, and it and every element around it are
-//! `:focus-within`. The focus is `:focus-visible` while the window shows
-//! where it is, which a keystroke turns on and a press of the pointer that
-//! moves the focus turns off (`Keyboard.is_focus_shown`), and in a text
-//! field always, as browsers ring a field however it took the focus.
-//!
-//! `refresh` finds the elements again from the keys the pointer and the
-//! focus keep, into lists that keep their capacity, as `Matched` keeps its
-//! lists, so a steady frame allocates nothing here.
+//! (§useraction-pseudos): `:hover`, `:active`, `:focus`, `:focus-within` and
+//! `:focus-visible`, which a text field always shows. The lists keep their
+//! capacity, so that a steady frame allocates nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -214,7 +194,6 @@ test "the focus is visible after a keystroke and not after a press that moved it
     try testing.expect(input.has(save, .focus));
     try testing.expect(!input.has(save, .focus_visible));
 
-    // A click elsewhere takes the focus away, and Tab brings it back.
     try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 300, .y = 300 }, .button = .left, .pressed = true } });
     input.noteFocus(core);
     try window.dispatch(.{ .key = .{ .keystroke = .{ .key = .tab }, .pressed = true, .repeat = false } });
@@ -343,7 +322,6 @@ test "a menu opened and used with the pointer alone rings neither its first item
     try testing.expect(try driver.isFocused(.{ .id = .named("trigger") }));
     try testing.expect(!try isRinged(driver, "trigger", "page"));
 
-    // A click on the item that has the focus closes the menu as well.
     try driver.click(.{ .id = .named("trigger") });
     try driver.click(.{ .id = .named("copy") });
     try testing.expect(try driver.isFocused(.{ .id = .named("trigger") }));

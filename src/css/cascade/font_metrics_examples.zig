@@ -1,13 +1,8 @@
 //! `cap`, `ch` and `lh` measure each element's own font (css-values-4
-//! §font-relative-lengths), which only the text stack can measure: the
-//! cascade notes a font it has not measured, and the window measures it
-//! before layout and restyles with no body. The testing stack gives every
-//! font the same proportions, so these tests read what the cascade noted
-//! and measured, and `tests/reftest/units-cap-lh` and
-//! `tests/reftest/font-shorthand-ch` compare the lengths with WebKit's in
-//! real fonts.
-//!
-//! Modelled on `scheme_examples.zig`, with `examples.zig`'s page.
+//! §font-relative-lengths): the cascade notes a font it has not measured, and
+//! the window measures it before layout and restyles with no body. The
+//! testing stack gives every font the same proportions, so these tests read
+//! what was noted and measured, and reference pages compare real fonts.
 
 const std = @import("std");
 const testing = std.testing;

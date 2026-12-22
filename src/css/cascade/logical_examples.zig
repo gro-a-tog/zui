@@ -1,11 +1,8 @@
 //! The flow-relative properties of css-logical-1 as computed-style tests,
-//! through a window styled by a sheet read at run time: each inline side
-//! and corner is the left one under `ltr` and the right one under `rtl`,
-//! by the element's own direction, and `float` and `clear` name the side of
-//! the containing block. A flow-relative property and its physical one
-//! share a value, so the later declaration of the two wins.
-//!
-//! Modelled on `scheme_examples.zig`, with `examples.zig`'s page.
+//! through a window styled by a sheet read at run time: each inline side and
+//! corner is the left one under `ltr` and the right one under `rtl`, and a
+//! flow-relative property and its physical one share a value, so the later
+//! declaration of the two wins.
 
 const std = @import("std");
 const testing = std.testing;

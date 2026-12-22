@@ -1,13 +1,7 @@
-//! The `font` shorthand (css-fonts-4 §2.7), as tests of what a user of
-//! zui sees: elements declared in a window on the testing backend, styled
-//! by a sheet read at run time, and the font each computed and hands down.
-//! Each part of the grammar alone and together, the longhands the
-//! shorthand resets, values that break the grammar, the CSS-wide keywords,
-//! `var()`, and the system font keywords. The last test reads the same
-//! rules as classes compiled from a sheet, which order `font` against its
-//! longhands as the cascade does.
-//!
-//! Modelled on `text_spacing_examples.zig`, with `examples.zig`'s page.
+//! The `font` shorthand (css-fonts-4 §2.7), as tests of what a user of zui
+//! sees: elements declared in a window on the testing backend, styled by a
+//! sheet read at run time, and the font each computed and hands down. The
+//! last test reads the same rules as classes compiled from a sheet.
 
 const std = @import("std");
 const testing = std.testing;

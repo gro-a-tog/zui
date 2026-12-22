@@ -234,7 +234,6 @@ test "size queries against a container, css-conditional-5 Â§container-rule and Â
     try testing.expect(try containerHolds("(400px < width < 600px)", card));
     try testing.expect(try containerHolds("card (width > 400px)", card));
     try testing.expect(!try containerHolds("sidebar (width > 400px)", card));
-    // A name alone finds a container by it.
     try testing.expect(try containerHolds("card", card));
     try testing.expect(!try containerHolds("sidebar", card));
     // An inline-size container answers no query of its height.
@@ -247,7 +246,6 @@ test "size queries against a container, css-conditional-5 Â§container-rule and Â
     try testing.expect(try containerHolds("(aspect-ratio: 5/2)", box));
     try testing.expect(try containerHolds("layout (block-size: 200px)", box));
     try testing.expect(try containerHolds("not (width < 400px)", box));
-    // The list holds when one of its conditions does.
     try testing.expect(try containerHolds("sidebar (width > 1px), layout (width > 1px)", box));
     // A container of `normal` answers no size query.
     const plain: OneContainer = .{ .container = named(.normal, &.{"card"}), .size = .{ .w = 500, .h = 200 } };

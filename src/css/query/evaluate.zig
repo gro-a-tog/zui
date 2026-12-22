@@ -1,23 +1,8 @@
-//! Evaluates the conditions `parse.zig` reads: a media query list against
-//! what a window is (`Environment`), a container condition against the
-//! query container it finds, its size, its custom properties and how it
-//! can scroll, and a `@supports` condition from what was decided when the
-//! sheet was read.
-//!
-//! Media and container queries take three values, as mediaqueries-5
-//! §evaluating has it: `not`, `and` and `or` follow Kleene's logic, so that
-//! a part whose truth is unknown leaves the whole unknown unless the rest
-//! decides it, and an unknown query is false. A `@supports` condition has
-//! no unknown part, since `parse.zig` reads each as true or false.
-//!
-//! A length in a query resolves as mediaqueries-5 §units says: `em` and
-//! `rem` from the initial font size, 16 pixels, and the viewport units from
-//! the window. A container query resolves them the same way, where
-//! css-conditional-5 takes the query container's font, which zui does not
-//! have at that point.
-//!
-//! std has no three-valued logic. The functions that walk a condition
-//! follow the walks over std/zig/Ast.zig's nodes, by index.
+//! Evaluates the conditions `parse.zig` reads: a media query list against a
+//! window's `Environment`, and a container condition against the query
+//! container it finds, each in Kleene's three-valued logic, an unknown query
+//! false (mediaqueries-5 §evaluating). `em` and `rem` are 16 pixels, even in
+//! a container query, where css-conditional-5 takes the container's font.
 
 const geometry = @import("../../geometry.zig");
 const values = @import("../values.zig");
@@ -54,9 +39,9 @@ pub const Truth = enum(u2) {
     }
 };
 
-/// What the user asked of every program, which the preference features of
-/// mediaqueries-5 §mf-user-preferences read. A desktop says it, and an app
-/// may choose some of it over the desktop's, as `Choice` does.
+/// The user's preferences, read by the features of mediaqueries-5
+/// §mf-user-preferences. The desktop supplies them, and `Choice` lets an
+/// app override some.
 pub const Preferences = struct {
     color_scheme: ColorScheme = .light,
     /// Whether the user asked for less motion: `prefers-reduced-motion`.
@@ -71,10 +56,8 @@ pub const Preferences = struct {
     /// none. No media feature reads it, so a change of it alone restyles
     /// nothing.
     accent_color: ?geometry.Color = null,
-    /// How many times its size the user asked text be drawn, which GNOME
-    /// calls `text-scaling-factor`. No media feature reads it, so a change
-    /// of it alone restyles nothing: the window's text system multiplies
-    /// the size of each font by it and lays its text out again.
+    /// The text scale the user asked for, GNOME's `text-scaling-factor`. No
+    /// media feature reads it: the text system multiplies each font size by it.
     text_scale: f32 = 1,
 
     pub const ColorScheme = enum(u1) { light, dark };
@@ -83,10 +66,8 @@ pub const Preferences = struct {
     /// lists them.
     pub const Contrast = enum(u2) { no_preference, more, less, custom };
 
-    /// What an app chooses over the preferences a desktop says. A null
-    /// field follows the desktop's, as a null field of
-    /// `std.Build.Module.CreateOptions` (std/Build/Module.zig) takes what
-    /// the module inherits.
+    /// What an app chooses over the desktop's preferences. A null field follows
+    /// the desktop's.
     pub const Choice = struct {
         color_scheme: ?ColorScheme = null,
         is_motion_reduced: ?bool = null,
@@ -349,12 +330,10 @@ fn ContainerLeaf(comptime Finder: type) type {
     };
 }
 
-/// The truth of a check of `stuck` (css-conditional-5 §stuck), whose
-/// keywords `Node.Name.keywords` lists, for a container that its insets
-/// move by `offset`: a sticky element is stuck to the edge whose inset
-/// moves it, which pushes it down from the top, up from the bottom, right
-/// from the left and left from the right. zui's inline axis is the
-/// horizontal one, and its block axis runs down.
+/// The truth of a check of `stuck` (css-conditional-5 §stuck) for a
+/// container its insets move by `offset`. A sticky element is stuck to the
+/// edge whose inset moves it: pushed down, to the top; up, to the bottom;
+/// right, to the left; left, to the right. The block axis runs down.
 fn stuck(offset: geometry.Point, check: Node.Check) Truth {
     const top = offset.y > 0;
     const bottom = offset.y < 0;
@@ -473,8 +452,6 @@ test "an app's choice holds over the desktop's preferences, field by field" {
     try testing.expect(light.is_motion_reduced);
     try testing.expectEqual(.more, light.contrast);
     try testing.expectEqual(desktop.accent_color, light.accent_color);
-    // A choice of all of them leaves the desktop nothing but an accent
-    // color the app did not pick.
     const all: Preferences.Choice = .all(.{});
     try testing.expectEqual(Preferences{ .accent_color = desktop.accent_color }, all.over(desktop));
 }

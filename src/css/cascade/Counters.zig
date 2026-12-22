@@ -1,51 +1,8 @@
-//! Counters, quotes and list items for the cascade: what a sheet says of
-//! `counter-reset`, `counter-increment`, `counter-set`, `list-style-type`,
-//! `list-style-position`, `list-style-image` and `quotes`, read once, and
-//! the walk in document order that gives each counter its value
-//! (css-lists-3 §4) and each quote its depth (css-content-3 §quotes), and
-//! writes each text that shows either into its box of `::before`, `::after`
-//! or `::marker`.
-//!
-//! A counter crosses views, and the cascade restyles one view at a time. So
-//! each restyle of a view writes down its `Step`s: the elements that change
-//! a counter, the list items, which increment `list-item` (§4.6), and the
-//! boxes whose text shows a counter, in the order of the view's elements.
-//! The walk reads those of every view, and enters each view where its slot
-//! stands, so that a view whose body did not run takes the counters of the
-//! views before it. It runs only in a frame where some view's steps
-//! changed, or a body that ran declared again a text that shows a counter,
-//! and it writes a text and lays out its view only where the text changed:
-//! a frame where no counter changed walks none, and a view after one that
-//! changed takes its new numbers with no run of its body.
-//!
-//! A counter's scope is its element, the element's later siblings and
-//! their descendants (§4.4): an instance lasts until the walk leaves its
-//! element's parent, so that the instances alive at any element are a
-//! stack, innermost last. A sibling's `counter-reset` of the same name
-//! takes the place of the instance a sibling before it made, and an
-//! increment or a set with no counter of its name in scope makes one on its
-//! element. The steps of one element apply in the order of §4.5: its resets,
-//! then its increments, then its sets. A reversed counter with no integer
-//! starts where the elements that count it in its scope make it end, as
-//! §4.4.2 works it out, which takes the walk a second time.
-//!
-//! An `open-quote` shows the quote of the depth the walk has reached and
-//! goes one deeper, and a `close-quote` goes one back, if it can, and shows
-//! the quote of that depth. `no-open-quote` and `no-close-quote` move the
-//! depth and show nothing. A depth past the pairs of `quotes` takes the
-//! last pair. `quotes: auto` takes the quotes of the language of the
-//! nearest element that declares the attribute `lang`, or of English.
-//!
-//! `list-style-type`, `list-style-position`, `list-style-image` and
-//! `quotes` inherit, and most elements never read them, so they have no
-//! field in `Style`: a marker finds them from its own rules, then those of
-//! its list item and of each element around it, as `markerOf` walks out,
-//! and a box that shows a quote finds `quotes` as `quotingOf` does.
-//!
-//! Modelled on `Generated`, and so on std/zig/Ast.zig: lists that index
-//! each other, built once by `init` and freed by `deinit`, and lists for
-//! each view that keep their capacity, as std/array_list.zig's do, so that
-//! a steady frame allocates nothing.
+//! Counters, quotes and list items: the declarations of `counter-*`,
+//! `list-style-*` and `quotes`, read once, and the walk in document order
+//! that gives each counter its value (css-lists-3 §4) and each quote its
+//! depth (css-content-3 §quotes). The walk reads the `Step`s each view's
+//! restyle writes, and runs only when some view's steps changed.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -576,12 +533,10 @@ fn stepOf(counters: *const Counters, rules: *const Rules, entries: []const u32, 
     };
 }
 
-/// Ends the restyle of view `row`, whose tape is `tape` and the rooms of
-/// whose texts are `rooms`. Its counters need a walk when its steps
-/// changed. A body that ran declared each text that shows a counter again
-/// with no text in it, and when it declared the same steps, each takes
-/// back what the last walk wrote, which needs no walk, unless it shows an
-/// attribute too, whose value the body may have changed.
+/// Ends the restyle of view `row`, whose tape is `tape` and whose texts'
+/// rooms are `rooms`. Its counters need a walk when its steps changed. When
+/// a body that ran declared the same steps, each text takes back what the
+/// last walk wrote, unless it shows an attribute the body may have changed.
 pub fn endView(counters: *Counters, generated: *const Generated, tape: *Tape, rooms: *const Generated.Rooms, row: u32, has_run: bool) void {
     const view = &counters.views.items[row];
     if (!haveSameSteps(view.steps.items, view.last.items)) {
