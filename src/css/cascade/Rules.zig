@@ -1,81 +1,8 @@
-//! A sheet read at run time, made ready for the cascade: parsed, its style
-//! rules filed for matching by `match.Index`, each entry of the index given
-//! its cascade rank, and each declaration read once into the values the
-//! cascade puts in place. Applying the rules that match an element then
+//! A sheet read at run time, made ready for the cascade: its style rules
+//! filed by `match.Index`, each entry ranked by origin and importance, layer,
+//! specificity and order (css-cascade-5 §cascade-sort), and each declaration
+//! read once into values, so that applying the rules that match an element
 //! sorts nothing and reads no token.
-//!
-//! **The rank** follows css-cascade-5 §cascade-sort. A declaration's rank
-//! is one integer whose bits, from the top, hold its origin and importance,
-//! its layer, the specificity of the selector that matched, and its order
-//! of appearance, so that the declaration with the larger rank wins. Every
-//! rule of the program's sheet is of the author origin. An element's own
-//! fields, the Zig form of a style attribute, rank between the normal and
-//! the important declarations of the author origin (§style-attr). The
-//! user agent origin is under all of them (§cascading-origins): zui's
-//! defaults, and over those the rules of the looks of the window's
-//! components (`Look`), which `initWith` reads after the program's text
-//! and `agent_start` tells from it. Layers
-//! sort by their first appearance, a layer's sublayers before the layer's
-//! own declarations, which come before the next layer, and declarations in
-//! no layer last (§layer-ordering). An important declaration takes the
-//! inverse of its layer's place, which reverses the layers as §importance
-//! says. The specificity of a nested rule counts its `&`, written or
-//! implied, as the largest specificity of the rule around it, as CSS
-//! Nesting §nest-selector has it, and an `&` inside the argument of a
-//! pseudo-class counts as nothing.
-//!
-//! **What applies.** Style rules at the top, nested in other style rules,
-//! and inside `@layer` blocks apply. A rule inside `@media` or
-//! `@container` applies while the condition of each holds, as `gates`
-//! keeps them for the cascade to decide (css-conditional-3 §processing).
-//! A rule inside `@supports` applies when zui supports what its condition
-//! tests, which is decided here, once: a declaration is supported when zui
-//! maps its property and reads its value, and a selector when it parses.
-//! A rule inside `@starting-style`, at the top or nested in a style rule,
-//! applies only to the style an element's transitions start from, which
-//! `Motions` reads (css-transitions-2 §defining-before-change-style): it is
-//! in `starting_rules`, and its declarations are listed in `skipped` with
-//! the reason `starting`. Rules inside `@scope` and every other group rule
-//! wait for the lanes that decide them, and are listed in `skipped` with
-//! the reason `condition`. A layer first named inside a `@media` rule takes no
-//! place in the layer order while the condition is false, as
-//! css-cascade-5 §layer-ordering has it, and `placeLayers` places the
-//! layers again and ranks the entries again when the window opens or
-//! shuts such a rule's gate. A `@container` condition holds for one
-//! element and not another, so a layer named inside one takes its place
-//! as if the condition held.
-//!
-//! **Containers.** `container-type`, `container-name` and `container` make
-//! an element a query container. zui keeps no field for them, so their
-//! declarations go to `container_applications`, which the cascade ranks
-//! as it ranks the others.
-//!
-//! **Container units.** A value in `cqw` and its kin needs the query
-//! container of the element it applies to, so it is read as a
-//! `query.Units.Scaled` from classes with each unit in pixels, and its
-//! application names it in `scaled` with `scaled_value` set, for the
-//! cascade to resolve per element.
-//!
-//! **Values.** Each declaration's value is read by `css.compile`, which
-//! reads every value a class of a sheet may hold, from a sheet of one class
-//! for each declaration, so that a value reads the same at run time as in
-//! the compiler. A value that needs what only the element it applies to
-//! knows at computed-value time, such as `1.2em`, `8vw`, `currentcolor` in
-//! a property other than `color`, or a `var()`, is kept in `contextual`
-//! with what it needs, for `Resolver` to compute per element. Every
-//! `var()` is, since any element may set a custom property of its own. A
-//! value that `css.compile` leaves unmapped otherwise is listed in
-//! `skipped` with its reason, and applies nothing.
-//! A longhand that a class alone cannot compose, such as `row-gap` with no
-//! direction, applies, since the cascade composes it. The sheet of one
-//! class for each declaration and what `css.compile` made of it stay while
-//! the rules do, since the grid's lists of a value point into them, and so
-//! do the templates that restyles compose, which `internTemplate` keeps.
-//!
-//! Modelled on std/zig/Ast.zig, as `Sheet` and `Index` are: lists that
-//! index each other, built once and freed by `deinit`. `init` fills a
-//! `Rules` in place, as `init` of std/Io/Kqueue.zig fills its struct,
-//! because the index points at the sheet beside it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -107,13 +34,10 @@ const user_select = @import("../../selection/user_select.zig");
 const Token = tokenizer.Token;
 const Rules = @This();
 
-/// The sheet. Its `source` is the window's copy of the text, with what
-/// closes it after it when its end cut something off. Its `errors` are
-/// every error of the sheet, in its order: what the parse dropped, and
-/// each declaration of `skipped` whose property zui maps no field from or
-/// whose value it cannot read, which applies nothing, as CSS drops a
-/// declaration it does not know (CSS Syntax Level 3, section 8.1). Empty,
-/// and nothing allocated, for a sheet with none.
+/// The sheet. Its `source` is the window's copy of the text, followed by
+/// what closes it when its end cut something off. Its `errors` are those
+/// of the parse and of each declaration whose property or value zui cannot
+/// read, in the sheet's order, and allocate nothing when there are none.
 sheet: Sheet,
 /// How long the program's own text is at the start of `sheet.source`.
 /// What closes it and the looks of the window's components follow it.
@@ -279,15 +203,10 @@ pub const OneClass = struct {
     sheet: Sheet,
     compiled: classes.Compiled,
 
-    /// Frees the lists of the sheet one by one, as `std.zig.Ast.deinit`
-    /// frees a tree's, and not with `Sheet.deinit`. `css.compile` reads
-    /// the sheet with the strict parse, which lists no error, so `errors`
-    /// holds nothing to free. A call of `Sheet.deinit` here frees it all
-    /// the same, and with that one more call LLVM inlined the restyle
-    /// another way, though no frame of the benchmark runs this: the sheet
-    /// scenes cost 0.1% more, or the gradients scene 107 instructions a
-    /// frame more when this was kept out of line
-    /// (`.audit/probes/sheet-recovery/README.md`).
+    /// Frees the lists of the sheet one by one, as `std.zig.Ast.deinit` does.
+    /// The strict parse lists no error, so `errors` holds nothing to free.
+    /// A call of `Sheet.deinit` here changed how LLVM inlined the restyle and
+    /// cost the benchmark's sheet scenes 0.1% more.
     pub fn deinit(one: *OneClass, gpa: Allocator) void {
         one.compiled.deinit(gpa);
         gpa.free(one.sheet.tokens);
@@ -384,17 +303,10 @@ pub const Rank = bitpack struct(u64) {
 };
 
 /// The keys that rank the entries of a sheet of more layers than
-/// `Rank.layer` has places for. A key is `place << 24 | specificity`, of
-/// the place of the entry's layer and its specificity, which the cascade
-/// sorts by in that order. The sheet's keys are sorted, and the fields
-/// `layer` and `specificity` of a rank hold together where its key stands
-/// among them, so that ranks still compare as one integer and every layer
-/// has a place of its own: there are no more keys than entries, and an
-/// index has 32 bits.
-///
-/// The keys are sorted with `std.sort.pdq` and searched with
-/// `std.sort.lowerBound`, in room kept for one key of each entry, so that
-/// placing the layers again allocates nothing.
+/// `Rank.layer` has places for. A key is `place << 24 | specificity`, and
+/// a rank's `layer` and `specificity` together hold where its key stands
+/// among the sheet's sorted keys, so that ranks still compare as one
+/// integer. Placing the layers again allocates nothing.
 pub const Wide = struct {
     /// The specificity of each entry, as `packSpecificity` packs it.
     specificities: []u24 = &.{},
@@ -474,13 +386,11 @@ fn rankLayers(wide: *Wide, entries: []const Index.Entry, layers: []const u32, ra
     }
 }
 
-/// Puts the ranks of the entries of the rules from `agent_start` on, which
-/// the looks of components brought, in the band of the user agent origin,
-/// after `rankLayers` gave them their layers. An important declaration of
-/// a look ranks with its normal ones, since no band stands over the
-/// important ones of the program's sheet. A sheet that holds no look never
-/// comes here, as a map that has room never comes to `grow` of
-/// std/hash_map.zig.
+/// Puts the ranks of the entries from `agent_start` on, which the looks of
+/// components brought, in the band of the user agent origin, after
+/// `rankLayers` gave them their layers. An important declaration of a look
+/// ranks with its normal ones, since no band stands over the important
+/// ones of the program's sheet.
 fn rankLooks(entries: []const Index.Entry, agent_start: u32, ranks: []Ranks) void {
     @branchHint(.cold);
     for (entries, ranks) |entry, *slot| {
@@ -544,12 +454,10 @@ pub const scaled_value: u32 = 1 << 31;
 pub const contextual_value: u32 = 1 << 30;
 
 /// A declaration's value for one property that needs what only the element
-/// it applies to knows at computed-value time: the element's font for a
-/// font-relative length or a percentage of a font size, the root's font,
-/// the window's size, the element's color for `currentcolor`, or its
-/// custom properties for `var()` (css-values-4 §font-relative-lengths and
-/// §viewport-relative-units, css-color-4 §resolving-other-colors,
-/// css-variables-1 §using-variables).
+/// knows at computed-value time: its font, the root's font, the window's
+/// size, its color for `currentcolor`, or its custom properties for
+/// `var()` (css-values-4 §font-relative-lengths, css-variables-1
+/// §using-variables).
 pub const Contextual = struct {
     /// Its declaration's index in the sheet.
     declaration: u32,
@@ -714,8 +622,8 @@ pub const Skipped = struct {
         /// reads, and a `style()` query, from `custom_applications`, or
         /// `color-scheme`, which goes with them (`isColorScheme`).
         custom,
-        /// Its rule is inside a group rule whose condition no lane decides
-        /// yet, such as `@media`, or inside `@scope`.
+        /// Its rule is inside a false `@supports`, a `@scope` whose prelude does
+        /// not parse, or a group rule zui applies nothing of, such as `@page`.
         condition,
         /// Its rule is inside `@starting-style`, whose declarations apply
         /// only to the style an element's transitions start from, which
@@ -726,19 +634,17 @@ pub const Skipped = struct {
 
 /// Parses `source`, files its rules and reads its declarations into
 /// `rules`, which must stay where it is until `deinit`. Keeps a copy of
-/// `source`. The sheet is read with the error recovery of CSS Syntax
-/// Level 3, so only memory fails it: what holds an error is dropped, the
-/// rest applies, and `diagnostics` is given the errors of `sheet` and the
-/// copy of the source they are in, which stay while `rules` does.
+/// `source`. Only memory fails it: what holds an error is dropped, as CSS
+/// Syntax Level 3 recovers, and `diagnostics` is given the sheet's errors
+/// and the source they point into, which live as long as `rules`.
 pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Allocator.Error!void {
     return rules.initWith(gpa, source, &.{}, diagnostics);
 }
 
-/// `init` for a window whose components gave it `looks`: reads `source`
-/// and after it the text of each look, in order, as one sheet, whose rules
-/// from the first of a look on are of the user agent origin, so that each
-/// loses to every rule of `source` (css-cascade-5 §cascading-origins). No
-/// token, rule or declaration of `source` moves for them.
+/// `init` for a window whose components gave it `looks`: reads the text of
+/// each look after `source` as one sheet, whose rules from the first look
+/// on are of the user agent origin (css-cascade-5 §cascading-origins). No
+/// token, rule or declaration of `source` moves.
 pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []const *const Look, diagnostics: ?*Diagnostics) Allocator.Error!void {
     var copy = try gpa.dupeSentinel(u8, source, 0);
     errdefer gpa.free(copy);
@@ -902,11 +808,8 @@ pub fn written(rules: *const Rules) []const u8 {
 }
 
 /// Reads `sheet`, whose end cut something off, again with the text that
-/// closes it after `source`, which `imports.writeClosing` gives, as the
-/// end of a sheet closes each of them in CSS Syntax Level 3. The parts of
-/// zui that read the sheet's tokens then find each string, url, function
-/// and block whole. The errors stay those of the text as it was written,
-/// whose places the text after it does not move.
+/// closes it after `source`, as the end of a sheet closes what is open in
+/// CSS Syntax Level 3. The errors keep their places in the text as written.
 fn close(gpa: Allocator, source: *[:0]u8, sheet: *Sheet) Allocator.Error!void {
     @branchHint(.cold);
     var text: std.ArrayList(u8) = .empty;
@@ -987,9 +890,7 @@ fn markImportantClamps(applications: []const Application, values: []Style.Value)
 }
 
 /// A feature of a sheet whose work only the extended copy of the restyle
-/// does, as `Styles.restyleView` says. A feature that few sheets use and
-/// that needs work for each element of a view adds a tag here and its
-/// test to `featuresOf`, and the restyle reads the tag from `features`.
+/// does (`Styles.restyleView`). Each tag has its test in `featuresOf`.
 pub const Feature = enum {
     /// A rule sets `cursor`, so that each element's own cursor joins the
     /// cascade.
@@ -1018,10 +919,9 @@ pub const Feature = enum {
     /// `style.text_wrap.Wrapping.isWrapping` ranks them, and which no
     /// element hands down.
     important_wrap_mode,
-    /// A rule sets `hyphens` to `auto`, or declares
-    /// `hyphenate-limit-chars` or `hyphenate-character`, which each
-    /// element then puts into the spacing of its texts with the language
-    /// of its `lang` (`css/hyphenation.zig`).
+    /// A rule sets `hyphens` to `auto`, or declares `hyphenate-limit-chars`
+    /// or `hyphenate-character`, which each element puts into the spacing of
+    /// its texts with the language of its `lang`.
     hyphenation,
 };
 
@@ -1049,11 +949,10 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
 }
 
 /// Finds the `media()` and `supports()` tests of `if()` in the contextual
-/// values and the custom properties: decides each `supports()` one as
-/// `@supports` is decided, and reads each `media()` one into `test_nodes`
-/// for `evaluateTests`. A rule that declares a custom property with a
-/// `media()` test joins `environment_rules`, so that a change of the window
-/// computes the property again where it is declared.
+/// values and the custom properties, deciding each `supports()` test once
+/// and reading each `media()` test for `evaluateTests`. A rule that
+/// declares a custom property with a `media()` test joins
+/// `environment_rules`, so that a change of the window recomputes it.
 fn findTests(rules: *Rules, gpa: Allocator) Allocator.Error!void {
     const sheet = &rules.sheet;
     var found: std.ArrayList(FoundTest) = .empty;
@@ -1121,12 +1020,10 @@ fn findTestsIn(gpa: Allocator, sheet: *const Sheet, value: Sheet.Range, decider:
     return has_media;
 }
 
-/// The first `media()` or `supports()` test of `if()` in `text`, CSS that
-/// starts at the test's function token, as a value that an app declared
-/// holds it: whether a `supports()` test holds, which `query` names none
-/// for, or the media query list that `evaluateTests` would evaluate, read
-/// into `nodes`. It reads the test as `findTests` reads one of the sheet,
-/// from a sheet of its own. Null when `text` reads as no such test.
+/// The first `media()` or `supports()` test of `if()` in `text`, which
+/// starts at the test's function token: whether a `supports()` test holds,
+/// or the media query list read into `nodes`. Null when `text` reads as no
+/// such test.
 pub fn readTest(gpa: Allocator, text: []const u8, nodes: *std.ArrayList(query.Node)) Allocator.Error!?struct { is_true: bool, query: u32 } {
     const source = try gpa.printSentinel("a{{--t:{s}}}", .{text}, 0);
     defer gpa.free(source);
@@ -1496,15 +1393,9 @@ pub fn placeLayers(rules: *Rules, media_open: []const bool) bool {
 }
 
 /// The layers of a sheet and each rule that names one, in the sheet's
-/// order. css-cascade-5 §layer-ordering places a layer by the first rule
-/// that names it among those that apply, its sublayers before it, so a
-/// layer first named inside a `@media` rule whose condition is false takes
-/// no place until the condition holds. Its rules sit behind that same
-/// condition, so the place it would take matters to none of them.
-///
-/// Modelled on std/zig/Ast.zig, lists that index each other. `place`
-/// sorts with `std.sort.insertion`, which allocates nothing, in room kept
-/// for it, so that placing the layers again on a resize allocates nothing.
+/// order. A layer takes its place from the first rule that names it among
+/// those that apply, its sublayers before it (css-cascade-5
+/// §layer-ordering). Placing the layers again allocates nothing.
 pub const LayerOrder = struct {
     /// For each layer, the layer it is inside. The implicit outermost
     /// layer, which holds the declarations in no layer, is first and is
@@ -1606,19 +1497,11 @@ pub const Subject = struct {
     element: tree.Element,
 };
 
-/// The ranks of entry `entry` where it matches `subject`: those `ranks`
-/// keeps, with the proximity of the scoping root for an entry of a rule
-/// inside `@scope` (css-cascade-6 §cascade-proximity). With no subject,
-/// those `ranks` keeps.
-///
-/// The cascade asks this for each entry of each element it restyles, and
-/// a sheet with no `@scope` takes the first branch alone, so the function
-/// is inline, as std/bit_set.zig's `capacity` is, and leaves the rest to
-/// `scopedRanksAt`, as std/Io/Writer.zig's `writeByte` leaves a full
-/// buffer to `drain`. That one is never inline, as `Motions.resolveReads`
-/// is not, so that a caller such as `containmentOf` stays small enough to
-/// be inlined in turn. The subject is a pointer, so that a caller builds
-/// it once for an element and no call copies it.
+/// The ranks of entry `entry` where it matches `subject`, with the
+/// proximity of the scoping root for an entry inside `@scope`
+/// (css-cascade-6 §cascade-proximity). With no subject, those `ranks`
+/// keeps. Inline for a sheet with no `@scope`; `scopedRanksAt` stays out
+/// of line so that its callers stay small enough to inline.
 pub inline fn ranksAt(rules: *const Rules, entry: u32, subject: ?*const Subject) Ranks {
     if (rules.index.scopes.len == 0) return rules.ranks[entry];
     return rules.scopedRanksAt(entry, subject);
@@ -1740,7 +1623,7 @@ const Builder = struct {
     const Open = struct { end: u32, layer: u32, is_live: bool, is_starting: bool, gate: u32 };
 
     /// Finds the layer of each rule, whether it can apply, and the gate
-    /// around it, as `Index.Builder.findParents` finds the rule around each.
+    /// around it.
     fn findContexts(b: *Builder) Allocator.Error!void {
         const rules = b.sheet.rules;
         b.is_live = try b.gpa.alloc(bool, rules.len);
@@ -1827,10 +1710,9 @@ const Builder = struct {
         return false;
     }
 
-    /// Takes the layers and their namings as a `LayerOrder`, and places
-    /// them as the window's styles find them before their first look at
-    /// the window: with every media gate shut, so that each gate the window
-    /// finds open flips and places them again.
+    /// Takes the layers and their namings as a `LayerOrder`, and places them
+    /// with every media gate shut, as before the window is first seen, so that
+    /// each gate the window finds open places them again.
     fn orderLayers(b: *Builder) Allocator.Error!void {
         const count = b.layer_parents.items.len;
         const order = &b.layer_order;
@@ -2122,10 +2004,9 @@ const Builder = struct {
     }
 
     /// Why the cascade applies no `hyphenate-limit-chars` and no
-    /// `hyphenate-character`, which a restyle reads from the sheet for the
-    /// texts of an element (`css/hyphenation.zig`): `custom` for a value
-    /// the property takes and `value` for any other, or null where `d`
-    /// declares neither. Out of line, as few declarations map to no field.
+    /// `hyphenate-character`, which a restyle reads from the sheet: `custom`
+    /// for a valid value and `value` for any other, or null where `d` declares
+    /// neither. Out of line, as few declarations map to no field.
     noinline fn skipOfHyphenation(b: *const Builder, d: Sheet.Declaration, value: []const Token) ?Skipped.Reason {
         const which = properties.Hyphenation.of(d.property) orelse return null;
         return if (hyphenation.isValid(which, value, b.sheet.source)) .custom else .value;
@@ -2459,34 +2340,26 @@ const Builder = struct {
 };
 
 /// Whether declaration `d` sets `color-scheme` (css-color-adjust-1
-/// §color-scheme-prop). zui keeps no field for it: it inherits, and only
-/// the contextual values beneath it read it, through the scheme they need.
-/// So it goes into `custom_applications` beside the custom properties,
-/// whose maps inherit through views and slots already, and which an
-/// element shares with its siblings only when they are the same. No
-/// `var()` reads it, since its name lacks the two dashes a custom
-/// property's name starts with, and `Styles.schemeOf` reads it.
+/// §color-scheme-prop). zui keeps no field for it, so it goes with the
+/// custom properties, which inherit through views and slots, and
+/// `Styles.schemeOf` reads it.
 pub fn isColorScheme(d: Sheet.Declaration) bool {
     const name = d.property.text() orelse return false;
     return std.mem.eql(u8, name, "color-scheme");
 }
 
 /// Whether declaration `d` sets `caret-color` or `accent-color` (css-ui-4
-/// §caret-color, §widget-accent). zui keeps no field for either: each
-/// inherits, and only a control reads it, the text field its caret and its
-/// selection, when it shows them (`Styles.controlColorsOf`). So each goes
-/// with the custom properties, as `color-scheme` does (`isColorScheme`).
+/// §caret-color, §widget-accent). zui keeps no field for either, so each
+/// goes with the custom properties, as `color-scheme` does, and only a
+/// control reads it (`Styles.controlColorsOf`).
 pub fn isControlColor(d: Sheet.Declaration) bool {
     const name = d.property.text() orelse return false;
     return std.mem.eql(u8, name, "caret-color") or std.mem.eql(u8, name, "accent-color");
 }
 
 /// Whether declaration `d` sets `user-select` (css-ui-4 §6.2). zui keeps no
-/// field for it and no mark that a sheet names it: only a selection reads
-/// it, when a person makes one (`selection/user_select.zig`), and what an
-/// element uses comes from the elements around it as an inherited value
-/// does. So it goes with the custom properties, as `caret-color` does
-/// (`isControlColor`).
+/// field for it, so it goes with the custom properties, as `caret-color`
+/// does, and only a selection reads it.
 pub fn isUserSelect(d: Sheet.Declaration) bool {
     const name = d.property.text() orelse return false;
     return std.mem.eql(u8, name, user_select.name);
@@ -2549,10 +2422,9 @@ fn containerOf(sheet: *const Sheet, d: Sheet.Declaration) ?Builder.Plan {
 }
 
 /// Whether every `@supports` around rule `at` of `sheet` holds, for a rule
-/// that has no entry to ask, as an `@font-face`, which css-conditional-3
-/// §2 lets apply only where its group rules do. A `@media` or a
-/// `@container` around it is a gate, which `Rules.gates` answers for by
-/// `of_rule`. As `findContexts` decides for the style rules.
+/// with no entry to ask, such as `@font-face` (css-conditional-3 §2). A
+/// `@media` or `@container` around it is a gate, which `Rules.gates`
+/// answers.
 pub fn isSupported(gpa: Allocator, sheet: *const Sheet, at: u32) Allocator.Error!bool {
     var decider: SupportsDecider = .{ .gpa = gpa };
     var i: u32 = 0;
@@ -2784,7 +2656,6 @@ test "a layer first named inside @media takes its place only while the condition
     // The window opens the gate: `late` comes first now.
     try testing.expect(rules.placeLayers(&.{ true, false }));
     try testing.expectEqualSlices(u32, &.{ 0, 1, 0, 2, 3 }, &.{ rules.layers[a], rules.layers[b], rules.layers[c], rules.layers[d], rules.layers[e] });
-    // And every entry takes its rule's new place.
     for (rules.index.entries, rules.ranks) |entry, ranks| {
         try testing.expectEqual(rules.layers[entry.rule], ranks.normal.layer);
         try testing.expectEqual(rules.layers[entry.rule], ranks.important.normalLayer());
