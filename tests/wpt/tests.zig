@@ -1,14 +1,7 @@
 //! The tests of the loader and the comparison, which need neither the
-//! checkout of web-platform-tests nor the XML reader, so that they run with
-//! the shared test step. Each test of a run writes its pages into a
-//! directory of `std.testing.tmpDir` and runs them as `zig build wpt`
-//! does, on the software renderer, with the testing backend's text.
-//!
-//! The pages draw boxes alone, so that their pictures do not depend on a
-//! font: a `match` that holds, a `mismatch` that holds, a reference that
-//! has a reference of its own, a difference that `<meta name="fuzzy">`
-//! allows and one it does not, a page that runs a script, and inline
-//! boxes and an element of no known tag that hold blocks.
+//! checkout of web-platform-tests nor the XML reader. Each writes its pages
+//! into a `std.testing.tmpDir` and runs them as `zig build wpt` does. The
+//! pages draw boxes alone, so their pictures depend on no font.
 
 const std = @import("std");
 const testing = std.testing;
@@ -109,8 +102,6 @@ test "a reference's own reference must hold too" {
 }
 
 test "an inline box that holds blocks is broken around them, and they stack in the block around it (CSS 2.2 §9.2.1.1)" {
-    // Beside each other, as the items of a row, the two squares would
-    // differ from the reference's, which stand one under the other.
     const outcome = try runPage("broken.html");
     defer outcome.deinit(testing.allocator);
     try testing.expectEqual(.pass, std.meta.activeTag(outcome));
@@ -126,8 +117,6 @@ test "an element of no known tag that holds blocks keeps the display its sheet g
 }
 
 test "a positioned inline box that holds a block carries the block in its place of the stacking order (CSS 2.2 §9.2.1.1, §9.9.1)" {
-    // The inline box moves the green square over the red one before it,
-    // and its `z-index` draws the square above that one's.
     const outcome = try runPage("stacked.html");
     defer outcome.deinit(testing.allocator);
     try testing.expectEqual(.pass, std.meta.activeTag(outcome));
@@ -170,9 +159,6 @@ test "a page's sheets, style attributes and references" {
     try testing.expect(page.blocker == null);
     try testing.expectEqual(1, page.references.len);
     try testing.expectEqualStrings("a/test-ref.html", page.references[0].path);
-    // The import is in its place, the unknown property and the unknown
-    // pseudo-class stand as the page wrote them, for zui to drop, and the
-    // url is a path from the root.
     try testing.expect(std.mem.find(u8, page.sheet, "color: green }") != null);
     try testing.expect(std.mem.find(u8, page.sheet, "colour") != null);
     try testing.expect(std.mem.find(u8, page.sheet, "frobnicate") != null);

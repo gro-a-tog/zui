@@ -1,15 +1,8 @@
-//! Compares two pictures of the same size pixel by pixel, forgiving only
-//! the differences that two renderers' antialiasing makes.
-//!
-//! A pixel differs when a channel is more than `Options.threshold` away. It
-//! is excused when it is partly covered, its brightness strictly between its
-//! neighbors' in one picture, or when the five pixels of its row hold the
-//! same ink in both pictures with centroids under half a pixel apart, as a
-//! glyph placed a fraction apart does. Both rules ask for the same colors,
-//! and an edge moved by a whole pixel passes neither.
-//!
-//! Modelled on `expectEqualSlices` in std/testing.zig, and on
-//! std/SemanticVersion.zig for a result that formats itself with `{f}`.
+//! Compares two pictures of the same size pixel by pixel. A pixel that
+//! differs past `Options.threshold` is excused as antialiasing when it is
+//! partly covered, or when the ink of its row moved under half a pixel, and
+//! only when both pictures hold the same colors. Modelled on
+//! `expectEqualSlices` in std/testing.zig.
 
 const std = @import("std");
 

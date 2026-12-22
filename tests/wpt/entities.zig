@@ -1,17 +1,8 @@
 //! The named character references of the HTML standard (§13.5) that the
-//! CSS tests of web-platform-tests write, by name without the `&`, with the
-//! character each stands for. A name the standard allows without its `;`,
-//! as a page written before HTML5 may end one, is listed both ways.
-//!
-//! The standard's table holds 2231 names. This one holds those that a grep
-//! of `css/` at the pinned commit found, whose command
-//! `.audit/probes/wpt-css/README.md` gives, so that a name the tests start
-//! to use shows as text where a browser shows its character, and a test
-//! fails rather than read wrong. XHTML pages read the same names, which their doctype's DTD
-//! declares and the XML reader does not read.
-//!
-//! Modelled on `Token.keywords` of std/zig/tokenizer.zig, a
-//! `std.StaticStringMap` built in the compiler.
+//! CSS tests of web-platform-tests use, with the character each stands for,
+//! a name allowed without its `;` listed both ways. A name missing here
+//! shows as text, so a test that starts to use one fails rather than reads
+//! wrong. XHTML pages read the same names, which the XML reader cannot.
 
 const std = @import("std");
 

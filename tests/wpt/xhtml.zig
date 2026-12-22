@@ -1,28 +1,8 @@
-//! XHTML and XML pages read into a `Document` by the XML reader of the
-//! owner's forge (`gro/xml`), which is namespace-aware: an element in the
-//! XHTML namespace is an HTML element, one in SVG's or MathML's is foreign,
-//! and any other is of no namespace the loader knows.
-//!
-//! The reader refuses a doctype and every entity but XML's five, since it
-//! reads no DTD (`.audit/patches/xml.md`). XHTML pages carry XHTML's
-//! doctype and write HTML's names, `&nbsp;` above all, which a browser takes
-//! from the DTD it knows for that doctype. So before the reader sees a page,
-//! `prepare` blanks its doctype and writes each name of `entities.zig` as a
-//! numeric reference, outside comments and CDATA sections, keeping every
-//! other byte where it was. A name `entities.zig` lacks stays, and the
-//! reader refuses the page.
-//!
-//! An `xml-stylesheet` processing instruction names a sheet as a `link`
-//! does, so it is kept as a `link` element of the XHTML namespace with
-//! `rel="stylesheet"` and its `href`, at the front of the root.
-//!
-//! `xml:lang` is what `:lang()` reads in XML (Selectors 4 §7.2), and zui's
-//! matcher reads `lang`, so an element with `xml:lang` and no `lang` gets a
-//! `lang` of the same value.
-//!
-//! Modelled on the tree example of the xml library, `examples/tree.zig`,
-//! which walks `Reader.read` into a tree, and on std/zig/Parse.zig, which
-//! appends what it reads to the lists of its result.
+//! XHTML and XML pages read into a `Document` by the namespace-aware XML
+//! reader `gro/xml`. It reads no DTD, so `prepare` blanks the doctype and
+//! writes each HTML entity of `entities.zig` as a numeric reference first.
+//! An `xml-stylesheet` instruction becomes a `link` element, and `xml:lang`
+//! a `lang` attribute, which is what zui's matcher reads.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

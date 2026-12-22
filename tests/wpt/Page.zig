@@ -1,33 +1,8 @@
 //! One test page of web-platform-tests made ready for zui: its document,
-//! its references and the differences it allows against them, one sheet
-//! that holds its `<style>` elements, its `<link rel="stylesheet">` sheets
-//! and its `style` attributes, the font files those name, and, when zui
-//! cannot run it, why.
-//!
-//! The sheet's urls are rewritten to paths from the root of the checkout,
-//! which is the directory the window's images and fonts are read from, as
-//! a browser resolves each url against the sheet or page that holds it. An
-//! `@import` is put in its sheet's place, as `zui.css.imports` does,
-//! reading each imported file relative to the sheet that names it.
-//!
-//! The sheets go to zui as they are, errors and all, since zui reads a
-//! sheet with the error recovery of CSS Syntax Level 3. A browser parses
-//! each sheet of a page apart, so what the end of one sheet cuts off is
-//! closed there, with the text `zui.css.imports.appendClosing` gives, and
-//! does not take in the sheets after it.
-//!
-//! A `style` attribute becomes a rule of its own at the end of the sheet:
-//! the element carries the attribute `zui-wpt-style` with its node's index,
-//! and the rule `[zui-wpt-style="N"]:not(#-zui...)` holds the attribute's
-//! declarations, with sixteen ids in the `:not()` so that its specificity
-//! beats every rule of the page, as an attribute's declarations beat them
-//! in their own band of the cascade (css-cascade-5 §style-attr). zui puts
-//! the fields of an element's `style.Box` in that band, but a box has no
-//! field for a value that depends on the element, such as `em` or `var()`,
-//! so the loader takes this closer path, and the report names the gap.
-//!
-//! Modelled on `std.json.Parsed`, which holds what a parse made in an
-//! arena and frees it with one `deinit`.
+//! its references, and one sheet of its `<style>` elements, linked sheets
+//! and `style` attributes, with urls rewritten from the root of the
+//! checkout. A `style` attribute becomes a rule whose ids beat every rule
+//! of the page (css-cascade-5 §style-attr). One `deinit` frees it all.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -201,11 +176,9 @@ const Loader = struct {
     }
 
     /// Ends what `out` holds from `start` on, one sheet, where its text
-    /// ends, as a browser parses each sheet of a page apart: what the end
-    /// of one sheet cuts off closes there, as CSS Syntax Level 3 closes it,
-    /// and does not take in the sheets after it. `whole` is what closes
-    /// the text when its end cuts nothing off, and a text that takes more
-    /// counts as closed.
+    /// ends, as a browser parses each sheet apart. `whole` closes a text
+    /// whose end cuts nothing off, and a text that takes more counts as
+    /// closed.
     fn closeFrom(loader: *Loader, out: *std.ArrayList(u8), start: usize, whole: []const u8) Allocator.Error!void {
         const text = try loader.arena.dupeSentinel(u8, out.items[start..], 0);
         const before = out.items.len;
@@ -214,11 +187,8 @@ const Loader = struct {
     }
 
     /// Where `declarations`, the text of a `style` attribute, ends as a
-    /// block's contents: at its first `}` that closes nothing in it, where
-    /// CSS Syntax Level 3 stops reading a block's contents (sections 5.4.5
-    /// and 5.5.5), or at its end. In the rule the loader makes of the
-    /// attribute, that `}` would close the rule's block and leave the rest
-    /// to the sheet.
+    /// block's contents: at its first `}` that closes nothing in it (CSS
+    /// Syntax Level 3 sections 5.4.5 and 5.5.5), or at its end.
     fn blockEnd(loader: *Loader, declarations: []const u8) Allocator.Error!usize {
         const source = try loader.arena.dupeSentinel(u8, declarations, 0);
         var open: std.ArrayList(u8) = .empty;
