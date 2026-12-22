@@ -1,52 +1,8 @@
-//! A virtual list whose rows have different heights, as gpui's `list()`
-//! has them: a chat, a log, a list of mail or of search results.
-//!
-//! A body declares one with `Ui.measuredList` and declares, inside it, only
-//! the rows the result names, one element to a row. Each paint measures the
-//! rows it laid out, and the list takes every row that no frame has laid
-//! out to be as tall as the mean of those it did. The scroll position is a
-//! row and a distance into it, the anchor, so that a row whose height
-//! becomes known above the one at the top moves the rows below it and not
-//! the one at the top: after layout, paint puts the anchor back where it
-//! was, by moving the list's content and no more.
-//!
-//! zui keeps what is zui's for each list by the list's key, as it keeps a
-//! text field's (src/field.zig): the rows' heights, the anchor, and where
-//! the last paint put the rows. The author keeps the rows. A body that
-//! changes rows other than at the end says so with `Ui.replaceRows`, as
-//! gpui's `ListState::splice` is told; rows that arrive or leave at the end
-//! need no call, since the count the body declares says so.
-//!
-//! A list that goes, with its view or because its view's render left it
-//! out, keeps its place for the next list declared under its key, as
-//! gpui's `ListState` keeps it for as long as its view holds it. zui holds
-//! no handle of the view's, so it keeps the places of the `most_gone` lists
-//! that went last, and drops the one that went first. A list that goes
-//! with its view keeps, too, the key of the row at its top, and when it
-//! comes back finds that row among those its body declares (`findKept`),
-//! so that rows that came in front of it while no view could tell the list
-//! move its place with them. A list that comes back, and one that is new,
-//! has its clip placed at its anchor before its first paint, so that paint
-//! draws the rows where they stand and nothing scrolls to put them there.
-//!
-//! The heights are a Fenwick tree, so that the height above a row, and the
-//! row at a height, cost a step for each bit of the count, as gpui's
-//! `SumTree` does. Rows that arrive in a crowd cost one pass over the tree,
-//! and every frame after that walks only the rows that show. The tree keeps
-//! the sum of the known heights and how many are known, and the mean comes
-//! in only when a sum is read, so that a row measured anywhere changes the
-//! estimate of every other with no rebuild.
-//!
-//! A scroll runs nothing of the list's: `Window.scrollTo` asks
-//! `Tape.List.covers`, which reads the two offsets past which the rows
-//! declared fall short, as paint found them. The next render or paint takes
-//! the anchor from where the scroll left the offset, by where the last
-//! paint put the rows.
-//!
-//! A steady frame allocates nothing: the lists keep their capacity, and the
-//! heights grow only when rows arrive. The types are unmanaged, as
-//! `std.ArrayList` (std/array_list.zig) is: each starts `empty` and takes
-//! the allocator in each call that may allocate.
+//! A virtual list whose rows have different heights, as gpui's `list()`. A
+//! body declares one with `Ui.measuredList`, and inside it only the rows the
+//! result names, and says with `Ui.replaceRows` when rows change other than
+//! at the end. The scroll position is a row and a distance into it, so a row
+//! above it whose height becomes known moves nothing on screen.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -816,10 +772,9 @@ fn settle(core: *Core, index: u32, at: u32) void {
 
 /// Settles every measured list of view `index` that paint just measured,
 /// as `settle` does, and marks the view to run when a list of rows of one
-/// height lacks rows it shows, as `Window` does for a view with no measured
-/// list. `Window` calls it after it paints a view that has one. Out of
-/// line, as `hashLong` is in std/hash/xxhash.zig, so that the paint of a
-/// view with no such list keeps the shape it had.
+/// height lacks rows it shows. `Window` calls it after it paints a view that
+/// has one. Out of line, as `hashLong` is in std/hash/xxhash.zig, so that the
+/// paint of a view with no such list pays nothing for it.
 pub noinline fn settleAll(core: *Core, index: u32) void {
     const clips = core.tapeOf(index).clips.items;
     for (clips, 0..) |clip, at| {
@@ -915,15 +870,11 @@ pub fn scrollTo(core: *Core, key: Tape.Key, offset: f32) void {
 }
 
 /// Keeps the places of the lists that the renders of this pass left out,
-/// as those of lists that went; finds the row of each list that came back
-/// with its view (`findKept`); and drops the lists that went first while
-/// more than `most_gone` went. `Window` calls it after each pass of the
-/// bodies of a window that has a list, once every view mounted in the pass
-/// declared its lists, so that a list that comes back in the frame that
-/// another goes is not the one dropped, and a list whose row moved runs
-/// its view again in the same frame. Out of line, as `hashLong` is in
-/// std/hash/xxhash.zig, so that the render of a window with none pays only
-/// for that test.
+/// finds the row of each list that came back with its view (`findKept`), and
+/// drops the lists that went first while more than `most_gone` went.
+/// `Window` calls it once every view of a pass declared its lists, so that a
+/// list that comes back in the frame another goes is not the one dropped.
+/// Out of line for the reason `settleAll` is.
 pub noinline fn sweep(core: *Core) void {
     const store = &core.lists;
     const renders = core.views.items(.renders);
@@ -1087,7 +1038,6 @@ test "a replacement of rows keeps the heights of the rows around it" {
     try testing.expectEqual(4.8, heights.estimate());
     try testing.expectEqual(6, heights.height(3));
     try testing.expectApproxEqAbs(1 + 2 + 4.8, heights.prefix(3), 1e-5);
-    // Two rows go in at the start.
     try heights.replaceRange(gpa, 0, 0, 2);
     try testing.expectEqual(8, heights.len());
     try testing.expectEqual(1, heights.height(2));
@@ -1330,7 +1280,6 @@ test "a measured list scrolls a row whole into view the least distance" {
     state.edit = .{ .reveal = 590 };
     try log.click(.{ .id = .named("bar") });
     try testing.expectEqual(20, (try rowRect(log, 590)).y);
-    // Row 592 shows whole already, so nothing moves.
     // Row 592 shows whole already, so nothing moves on screen. The rows
     // above those declared count at a mean that changed, so the content
     // may move under them, and the offset with it.
@@ -1593,7 +1542,6 @@ test "a measured list that went at its end comes back at its end with the rows t
     try rooms.settle();
     try testing.expectEqual(140, bottomOf(try rowRect(rooms, 56)));
 
-    // It follows its end again.
     try logs[0].add(testing.allocator, 3);
     try wakeShown(rooms);
     try testing.expectEqual(140, bottomOf(try rowRect(rooms, 59)));
