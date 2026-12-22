@@ -1,30 +1,19 @@
-//! Runs the reference tests: draws each test with zui, compares the picture
-//! with WebKitGTK's picture of the same page, and fails when one differs.
+//! Runs the reference tests: draws each test with zui and fails when its
+//! picture differs from WebKitGTK's picture of the same page.
 //!
 //!     reftest <references-dir> <out-dir> [name...]
 //!
 //! `<references-dir>` holds `<name>.png` for each test, as `reference.sh`
 //! writes them. `<out-dir>` gets `<name>.zui.png`, `<name>.webkit.png`,
-//! `<name>.diff.png` and a line of `report.txt` for each. Names after the
-//! two directories run those tests alone.
+//! `<name>.diff.png` and `report.txt`. Names run those tests alone.
 //!
-//! A test is a directory here with `test.html` and `test.zig`, which
-//! declares `pub fn declare(ui: *zui.Ui) void` with the page's elements. It
-//! may also declare:
-//!
-//! - `files`: the font files its page names in `url()`.
-//! - `filters`: the `<filter>` elements its sheet names with `url(#id)`.
-//! - `system_fonts` and `stem_darkening`, which `textOptions` reads.
-//! - `known_difference`: why the two sides differ. The run does not fail
-//!   for it, and fails once the test passes, until the declaration goes.
-//!
-//! The page's `<style id="sheet">` styles zui's window too, and its other
-//! `<style>` puts its resets in `@layer zui`, which stands for zui's
-//! defaults. Its `<meta>` tags `sizes`, `prefers` and `input` give the sizes
-//! it is drawn at, the window's preferences, and the steps done to both
-//! sides before the pictures.
-//!
-//! Modelled on Zig's test runner, `lib/compiler/test_runner.zig`.
+//! A test is a directory with `test.html` and `test.zig`, which declares
+//! `pub fn declare(ui: *zui.Ui) void` and may declare `files`, `filters`,
+//! `system_fonts`, `stem_darkening` and `known_difference`, why the two
+//! sides differ, on which the run fails once the test passes. The page's
+//! `<style id="sheet">` styles zui's window too, its other `<style>` puts
+//! its resets in `@layer zui`, and its `<meta>` tags `sizes`, `prefers` and
+//! `input` set its sizes, preferences and input.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

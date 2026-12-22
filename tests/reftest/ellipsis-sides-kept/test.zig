@@ -1,9 +1,7 @@
 //! A text that keeps its end, or both ends, around the ellipsis
 //! (`style.Text.Overflow.ellipsis_start` and `ellipsis_middle`), reading
-//! either way.
-//!
-//! CSS has no ellipsis at the start or in the middle, so WebKitGTK's side
-//! writes the text zui keeps, ellipsis included, as one string.
+//! either way. CSS has no such ellipsis, so WebKitGTK's side writes the
+//! text zui keeps, ellipsis included, as one string.
 
 const zui = @import("zui");
 

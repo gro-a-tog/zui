@@ -1,11 +1,8 @@
 //! `text-overflow` at the end of a line, by one value and by two
-//! (css-overflow-4 §4.1): of two, a line takes the one at its end, the
-//! right for left to right and the left for right to left. A paragraph that
-//! reads right to left still draws its ellipsis at its right, so the one
-//! such row here clips.
-//!
-//! WebKitGTK reads no second value, so each rule of two follows a rule of
-//! one value that draws the same, which WebKitGTK keeps and zui reads over.
+//! (css-overflow-4 §4.1). WebKitGTK reads no second value, so each rule of
+//! two follows a rule of one value that draws the same, which zui reads
+//! over. A paragraph that reads right to left still draws its ellipsis at
+//! its right, so the one such row here clips.
 
 const zui = @import("zui");
 

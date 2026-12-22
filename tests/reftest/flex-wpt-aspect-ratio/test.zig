@@ -1,10 +1,8 @@
 //! What an aspect ratio gives a block and a flex item (css-sizing-4 §5.1,
-//! css-flexbox-1 §9.2), with maximums, percents of an indefinite height,
-//! stretching and a basis of `content`.
-//!
-//! The page leaves out a child's bottom margin in a box whose ratio gives
-//! its height: WebKitGTK 2.54 lets it out below the box, where the
-//! specification keeps it inside, which a test of `src/layout.zig` checks.
+//! css-flexbox-1 §9.2). The page leaves out a child's bottom margin in a
+//! box whose ratio gives its height: WebKitGTK 2.54 lets it out below the
+//! box, where the specification keeps it inside, as a test of
+//! `src/layout.zig` checks.
 
 const zui = @import("zui");
 
