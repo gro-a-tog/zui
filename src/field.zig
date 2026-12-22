@@ -1,95 +1,8 @@
-//! A text field: one line of text that a person types into, and what zui
-//! keeps for it.
-//!
-//! The author keeps the text, a `std.ArrayList(u8)`, and the caret and the
-//! selection, a `zui.edit.Field`, in its own state, and hands both to
-//! `Ui.textField` each time its body runs. A body that runs for an event
-//! edits them in place, and the render that follows shows the change. zui
-//! keeps what is zui's, per element and by the element's key: how far the
-//! text is scrolled, where the caret was drawn, and where a caret can stand
-//! in the text as the last layout shaped it. A click finds the caret's place
-//! from that, with no text system at hand.
-//!
-//! The editing keys reach a field through the keymap, as the actions of
-//! `actions`, bound in `keymap` to the keys the desktop's own text fields
-//! use. The bindings name the key context `context`, so they apply only
-//! while a field has the focus, and there they beat a binding for
-//! everywhere on the same key: Enter submits the field where elsewhere it
-//! activates. Space is bound to `Action.none`, which takes it back from the
-//! binding that activates, so it types its space as any other key types its
-//! character. A window takes the bindings in its keymap, through
-//! `App.openWindow`: `zui.input.default_keymap ++ zui.field.keymap`.
-//!
-//! A click puts the caret at the boundary nearest the pointer, a double
-//! click selects the word under it and a triple click its line, by the
-//! count of `Ui.clicked`. A drag selects from where the button went down to
-//! where the pointer is, by `Ui.dragged`, and the text scrolls to keep the
-//! end that moves in view. The pointer shows an I-beam over the field.
-//!
-//! Copy, cut and paste go through the clipboard, with `Ui.copy` and
-//! `Ui.requestPaste`, and a paste arrives later, as `Ui.pastedText`.
-//! Ctrl+Shift+V pastes the clipboard's text alone where it holds text, and
-//! else what Ctrl+V would, so a picture copied with no text still pastes. A
-//! selection that a click, a drag or a key settles goes on the primary
-//! selection too, and a click of the middle button pastes that at the
-//! pointer, while the field has the focus. Pasted text, and text an input
-//! method commits, go in as typed text does. What an input method composes
-//! shows at the caret, underlined, and is not the author's text until the
-//! input method commits it. The field tells the input method where its
-//! caret is each time it places the caret.
-//!
-//! A field declares a box that takes the focus, clicks and drags, a box
-//! inside its padding that clips the text, and in that the selection, the
-//! text, the underline of a composition and a caret. The selection, the
-//! underline and the caret take no room in layout. Before a view paints,
-//! `place` puts them where the shaped text says, and moves the text
-//! sideways to keep the caret in view.
-//!
-//! A field reads in the direction of the elements around it, as an HTML
-//! input inherits CSS's `direction`: `Ui.styleDirection` on an element
-//! that holds it, or a sheet's `direction`. One that reads right to left
-//! puts its text, its caret and its placeholder at the right. In text that
-//! mixes directions, the caret stands where WebKit's text input puts it, as
-//! `text/caret.zig` says, the left and right arrow keys move it one place
-//! on screen, and Home and End take it to the ends of the line. Shift with
-//! an arrow, and ctrl with an arrow, move through the text in order, toward
-//! its end with the arrow that points the way the field reads, as WebKit's
-//! do. A selection paints each stretch of the line its part of the text
-//! covers, which is more than one where the part crosses a change of
-//! direction, so the body declares an element for each stretch the
-//! selection may need, up to `max_selection_spans`. The caret hides while
-//! text is selected, as a browser's does.
-//!
-//! The body never asks for the focus. The caret and the selection paint at
-//! rest, and zui rewrites their records as a look rewrites a background:
-//! `showFocus` shows them while the field has the focus, from the focus
-//! code of looks.zig, and `blinkCaret` shows and hides the caret on the
-//! window's clock, as `Blink` says. Neither runs a body.
-//!
-//! A text area is a field of several lines, which `Ui.textArea` declares
-//! with the same text and the same model. Its text wraps to its width, and
-//! it is as high as its rows, from the least number of them to the most
-//! that `AreaOptions.rows` names. Past the most, the box that clips the
-//! text is a scroll container: a wheel moves the rows with no body run, and
-//! a caret that moves comes into view. The caret moves up and down by the
-//! rows as drawn and keeps its column across a row too short to reach it,
-//! Home and End go to the ends of the drawn row, a triple click selects
-//! the line between two line breaks, and a selection paints the stretch of
-//! each row it covers, up to the edge of the area where it goes on to the
-//! next row. Typed and pasted text keeps its line breaks, each as one line
-//! feed. `edit/Rows.zig` has the rows, which `place` fills from the shaped
-//! line as paint cuts it.
-//!
-//! An area's keys are those of `area_keymap`, bound in `area_context`. It
-//! binds no Enter: a window adds `enter_sends`, for a chat that sends on
-//! Enter and breaks the line on shift with it, or `enter_breaks`, for a
-//! form that does the reverse, or bindings of its own to `actions.submit`
-//! and `actions.break_line`.
-//!
-//! The kept state is a struct of unmanaged lists with `empty` and
-//! `deinit(gpa)`, as std/zig/Ast.zig keeps its lists. `Options` is an
-//! options struct with its defaults in place, as `std.json.ParseOptions` is
-//! (std/json/static.zig).
+//! A text field and a text area. The author keeps the text, a
+//! `std.ArrayList(u8)`, and the caret and selection, a `zui.edit.Field`, and
+//! hands both to `Ui.textField` or `Ui.textArea` each render. A window adds
+//! the editing keys to its own: `zui.input.default_keymap ++ zui.field.keymap`,
+//! and `area_keymap` for an area.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -263,19 +176,12 @@ fn editingKeys(comptime where: []const u8) [editing_key_count]input.Binding {
 
 const editing_key_count = 29;
 
-/// How a field looks. The defaults suit a light page.
-///
-/// In a window with no sheet the field draws every field of its look. In a
-/// window with a sheet, zui's own look, `Look{}`, comes as the rules of
-/// `sheet_look`, under every rule of the program's: a field is an `input`
-/// and an area a `textarea`, and the `color`, `font-size`, `font-family`
-/// and `font-weight` a sheet gives either reach its text, and its
-/// placeholder's size and font. A field of a look that differs from
-/// `Look{}`'s is then the field's own, over every normal rule of the
-/// sheet, as an element's fields are. The placeholder, the selection and
-/// the caret take a sheet's `::placeholder`, `::selection` and
-/// `caret-color`, and the caret and the underline of a composition take
-/// the text's color where no `caret-color` says otherwise.
+/// How a field looks. The defaults suit a light page. In a window with a
+/// sheet, `Look{}` comes as the rules of `sheet_look`, under every rule of
+/// the program's, and a field of a look that differs from `Look{}` is the
+/// field's own, over the sheet's normal rules. The placeholder, the
+/// selection and the caret take a sheet's `::placeholder`, `::selection`
+/// and `caret-color`.
 pub const Look = struct {
     font: text.Font = .{},
     /// The font size in logical pixels.
@@ -298,17 +204,13 @@ pub const Look = struct {
     blink: Blink = .{},
 };
 
-/// How the caret of a focused field blinks: shown for half of each cycle
-/// and hidden for the other half, from the moment the field gains the focus
-/// or an event reaches it, until `timeout_ms` after that moment, when it
-/// stays shown and the window stops waking for it.
-///
-/// The defaults are the `cursor-blink-time` and `cursor-blink-timeout` of
-/// GNOME's `org.gnome.desktop.interface` schema, and the even split of the
-/// cycle is what Qt documents for `QApplication::cursorFlashTime`. A cycle
-/// shorter than 2 ms never hides the caret. The times are in milliseconds,
-/// as `Pointer.MultiClick` keeps them, because an `Io.Duration` would make
-/// the window 16-byte aligned.
+/// How the caret of a focused field blinks: shown for half of each cycle and
+/// hidden for the other half, from the moment the field gains the focus or
+/// an event reaches it, until `timeout_ms` after that, when it stays shown.
+/// The defaults are GNOME's `cursor-blink-time` and `cursor-blink-timeout`,
+/// and the even split is Qt's. A cycle under 2 ms never hides the caret. The
+/// times are in milliseconds, since an `Io.Duration` would make the window
+/// 16-byte aligned.
 pub const Blink = struct {
     cycle_ms: u32 = 1200,
     timeout_ms: u32 = 10_000,
@@ -369,18 +271,12 @@ pub const Options = struct {
     /// field. A picture or files, which the paste brings in place of text
     /// when the clipboard has them, go to the author in the `Result`.
     pastes: desktop.Contents = .initOne(.text),
-    /// Whether the field hides what it holds, as a password field does:
-    /// HTML's `<input type=password>` and GTK's `GtkPasswordEntry`. Each
-    /// grapheme cluster of the text, and of what an input method composes,
-    /// shows as one bullet, `secret_mask`. The field selects, moves its
-    /// caret, pastes and takes an input method's text as any field does,
-    /// but copy and cut give the clipboard nothing, a selection goes on no
-    /// primary selection, and the word keys and a double click reach the
-    /// ends of the text, since a word's end would tell where a space
-    /// stands. A tool that reads the window finds a password input, named
-    /// by the placeholder, with the bullets inside it. The bytes an edit
-    /// takes out of `text` are zeroed, as `edit.Field.insertSecret` says;
-    /// the author zeroes `text` before it frees it.
+    /// Whether the field hides what it holds, as HTML's `<input type=password>`
+    /// does: each grapheme cluster shows as one `secret_mask`. Copy and cut give
+    /// the clipboard nothing, a selection goes on no primary selection, and the
+    /// word keys and a double click reach the ends of the text, since a word's
+    /// end would tell where a space stands. The bytes an edit takes out of
+    /// `text` are zeroed; the author zeroes `text` before it frees it.
     is_secret: bool = false,
 };
 
@@ -413,12 +309,9 @@ pub const AreaOptions = struct {
     name: ?[]const u8 = null,
     /// How many rows of text the area shows.
     rows: Span = .{},
-    /// The distance from one baseline to the next, as `style.Text` takes
-    /// it: a length in logical pixels, or a number times the font size, as
-    /// `style.line_height.times` writes it. An area sizes itself in rows
-    /// before a font is at hand, so with the font's own distance,
-    /// `style.line_height.normal`, it is as high as its text and never
-    /// scrolls.
+    /// The distance from one baseline to the next, as `style.Text` takes it. An
+    /// area sizes itself in rows before a font is at hand, so with
+    /// `style.line_height.normal` it is as high as its text and never scrolls.
     line_height: f32 = 20,
 
     /// The fewest rows an area is high, and the most it grows to before
@@ -470,11 +363,9 @@ const Shape = struct {
 /// element that takes its focus. Every field but `node` is false or null
 /// when the body runs to render.
 pub const Result = struct {
-    /// The field's box, the element that takes the keyboard's focus, in
-    /// either pass. `Ui.focus` gives the field the focus with it in an
-    /// event pass, as on a key or in the pass that `Ui.runNextFrame` gives
-    /// a field that has just appeared, and `Ui.isFocused`, `Ui.tabIndex`
-    /// and `Ui.describe` take it as they take any element.
+    /// The field's box, which takes the keyboard's focus, in either pass.
+    /// `Ui.focus`, `Ui.isFocused`, `Ui.tabIndex` and `Ui.describe` take it as
+    /// they take any element.
     node: Tape.Node = .root,
     /// The text changed.
     changed: bool = false,
@@ -791,12 +682,10 @@ fn declareWith(ui: *Ui, id: Tape.Id, model: *Model, options: Options, shape: ?Sh
 }
 
 /// zui's own look of a field and an area, `Look{}` as rules of the user
-/// agent origin, which a window with a sheet takes under every rule of the
-/// program's (`css.Look`). A field is an `input` and an area a `textarea`,
-/// as in HTML, so that a sheet styles them as a page styles its own, and
-/// its `color`, `font-size`, `font-family` and `font-weight` reach the
-/// text. Without a sheet the field declares the same from the fields of
-/// its `Look`, and a test holds the two to the same pixels.
+/// agent origin, under every rule of the program's sheet. A field is an
+/// `input` and an area a `textarea`, as in HTML, so a sheet styles them as a
+/// page styles its own. A test holds this and the look without a sheet to
+/// the same pixels.
 pub const sheet_look: SheetLook = .{ .css =
     \\input, textarea { padding: 6px 8px; border: 1px solid #a1a1aa; border-radius: 4px; background-color: #ffffff; color: #18181b; font-family: sans-serif; font-size: 14px; font-weight: normal; font-style: normal }
     \\input:focus, textarea:focus { border-color: #2563eb }
@@ -821,11 +710,9 @@ fn plainBox(look: Look) style.Box {
 }
 
 /// The box of a field under a sheet: the fields of `look` that differ from
-/// `Look{}`, whose values `sheet_look` gives every field. They are the
-/// field's own, and rank over every normal rule of the program's sheet, as
-/// an element's fields do; a `Look` that keeps zui's own value of one
-/// leaves it to the sheet, since an element cannot set a field to its
-/// default over a sheet's rule (`css/cascade/Styles.zig`).
+/// `Look{}`, which rank over every normal rule of the program's sheet. A
+/// `Look` that keeps zui's own value of one leaves it to the sheet, since an
+/// element cannot set a field to its default over a sheet's rule.
 fn ownBox(look: Look) style.Box {
     const plain: Look = .{};
     var box: style.Box = .{};
@@ -976,9 +863,8 @@ const secret = struct {
         return count;
     }
 
-    /// The bullets that stand for a text and for what an input method
-    /// composes in it, which `{f}` writes, as `std.zig.FormatId` writes an
-    /// identifier (std/zig.zig).
+    /// The bullets that stand for a text and for what an input method composes
+    /// in it, which `{f}` writes.
     const Mask = struct {
         count: usize,
 
@@ -1252,12 +1138,8 @@ fn nanosOf(timestamp: Io.Timestamp) i64 {
 /// the focus, and the caret while it has the focus and its blink shows it.
 /// A field that gains the focus starts its caret blinking and tells the
 /// input method where the caret is. Each record that changes counts as a
-/// patch, as a look's does, and no body runs. Nothing happens for an
-/// element that is no field, or a field that paint has not reached.
-///
-/// looks.zig calls this for each element whose look it refreshes, which is
-/// each element the focus leaves or reaches, and the focused element after
-/// each paint, since paint left both at rest.
+/// patch, and no body runs. Nothing happens for an element that is no field,
+/// or a field that paint has not reached.
 pub fn showFocus(core: *Core, key: Tape.Key) void {
     const store = &core.text_fields;
     const state = store.states.getPtr(key) orelse return;
@@ -1356,10 +1238,9 @@ fn reportCaret(core: *Core, key: Tape.Key, state: *const State) void {
 }
 
 /// Puts the caret that `reportCaret` reported where the window shows it,
-/// as the frame after a paint would, for a field that gains the focus with
-/// no paint to come. It reaches the frame's `TextInput.afterPaint` no
-/// second way, since a second caller kept that from being inlined into the
-/// frame and cost every frame about 16 instructions.
+/// for a field that gains the focus with no paint to come. It reaches the
+/// frame's `TextInput.afterPaint` no second way, since a second caller kept
+/// that from being inlined and cost every frame about 16 instructions.
 fn placeCaret(core: *Core, state: *const State) void {
     const reported = if (core.text_input.caret) |*reported| reported else return;
     const tape = &core.views.items(.tape)[state.view];
@@ -1687,12 +1568,9 @@ fn isDeclared(core: *const Core, views: ViewRows.Slice, key: Tape.Key, state: *c
 /// the caret in view, tells the input method where the focused field's
 /// caret is, and forgets the fields that no view declares any more.
 /// `Window` calls this before it paints, with the `text.System` that laid
-/// the texts out.
-///
-/// Inline, and the work out of line, as `hashLong` is in
-/// std/hash/xxhash.zig, so that a window with no field pays one test of
-/// a length for it. Inlined whole, the work cost every paint of such a
-/// window about 7 instructions in the registers it took.
+/// the texts out. Inline with the work out of line, so that a window with no
+/// field pays one test; inlined whole, the work cost each of its paints about
+/// 7 instructions.
 pub inline fn place(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
     if (core.text_fields.states.count() != 0) try placeAll(core, system);
 }
@@ -1810,9 +1688,8 @@ fn placeArea(core: *Core, system: anytype, key: Tape.Key, state: *State, area: *
     const box = rects[state.area];
     const block = &rects[state.text];
 
-    // The line, with its rows cut by the rule `paint` of text/element.zig
-    // asks them by, so that the rows here are the rows drawn and paint
-    // finds them cut.
+    // The line, with its rows cut by the rule that paint cuts them by, so that
+    // the rows here are the rows drawn.
     _ = try text_element.measure(system, gpa, tape, payload, scale, core.frame, block.w);
     const shaped = tape.texts.items[payload];
     const line = system.lines.at(shaped.line);
@@ -2264,15 +2141,11 @@ test "typing puts the text in at the caret, and runs only the field's view" {
     try testing.expectEqual(1, frame.views_rendered);
     try testing.expectEqual(runs_before, log.sibling_runs);
 
-    // The caret stands after the fifth character.
     const drawn = (try quadOf(window, (Look{}).caret)).?;
     try testing.expectEqual(text_x + (5 * 7), drawn.x);
     try testing.expectEqual(1, drawn.w);
-    // It is as tall as the line, which is the field less its border and
-    // padding.
     try testing.expectEqual((try window.find(name_field)).rect.h - 14, drawn.h);
 
-    // Text typed in the middle goes in at the caret.
     try window.key("left");
     try window.key("left");
     try window.typeText("XY");
@@ -2320,7 +2193,6 @@ test "the keys move the caret as a desktop text field does" {
         try testing.expectEqual(step[1], log.model.caret);
         try testing.expectEqual(step[1], log.model.anchor);
     }
-    // A move changes no text.
     try testing.expectEqualStrings("one two three", log.text.items);
     try testing.expectEqual(1, log.changes);
 }
@@ -2333,13 +2205,6 @@ test "the arrow keys move the caret in visual order across a run of Hebrew" {
     const window = try openForm(&harness, &log);
 
     try window.click(name_field);
-    // "ab " then three Hebrew letters of two bytes each, then " c". The
-    // Hebrew stands reversed, from x 21 to 42 past the text's start. As in
-    // WebKit's text input, the boundary before the Hebrew, offset 3, stands
-    // after the space, at the Hebrew's left edge, and the boundary after
-    // it, offset 9, before the next space, at its right edge, so each
-    // press of an arrow moves the caret one place on screen, 7 to the side,
-    // and every edge of the Hebrew is a place.
     try window.typeText("ab \u{5d0}\u{5d1}\u{5d2} c");
     try window.key("home");
     const moves = [_]struct { []const u8, usize, f32 }{
@@ -2365,14 +2230,11 @@ test "the arrow keys move the caret in visual order across a run of Hebrew" {
         try testing.expectEqual(step[1], log.model.anchor);
         try testing.expectEqual(text_x + step[2], (try quadOf(window, (Look{}).caret)).?.x);
     }
-    // Shift with an arrow extends the selection through the text in order,
-    // as WebKit's does.
     try window.key("shift+right");
     try testing.expectEqual(3, log.model.caret);
     try testing.expectEqual(2, log.model.anchor);
     try window.key("shift+right");
     try testing.expectEqual(5, log.model.caret);
-    // With text selected, an arrow goes to that end of the selection.
     try window.key("left");
     try testing.expectEqual(2, log.model.caret);
 }
@@ -2386,9 +2248,6 @@ test "Home and End take the caret to the ends of the line, whichever way the tex
     const look: Look = .{};
 
     try window.click(name_field);
-    // Three Hebrew letters, then " ab": the start of the text is before
-    // the Hebrew, whose start stands at its right, and the caret shows at
-    // the left end of the line, where WebKit's shows it.
     try window.typeText("\u{5d0}\u{5d1}\u{5d2} ab");
     try window.key("home");
     try testing.expectEqual(0, log.model.caret);
@@ -2396,7 +2255,6 @@ test "Home and End take the caret to the ends of the line, whichever way the tex
     try window.key("end");
     try testing.expectEqual(9, log.model.caret);
     try testing.expectEqual(text_x + (6 * 7), (try quadOf(window, look.caret)).?.x);
-    // From the start, the right arrow steps into the Hebrew at its left.
     try window.key("home");
     try window.key("right");
     try testing.expectEqual(4, log.model.caret);
@@ -2431,13 +2289,9 @@ test "a selection in mixed text paints each stretch of the line its part of the 
     const look: Look = .{};
 
     try window.click(name_field);
-    // "ab ", alef, bet and gimel, " c": the Hebrew stands reversed, alef at
-    // its right end, from 35 to 42 past the text's start.
     try window.typeText("ab \u{5d0}\u{5d1}\u{5d2} c");
     try window.key("home");
     try window.key("right");
-    // "b", the space and alef: "b" and the space side by side, and alef
-    // apart, as WebKit paints that selection.
     for (0..3) |_| try window.key("shift+right");
     try testing.expectEqualStrings("b \u{5d0}", log.model.selected(log.text.items));
     const two = try quadsOf(window, look.selection);
@@ -2446,10 +2300,7 @@ test "a selection in mixed text paints each stretch of the line its part of the 
         .{ .x = text_x + 7, .y = two[0].y, .w = 14, .h = two[0].h },
         .{ .x = text_x + 35, .y = two[0].y, .w = 7, .h = two[0].h },
     }, two);
-    // No caret shows while text is selected, as in a browser.
     try testing.expectEqual(null, try quadOf(window, look.caret));
-    // Bet joins alef, and gimel and the space after join the Hebrew's left
-    // end to the space: one stretch from "b" to the end of the space.
     for (0..3) |_| try window.key("shift+right");
     const one = try quadsOf(window, look.selection);
     defer testing.allocator.free(one);
@@ -2493,7 +2344,6 @@ test "shift with a move selects, and the selection shows behind the text" {
     try window.key("ctrl+shift+left");
     try testing.expectEqualStrings("one two ", log.model.selected(log.text.items));
 
-    // A collapsing move goes to that end of the selection.
     try window.key("right");
     try testing.expectEqual(8, log.model.caret);
     try testing.expectEqual(8, log.model.anchor);
@@ -2536,7 +2386,6 @@ test "Backspace, Delete and typing replace the selection, and the word keys dele
     try testing.expectEqualStrings("x", log.text.items);
     try testing.expectEqual(1, log.model.caret);
 
-    // A delete with nothing to take changes nothing.
     const changes = log.changes;
     try window.key("delete");
     try testing.expectEqual(changes, log.changes);
@@ -2559,8 +2408,6 @@ test "Enter submits the field, and Space types its space, where on a button both
     try testing.expectEqualStrings("a b", log.text.items);
     try testing.expectEqual(3, log.changes);
 
-    // The text a press of Space types reaches no element when a binding
-    // took the press.
     try window.key("tab");
     try testing.expect(try window.isFocused(.{ .id = .named("ok") }));
     try window.key("space");
@@ -2611,41 +2458,29 @@ test "a field that reads right to left puts its text, its caret and its placehol
     const window = try harness.openWindow(RtlForm, .{ .log = &log }, .{ .size = .{ .w = 400, .h = 300 } });
     const look: Look = .{};
     const box = (try window.find(name_field)).rect;
-    // The text shows inside the border and the padding, 9 from each side.
     const right = (box.x + box.w) - 9;
 
-    // The placeholder ends at the right, "Your name" 9 wide in sevens. A
-    // glyph is as wide as its bitmap, which the testing stack makes 1 less
-    // than its advance.
     const placeholder = try glyphEnds(window, look.placeholder);
     try testing.expectEqual(right - (9 * 7), placeholder[0]);
     try testing.expect(placeholder[1] <= right and placeholder[1] > right - 7);
-    // A focused empty field shows its caret at the right, inside the clip.
     try window.key("tab");
     try testing.expectEqual(right - 1, (try quadOf(window, look.caret)).?.x);
 
-    // "abc" reads left to right at the right end, and its end is at the
-    // line's left end, where WebKit shows a caret after typing.
     try window.typeText("abc");
     try testing.expectEqual(right - 21, (try glyphEnds(window, look.color))[0]);
     try testing.expectEqual(right - 21, (try quadOf(window, look.caret)).?.x);
-    // Home goes to the start of the text, at the right end, and the left
-    // arrow then steps to the place left of it on screen, before "c".
     try window.key("home");
     try testing.expectEqual(0, log.model.caret);
     try testing.expectEqual(right - 1, (try quadOf(window, look.caret)).?.x);
     try window.key("left");
     try testing.expectEqual(2, log.model.caret);
     try testing.expectEqual(right - 7, (try quadOf(window, look.caret)).?.x);
-    // Shift with the left arrow goes on toward the end of the text, which
-    // is the way the field reads.
     try window.key("shift+left");
     try testing.expectEqualStrings("c", log.model.selected(log.text.items));
     try window.key("end");
     try testing.expectEqual(3, log.model.caret);
     try testing.expectEqual(right - 21, (try quadOf(window, look.caret)).?.x);
 
-    // Hebrew reads from the right too, its first letter at the right end.
     try window.key("ctrl+a");
     try window.typeText("\u{5d0}\u{5d1}\u{5d2}");
     try testing.expectEqual(right - 21, (try glyphEnds(window, look.color))[0]);
@@ -2667,12 +2502,9 @@ test "a field that reads right to left scrolls to keep the caret in view" {
     const right = (box.x + box.w) - 9;
 
     try window.key("tab");
-    // 40 letters, 280 wide in a clip 182 wide: the end of the text is at
-    // the line's left end, which shows at the clip's left, with the caret.
     try window.typeText("abcdefghijklmnopqrstuvwxyz0123456789ABCD");
     try testing.expectEqual(left, (try quadOf(window, look.caret)).?.x);
     try testing.expectEqual(left, try firstGlyphX(window));
-    // The start of the text is at the right end, which scrolls back in.
     try window.key("home");
     try testing.expectEqual(right - 1, (try quadOf(window, look.caret)).?.x);
     try testing.expectEqual(right - (40 * 7), try firstGlyphX(window));
@@ -2693,9 +2525,7 @@ test "a click puts the caret at the boundary nearest the pointer" {
 
     try window.click(name_field);
     try window.typeText("hello");
-    // 16 past the text's start is nearer the edge at 14 than the one at 21.
     for ([_]struct { f32, usize }{ .{ 16, 2 }, .{ 19, 3 }, .{ 1, 0 }, .{ 150, 5 } }) |click| {
-        // Clicks this close together and this soon after would count up.
         try harness.advance(.fromSeconds(1));
         try window.clickAt(name_field, alongText(click[0]));
         try testing.expectEqual(click[1], log.model.caret);
@@ -2713,8 +2543,6 @@ test "a double click selects the word under the pointer, and a triple click the 
     try window.click(name_field);
     try window.typeText("one two, three");
     try harness.advance(.fromSeconds(1));
-    // On the right half of the "o" of "two", whose nearest boundary is
-    // after it, the double click still selects the word it is on.
     const on_two = alongText((6 * 7) + 5);
     try window.clickAt(name_field, on_two);
     try testing.expectEqual(7, log.model.caret);
@@ -2725,8 +2553,6 @@ test "a double click selects the word under the pointer, and a triple click the 
     try testing.expectEqualStrings("one two, three", log.model.selected(log.text.items));
     try testing.expectEqual(14, log.model.caret);
 
-    // A run of punctuation and a run of white space are words of their own,
-    // and past either end of the text, inside the field, is the word there.
     const pairs = [_]struct { f32, []const u8 }{ .{ (7 * 7) + 2, "," }, .{ (8 * 7) + 2, " " }, .{ 150, "three" }, .{ -5, "one" } };
     for (pairs) |pair| {
         try harness.advance(.fromSeconds(1));
@@ -2734,7 +2560,6 @@ test "a double click selects the word under the pointer, and a triple click the 
         try window.clickAt(name_field, alongText(pair[0]));
         try testing.expectEqualStrings(pair[1], log.model.selected(log.text.items));
     }
-    // The selection shows behind the word, while the field has the focus.
     const shown = (try quadOf(window, (Look{}).selection)).?;
     try testing.expectEqual(text_x, shown.x);
     try testing.expectEqual(3 * 7, shown.w);
@@ -2749,7 +2574,6 @@ test "a drag selects from where the button went down to the pointer, either way"
 
     try window.click(name_field);
     try window.typeText("one two three");
-    // While the button is held, the selection follows the pointer.
     const corner = (try window.find(name_field)).rect;
     const from: Point = .{ .x = corner.x + alongText(0).x, .y = corner.y + alongText(0).y };
     try window.act(&.{
@@ -2770,11 +2594,8 @@ test "a drag selects from where the button went down to the pointer, either way"
     try window.dragAt(name_field, alongText(9 * 7), .{ .x = -7 * 7, .y = 4 }, 4);
     try testing.expectEqualStrings("e two t", log.model.selected(log.text.items));
     try testing.expectEqual(2, log.model.caret);
-    // Past the end of the field, outside the window, the selection reaches
-    // the end of the text.
     try window.dragAt(name_field, alongText(0), .{ .x = 900, .y = 400 }, 2);
     try testing.expectEqualStrings("one two three", log.model.selected(log.text.items));
-    // A drag selects and changes no text.
     try testing.expectEqual(1, log.changes);
 }
 
@@ -2787,7 +2608,6 @@ test "copy, cut and paste go through the clipboard, on the keys of the desktop's
 
     try window.click(name_field);
     try window.typeText("one two three");
-    // Nothing selected copies nothing.
     try window.key("ctrl+c");
     try testing.expectEqual(null, window.takeCopy(.clipboard));
     try window.key("ctrl+shift+left");
@@ -2811,7 +2631,6 @@ test "copy, cut and paste go through the clipboard, on the keys of the desktop's
     try window.paste(.clipboard, "pasted");
     try testing.expectEqualStrings("3 pasted", log.text.items);
     try window.expectText("3 pasted");
-    // A paste that nobody asked for brings nothing.
     try testing.expectError(error.PasteNotRequested, window.paste(.clipboard, "unasked"));
 }
 
@@ -2829,11 +2648,9 @@ test "a paste and a long commit go in as typed text, without what a line cannot 
     try window.paste(.clipboard, "first line\nsecond\tline\u{2029}");
     try testing.expectEqualStrings("[first linesecondline]", log.text.items);
     try testing.expectEqual(21, log.model.caret);
-    // Longer than the event of a key holds, from an input method.
     const long = "a commit longer than thirty-two bytes";
     try window.act(&.{.{ .commit = long }});
     try testing.expectEqualStrings("[first linesecondline" ++ long ++ "]", log.text.items);
-    // Nothing a line shows still replaces the selection.
     try window.key("ctrl+a");
     try window.key("ctrl+v");
     try window.paste(.clipboard, "\n");
@@ -2857,7 +2674,6 @@ test "a settled selection goes on the primary selection, and the middle button p
     try testing.expectEqualStrings("two", window.takeCopy(.primary).?);
     try window.key("shift+right");
     try testing.expectEqualStrings("two ", window.takeCopy(.primary).?);
-    // A drag puts what it selected there once it ends.
     try window.dragAt(name_field, alongText(0), .{ .x = 3 * 7, .y = 0 }, 3);
     try testing.expectEqualStrings("one", window.takeCopy(.primary).?);
     try testing.expectEqual(null, window.takeCopy(.clipboard));
@@ -2913,8 +2729,6 @@ test "what an input method composes shows at the caret, underlined, and goes in 
     try testing.expectEqual(marks.caret.?.y + marks.caret.?.h - 1, marks.underline.?.y);
     try testing.expectEqual(text_x + (4 * 7), marks.caret.?.x);
 
-    // The input method's cursor may stand inside what it composes, with a
-    // part highlighted, or not show at all.
     try window.act(&.{.{ .preedit = .{ .text = "xyz", .cursor = .{ .begin = 0, .end = 2 } } }});
     const highlighted = (try quadOf(window, look.selection)).?;
     try testing.expectEqual(text_x + 7, highlighted.x);
@@ -2933,7 +2747,6 @@ test "what an input method composes shows at the caret, underlined, and goes in 
     try testing.expectEqual(null, marks.underline);
     try testing.expectEqual(text_x + (3 * 7), marks.caret.?.x);
 
-    // The composition ends with the focus.
     try window.act(&.{.{ .preedit = .{ .text = "q" } }});
     try window.expectText("aXYqb");
     try window.click(.{ .id = .named("ok") });
@@ -2950,9 +2763,6 @@ test "a click inside a composition finds its place in the author's text" {
     try window.click(name_field);
     try window.typeText("ab");
     try window.act(&.{.{ .preedit = .{ .text = "xyz" } }});
-    // With the caret after "a", "axyzb" shows. The boundaries inside "xyz"
-    // and after it stand where the composition does, and the one after "b"
-    // is the end of "ab".
     for ([_]struct { f32, usize }{ .{ 5 * 7, 2 }, .{ 2 * 7, 1 }, .{ 4 * 7, 1 }, .{ 0, 0 } }) |click| {
         try window.key("home");
         try window.key("right");
@@ -2979,7 +2789,6 @@ test "the input method hears where the focused field draws its caret" {
     try testing.expectEqual(drawn, asked.textInput().?.caret);
     try window.key("home");
     try testing.expectEqual((try Marks.of(window)).caret.?, asked.textInput().?.caret);
-    // The focus leaves and comes back, and no body runs to report the caret.
     try window.key("tab");
     try testing.expectEqual(null, asked.textInput());
     try window.key("shift+tab");
@@ -2999,7 +2808,6 @@ test "the focus shows and hides the caret and the selection, and runs no body" {
 
     try window.click(name_field);
     try window.typeText("one two");
-    // The first key that a binding takes grows what keys need, once.
     try window.key("left");
     try window.key("right");
     try testing.expectEqual(text_x + (7 * 7), (try quadOf(window, look.caret)).?.x);
@@ -3008,7 +2816,6 @@ test "the focus shows and hides the caret and the selection, and runs no body" {
     try window.key("tab");
     try testing.expect(try window.isFocused(.{ .id = .named("ok") }));
     try testing.expectEqual(null, try quadOf(window, look.caret));
-    // The border and the caret, and nothing else.
     try testing.expectEqual(Core.FrameStats{ .records_patched = 2 }, window.lastFrame().stats);
     try testing.expectEqual(0, window.lastFrame().allocations);
     try window.key("shift+tab");
@@ -3016,14 +2823,12 @@ test "the focus shows and hides the caret and the selection, and runs no body" {
     try testing.expectEqual(Core.FrameStats{ .records_patched = 2 }, window.lastFrame().stats);
     try testing.expectEqual(runs, log.form_runs);
 
-    // With text selected, the selection shows and the caret does not.
     try window.key("shift+left");
     try testing.expectEqual(null, try quadOf(window, look.caret));
     try testing.expectEqual(7, (try quadOf(window, look.selection)).?.w);
     const selected_runs = log.form_runs;
     try window.key("tab");
     try testing.expectEqual(null, try quadOf(window, look.selection));
-    // The border and the selection.
     try testing.expectEqual(Core.FrameStats{ .records_patched = 2 }, window.lastFrame().stats);
     try window.key("shift+tab");
     try testing.expectEqual(7, (try quadOf(window, look.selection)).?.w);
@@ -3062,19 +2867,15 @@ test "the caret blinks on the window's clock, runs no body, and stays shown once
     try testing.expectEqual(runs, log.form_runs);
     try testing.expectEqual(runs, log.form_runs);
 
-    // Ten seconds after the last key, the caret stays shown and the window
-    // has no reason to wake.
     try harness.advance(.fromMilliseconds(look.blink.timeout_ms));
     try testing.expectEqual(text_x + (3 * 7), (try quadOf(window, look.caret)).?.x);
     try testing.expectEqual(null, nextBlink(&window.window.core));
     try harness.advance(.fromMilliseconds(half));
     try testing.expectEqual(0, window.lastFrame().frames);
-    // A key starts the blink again, from shown.
     try window.key("left");
     try testing.expect(nextBlink(&window.window.core) != null);
     try harness.advance(.fromMilliseconds(half));
     try testing.expectEqual(null, try quadOf(window, look.caret));
-    // A field without the focus blinks nothing.
     try window.key("tab");
     try testing.expectEqual(null, nextBlink(&window.window.core));
 }
@@ -3088,7 +2889,6 @@ test Blink {
         .{ 500, false, 1000 },
         .{ 1999, false, 2000 },
         .{ 2000, true, 2500 },
-        // Hidden when it times out, it shows then.
         .{ 2500, false, 2600 },
         .{ 2600, true, null },
         .{ 9000, true, null },
@@ -3096,7 +2896,6 @@ test Blink {
         try testing.expectEqual(step[1], blink.isShownAfter(step[0] * ms));
         try testing.expectEqual(if (step[2]) |next| next * ms else null, blink.nextChangeAfter(step[0] * ms));
     }
-    // Shown when it times out, it stays so.
     try testing.expectEqual(null, (Blink{ .cycle_ms = 1000, .timeout_ms = 2200 }).nextChangeAfter(2000 * ms));
     try testing.expect(Blink.steady.isShownAfter(700 * ms));
     try testing.expectEqual(null, Blink.steady.nextChangeAfter(0));
@@ -3122,8 +2921,6 @@ test "the text scrolls sideways to keep the caret in view" {
     defer harness.deinit();
     const window = try openForm(&harness, &log);
     const look: Look = .{};
-    // The text shows in 182 inside the border and padding: 200 less 9 on
-    // each side.
     const shown = 182;
 
     try window.click(name_field);
@@ -3132,7 +2929,6 @@ test "the text scrolls sideways to keep the caret in view" {
     try testing.expectEqual(text_x - scroll, try firstGlyphX(window));
     try testing.expectEqual(text_x + shown - 1, (try quadOf(window, look.caret)).?.x);
 
-    // A caret that moves inside the shown part moves the text not at all.
     try window.key("left");
     try window.key("left");
     try testing.expectEqual(text_x - scroll, try firstGlyphX(window));
@@ -3140,7 +2936,6 @@ test "the text scrolls sideways to keep the caret in view" {
     try testing.expectEqual(text_x, try firstGlyphX(window));
     try testing.expectEqual(text_x, (try quadOf(window, look.caret)).?.x);
 
-    // A click on the scrolled text finds the character under the pointer.
     try window.key("end");
     const y = (try window.find(name_field)).center().y;
     const at: Point = .{ .x = text_x + 10, .y = y };
@@ -3150,7 +2945,6 @@ test "the text scrolls sideways to keep the caret in view" {
     });
     try testing.expectEqual(@divFloor(scroll + 10 + 3, 7), log.model.caret);
 
-    // Deleting the text pulls it back to the start.
     try window.key("ctrl+a");
     try window.key("backspace");
     try testing.expectEqual(text_x, (try quadOf(window, look.caret)).?.x);
@@ -3164,8 +2958,6 @@ test "a field keeps a text of many words on one row, which scrolls" {
     const window = try openForm(&harness, &log);
     const height = (try window.find(name_field)).rect.h;
     try window.click(name_field);
-    // Far wider than the field, with a place to wrap after every word,
-    // which a text that sets no wrap takes.
     try window.typeText("one two three four five six seven eight nine ten");
     try testing.expectEqual(height, (try window.find(name_field)).rect.h);
 }
@@ -3203,8 +2995,6 @@ test "a warm frame with a focused field allocates nothing" {
     const window = try openForm(&harness, &log);
 
     try window.click(name_field);
-    // The first text the field shapes grows what zui keeps for it, which
-    // shows that the counts below would see an allocation.
     try window.typeText("warm");
     try testing.expect(window.lastFrame().allocations > 0);
     try window.key("shift+left");
@@ -3232,20 +3022,15 @@ test "a secret field shows a bullet for each character, and its caret and select
     var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
     defer harness.deinit();
     const window = try openForm(&harness, &log);
-    // The placeholder shows as it is.
     try window.expectText("Your name");
 
     try window.click(name_field);
-    // An e with an acute accent of its own is one character of two code
-    // points, and one bullet.
     try window.typeText("pe\u{301}ss");
     try testing.expectEqualStrings("pe\u{301}ss", log.text.items);
     try window.expectText(bullets(4));
     try window.expectNoText("pe\u{301}ss");
     try testing.expectEqual(text_x + (4 * 7), (try Marks.of(window)).caret.?.x);
 
-    // The caret moves a bullet at a time, and a click finds the bullet's
-    // place in the author's text.
     try window.key("left");
     try testing.expectEqual(5, log.model.caret);
     try testing.expectEqual(text_x + (3 * 7), (try Marks.of(window)).caret.?.x);
@@ -3257,8 +3042,6 @@ test "a secret field shows a bullet for each character, and its caret and select
     try testing.expectEqual(text_x + (2 * 7), selected.x);
     try testing.expectEqual(2 * 7, selected.w);
 
-    // Typing replaces the selection, and what an input method composes
-    // shows as bullets at the caret, underlined.
     try window.typeText("t");
     try testing.expectEqualStrings("pe\u{301}t", log.text.items);
     try window.act(&.{.{ .preedit = .{ .text = "xyz", .cursor = .{ .begin = 3, .end = 3 } } }});
@@ -3282,8 +3065,6 @@ test "copy and cut of a secret field leave the clipboard as it was, and a paste 
 
     try window.click(name_field);
     try window.typeText("correct horse");
-    // The word keys go to the ends, since a word's end would tell where
-    // the space stands.
     try window.key("ctrl+left");
     try testing.expectEqual(0, log.model.caret);
     try window.key("ctrl+shift+right");
@@ -3297,7 +3078,6 @@ test "copy and cut of a secret field leave the clipboard as it was, and a paste 
     try testing.expectEqual(null, window.takeCopy(.clipboard));
     try testing.expectEqualStrings("correct horse", log.text.items);
 
-    // A double click selects it all, and gives the primary selection none.
     try window.key("home");
     try harness.advance(.fromSeconds(1));
     try window.clickAt(name_field, alongText(3 * 7));
@@ -3305,7 +3085,6 @@ test "copy and cut of a secret field leave the clipboard as it was, and a paste 
     try testing.expectEqual(Model.Range{ .start = 0, .end = 13 }, log.model.selection(log.text.items));
     try testing.expectEqual(null, window.takeCopy(.primary));
 
-    // A paste replaces the selection, and the word keys delete to the ends.
     try window.key("ctrl+v");
     try window.paste(.clipboard, "battery staple");
     try testing.expectEqualStrings("battery staple", log.text.items);
@@ -3329,8 +3108,6 @@ test "a tool that reads the window finds a secret field as a password input, and
     _ = try window.findAccessible(field);
     _ = try window.findAccessible(.{ .role = .label, .name = bullets(7) });
     try testing.expectError(error.TargetNotFound, window.findAccessible(.{ .role = .label, .name = "hunter2" }));
-    // No text of any view holds the secret, so neither the window's own
-    // selection nor its glyphs can.
     for (window.window.core.views.items(.tape)) |*tape| {
         try testing.expectEqual(null, std.mem.find(u8, tape.bytes.items, "hunter"));
     }
@@ -3393,11 +3170,10 @@ const FocusLog = struct {
 const find_room: input.Action = .named("test.find_room");
 const focus_keymap = chat_keymap ++ input.keymap(.{.{ "ctrl+k", find_room }});
 
-/// A window made as the Matrix client is: its root takes Ctrl+K and a
-/// click that opens a room, a list view holds a filter field, and a room
-/// view, which mounts when the room opens, holds a composer. The root says
-/// which field wants the focus, and that field's view gives it the focus in
-/// the event pass of the frame after, by the field's node.
+/// A root that takes Ctrl+K and a click that opens a room, a list view that
+/// holds a filter field, and a room view, mounted when the room opens, that
+/// holds a composer. The field that wants the focus takes it in the event
+/// pass of the frame after, by its node.
 const Rooms = struct {
     pub const Props = struct { log: *FocusLog };
 
@@ -3462,8 +3238,6 @@ test "a view gives a field the focus by its node, on a key and as the field firs
     const filter: Harness.Target = .{ .id = .named("filter") };
     const composer: Harness.Target = .{ .id = .named("composer") };
 
-    // Ctrl+K gives the filter, which was there all along, the focus, in
-    // the frame the platform takes next.
     try testing.expect(!try window.isFocused(filter));
     try window.key("ctrl+k");
     try harness.advance(.zero);
@@ -3471,14 +3245,12 @@ test "a view gives a field the focus by its node, on a key and as the field firs
     try window.typeText("zig");
     try testing.expectEqualStrings("zig", log.filter.items);
 
-    // A room opens, and its composer takes the focus as it first appears.
     try window.click(.{ .id = .named("open-room") });
     try harness.advance(.zero);
     try testing.expect(try window.isFocused(composer));
     try window.typeText("hello");
     try testing.expectEqualStrings("hello", log.draft.items);
 
-    // Ctrl+K takes it back to the filter, and nothing asks for it again.
     try window.key("ctrl+k");
     try harness.advance(.zero);
     try testing.expect(try window.isFocused(filter));
@@ -3543,19 +3315,15 @@ test "a required field shows :user-invalid once the user leaves it empty, and a 
     defer harness.deinit();
     const window = try harness.openWindow(RequiredForm, .{ .log = &log }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = required_sheet });
     const invalid_background: Color = .rgb(0xffe4e6);
-    // The placeholder takes the sheet's color, and the empty required
-    // field is invalid from the start, but not yet to the user.
     try testing.expectEqual("Your name".len - 1, try glyphsIn(window, .rgb(0x15803d)));
     try testing.expect(try hasRecordIn(window, .rgb(0xa16207)));
     try testing.expect(!try hasRecordIn(window, invalid_background));
 
     try window.click(name_field);
     try testing.expect(!try hasRecordIn(window, invalid_background));
-    // Leaving it empty makes it invalid to the user.
     try window.click(.{ .id = .named("ok") });
     try testing.expect(try hasRecordIn(window, invalid_background));
 
-    // Text makes it valid, and the selection paints the sheet's color.
     try window.click(name_field);
     try window.typeText("Ada");
     try testing.expect(!try hasRecordIn(window, invalid_background));
@@ -3581,8 +3349,6 @@ test "a sheet's caret-color and accent-color paint the caret and the selection, 
     try window.key("shift+left");
     try testing.expect(try quadOf(window, .{ .r = 0, .g = 0, .b = 0xff, .a = selection_alpha }) != null);
 
-    // The desktop turns dark, with an accent: the selection takes the
-    // accent, and no body runs.
     const runs = log.form_runs;
     window.window.setDesktopPreferences(.{ .color_scheme = .dark, .accent_color = .rgb(0x1c71d8) });
     try window.settle();
@@ -3627,7 +3393,6 @@ test "a sheet's color, size, family and weight on a field's box reach its text a
         .sheet = ".field { color: #b91c1c; font-size: 20px; font-family: serif; font-weight: 700 }",
     });
     const look: Look = .{};
-    // The placeholder takes the size and the font, and keeps its color.
     var shaped = try shapedOf(window, name_field);
     try testing.expectEqual(20, shaped.size);
     try testing.expectEqual(text.Family.serif, shaped.font.family);
@@ -3643,7 +3408,6 @@ test "a sheet's color, size, family and weight on a field's box reach its text a
     try testing.expectEqual(text.Font.Weight.bold, shaped.font.weight);
     try testing.expectEqual(3, try glyphsIn(window, .rgb(0xb91c1c)));
     try testing.expectEqual(10, try advanceOf(window));
-    // The caret follows the color and stands after the third glyph.
     const caret_quad = (try quadOf(window, .rgb(0xb91c1c))).?;
     try testing.expectEqual(text_x + (3 * 10), caret_quad.x);
 }
@@ -3663,12 +3427,9 @@ test "a sheet's color turns a field's text and its caret light in a dark scheme,
     const look: Look = .{};
     try window.click(name_field);
     try window.typeText("abc");
-    // Light, the sheet's color is the look's.
     try testing.expectEqual(3, try glyphsIn(window, look.color));
     try testing.expect(try quadOf(window, look.caret) != null);
 
-    // The desktop turns dark: the text and the caret turn light, and the
-    // box takes the sheet's background, with no body run.
     const runs = log.form_runs;
     window.window.setDesktopPreferences(.{ .color_scheme = .dark });
     try window.settle();
@@ -3685,8 +3446,6 @@ test "a field under a sheet that sets none of its text takes its look's color, s
     defer log.deinit();
     var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
     defer harness.deinit();
-    // The page around the field sets all four, which the field's own
-    // look stands over, as an input's own look stands over a page's.
     const window = try harness.openWindow(Form, .{ .log = &log }, .{
         .size = .{ .w = 400, .h = 300 },
         .sheet = ":root { color: #b91c1c; font-size: 30px; font-family: serif; font-weight: 700 }",
@@ -3718,8 +3477,6 @@ test "a field in a window with no sheet looks as zui's sheet draws it, at rest a
     var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
     defer harness.deinit();
     const plain = try harness.openWindow(Form, .{ .log = &logs[0] }, .{ .size = .{ .w = 400, .h = 300 } });
-    // A sheet that says nothing leaves the field to its look, which it
-    // gives the window as rules.
     const sheeted = try harness.openWindow(Form, .{ .log = &logs[1] }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = "" });
     try expectSameRecords(plain, sheeted);
     for ([_]*Harness.Driver{ plain, sheeted }) |window| {
@@ -3740,8 +3497,6 @@ test "a field whose window gets a sheet after its first frame takes it, and its 
     try window.typeText("abc");
     const look: Look = .{};
     try testing.expectEqual(3, try glyphsIn(window, look.color));
-    // A page's sheet styles a field by its element type, as a page styles
-    // an input.
     try window.window.setSheet("input { color: #b91c1c; font-size: 20px }", null);
     try window.window.frame();
     try window.settle();
@@ -3769,12 +3524,9 @@ test "what a field's own look sets apart from zui's ranks over a sheet's rule, a
     });
     try window.click(name_field);
     try window.typeText("abc");
-    // The look's color and background are the field's own.
     try testing.expectEqual(3, try glyphsIn(window, .rgb(0x1d4ed8)));
     try testing.expect(try hasRecordIn(window, .rgb(0xfef9c3)));
     try testing.expect(!try hasRecordIn(window, .rgb(0x27272a)));
-    // Its size and border color are zui's, which the sheet's go over,
-    // the focused border's too.
     try testing.expectEqual(10, try advanceOf(window));
     try testing.expect(try hasRecordIn(window, .rgb(0x15803d)));
 }
@@ -3784,8 +3536,6 @@ test "a field whose sheet follows its focus with :focus-within shows its caret, 
     defer log.deinit();
     var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
     defer harness.deinit();
-    // The box has no look of its own under a sheet, and a rule that
-    // follows the focus by a restyle gives it none.
     const window = try harness.openWindow(Form, .{ .log = &log }, .{
         .size = .{ .w = 400, .h = 300 },
         .sheet = ".field { color: #e8edf2 } .field:focus-within { border-color: #3584e4 } .field::selection { background-color: #2b4a70 }",
@@ -3856,7 +3606,6 @@ fn openChat(harness: *Harness, log: *Log) !*Harness.Driver {
 fn caretCell(driver: *const Harness.Driver) ![2]f32 {
     const drawn = (try Marks.of(driver)).caret orelse return error.TestExpectedEqual;
     const box = (try driver.find(message)).rect;
-    // A caret is as tall as the font, centred in its row.
     const top = box.y + 7;
     return .{ (drawn.x - text_x) / 7, @floor((drawn.y - top) / row_height) };
 }
@@ -3881,15 +3630,12 @@ test "an area keeps the line breaks of typed and pasted text, each as one line f
     try testing.expectEqualStrings("ab\nc", log.text.items);
     try testing.expectEqual(4, log.model.caret);
 
-    // A paste brings every kind of line terminator, and each is one line
-    // feed in the text.
     try window.key("ctrl+v");
     try window.paste(.clipboard, "d\r\ne\rf\u{2028}g\u{2029}\x07h");
     try testing.expectEqualStrings("ab\ncd\ne\nf\ng\nh", log.text.items);
     try testing.expectEqual(log.text.items.len, log.model.caret);
     try window.expectText("ab\ncd\ne\nf\ng\nh");
 
-    // A paste over a selection replaces it.
     try window.key("ctrl+a");
     try window.key("ctrl+v");
     try window.paste(.clipboard, "one\ntwo");
@@ -3943,7 +3689,6 @@ test "an area grows with its rows up to the most, then scrolls to keep the caret
     defer harness.deinit();
     const window = try openChat(&harness, &log);
 
-    // One row, and the border and the padding around it.
     const empty = (try window.find(message)).rect.h;
     try testing.expectEqual(row_height + 14, empty);
     try window.click(message);
@@ -3958,8 +3703,6 @@ test "an area grows with its rows up to the most, then scrolls to keep the caret
     try testing.expectEqual(0, try scrolledBy(window));
     try testing.expectEqual([2]f32{ 5, 2 }, try caretCell(window));
 
-    // A fourth row is past the most: the area stays three rows high, and
-    // the rows scroll one up, so the caret is on the last row shown.
     try window.key("shift+enter");
     try window.typeText("four");
     try testing.expectEqual(empty + (2 * row_height), (try window.find(message)).rect.h);
@@ -3967,12 +3710,10 @@ test "an area grows with its rows up to the most, then scrolls to keep the caret
     try testing.expectEqual([2]f32{ 4, 2 }, try caretCell(window));
     try window.expectText("one\ntwo\nthree\nfour");
 
-    // The caret goes back to the first row, and the rows scroll back.
     try window.key("ctrl+home");
     try testing.expectEqual(0, try scrolledBy(window));
     try testing.expectEqual([2]f32{ 0, 0 }, try caretCell(window));
 
-    // Text that goes shrinks the area again.
     try window.key("ctrl+a");
     try window.key("backspace");
     try testing.expectEqual(empty, (try window.find(message)).rect.h);
@@ -3987,25 +3728,18 @@ test "an area wraps its text to its width, and the caret follows the rows" {
     const window = try openChat(&harness, &log);
 
     try window.click(message);
-    // Thirty characters, of which a row holds twenty-six: the last word
-    // goes to a second row, and the space before it hangs at the end of
-    // the first.
     try window.typeText("aaaa bbbb cccc dddd eeee ffff");
     try testing.expectEqual(row_height + 14 + row_height, (try window.find(message)).rect.h);
     try testing.expectEqual([2]f32{ 4, 1 }, try caretCell(window));
     try window.key("home");
     try testing.expectEqual(25, log.model.caret);
     try testing.expectEqual([2]f32{ 0, 1 }, try caretCell(window));
-    // The left arrow crosses the wrap to before the space that hangs.
     try window.key("left");
     try testing.expectEqual(24, log.model.caret);
     try testing.expectEqual([2]f32{ 24, 0 }, try caretCell(window));
-    // End of the first row is the offset the second starts at, drawn at
-    // the end of the first.
     try window.key("end");
     try testing.expectEqual(25, log.model.caret);
     try testing.expectEqual([2]f32{ 25, 0 }, try caretCell(window));
-    // Home from there is the start of the first row, not of the second.
     try window.key("home");
     try testing.expectEqual(0, log.model.caret);
     try window.key("down");
@@ -4028,7 +3762,6 @@ test "up and down move the caret by drawn rows and keep its column across a shor
     try window.click(message);
     try window.key("ctrl+v");
     try window.paste(.clipboard, "a long first row\nab\n\na long last row");
-    // From the eleventh column of the first row.
     try window.key("ctrl+home");
     for (0..11) |_| try window.key("right");
     try testing.expectEqual(11, log.model.caret);
@@ -4036,14 +3769,10 @@ test "up and down move the caret by drawn rows and keep its column across a shor
         .{ "down", 19 },
         .{ "down", 20 },
         .{ "down", 32 },
-        // Down from the last row is the end of the text.
         .{ "down", 36 },
-        // The column is still the eleventh, which the last row's end is
-        // past.
         .{ "up", 20 },
         .{ "up", 19 },
         .{ "up", 11 },
-        // Up from the first row is the start of the text.
         .{ "up", 0 },
         .{ "up", 0 },
     };
@@ -4052,7 +3781,6 @@ test "up and down move the caret by drawn rows and keep its column across a shor
         try testing.expectEqual(step[1], log.model.caret);
         try testing.expectEqual(step[1], log.model.anchor);
     }
-    // A move that is not up or down starts the column over.
     try window.key("right");
     try window.key("down");
     try testing.expectEqual(18, log.model.caret);
@@ -4082,8 +3810,6 @@ test "a selection across the lines of an area paints each row it covers" {
     try testing.expectEqual(10, log.model.caret);
     try testing.expectEqualStrings("ne\ntwo\nth", window.takeCopy(.primary).?);
 
-    // The first row from the anchor to the edge of the area, the second
-    // whole, and the third up to the caret.
     const box = (try window.find(message)).rect;
     const right = (box.x + box.w) - 9;
     const drawn = try quadsOf(window, look.selection);
@@ -4098,15 +3824,12 @@ test "a selection across the lines of an area paints each row it covers" {
     try testing.expectEqual(Rect{ .x = text_x + 7, .y = top, .w = right - (text_x + 7), .h = row_height }, drawn[0]);
     try testing.expectEqual(Rect{ .x = text_x, .y = top + row_height, .w = right - text_x, .h = row_height }, drawn[1]);
     try testing.expectEqual(Rect{ .x = text_x, .y = top + (2 * row_height), .w = 2 * 7, .h = row_height }, drawn[2]);
-    // The caret hides while text is selected.
     try testing.expectEqual(null, (try Marks.of(window)).caret);
 
-    // Deleting the selection joins the lines.
     try window.key("backspace");
     try testing.expectEqualStrings("oree\nfour", log.text.items);
     try testing.expectEqual(1, log.model.caret);
 
-    // The whole text: its rows are one block, and the last row to its end.
     try window.key("ctrl+a");
     const all = try quadsOf(window, look.selection);
     defer testing.allocator.free(all);
@@ -4123,20 +3846,12 @@ test "a click, a drag and a triple click find their place among the rows of an a
     try window.click(message);
     try window.key("ctrl+v");
     try window.paste(.clipboard, "first\naaaa bbbb cccc dddd eeee ffff\nlast");
-    // Four rows in an area of three: the caret is at the end, so the rows
-    // are scrolled one up, and the first row shown is the second.
     try testing.expectEqual(row_height, try scrolledBy(window));
-    // The column and the row shown that a click is on, the offset it
-    // finds, and the column the caret is drawn at.
     const cells = [_]struct { f32, f32, usize, f32 }{
-        // The third character of "aaaa", on the first row shown.
         .{ 2, 0, 8, 2 },
-        // Past the end of that row, which wrapping cut: its end.
         .{ 26, 0, 31, row_columns - 1 },
-        // The row "ffff", which starts where that one ended.
         .{ 0, 1, 31, 0 },
         .{ 3, 1, 34, 3 },
-        // Past the end of "last".
         .{ 20, 2, 40, 4 },
     };
     for (cells) |cell| {
@@ -4147,14 +3862,11 @@ test "a click, a drag and a triple click find their place among the rows of an a
         try testing.expectEqual([2]f32{ cell[3], cell[1] }, try caretCell(window));
     }
 
-    // A drag from the first row shown down to the last selects across them.
     try harness.advance(.fromSeconds(1));
     try window.dragAt(message, .{ .x = 9 + (2 * 7) + 1, .y = 17 }, .{ .x = 7, .y = 2 * row_height }, 4);
     try testing.expectEqual(8, log.model.anchor);
     try testing.expectEqual(39, log.model.caret);
 
-    // A double click takes the word, and a triple click the line between
-    // two line breaks, on both of its rows.
     try harness.advance(.fromSeconds(1));
     const on_ffff: Point = .{ .x = 9 + (2 * 7), .y = 7 + row_height + 10 };
     try window.clickAt(message, on_ffff);
@@ -4182,15 +3894,12 @@ test "a wheel scrolls the rows of an area and runs no body" {
     try testing.expectEqual(row_height, try scrolledBy(window));
     try testing.expectEqual(runs, log.clicks);
     try testing.expectEqual(0, window.lastFrame().stats.views_rendered);
-    // The caret went with its row, below the area, which clips it, and a
-    // click finds the row that came into view under the pointer.
     const box = (try window.find(message)).rect;
     try testing.expect((try Marks.of(window)).caret.?.y > box.y + box.h);
     try harness.advance(.fromSeconds(1));
     try window.clickAt(message, .{ .x = 9 + 30, .y = 7 + 10 });
     try testing.expectEqual(3, log.model.caret);
     try testing.expectEqual(row_height, try scrolledBy(window));
-    // A caret that moves comes back into view.
     try window.key("ctrl+end");
     try testing.expectEqual(3 * row_height, try scrolledBy(window));
 }
@@ -4223,7 +3932,6 @@ test "what an input method composes in an area shows on the caret's row, and it 
     const drawn = (try Marks.of(window)).caret.?;
     try testing.expectEqual(drawn, heard);
 
-    // Rows that scroll take the caret the input method hears with them.
     try window.key("ctrl+v");
     try window.paste(.clipboard, "\n3\n4\n5");
     try testing.expectEqual(2 * row_height, try scrolledBy(window));
@@ -4240,10 +3948,6 @@ test "typing in an area runs and lays out the views on its path, and no view bes
     try window.click(message);
     try window.typeText("a");
     const sibling_runs = log.sibling_runs;
-    // The event runs the page and the composer, as any event runs the
-    // views from the root to its target, and each lays out its own
-    // elements: the page's three and the six of the area. The view beside
-    // the composer is a leaf of the page, which neither runs nor lays out.
     try window.typeText("b");
     var frame = window.lastFrame().stats;
     try testing.expectEqual(2, frame.views_rendered);
@@ -4251,8 +3955,6 @@ test "typing in an area runs and lays out the views on its path, and no view bes
     try testing.expectEqual(9, frame.elements_laid_out);
     try testing.expectEqual(sibling_runs, log.sibling_runs);
 
-    // A new row makes the area higher and moves the view below it, which
-    // still neither runs nor lays out.
     const below = (try window.find(.{ .id = .named("sibling") })).rect.y;
     try window.key("shift+enter");
     frame = window.lastFrame().stats;
@@ -4273,7 +3975,6 @@ test "a warm frame of a window with an area allocates nothing" {
     try window.click(message);
     try window.key("ctrl+v");
     try window.paste(.clipboard, "one\naaaa bbbb cccc dddd eeee ffff\nthree");
-    // Every move renders the area's view, places its rows again and paints.
     inline for (.{ "ctrl+home", "down", "shift+down", "up", "end", "ctrl+end", "ctrl+home", "down", "shift+down", "up", "end", "ctrl+end" }, 0..) |spec, index| {
         try window.key(spec);
         try testing.expect(window.lastFrame().stats.views_rendered != 0);
@@ -4318,7 +4019,6 @@ test "a paste brings an area that takes them a picture or files in its result, a
     try testing.expectEqualStrings("/tmp/a.png\x00", log.files.items);
     try testing.expectEqualStrings("look", log.text.items);
 
-    // Text still goes into the area, and a middle click asks for text.
     try window.key("ctrl+v");
     try window.act(&.{.{ .paste = .{ .selection = .clipboard, .text = " here" } }});
     try testing.expectEqualStrings("look here", log.text.items);
@@ -4416,8 +4116,6 @@ test "a tool that reads the window finds an area as a text input by its name, wi
     const area: Harness.Accessible = .{ .role = .text_input, .name = "Message" };
     _ = try window.findAccessible(area);
 
-    // The tool gives it the focus, and what is typed then reads as the
-    // label inside it.
     try window.invoke(area, .focus);
     try testing.expect(window.window.core.focused != null);
     try window.typeText("hello");

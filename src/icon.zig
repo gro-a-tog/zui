@@ -1,19 +1,7 @@
-//! Icons: small vector pictures that draw as glyphs do.
-//!
-//! An icon ships as TinyVG, which `build/icons.zig` makes from SVG at build
-//! time. It is rasterized once for each size it is drawn at, into the `a8`
-//! atlas, and drawn as one glyph record in the color of the record. A look
-//! that changes the color, such as hover, rewrites that one record and
-//! rasterizes nothing.
-//!
-//! The core reads TinyVG with the forge's svg2tvg and turns each shape into
-//! an outline. A backend fills the outlines, as the native one does with
-//! FreeType in `src/backend/freetype/Icons.zig`. So the core holds no
-//! rasterizer, and a backend holds no TinyVG parser, as `image.zig` keeps
-//! its codec to itself.
-//!
-//! The callbacks follow std/sort.zig and `text.Atlas.get`: a context of any
-//! type whose methods are known at compile time, so every call is direct.
+//! Icons: small vector pictures that draw as glyphs do. An icon ships as
+//! TinyVG, made from SVG at build time, is rasterized into the `a8` atlas
+//! once for each size, and draws as one glyph record in the record's color,
+//! so a look that changes the color rasterizes nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -90,10 +78,7 @@ pub const Tag = enum(u8) {
 
 /// The contours of one shape, in device pixels from the raster's top-left
 /// corner, with y growing downward. A contour is a run of points that
-/// starts on the curve.
-///
-/// The lists follow std/array_list.zig: `empty`, the allocator on each call
-/// that grows one, and capacity kept by `clear`.
+/// starts on the curve. `clear` keeps the lists' capacity.
 pub const Outline = struct {
     points: std.ArrayList(geometry.Point) = .empty,
     tags: std.ArrayList(Tag) = .empty,
@@ -295,11 +280,9 @@ const Builder = struct {
                     at = n.data.p1;
                     try builder.add(at, .on);
                 },
-                // TinyVG sets the sweep flag for a turn to the left, where
-                // SVG sets it for an arc drawn at growing angles, which
-                // turns right on a screen. `addArc` follows SVG's formula,
-                // so it takes the opposite bit, as the SDK's own writer of
-                // SVG does (svg.zig of svg2tvg's tinyvg).
+                // TinyVG sets the sweep flag for a turn to the left, and SVG for an arc
+                // drawn at growing angles, which turns right on a screen. `addArc` follows
+                // SVG, so it takes the opposite bit, as svg2tvg's own SVG writer does.
                 .arc_circle => |n| {
                     try builder.addArc(at, n.data.radius, n.data.radius, 0, n.data.large_arc, !n.data.sweep, n.data.target);
                     at = n.data.target;
@@ -527,12 +510,9 @@ test "a circle decodes to curves that stay on it" {
     var on_curve: usize = 0;
     for (recorder.points.items[circle.first..][0..circle.len]) |point| {
         const distance = std.math.hypot(point.x - 10.5, point.y - 10.5);
-        // Control points lie off the circle, and its points on it.
         if (@abs(distance - 6.5) < 0.01) on_curve += 1;
     }
-    // Four quarter turns, each ending on the circle, and the start.
     try testing.expect(on_curve >= 5);
-    // The arc makes the whole circle, so its points reach every side.
     var low: geometry.Point = .{ .x = 99, .y = 99 };
     var high: geometry.Point = .{ .x = -99, .y = -99 };
     for (recorder.points.items[circle.first..][0..circle.len]) |point| {
@@ -568,26 +548,22 @@ test "an icon draws as one glyph record, rasterized once for each size" {
 
     const first = (try record(&atlas, gpa, &solid, set.check, .{ .x = 10, .y = 20, .w = 30, .h = 16 }, white, &target)).?;
     try testing.expectEqual(scene.Record.Kind.glyph, first.kind);
-    // 16 logical pixels at scale 2, centered in the width.
     try testing.expectEqual(geometry.Rect{ .x = 17, .y = 20, .w = 16, .h = 16 }, first.rect);
     try testing.expectEqual([4]u16{ 1, 1, 32, 32 }, first.a);
     try testing.expectEqual(1, solid.calls);
     try testing.expectEqual(1, target.uploads.items.len);
 
-    // Another place, another color: the same raster.
     const red: geometry.Color = .rgb(0xff0000);
     const moved = (try record(&atlas, gpa, &solid, set.check, .{ .x = 0, .y = 0, .w = 16, .h = 16 }, red, &target)).?;
     try testing.expectEqual(first.a, moved.a);
     try testing.expectEqual(red, moved.color);
     try testing.expectEqual(1, solid.calls);
 
-    // Another size or another icon is another raster.
     _ = try record(&atlas, gpa, &solid, set.check, .{ .x = 0, .y = 0, .w = 24, .h = 24 }, white, &target);
     _ = try record(&atlas, gpa, &solid, set.plus, .{ .x = 0, .y = 0, .w = 16, .h = 16 }, white, &target);
     try testing.expectEqual(3, solid.calls);
     try testing.expectEqual(3, target.uploads.items.len);
 
-    // An icon of no height draws nothing and asks for nothing.
     try testing.expectEqual(null, try record(&atlas, gpa, &solid, set.check, .{ .x = 0, .y = 0, .w = 0, .h = 0 }, white, &target));
     try testing.expectEqual(3, solid.calls);
 }
@@ -620,8 +596,8 @@ test "a warm icon rasterizes nothing, uploads nothing and allocates nothing" {
 
 test "an arc bends the way its sweep flag says" {
     const gpa = testing.allocator;
-    // From the left end to the right end of a circle about 12,12, with the
-    // sweep flag set: clockwise on a screen, so over the top.
+    // From the left end to the right end of a circle about 12,12, clockwise on
+    // a screen, so over the top.
     const svg =
         \\<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2"><path d="M4 12A8 8 0 0 1 20 12"/></svg>
     ;
@@ -640,6 +616,5 @@ test "an arc bends the way its sweep flag says" {
         bottom = @max(bottom, point.y);
     }
     try testing.expectApproxEqAbs(12, bottom, 0.01);
-    // The control points of a half circle lie past it, above y = 4.
     try testing.expect(top < 4.5);
 }

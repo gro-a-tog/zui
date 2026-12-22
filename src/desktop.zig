@@ -1,31 +1,7 @@
-//! What the desktop does for an app beyond its windows: it says what the
-//! user asked of every program, a light or dark color scheme, an accent
-//! color, more contrast or less motion, it shows a dialog that asks for a
-//! file or a folder, and it opens a link in the program the user picked for
-//! it.
-//!
-//! It also says what a selection holds beside text: `Content` names the
-//! kinds of data a body can ask a paste for and put on a selection, a
-//! picture in one of four formats or files, which the clipboard of a
-//! platform reads and offers by their MIME types.
-//!
-//! It serves the app itself as well, with or without a window: it gives a
-//! program one instance that later launches hand their links to, shows its
-//! notifications and says what a person did with one, and keeps its
-//! secrets. A body or the app asks with a `Request`, and what the desktop
-//! answers reaches the app as an `Event`.
-//!
-//! A backend may declare `Desktop`, which `App` makes once in `init`, as it
-//! makes what the renderers of its windows share. A backend that declares
-//! none gets `Null`, which says nothing and answers every dialog as failed,
-//! as std/std.zig falls back to default options when the root file declares
-//! no `std_options`. `check` tests the declarations with `@hasDecl`, as
-//! std/start.zig tests the root file.
-//!
-//! A body asks with `Ui.chooseFile` and `Ui.openLink` in an event pass. Its
-//! window keeps the request in its `Exchange` until the app's loop hands it
-//! to the desktop, and the answer comes back to the body in an event pass of
-//! its own, as a wake does, where `Ui.fileChosen` returns it.
+//! What the desktop does for an app beyond its windows: preferences, file
+//! dialogs, opening links, one instance of a program, notifications and
+//! secrets. A body or the app asks with a `Request`, and the answer reaches
+//! the app as an `Event`. A backend that declares no `Desktop` gets `Null`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -139,7 +115,6 @@ test bestContent {
     try std.testing.expectEqual(.png, bestContent(all, .initMany(&.{ .text, .jpeg, .png }), .best));
     try std.testing.expectEqual(.text, bestContent(.initOne(.text), all, .best));
     try std.testing.expectEqual(null, bestContent(pictures, .initMany(&.{ .text, .files }), .best));
-    // Text first takes text where both have it, and else what `best` takes.
     try std.testing.expectEqual(.text, bestContent(all, all, .text_first));
     try std.testing.expectEqual(.png, bestContent(all, .initMany(&.{ .jpeg, .png }), .text_first));
     try std.testing.expectEqual(.files, bestContent(pictures.unionWith(.initOne(.files)), all, .text_first));
@@ -147,8 +122,7 @@ test bestContent {
 }
 
 /// A dialog that asks the user for a file to open, a place to save one, or
-/// a folder. Its strings and lists are the caller's, as the slices of
-/// `std.process.SpawnOptions` (std/process.zig) are, and the window copies
+/// a folder. Its strings and lists are the caller's, and the window copies
 /// them when a body asks.
 pub const FileDialog = struct {
     kind: Kind = .open,
@@ -206,7 +180,7 @@ pub const ServiceError = error{
 };
 
 /// How a program was started: what makes it one instance, and what it was
-/// asked to open. Its strings are the caller's, as those of `FileDialog`.
+/// asked to open. Its strings are the caller's.
 pub const Launch = struct {
     /// The application id, a reversed domain name such as
     /// `dev.zui.Background`, which is also the name of the program's
@@ -691,8 +665,7 @@ pub const SecretAnswered = struct {
     };
 };
 
-/// How a dialog ended, as `std.process.Child.Term` (std/process/Child.zig)
-/// says how a child ended.
+/// How a dialog ended.
 pub const Answer = union(enum) {
     /// The paths the user chose, at least one.
     chosen: Paths,
@@ -706,8 +679,7 @@ pub const Answer = union(enum) {
 pub const Paths = struct {
     bytes: []const u8,
 
-    /// The paths in the order the desktop gave them, as
-    /// `std.mem.tokenizeScalar` cuts them.
+    /// The paths in the order the desktop gave them.
     pub fn iterator(paths: Paths) std.mem.TokenIterator(u8, .scalar) {
         return std.mem.tokenizeScalar(u8, paths.bytes, 0);
     }
@@ -806,8 +778,7 @@ pub const Exchange = struct {
 /// in the form the XDG desktop portal's "Window Identifiers" give, such as
 /// `wayland:` and a handle that `xdg_foreign` exported. A window that does
 /// not, or that has no handle yet, gives an empty one, and the dialog
-/// stands alone. The call is made only where a type declares it, as
-/// std/json/Stringify.zig calls `jsonStringify`.
+/// stands alone.
 pub fn windowIdentifier(window: anytype) []const u8 {
     const Window = @typeInfo(@TypeOf(window)).pointer.child;
     return if (std.meta.hasFn(Window, "windowIdentifier")) window.windowIdentifier() else "";
@@ -1040,7 +1011,6 @@ test "a desktop with no service answers each request of the app with an event th
     defer unread.deinit(testing.allocator);
     try testing.expectEqual(Tape.Id.named("token"), unread.secret.id);
     try testing.expectEqual(error.NoSessionBus, unread.secret.result.failed);
-    // The wake that the first event posted was still pending for the rest.
     try testing.expectEqual(1, counted.posts);
 }
 
@@ -1121,8 +1091,6 @@ fn expectSquareOf(png: []const u8, side: u32, pixel: [4]u8) !void {
 
 test "a picture goes as the square at its center, averaged down to the side a notification shows" {
     const gpa = testing.allocator;
-    // Red to the left of the center square, blue to its right, and a
-    // checkerboard of black and white inside it.
     var wide = try testPicture(gpa, 4 * Notification.Image.max_side, 2 * Notification.Image.max_side, struct {
         fn paint(x: u32, y: u32) [4]u8 {
             const side = 2 * Notification.Image.max_side;
@@ -1134,7 +1102,6 @@ test "a picture goes as the square at its center, averaged down to the side a no
     defer wide.deinit(gpa);
     const png = try Notification.Image.encode(.{ .decoded = wide }, gpa);
     defer gpa.free(png);
-    // Each pixel is two white and two black: grey, with no red or blue.
     try expectSquareOf(png, Notification.Image.max_side, .{ 0x80, 0x80, 0x80, 0xff });
 }
 
@@ -1153,7 +1120,6 @@ test "a transparent pixel lends a picture's average no color" {
 
 test "a picture no larger than a notification shows keeps its pixels, and bytes it cannot decode are an error" {
     const gpa = testing.allocator;
-    // A file of 9 by 5: its center square of 5 is kept as it is.
     var file_pixels = try testPicture(gpa, 9, 5, struct {
         fn paint(x: u32, y: u32) [4]u8 {
             return .{ @intCast(x * 20), @intCast(y * 40), 7, 0xff };

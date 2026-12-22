@@ -1,29 +1,8 @@
-//! What a tool that reads a window sees of it, such as a screen reader, and
-//! how a window hands that over.
-//!
-//! A tool sees a tree of nodes: the window at the root, and under it what
-//! the views declared that means something to a reader. A body says what an
-//! element is with `Ui.describe`. A text is a label by itself, unless the
-//! element around it takes its name from its content, as a button takes its
-//! name from the word on it. A mounted view is a node of its own, the node of
-//! the slot that mounts it, so that a view that renders alone changes only
-//! its own part of the tree.
-//!
-//! A window speaks through its backend's provider, which `backend.zig`
-//! describes. After each frame in which something a reader sees changed,
-//! the window pushes an `Update` that holds only the nodes of the views laid
-//! out or scrolled since the last one. The provider keeps the tree, as
-//! `Tree` does, and answers the tool from it. An action the tool invokes
-//! comes back as a `Request`, and reaches the body that declared the element
-//! as a click does, so `Ui.wasClicked` answers it. While no tool listens a
-//! window does none of this: `Ui.describe` returns at once, no row is
-//! written, and nothing is built.
-//!
-//! This is AccessKit's model, a push of incremental updates that a provider
-//! applies to a tree it keeps, as `docs/research/accessibility.md` chose in
-//! its sections 3 and 4. A node is a plain value that names what is of
-//! variable size by slices, and the nodes of one update sit in one list, as
-//! `nodes` does in std/zig/Ast.zig.
+//! What a tool that reads a window, such as a screen reader, sees of it: a
+//! tree of nodes with the window at the root. After each frame in which that
+//! changed, the window pushes an `Update` with the nodes of the views laid
+//! out or scrolled since the last one, as AccessKit does. While no tool
+//! listens a window does none of this.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -262,14 +241,10 @@ pub const Request = struct {
 pub const wake_token: input.Wake.Token = @fromBackingInt(0);
 
 /// The tree a tool reads, as a provider keeps it: the nodes of every update
-/// it was handed, applied in order by the rule `Update` states. A provider
-/// answers a tool from it, and a test reads it.
-///
-/// The nodes are rows of one list, found by id through a hash map. A row
-/// whose node left keeps its memory for the next node that takes it, as a
-/// destroyed view's row does in Window.zig and a freed item does in
-/// std/heap/memory_pool.zig, so `apply` allocates only when the tree holds
-/// more nodes, or a node a longer name or more children, than before.
+/// it was handed, applied in order by the rule `Update` states. A row whose
+/// node left keeps its memory for the next node, so `apply` allocates only
+/// when the tree holds more nodes, or a node a longer name or more children,
+/// than before.
 pub const Tree = struct {
     rows: std.ArrayList(Row) = .empty,
     /// Rows whose node left. It has room for every row, so that a node can
@@ -458,9 +433,8 @@ pub const Tree = struct {
     /// Prints the tree from the window down, a node to a line, indented by
     /// two spaces for each level: its role, its name, its states with the
     /// focus among them, its box in the window's coordinates, and its
-    /// actions. A line reads as one of the research's reader,
-    /// `.audit/probes/accessibility/read-tree.py`, so that the core's tests
-    /// and a proof through a real screen reader's library read alike.
+    /// actions. A line reads as libatspi, the library Orca uses, prints a node,
+    /// so that the core's tests and a proof through that library read alike.
     pub fn format(tree: *const Tree, writer: *Writer) Writer.Error!void {
         const root = tree.root orelse return;
         try tree.writeNode(writer, root, 0);
@@ -498,21 +472,12 @@ pub const Tree = struct {
     }
 };
 
-/// What a window keeps to tell a tool what changed: what each view held
-/// when it was last sent, what the last update said of the focus, and the
-/// memory an update is built in, which the next update reuses.
-///
-/// A view is sent again when it rendered, was laid out in another space,
-/// or scrolled since it was last sent, which are the ways its nodes change.
-/// The build finds those views by comparing what each holds with what it
-/// held then, so that nothing on the frame path pays for it while no tool
-/// listens.
-///
-/// A build walks the tape of each view it sends once, in declaration order,
-/// with a stack of the nodes that are open there, and gathers the children
-/// and the texts of each node above it on the stack until the node closes.
-/// It keeps that scratch between builds, as std/zig/Ast.zig's parser keeps
-/// its scratch between the nodes it parses.
+/// What a window keeps to tell a tool what changed: what each view held when
+/// it was last sent, what the last update said of the focus, and the memory
+/// an update is built in, which the next update reuses. A view is sent again
+/// when it rendered, was laid out in another space, or scrolled since it was
+/// last sent. The build finds those views by comparing, so that nothing on
+/// the frame path pays for it while no tool listens.
 pub const Recorder = struct {
     /// The views the update under way sends, by row.
     views: std.bit_set.Dynamic = .{},
@@ -1017,7 +982,6 @@ test "a tree applies whole nodes, and a node no update lists any more leaves wit
     try testing.expectEqual(1, tree.indexInParent(testId(4)));
     try testing.expectEqual(null, tree.parentOf(window_id));
 
-    // The group stops listing the button, and the label moves to the group.
     try tree.apply(gpa, &.{ .focus = null, .nodes = &.{
         .{ .id = testId(2), .role = .group, .bounds = .{ .x = 10, .y = 10, .w = 40, .h = 30 }, .children = &.{testId(5)} },
         .{ .id = testId(4), .role = .generic, .bounds = .{ .x = 50, .y = 0, .w = 50, .h = 50 }, .origin = .{ .x = 52, .y = 2 } },
@@ -1026,7 +990,6 @@ test "a tree applies whole nodes, and a node no update lists any more leaves wit
     try testing.expectEqual(testId(2), tree.parentOf(testId(5)));
     try testing.expectEqual(4, tree.count());
 
-    // The window stops listing the group, which takes the label with it.
     try tree.apply(gpa, &.{ .focus = null, .nodes = &.{
         .{ .id = window_id, .role = .window, .bounds = .{ .w = 100, .h = 50 }, .origin = .{}, .children = &.{testId(4)} },
     } });
@@ -1180,7 +1143,6 @@ test "the node of the window takes the window's title as its name" {
     );
     try testing.expectEqual(window_id, try counter.findAccessible(.{ .role = .window, .name = "Counter" }));
 
-    // A new name is the node of the window alone, and runs no body.
     try setWindowName(&counter.window.core, "Counted");
     try counter.settle();
     try testing.expectEqual(1, counter.lastFrame().accessibility_nodes);
@@ -1202,8 +1164,6 @@ test "the window is active while it has the keyboard's focus, and no node is foc
         \\
     );
 
-    // The user turns to another window. The tool hears it from the node of
-    // the window alone, and no body runs for it.
     setWindowFocused(&counter.window.core, false);
     try counter.settle();
     try testing.expectEqual(1, counter.lastFrame().accessibility_nodes);
@@ -1214,7 +1174,6 @@ test "the window is active while it has the keyboard's focus, and no node is foc
         \\  button 'Increment' [focusable] at 0,102 87x27 actions=click,focus
         \\
     );
-    // The element keeps the focus, which shows again when the window has it.
     try testing.expect(try counter.isFocused(.{ .id = .named("increment") }));
 
     setWindowFocused(&counter.window.core, true);
@@ -1227,8 +1186,6 @@ test "the window is active while it has the keyboard's focus, and no node is foc
         \\
     );
 
-    // A tool that starts listening to a window without the focus reads it
-    // so from the first update.
     setWindowFocused(&counter.window.core, false);
     try counter.disableAccessibility();
     try counter.enableAccessibility();
@@ -1257,7 +1214,6 @@ test "with no tool listening a window writes no record and builds nothing, and a
     defer harness.deinit();
     const switcher = try harness.openWindow(Switch, .{}, .{});
     const tape = switcher.window.core.tapeOf(Core.root);
-    // The first clicks shape both texts and grow what an event pass keeps.
     for (0..2) |_| try switcher.click(.{ .id = .named("switch") });
     for (0..4) |_| {
         try switcher.click(.{ .id = .named("switch") });
@@ -1269,7 +1225,6 @@ test "with no tool listening a window writes no record and builds nothing, and a
     try testing.expectEqual(0, switcher.window.accessibility.updates);
     try testing.expectEqual(0, switcher.window.core.accessible.nodes.capacity);
 
-    // The same body writes its record once a tool listens.
     try switcher.enableAccessibility();
     try testing.expectEqual(1, tape.accessibles.items.len);
     try testing.expectEqual(.button, tape.accessibles.items[0].role);
@@ -1340,10 +1295,6 @@ test "a view that renders sends its own nodes, and a view beside it only its slo
     );
     try testing.expectError(error.AmbiguousTarget, panels.invoke(.{ .role = .button, .name = "Add" }, .click));
 
-    // The click runs the list and the first panel. The list sends the
-    // window, itself and the second panel's slot, and the first panel its
-    // slot, its label and its button. The second panel's label and button
-    // stay as they were.
     try panels.click(.{ .id = .named("add"), .in = .index('a') });
     try testing.expectEqual(2, panels.lastFrame().stats.views_rendered);
     try testing.expectEqual(6, panels.lastFrame().accessibility_nodes);
@@ -1488,8 +1439,6 @@ test "a sticky element's node stands where its inset holds it through a scroll" 
     const scrolled = try harness.openWindow(StickyLines, .{}, .{ .size = .{ .w = 100, .h = 100 } });
     try scrolled.enableAccessibility();
     try scrolled.scroll(.{ .id = .named("lines") }, .{ .y = 20 });
-    // The header lies 15 down, and the scroll would show it 5 above the
-    // top, where its inset holds it at 0.
     try scrolled.expectAccessible(
         \\window '' [active] at 0,0 100x100
         \\  label 'Line 0' [] at 0,-20 42x15
@@ -1516,7 +1465,6 @@ test "a tool that stops listening hears nothing, and one that starts again reads
     try testing.expectEqual(updates, counter.window.accessibility.updates);
     try testing.expectEqual(0, counter.window.core.tapeOf(Core.root).accessibles.items.len);
 
-    // Every view renders again for the tool that comes back.
     try counter.enableAccessibility();
     try testing.expectEqual(1, counter.lastFrame().stats.views_rendered);
     try testing.expectEqual(3, counter.lastFrame().accessibility_nodes);
@@ -1538,7 +1486,6 @@ test "a tool moves the focus to a node that takes it, and asks in vain of one th
     try testing.expectEqual(try named.findAccessible(.{ .role = .check_box, .name = "Dark" }), named.window.accessibility.tree.focus);
     try testing.expectEqual(0, named.lastFrame().stats.views_rendered);
 
-    // The button takes no focus, and the label is no element that acts.
     try named.invoke(.{ .role = .button, .name = "Save all" }, .focus);
     try named.invoke(.{ .role = .label, .name = "Before" }, .click);
     try testing.expect(try named.isFocused(.{ .id = .named("dark") }));

@@ -1,18 +1,8 @@
 //! Rectangles a body read: where the last layout put an element, in window
-//! coordinates, as gpui's `on_children_prepainted` hands a parent where
-//! its children landed.
-//!
-//! `Ui.elementRect` reads one while a body renders, and the window keeps the read
-//! by the element's key with the rectangle it answered. Once a frame has
-//! painted, `check` finds where each element stands now, and a view whose
-//! element moved, grew or went runs again, in the same frame where it can.
-//! A view whose elements stayed where it read them runs no body for them,
-//! as a view that read `Ui.inherited` runs again only when what it read
-//! changed. A read stays while each render of its view asks for it, and
-//! the check forgets one that the last render of its view did not make.
-//!
-//! The reads live in one map by key, as `element_state` keeps its values,
-//! so a steady frame that reads what it read before allocates nothing.
+//! coordinates. After each paint `check` finds where each read element stands
+//! now, and a view whose element moved, grew or went runs again, in the same
+//! frame where it can. A read lasts while each render of its view asks for
+//! it. The reads live in one map by key, so a steady frame allocates nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -24,12 +14,12 @@ const Core = @import("Window.zig");
 
 /// What the window keeps of one read.
 pub const Read = struct {
-    /// The view whose body read it, and that view's key, which tells it
-    /// from a view that took the same row since.
+    /// The view whose body read it, and that view's key, which tells it from a
+    /// later view in the same row.
     view: u32,
     view_key: Tape.Key,
-    /// Where the element stood in its view's tape when the body read it,
-    /// which `check` looks at first.
+    /// Where the element stood in its view's tape when the body read it, where
+    /// `check` looks first.
     node: u32,
     /// The view's `renders` when its body last read it.
     renders: u32,
@@ -73,11 +63,8 @@ pub fn read(core: *Core, key: Tape.Key, index: u32, node: u32, is_render: bool) 
 
 /// Finds where each element a body read stands now, and marks to run each
 /// view whose element stands elsewhere. Forgets the reads of views that are
-/// gone and those that the last render of their view did not make, here
-/// and not at the end of each body, so that a render pays nothing for
-/// them. Returns whether it marked a view.
-/// `Window.update` calls it only while `Window.AfterPaint.has_rects` says
-/// that a body reads one, which it clears once none does.
+/// gone and those that the last render of their view did not make. Returns
+/// whether it marked a view.
 pub fn check(core: *Core) bool {
     var is_marked = false;
     const reads = &core.element_rects.reads;
@@ -111,11 +98,9 @@ fn isMounted(core: *const Core, views: std.MultiArrayList(view.Record).Slice, in
     return index < views.len and views.items(.key)[index] == key and core.by_key.get(key) == index;
 }
 
-/// Where the element whose key is `key` in view `index` stands in the
-/// window, as the last frame laid it out and the scroll containers around
-/// it and around the slots of its views moved it, or null when the view's
-/// tape no longer declares it. `node` is where to look first, and where
-/// the element was found.
+/// Where the element whose key is `key` in view `index` stands in the window
+/// after layout and scrolling, or null when the view's tape no longer declares
+/// it. `node` is where to look first, and is set to where it was found.
 fn placedRect(core: *const Core, index: u32, key: Tape.Key, node: *u32) ?geometry.Rect {
     const views = core.views.slice();
     const tape = &views.items(.tape)[index];
@@ -156,7 +141,6 @@ const Row = struct {
 
     const Log = struct {
         offset: f32 = 30,
-        /// Whether the reader reads.
         reads: bool = true,
         /// How many times the reader rendered, and what it last read.
         runs: u32 = 0,
@@ -189,8 +173,7 @@ test "a body reads where an element stands, in the frame that first lays it out"
     defer harness.deinit();
     var log: Row.Log = .{};
     const driver = try harness.openWindow(Row, .{ .log = &log }, .{ .size = .{ .w = 300, .h = 100 } });
-    // The first render read nothing yet, and the second, in the same frame,
-    // read where layout put the element.
+    // The second render, in the same frame, reads where layout put the element.
     try testing.expectEqual(2, log.runs);
     try testing.expectEqual(1, driver.lastFrame().frames);
     try testing.expectEqual(geometry.Rect{ .x = 35, .y = 5, .w = 40, .h = 20 }, log.read.?);
@@ -204,19 +187,16 @@ test "a view that read a rectangle runs again only when the rectangle moves" {
     const driver = try harness.openWindow(Row, .{ .log = &log }, .{ .size = .{ .w = 300, .h = 100 } });
     const runs = log.runs;
 
-    // The root runs, and the reader's element stays where it was.
     driver.window.invalidate();
     try driver.settle();
     try testing.expectEqual(runs, log.runs);
     try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
     try testing.expectEqual(0, driver.lastFrame().allocations);
 
-    // So it does when the window grows.
     try driver.window.resize(.{ .w = 320, .h = 120 }, 1);
     try driver.settle();
     try testing.expectEqual(runs, log.runs);
 
-    // The spacer moves it, and the reader runs once, in the same frame.
     log.offset = 50;
     driver.window.invalidate();
     try driver.settle();
@@ -236,7 +216,6 @@ test "a read that a render of its view does not make again is forgotten" {
     driver.window.invalidate();
     try driver.settle();
     try testing.expectEqual(0, driver.window.core.element_rects.reads.count());
-    // Nothing reads it, so a move runs no body.
     const runs = log.runs;
     log.offset = 80;
     driver.window.invalidate();

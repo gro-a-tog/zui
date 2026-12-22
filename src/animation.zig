@@ -1,62 +1,8 @@
 //! Animations: values of an element that move from frame to frame while no
-//! body runs. Three kinds share one table, keyed by element and property:
-//!
-//!   - A transition of `transform`, which moves the element's plane, as
-//!     lane css-3d-motion wired it. The paint that finds a new transform
-//!     sets it off, and it starts, reverses and starts again as the next
-//!     kind does, by the same timing of `motion.css.Run`.
-//!   - A transition of any other property `style.Animatable` names, which
-//!     follows css-transitions-1 §3: it starts when what the element's body
-//!     or its sheet gives it, or what a look of it shows, differs from where
-//!     it was going, and a change back reverses it in the time it has run.
-//!   - An animation through `@keyframes`, which follows css-animations-1 §4
-//!     and the timing of Web Animations, from the moment its element first
-//!     declares it, with its delay, iterations, direction, fill and pause.
-//!
-//! The columns of an element's tape hold what it shows: `takeDeclared`, after
-//! the bodies of a frame and the sheet's restyle and before layout, takes
-//! what was declared into the table and writes over it what moves, so that
-//! the layout and paint after it draw the element where it shows. Each frame
-//! after, `step` samples what moves at the window's clock. No body runs.
-//! What paint alone reads, a color, a radius, a shadow or an opacity, is
-//! rewritten in the element's records, as a look rewrites them, and nothing
-//! is laid out or painted: a text color in the glyph records of the texts
-//! and icons that take their color from the element, and an opacity in the
-//! records of what is inside it too, as `looks.fadeInside` finds them. What
-//! layout reads lays out the element's view again. A transform moves a
-//! plane, which a sheet's transition or animation of the transform gives
-//! the element as a body's does. An element that paint cannot rewrite,
-//! because what it draws changed shape, is inside a plane, or holds what
-//! paint kept no note of, has its view painted again with no layout.
-//!
-//! A transition starts from the before-change value that css-transitions-1
-//! §starting defines. An element with an entry starts from where it shows.
-//! One with no entry starts from what it showed before the change: what a
-//! restyle with no body kept with `keepBefore` before it wrote the
-//! element, or what the tape that the window kept while an event pass ran
-//! the body holds. One with no before-change style, in its first style or
-//! as it leaves `display: none`, starts from what the sheet's
-//! `@starting-style` gives it (css-transitions-2
-//! §defining-before-change-style), and rests where it is with none. An
-//! element inside `display: none` moves nothing. A transition of the
-//! transform between two lists of functions that pair up moves them one by
-//! one, so that a turn turns (css-transforms-1 §interpolation-of-transforms).
-//!
-//! A body declares a transition or an animation as it declares its element,
-//! and keeps it as long as its renders declare it. A view that goes takes
-//! its animations with it, as `timer` keeps a view's timers. An animation
-//! that runs forever asks for frames only while its element shows in the
-//! scene that the last frame composed.
-//!
-//! A window whose bodies declare no transition and no animation does no work
-//! for them: each check below returns at once on an empty table.
-//!
-//! The table is a `std.array_hash_map.Auto` (std/array_hash_map.zig), whose
-//! entries are one list that `step` walks in order and that keeps its
-//! capacity when an entry goes, so a steady frame allocates nothing. The
-//! scene holds it, beside what it holds of CSS's 3D space, so that paint
-//! reads it. The functions that run each frame take the window's core, as
-//! those of `timer` do.
+//! body runs. One table, keyed by element and property, holds transitions of
+//! `transform`, transitions of any other `style.Animatable` (css-transitions-1
+//! §3) and animations through `@keyframes` (css-animations-1 §4). A window
+//! whose bodies declare none does no work for them.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -132,18 +78,14 @@ pub const Transform = struct {
     running: ?Running = null,
     /// The matrix of the element's individual transforms, which
     /// css-transforms-2 §ctm applies before its transform, as the last paint
-    /// or step found them, so that a step that moves the transform alone
-    /// draws the plane with them.
+    /// or step found them.
     pre: Mat4 = .identity,
 };
 
 /// A transform on its way, as css-transitions-1 §3 runs a transition of
-/// any property: along the way from where it started to where it goes, by
-/// the output of its timing function, which a change back to where it
-/// started reverses in the time it has run. The way is function by
-/// function between two lists whose functions pair up, as css-transforms-1
-/// §interpolation-of-transforms moves them, and between matrices
-/// otherwise.
+/// any property. It moves function by function between two lists whose
+/// functions pair up (css-transforms-1 §interpolation-of-transforms), and
+/// between matrices otherwise.
 pub const Running = struct {
     way: Way,
     run: css.Run,
@@ -181,10 +123,9 @@ pub const Shown = struct {
     /// transparent shadow also stands for while it moves.
     is_none: bool = false,
     /// Of a margin or an inset, the sides that are `auto`, top first, whose
-    /// numbers are zero. Each side is a property of its own (css-box-4
-    /// §margin-physical, css-position-3 §3.1): a side that stays `auto`
-    /// stays, one that turns to or from `auto` jumps, as a value that does
-    /// not interpolate does, and the others move.
+    /// numbers are zero. Each side moves on its own (css-box-4
+    /// §margin-physical, css-position-3 §3.1), and one that turns to or from
+    /// `auto` jumps.
     autos: u4 = 0,
     /// Of a width or a height, whether it was written as `calc-size()`,
     /// which moves between a size of content and a length whatever
@@ -209,9 +150,8 @@ pub const Shown = struct {
 
     /// Whether a value can move from `a` to `b`, which CSS asks before it
     /// starts a transition (css-transitions-1 §3). Of a margin or an inset,
-    /// whether some side can: those that turn to or from `auto` jump. Two
-    /// values that are both `none` and differ, which only two visibilities
-    /// other than `visible` are, do not.
+    /// whether some side can. Two values that are both `none` and differ, as
+    /// two hidden visibilities, do not.
     pub fn isInterpolable(a: Shown, b: Shown) bool {
         return a.class == b.class and a.class != .discrete and !(a.is_none and b.is_none and !css.eql(a.vector, b.vector));
     }
@@ -239,15 +179,13 @@ pub const Moving = struct {
     /// take-in, so that it moved nothing, and leaves it with no
     /// before-change style.
     is_hidden: bool = false,
-    /// What it showed before a value that does not interpolate, which it
-    /// shows for the first half of `running`, a progress from 0 to 1, as
-    /// `allow-discrete` of `transition-behavior` asks (css-transitions-2
-    /// §transition-behavior). Null for a transition that interpolates.
+    /// What it showed before a value that does not interpolate, which it shows
+    /// for the first half of `running`, as `transition-behavior:
+    /// allow-discrete` asks (css-transitions-2 §transition-behavior). Null for
+    /// a transition that interpolates.
     flips: ?Shown = null,
-    /// Whether it waits for layout to find the size its keyword target
-    /// lays out at, which `measure` starts it toward, from `from`, or from
-    /// where `running` shows. Until then it shows the keyword, which layout
-    /// measures.
+    /// Whether it waits for layout to find the size its keyword target lays
+    /// out at, which `measure` starts it toward. Until then it shows the keyword.
     measures: bool = false,
     from: f32 = 0,
     /// The length its keyword target laid out at, as `measure` last found
@@ -365,9 +303,7 @@ pub const Table = struct {
     /// under way to find the size of a keyword, which `measure` takes.
     measures: u32 = 0,
     /// The filter lists and clip paths that motions show, by element and
-    /// property, which the elements' decors point at while they move. Each
-    /// is made at the take-in that finds its motion, and goes at the first
-    /// take-in that finds none.
+    /// property, which the elements' decors point at while they move.
     stored: std.array_hash_map.Auto(Stored.Key, *Stored) = .empty,
     /// What the views that asked to hear of an element's motions are told,
     /// or null in a window where no view asked.
@@ -440,9 +376,8 @@ pub const Before = struct {
 };
 
 /// What a sheet's `@starting-style` rules give an element for the
-/// properties its transition moves: the values its transitions start from
-/// where it has no before-change style, as in its first style or as it
-/// leaves `display: none` (css-transitions-2 §defining-before-change-style).
+/// properties its transition moves, where it has no before-change style
+/// (css-transitions-2 §defining-before-change-style).
 pub const Starting = struct {
     /// The values, as a keyframe holds them, null where the rules give none.
     values: style.Keyframe = .{ .offset = 0 },
@@ -468,11 +403,8 @@ pub const Declared = struct {
 
 /// Notes that the element of `declared` in `tape`, of the view at row
 /// `index`, declares a transition or an animation: gives it a target whose
-/// record paint keeps, so that a step rewrites the record as a look does,
-/// and notes the view for `takeDeclared`. An element whose motion moves its
-/// transform is a plane, whose records paint keeps nowhere a look finds
-/// them, and gets no such target. `Ui` calls it after the element's own
-/// target, if it has one.
+/// record paint keeps, unless its motion moves its transform, and notes the
+/// view for `takeDeclared`. `Ui` calls it after the element's own target.
 pub fn declare(core: *Core, tape: *Tape, index: u32, declared: Tape.Transform) Allocator.Error!void {
     try note(&core.scene.animations, core.gpa, index);
     if (declared.movesTransform()) return;
@@ -493,16 +425,11 @@ pub fn note(table: *Table, gpa: Allocator, index: u32) Allocator.Error!void {
     try declared.append(gpa, index);
 }
 
-/// Takes in what the noted views declare, and the views whose bodies ran
-/// since their entries were taken: starts, reverses or retargets the
-/// transition of each property whose value changed, starts each animation
-/// an element declares anew, drops what an element no longer declares, and
-/// writes what moves into its element's columns. With `everything`, takes
-/// in every view that has an entry, after a new sheet restyled them all.
-/// `Window` calls it after the bodies of a frame and the sheet's restyle,
-/// before layout, when the table has an entry or a view was noted. Out of
-/// line, as `drop` is, so that a frame with no animation pays for the test
-/// before the call alone.
+/// Takes in what the noted views declare: starts, reverses or retargets the
+/// transition of each property whose value changed, starts each new
+/// animation, drops what no element declares any more, and writes what moves
+/// into its element's columns. With `everything`, takes in every view that
+/// has an entry. Out of line, so a frame with no animation pays only the test.
 pub noinline fn takeDeclared(core: *Core, everything: bool) Allocator.Error!void {
     const table = &core.scene.animations;
     const gpa = core.gpa;
@@ -636,10 +563,9 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
     }
     if (needs_decor) try ensureDecor(tape, gpa, node);
     if (needs_text.count() != 0) try ownText(tape, gpa, node, needs_text);
-    // Only what the element's motions move is read: an element pays for a
-    // property its motions leave alone nothing, and the color and what the
-    // element gives its text, which walk what is inside the element, are
-    // read for a motion of them alone.
+    // Only what the element's motions move is read, and the color and what
+    // the element gives its text, which walk what is inside it, only for a
+    // motion of them.
     var wanted: Property.Set = .empty;
     if (transition) |list| {
         var at: ?*const style.Transition = list;
@@ -696,8 +622,7 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         const found = try table.entries.getOrPut(gpa, .{ .element = key, .property = property });
         if (!found.found_existing or found.value_ptr.value != .property) {
             // An element with no entry starts from what it showed before the
-            // change, and one with no before-change style, as in its first
-            // style, from its starting style, or else rests where it is
+            // change, or with no before-change style from its starting style
             // (css-transitions-1 §starting, css-transitions-2
             // §defining-before-change-style).
             const start = startOf(core, row, key, node, property, starting, is_hidden);
@@ -866,13 +791,10 @@ fn isContentSize(sizing: ?style.Sizing) bool {
     return found.isIntrinsic();
 }
 
-/// Gives the 3D record of the element at `node` of `tape` the transition
-/// and the animation that a sheet gives the element, where its body gave
-/// it none, and a record when it has none, so that paint makes it a plane
-/// whose motion moves the plane, as it makes one of an element whose body
-/// declares the motion. The cascade writes the records of a restyled
-/// element without them, and the take-in after each restyle gives them
-/// again.
+/// Gives the 3D record of the element at `node` the transition and the
+/// animation that a sheet gives it, where its body gave none, so that paint
+/// makes it a plane its motion moves. The take-in after each restyle gives
+/// them again.
 fn giveMotion(tape: *Tape, gpa: Allocator, node: u32, transition: ?*const style.Transition, animated: ?*const style.Animation) Allocator.Error!void {
     if (tape.transformOf(node)) |found| {
         const record = &tape.declaredTransforms()[found];
@@ -895,12 +817,10 @@ fn giveMotion(tape: *Tape, gpa: Allocator, node: u32, transition: ?*const style.
     try list.insert(gpa, std.sort.lowerBound(Tape.Transform, list.items, node, orderTransform), record);
 }
 
-/// Notes the functions `functions` that the element with `key`, of the
-/// view whose segment is `segment`, declares its transform with, for the
-/// paint after the take-in, which starts its transition. An element that
-/// has no transition of its transform yet rests at `rest`, of the functions
-/// `rest_functions`: its first transform, as `takeIn` would rest it, or
-/// where its transition starts from.
+/// Notes the functions `functions` that the element with `key` declares its
+/// transform with, for the paint after the take-in, which starts its
+/// transition. An element with no transition of its transform yet rests at
+/// `rest`, of the functions `rest_functions`.
 fn declareFunctions(core: *Core, key: Tape.Key, segment: u32, rest: Mat4, rest_functions: ?*const style.TransformList, functions: ?*const style.TransformList) Allocator.Error!void {
     const table = &core.scene.animations;
     const found = try table.entries.getOrPut(core.gpa, .{ .element = key, .property = .transform });
@@ -919,11 +839,9 @@ fn declareFunctions(core: *Core, key: Tape.Key, segment: u32, rest: Mat4, rest_f
     } } };
 }
 
-/// Where the transition of `property` of element `key` of the view at row
-/// `row`, which has no entry, starts: from what the element showed before
-/// the change, or, when it had no before-change style, from what
-/// `starting` gives, or null when it rests where it is. An element whose
-/// `display` is `none` starts nothing.
+/// Where the transition of `property` of element `key`, which has no entry,
+/// starts: what it showed before the change, or what `starting` gives, or
+/// null when it rests where it is.
 fn startOf(core: *const Core, row: u32, key: Tape.Key, node: u32, property: Property, starting: ?*const Starting, is_hidden: bool) ?Shown {
     if (is_hidden) return null;
     if (beforeOf(core, row, key, property)) |before| switch (before) {
@@ -942,10 +860,8 @@ fn startingOf(starting: ?*const Starting, property: Property, tape: *const Tape,
 }
 
 /// What element `key` of the view at row `row` showed of `property` before
-/// the change the take-in under way follows: what a restyle with no body
-/// kept with `keepBefore`, what the tape the window kept while an event
-/// pass ran the view's body held, or none for an element of a view's first
-/// render. Null when nothing kept it.
+/// the change: what `keepBefore` kept, or what the tape the window kept
+/// while an event pass ran the view's body held. Null when nothing kept it.
 fn beforeOf(core: *const Core, row: u32, key: Tape.Key, property: Property) ?Before.Showed {
     for (core.scene.animations.before.items) |before| {
         if (before.element == key and before.property == property) return before.value;
@@ -955,13 +871,10 @@ fn beforeOf(core: *const Core, row: u32, key: Tape.Key, property: Property) ?Bef
     return null;
 }
 
-/// What element `key` of the view at row `row` showed of `property` in the
-/// tape that `Window.allowKeep` let the window keep while the view's body
-/// ran in this frame, as it does for a body an event pass ran: none when
-/// the element was not there or its `display` was `none`. Null when the
-/// window kept no tape of the view. The kept tape leaves its texts to the
-/// view's tape, which holds them as those of the render before, so a text
-/// color is read there.
+/// What element `key` showed of `property` in the tape that
+/// `Window.allowKeep` let the window keep while the view's body ran: none
+/// when the element was not there or not displayed, and null with no kept
+/// tape. A text color is read from the view's tape, which holds the texts.
 fn spareBefore(core: *const Core, row: u32, key: Tape.Key, property: Property) ?Before.Showed {
     if (core.kept.items.len == 0) return null;
     const renders = core.views.items(.renders)[row];
@@ -1010,13 +923,9 @@ fn isHiddenAmong(hidden: []const u32, tape: *const Tape, node: u32) bool {
 }
 
 /// Keeps what element `node` of the view at row `row` shows of each
-/// property that `list` moves and that has no entry, before a
-/// restyle with no body writes the element's new style, so that the
-/// take-in after it starts each transition from there (css-transitions-1
-/// §starting). The sheet's restyle calls it for each element it gives a
-/// transition, before it writes the element. Out of line, as `drop` is, so
-/// that the restyle of an element with no transition pays for the test
-/// before the call alone.
+/// property that `list` moves and that has no entry, before a restyle with
+/// no body writes its new style (css-transitions-1 §starting). Out of line,
+/// so that the restyle of an element with no transition pays only the test.
 pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.Transition) Allocator.Error!void {
     const table = &core.scene.animations;
     const tape = &core.views.items(.tape)[row];
@@ -1063,11 +972,8 @@ const Allows = struct {
 
 /// Sends `moving` on toward `after` as `restart` does, and past it as
 /// `allows` lets it: a size between a length and a keyword moves as a
-/// length, to the size the keyword lays out at, which `measure` finds after
-/// layout, or from it, which is `past` where the element was laid out at
-/// it before the change (css-values-5 §interpolate-size); and two values
-/// that do not interpolate flip halfway through the transition's time
-/// (css-transitions-2 §transition-behavior).
+/// length (css-values-5 §interpolate-size), and two values that do not
+/// interpolate flip halfway (css-transitions-2 §transition-behavior).
 fn sendOn(table: *Table, moving: *Moving, after: Shown, now: Io.Timestamp, allows: Allows, past: ?f32) void {
     if (allows.keywords and isKeywordPair(moving.target, after)) keyword: {
         const shown = moving.at(now);
@@ -1260,11 +1166,8 @@ fn applyKeyframes(table: *const Table, tape: *Tape, key: Tape.Key, keyframed: *K
 }
 
 /// What the animations of the element with `key` show of `property` at
-/// `now`, each in the order of its list over what those before it show,
-/// the first over `base`, the element's own value, as the effect stack of
-/// web-animations-1 §the-effect-stack composes them. An animation that
-/// applies nothing at `now`, in its delay or after its end with no fill,
-/// leaves what is under it.
+/// `now`, each over those before it and the first over `base`, as the
+/// effect stack of web-animations-1 §the-effect-stack composes them.
 fn stacked(table: *const Table, tape: *const Tape, key: Tape.Key, property: Property, base: Shown, now: Io.Timestamp) Shown {
     var under = base;
     var index: u8 = 1;
@@ -1282,12 +1185,10 @@ fn stacked(table: *const Table, tape: *const Tape, key: Tape.Key, property: Prop
 /// two it adds at 0 and at 1.
 const max_stops = 32;
 
-/// The value of `property` that `keyframed` gives at `at`, a progress
-/// through its iteration, over `base`, what is under it: between the two
-/// keyframes that set it on either side, along the easing of the first,
-/// with `base` at 0 and at 1 where no keyframe sets it there
-/// (css-animations-1 §3). Two values that cannot move from one to the other
-/// change half way, as CSS animates a discrete value.
+/// The value of `property` that `keyframed` gives at `at` over `base`,
+/// between the two keyframes that set it on either side, with `base` at 0
+/// and 1 where none does (css-animations-1 §3). A discrete value changes
+/// half way.
 fn keyframeValue(keyframed: *const Keyframed, tape: *const Tape, property: Property, at: f32, base: Shown) Shown {
     var stops: [max_stops]css.Stop = undefined;
     var values: [max_stops]Shown = undefined;
@@ -1320,10 +1221,8 @@ fn keyframeValue(keyframed: *const Keyframed, tape: *const Tape, property: Prope
 }
 
 /// The sides of a margin or an inset `fraction` of the way from `from` to
-/// `to`, each side on its own: one that is `auto` at one end only shows
-/// that end's value up to half way and the other's after, as an animation
-/// flips a value that does not interpolate (web-animations-1
-/// §discrete-animation-type), and the others move.
+/// `to`, each on its own: one that is `auto` at one end only flips half way
+/// (web-animations-1 §discrete-animation-type).
 fn betweenSides(from: Shown, to: Shown, fraction: f32) Shown {
     const autos = if (fraction < 0.5) from.autos else to.autos;
     const start = alignSides(from.vector, from.autos, to.vector, to.autos);
@@ -1331,18 +1230,11 @@ fn betweenSides(from: Shown, to: Shown, fraction: f32) Shown {
     return .{ .vector = css.lerp(start, end, fraction), .class = from.class, .autos = autos };
 }
 
-/// `value`, a keyframe's, over `under`, what is under it, as `composition`
-/// combines them (web-animations-1
-/// §the-effect-value-of-a-keyframe-animation-effect). For the numbers zui
-/// moves, a length, a fraction, a color's channels or an opacity, adding
-/// and accumulating are the same, and `write` clamps the sum. A `rotate`
-/// and a `scale` go after the one under them, as a list of transforms adds
-/// one (css-transforms-2 §combining-transform-lists): two turns about one
-/// axis add their angles, two about others make the turn of both, and two
-/// scales multiply, or accumulate as `a + b - 1` (css-transforms-2
-/// §accumulation-for-one-based-values). A shadow accumulates number by
-/// number. CSS adds a shadow to the list, and zui keeps one shadow of a
-/// box, so an added shadow replaces.
+/// `value`, a keyframe's, over `under`, as `composition` combines them
+/// (web-animations-1 §the-effect-value-of-a-keyframe-animation-effect). A
+/// `rotate` or a `scale` goes after the one under it (css-transforms-2
+/// §combining-transform-lists), and an added shadow replaces, as zui keeps
+/// one shadow of a box.
 fn compose(property: Property, under: Shown, value: Shown, composition: style.Animation.Composition) Shown {
     if (composition == .replace) return value;
     switch (property) {
@@ -1370,10 +1262,8 @@ fn compose(property: Property, under: Shown, value: Shown, composition: style.An
 }
 
 /// The turn of `first` and then `second`, each an axis and an angle in
-/// degrees as `rotateShown` holds them, as the matrix of `rotate(first)
-/// rotate(second)` turns: about one axis, the sum of the angles, which
-/// keeps whole turns, and about two, the turn of the product of their
-/// quaternions.
+/// degrees: about one axis the sum of the angles, which keeps whole turns,
+/// and about two the turn of the product of their quaternions.
 fn composeTurns(first: Vector, second: Vector) Shown {
     const a: space.Vec3 = .{ .x = first[0], .y = first[1], .z = first[2] };
     const b: space.Vec3 = .{ .x = second[0], .y = second[1], .z = second[2] };
@@ -1427,11 +1317,9 @@ fn inBox(transforms: style.Transforms, size: geometry.Size) style.Transforms {
 }
 
 /// The transform that `keyframed` gives at `at` to an element whose border
-/// box is of `size`, over `under`, the element's own transform or what the
-/// animations before it in its list show. Two lists of functions move
-/// function by function, and a list and a matrix move as css-transforms-2
-/// interpolates two matrices. A percentage of a translation is of the box
-/// as it is, so two of them move as the lengths they come to.
+/// box is of `size`, over `under`. Two lists of functions move function by
+/// function, and a list and a matrix as css-transforms-2 interpolates
+/// matrices.
 fn keyframeTransform(keyframed: *const Keyframed, at: f32, size: geometry.Size, under: Mat4) Mat4 {
     var stops: [max_stops]css.Stop = undefined;
     var values: [max_stops]Turn = undefined;
@@ -1497,11 +1385,9 @@ fn animatedTransform(table: *const Table, key: Tape.Key, size: geometry.Size) ?M
     return shown;
 }
 
-/// The transform that the element whose 3D record of `tape` is `declared`
-/// shows: where its animation has it at the table's clock, where its
-/// transition has it, where it rests when its body has just declared
-/// another, and what its body declared otherwise. Paint draws its plane
-/// there.
+/// The transform the element whose 3D record is `declared` shows: where its
+/// animation or transition has it at the table's clock, where it rests, or
+/// what its body declared. Paint draws its plane there.
 pub fn shownOf(table: *const Table, tape: *const Tape, declared: Tape.Transform) Mat4 {
     const transform = transformShown(table, tape, declared);
     if (!declared.individual.isSet()) return transform;
@@ -1517,12 +1403,9 @@ fn individualMatrix(tape: *const Tape, declared: Tape.Transform) Mat4 {
     return matrix.times(offsetMatrix(tape, declared, offset));
 }
 
-/// The transform that puts the element whose 3D record of `tape` is
-/// `declared` on its motion path `offset`, about its transform origin as
-/// paint turns its plane: its anchor moved to the point of the path at its
-/// distance, and turned as `offset-rotate` says (css-motion-1
-/// §calculating-the-offset-transform). The path is in the coordinates of
-/// the border box of the element's parent.
+/// The transform that puts the element whose 3D record is `declared` on its
+/// motion path `offset`, turned as `offset-rotate` says (css-motion-1
+/// §calculating-the-offset-transform), in its parent's border box.
 fn offsetMatrix(tape: *const Tape, declared: Tape.Transform, offset: *const style.Offset) Mat4 {
     const nodes = tape.nodes.slice();
     const rect = nodes.items(.rect)[declared.node];
@@ -1635,11 +1518,9 @@ fn rayLength(size: style.Offset.RaySize, block: geometry.Rect, from: geometry.Po
     };
 }
 
-/// The box that the transform origin and the shares of the translation of
-/// the element whose 3D record of `tape` is `declared` are of, in the
-/// view's coordinates: its content box for a `transform-box` of the
-/// content, and its border box otherwise (css-transforms-1
-/// §transform-box). Paint turns the plane about its origin there.
+/// The box that the transform origin and the translation shares of the
+/// element whose 3D record is `declared` are of, in the view's coordinates
+/// (css-transforms-1 §transform-box).
 pub fn referenceBox(tape: *const Tape, declared: Tape.Transform) geometry.Rect {
     const nodes = tape.nodes.slice();
     const rect = nodes.items(.rect)[declared.node];
@@ -1669,15 +1550,10 @@ fn transformShown(table: *const Table, tape: *const Tape, declared: Tape.Transfo
     return transform.target;
 }
 
-/// Takes in what the paint of the tape of the view whose segment is `index`
-/// found it declaring, after the paint numbered its planes: keeps each
-/// transition of `transform` it declares, starts or retargets the one of
-/// each element whose transform changed, from the transform the paint drew
-/// it at, gives each animation of a transform its plane, and drops the
-/// view's transitions of `transform` that the tape no longer declares. A
-/// paint with no render before it finds what the paint before found, and
-/// changes nothing. `scene.paint` calls it for a tape that declares a 3D
-/// record, before it sorts the view's contexts.
+/// Takes in what the paint of the view whose segment is `index` found it
+/// declaring: keeps, starts or retargets each transition of `transform`,
+/// gives each animation of a transform its plane, and drops the transitions
+/// the tape no longer declares. `scene.paint` calls it.
 pub fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, index: u32) Allocator.Error!void {
     const table = &drawn.animations;
     const stamp = drawn.segments.items[index].generation;
@@ -1785,14 +1661,10 @@ fn partsOf(list: *const style.TransformList, size: geometry.Size) motion.functio
     return .{ .translate = resolved.translate, .rotate = resolved.rotate, .scale = resolved.scale };
 }
 
-/// Sends `transform` toward `target`, which its body or its sheet declared
-/// at the table's clock, as the functions `functions` when a sheet gave a
-/// list of `target`, as css-transitions-1 §3 starts a transition of any
-/// property: from where it rests, or, while one runs, from where it shows,
-/// reversed in the time it has run when it goes back to where it started,
-/// and with its whole time and no speed carried over when it goes anywhere
-/// else. A transform that cannot be decomposed, a change to where it shows,
-/// or a transition with no time, jumps, as CSS starts no transition then.
+/// Sends `transform` toward `target`, as css-transitions-1 §3 starts a
+/// transition: from where it rests, or from where it shows, reversed when
+/// it goes back to where it started. A transform that cannot be decomposed,
+/// or a transition with no time, jumps.
 fn change(table: *Table, transform: *Transform, target: Mat4, functions: ?*const style.TransformList, declared: style.Transition, size: geometry.Size) void {
     const now = table.now;
     const next = if (transform.running) |*running|
@@ -1804,11 +1676,9 @@ fn change(table: *Table, transform: *Transform, target: Mat4, functions: ?*const
     transform.running = if (next) |moving| (if (moving.isDone(now)) null else moving) else null;
 }
 
-/// The transition that a change of `transform`, at rest, to `target` with
-/// `functions` starts at `now`, from where it rests: function by function
-/// between two lists whose functions pair up, and by their matrices
-/// otherwise (css-transforms-1 §interpolation-of-transforms). Null when it
-/// jumps.
+/// The transition that a change of `transform`, at rest, to `target`
+/// starts at `now`: function by function between paired lists, and by
+/// matrices otherwise. Null when it jumps.
 fn startAtRest(transform: *const Transform, target: Mat4, functions: ?*const style.TransformList, declared: style.Transition, size: geometry.Size, now: Io.Timestamp) ?Running {
     const was = restingList(transform.target, transform.functions);
     const next_list = restingList(target, functions);
@@ -1824,13 +1694,10 @@ fn startAtRest(transform: *const Transform, target: Mat4, functions: ?*const sty
     };
 }
 
-/// The transition that a change of `transform` to `target` with
-/// `functions` at `now` makes of `running`, which runs, as css-transitions-1
-/// §3 says: from where it shows, reversed as `css.Run.reversed` times it
-/// when `target` is its reversing-adjusted start value, and anew with its
-/// whole time otherwise. It moves function by function while it moves
-/// functions and `target`'s pair up with them, and by matrices otherwise.
-/// Null when it jumps.
+/// The transition that a change of `transform` to `target` at `now` makes
+/// of `running`: reversed as `css.Run.reversed` times it when `target` is
+/// its reversing-adjusted start value, and anew otherwise
+/// (css-transitions-1 §3). Null when it jumps.
 fn changeRunning(running: *const Running, transform: *const Transform, target: Mat4, functions: ?*const style.TransformList, declared: style.Transition, size: geometry.Size, now: Io.Timestamp) ?Running {
     const shown = running.at(now);
     if (std.meta.eql(shown, target)) return null;
@@ -1911,12 +1778,9 @@ fn recount(core: *Core) void {
     count(table);
 }
 
-/// Whether element `node` of the view at row `view`, whose segment is
-/// `index`, shows in the scene the last frame composed: the run of the
-/// segment that holds its record was drawn, and the element's rectangle
-/// meets the clip it was drawn with. An element whose record paint did not
-/// keep, as one inside a plane, shows while its view's segment or its plane
-/// segment was drawn.
+/// Whether element `node` of the view at row `view` shows in the scene the
+/// last frame composed: the run that holds its record was drawn, and its
+/// rectangle meets the clip it was drawn with.
 fn isShown(core: *const Core, index: u32, view: u32, node: u32) bool {
     const drawn = &core.scene;
     const tape = &core.views.items(.tape)[view];
@@ -1943,15 +1807,10 @@ fn isShown(core: *const Core, index: u32, view: u32, node: u32) bool {
 }
 
 /// Moves each transition and animation under way to where it is at the
-/// window's clock: a transform moves its element's plane, a property that
-/// paint alone reads is rewritten in its element's records, and one that
-/// layout reads lays out its element's view. Each view whose planes moved
-/// is sorted once, and the scene is marked to compose again. A transition
-/// that is done comes to rest at its target and stops. `Window` calls it
-/// when the platform takes a frame, before the frame, as it runs the frame
-/// timers. While anything moves, each call marks the scene, so the window
-/// draws a frame and asks for the next one, even in a delay or between two
-/// steps of an easing, when nothing moves.
+/// window's clock: a transform moves its plane, what paint alone reads is
+/// rewritten in the element's records, and what layout reads lays out its
+/// view. While anything moves, each call marks the scene, so the window
+/// draws a frame and asks for the next.
 pub fn step(core: *Core) Allocator.Error!void {
     const table = &core.scene.animations;
     if (table.running == 0 and table.hidden == 0) return;
@@ -2075,13 +1934,9 @@ fn movePlane(core: *Core, element: Moved) ?u32 {
 }
 
 /// Rewrites the records of `element` to what its columns hold, with the
-/// looks that apply over what does not move, as `looks.apply` rewrites
-/// them, the glyph records of the texts and icons that take their color
-/// from it, and, when its opacity moved, the records of what is inside it,
-/// as `looks.fadeInside` fades them. Returns whether it could: an element
-/// whose records paint did not keep, whose shadow came or went, or inside
-/// which `looks.fadeInside` finds no note of a record, is painted again
-/// instead.
+/// looks over what does not move, as `looks.apply` does, and the records
+/// that take its color or its opacity. Returns false when it cannot, and
+/// the element is painted again instead.
 fn rewrite(core: *Core, element: Moved) bool {
     if (element.reshaped) return false;
     if (element.recolor) _ = recolorTexts(core, element.view, element.node);
@@ -2176,11 +2031,10 @@ fn recolorTexts(core: *Core, view: u32, node: u32) bool {
     return changed;
 }
 
-/// Gives the lines in `currentcolor` that element `node` of `tape` and the
-/// elements inside it drew across a text that takes its color from `node`
-/// or from around it the color that text's run holds, which shows the
-/// element's color where a transition has it, among `records`, and returns
-/// whether a record changed. Out of line, as few tapes decorate a text.
+/// Gives the lines in `currentcolor` that element `node` and those inside
+/// it drew across a text that takes its color from around it that text's
+/// color, and returns whether a record changed. Out of line, as few tapes
+/// decorate a text.
 noinline fn recolorLines(tape: *const Tape, records: []scene.Record, node: u32) bool {
     const nodes = tape.nodes.slice();
     const end = nodes.items(.end)[node];
@@ -2211,11 +2065,8 @@ pub fn movesLook(table: *const Table, key: Tape.Key) bool {
 }
 
 /// Takes in what the pointer and the keyboard now do to the element `at`
-/// names, which declares a transition or an animation: each property that
-/// a look of it sets and that a transition moves goes on toward what the
-/// element shows in `state`, and the records show where it is now. Returns
-/// whether a record changed. `looks.apply` calls it in place of rewriting
-/// the records itself.
+/// names: each property that a look sets and a transition moves goes on
+/// toward what it shows in `state`. Returns whether a record changed.
 pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
     const table = &core.scene.animations;
     const tape = &core.views.items(.tape)[at.view];
@@ -2311,11 +2162,8 @@ pub fn isRunning(table: *const Table) bool {
 }
 
 /// What a transition or an animation of an element did, which a view that
-/// asked with `Ui.motionEvent` hears in an event pass: the
-/// `transitionstart`, `transitionend` and `transitioncancel` of
-/// css-transitions-1 §6, and the `animationstart`, `animationend` and
-/// `animationcancel` of css-animations-1 §4. A tagged union says which
-/// motion it was, as `Term` in std/process/Child.zig says how a child ended.
+/// asked with `Ui.motionEvent` hears: the events of css-transitions-1 §6
+/// and css-animations-1 §4.
 pub const Event = struct {
     /// The element whose motion it is.
     element: Tape.Key,
@@ -2346,9 +2194,7 @@ pub const Event = struct {
 };
 
 /// What a window keeps for the views that asked to hear of an element's
-/// motions: who asked, what each of those motions did at the last frame,
-/// and the events on their way. Only a window where a view asked has one,
-/// so that no other pays for it.
+/// motions. Only a window where a view asked has one.
 pub const Hearing = struct {
     /// Who asked, by the key of the element asked about, as
     /// `element_rect.Store` keeps its reads.
@@ -2505,12 +2351,9 @@ fn within(nanoseconds: i96, whole: Io.Duration) Io.Duration {
     return .fromNanoseconds(std.math.clamp(nanoseconds, 0, @max(whole.nanoseconds, 0)));
 }
 
-/// Notes that the body of the view at row `index`, which renders, asks to
-/// hear of the motions of the element whose key is `element`. The note
-/// stays while each render of the view asks again, and `tell` forgets one
-/// that the last render of its view did not make, as `element_rect.check`
-/// forgets a read. A motion under way when a body first asks is told from
-/// where it is: its end or its cancel, and its start when that is to come.
+/// Notes that the body of the view at row `index` asks to hear of the
+/// motions of the element `element`. The note stays while each render asks
+/// again, and a motion under way when a body first asks is told from where it is.
 pub fn listen(core: *Core, element: Tape.Key, index: u32) Allocator.Error!void {
     const table = &core.scene.animations;
     const gpa = core.gpa;
@@ -2536,9 +2379,7 @@ pub const timer_id: Tape.Id = .named("motion events");
 
 /// After the paint of each frame of a window where a view asked to hear of
 /// motions: asks for the frame timer that runs `tell` while a motion is
-/// under way, and once more after the last one ended, which tells of its
-/// end. `takeDeclared` asks for it when the elements declare other motions.
-/// A window whose listeners are all gone stops asking.
+/// under way, and once more after the last one ended.
 pub fn keepTelling(core: *Core) Allocator.Error!void {
     const table = &core.scene.animations;
     const hearing = table.hearing orelse return;
@@ -2552,12 +2393,9 @@ pub fn keepTelling(core: *Core) Allocator.Error!void {
 }
 
 /// Tells the views that asked what the motions of their elements did since
-/// the last frame: runs the view of each start, end and cancel once, in an
-/// event pass where `Ui.motionEvent` returns it, and marks it to render. A
-/// motion that an element stopped declaring was cancelled, unless its time
-/// was up. A motion that came and went between two frames is never told.
-/// It runs as a frame timer of the window's own, which `keepTelling` and
-/// `takeDeclared` ask for. Out of line, as `drop` is.
+/// the last frame, each start, end and cancel once, in an event pass where
+/// `Ui.motionEvent` returns it. A motion that came and went between two
+/// frames is never told. Out of line, as `drop` is.
 pub noinline fn tell(core: *Core) Allocator.Error!void {
     const table = &core.scene.animations;
     const hearing = table.hearing orelse return;
@@ -2689,10 +2527,8 @@ pub const PseudoValues = struct {
 };
 
 /// What the animations from `list` on give a pseudo-element `elapsed`
-/// after its transition started, over `base`, what it has with none. A
-/// percentage in a translation is of `size`, the pseudo-element's box. A
-/// later animation of the list goes over an earlier one, as
-/// css-animations-1 §animation-name orders them.
+/// after its transition started, over `base`, a later one over an earlier
+/// (css-animations-1 §animation-name). A percentage is of `size`.
 pub fn samplePseudo(list: ?*const style.Animation, elapsed: Io.Duration, base: PseudoValues, size: geometry.Size) PseudoValues {
     var values = base;
     var at: ?*const style.Animation = list;
@@ -2849,10 +2685,8 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
 }
 
 /// A visibility as css-transitions-1 §animatable-css moves one: `visible`
-/// is 1, so that a motion between it and another shows `visible` while its
-/// progress is between 0 and 1 and the nearer end past them, and `hidden`
-/// and `collapse` are 0, told apart by a second number. Two of those do not
-/// interpolate, which `is_none` says of both.
+/// is 1, and `hidden` and `collapse` are 0, told apart by a second number,
+/// so that a motion between them shows `visible`.
 fn visibilityShown(shown: visibility.Visibility) Shown {
     return switch (shown) {
         .visible => numbers(2, .{ 1, 0 }),
@@ -2883,10 +2717,8 @@ fn distanceShown(distance: style.Distance) Shown {
 }
 
 /// An `offset-rotate` as css-motion-1 §offset-rotate moves one: its angle,
-/// with `reverse` the angle of `auto` turned half way round. An angle that
-/// follows the path and a fixed one take classes of their own, as a size
-/// of pixels and one of a percentage do, so that a motion between them
-/// jumps.
+/// with `reverse` as `auto` turned half way round. A fixed angle and one
+/// that follows the path take classes of their own, so a motion jumps.
 fn rotationShown(rotation: style.Offset.Rotation) Shown {
     return switch (rotation.follows) {
         .fixed => numbers(1, .{rotation.angle}),
@@ -3073,12 +2905,9 @@ fn scaleShown(scale: ?style.Scale) Shown {
 const text_list = [_]Property{ .text_decoration_color, .text_shadow };
 const text_properties: Property.Set = .initMany(&text_list);
 
-/// Gives element `node` of `tape` what a motion of `moved`, some of
-/// `text_properties`, writes into: a decoration of its own, which no other
-/// element shares, and an entry among the text shadows, which holds what it
-/// takes from around it until the motion writes. A restyle gives the
-/// element what the cascade gives it again, after which the take-in calls
-/// this again.
+/// Gives element `node` of `tape` what a motion of `moved` writes into: a
+/// decoration of its own and an entry among the text shadows. A restyle
+/// replaces them, and the take-in calls this again.
 fn ownText(tape: *Tape, gpa: Allocator, node: u32, moved: Property.Set) Allocator.Error!void {
     if (moved.contains(.text_decoration_color)) own: {
         const index = tape.decorOf(node) orelse break :own;
@@ -3107,11 +2936,10 @@ fn decorationColorShown(tape: *const Tape, node: u32) Shown {
     return colorShown(entry.declared.color orelse entry.color);
 }
 
-/// The shadow that element `node` of `tape` gives the texts inside it, as
-/// CSS interpolates one, where `none` is a transparent shadow with no
-/// offset or blur (css-text-decor-3 §4), or a value that does not move for
-/// a list of more than one. A shadow in `currentcolor` moves from the
-/// color of the element's text.
+/// The shadow that element `node` of `tape` gives the texts inside it as
+/// CSS interpolates one (css-text-decor-3 §4), or a value that does not
+/// move for a list of more than one. One in `currentcolor` moves from the
+/// text's color.
 fn textShadowShown(tape: *const Tape, node: u32) Shown {
     const declared = tape.text_shadows orelse return .{ .is_none = true };
     const list = declared.around(tape, node).list();
@@ -3130,10 +2958,8 @@ fn textShadowVector(shadow: style.TextShadow, current: Color) Shown {
 }
 
 /// The color that the texts and icons inside element `node` of `tape` take
-/// from it or from around it, as the first of them holds it, or a value
-/// that does not move for an element with none of them: their colors are
-/// what a transition of `color` moves (css-color-4 §3.2, `color`, which they
-/// inherit).
+/// from it or around it, which a transition of `color` moves (css-color-4
+/// §3.2), or a value that does not move for an element with none of them.
 fn textColorShown(tape: *const Tape, node: u32) Shown {
     return textColorAmong(tape, node, tape.texts.items);
 }
@@ -3413,12 +3239,9 @@ fn allowsBetween(allows: Allows, before: Shown, after: Shown) Allows {
     return both;
 }
 
-/// The size `shown` gives element `node` of `tape`. A keyframe, a starting
-/// style or a before-change value may show a size of content, which a
-/// discrete value takes halfway, and layout sizes one only by flexbox's
-/// code, which an element with a rare layout record takes. The take-in
-/// gives such an element a record. One with none still shows `auto`, as
-/// the rows and columns of layout.zig need.
+/// The size `shown` gives element `node` of `tape`. A size of content needs
+/// a rare layout record, which the take-in gives the element, and one with
+/// none shows `auto`.
 fn shownSizing(tape: *const Tape, node: u32, shown: Shown) style.Sizing {
     const sizing = sizingOf(shown);
     if (!sizing.isIntrinsic()) return sizing;
@@ -3482,11 +3305,9 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
 }
 
 /// A length as CSS interpolates a `<length-percentage>`: its pixels and its
-/// fraction of the parent, each on its own, as the sum `calc()` would hold
-/// them (css-values-4 §combine-math), with `offset` the pixels a
-/// percentage adds, as `style.Lengths` holds them. `auto`, `none` and a
-/// size of content do not move. Those take minus infinity for their pixels
-/// and a second number of their own.
+/// fraction of the parent, each on its own (css-values-4 §combine-math),
+/// with `offset` the pixels a percentage adds. `auto`, `none` and a size of
+/// content do not move.
 fn lengthShown(length: style.Length, offset: f32) Shown {
     return switch (length) {
         .auto => .{ .vector = numbers(2, .{ -std.math.inf(f32), 0 }).vector, .class = .discrete },
@@ -3637,8 +3458,6 @@ test "the frames of a transition move its plane as CSS interpolates it, and run 
     flipped = true;
     driver.window.invalidate();
     try harness.advance(.zero);
-    // The frame that starts it runs the body, and paints the card where it
-    // was.
     try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
     try testing.expect(driver.window.hasFrameTimers());
     const segment = core.views.items(.segment)[0];
@@ -3654,14 +3473,12 @@ test "the frames of a transition move its plane as CSS interpolates it, and run 
         try testing.expectEqual(0, frame.stats.views_rendered);
         try testing.expectEqual(0, frame.stats.layouts);
         try testing.expectEqual(0, frame.stats.segments_painted);
-        // No record changed, so a renderer has nothing to upload.
         try testing.expectEqual(generation, core.scene.segments.items[segment].generation);
         try testing.expectEqual(held, core.scene.segments.items[spatial.segment].generation);
         try expectNear(cssFlip(@as(f32, @floatFromInt(tenth)) / 10), spatial.planes.items[0].transform);
         try testing.expect(driver.window.hasFrameTimers());
     }
     try harness.advance(.fromMilliseconds(100));
-    // Done, at its target as the body declared it, and asking for nothing.
     try testing.expectEqual(Mat4.rotationY(pi), spatial.planes.items[0].transform);
     try testing.expect(!driver.window.hasFrameTimers());
     try harness.advance(.fromMilliseconds(100));
@@ -3709,10 +3526,8 @@ test "a new transform mid-way turns the card back from where it is" {
     flipped = false;
     driver.window.invalidate();
     try harness.advance(.zero);
-    // The body ran and the card stays where it was.
     try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
     try expectNear(shown, spatial.planes.items[0].transform);
-    // A few milliseconds on, it has moved a little and jumped nowhere.
     const angle = struct {
         fn of(m: Mat4) f32 {
             return std.math.atan2(@abs(m.r0.z), m.r0.x);
@@ -3721,7 +3536,6 @@ test "a new transform mid-way turns the card back from where it is" {
     try harness.advance(.fromMilliseconds(5));
     try testing.expectApproxEqAbs(angle(shown), angle(spatial.planes.items[0].transform), 0.05);
     try testing.expect(driver.window.hasFrameTimers());
-    // And it comes to rest facing the viewer.
     try harness.advance(.fromMilliseconds(1000));
     try testing.expectEqual(Mat4.identity, spatial.planes.items[0].transform);
     try testing.expect(!driver.window.hasFrameTimers());
@@ -3814,11 +3628,9 @@ test "the frames of a color transition rewrite the element's record as CSS inter
     on = true;
     driver.window.invalidate();
     try harness.advance(.zero);
-    // The frame that starts it runs the body, and paints the swatch red.
     try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
     try testing.expectEqual(Color.rgb(0xff0000), (try drawnSwatch(driver)).record.color);
     try testing.expect(driver.window.hasFrameTimers());
-    // The width has no transition, and is 200 at once.
     try testing.expectEqual(@as(f32, 200), (try drawnSwatch(driver)).rect.w);
 
     // css-color-4 §12 mixes the legacy colors in gamma-encoded sRGB: a
@@ -3851,7 +3663,6 @@ test "the frames of a width transition lay the view out again and run no body" {
     driver.window.invalidate();
     try harness.advance(.zero);
     try testing.expectEqual(@as(f32, 100), (try drawnSwatch(driver)).rect.w);
-    // The background has no transition, and is blue at once.
     try testing.expectEqual(Color.rgb(0x0000ff), (try drawnSwatch(driver)).record.color);
     for ([_]f32{ 125, 150, 175 }) |width| {
         try harness.advance(.fromMilliseconds(250));
@@ -3891,8 +3702,6 @@ test "a transition sent back mid-way reverses from where it shows in the time it
     try testing.expectEqual(@as(f32, 110), (try drawnSwatch(driver)).rect.w);
     try harness.advance(.fromMilliseconds(100));
     try testing.expectEqual(@as(f32, 100), (try drawnSwatch(driver)).rect.w);
-    // The shortened duration is 0.4 of a second as an `f32` holds it, a few
-    // nanoseconds past 400 milliseconds.
     try harness.advance(.fromMilliseconds(1));
     try testing.expect(!driver.window.hasFrameTimers());
 }
@@ -3912,7 +3721,6 @@ test "a hover look over a transition of the background moves to it and back" {
     try testing.expectEqual(Color.rgb(0xff8080), (try drawnSwatch(driver)).record.color);
     try driver.leave();
     try harness.advance(.fromMilliseconds(250));
-    // Back from half way, reversed, in the half second it ran.
     try testing.expectEqual(Color.rgb(0xff4040), (try drawnSwatch(driver)).record.color);
     try harness.advance(.fromMilliseconds(250));
     try testing.expectEqual(Color.rgb(0xff0000), (try drawnSwatch(driver)).record.color);
@@ -3941,8 +3749,6 @@ test "an alternate animation that fills both ends shows its first keyframe in it
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
     const driver = try harness.openWindow(Swatch, .{ .on = &on, .renders = &renders, .transition = null, .animation = &alternate_both }, .{ .size = .{ .w = 320, .h = 240 } });
-    // Its body declares green... red, and the animation's first keyframe is
-    // red too. In the delay, it shows its first keyframe.
     try testing.expectEqual(Color.rgb(0xff0000), (try drawnSwatch(driver)).record.color);
     try testing.expect(driver.window.hasFrameTimers());
     const expected = [_]struct { i64, Color }{
@@ -4001,7 +3807,6 @@ test "a paused animation holds where it is and runs on from there" {
     try testing.expect(driver.window.hasFrameTimers());
     try harness.advance(.fromMilliseconds(250));
     try testing.expectEqual(Color.rgb(0x800080), (try drawnSwatch(driver)).record.color);
-    // It runs forever, through the next iteration from red again.
     try harness.advance(.fromMilliseconds(750));
     try testing.expectEqual(Color.rgb(0xbf0040), (try drawnSwatch(driver)).record.color);
     try testing.expect(driver.window.hasFrameTimers());
@@ -4150,8 +3955,6 @@ test "a sheet's keyframes, paused part of the way in by a negative delay, show t
         \\@keyframes grow { from { width: 100px; background-color: #ff0000; } 50% { background-color: #0000ff; } to { width: 300px; } }
         \\.swatch { height: 50px; width: 10px; background-color: #00ff00; animation: grow 4s linear -1s paused; }
     });
-    // A quarter of the way: half way from red to blue, and a quarter of the
-    // way from 100 to 300.
     try testing.expectEqual(Color.rgb(0x800080), (try sheetedSwatch(driver)).record.color);
     try testing.expectEqual(@as(f32, 150), (try sheetedSwatch(driver)).rect.w);
     try testing.expect(!driver.window.hasFrameTimers());
@@ -4189,18 +3992,12 @@ fn wrappedWidth(sheet: [:0]const u8) !f32 {
 }
 
 test "a sheet's keyframe that shows a size of content lays the element out at it, as its own declaration of that size does (css-sizing-3 §3.2)" {
-    // The least is the wider box, and the most both in a row.
     inline for (.{ .{ "min-content", 60 }, .{ "max-content", 100 } }) |size| {
-        // A quarter of the way in, the width, which is discrete here, shows
-        // its first keyframe, on a swatch that wraps its row.
         const animated = try wrappedWidth("@keyframes size { from { width: " ++ size[0] ++ "; } to { width: 300px; } }\n" ++
             ".swatch { flex-direction: row; flex-wrap: wrap; height: 50px; width: 10px; animation: size 4s linear -1s paused; }");
         try testing.expectEqual(@as(f32, size[1]), animated);
         try testing.expectEqual(animated, try wrappedWidth(".swatch { flex-direction: row; flex-wrap: wrap; height: 50px; width: " ++ size[0] ++ "; }"));
     }
-    // A swatch that nothing else gives a rare layout record takes one from
-    // the take-in, without which layout would lay it out as auto, which
-    // the page's column stretches as wide as the page.
     const page = ".page { flex-direction: column; align-items: stretch; }\n";
     try testing.expectEqual(@as(f32, 320), try wrappedWidth(page ++ ".swatch { height: 50px; }"));
     const alone = try wrappedWidth(page ++ "@keyframes size { from { width: max-content; } to { width: 300px; } }\n" ++
@@ -4222,15 +4019,11 @@ test "each side of an inset moves on its own: one that turns to or from auto jum
     try setOn(&harness, driver, &on, true);
     try harness.advance(.fromMilliseconds(500));
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
-    // The left side, from auto, stands at its length at once, and the top
-    // stands half way.
     var half = (try sheetedSwatch(driver)).rect;
     try testing.expectApproxEqAbs(@as(f32, 20), half.x, 0.01);
     try testing.expectApproxEqAbs(@as(f32, 20), half.y, 0.01);
     try setOn(&harness, driver, &on, false);
     try harness.advance(.fromMilliseconds(250));
-    // Back from half way in the half second it ran: the top at a quarter,
-    // and the right side at its length again at once.
     half = (try sheetedSwatch(driver)).rect;
     try testing.expectApproxEqAbs(@as(f32, 280), half.x, 0.01);
     try testing.expectApproxEqAbs(@as(f32, 10), half.y, 0.01);
@@ -4251,8 +4044,6 @@ test "a margin, an inset and a limit between a length and a percentage move thro
     try setOn(&harness, driver, &on, true);
     try harness.advance(.fromMilliseconds(500));
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
-    // Half way: calc(10px + 25%) of 320 across, calc(5px + 25%) of 240
-    // down, and calc(150px + 25%) of 320 wide.
     const half = (try sheetedSwatch(driver)).rect;
     try testing.expectApproxEqAbs(@as(f32, 90), half.x, 0.01);
     try testing.expectApproxEqAbs(@as(f32, 65), half.y, 0.01);
@@ -4312,7 +4103,6 @@ test "the frames of a text color transition rewrite the glyphs' records as CSS i
     on = true;
     driver.window.invalidate();
     try harness.advance(.zero);
-    // The frame that starts it runs the body, and paints the text red.
     try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
     try testing.expectEqualSlices(Color, &.{ red, red, green }, try glyphColors(driver, &buffer));
     try testing.expect(driver.window.hasFrameTimers());
@@ -4368,7 +4158,6 @@ test "a sheet's transition of the text color moves what a hover rule colors, the
     try testing.expectEqual(Color.rgb(0x808080), (try sheetedLabel(driver)).color);
     try driver.leave();
     try harness.advance(.fromMilliseconds(250));
-    // Back from half way, in the half second it ran.
     try testing.expectEqualSlices(Color, &.{ .rgb(0xbf0040), .rgb(0xbf0040) }, try glyphColors(driver, &buffer));
     try testing.expectEqual(Color.rgb(0xbfbfbf), (try sheetedLabel(driver)).color);
     try harness.advance(.fromMilliseconds(250));
@@ -4424,7 +4213,6 @@ test "a sheet's transition of the transform moves the plane it gives the element
         \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: transform 1s linear; }
         \\.swatch:open { transform: translateX(100px); }
     });
-    // At rest it has a plane already, at no transform.
     try expectNear(.identity, try swatchPlane(driver));
     on = true;
     driver.window.invalidate();
@@ -4442,7 +4230,6 @@ test "a sheet's transition of the transform moves the plane it gives the element
     try harness.advance(.fromMilliseconds(250));
     try expectNear(.translation(.{ .x = 100, .y = 0, .z = 0 }), try swatchPlane(driver));
     try testing.expect(!driver.window.hasFrameTimers());
-    // Back, from where it rests.
     on = false;
     driver.window.invalidate();
     try harness.advance(.zero);
@@ -4464,7 +4251,6 @@ test "a sheet's animation of the transform gives an element with none a plane, a
     try harness.advance(.fromMilliseconds(500));
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
     try testing.expectEqual(0, driver.lastFrame().stats.segments_painted);
-    // Half way to half of its width, and to 10 down.
     try expectNear(.translation(.{ .x = 25, .y = 5, .z = 0 }), try swatchPlane(driver));
     try harness.advance(.fromMilliseconds(250));
     try expectNear(.translation(.{ .x = 37.5, .y = 7.5, .z = 0 }), try swatchPlane(driver));
@@ -4548,7 +4334,6 @@ test "the frames of an opacity transition fade what is inside the element in its
         try testing.expectEqual(alpha, panel.glyphs);
         try testing.expectEqual(alpha, (try alphas(driver, .{ .id = .named("button") })).quad);
     }
-    // A look inside shows at the alpha the fade has come to.
     try driver.hover(.{ .id = .named("button") });
     const hovered = try recordOf(driver, .{ .id = .named("button") });
     try testing.expectEqual(Color{ .r = 255, .g = 0, .b = 0, .a = 102 }, hovered.color);
@@ -4667,8 +4452,6 @@ test "a sheet's transition between lists of the same transform functions moves t
     try harness.advance(.fromMilliseconds(250));
     try expectNear(.identity, try swatchPlane(driver));
     try testing.expect(!driver.window.hasFrameTimers());
-    // Back to no transform, which moves as a list of the same functions at
-    // no turn, a full turn the other way.
     on = false;
     driver.window.invalidate();
     try harness.advance(.zero);
@@ -4713,16 +4496,11 @@ test "a sheet's translation sent back mid-way goes back from where it shows in t
     try setOn(&harness, driver, &on, true);
     try harness.advance(.fromMilliseconds(500));
     try expectNear(.translation(.{ .x = 100, .y = 0, .z = 0 }), try swatchPlane(driver));
-    // Back from half way in the half second it ran: 50 pixels each 250
-    // milliseconds, from where it shows and from rest.
     try setOn(&harness, driver, &on, false);
     try expectNear(.translation(.{ .x = 100, .y = 0, .z = 0 }), try swatchPlane(driver));
     try harness.advance(.fromMilliseconds(250));
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
     try expectNear(.translation(.{ .x = 50, .y = 0, .z = 0 }), try swatchPlane(driver));
-    // Out again half way back: the factor is that of the reversal's output
-    // weighed by its own factor, plus what it left, three quarters of a
-    // second for the 150 pixels.
     try setOn(&harness, driver, &on, true);
     try harness.advance(.fromMilliseconds(375));
     try expectNear(.translation(.{ .x = 125, .y = 0, .z = 0 }), try swatchPlane(driver));
@@ -4745,8 +4523,6 @@ test "a sheet's turn sent back mid-way turns back through its functions in the t
     try setOn(&harness, driver, &on, true);
     try harness.advance(.fromMilliseconds(750));
     try expectNear(.rotationZ(1.5 * pi), try swatchPlane(driver));
-    // Back the way it turned, through 135 degrees half way, where matrices
-    // would turn the short way, through -45.
     try setOn(&harness, driver, &on, false);
     try harness.advance(.fromMilliseconds(375));
     try expectNear(.rotationZ(0.75 * pi), try swatchPlane(driver));
@@ -4809,9 +4585,6 @@ test "a change of the transform to a third value mid-way starts from where it sh
     driver.window.invalidate();
     try harness.advance(.zero);
     try expectNear(.translation(.{ .x = 100, .y = 0, .z = 0 }), try swatchPlane(driver));
-    // A quarter of the way from (100, 0) to (200, 100), as a transition
-    // from rest moves along its easing. Carried over, the speed of 200
-    // pixels a second to the right would have it at about (139, 11).
     try harness.advance(.fromMilliseconds(250));
     try expectNear(.translation(.{ .x = 125, .y = 25, .z = 0 }), try swatchPlane(driver));
     try harness.advance(.fromMilliseconds(749));
@@ -4853,7 +4626,6 @@ test "a body's transform that springs, sent back mid-way, moves as its width doe
     var moved: f32 = 0;
     for (0..12) |_| {
         const plane = try swatchPlane(driver);
-        // Layout puts the width on whole pixels.
         const width = (try driver.find(.{ .id = .named("swatch") })).rect.w;
         try testing.expectApproxEqAbs(width - 100, plane.r0.w, 0.5);
         moved = @max(moved, plane.r0.w);
@@ -4878,8 +4650,6 @@ test "a hover rule that gives an element a transition it had none of starts it f
     try testing.expectEqual(@as(f32, 125), (try sheetedSwatch(driver)).rect.w);
     try harness.advance(.fromMilliseconds(750));
     try testing.expectEqual(@as(f32, 200), (try sheetedSwatch(driver)).rect.w);
-    // The style without the hover has no transition, so the width jumps
-    // back.
     try driver.leave();
     try harness.advance(.zero);
     try testing.expectEqual(@as(f32, 100), (try sheetedSwatch(driver)).rect.w);
@@ -4964,8 +4734,6 @@ test "@starting-style gives an element's first style the values its transitions 
     try testing.expectEqual(Color.rgb(0xbf0040), (try sheetedSwatch(driver)).record.color);
     try harness.advance(.fromMilliseconds(750));
     try testing.expectEqual(@as(f32, 200), (try sheetedSwatch(driver)).rect.w);
-    // A later change starts from the value the element shows, not from the
-    // starting style.
     try driver.window.setSheet(
         \\.swatch { width: 300px; height: 50px; background-color: #0000ff; transition: width 1s linear; }
         \\@starting-style { .swatch { width: 100px; } }
@@ -5037,7 +4805,6 @@ test "translate, rotate and scale apply in that order before the transform, the 
     on = true;
     driver.window.invalidate();
     try harness.advance(.zero);
-    // The content box is 30 high, of which 20% is 6.
     try expectNear(Mat4.translation(.{ .x = 10, .y = 6, .z = 0 }).times(.rotationZ(90 * radians)).times(.scaling(.{ .x = 2, .y = 1, .z = 1 })).times(.translation(.{ .x = 5, .y = 0, .z = 0 })), try swatchPlane(driver));
 }
 
@@ -5066,8 +4833,6 @@ test "a sheet's transition of rotate moves the turn alone, beside a transform th
         try expectNear(Mat4.rotationZ(angle * radians).times(moved), try swatchPlane(driver));
     }
     try harness.advance(.fromMilliseconds(250));
-    // Of a turn of 90 degrees, the matrix of `rotate`, which rounds the
-    // cosine otherwise than `rotationZ` does.
     try expectNear((style.Rotate{ .angle = 90 }).matrix().times(moved), try swatchPlane(driver));
     try testing.expect(!driver.window.hasFrameTimers());
     try testing.expectEqual(2, renders);
@@ -5142,8 +4907,6 @@ test "a transition of a height to auto that allows keywords moves to the height 
     on = true;
     driver.window.invalidate();
     try harness.advance(.zero);
-    // The frame of the change measures `auto` and shows where the motion
-    // starts.
     try testing.expectEqual(@as(f32, 0), try panelHeight(driver));
     try testing.expect(driver.window.hasFrameTimers());
     for ([_]f32{ 30, 60, 90 }) |height| {
@@ -5154,7 +4917,6 @@ test "a transition of a height to auto that allows keywords moves to the height 
     try harness.advance(.fromMilliseconds(250));
     try testing.expectEqual(@as(f32, 120), try panelHeight(driver));
     try testing.expect(!driver.window.hasFrameTimers());
-    // At rest it holds `auto` again.
     const tape = &driver.window.core.views.items(.tape)[0];
     const found = try driver.find(.{ .id = .named("panel") });
     const node = std.mem.findScalar(Tape.Key, tape.nodes.items(.key), found.key).?;
@@ -5223,8 +4985,6 @@ test "a height written as calc-size() moves to and from auto where nothing allow
     try testing.expectApproxEqAbs(@as(f32, 60), try panelHeight(driver), 0.01);
     try harness.advance(.fromMilliseconds(500));
     try testing.expectEqual(@as(f32, 120), try panelHeight(driver));
-    // Back to a plain length, which the side written as calc-size() moves
-    // from.
     on = false;
     driver.window.invalidate();
     try harness.advance(.zero);
@@ -5328,7 +5088,6 @@ test "a sheet moves a margin, a filter and a clip path, laying out only for the 
     try testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 8 }, .{ .grayscale = 1 } }, (try swatchDecor(driver)).effect.filter);
     try testing.expect(!driver.window.hasFrameTimers());
 
-    // A motion of a filter alone paints the view and lays out nothing.
     var still = false;
     var harness_paint: Harness = .init(testing.allocator, testing.io, .{});
     defer harness_paint.deinit();
@@ -5383,8 +5142,6 @@ test "an animation composes onto what the animations before it in the list show,
         \\@keyframes reach { to { width: 200px; } }
         \\.swatch { width: 50px; height: 50px; animation: widen 1s linear -0.5s paused, reach 1s linear -0.5s paused; }
     };
-    // Half way, the first shows 60, the second adds its 20 to it, or moves
-    // from it to 200.
     for (sheets, [_]f32{ 80, 130 }) |sheet, width| {
         var on = false;
         var renders: u32 = 0;
@@ -5519,7 +5276,6 @@ test "a transition of visibility shows visible through the whole of its time whe
     try harness.advance(.fromMilliseconds(1000));
     try testing.expectEqual(.visible, try swatchVisibility(driver));
     try testing.expect(!driver.window.hasFrameTimers());
-    // Back to hidden, it shows visible until its time is up.
     try setOn(&harness, driver, &on, false);
     try harness.advance(.fromMilliseconds(500));
     try testing.expectEqual(.visible, try swatchVisibility(driver));
@@ -5555,8 +5311,6 @@ test "an element on a motion path stands where its distance along the path puts 
         \\.swatch { width: 40px; height: 20px; offset-path: path("M 0 100 L 200 100"); offset-distance: 0%; transition: offset-distance 1s linear; }
         \\.swatch:open { offset-distance: 100%; }
     });
-    // At the start of the path, the middle of the swatch, its anchor, is
-    // at (0, 100).
     try expectNear(Mat4.translation(.{ .x = -20, .y = 90, .z = 0 }), try swatchPlane(driver));
     on = true;
     driver.window.invalidate();
@@ -5568,8 +5322,6 @@ test "an element on a motion path stands where its distance along the path puts 
     try harness.advance(.fromMilliseconds(600));
     try expectNear(Mat4.translation(.{ .x = 180, .y = 90, .z = 0 }), try swatchPlane(driver));
 
-    // A path that climbs turns the swatch with it, about its middle, which
-    // is its transform origin.
     var still = false;
     var harness_turn: Harness = .init(testing.allocator, testing.io, .{});
     defer harness_turn.deinit();
@@ -5611,8 +5363,6 @@ test "a transition of offset-rotate turns the plane through the angles between, 
     try harness.advance(.fromMilliseconds(600));
     try expectNear(try sheetedPlane(path ++ "offset-rotate: 90deg; }"), try swatchPlane(driver));
 
-    // `reverse` is `auto 180deg`, so half way to `auto 90deg` the swatch
-    // turns with the path and 135 degrees more.
     var reversed = false;
     var harness_reverse: Harness = .init(testing.allocator, testing.io, .{});
     defer harness_reverse.deinit();
@@ -5626,8 +5376,6 @@ test "a transition of offset-rotate turns the plane through the angles between, 
     try harness_reverse.advance(.fromMilliseconds(500));
     try expectNear(try sheetedPlane(path ++ "offset-rotate: auto 135deg; }"), try swatchPlane(reversing));
 
-    // A fixed angle and one that follows the path do not interpolate, so
-    // the change takes the end at once.
     var jumped = false;
     var harness_jump: Harness = .init(testing.allocator, testing.io, .{});
     defer harness_jump.deinit();
@@ -5734,7 +5482,6 @@ test "a view that asked hears the start and the end of its element's transition 
     on = true;
     window.invalidate();
     try turnHearer(&window, &now, 0);
-    // In its delay it has not started.
     try turnHearer(&window, &now, 125);
     try testing.expectEqual(0, log.len);
     try turnHearer(&window, &now, 125);
@@ -5776,7 +5523,6 @@ test "a transition that turns back on its way is cancelled, and the one that tak
     try turnHearer(&window, &now, 0);
     try turnHearer(&window, &now, 500);
     try expectTold(&log, 0, .start, .background, "", 0);
-    // The frame at 750 shows it a half of its way, and turns it back.
     on = false;
     window.invalidate();
     try turnHearer(&window, &now, 250);
@@ -5784,8 +5530,6 @@ test "a transition that turns back on its way is cancelled, and the one that tak
     try turnHearer(&window, &now, 125);
     try testing.expectEqual(2, log.len);
     try expectTold(&log, 1, .cancel, .background, "", 500);
-    // The way back waits its delay, and takes the half of a second that
-    // the way out had run.
     try turnHearer(&window, &now, 125);
     try testing.expectEqual(3, log.len);
     try expectTold(&log, 2, .start, .background, "", 0);
@@ -5812,7 +5556,6 @@ test "a view hears an animation start, be cancelled when its element stops decla
     try turnHearer(&window, &now, 125);
     try testing.expectEqual(1, log.len);
     try expectTold(&log, 0, .start, null, "pulse", 0);
-    // The frame at 500 shows it a half of its way, and drops it.
     on = false;
     window.invalidate();
     try turnHearer(&window, &now, 375);
@@ -5846,7 +5589,6 @@ test "a frame in the middle of a transition that a view listens to allocates not
         for (0..12) |frame_index| {
             const before = failing;
             try turnHearer(&window, &now, 125);
-            // The frames from 500 to 1000 tell nothing.
             if (turn == 2 and frame_index >= 3 and frame_index < 8) {
                 try testing.expectEqual(before.allocations, failing.allocations);
                 try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);

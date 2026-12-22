@@ -1,14 +1,8 @@
-//! The compile-time seams. A backend is a struct with three declarations:
-//! `Platform` for windows and input, `Renderer` to draw a scene, and `Text`,
-//! a text stack. It may declare a fourth, `Accessibility`, which speaks to
-//! the tools that read a window, such as a screen reader. zui is generic
-//! over it, so every call into a backend is direct and zui has no runtime
-//! interface of its own.
-//!
-//! The checks test declarations with `@hasDecl` and fail with
-//! `@compileError`, as std/start.zig does for the root file. A declaration a
-//! backend may leave out falls back to a default, as std/std.zig falls back
-//! to default options when the root file declares no `std_options`.
+//! The compile-time seams. A backend is a struct that declares `Platform` for
+//! windows and input, `Renderer` to draw a scene, `Text`, a text stack, and
+//! optionally `Accessibility`. zui is generic over it, so every call is
+//! direct. An optional declaration is found with `@hasDecl`, as
+//! std/json/Stringify.zig finds `jsonStringify`, and falls back to a default.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -35,9 +29,9 @@ pub const Surface = union(enum) {
 /// The shape of the pointer, which a platform's `setCursor` takes.
 pub const Cursor = style.Cursor;
 
-/// What a platform opens a window with. A platform may leave out what its
-/// system cannot do, as a compositor without xdg-decoration leaves every
-/// window's decorations to the client.
+/// What a platform opens a window with. A platform ignores what its system
+/// cannot do, as a compositor without xdg-decoration leaves decorations to
+/// the client.
 pub const WindowOptions = struct {
     title: []const u8 = "zui",
     /// The size to ask for, in logical pixels.
@@ -57,9 +51,8 @@ pub const WindowOptions = struct {
     decorations: windowing.Decorations = .server,
     maximized: bool = false,
     fullscreen: bool = false,
-    /// The window of the platform's that this one belongs to, as a tool or
-    /// a dialog does, by its id, or null. The compositor keeps this one
-    /// above it.
+    /// The platform window this one belongs to, as a tool or a dialog does, or
+    /// null. The compositor keeps this one above it.
     parent: ?input.WindowId = null,
     /// The icon the desktop shows where it lists the window, or null for
     /// the icon of the program's desktop file. The platform copies it.
@@ -91,8 +84,8 @@ pub const WindowOptions = struct {
 /// logical pixels. `requestFrame` asks the system to say when it will take
 /// another frame, and a `frame_ready` event follows. `wake` may be called
 /// from any thread and makes `wait` return. `setCursor` gives the pointer
-/// that shape while it is over the window, from now on and each time it
-/// comes back, and a platform that has no such shape shows its default.
+/// that shape while it is over the window, and a platform that has no such
+/// shape shows its default.
 ///
 /// `copy` puts a copy of `text` on a selection. `requestPaste` asks for the
 /// text on one, and a `paste` event for the window follows once the text
@@ -101,9 +94,8 @@ pub const WindowOptions = struct {
 /// with null.
 ///
 /// A window may also declare `isSuspended`, `requestFrameOnPresent`,
-/// `control`, `keepsAwake` and `startDrag`, which the functions of the same
-/// names below read and call,
-/// and a platform may declare `displays`, which `displays` below reads.
+/// `control`, `keepsAwake` and `startDrag`, and a platform `displays`, which
+/// the functions of the same names below read and call.
 pub fn checkPlatform(comptime Platform: type) void {
     inline for (.{ "Options", "init", "deinit", "openWindow", "closeWindow", "wait", "Window" }) |name| {
         if (!@hasDecl(Platform, name)) @compileError(@typeName(Platform) ++ " is not a platform: it has no `" ++ name ++ "`");
@@ -116,20 +108,15 @@ pub fn checkPlatform(comptime Platform: type) void {
     }
 }
 
-/// Whether the system has stopped showing `window`, a pointer to a
-/// platform's window, as when another window covers it or the screen is
-/// locked. A window says so where it declares
+/// Whether the system has stopped showing `window`, a pointer to a platform's
+/// window, as when another window covers it or the screen is locked, where
+/// the window declares
 ///
 ///     isSuspended(window: *const Window) bool
 ///
-/// and a window that does not is shown until it closes, as
-/// std/json/Stringify.zig writes a value its own way only where the type
-/// declares `jsonStringify`.
-///
-/// An app draws nothing in a suspended window, since nobody sees it and a
-/// present may wait for a frame that the system does not take. A platform
-/// makes `wait` return when it shows a window again, so that the app draws
-/// at once what changed meanwhile.
+/// and false where it does not. An app draws nothing in a suspended window,
+/// since a present may wait for a frame that the system does not take. A
+/// platform makes `wait` return when it shows a window again.
 pub fn isSuspended(window: anytype) bool {
     const Window = @typeInfo(@TypeOf(window)).pointer.child;
     return if (std.meta.hasFn(Window, "isSuspended")) window.isSuspended() else false;
@@ -155,8 +142,7 @@ test isSuspended {
 ///     requestFrameOnPresent(window: *Window) void
 ///
 /// A window that does not has only `requestFrame`, which commits its
-/// request at once, and this returns false. The calls are made only where
-/// a type declares them, as std/json/Stringify.zig calls `jsonStringify`.
+/// request at once, and this returns false.
 pub fn requestFrameOnPresent(window: anytype) bool {
     const Window = @typeInfo(@TypeOf(window)).pointer.child;
     if (std.meta.hasFn(Window, "requestFrameOnPresent")) {
@@ -171,8 +157,7 @@ pub fn requestFrameOnPresent(window: anytype) bool {
 ///
 ///     control(window: *Window, request: windowing.Request) Allocator.Error!void
 ///
-/// A window that does not cannot be controlled, and the request does
-/// nothing, as `isSuspended` calls only what a type declares.
+/// and does nothing where it does not.
 pub fn control(window: anytype, request: windowing.Request) Allocator.Error!void {
     const Window = @typeInfo(@TypeOf(window)).pointer.child;
     if (std.meta.hasFn(Window, "control")) try window.control(request);
@@ -184,8 +169,7 @@ pub fn control(window: anytype, request: windowing.Request) Allocator.Error!void
 ///     keepsAwake(window: *const Window) bool
 ///
 /// A window that does not, or that answers false because its system lacks
-/// the means, leaves it to the desktop, which an app then asks, as
-/// `isSuspended` calls only what a type declares.
+/// the means, leaves it to the desktop, which the app then asks.
 pub fn keepsAwake(window: anytype) bool {
     const Window = @typeInfo(@TypeOf(window)).pointer.child;
     return if (std.meta.hasFn(Window, "keepsAwake")) window.keepsAwake() else false;
@@ -214,18 +198,16 @@ test keepsAwake {
 /// platform copies it. The system takes the pointer from the window, which
 /// reports `pointer_leave` and so ends the window's own drag, and the drag
 /// comes back as `drag_over` events where it crosses a window of the app. A
-/// window that does not declare it keeps the drag to itself, as `control`
-/// calls only what a type declares.
+/// window that does not declare it keeps the drag to itself.
 pub fn startDrag(window: anytype, offer: input.Event.Offer, bytes: []const u8) Allocator.Error!void {
     const Window = @typeInfo(@TypeOf(window)).pointer.child;
     if (std.meta.hasFn(Window, "startDrag")) try window.startDrag(offer, bytes);
 }
 
 /// Where a pop-up window goes: against `anchor`, a rectangle of its window
-/// in the window's logical pixels, on `side` of it, lined up by
-/// `alignment` and `gap` away, as an anchored element stands against its
-/// anchor. The platform asks the system to keep it on the display, which
-/// may flip it to the other side or slide it along, and says where it went.
+/// in the window's logical pixels, on `side` of it, lined up by `alignment`
+/// and `gap` away. The platform asks the system to keep it on the display,
+/// which may flip or slide it, and says where it went.
 pub const PopupPlacement = struct {
     anchor: geometry.Rect,
     size: geometry.Size,
@@ -248,13 +230,11 @@ pub const PopupPlacement = struct {
 ///
 /// A pop-up is a surface of its own that the system shows beside its
 /// window, past the window's edges where it must. Its events carry its own
-/// id: `resize` once the system has placed it, which says its size, while
-/// `position` says where it went in the window's logical pixels, then
-/// `frame_ready`, and `close_requested` when the system took it away. Its
-/// pointer events come as the window's, in the window's coordinates. A
-/// platform that does not declare these shows an anchored element inside
-/// its window, as the functions of `windowing` do only what a type
-/// declares.
+/// id: `resize` once the system has placed it, while `position` says where
+/// it went in the window's logical pixels, then `frame_ready`, and
+/// `close_requested` when the system took it away. Its pointer events come
+/// as the window's, in the window's coordinates. A platform that does not
+/// declare these shows an anchored element inside its window.
 pub fn hasPopups(comptime Platform: type) bool {
     return @hasDecl(Platform, "openPopup") and @hasDecl(Platform, "closePopup") and @hasDecl(Platform, "Popup");
 }
@@ -297,17 +277,13 @@ test control {
 /// `size` is in device pixels. `draw` copies the scene's atlas uploads into
 /// its textures, draws every item in order, and presents.
 ///
-/// A renderer may draw only `scene.damage`, the device pixels that changed
-/// since its last `draw`, when it keeps the rest of the last frame. Such a
-/// renderer declares `draws_damage = true`, and the core then works out
-/// the damage of each frame. It damages every pixel of a new window and of
-/// a new size or scale, and empties the damage once `draw` returns. A
-/// renderer that keeps nothing draws all of the scene, and the core does
-/// no damage work for it. A renderer on a surface tells the
-/// compositor which pixels changed: on Wayland that is
-/// `wl_surface.damage_buffer` in device pixels, which a Vulkan swapchain
-/// sends from the rectangles a present names, since it attaches, damages
-/// and commits the surface itself.
+/// A renderer that keeps the last frame may draw only `scene.damage`, the
+/// device pixels that changed since its last `draw`. It declares
+/// `draws_damage = true`, and the core then works out each frame's damage,
+/// all of it for a new window, size or scale, and empties it once `draw`
+/// returns. On Wayland a renderer on a surface tells the compositor which
+/// pixels changed with `wl_surface.damage_buffer`, which a Vulkan swapchain
+/// sends from the rectangles a present names.
 ///
 /// A renderer may also declare `takePresent` and `takeMissedPresent`,
 /// which the functions of the same names below read.
@@ -368,8 +344,8 @@ pub fn RendererContext(comptime Renderer: type) type {
 }
 
 /// Fails to compile unless `Accessibility` is an accessibility provider:
-/// what speaks for one window to the tools that read it, such as a screen
-/// reader. A provider declares:
+/// what speaks for one window to tools such as a screen reader. A provider
+/// declares:
 ///
 ///     init(gpa: Allocator, io: std.Io, wake: ?*input.Wake) !Accessibility
 ///     deinit(provider: *Accessibility) void
@@ -380,9 +356,8 @@ pub fn RendererContext(comptime Renderer: type) type {
 ///
 /// A provider may also declare `Context`, what the providers of one app
 /// share, such as the one connection through which a screen reader finds
-/// the app as a single application. An app makes one before its first
-/// window, and the provider takes it after `io`, as a renderer takes its
-/// own:
+/// the app. An app makes one before its first window, and the provider takes
+/// it after `io`:
 ///
 ///     Context.init(gpa: Allocator, io: std.Io) !Context
 ///     Context.deinit(context: *Context) void
@@ -392,17 +367,15 @@ pub fn RendererContext(comptime Renderer: type) type {
 /// frame, and while the answer is false it does no accessibility work. When
 /// it turns true, every view renders once and the next `update` holds every
 /// node. `update` hands over what changed after a frame, by the rule that
-/// `accessibility.Update` states, and the provider answers the tool from
-/// what it keeps, as `accessibility.Tree` keeps it. `takeRequest` hands the
-/// window the oldest action a tool asked for, and `hasRequest` says whether
-/// there is one. The window takes them before each frame and runs each as a
-/// click or a move of the focus.
+/// `accessibility.Update` states. `takeRequest` hands the window the oldest
+/// action a tool asked for, and `hasRequest` says whether there is one. The
+/// window takes them before each frame and runs each as a click or a move of
+/// the focus.
 ///
-/// The window asks `isActive` and `hasRequest` from `needsFrame`, so a
-/// provider that hears a tool on a thread of its own posts
-/// `accessibility.wake_token` to `wake` after either answer changes, which
-/// wakes the loop. The window moves its provider as it moves its renderer,
-/// so a provider keeps what such a thread shares on the heap.
+/// A provider that hears a tool on a thread of its own posts
+/// `accessibility.wake_token` to `wake` after either answer changes. The
+/// window moves its provider, so a provider keeps what such a thread shares
+/// on the heap.
 pub fn checkAccessibility(comptime Accessibility: type) void {
     inline for (.{ "init", "deinit", "isActive", "hasRequest", "takeRequest", "update" }) |name| {
         if (!@hasDecl(Accessibility, name)) @compileError(@typeName(Accessibility) ++ " is not an accessibility provider: it has no `" ++ name ++ "`");
@@ -429,9 +402,8 @@ pub fn AccessibilityProvider(comptime Backend: type) type {
     return Backend.Accessibility;
 }
 
-/// The provider of a backend that speaks to no tool. No tool ever listens,
-/// and a window whose provider this is compiles every accessibility step
-/// out, so it costs nothing.
+/// The provider of a backend that speaks to no tool. A window whose provider
+/// this is compiles every accessibility step out.
 pub const NullAccessibility = struct {
     pub fn init(gpa: Allocator, io: std.Io, wake: ?*input.Wake) error{}!NullAccessibility {
         _ = gpa;

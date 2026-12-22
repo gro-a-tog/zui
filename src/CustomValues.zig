@@ -1,28 +1,15 @@
-//! The custom properties that the body of one view gives its elements at
-//! run time, as an inline `style` attribute gives them on the web
-//! (css-variables-1 §defining-variables, css-style-attr-1): for each
-//! element, names and values, a value being CSS text that a sheet read at
-//! run time reads with `var()`. `Ui.setCustom` and `Ui.printCustom` keep
-//! them here, and the cascade of `css.cascade.Styles` reads them back as
-//! the element's own declarations of custom properties.
-//!
-//! A tape keeps them behind a pointer, made the first time one of its
-//! bodies declares one, so a tape whose elements declare none pays a null
-//! pointer for them. The text is copied, since a body may free what it
-//! declared a value from as soon as it returns.
-//!
-//! Modelled on `scene.text_decoration.Declared`, whose entries a tape
-//! keeps behind a pointer in the same way, and on std/array_list.zig: the
-//! allocator on each call that grows it, and capacity kept by
-//! `clearRetainingCapacity`, so that a body that declares no more than the
-//! last time allocates nothing.
+//! The custom properties that a view's body gives its elements at run time,
+//! as an inline `style` attribute gives them on the web (css-variables-1
+//! §defining-variables). The cascade reads them as each element's own
+//! declarations. A tape keeps them behind a pointer made on first use, and
+//! copies the text, since a body may free its source as soon as it returns.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const CustomValues = @This();
 
-/// One for each custom property an element declared, by element in
-/// declaration order, and in the order the element declared them.
+/// One for each custom property declared, grouped by element in declaration
+/// order.
 entries: std.ArrayList(Entry) = .empty,
 /// The names and the values of the entries, end to end.
 bytes: std.ArrayList(u8) = .empty,
@@ -48,7 +35,7 @@ pub fn clearRetainingCapacity(values: *CustomValues) void {
     values.bytes.clearRetainingCapacity();
 }
 
-/// The values that `held`, a tape's field, points at, made the first time.
+/// Returns the values that `held`, a tape's field, points at, made on first use.
 pub fn of(gpa: Allocator, held: *?*CustomValues) Allocator.Error!*CustomValues {
     if (held.*) |values| return values;
     const made = try gpa.create(CustomValues);
@@ -63,8 +50,8 @@ pub fn isCustomName(name: []const u8) bool {
     return name.len > 2 and name[0] == '-' and name[1] == '-';
 }
 
-/// Keeps `value` as the custom property `name` of element `node`, over the
-/// value the element gave it before in this render.
+/// Keeps `value` as the custom property `name` of element `node`, replacing
+/// the element's earlier value in this render.
 pub fn put(values: *CustomValues, gpa: Allocator, node: u32, name: []const u8, value: []const u8) Allocator.Error!void {
     try values.bytes.ensureUnusedCapacity(gpa, name.len + value.len);
     const start: u32 = @intCast(values.bytes.items.len);
@@ -73,8 +60,7 @@ pub fn put(values: *CustomValues, gpa: Allocator, node: u32, name: []const u8, v
     try values.keep(gpa, .{ .node = node, .start = start, .name_len = @intCast(name.len), .value_len = @intCast(value.len) });
 }
 
-/// `put` for the value `args` formatted by `fmt`, as `std.Io.Writer.print`
-/// formats them, written straight into `bytes`.
+/// `put` for `args` formatted by `fmt`, written straight into `bytes`.
 pub fn print(values: *CustomValues, gpa: Allocator, node: u32, name: []const u8, comptime fmt: []const u8, args: anytype) Allocator.Error!void {
     const start: u32 = @intCast(values.bytes.items.len);
     try values.bytes.appendSlice(gpa, name);
@@ -84,10 +70,9 @@ pub fn print(values: *CustomValues, gpa: Allocator, node: u32, name: []const u8,
     try values.keep(gpa, .{ .node = node, .start = start, .name_len = @intCast(name.len), .value_len = value_len });
 }
 
-/// Puts `entry` among the entries of its element, in place of one of the
-/// same name. A body mostly declares an element's custom properties as
-/// soon as it opens the element, after every element it declared some for
-/// before.
+/// Puts `entry` among its element's entries, replacing one of the same name.
+/// Most entries go at the end, since a body declares an element's custom
+/// properties as soon as it opens the element.
 fn keep(values: *CustomValues, gpa: Allocator, entry: Entry) Allocator.Error!void {
     const entries = &values.entries;
     const name = values.nameOf(entry);
@@ -145,8 +130,7 @@ pub fn eql(a: ?*const CustomValues, b: ?*const CustomValues) bool {
     return true;
 }
 
-/// Gives `spare` room for what `values` holds, as `Tape.reserveSpare` gives
-/// a spare tape room for its lists.
+/// Gives `spare` room for what `values` holds.
 pub fn reserve(values: *const CustomValues, gpa: Allocator, spare: *?*CustomValues) Allocator.Error!void {
     const room = try of(gpa, spare);
     try room.entries.ensureTotalCapacityPrecise(gpa, values.entries.capacity);
@@ -165,7 +149,6 @@ test "an element's second value of a name replaces its first, and each element k
     try values.put(testing.allocator, 3, "--x", "10px");
     try values.put(testing.allocator, 3, "--y", "20px");
     try values.print(testing.allocator, 3, "--x", "{d}px", .{12.5});
-    // An element declared before the last one goes before it.
     try values.put(testing.allocator, 1, "--x", "blue");
     try testing.expectEqual(3, values.entries.items.len);
     const first = values.ofNode(1);
@@ -187,7 +170,6 @@ test "two tapes' values compare by their elements, names and values" {
     try testing.expect(eql(null, &a));
     try a.put(testing.allocator, 0, "--x", "1px");
     try testing.expect(!eql(null, &a));
-    // A value replaced on the way to the same one compares the same.
     try b.put(testing.allocator, 0, "--x", "2px");
     try b.put(testing.allocator, 0, "--x", "1px");
     try testing.expect(eql(&a, &b));
