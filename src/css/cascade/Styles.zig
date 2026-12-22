@@ -2039,10 +2039,10 @@ noinline fn followFirsts(
 /// Sizes the element of a picture whose style the cascade computed as
 /// `computed`: each side the sheet set, and for each it did not, the side
 /// the body gave, or the picture's size where the body left that side to
-/// it, so that a side the sheet sets takes the other along by the
-/// picture's ratio (CSS 2.2 §10.3.2, §10.6.2). A side left to the picture
-/// within limits loses its limits, which the tape does not keep.
-fn sizePicture(computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture) void {
+/// it, so that a side or a limit the sheet sets takes the other side along
+/// by the picture's ratio (CSS 2.2 §10.3.2, §10.4, §10.6.2). A side left to
+/// the picture within limits loses its limits, which the tape does not keep.
+fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture) Allocator.Error!void {
     if (picture.state != .ready or picture.width == 0 or picture.height == 0) return;
     var box: style.Box = .{};
     // Compared here, not with `Style.hasAgentValue`, whose one caller
@@ -2055,11 +2055,21 @@ fn sizePicture(computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, pi
     box.border.widths = computed.border_widths;
     box.box_sizing = computed.box_sizing;
     box.aspect_ratio = computed.aspect_ratio;
-    const sized = Ui.imageBox(box, @floatFromInt(picture.width), @floatFromInt(picture.height));
+    box.min_width = computed.min_width;
+    box.max_width = computed.max_width;
+    box.min_height = computed.min_height;
+    box.max_height = computed.max_height;
+    box.lengths = computed.lengths;
+    var lengths: style.Lengths = undefined;
+    const sized = Ui.imageBox(box, @floatFromInt(picture.width), @floatFromInt(picture.height), &lengths);
     computed.width = sized.width;
     computed.height = sized.height;
     computed.aspect_ratio = sized.aspect_ratio;
-    computed.box_sizing = sized.box_sizing;
+    if (sized.lengths != box.lengths) {
+        const kept = try arena.create(style.Lengths);
+        kept.* = lengths;
+        computed.lengths = kept;
+    }
 }
 
 /// What the body of view `tape` declared for the element at `node`, with
@@ -2127,7 +2137,7 @@ fn shareOrCascade(
     }
     const applicable = try styles.styleOne(core, entries, conditional, now, has_view_inside, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
-    if (picture) |shown| sizePicture(&slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture]);
+    if (picture) |shown| try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture]);
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&slot.styled.computed, &up);
     slot.applicable.clearRetainingCapacity();
