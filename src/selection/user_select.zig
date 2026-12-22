@@ -1,22 +1,12 @@
 //! CSS's `user-select` (css-ui-4 §6.2): whether a person can select the
 //! text of an element.
 //!
-//! zui keeps no field for it. Only a selection reads it, when a person
-//! starts or extends one, so a sheet's value goes with the element's custom
-//! properties, as `caret-color` does (`Rules.isControlColor`), and a body's
-//! value, which `Ui.styleUserSelect` sets, goes into a table of the
-//! selection's own by the element's key. An element that sets none costs
-//! nothing, and a window in which nothing is selected reads neither.
-//!
-//! The property does not inherit, but its initial value, `auto`, takes
-//! what the parent uses, so what an element uses is what the innermost
-//! element around it that declares another value declares: `none` and
-//! `all` reach everything inside, and `text` and `contain` make what is
-//! inside them selectable again. The custom properties hand a value down
-//! the same way, which is why it can go with them.
-//!
-//! The keywords are looked up as `std.StaticStringMapWithEql` looks a name
-//! up (std/static_string_map.zig), compared as CSS compares keywords.
+//! zui keeps no field for it, since only a selection reads it. A sheet's
+//! value goes with the element's custom properties, and a body's value, from
+//! `Ui.styleUserSelect`, into a table of the selection's own. The initial
+//! value, `auto`, takes what the parent uses, so a value reaches everything
+//! inside the innermost element that declares one, as the custom properties
+//! hand a value down.
 
 const std = @import("std");
 const Styles = @import("../css/cascade/Styles.zig");

@@ -1,16 +1,14 @@
 //! The planes of one 3D rendering context in the order to draw them, back
-//! to front, split where they cross. Section 4 of `docs/research/css-3d.md`
-//! measured three sorts, and this takes the one it found fastest for each
-//! kind of context:
+//! to front, split where they cross, by whichever of three sorts measured
+//! fastest for each kind of context:
 //!
 //! - planes that all lie in one plane need no sort, since paint order is
-//!   their order, and one pass over them finds it;
+//!   their order;
 //! - up to `tree_limit` planes, a BSP tree, whose tests are few;
 //! - past that, the pairwise sort of `Overlap`, with a tree for each ring.
 //!
-//! Every list keeps its capacity from one context to the next, as
-//! `std.ArrayList` does when it is cleared, so a context that meets no shape
-//! it has not met allocates nothing.
+//! Every list keeps its capacity, so a context whose shapes were met
+//! before allocates nothing.
 
 const Order = @This();
 
@@ -43,9 +41,9 @@ pub const Method = enum {
     pairwise,
 };
 
-/// The most planes that `sort` orders with a tree. The study's cube of 6
-/// took 0.3 µs with the tree and 1.4 µs pairwise, and its carousel of 50
-/// took 17.3 µs with the tree and 5.0 µs pairwise.
+/// The most planes that `sort` orders with a tree. A cube of 6 took 0.3 µs
+/// with the tree and 1.4 µs pairwise, and a carousel of 50 took 17.3 µs with
+/// the tree and 5.0 µs pairwise.
 pub const tree_limit = 16;
 
 pub fn deinit(order: *Order, gpa: Allocator) void {

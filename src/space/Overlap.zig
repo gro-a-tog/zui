@@ -1,35 +1,17 @@
 //! The planes of one 3D rendering context in depth order with no tree:
 //! only planes that overlap on screen are compared, only a pair that passes
 //! through each other inside that overlap is split, and a topological sort
-//! of "is behind" gives the order. css-transforms-2 names Newell's algorithm
-//! for the intersection of planes. This is its pairwise form, ported from
-//! the probe's `.audit/probes/css-3d/Overlap.zig`, which section 4 of
-//! `docs/research/css-3d.md` measured.
+//! of "is behind" gives the order. This is the pairwise form of Newell's
+//! algorithm, which css-transforms-2 names.
 //!
-//! A BSP tree splits a plane by every plane above it in the tree that its
-//! corners straddle, however far apart on screen the two are. Tiles that
-//! each turn about a middle in one wall all straddle any wall-like plane,
-//! so a tree cuts thousands of pieces a frame where only neighbors meet.
-//!
-//! Two convex planes that do not pass through each other inside their
-//! overlap on screen keep one order over all of it: after the divide, the
-//! depth of each is an affine function of the screen position, so their
-//! difference has one sign over a convex region unless it crosses zero
-//! there, which is where they meet. The order of two planes that do not
-//! overlap does not matter.
-//!
-//! A ring of planes each partly over the next has no order. Tarjan's
-//! algorithm finds each ring as a strongly connected component of "is
-//! behind", and a BSP tree of the ring's planes alone orders it, splitting
-//! what it must. Components themselves are in order, so a ring changes
-//! nothing outside it.
-//!
-//! It keeps its polygons in a `Bsp`, whose `addPlane` puts them on screen
-//! and whose `split` cuts them, and it is unmanaged as `std.ArrayList` is.
-//! WebKit also looks for overlapping boxes before it builds a tree, by a
-//! sweep along x (`TextureMapperLayer3DRenderingContext::sweepAndPrune`).
-//! A grid takes its place here, because a sweep along x meets every tile
-//! of a column, where a grid meets the neighbors.
+//! A BSP tree splits a plane by every plane above it that its corners
+//! straddle, however far apart on screen, so tiles turning in one wall cut
+//! thousands of pieces where only neighbors meet. After the divide, the
+//! depth of a convex plane is affine in the screen position, so two planes
+//! that do not cross inside their overlap keep one order over all of it.
+//! Tarjan's algorithm finds each ring of "is behind", and a BSP tree of the
+//! ring's planes orders it. A grid finds the overlaps, since WebKit's sweep
+//! along x (`sweepAndPrune`) meets every tile of a column.
 
 const Overlap = @This();
 

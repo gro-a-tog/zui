@@ -4,31 +4,13 @@
 //! planes draw in paint order. `Order` takes it for a small context and for
 //! each ring of overlaps that `Overlap` finds.
 //!
-//! Every plane is a rectangle in its own coordinates, carried to the screen
-//! by a 4x4 matrix. The tree is built after the perspective divide, where a
-//! viewer looks straight down the z axis from in front, so the walk asks
-//! only which way each node's plane faces. Chromium does the same
-//! (`components/viz/service/display/bsp_tree.cc`).
-//!
-//! Ported from the probe's `.audit/probes/css-3d/Bsp.zig`. Its split is the
-//! owner's engine's: `sort` in `~/projects/gamedev/engine/src/csg.zig`, with
-//! its `Side` mask and its stack of pending pieces in place of recursion,
-//! which `treeOf` there uses. What differs from csg.zig, and why:
-//!
-//! - csg.zig keeps a plane per node and drops faces in it. This keeps every
-//!   coplanar piece in its node's list in paint order, because the pieces are
-//!   what gets drawn. Chromium keeps them the same way.
-//! - csg.zig puts split vertices in an arena that a combine frees. A frame
-//!   here keeps its lists, so `vertices` is a list whose capacity outlives
-//!   the frame, and a steady frame allocates nothing.
-//! - The cut point comes from the two distances already measured, as
-//!   Chromium's `draw_polygon.cc` does, so its denominator is never zero.
-//! - Each piece also keeps the half-planes that cut it from its plane, in
-//!   the plane's own coordinates, so that a renderer can clip the plane's
-//!   records to the piece.
-//!
-//! The container is unmanaged, as `std.ArrayList` is: `.empty`, and the
-//! allocator on each call that may grow a list.
+//! The tree is built after the perspective divide, where the viewer looks
+//! straight down the z axis, so the walk asks only which way each node's
+//! plane faces, as Chromium's `components/viz/service/display/bsp_tree.cc`
+//! does. A piece is cut where the two distances already measured say, as in
+//! Chromium's `draw_polygon.cc`, so the denominator is never zero. Each
+//! piece keeps the half-planes that cut it from its plane, so that a
+//! renderer can clip the plane's records to it.
 
 const Bsp = @This();
 
@@ -473,8 +455,6 @@ test "two planes that cross are split once and drawn back to front" {
     try bsp.walk(gpa);
     try testing.expectEqual(1, bsp.stats.splits);
     try testing.expectEqual(3, bsp.order.items.len);
-    // Each half of the split plane keeps one half-plane, and the two are
-    // opposite.
     var halves: u32 = 0;
     for (bsp.order.items) |index| {
         if (bsp.polygons.items[index].half_plane_len == 1) halves += 1;

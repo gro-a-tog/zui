@@ -1,19 +1,10 @@
 //! zui's own look of a slider, twice: as CSS for a window that has a
 //! sheet, and as the fields of each part for a window that has none.
 //!
-//! A window with a sheet styles the parts by the cascade, where a field an
-//! element sets in Zig beats every rule (`css/cascade/Rules.zig`), so there
-//! the look can only be rules, which `slider.look` gives the sheet in the
-//! user agent origin, and a slider sets no field of it. A window
-//! with no sheet has no cascade, so there the look is fields. The test "a
-//! slider in a window with no sheet looks as zui's sheet draws it" holds
-//! the two together. They differ in one thing: the fields show the focus
-//! look on every focus, a click's among them, since `style.Box.focus`
-//! knows no other, and the sheet shows it under `:focus-visible`, on a
-//! focus the keyboard gave.
-//!
-//! The functions return a `style.Box` as `style.Box.with` does, for the
-//! caller to add what the part is to it.
+//! A field an element sets in Zig beats every rule, so with a sheet the look
+//! is rules in the user agent origin and a slider sets no field. The two
+//! differ in one thing: the fields show the focus look on every focus, a
+//! click's among them, and the sheet only under `:focus-visible`.
 
 const style = @import("../style.zig");
 const geometry = @import("../geometry.zig");
