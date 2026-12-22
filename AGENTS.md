@@ -56,6 +56,16 @@ removed on master. Find what replaced it in Zig's history.
 - Pass context. zui has no global window, no global `io`, and no mutable
   default.
 
+## Comments
+
+Comments follow std's. A doc comment states the contract in one to three
+lines: what the declaration does or returns, who owns memory, what its
+errors mean. An inline comment says why when the code cannot: a
+specification section, a constraint of a platform or library, an
+invariant. History, dates, incidents and the paths of notes outside the
+code belong in commit messages, since a reader of the code cannot use
+them.
+
 ## Speed is the point
 
 zui exists to build a frame faster than gpui. These rules keep it so.
