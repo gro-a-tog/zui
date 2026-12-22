@@ -1,9 +1,8 @@
-//! The compile-time seams. A backend is a struct with three declarations:
-//! `Platform` for windows and input, `Renderer` to draw a scene, and `Text`,
-//! a text stack. It may declare a fourth, `Accessibility`, which speaks to
-//! tools such as a screen reader. zui is generic over the backend, so every
-//! call into it is direct. An optional declaration is found with `@hasDecl`,
-//! as std/json/Stringify.zig finds `jsonStringify`, and falls back to a default.
+//! The compile-time seams. A backend is a struct that declares `Platform` for
+//! windows and input, `Renderer` to draw a scene, `Text`, a text stack, and
+//! optionally `Accessibility`. zui is generic over it, so every call is
+//! direct. An optional declaration is found with `@hasDecl`, as
+//! std/json/Stringify.zig finds `jsonStringify`, and falls back to a default.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

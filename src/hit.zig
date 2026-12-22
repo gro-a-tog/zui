@@ -1,8 +1,7 @@
-//! Which element is under a point, from what the last frame left behind: the
-//! rectangles layout gave, the slots views are mounted in, the offsets and
-//! clips of the last paint, and the planes of CSS's 3D space. The element on
-//! top is the one the last paint drew last at the point, and the top layer
-//! comes before every view. Only elements with a `Tape.Target` are looked at,
+//! Which element is under a point, from what the last frame left behind:
+//! layout's rectangles, the slots, and the last paint's offsets, clips and 3D
+//! planes. The element on top is the one the last paint drew last there, and
+//! the top layer comes before every view. Only a `Tape.Target` is looked at,
 //! and a view whose tape changed since its layout is passed over.
 
 const std = @import("std");

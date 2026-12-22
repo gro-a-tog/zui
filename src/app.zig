@@ -1,16 +1,8 @@
 //! The app loop: a platform, the windows open on it, and the loop that sleeps
-//! in the platform until one of them has something to do. Each window keeps
-//! one address from `openWindow` until it closes, since its renderer and the
-//! caller point at it. A window draws when it needs a frame and the platform
-//! takes one, and each frame asks the platform to say when it takes the next.
-//! A renderer that presents carries that request in its present, so it never
-//! gets a frame while the last still waits: a driver that presents in FIFO
-//! order would block while the compositor hides the window. Input, timers,
-//! worker wakes and the desktop wake the loop, and an app with none of them
-//! does not wake.
-//!
-//! A renderer that draws on a stand-in while its device starts, or holds
-//! frames its device has no room for, declares
+//! until input, a timer, a worker or the desktop wakes it. A renderer's
+//! present carries each frame's request for the next, so a FIFO driver never
+//! blocks while the compositor hides the window. A renderer that draws on a
+//! stand-in while its device starts, or holds frames it has no room for, declares
 //!
 //!     setWake(renderer: *Renderer, wake: *input.Wake) void
 //!     needsRedraw(renderer: *Renderer) bool

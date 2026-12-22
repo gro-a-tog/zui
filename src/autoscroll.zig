@@ -1,9 +1,7 @@
-//! Autoscroll: while a drag holds the pointer near or past the edge of a
-//! scroll container around the dragged element, the container scrolls toward
-//! that edge each frame, the faster the farther the pointer is, as GTK 4 does.
-//! Each axis goes to the innermost container that can still move toward the
-//! pointer. A step scrolls as a wheel does and is also a move of the drag, so
-//! a selection that the drag extends grows while the container scrolls.
+//! While a drag holds the pointer near or past the edge of a scroll container
+//! around the dragged element, the container scrolls toward that edge each
+//! frame, the faster the farther the pointer is, as GTK 4 does. A step is
+//! also a move of the drag, so a selection the drag extends grows with it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

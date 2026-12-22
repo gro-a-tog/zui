@@ -1,9 +1,7 @@
-//! The keyboard's focus, and how keys and text reach a view. A window has at
-//! most one focused element, kept by key. A left press focuses the innermost
-//! focusable element under the pointer, and `focus_next` and `focus_prev`
-//! move through the focusable elements in `tabindex` order, then declaration
-//! order. A tab group, an open anchored element and a modal dialog keep the
-//! focus inside them. A body moves the focus with `Ui.focus` and `Ui.blur`,
+//! The keyboard's focus: at most one focused element in a window, kept by
+//! key. `focus_next` and `focus_prev` move it in `tabindex` order, then
+//! declaration order, and a tab group, an open anchored element and a modal
+//! dialog keep it inside them. A body moves it with `Ui.focus` and `Ui.blur`,
 //! which `settle` carries out once the event pass ends.
 
 const std = @import("std");

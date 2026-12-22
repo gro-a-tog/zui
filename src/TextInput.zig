@@ -1,10 +1,8 @@
-//! Text that reaches a window without a key, and what the window asks of the
-//! platform in return: the clipboard both ways, and an input method. Pasted
-//! text and text an input method commits run an event pass for the focused
-//! element, as typed text does. A paste reaches the element that asked for
-//! it, and nothing when the focus has moved on. What an input method composes
-//! is kept here, so that `Ui.preedit` shows it in every render until it
-//! changes.
+//! Text that reaches a window without a key: the clipboard both ways, and an
+//! input method. Pasted and committed text run an event pass for the focused
+//! element, as typed text does, and a paste reaches only the element that
+//! asked for it. What an input method composes is kept here, so that
+//! `Ui.preedit` shows it in every render until it changes.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

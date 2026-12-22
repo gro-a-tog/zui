@@ -1,11 +1,8 @@
 //! Where the pointer is, which elements it is on, and what its buttons do.
-//! The pointer is over the element on top and every target around it, each
-//! of which shows its hover look with no body run. A press lands on the
-//! innermost clickable or draggable element and holds the pointer until that
-//! button's release, which is a click with a count. A move past
-//! `drag_distance` on a draggable element makes the press a drag, which may
-//! carry a payload to a drop. Elements are kept by key, since a key outlives
-//! a render.
+//! A press lands on the innermost clickable or draggable element and holds
+//! the pointer until that button's release, which is a click with a count. A
+//! move past `drag_distance` on a draggable element makes the press a drag.
+//! Elements are kept by key, since a key outlives a render.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

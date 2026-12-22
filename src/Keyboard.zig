@@ -1,10 +1,8 @@
-//! The keyboard as a window sees it: how a key press reaches an action or
-//! the focused element, the chord a press may be part of, the bodies that
-//! watch every keystroke, what the keyboard's layout types, and the pointer
-//! that hides while the user types. A press that a longer binding could still
-//! take waits until `timeout`, and then the longest start of the chord that a
-//! binding takes runs and the rest goes on as typed. While a modal dialog
-//! shows, the keys stay inside it.
+//! The keyboard as a window sees it: how a key press reaches an action or the
+//! focused element, chords, the bodies that watch every keystroke, and the
+//! pointer that hides while the user types. A press that a longer binding
+//! could still take waits until `timeout`. While a modal dialog shows, the
+//! keys stay inside it.
 
 const Keyboard = @This();
 

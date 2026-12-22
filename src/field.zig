@@ -1,11 +1,8 @@
-//! A text field: one line of text that a person types into, and what zui
-//! keeps for it. The author keeps the text, a `std.ArrayList(u8)`, and the
-//! caret and the selection, a `zui.edit.Field`, and hands both to
-//! `Ui.textField` each time its body runs. zui keeps, by the element's key,
-//! how far the text is scrolled and where a caret can stand. The editing keys
-//! are the `actions` that `keymap` binds in `context`, which a window adds to
-//! its own: `zui.input.default_keymap ++ zui.field.keymap`. A text area,
-//! which `Ui.textArea` declares, holds several lines and takes `area_keymap`.
+//! A text field and a text area. The author keeps the text, a
+//! `std.ArrayList(u8)`, and the caret and selection, a `zui.edit.Field`, and
+//! hands both to `Ui.textField` or `Ui.textArea` each render. A window adds
+//! the editing keys to its own: `zui.input.default_keymap ++ zui.field.keymap`,
+//! and `area_keymap` for an area.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

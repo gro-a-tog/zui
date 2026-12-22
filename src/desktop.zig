@@ -1,10 +1,7 @@
-//! What the desktop does for an app beyond its windows: the user's
-//! preferences, such as a dark color scheme or less motion, dialogs that ask
-//! for a file or a folder, links opened in the program the user picked, the
-//! kinds of data a selection holds, one instance of a program, notifications
-//! and secrets. A body or the app asks with a `Request`, and the answer
-//! reaches the app as an `Event`. A backend that declares no `Desktop` gets
-//! `Null`.
+//! What the desktop does for an app beyond its windows: preferences, file
+//! dialogs, opening links, one instance of a program, notifications and
+//! secrets. A body or the app asks with a `Request`, and the answer reaches
+//! the app as an `Event`. A backend that declares no `Desktop` gets `Null`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -1,14 +1,7 @@
-//! A question that a body asks its user in a modal dialog, and the answer
-//! that comes back, as HTML's `showModal()` on a dialog of a message and a
-//! row of buttons. A body asks in an event pass with `Ui.chooseAnswer`, and
-//! the answer comes back in an event pass of the asking view, where
-//! `Ui.answerChosen` returns it. A question asked while another shows waits
-//! behind it.
-//!
-//! zui declares the dialog itself, as the last children of the root's top
-//! element. Its backdrop sits in the top layer as a modal element: it covers
-//! the window, takes every press, and keeps the focus and the keymap inside.
-//! The parts, by the classes a sheet styles them by:
+//! A question that a body asks its user in a modal dialog, as HTML's
+//! `showModal()`. A body asks with `Ui.chooseAnswer`, and `Ui.answerChosen`
+//! returns the answer in a later event pass of the asking view. A window with
+//! no sheet draws `look`, and a sheet styles the parts by these classes:
 //!
 //!     .zui-dialog-backdrop        covers the window
 //!       .zui-dialog               :state(info), (warning), (critical) or (destructive)
@@ -16,8 +9,6 @@
 //!         .zui-dialog-detail
 //!         .zui-dialog-answers     the row of answers
 //!           .zui-dialog-answer    :state(default), :state(destructive)
-//!
-//! A window with no sheet draws the same look as `look` from its theme.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

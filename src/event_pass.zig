@@ -1,9 +1,7 @@
-//! The event pass: how an event reaches the code that reacts to it. A view's
-//! body declares its elements and handles their input in the same code, so an
-//! event runs, in event mode, the bodies on the path from the root view to the
-//! view the event is for. Their declarations go to scratch tapes, and a query
-//! such as `Ui.wasClicked` answers for the element the event names. The path
-//! is then marked to render on the next frame.
+//! The event pass: an event runs, in event mode, the bodies on the path from
+//! the root view to the view it is for. Their declarations go to scratch
+//! tapes, and a query such as `Ui.wasClicked` answers for the element the
+//! event names. The path is then marked to render on the next frame.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

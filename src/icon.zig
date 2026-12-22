@@ -1,9 +1,7 @@
 //! Icons: small vector pictures that draw as glyphs do. An icon ships as
 //! TinyVG, made from SVG at build time, is rasterized into the `a8` atlas
-//! once for each size it is drawn at, and draws as one glyph record in the
-//! record's color, so a look that changes the color rasterizes nothing. The
-//! core turns each shape into an outline and a backend fills it, so the core
-//! holds no rasterizer and a backend no TinyVG parser.
+//! once for each size, and draws as one glyph record in the record's color,
+//! so a look that changes the color rasterizes nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

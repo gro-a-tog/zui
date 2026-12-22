@@ -1,9 +1,7 @@
-//! Element state: a value that a body keeps by an element, or by a key it
-//! names, across the renders of its view. A value kept by an element stays
-//! while a render of its view declares that element, one kept by a key stays
-//! while each render asks for it, and either goes when its view goes.
-//! `Handle.set` marks the owning view to run on the next frame and runs no
-//! other body. A steady frame that asks for values it has allocates nothing.
+//! A value that a body keeps by an element, or by a key it names, across the
+//! renders of its view. It stays while each render declares the element or
+//! asks for the key, and goes with its view. `Handle.set` marks the owning
+//! view to run on the next frame and runs no other body.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

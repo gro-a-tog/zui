@@ -1,11 +1,8 @@
 //! The custom properties that a view's body gives its elements at run time,
 //! as an inline `style` attribute gives them on the web (css-variables-1
-//! §defining-variables, css-style-attr-1). The cascade reads them back as
-//! each element's own declarations.
-//!
-//! A tape keeps them behind a pointer made on first use, so a tape whose
-//! elements declare none pays only a null pointer. The text is copied, since
-//! a body may free its source as soon as it returns.
+//! §defining-variables). The cascade reads them as each element's own
+//! declarations. A tape keeps them behind a pointer made on first use, and
+//! copies the text, since a body may free its source as soon as it returns.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

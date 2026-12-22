@@ -1,10 +1,8 @@
-//! What a tool that reads a window sees of it, such as a screen reader, and
-//! how a window hands that over. A tool sees a tree of nodes: the window at
-//! the root, and under it what the views declared that means something to a
-//! reader. After each frame in which that changed, the window pushes an
-//! `Update` with the nodes of the views laid out or scrolled since the last
-//! one, which the provider applies to a tree it keeps, as AccessKit does.
-//! While no tool listens a window does none of this.
+//! What a tool that reads a window, such as a screen reader, sees of it: a
+//! tree of nodes with the window at the root. After each frame in which that
+//! changed, the window pushes an `Update` with the nodes of the views laid
+//! out or scrolled since the last one, as AccessKit does. While no tool
+//! listens a window does none of this.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
