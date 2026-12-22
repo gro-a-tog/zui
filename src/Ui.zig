@@ -1,25 +1,8 @@
 //! What a view's `render` receives: the calls that declare its elements and
-//! the queries that report their input.
-//!
-//! A body declares elements in order. `open` starts one and `close` ends it,
-//! as `start` and `end` do for a `std.Progress.Node` (std/Progress.zig), and
-//! `mount` puts a child view in a slot. Every declaration goes straight into
-//! the tape of the view whose body is running.
-//!
-//! A body runs in one of two modes, and reads the same either way. To
-//! render, it rebuilds its view's tape. For an event, it declares into a
-//! scratch tape that is thrown away, only the views on the way to the event
-//! run, and a query such as `wasClicked` answers true for the element the
-//! event names, so that the body reacts where it declares the element. One
-//! field says which, as `mode` does for a `std.Io.File.Reader`
-//! (std/Io/File/Reader.zig). A body changes state only inside such a query.
-//!
-//! Declarations return no error. The first allocation failure is kept in
-//! `err`, as `std.Io.File.Writer` keeps its `err` (std/Io/File/Writer.zig),
-//! every later declaration does nothing, and the frame fails with
-//! `error.OutOfMemory`. This is because `defer ui.close(node)` cannot `try`,
-//! and because a render that declares no more than the last one reuses its
-//! capacity, so only a growing render can fail.
+//! the queries that report their input. A body runs to render its tape, or for
+//! an event, where a query such as `wasClicked` answers for the element the
+//! event names. Declarations return no error, since `defer ui.close(node)`
+//! cannot `try`: the first failure is kept in `err` and fails the frame.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -99,35 +82,26 @@ base: usize,
 /// How many bodies are running, one inside the other.
 depth: u32 = 0,
 err: ?Allocator.Error = null,
-/// The group the innermost open element hands down, as the elements of the
-/// running bodies declared it in Zig: what a text that sets nothing of its
-/// own shows with. Read it through `currentGroup`, which first ends the
-/// groups of the elements that closed since. It is the defaults while no
-/// scope holds.
+/// The group the innermost open element hands down: what a text that sets
+/// nothing of its own shows with. Read it through `currentGroup`, which first
+/// ends the groups of the elements that closed since.
 group: inherit.Group = .defaults,
 /// The values of `group`, which a text copies. Read it through
 /// `textStyle`, as `group` is read.
 text_style: style.Inherited.Resolved = .{},
-/// The innermost open element of the running body that set a text color,
-/// as an index into its tape, or the root when none did. A text or an icon
-/// declared here takes its color from it, and so do the looks that reach
-/// one: see `Tape.Text.color_source`. Read it after `currentGroup`, as
-/// `group` is read.
+/// The innermost open element of the running body that set a text color, as
+/// an index into its tape, or the root, as `Tape.Text.color_source` says.
+/// Read it after `currentGroup`.
 color_source: u32 = 0,
 /// How many times a body declared a direction with `styleDirection` this
-/// frame. A view whose body leaves it as it was declared none, and its
-/// texts read left to right as they were declared, so that a view with no
-/// direction costs a compare.
+/// frame, so that a view that declared none costs a compare.
 directions: u32 = 0,
-/// How many of the window's `scopes` hold, from the first. One whose
-/// element closed stays until `currentGroup` next runs, so that `close`
-/// costs nothing for the many elements that set nothing, and the list
-/// keeps those past the depth until the next push.
+/// How many of the window's `scopes` hold, from the first. One whose element
+/// closed stays until `currentGroup` next runs, so that `close` costs nothing
+/// for the many elements that set nothing.
 scope_depth: u32 = 0,
-/// Whether the window's sheet makes boxes for `::before` and `::after`,
-/// which an element that declares something selectors read may then have.
-/// The first such element of a frame finds out, so that a body that
-/// declares none pays nothing for it.
+/// Whether the window's sheet makes boxes for `::before` and `::after`. The
+/// first element of a frame that declares something selectors read finds out.
 generates: Generates = .unknown,
 /// Whether the element being opened is a paragraph, whose marker and
 /// `::before` box go after its anchor, and those boxes until they do.
@@ -145,11 +119,8 @@ has_afters: bool = false,
 pub const Generates = enum { unknown, no, yes };
 
 /// An open element that declared what its descendants inherit, which
-/// `styleText` pushes onto the window's `scopes`. It names the element as
-/// `std.Progress.Ipc.Index` names a slot, by its place and by what tells it
-/// from whatever takes the place after it: its index in `core.open`, and
-/// its node and key, which an element opened there after it closed does not
-/// share.
+/// `styleText` pushes onto the window's `scopes`. Its index in `core.open`,
+/// node and key tell it from an element opened there after it closed.
 pub const Scope = struct {
     owner: u32,
     node: u32,
@@ -179,12 +150,9 @@ pub const Mode = enum {
 };
 
 /// Opens an element that arranges the elements declared before its `close`.
-/// A body declares one element, or one mounted view, at its top, and
-/// everything else inside it.
-///
-/// Inline, so that the fields of `box` go from the call straight into the
-/// tape's columns. Handed over as one value in memory, a box costs about as
-/// much again to read back as the element costs to write.
+/// A body declares one element or mounted view at its top. Inline, so that the
+/// fields of `box` go straight into the tape's columns: through memory, a box
+/// cost about as much again as writing the element.
 pub inline fn open(ui: *Ui, box: style.Box) Node {
     const core = ui.core;
     if (core.open.items.len == core.open.capacity) ui.reserveOpen() catch |err| return ui.fail(err);
@@ -202,17 +170,10 @@ fn colorDisabled(ui: *Ui, color: geometry.Color) void {
     ui.core.scopes.items[ui.scope_depth - 1].disabled_color = color;
 }
 
-/// Opens a scroll container, which is an element as `open` makes one with
-/// `box`, and which `close` closes. Its children lay out with no bound
-/// along the axes it scrolls, and nothing of theirs shows outside its
-/// border. A wheel or a touchpad that scrolls over it moves them, as far as
-/// they reach and no further, and no body runs and nothing is laid out for
-/// it. It scrolls along `box.scroll`, or, when that is `none`, along its
-/// direction.
-///
-/// zui keeps how far it scrolled while the body declares it under the same
-/// key, so a container whose place among its siblings changes needs an
-/// `id`. `scrollOffset` reads the offset and `scrollTo` sets it.
+/// Opens a scroll container, which `close` closes. It scrolls along
+/// `box.scroll`, or its direction when that is `none`, with no body run. zui
+/// keeps the offset by key, so a container that moves among its siblings needs
+/// an `id`. `scrollOffset` reads the offset and `scrollTo` sets it.
 pub inline fn scroll(ui: *Ui, box: style.Box) Node {
     var container = box;
     if (container.scroll == .none) container.scroll = switch (box.direction) {
@@ -233,10 +194,8 @@ pub const ListOptions = struct {
     /// the one row on each side that the keyboard's focus moves to. A scroll
     /// of up to this many rows runs no body.
     overscan: u32 = 8,
-    /// The container: how it sizes, its padding, and what it paints. The
-    /// list lays its rows out in a column with no gap between them, and
-    /// scrolls them up and down, or also to the side when this scrolls
-    /// along both axes or to the side.
+    /// The container: how it sizes, its padding, and what it paints. The rows lay
+    /// out in a column with no gap.
     box: style.Box = .{ .width = .fill, .height = .fill },
 };
 
@@ -255,21 +214,11 @@ pub const List = struct {
     key: Tape.Key = @fromBackingInt(0),
 };
 
-/// Opens a virtual list: a scroll container of `options.count` rows of
-/// `options.row_height` each, of which the body declares only the rows from
-/// `first` up to `end` of the result, in order, inside it, before it closes
-/// `node` with `close`. Those are the rows that show, one more on each side,
-/// and `options.overscan` more. The rows declared stand where the whole list
-/// would put them, and the container's content is as tall as every row, so
-/// a scroll moves through the whole list.
-///
-/// A scroll that leaves fewer than one row declared past either edge of
-/// what shows runs the body of the list's view once, to declare the rows
-/// around where it stopped. Any other scroll runs no body. A row is best a
-/// mounted view, with its index as its `id`, so that a row which stays
-/// declared and whose props did not change keeps its tape and its records.
-///
-/// zui keeps the list's offset under `id` as it keeps a scroll container's.
+/// Opens a virtual list of `options.count` rows of `options.row_height` each.
+/// The body declares only the rows from `first` up to `end` of the result, in
+/// order, before it closes `node`, and a scroll runs the body only once less
+/// than a row is declared past an edge. A row is best a mounted view with its
+/// index as `id`, so that a row whose props did not change keeps its tape.
 pub fn scrollList(ui: *Ui, id: Tape.Id, options: ListOptions) List {
     assert(options.row_height > 0);
     var box = options.box;
@@ -288,62 +237,17 @@ pub fn scrollList(ui: *Ui, id: Tape.Id, options: ListOptions) List {
 pub const MeasuredListOptions = measured_list.Options;
 
 /// Opens a virtual list of `options.count` rows whose heights differ, as
-/// gpui's `list()` is: a chat, a log, a list of mail. The body declares
-/// only the rows from `first` up to `end` of the result, in order, one
-/// element to a row, inside it, before it closes `node` with `close`. Each
-/// row sizes itself, and its element's box, from the top of one row to the
-/// top of the next, is its height.
-///
-/// The list measures the rows it lays out, takes each row that no frame
-/// has laid out to be as tall as the mean of those it did, and keeps the
-/// row at its top in place as heights become known. A scroll that stays
-/// inside the rows declared runs no body, and one that leaves them runs
-/// the body of the list's view once. With `.alignment = .bottom`, rows that
-/// do not fill the list stand at its bottom and a new list shows its end.
-/// With `.follow = .end`, a list at its end stays there as rows arrive and
-/// grow, until a scroll up, and again from a scroll back down to the end.
-/// A row is best a mounted view, with a stable `id`, so that a row which
-/// stays declared and whose props did not change keeps its tape.
-///
-/// Rows that arrive or leave at the end need no word: the count says so.
-/// Rows replaced anywhere else are told with `replaceRows`, and
-/// `scrollToRow` brings a row whole into view.
-///
-/// zui keeps the rows' heights and where the list is scrolled under the
-/// list's key, which `id` makes in its view, and keeps them when the list
-/// goes: when its view goes, or when a render of its view leaves it out.
-/// The next list declared under that key shows the row that stood at its
-/// top where it stood, or its end when it was at its end, from its first
-/// frame, as gpui's list does from the `ListState` its view keeps. The
-/// window keeps the places of the `measured_list.most_gone` lists that went
-/// last, and each costs 16 bytes for each of its rows.
-///
-/// A list that went with its view finds its row again by the `id` the body
-/// gave the row's element, so that rows that came in front of it while it
-/// was gone, which no body could tell it of, move it with them: it looks
-/// among the rows it declares around the place it left, then where the row
-/// stands if every row that came while it was gone came in front of it. A
-/// list that finds the row in neither place shows its end, as one does
-/// whose rows all went. A list that a render of its view left out keeps
-/// the row's index, as one does whose rows have no `id`. A body whose rows
-/// moved otherwise tells the list with `replaceRows`, through the `List` it
-/// kept, which reaches a list that went as it reaches any; shows the row it
-/// wants with `scrollToRow`, or the offset it wants with `scrollTo` in the
-/// render that brings the list back, which wins over the place it kept; or
-/// declares the list under another `id`, which starts a new list at its top
-/// or its end.
+/// gpui's `list()` is. The body declares only the rows from `first` up to
+/// `end` of the result, one element to a row, before it closes `node`. Rows
+/// replaced other than at the end are told with `replaceRows`. zui keeps the
+/// heights and the scroll place under the list's key, also after it goes.
 pub fn measuredList(ui: *Ui, id: Tape.Id, options: MeasuredListOptions) List {
     return measured_list.declare(ui, id, options);
 }
 
-/// Tells measured list `list` that the `len` rows from `start` were
-/// replaced with `count` new ones, as `std.ArrayList.replaceRange` replaces
-/// items: rows inserted where `len` is zero, rows removed where `count` is.
-/// The new rows are measured when they show, and the row at the top stays
-/// in place, under its new number. A body tells it where it changes the
-/// rows, in an event pass, from any view, since `list` carries the list's
-/// key. A render tells nothing, since it would tell again each time it
-/// rendered.
+/// Tells measured list `list` that the `len` rows from `start` were replaced
+/// with `count` new ones, as `std.ArrayList.replaceRange` replaces items. Call
+/// it in an event pass, from any view, since a render would tell it again.
 pub fn replaceRows(ui: *Ui, list: List, start: usize, len: usize, count: usize) void {
     if (ui.mode != .event or ui.err != null or list.row_height != 0) return;
     measured_list.replaceRows(ui.core, list.key, start, len, count) catch |err| {
@@ -351,10 +255,9 @@ pub fn replaceRows(ui: *Ui, list: List, start: usize, len: usize, count: usize) 
     };
 }
 
-/// The rows a body declares in list `node`. To render, they are those
-/// around what showed in the last frame, and the list's clip keeps them. In
-/// an event pass, they are those the last render declared, which the event
-/// found the list showing, and of them those that still exist.
+/// The rows a body declares in list `node`: to render, those around what the
+/// last frame showed, and in an event pass, those the last render declared
+/// that still exist.
 fn listRows(ui: *Ui, node: Node, options: ListOptions, box: style.Box) Tape.List.Rows {
     if (ui.err != null) return .{};
     const count: u32 = @intCast(options.count);
@@ -387,67 +290,28 @@ fn listRows(ui: *Ui, node: Node, options: ListOptions, box: style.Box) Tape.List
     }
 }
 
-/// Declares a text field with `id` that shows and edits `options.text`, with
-/// its caret and selection in `model`. The author keeps both and hands the
-/// same two to every run of the body. Returns what happened to the field in
-/// the event this body runs for: typed text goes in at the caret, a click
-/// puts the caret at the boundary nearest the pointer, and the bindings of
-/// `zui.field.keymap` move it, select, delete and submit. The result's
-/// `node` is the element that takes the field's focus, which `focus` takes
-/// in an event pass: `ui.focus(result.node)`.
-///
-/// With `options.is_secret`, the field hides what it holds, as a password
-/// field does, and gives none of it to the clipboard or to a tool that
-/// reads the window.
-///
-/// Under a sheet the field is an `input`, as an area is a `textarea`, and
-/// the sheet styles it over zui's own look, its text's color, size and
-/// font among the rest, as `zui.field.Look` says.
-///
-/// zui keeps how far the text is scrolled and where the caret was drawn, by
-/// the field's key, so a field whose place among its siblings changes needs
-/// a stable `id`. The body runs again when the field gains or loses the
-/// focus, which shows or hides its caret.
+/// Declares a text field with `id` that edits `options.text`, with its caret
+/// and selection in `model`, which the author keeps and hands to every run.
+/// Returns what happened to the field in this event, and `node`, which `focus`
+/// takes. With `options.is_secret` the field hides what it holds, as a
+/// password field does. A field that moves among its siblings needs an `id`.
 pub fn textField(ui: *Ui, id: Tape.Id, model: *edit.Field, options: field.Options) field.Result {
     return field.declare(ui, id, model, options);
 }
 
 /// Declares a text area with `id`: a field of several lines over the same
-/// text and the same `model` as `textField` takes. Its text wraps to its
-/// width, and it is as high as its rows, from the least to the most that
-/// `options.rows` names, past which the rows scroll inside it. Returns what
-/// happened to the area in the event this body runs for, and the element
-/// that takes its focus, as `textField` does.
-///
-/// The caret moves by the rows as drawn, with the bindings of
-/// `zui.field.area_keymap`. Those bind no Enter: a window's keymap says
-/// which key submits the area and which breaks its line, with
-/// `zui.field.enter_sends`, `zui.field.enter_breaks`, or bindings of its
-/// own. Typed and pasted text keeps its line breaks, each as one line feed.
+/// text and `model` as `textField` takes, as high as its rows within
+/// `options.rows`. `zui.field.area_keymap` binds no Enter: a window binds it
+/// with `zui.field.enter_sends`, `zui.field.enter_breaks` or its own.
 pub fn textArea(ui: *Ui, id: Tape.Id, model: *edit.Field, options: field.AreaOptions) field.Result {
     return field.declareArea(ui, id, model, options);
 }
 
 /// Declares a slider with `id` that shows `options.value` between
-/// `options.min` and `options.max`: a track, the filled part of it up to
-/// the value, and a thumb at the value. The author keeps the value and
-/// hands it to every run of the body. Returns what happened to the slider
-/// in the event this body runs for: a click on the track and a drag of the
-/// thumb put the thumb's middle under the pointer, and the bindings of
-/// `zui.slider.keymap` step the value, by `options.step` or a hundredth of
-/// the way, by ten steps, and to either end.
-///
-/// A sheet styles the slider and its parts by the classes `slider`,
-/// `slider-track`, `slider-fill` and `slider-thumb`, as `slider.zig`
-/// says, and a window with no sheet draws zui's own plain look. The slider
-/// reads in the direction of the elements around it, stands upright with
-/// `options.orientation`, and tells a tool that reads the window its role
-/// and, in its name, its value.
-///
-/// zui keeps nothing for a slider that never moves by itself. With
-/// `options.motion` the fill runs to another value over a time with no
-/// body run, and the slider keeps that animation by its key, so it then
-/// needs a stable `id`.
+/// `options.min` and `options.max`, which the author keeps and hands to every
+/// run. Returns what happened to it in this event. A sheet styles it by the
+/// classes `slider`, `slider-track`, `slider-fill` and `slider-thumb`. With
+/// `options.motion` it keeps an animation by its key, so it needs an `id`.
 pub fn slider(ui: *Ui, id: Tape.Id, options: sliders.Options) sliders.Result {
     return sliders.declare(ui, id, options);
 }
@@ -463,22 +327,18 @@ pub fn copyPicture(ui: *Ui, selection: input.Selection, picture: desktop.Picture
     };
 }
 
-/// Asks the platform for what is on `selection`, for the focused element,
-/// as `requestPaste` does for text: of the kinds in `accepted` that the
-/// selection has, the paste brings the one `order` takes, which for
-/// `.best` is the first in `desktop.paste_order`, as Ctrl+V pastes, and for
-/// `.text_first` is text where the selection has text, as Ctrl+Shift+V
-/// pastes. Text arrives as `pastedText`, a picture as `pastedPicture`, and
+/// Asks the platform for what is on `selection`, for the focused element, as
+/// `requestPaste` does for text, bringing the kind of `accepted` that `order`
+/// takes. Text arrives as `pastedText`, a picture as `pastedPicture`, and
 /// files as `pastedFiles`.
 pub fn requestPasteOf(ui: *Ui, selection: input.Selection, accepted: desktop.Contents, order: desktop.PasteOrder) void {
     if (ui.mode != .event or ui.err != null) return;
     TextInput.requestPasteOf(ui.core, selection, accepted, order);
 }
 
-/// The picture that a paste brought `node`, which asked for one with
-/// `requestPasteOf` and still has the focus: the bytes of an image file.
-/// Null otherwise. The bytes are good while the body runs, so a body that
-/// shows the picture keeps a copy, which `image` takes as its `bytes`.
+/// The picture, the bytes of an image file, that a paste brought `node`,
+/// which asked with `requestPasteOf` and still has the focus, or null. The
+/// bytes are good while the body runs.
 pub fn pastedPicture(ui: *const Ui, node: Node) ?desktop.Picture {
     if (ui.mode != .event or ui.err != null) return null;
     const data = TextInput.pastedData(ui.core, ui.keyOf(node)) orelse return null;
@@ -509,16 +369,10 @@ pub fn close(ui: *Ui, node: Node) void {
     nodes.items(.end)[innermost.node] = @intCast(nodes.len);
 }
 
-/// Sets what the texts and icons inside the innermost open element take,
-/// from here to its `close`, where they set none of their own: the font,
-/// the weight, the size, the line height and the color. It goes over what
-/// the elements around it hand down, and a second call for the same
-/// element goes over the first. A view mounted inside the element inherits
-/// it, and a change of it restyles the view with no body, unless the
-/// view's body read it with `inherited`.
-///
-/// The element must belong to the body that is running. Elements that set
-/// a text style nest to any depth.
+/// Sets what the texts and icons inside the innermost open element take, from
+/// here to its `close`, where they set none of their own. It goes over what
+/// the elements around it hand down, and a mounted view inherits it. The
+/// element must belong to the running body.
 pub fn styleText(ui: *Ui, over: style.Inherited) void {
     if (ui.err != null) return;
     ui.declareText(over) catch |err| ui.failText(err);
@@ -569,12 +423,9 @@ fn putOver(declared: style.Inherited, over: style.Inherited) style.Inherited {
     };
 }
 
-/// Sets which way the texts inside the innermost open element read, from
-/// here to its `close`, as CSS's `direction` does (css-writing-modes-4
-/// §2.1): the base direction of a paragraph or a text inside it, and the
-/// direction of an inline box's embedding. An element that sets none takes
-/// the direction of the element around it, and the root of a view reads
-/// left to right.
+/// Sets which way the texts inside the innermost open element read, from here
+/// to its `close`, as CSS's `direction` does (css-writing-modes-4 §2.1). The
+/// root of a view reads left to right.
 pub fn styleDirection(ui: *Ui, direction: text_element.Direction) void {
     if (ui.err != null or ui.mode == .event) return;
     const opened = ui.core.open.items;
@@ -583,18 +434,10 @@ pub fn styleDirection(ui: *Ui, direction: text_element.Direction) void {
     ui.directions +%= 1;
 }
 
-/// Draws the lines of `decoration` across the texts inside the innermost
-/// open element, from here to its `close`, as CSS's `text-decoration` does
-/// (css-text-decor-3 §2): across its texts and those of the inline and
-/// block boxes in its flow, past any element that declares lines of its
-/// own, and not into a view mounted inside it, an atomic inline, a float or
-/// a box out of flow. A second call for the same element goes over the
-/// first: `ui.decorateText(.underline)`.
-///
-/// A decoration whose color is null draws in the color the element gives
-/// its text where this is called, as CSS's `currentcolor` does, so a body
-/// that sets the color with `styleText` sets it first. Declare it before
-/// the element's children.
+/// Draws the lines of `decoration` across the texts inside the innermost open
+/// element, from here to its `close`, as CSS's `text-decoration` does
+/// (css-text-decor-3 §2). A null color is the text's color where this is
+/// called. Declare it before the element's children.
 pub fn decorateText(ui: *Ui, decoration: style.TextDecoration) void {
     if (ui.err != null or ui.mode != .render) return;
     ui.declareDecoration(decoration) catch |err| ui.failText(err);
@@ -626,15 +469,10 @@ noinline fn declareDecoration(ui: *Ui, decoration: style.TextDecoration) Allocat
     try declared.put(core.gpa, decors.items, @intCast(index), .{ .declared = decoration, .color = ui.text_style.color });
 }
 
-/// The group in effect where the body is declaring. The group of each
-/// element that closed since the last call ends here, innermost first, as
-/// its `close` would have ended it. Every scope under one whose element is
-/// open is open too, since each was pushed by an element inside the last.
-///
-/// The group passes from a body to the views it mounts, but the color
-/// source is an index into one body's tape, which `run` keeps for each
-/// body. So a scope that a body which has since ended pushed gives back its
-/// group and not its color source.
+/// The group in effect where the body is declaring. The group of each element
+/// that closed since the last call ends here, innermost first. A scope that a
+/// body which has since ended pushed gives back its group and not its color
+/// source, which indexes that body's tape.
 fn currentGroup(ui: *Ui) inherit.Group {
     const core = ui.core;
     const opened = core.open.items;
@@ -646,10 +484,8 @@ fn currentGroup(ui: *Ui) inherit.Group {
         if (scope.depth == ui.depth) ui.color_source = scope.outer_source;
         ui.scope_depth -= 1;
     }
-    // The list keeps its length, which `declareText` cuts before it pushes.
-    // Cut here, in the branch that every declaration of a text inlines, it
-    // cost each text of the benchmark's text scene, which runs no branch of
-    // it, five instructions.
+    // The list keeps its length, which `declareText` cuts before it pushes: cut
+    // here, it cost each text of the text scene five instructions.
     return ui.group;
 }
 
@@ -660,18 +496,10 @@ fn textStyle(ui: *Ui) style.Inherited.Resolved {
     return ui.text_style;
 }
 
-/// What a text declared here takes from the elements around it where it
-/// sets none of its own: the font, the size, the line height and the
-/// color, with what a sheet gives the elements around the view's slot. A
-/// body that reads it runs again whenever its view's slot hands it another
-/// group, as when its props change, where a view whose body did not read
-/// it is restyled with no body.
-///
-/// Inside the running body's own elements, it holds what the last restyle
-/// gave the innermost open element, a sheet's values among them. A sheet
-/// applies once the bodies have run, so when the restyle of this frame
-/// gives that element other values, the body runs again in the same frame
-/// and reads them.
+/// What a text declared here takes from the elements around it where it sets
+/// none of its own, a sheet's values among them. A body that reads it runs
+/// again when its slot hands it another group, and again in the same frame
+/// when the restyle gives the innermost open element other values.
 pub fn inherited(ui: *Ui) style.Inherited.Resolved {
     if (ui.err != null) return .{};
     const core = ui.core;
@@ -716,18 +544,10 @@ fn declaredGroup(ui: *Ui) Allocator.Error!inherit.Group {
     return group;
 }
 
-/// Mounts a child view of type `V` in a slot that `box` sizes and paints,
-/// and returns the slot, which belongs to this view. `box.id` tells the view
-/// from its siblings, so views mounted in a loop need one each.
-///
-/// zui creates the view the first time its parent mounts it and keeps it
-/// until a render of the parent leaves it out. The child's body runs now if
-/// the view is new, if `props` hash differently than the last time it ran,
-/// or if an invalidation named it or one of its descendants. Otherwise its
-/// tape, its layout and what it painted all stand.
-///
-/// In an event pass the child's body runs when the event is for the child
-/// or a view under it, and nothing is created or destroyed.
+/// Mounts a child view of type `V` in a slot that `box` sizes and paints, and
+/// returns the slot. `box.id` tells it from its siblings. The child's body runs
+/// when the view is new, its `props` hash differently, or an invalidation named
+/// it or a descendant, and otherwise its tape, layout and paint stand.
 pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
     // The slot's payload is its view, which the mount finds only from the
     // key that `append` makes.
@@ -738,10 +558,8 @@ pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
         return @fromBackingInt(slot.index);
     }
     const mounted = core.mountView(V, slot.key, ui.current, slot.index);
-    // The rows may have moved even where the mount then failed, and the
-    // body's end writes through this pointer. One slice serves it and the
-    // test of the props below, as `core.tapeOf` would find the columns
-    // again.
+    // The rows may have moved even where the mount then failed, and the body's
+    // end writes through this pointer.
     const views = core.views.slice();
     ui.tape = &views.items(.tape)[ui.current];
     const child = mounted catch |err| return ui.fail(err);
@@ -765,15 +583,11 @@ pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
     return @fromBackingInt(slot.index);
 }
 
-/// Hands view `child` the group that the elements around its slot declared
-/// in Zig, and says whether its body runs: when it is marked, when its
-/// props hash to another `props_hash` than the last time it ran, or when
-/// its group changed and its body read it. Otherwise a changed group
-/// restyles the view after the bodies, with no body: from the queue in a
-/// window with no sheet, and from the sheet's restyle of the running view
-/// in one with a sheet, whose groups this one leaves out. Inline: as a
-/// call, it cost each row that the benchmark's table mounts more than its
-/// own work, by `zig build bench-check`.
+/// Hands view `child` the group that the elements around its slot declared,
+/// and says whether its body runs: when it is marked, its props hash changed,
+/// or its group changed and its body read it. Otherwise a changed group
+/// restyles the view with no body. Inline: as a call, it cost each row the
+/// table mounts more than its own work.
 inline fn handDown(ui: *Ui, child: u32, props_hash: u64, is_marked: bool) Allocator.Error!bool {
     const core = ui.core;
     const record = &core.handed.items[child];
@@ -962,7 +776,6 @@ test "a look known at compile time declares the text that the same look known at
         try testing.expectEqual([2]f32{ constant_rect.w, constant_rect.h }, [2]f32{ runtime_rect.w, runtime_rect.h });
     }
 
-    // Both resolved what they should, and not the same wrong thing.
     const Font = @FieldType(Tape.Text, "font");
     const styled = Looks.per_look * Looks.all.len;
     try testing.expectEqual(14, texts[0].size);
@@ -1016,10 +829,9 @@ test "a second text style on the same element goes over the first, and both end 
     try testing.expectEqualSlices([2]u32, &.{ .{ 0x102030, 10 }, .{ 0x000000, 20 } }, try paintedText(&window, &buffer));
 }
 
-/// Siblings that set a text style, more than a fixed stack of 32 held, one
-/// more with their id that sets none, and a mounted view that sets its own,
-/// all inside an element that sets one. The siblings share an id, so each
-/// takes the place and the key of the one before.
+/// Siblings that set a text style, more than 32, one more with their id that
+/// sets none, and a mounted view that sets its own, all inside an element
+/// that sets one. The siblings share an id, so each takes the last one's place.
 const Closing = struct {
     pub const Props = struct {};
 
@@ -1073,7 +885,6 @@ test "a text style ends at its element's close, whatever opens in its place, and
         .{ 0x000000, 20 }, // d: the outer style again, past the view
     }, painted[Closing.twins..]);
 
-    // The style the slot hands down is the same in every frame.
     window.invalidate();
     try window.frame();
     try testing.expectEqual(1, window.core.stats.views_rendered);
@@ -1099,7 +910,6 @@ test "a text after a mounted view that set its own color takes the color of the 
 
     var buffer: [2][2]u32 = undefined;
     try testing.expectEqualSlices([2]u32, &.{ .{ 0x00ff00, 16 }, .{ 0x0000ff, 14 } }, try paintedText(&window, &buffer));
-    // The page is node 0 and the element that set the color node 1.
     try testing.expectEqual(1, window.core.tapeOf(Core.root).texts.items[0].color_source);
 }
 
@@ -1170,7 +980,6 @@ test "an icon draws one glyph record over its box, with twice the texels at a sc
             try testing.expectEqual(.glyph, record.kind);
             try testing.expectEqual(rect, record.rect);
             try testing.expectEqual(color, record.color);
-            // The texels are the box in device pixels.
             try testing.expectEqual(rect.w * scale, @as(f32, @floatFromInt(record.a[2])));
             try testing.expectEqual(rect.h * scale, @as(f32, @floatFromInt(record.a[3])));
         }
@@ -1199,14 +1008,12 @@ test "a warm frame with icons allocates nothing" {
     }
     try testing.expectEqual(before.allocations, failing.allocations);
     try testing.expectEqual(before.deallocations, failing.deallocations);
-    // Each render declares the icons anew, and keeps none of the last.
     try testing.expectEqual(3, window.core.tapeOf(Core.root).icons.items.len);
 }
 
-/// The hash that decides whether `mount` looks at a view again: that of
-/// its props, and of the group its slot hands down when an element around
-/// the slot declared one in Zig, so that a change of either reaches
-/// `handDown`.
+/// The hash that decides whether `mount` looks at a view again: that of its
+/// props, and of the group its slot hands down when an element around the
+/// slot declared one.
 fn hashMount(ui: *Ui, props: anytype) u64 {
     const hash = view.hashProps(props);
     if (ui.scope_depth == 0) return hash;
@@ -1215,33 +1022,21 @@ fn hashMount(ui: *Ui, props: anytype) u64 {
     return view.hashProps(.{ hash, @backingInt(group) });
 }
 
-/// Declares a text element that shows `bytes`, which must be UTF-8. The
-/// tape keeps a copy until the view's body runs again, so `bytes` need not
-/// outlive the call. A hard line break in the text starts a row. Each text
-/// property that `look` leaves null takes the one that the innermost
-/// element around it that set it gave, with `styleText` or by a sheet.
-///
-/// Named for `std.Io.Writer.writeAll`, as `print` is for the writer's.
-///
-/// Each call spends a branch of the compile-time quota of the function it
-/// stands in, as an inline call does, so a function that calls `write` and
-/// `print` more than a thousand times raises its quota with
-/// `@setEvalBranchQuota`.
+/// Declares a text element that shows `bytes`, UTF-8, which the tape copies.
+/// A property that `look` leaves null comes from the elements around it. Each
+/// call spends a branch of the caller's compile-time quota, so a function with
+/// more than a thousand calls of `write` and `print` raises its quota.
 pub inline fn write(ui: *Ui, bytes: []const u8, look: style.Text) void {
-    // Inline only to learn whether the caller knows `look` and hand that to
-    // the body, as `std.mem.Allocator.allocAdvancedWithRetAddr` hands its
-    // body the size of a type. A tuple holds a value known at compile time
-    // in a field of its type. Written here and not in a function, since a
-    // call, even at compile time, spends a second branch of the quota.
+    // Inline only to learn whether the caller knows `look`, which a tuple shows
+    // as a comptime field, as `std.mem.Allocator.allocAdvancedWithRetAddr` hands
+    // its body the size of a type. A call here would spend a second branch.
     if (@typeInfo(@TypeOf(.{look})).@"struct".field_attrs[0].@"comptime") return ui.writeKnown(bytes, look);
     ui.writeAny(bytes, look);
 }
 
-/// `write` for a `look` the compiler knows, with a copy for each look in
-/// which the look resolves to constants. Out of line, so that a look costs
-/// the same however many places write it: the benchmark's grid of labels
-/// took 5.7 instructions a label fewer than with this copy inlined into its
-/// one caller.
+/// `write` for a `look` the compiler knows, with a copy for each look. Out of
+/// line, so that a look costs the same however many places write it: inlined,
+/// the grid of labels took 5.7 instructions a label more.
 noinline fn writeKnown(ui: *Ui, bytes: []const u8, comptime look: style.Text) void {
     if (ui.err != null) return;
     const start = ui.tape.bytes.items.len;
@@ -1291,31 +1086,17 @@ noinline fn appendPrinted(ui: *Ui, start: usize, look: style.Text) Allocator.Err
 }
 
 /// `appendText` for a `look` the compiler knows, with a copy for each look,
-/// as `std.mem.Allocator.allocWithSizeAndAlignment` has one for each size,
-/// in which the look resolves to constants. The copy spends the quota of
-/// its inline calls once, and not in the function that writes the text,
-/// where an inline `write` that inlined `appendText` stopped the reference
-/// pages from compiling.
+/// in which the look resolves to constants. The copy spends the quota of its
+/// inline calls once, not in each function that writes text.
 fn appendKnown(ui: *Ui, start: usize, comptime look: style.Text) Allocator.Error!void {
     return @call(.always_inline, appendText, .{ ui, start, look });
 }
 
-/// Opens a paragraph: an element that `box` sizes and paints, whose
-/// children lay out on lines, as css-inline-3 lays out an inline formatting
-/// context. A text declared inside it with `write` or `print` is a run, a
-/// box opened inside it is an inline box, and an icon or a mounted view is
-/// an atomic inline. Runs shape across their boundaries where the font
-/// allows, lines break where Unicode allows at the width layout gives the
-/// paragraph, and every line aligns its boxes on its baselines.
-///
-/// The paragraph's text style, which `styleText` sets once it is open,
-/// is the strut of each line: the least a line is tall, whatever runs are
-/// on it. `look.text_align` places each line within the paragraph's
-/// width. `closeParagraph` closes it.
-///
-/// A paragraph wraps to the width it is given, so it needs one that its
-/// content does not set: `fill`, `fixed`, `percent`, or a `fit` with a
-/// `max`, as a text that wraps does.
+/// Opens a paragraph, an inline formatting context of css-inline-3, that
+/// `box` sizes and paints: a text inside it is a run, a box an inline box, and
+/// an icon or a mounted view an atomic inline. Its text style is the strut of
+/// each line. It needs a width its content does not set, as a wrapping text
+/// does. `closeParagraph` closes it.
 pub fn openParagraph(ui: *Ui, box: style.Box, look: paragraph.Look) Node {
     ui.defers_before = true;
     const node = ui.open(box);
@@ -1371,10 +1152,9 @@ pub fn closeParagraph(ui: *Ui, node: Node) void {
     ui.close(node);
 }
 
-/// Sets where the element declared last sits on its line: an icon, a
-/// mounted view or an inline box inside a paragraph, as CSS's
-/// `vertical-align` places it. An element that sets none sits on the
-/// baseline.
+/// Sets where the element declared last, an icon, a mounted view or an inline
+/// box inside a paragraph, sits on its line, as CSS's `vertical-align` does.
+/// An element that sets none sits on the baseline.
 pub fn alignInline(ui: *Ui, value: paragraph.VerticalAlign) void {
     if (ui.err != null or ui.mode == .event or ui.nodes.len == 0) return;
     var record = ui.lastInlineRecord();
@@ -1382,11 +1162,9 @@ pub fn alignInline(ui: *Ui, value: paragraph.VerticalAlign) void {
     ui.tape.appendInlineAlign(ui.core.gpa, record) catch |err| ui.failText(err);
 }
 
-/// Sets the embedding or the isolate that the inline box declared last
-/// opens in its paragraph, as CSS's `unicode-bidi` does on an inline box
-/// (css-writing-modes-4 §2.2). The box reads in the direction its texts
-/// take. A box that sets none is `normal`, and its text takes part in the
-/// paragraph's reordering as if the box were not there.
+/// Sets the embedding or the isolate that the inline box declared last opens
+/// in its paragraph, as CSS's `unicode-bidi` does (css-writing-modes-4 §2.2).
+/// A box that sets none is `normal`.
 pub fn embedInline(ui: *Ui, value: paragraph.UnicodeBidi) void {
     if (ui.err != null or ui.mode == .event or ui.nodes.len == 0) return;
     var record = ui.lastInlineRecord();
@@ -1407,19 +1185,10 @@ fn lastInlineRecord(ui: *Ui) Tape.InlineAlign {
 }
 
 /// Declares the text element whose text is the tape's bytes from `start` on.
-///
-/// A text with no element around it that set a style resolves against the
-/// defaults, which the compiler knows, so that a `look` known at compile
-/// time costs nothing to resolve. Each case has a copy of `appendTextOver`
-/// of its own. Where the two met before the text was written, the resolved
-/// fields of every text became values known only at run time, and with the
-/// other case out of line, a call that never ran cost the benchmark's grid
-/// of labels 17 instructions a text in spills.
-///
-/// A `look` the compiler knows reaches it through `appendKnown`, which
-/// inlines it, whether or not `write` is inlined into its caller. Called
-/// out of line with such a look, it resolved the look at run time, about
-/// 110 instructions a label of the benchmark's grid.
+/// A text with no styled element around it resolves against the defaults, so
+/// a `look` known at compile time costs nothing to resolve. Each case has its
+/// own copy of `appendTextOver`: merged, they cost the grid of labels 17
+/// instructions a text.
 fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
     if (ui.scope_depth != 0) {
         const outer = ui.textStyle();
@@ -1459,15 +1228,9 @@ fn failText(ui: *Ui, err: Allocator.Error) void {
 }
 
 /// Declares an icon element that draws `drawn`, `look.size` logical pixels
-/// tall and as wide as its proportions make it, in `look.color`. A field
-/// that `look` leaves null takes what the elements around it hand down, as
-/// `styleText` sets it: the height the font size, and the color the text
-/// color, which a look's `color` then reaches as it reaches a text. The
-/// icon is a leaf of that size, and at a scale of 2 it rasterizes at twice
-/// the pixels, as a glyph does.
-///
-/// The tape keeps `drawn`, so its document must outlive every frame that
-/// draws it, as the icons of `zui.icon.set` do.
+/// tall and as wide as its proportions make it, in `look.color`. A field that
+/// `look` leaves null comes from the elements around it. The tape keeps
+/// `drawn`, so its document must outlive every frame that draws it.
 pub fn icon(ui: *Ui, drawn: Icon, look: style.Icon) void {
     if (ui.err != null) return;
     ui.appendIcon(drawn, look) catch |err| return ui.failText(err);
@@ -1489,37 +1252,10 @@ fn appendIcon(ui: *Ui, drawn: Icon, look: style.Icon) Allocator.Error!void {
 }
 
 /// Declares an element that draws a picture in a box that `box` sizes and
-/// paints, fitted and placed as `look` says, and returns `.shown`. Its
-/// content size is the picture's own size, in logical pixels, as CSS sizes
-/// a replaced element: a side that `box` leaves to fit its content takes
-/// the picture's proportions from the other side, when that side is fixed
-/// or, for the height, when the width comes from the parent. Each `fit`
-/// side's minimum and maximum hold on their own.
-///
-/// While the picture loads, or when it failed or the app removed it, it
-/// declares nothing and returns `.loading` or `.failed`, and the body
-/// declares what shows in its place. A view that was told `.loading` runs
-/// again once, when the picture arrives.
-///
-/// A picture handed over with `.keyed` is read from its bytes only when the
-/// window holds no picture under its key, and the body may free them once
-/// this returns. The window lets it go once no view draws it and its keyed
-/// pictures take more than its budget, so a body names it with its bytes
-/// each time it has them, as `images.Source.keyed` says. A body with no
-/// bytes names the key with none: the picture the window holds under it
-/// shows, and with none held this returns `.missing`, declares nothing and
-/// leaves the window as it was.
-///
-/// The picture's texels go to the atlas the first time a frame draws it,
-/// and a frame after that uploads nothing. A picture larger than an atlas
-/// page draws as tiles. The element always has a decor, which holds the
-/// picture, and the picture draws over the element's background and
-/// border, cut to its content box and to the element's rounded corners.
-///
-/// An animated picture plays from its first paint on, with no call, and
-/// its frames run no body: the window moves it on, on its clock, while the
-/// picture shows and the platform takes frames, as `image.Store` says. With
-/// `look.is_still` it shows its first frame and stays on it.
+/// paints, fitted and placed as `look` says, and returns `.shown`. Otherwise
+/// it declares nothing and returns `.loading`, `.failed` or `.missing`, and a
+/// view told `.loading` runs again once the picture arrives. An animated
+/// picture plays with no body run unless `look.is_still`.
 pub fn image(ui: *Ui, source: images.Source, box: style.Box, look: images.Look) images.Shown {
     if (ui.err != null) return .loading;
     return ui.appendImage(source, box, look) catch |err| {
@@ -1573,28 +1309,10 @@ fn appendImage(ui: *Ui, source: images.Source, box: style.Box, look: images.Look
     return .shown;
 }
 
-/// Declares an element that shows the picture of `player` in a box that
-/// `box` sizes and paints, fitted and placed as `look` says. Its content
-/// size is the video's own size, in logical pixels, turned as its file
-/// says, and a side that `box` leaves to fit its content takes the
-/// video's proportions, as `image` sizes a picture.
-///
-/// The element shows the picture where the player is: the first of the
-/// file before it plays, which is its poster, and the one at the place
-/// sought after a seek. The player starts to decode when a frame first
-/// draws the element, so a video that no window shows decodes nothing.
-///
-/// A playing video runs no body: the window shows each picture when its
-/// time comes on the window's clock, as `video.Table` says, and draws only
-/// the element's box again. The body that declares the element runs once
-/// more when the video ends, with `wasWoken` true, when the window has a
-/// queue in `Options.wake`. It commands the player through the player
-/// itself, `play`, `pause` and `seek` among them, and reads its `state`
-/// and `position` there.
-///
-/// A player shows in one window, and outlives no frame that draws it:
-/// destroy it after the view that shows it is gone, or before the window's
-/// next frame.
+/// Declares an element that shows the picture of `player` in a box that `box`
+/// sizes and paints, fitted as `look` says. The player decodes once a frame
+/// draws it, and a playing video runs no body until it ends. A player shows in
+/// one window and must outlive every frame that draws it.
 pub fn video(ui: *Ui, player: *videos.Player, box: style.Box, look: videos.Look) void {
     if (ui.err != null) return;
     ui.appendVideo(player, box, look) catch |err| {
@@ -1602,33 +1320,18 @@ pub fn video(ui: *Ui, player: *videos.Player, box: style.Box, look: videos.Look)
     };
 }
 
-/// Declares the picture of `player` with its controls: a button that
-/// plays and pauses, a seek bar, the time, a button that mutes, a volume,
-/// and a button that steps through rates, as `video.controls` describes
-/// them. `box` sizes the slot they stand in, and a sheet styles each part
-/// by its class, `.video-player` around `.video-picture` and
-/// `.video-controls` among them, and puts the controls under the picture
-/// or over it.
-///
-/// The picture and the controls are a view of their own, `box` is its
-/// slot, and it holds no state: the player is the model. A click or a key
-/// of `video.controls.keymap` runs that view's body and the bodies on the
-/// way to it, and no other. A playing video moves its seek bar and turns
-/// its time with no body at all, but in a window that a tool reads, whose
-/// seek bar's name says the time, and for a video as long as
-/// `Options.glide_under`, whose bar steps with the time: there the turn
-/// of a second runs that view's body and the bodies on the way to it. The
-/// body that calls this commands the player through the player itself, as
-/// with `video`.
+/// Declares the picture of `player` with its controls, as `video.controls`
+/// describes them, as a view of its own in a slot `box` sizes, which a sheet
+/// styles by class, `.video-player` around `.video-picture` and
+/// `.video-controls`. The player is the model, and a playing video moves its
+/// seek bar with no body run.
 pub fn videoPlayer(ui: *Ui, player: *videos.Player, box: style.Box, options: videos.controls.Options) void {
     videos.controls.declarePlayer(ui, player, box, options);
 }
 
-/// Declares the controls of `player` with no picture, for a program that
-/// declares the picture with `video` where it likes: `.video-controls`
-/// and its parts, in a slot that `box` sizes, as a view of their own as
-/// `videoPlayer` says. They take the keys of `video.controls.keymap`
-/// while one of their parts has the focus.
+/// Declares the controls of `player` with no picture, `.video-controls` and
+/// its parts, as a view of their own in a slot `box` sizes. They take the keys
+/// of `video.controls.keymap` while a part has the focus.
 pub fn videoControls(ui: *Ui, player: *videos.Player, box: style.Box, options: videos.controls.Options) void {
     videos.controls.declare(ui, player, box, options);
 }
@@ -1662,15 +1365,9 @@ fn appendVideo(ui: *Ui, player: *videos.Player, box: style.Box, look: videos.Loo
 }
 
 /// Declares an element that draws `drawn` in a box that `box` sizes and
-/// paints, filled and stroked as `look` says, over the element's background
-/// and border and cut to its content box. Its content size is
-/// `paths.contentSize`, which sizes a side that `box` leaves to its content
-/// as a picture's size does for `image`, in proportion to the other side.
-///
-/// The tape keeps a copy of the path and of its dashes until the view's body
-/// runs again, so neither need outlive the call. The path is rasterized at
-/// its exact device size the first time a frame draws it at that size, and
-/// a frame that draws it the same rasterizes nothing and uploads nothing.
+/// paints, filled and stroked as `look` says, cut to its content box. Its
+/// content size is `paths.contentSize`. The tape copies the path and its
+/// dashes, and a frame that draws it at the same size rasterizes nothing.
 pub fn path(ui: *Ui, drawn: paths.Path, box: style.Box, look: paths.Look) void {
     if (ui.err != null) return;
     ui.appendPath(drawn, box, look) catch |err| {
@@ -1737,18 +1434,10 @@ pub fn imageBox(box: style.Box, w: f32, h: f32) style.Box {
 }
 
 /// Says what `node` is to a tool that reads the window, such as a screen
-/// reader: its role, its name when the texts inside it do not give it one,
-/// and the states only the body knows, such as whether it is checked.
-/// Whether it can be clicked or focused, where it is and what is inside it,
-/// zui knows from the element itself. A text needs no description: it is a
-/// label, or it names the element around it when that element's role takes
-/// its name from its content, as a button's does.
-///
-/// `node` is any element the running body declared, a slot that `mount`
-/// returned among them, and a second description replaces the first. It
-/// does nothing while no tool listens and nothing in an event pass, so a
-/// component describes its element each time it declares it and pays one
-/// branch for it when nobody listens.
+/// reader: its role, its name when its texts do not give it one, and states
+/// only the body knows. A second description replaces the first. It does
+/// nothing while no tool listens and in an event pass, so a component
+/// describes its element each time it declares it.
 pub fn describe(ui: *Ui, node: Node, description: accessibility.Description) void {
     if (!ui.core.is_accessible or ui.mode != .render or ui.err != null) return;
     ui.tape.describe(ui.core.gpa, @backingInt(node), description) catch |err| {
@@ -1756,23 +1445,11 @@ pub fn describe(ui: *Ui, node: Node, description: accessibility.Description) voi
     };
 }
 
-/// Gives `node` the custom property `name` with the value `value`, CSS
-/// text that a sheet read at run time reads with `var()`, as an inline
-/// `style` attribute gives an element one on the web
-/// (css-variables-1 §defining-variables). The element's custom property
-/// wins over the sheet's declarations of it, but for an `!important` one,
-/// as an inline style does (css-cascade-5 §style-attr). A value with a
-/// `var()` in it reads the element's other custom properties and those it
-/// inherits, as one in a sheet does.
-///
-/// `node` is any element the running body declared, a slot that `mount`
-/// returned among them, and a second value of a name replaces the first. A
-/// name that does not start with two dashes names no custom property, and
-/// the element keeps nothing for it. A render that gives every element the
-/// values it gave the last time restyles nothing, and one that changes a
-/// value restyles that element and what inherits from it. It does nothing
-/// in an event pass, so a body sets its values each time it declares the
-/// element.
+/// Gives `node` the custom property `name` with the value `value`, CSS text
+/// that a sheet reads with `var()`, as an inline `style` attribute does
+/// (css-variables-1 §defining-variables, css-cascade-5 §style-attr). A name
+/// without two leading dashes is ignored. It does nothing in an event pass, so
+/// a body sets its values each time it declares the element.
 pub fn setCustom(ui: *Ui, node: Node, name: []const u8, value: []const u8) void {
     if (ui.mode != .render or ui.err != null or !Tape.CustomValues.isCustomName(name)) return;
     ui.tape.putCustom(ui.core.gpa, @backingInt(node), name, value) catch |err| {
@@ -1790,11 +1467,8 @@ pub fn printCustom(ui: *Ui, node: Node, name: []const u8, comptime fmt: []const 
     };
 }
 
-/// Runs the body of view `index`, whose state is `state`, into that view's
-/// tape, and then destroys the views it stopped mounting. zui calls this
-/// where it can name a view type: in `mount`, and for a window's root.
-/// In an event pass: runs the body of the view that the slot with `key`
-/// mounts, when the event is for that view or for one under it.
+/// In an event pass, runs the body of the view of type `V` that the slot with
+/// `key` mounts, when the event is for that view or one under it.
 fn pass(ui: *Ui, comptime V: type, props: V.Props, key: Tape.Key) Allocator.Error!void {
     const core = ui.core;
     // A body may declare a view now that its last render did not mount.
@@ -1810,19 +1484,16 @@ fn pass(ui: *Ui, comptime V: type, props: V.Props, key: Tape.Key) Allocator.Erro
     try ui.run(V, view.Instance(V).stateOf(header), child, props);
 }
 
-/// Runs the body of view `index`, whose state is `state`. To render, the
-/// body declares into that view's tape, and the views it stopped mounting
-/// are then destroyed. For an event, it declares into a scratch tape. zui
-/// calls this where it can name a view type: in `mount`, and for a window's
-/// root through `runRoot`.
+/// Runs the body of view `index`, whose state is `state`: to render into that
+/// view's tape, then destroying the views it stopped mounting, or for an
+/// event into a scratch tape.
 pub inline fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) Allocator.Error!void {
     return ui.runBody(V, state, index, props, false);
 }
 
-/// Runs the body of a window's root view, of type `V`, as `run` does, and
-/// then declares the dialog of the question that shows, if one does, after
-/// what the body declared. Only the root's run has the step, so no other
-/// body pays for it.
+/// Runs the body of a window's root view as `run` does, and then declares the
+/// dialog of the question that shows, if one does. Only the root's run has
+/// the step, so no other body pays for it.
 pub fn runRoot(ui: *Ui, comptime V: type, state: *V, props: V.Props) Allocator.Error!void {
     return ui.runBody(V, state, Core.root, props, true);
 }
@@ -1861,11 +1532,10 @@ fn runBody(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props, com
     if (ui.generates == .yes and ui.err == null) ui.closeAfters() catch |err| {
         ui.err = err;
     };
-    // A mount that failed may have moved the rows and left `ui.tape` behind,
-    // and a body that failed further in left its own view in `ui.current`.
-    // The view, the depth and the columns are always of one body, so find
-    // the tape again. A text of the body may name a spacing of the window's
-    // table, which the body may have made.
+    // A mount that failed may have moved the rows and left `ui.tape` behind, and
+    // a body that failed further in left its own view in `ui.current`, so find the
+    // tape again. A text of the body may name a spacing of the window's table,
+    // which the body may have made.
     const ran = ui.tapeOfCurrent();
     ran.nodes.len = ui.nodes.len;
     ran.spacings = core.groups.spacings;
@@ -1891,12 +1561,9 @@ fn runBody(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props, com
     ui.color_source = outer_source;
 }
 
-/// Declares the dialog of the question that shows, after the root's body,
-/// as the last children of the element at the top of the root's tape,
-/// which it opens again for them, as `closeAfters` appends a box to an
-/// element that closed. A tape holds one element at its top, so the
-/// dialog goes inside it. A body that declared nothing gets an element to
-/// hold the dialog.
+/// Declares the dialog of the question that shows as the last children of
+/// the element at the top of the root's tape, which it opens again for them.
+/// A body that declared nothing gets an element to hold the dialog.
 noinline fn declareDialog(ui: *Ui) void {
     // The scopes of the elements that closed end, so that the dialog takes
     // none of their text styles.
@@ -1925,11 +1592,9 @@ fn tapeOfCurrent(ui: *const Ui) *Tape {
     };
 }
 
-/// Whether the event this body runs for is a click on `node`: a press and a
-/// release of the pointer's left button on the element, which declared
-/// `clickable`, or `activate` while it has the focus. Each click of a double
-/// click is one. A body reacts to the click here, and the next frame shows
-/// what it changed. False whenever the body runs to render.
+/// Whether the event this body runs for is a click on `node`, which declared
+/// `clickable`: a left press and release on it, or `activate` while it has
+/// the focus. Each click of a double click is one. False when it renders.
 pub fn wasClicked(ui: *const Ui, node: Node) bool {
     if (ui.mode != .event or ui.err != null) return false;
     return switch (ui.core.delivery.?) {
@@ -1953,10 +1618,9 @@ pub fn clicked(ui: *const Ui, node: Node) ?Pointer.Click {
     };
 }
 
-/// The step of a drag of `node` that the event this body runs for is: where
-/// it started, where the pointer is now and was at the step before, and
-/// whether it started, moved, ended or was cancelled. The element declared
-/// `draggable`. Null otherwise.
+/// The step of a drag of `node`, which declared `draggable`, that the event
+/// this body runs for is: where it started, where the pointer is and was, and
+/// whether it started, moved, ended or was cancelled. Null otherwise.
 pub fn dragged(ui: *const Ui, node: Node) ?Pointer.Drag {
     const delivered = ui.pointerEvent(node) orelse return null;
     return switch (delivered) {
@@ -1966,11 +1630,9 @@ pub fn dragged(ui: *const Ui, node: Node) ?Pointer.Drag {
 }
 
 /// Makes `node` droppable: a drag that carries a payload drops it on the
-/// innermost droppable element under the pointer, `isDragOver` says so
-/// while it is over it, and `dropped` hands its body the payload. A
-/// droppable element takes the pointer, as a clickable one does. It is a
-/// call and not a field of `style.Box`, since every element pays for each
-/// field of the box and few are droppable.
+/// innermost droppable element under the pointer, which takes the pointer as
+/// a clickable one does. A call and not a field of `style.Box`, since every
+/// element pays for each field of the box.
 pub fn acceptDrops(ui: *Ui, node: Node) void {
     // An event pass tests nothing against what its bodies declare.
     if (ui.mode != .render or ui.err != null) return;
@@ -1990,13 +1652,10 @@ pub fn acceptDrops(ui: *Ui, node: Node) void {
     };
 }
 
-/// Gives the drag of `node` a payload: `value`, which a droppable element's
-/// body takes with `dropped`. Call it in an event of the drag, such as its
-/// start, which `dragged` reports. Text is a `[]const u8` and files are a
-/// `Pointer.Files`, and the window keeps a copy of what they point at, so a
-/// drag of either that leaves the window goes on to other programs. A value
-/// of any other type is copied as its bytes, so what it points at must stay
-/// alive until the drop. A later call takes the place of an earlier one.
+/// Gives the drag of `node` a payload that a droppable element's body takes
+/// with `dropped`. Call it in an event of the drag. The window copies text and
+/// `Pointer.Files`, which may then leave the window. Any other type is copied
+/// as its bytes, so what it points at must outlive the drop.
 pub fn carry(ui: *Ui, node: Node, value: anytype) void {
     if (ui.mode != .event or ui.err != null) return;
     // A string literal is text.
@@ -2020,41 +1679,34 @@ fn isText(comptime T: type) bool {
     };
 }
 
-/// Names `node`, an anchored element this body declares while the drag of
-/// one of its elements carries a payload, as what shows the payload: it
-/// follows the pointer from where it was placed for the rest of the drag,
-/// with no body run, and takes no pointer, so that the pointer reaches the
-/// element a drop would land on under it.
+/// Names `node`, an anchored element this body declares while its drag
+/// carries a payload, as what shows the payload: it follows the pointer with
+/// no body run and takes no pointer.
 pub fn dragPreview(ui: *Ui, node: Node) void {
     if (ui.mode != .render or ui.err != null) return;
     Pointer.setPreview(ui.core, .{ .view = ui.core.views.items(.key)[ui.current], .element = ui.keyOf(node) });
 }
 
-/// Asks that `node`, an anchored element this body declares, show in a
-/// pop-up window of its own, which the system may place past the window's
-/// edges, where the platform opens pop-ups. An anchored element that fits
-/// on no side inside its window becomes one without asking. Its input
-/// reaches this body as the window's does.
+/// Asks that `node`, an anchored element this body declares, show in a pop-up
+/// window of its own, which may pass the window's edges. An anchored element
+/// that fits on no side becomes one without asking.
 pub fn popOut(ui: *Ui, node: Node) void {
     if (ui.mode != .render or ui.err != null) return;
     Layer.askPopup(ui.core, ui.core.views.items(.key)[ui.current], ui.keyOf(node));
 }
 
 /// Whether a drag that carries a value of type `T` is over `node`, which
-/// `acceptDrops` made droppable, and a release now would drop it there. A
-/// body that asks this runs again when the answer may have changed, as
-/// `isHovered` does.
+/// `acceptDrops` made droppable. A body that asks runs again when the answer
+/// may have changed.
 pub fn isDragOver(ui: *Ui, node: Node, comptime T: type) bool {
     if (ui.err != null) return false;
     ui.watch(.{ .hover = true });
     return ui.core.pointer.isDragOver(ui.keyOf(node), Pointer.kindOf(T));
 }
 
-/// The payload that the event this body runs for dropped on `node`, when
-/// it is a value of type `T`, as `carry` gave it or a drag from another
-/// program brought it. Text and files point into the window's copy, which
-/// holds until the event pass ends. Null for a payload of another type, for
-/// any other event, and whenever the body runs to render.
+/// The payload of type `T` that the event this body runs for dropped on
+/// `node`, or null. Text and files point into the window's copy, which holds
+/// until the event pass ends.
 pub fn dropped(ui: *const Ui, node: Node, comptime T: type) ?T {
     const delivered = ui.pointerEvent(node) orelse return null;
     return switch (delivered) {
@@ -2072,10 +1724,8 @@ fn pointerEvent(ui: *const Ui, node: Node) ?Pointer.Event {
 }
 
 /// Whether the event this body runs for is a key binding that matched
-/// `action`. Every body on the way to the focused element's view sees it,
-/// or the root's body alone when nothing is focused. A body that asks this
-/// as it renders makes the action available, as `isActionAvailable` says,
-/// while the focus is in its view or below it.
+/// `action`, which every body on the way to the focused element's view sees.
+/// A body that asks as it renders makes the action available.
 pub fn wasAction(ui: *Ui, action: input.Action) bool {
     if (ui.err != null) return false;
     if (ui.mode != .event) {
@@ -2091,10 +1741,8 @@ pub fn wasAction(ui: *Ui, action: input.Action) bool {
 }
 
 /// The action of the event this body runs for, when a binding of the key
-/// context that `node` declares names it and the focus is on `node` or
-/// inside it: the action an element takes for itself, as a menu takes
-/// `dismiss` and its shortcuts. Null for any other event, and whenever the
-/// body runs to render.
+/// context `node` declares names it and the focus is on or inside `node`, as
+/// a menu takes `dismiss`. Null otherwise.
 pub fn takeAction(ui: *const Ui, node: Node) ?input.Action {
     if (ui.mode != .event or ui.err != null) return null;
     const action = switch (ui.core.delivery.?) {
@@ -2105,11 +1753,8 @@ pub fn takeAction(ui: *const Ui, node: Node) ?input.Action {
 }
 
 /// The data of the action of type `T` that the event this body runs for
-/// delivers, when a binding of that action matched: the fields its binding
-/// gave, or their defaults. Every body on the way to the focused element's
-/// view sees it, as `wasAction` does, and a body that asks makes the action
-/// available as `wasAction` does. Null for any other event, and whenever
-/// the body runs to render.
+/// delivers: the fields its binding gave, or their defaults. It is seen as
+/// `wasAction` is. Null otherwise.
 pub fn actionData(ui: *Ui, comptime T: type) ?T {
     if (!ui.wasAction(.of(T))) return null;
     const data = ui.core.keyboard.data;
@@ -2130,12 +1775,9 @@ pub fn keyContext(ui: *Ui, context: input.Context) Tape.Id {
     };
 }
 
-/// The keystroke the event this body runs for shows before the keymap
-/// takes it. A body that asks this as it renders runs in an event pass of
-/// its own before each keystroke the window takes, where it may stop the
-/// keystroke with `stopKeystroke`, as gpui's `intercept_keystrokes` runs
-/// its callback, until it stops asking. Null for any other event, and
-/// whenever the body runs to render.
+/// The keystroke the event this body runs for shows before the keymap takes
+/// it, as gpui's `intercept_keystrokes`. A body that asks as it renders runs
+/// before each keystroke and may stop it with `stopKeystroke`.
 pub fn interceptedKeystroke(ui: *Ui) ?input.Keystroke {
     const watched = ui.watchKeystrokes(.before) orelse return null;
     return watched.keystroke;
@@ -2153,14 +1795,9 @@ pub fn stopKeystroke(ui: *Ui) void {
     }
 }
 
-/// The keystroke the event this body runs for shows once the keymap is
-/// done with it, with the action it ran or none when it went on to the
-/// focused element as typed. A body that asks this as it renders runs in
-/// an event pass of its own after each keystroke, as gpui's
-/// `observe_keystrokes` runs its callback, until it stops asking. The
-/// keystrokes of a chord show once it runs or breaks off, so a chord that
-/// waits runs no body. Null for any other event, and whenever the body runs
-/// to render.
+/// The keystroke the event this body runs for shows once the keymap is done
+/// with it, with the action it ran, as gpui's `observe_keystrokes`. A body that
+/// asks as it renders runs after each keystroke, and a chord shows once it ends.
 pub fn observedKeystroke(ui: *Ui) ?input.Watched {
     return ui.watchKeystrokes(.after);
 }
@@ -2185,10 +1822,8 @@ pub fn knownActions(ui: *const Ui) []const input.Known {
 }
 
 /// Whether `action` does something from the focus now: zui handles it, a
-/// binding of it applies in a key context on the focus path, or a body on
-/// the way from the root to the focused element's view asked about it as it
-/// last rendered, as gpui's `is_action_available` asks whether a listener
-/// is on the focus path. A body that asks runs again when the focus moves.
+/// binding applies on the focus path, or a body there asked about it as it
+/// last rendered. A body that asks runs again when the focus moves.
 pub fn isActionAvailable(ui: *Ui, action: input.Action) bool {
     if (ui.err != null) return false;
     ui.askFocus();
@@ -2198,12 +1833,9 @@ pub fn isActionAvailable(ui: *Ui, action: input.Action) bool {
     };
 }
 
-/// The keys that send `action` from the focus now, as a menu shows them
-/// beside the item on this keyboard's layout: print it with `{f}`, as in
-/// `ui.print("{f}", .{shortcut}, .{})`. Null when no binding sends it from
-/// here. A body that asks runs again when the focus moves, when the
-/// keyboard's layout changes, and when the window's other state does, as
-/// `modifiers` says.
+/// The keys that send `action` from the focus now, as a menu shows them:
+/// print it with `{f}`. Null when no binding sends it. A body that asks runs
+/// again when the focus, the keyboard's layout or the modifiers change.
 pub fn shortcut(ui: *Ui, action: input.Action) ?input.Shortcut {
     if (ui.err != null) return null;
     ui.watchWindow(.{ .window = true });
@@ -2232,11 +1864,9 @@ pub fn keyboardLayout(ui: *Ui) *const input.Layout {
 }
 
 /// Whether the event this body runs for dismisses `node`, an anchored
-/// element: a press outside it, when it declared `.dismiss =
-/// .outside_press`, or the action `dismiss` while the focus is inside it,
-/// or while no open anchored element holds the focus and it opened last.
-/// The body closes it by no longer declaring it. False whenever the body
-/// runs to render.
+/// element: a press outside it under `.dismiss = .outside_press`, or `dismiss`
+/// while the focus is inside it or it opened last. The body closes it by no
+/// longer declaring it.
 pub fn wasDismissed(ui: *const Ui, node: Node) bool {
     if (ui.mode != .event or ui.err != null) return false;
     const dismissing = ui.core.overlays.dismissing orelse return false;
@@ -2284,17 +1914,9 @@ pub fn copy(ui: *Ui, selection: input.Selection, text: []const u8) void {
 }
 
 /// Sets whether a person can select the text of the innermost open element
-/// and of the elements inside it, from here to its `close`, as CSS's
-/// `user-select` does (css-ui-4 §6.2): `none` keeps its text out of every
-/// selection, `all` has a selection take all of it or none, `contain`
-/// keeps a selection that starts inside it from leaving it, `text` makes
-/// it selectable where an element around it is not, and `auto` leaves it
-/// to the elements around it. Every text is selectable but the text of an
-/// element that takes a click, such as a button's label, and this goes
-/// over what a sheet says.
-///
-/// The element must belong to the body that is running. It keeps the
-/// value while each render of the body sets it.
+/// and those inside it, from here to its `close`, as CSS's `user-select` does
+/// (css-ui-4 §6.2). Every text is selectable but that of a clickable element.
+/// The element must belong to the running body, which sets it each render.
 pub fn styleUserSelect(ui: *Ui, value: text_selection.UserSelect) void {
     if (ui.err != null or ui.mode == .event) return;
     const opened = ui.core.open.items;
@@ -2322,18 +1944,13 @@ pub fn clearSelection(ui: *Ui) void {
     text_selection.clear(ui.core);
 }
 
-/// The rows of virtual list `list` whose text a copy of the selection
-/// lacks, since the list declares only the rows that show, or null when no
-/// copy waits for any. A body whose list holds text a person selects
-/// answers it where it declares the list, with `copyRow` for each row, in
-/// order:
+/// The rows of virtual list `list`, strictly between the rows where the
+/// selection starts and ends, whose text a copy lacks, or null. A body answers
+/// where it declares the list, with `copyRow` for each row in order:
 ///
 ///     if (ui.rowsToCopy(list)) |rows| {
 ///         for (rows.first..rows.end) |row| ui.copyRow(list, row, lines[row]);
 ///     }
-///
-/// The rows are those strictly between the two rows the selection starts
-/// and ends in, whose parts the window keeps itself.
 pub fn rowsToCopy(ui: *Ui, list: List) ?text_selection.Rows {
     if (ui.err != null) return null;
     return text_selection.rowsWanted(ui.core, ui.keyOf(list.node));
@@ -2348,30 +1965,25 @@ pub fn copyRow(ui: *Ui, list: List, row: usize, text: []const u8) void {
     };
 }
 
-/// Asks the platform for the text on `selection`, for the focused element.
-/// `pastedText` reports it in a later event pass, once it has arrived, if
-/// the element still has the focus. Call it where an input query answered,
-/// as `copy` is. Nothing happens while no element has the focus.
+/// Asks the platform for the text on `selection`, for the focused element,
+/// which `pastedText` reports in a later event pass if the element still has
+/// the focus. Call it where an input query answered.
 pub fn requestPaste(ui: *Ui, selection: input.Selection) void {
     if (ui.mode != .event or ui.err != null) return;
     TextInput.requestPaste(ui.core, selection);
 }
 
-/// What an input method composes in `node`, which has the focus, or null.
-/// A body shows the text at the caret, apart from the element's own text,
-/// until the input method commits it or drops it. A change runs the body
-/// again. The text is good while the body runs.
+/// What an input method composes in `node`, which has the focus, or null. A
+/// body shows it at the caret until the input method commits or drops it.
+/// The text is good while the body runs.
 pub fn preedit(ui: *const Ui, node: Node) ?input.Preedit {
     if (ui.err != null) return null;
     return TextInput.preeditOf(ui.core, ui.keyOf(node));
 }
 
 /// Says that `node`, a focusable element, takes text, and where its caret
-/// is, in logical pixels from the element's top-left corner. While `node`
-/// has the focus, the platform's input method is on, and it shows what it
-/// offers beside the caret. A body reports the caret each time it renders,
-/// and runs again when the focus moves. A body that runs for an event
-/// reports nothing.
+/// is, in logical pixels from its top-left corner, for the input method. A
+/// body reports it each time it renders.
 pub fn reportCaret(ui: *Ui, node: Node, caret: geometry.Rect) void {
     if (ui.mode != .render or ui.err != null) return;
     ui.watch(.{ .focus = true });
@@ -2390,11 +2002,8 @@ pub fn scrollDelta(ui: *const Ui, node: Node) ?geometry.Point {
 }
 
 /// How far scroll container `node` has moved its children up and to the
-/// left, in logical pixels, which is the point of its content that shows at
-/// its top-left corner. Zero for an element that does not scroll.
-///
-/// A scroll runs no body, except that of a view that asked this the last
-/// time it rendered: it runs again when a container of its view scrolls.
+/// left, in logical pixels, or zero. A view that asked this as it rendered
+/// runs again when a container of its view scrolls.
 pub fn scrollOffset(ui: *Ui, node: Node) geometry.Point {
     if (ui.err != null) return .{};
     ui.watch(.{ .scroll = true });
@@ -2402,12 +2011,9 @@ pub fn scrollOffset(ui: *Ui, node: Node) geometry.Point {
     return located.tape.clips.items[located.clip].offset;
 }
 
-/// Moves the children of scroll container `node` so that the point
-/// `offset` of its content shows at its top-left corner, as far as the
-/// content reaches. The next frame shows it. In an event pass it moves the
-/// container that the view rendered last, and the render that follows
-/// keeps the offset. A container whose sheet gives it `scroll-behavior:
-/// smooth` glides there, as `scrollToWith` says.
+/// Moves scroll container `node` so that the point `offset` of its content
+/// shows at its top-left corner, as far as the content reaches. A sheet's
+/// `scroll-behavior: smooth` makes it glide, as `scrollToWith` says.
 pub fn scrollTo(ui: *Ui, node: Node, offset: geometry.Point) void {
     ui.scrollToWith(node, offset, .{});
 }
@@ -2422,10 +2028,8 @@ pub const ScrollOptions = struct {
 };
 
 /// As `scrollTo`, with the choice of how the container goes there. A glide
-/// runs no body: the frames after this one move the container, and a body
-/// that asks for the same offset each time it renders keeps the glide it
-/// started. A container that snaps rests on the snap position nearest to
-/// the offset.
+/// runs no body, and a container that snaps rests on the snap position
+/// nearest the offset.
 pub fn scrollToWith(ui: *Ui, node: Node, offset: geometry.Point, options: ScrollOptions) void {
     if (ui.err != null) return;
     const located = ui.locateClip(node) orelse return;
@@ -2450,11 +2054,9 @@ pub fn scrollToWith(ui: *Ui, node: Node, offset: geometry.Point, options: Scroll
     }
 }
 
-/// Scrolls `list` the least distance that shows row `row` whole. The next
-/// frame shows it, and when the row was not declared, the list's view runs
-/// to declare the rows around it. Before a frame has measured the list, the
-/// row goes to its top. A list whose sheet gives it `scroll-behavior:
-/// smooth` glides there, as `scrollToRowWith` says.
+/// Scrolls `list` the least distance that shows row `row` whole, or to its
+/// top before a frame has measured the list. A sheet's `scroll-behavior:
+/// smooth` makes it glide, as `scrollToRowWith` says.
 pub fn scrollToRow(ui: *Ui, list: List, row: usize) void {
     ui.scrollToRowWith(list, row, .{});
 }
@@ -2497,26 +2099,17 @@ fn locateClip(ui: *const Ui, node: Node) ?Located {
 // Element state and rectangles: a value that a body keeps by an element
 // or by a key it names, and where the last layout put an element.
 
-/// The value of type `T` that the running body keeps by `node`, an element
-/// it declared, made from `initial` the first time a body asks for it, as
-/// gpui's `with_element_state` keeps one. Each render hands back the same
-/// value while its view's renders declare the element, and the value goes
-/// with the first render that does not, or with the view. A body that asks
-/// for it as another type starts over from `initial`.
-///
-/// `Handle.set` writes it and runs the body of this view on the next frame,
-/// as a wake does, and no other body. A body changes it inside an input
-/// query, as it changes any state. The element needs a stable `id` when its
-/// place among its siblings changes, as a scroll container does. A type
-/// that declares `deinit(self: *T) void` has it run when the value goes.
+/// The value of type `T` that the running body keeps by `node`, made from
+/// `initial` the first time, as gpui's `with_element_state`. It goes with the
+/// first render that does not declare the element, and runs `T.deinit` if T
+/// declares one. `Handle.set` writes it and runs this view's body next frame.
 pub fn elementState(ui: *Ui, comptime T: type, node: Node, initial: T) element_state.Handle(T) {
     return ui.keepState(T, ui.keyOf(node), @backingInt(node), initial);
 }
 
-/// The value of type `T` that the running body keeps by `id`, a key it
-/// names, as gpui's `use_keyed_state` keeps one: as `elementState`, but the value
-/// stays while each render of its view asks for it, whatever elements the
-/// render declares.
+/// The value of type `T` that the running body keeps by `id`, as gpui's
+/// `use_keyed_state`: as `elementState`, but it stays while each render of
+/// its view asks for it.
 pub fn keyedState(ui: *Ui, comptime T: type, id: Tape.Id, initial: T) element_state.Handle(T) {
     return ui.keepState(T, element_state.namedKey(ui.key, id), element_state.Entry.by_name, initial);
 }
@@ -2531,15 +2124,9 @@ fn keepState(ui: *Ui, comptime T: type, key: Tape.Key, node: u32, initial: T) el
     return handle;
 }
 
-/// Where the last layout put `node`, an element the running body declared,
-/// as its border box in window coordinates and logical pixels, moved by the
-/// scroll containers around it. Null before a frame has laid the element
-/// out, as in the first render that declares it.
-///
-/// A body that reads it runs again when the element stands elsewhere once a
-/// frame has painted, in the same frame where it can, and not otherwise: a
-/// popover that reads its anchor follows it as the window resizes or the
-/// anchor scrolls. A body that places an element by what it reads should
+/// Where the last layout put `node`, as its border box in window coordinates,
+/// moved by the scroll containers around it, or null before a frame laid it
+/// out. A body that reads it runs again when the element moves, so it should
 /// not move what it read, or it runs on every frame.
 pub fn elementRect(ui: *Ui, node: Node) ?geometry.Rect {
     if (ui.err != null) return null;
@@ -2549,15 +2136,10 @@ pub fn elementRect(ui: *Ui, node: Node) ?geometry.Rect {
     };
 }
 
-/// Sets whether the innermost open element and the elements inside it show,
-/// from here to its `close`, as CSS's `visibility` does (CSS 2.2 §11.2). A
-/// hidden element keeps its place in layout, paints nothing of its own,
-/// takes no pointer, and leaves the focus order and the accessibility tree,
-/// and an element inside it that sets `visible` shows, in its own tape or in
-/// a view mounted inside it. `collapse` acts as `hidden`.
-///
-/// The element must belong to the body that is running. A second call for
-/// the same element goes over the first.
+/// Sets whether the innermost open element and those inside it show, from
+/// here to its `close`, as CSS's `visibility` does (CSS 2.2 §11.2). A hidden
+/// element keeps its place, paints nothing and takes no input. The element
+/// must belong to the running body.
 pub fn styleVisibility(ui: *Ui, visibility: style.Visibility) void {
     if (ui.err != null or ui.mode == .event) return;
     const opened = ui.core.open.items;
@@ -2567,17 +2149,10 @@ pub fn styleVisibility(ui: *Ui, visibility: style.Visibility) void {
     };
 }
 
-/// Asks `look` of the scrollbars of the element open innermost, a scroll
-/// container: css-scrollbars-1's `scrollbar-width` and `scrollbar-color`.
-/// Its bars draw as the look says while they show, and `none` shows none,
-/// though the container still scrolls. A render of the view that asks for
-/// no look gives the bars zui's. An element that clips nothing has no bars,
-/// and the call does nothing for it.
-///
-/// The element must belong to the body that is running. Its clip keeps the
-/// width, and the window keeps the colors by its key until a render of the
-/// view asks for none, so an element that asks for colors has an `id` or a
-/// key of its own.
+/// Asks `look` of the scrollbars of the innermost open element, a scroll
+/// container, as css-scrollbars-1's `scrollbar-width` and `scrollbar-color`.
+/// The window keeps the colors by the element's key, so an element that asks
+/// for colors needs a key of its own.
 pub fn styleScrollbar(ui: *Ui, look: style.Scrollbar) void {
     if (ui.err != null or ui.mode == .event) return;
     const opened = ui.core.open.items;
@@ -2592,11 +2167,8 @@ pub fn styleScrollbar(ui: *Ui, look: style.Scrollbar) void {
 }
 
 /// What a transition or an animation of element `node` did, when this body
-/// runs because one started, ended or was cancelled, and null otherwise.
-/// A body that asks while it renders hears of that element's motions from
-/// then on: the window runs it once for each start, each end and each
-/// cancel, in an event pass, and then renders it, as a timer does. A view
-/// whose body asks about no element is never run for a motion.
+/// runs because one started, ended or was cancelled, and null otherwise. A
+/// body that asks while it renders hears of that element's motions from then on.
 pub fn motionEvent(ui: *Ui, node: Node) ?animation.Event {
     if (ui.err != null) return null;
     switch (ui.mode) {
@@ -2632,23 +2204,17 @@ pub fn invalidator(ui: *const Ui) input.Invalidator {
     return .{ .wake = ui.core.wake.?, .token = @fromBackingInt(@backingInt(key)) };
 }
 
-/// What the user asked of every program, which the window follows: a color
-/// scheme, less motion, more contrast and an accent color. The desktop says
-/// it, and the app may choose over it with the window's `setPreferences`.
-/// A body that reads it runs again when it changes, and when the window's
-/// focus or the modifiers change, which share its bit in `view.Watches`. A
-/// sheet's media queries read it with no body run, so a body need not ask
-/// for what a sheet says.
+/// What the user asked of every program: a color scheme, less motion, more
+/// contrast and an accent color. A body that reads it runs again when it
+/// changes, and a sheet's media queries read it with no body run.
 pub fn preferences(ui: *Ui) query.Preferences {
     ui.watchWindow(.{ .window = true });
     return ui.core.preferences;
 }
 
-/// Asks the desktop to show `dialog`, in an event pass such as that of a
-/// click. The answer comes back in an event pass of this view's own, as a
-/// wake does, where `fileChosen(id)` returns it. A render asks nothing,
-/// since a body renders whenever its props change. With no desktop the
-/// answer is `.failed`.
+/// Asks the desktop to show `dialog`, in an event pass. The answer comes back
+/// in an event pass of this view, where `fileChosen(id)` returns it, and is
+/// `.failed` with no desktop.
 pub fn chooseFile(ui: *Ui, id: Tape.Id, dialog: desktop.FileDialog) void {
     ui.askDesktop(id, .{ .file = dialog });
 }
@@ -2664,22 +2230,10 @@ pub fn fileChosen(ui: *const Ui, id: Tape.Id) ?desktop.Answer {
 }
 
 /// Opens a modal dialog over the window with the fields of `box`, as HTML's
-/// `<dialog>` shows with `showModal()`, and returns its element, which the
-/// body closes with `close` once it has declared what the dialog holds,
-/// and whether the event this pass runs for asks to close it. The dialog
-/// is open while a body declares it, from a render or an event pass, and
-/// it closes when the body no longer declares it.
-///
-/// It shows in the top layer, over a backdrop that covers the window,
-/// centered unless `box` or a sheet places it by its insets and margins,
-/// and a sheet styles it by the tag `dialog` and `:modal`, and the
-/// backdrop by `::backdrop`. While it is open, nothing outside it takes the
-/// pointer, the keyboard or a tool's request, the focus moves into it, to
-/// the element `autofocus` names or the first that takes the focus, Tab
-/// stays inside it, and the focus goes back where it was when it closes.
-/// Escape, the action `dismiss` and a press on the backdrop make
-/// `was_cancelled` true, and the body decides whether it closes.
-/// src/modal.zig says how.
+/// `showModal()`, and returns its element, which the body closes with
+/// `close`, and whether this event asks to close it. It stays open while a
+/// body declares it. A sheet styles it by `dialog`, `:modal` and `::backdrop`,
+/// and src/modal.zig says how it holds the focus.
 pub fn openModal(ui: *Ui, box: style.Box, options: modals.Options) modals.Result {
     return modals.declare(ui, box, options);
 }
@@ -2693,14 +2247,9 @@ pub fn autofocus(ui: *Ui, node: Node) void {
     modals.nameFocus(ui, node);
 }
 
-/// Asks the user `question` in a modal dialog over the window, in an event
-/// pass such as that of a click. The answer comes back in an event pass of
-/// this view's own, as a wake does, where `answerChosen(id)` returns it. A
-/// question asked while another shows waits behind it, and one asked in
-/// the pass that brings an answer shows next. A render asks nothing, as
-/// `chooseFile` asks nothing in one. The strings and the choices are
-/// copied, so they need not outlive the call. src/dialog.zig says how the
-/// dialog looks and what it keeps from the rest of the window.
+/// Asks the user `question` in a modal dialog, in an event pass. The answer
+/// comes back in an event pass of this view, where `answerChosen(id)` returns
+/// it. A question asked while another shows waits behind it.
 pub fn chooseAnswer(ui: *Ui, id: Tape.Id, question: dialogs.Question) void {
     if (ui.mode != .event or ui.err != null) return;
     const core = ui.core;
@@ -2710,9 +2259,8 @@ pub fn chooseAnswer(ui: *Ui, id: Tape.Id, question: dialogs.Question) void {
 }
 
 /// How the question that `chooseAnswer(id)` asked ended, in the event pass
-/// that brings the answer, and null in every other: the index of the
-/// choice the user picked, or `.cancelled` when the user pressed Escape or
-/// the window was asked to close.
+/// that brings the answer, or null: the index of the choice, or `.cancelled`
+/// on Escape or when the window was asked to close.
 pub fn answerChosen(ui: *const Ui, id: Tape.Id) ?dialogs.Answer {
     if (ui.mode != .event or ui.err != null) return null;
     const answered = ui.core.overlays.dialogs.delivering orelse return null;
@@ -2721,14 +2269,9 @@ pub fn answerChosen(ui: *const Ui, id: Tape.Id) ?dialogs.Answer {
     return answered.answer;
 }
 
-/// Starts an action from code, in an event pass, as a binding of the keymap
-/// starts it: once the pass under way ends, it runs on the way to the
-/// focused element's view, or to the root's when nothing has the focus,
-/// where `wasAction` and `actionData` read it, and zui's own actions do
-/// what a binding of them does. `value` is an `input.Action`, or a value
-/// of an action's type whose fields are its data, such as
-/// `GoToLine{ .line = 7 }`, whose bytes are copied. A render starts
-/// nothing. It is gpui's `Window::dispatch_action`.
+/// Starts an action from code, in an event pass, as a binding starts it, as
+/// gpui's `Window::dispatch_action`. `value` is an `input.Action` or a value
+/// of an action's type, such as `GoToLine{ .line = 7 }`, whose bytes are copied.
 pub fn dispatchAction(ui: *Ui, value: anytype) void {
     if (ui.mode != .event or ui.err != null) return;
     const T = @TypeOf(value);
@@ -2754,12 +2297,9 @@ pub fn quit(ui: *Ui) void {
     ui.askDesktop(.none, .quit);
 }
 
-/// Asks the desktop to show `notification`, in an event pass, in place of
-/// the one that is up under the same id. What a person does with it reaches
-/// the app as `desktop.Event.notification`, with or without a window open,
-/// and so does a failure to show it. Its strings and its picture are
-/// copied, and the desktop makes the picture small and square off the
-/// frame, as `desktop.Notification.Image.encode` says.
+/// Asks the desktop to show `notification`, in an event pass, in place of the
+/// one up under the same id. What a person does with it, or a failure,
+/// reaches the app as `desktop.Event.notification`.
 pub fn notify(ui: *Ui, notification: desktop.Notification) void {
     ui.askDesktop(.none, .{ .notify = notification });
 }
@@ -2797,11 +2337,8 @@ fn askDesktop(ui: *Ui, id: Tape.Id, request: desktop.Request) void {
 }
 
 /// Asks to run this view's body `delay` after now, in an event pass where
-/// `isDue(id)` is true, and then to render it. The timer lasts while each
-/// render of the view declares it again, and it keeps the deadline it got
-/// first, so a body declares it from its state every time it renders and
-/// is not put off by a render for another reason. It does nothing in an
-/// event pass, whose declarations are thrown away.
+/// `isDue(id)` is true. The timer lasts while each render declares it again,
+/// and keeps the deadline it got first.
 pub fn runAfter(ui: *Ui, id: Tape.Id, delay: Io.Duration) void {
     ui.declareTimer(id, .once, delay);
 }
@@ -2823,17 +2360,7 @@ pub fn runNextFrame(ui: *Ui, id: Tape.Id) void {
 
 /// Asks that the change of state this event pass makes show as a view
 /// transition (css-view-transitions-1), as `document.startViewTransition`
-/// asks of a page: zui keeps what the window draws now, runs the bodies the
-/// change marked, and moves each element that the sheet gives a
-/// `view-transition-name` from where it was to where it is, fading what
-/// it drew into what it draws, with everything else fading as one picture.
-/// The sheet's rules for `::view-transition-group()` and the
-/// pseudo-elements inside it replace the fade and the move. No body runs
-/// while the transition plays.
-///
-/// A body asks where an input query answered, beside the change itself,
-/// as `focus` is called. A transition that plays ends at once when another
-/// is asked for. A body that runs to render asks nothing.
+/// does. No body runs while it plays, and another transition ends it at once.
 pub fn startViewTransition(ui: *Ui) void {
     if (ui.mode != .event or ui.err != null) return;
     view_transition.request(ui.core) catch |err| {
@@ -2844,24 +2371,19 @@ pub fn startViewTransition(ui: *Ui) void {
 /// What `tooltip` and `openTooltip` take.
 pub const TooltipOptions = tooltips.Options;
 
-/// Declares a tooltip of `text` for element `trigger`, which the body
-/// declared before it and which takes the pointer: it is clickable,
-/// focusable, has a hover look or a pointer shape. The tooltip shows beside
-/// the element once the pointer has rested on it for `options.delay`, as
-/// gpui's `tooltip` does, and hides when the pointer leaves, a button goes
-/// down or Escape is pressed. zui waits with a timer of its own, so no body
-/// runs until the tooltip shows, and one runs when it hides. A body asks
-/// for it each time it renders, as it declares an element.
+/// Declares a tooltip of `text` for element `trigger`, declared before it and
+/// taking the pointer, which shows once the pointer has rested on it for
+/// `options.delay`, as gpui's `tooltip`. No body runs until it shows. A body
+/// asks for it each time it renders.
 pub fn tooltip(ui: *Ui, trigger: Node, text: []const u8, options: TooltipOptions) void {
     const tip = ui.openTooltip(trigger, options) orelse return;
     defer ui.close(tip);
     ui.write(text, .{});
 }
 
-/// Declares a tooltip for element `trigger` as `tooltip` does, with what
-/// the body declares inside it: returns the tooltip, an open anchored
-/// element whose texts take the tooltip's look, while it shows, which the
-/// body closes with `close`, and null while it does not.
+/// Declares a tooltip for `trigger` as `tooltip` does, with what the body
+/// declares inside it: returns the tooltip, an open anchored element the body
+/// closes with `close`, while it shows, and null otherwise.
 pub fn openTooltip(ui: *Ui, trigger: Node, options: TooltipOptions) ?Node {
     return tooltips.open(ui, trigger, options);
 }
@@ -2898,12 +2420,9 @@ pub fn isFocused(ui: *Ui, node: Node) bool {
     return focused.element == ui.keyOf(node);
 }
 
-/// Whether the pointer is on `node` or on an element declared inside it.
-/// Only an element that takes the pointer is ever hovered: one that is
-/// clickable or has a hover look.
-///
-/// A hover look needs no body. A body that asks this to declare something
-/// else runs again when the answer may have changed.
+/// Whether the pointer is on `node` or on an element inside it. Only an
+/// element that takes the pointer is hovered. A body that asks runs again
+/// when the answer may have changed, and a hover look needs no body.
 pub fn isHovered(ui: *Ui, node: Node) bool {
     if (ui.err != null) return false;
     ui.watch(.{ .hover = true });
@@ -2920,10 +2439,9 @@ pub fn isPressed(ui: *Ui, node: Node) bool {
     return ui.core.pointer.isPressing(ui.keyOf(node));
 }
 
-/// Whether a drag of `node` is under way: from the move that made a press
-/// on it a drag until the release. A body that asks this runs again when
-/// the answer changes, which is when the drag starts and when it ends, and
-/// not for the press before it or for each move of the drag.
+/// Whether a drag of `node` is under way, from the move that made a press a
+/// drag until the release. A body that asks runs again when the drag starts
+/// and when it ends.
 pub fn isDragging(ui: *Ui, node: Node) bool {
     if (ui.err != null) return false;
     ui.watch(.{ .drag = true });
@@ -2931,15 +2449,9 @@ pub fn isDragging(ui: *Ui, node: Node) bool {
 }
 
 /// Asks for the keyboard's focus to go to `node`, a focusable element, as
-/// HTML's `focus()` moves it: the focus ring, `:focus` and a tool that
-/// reads the window follow it, and each scroll container around the
-/// element scrolls it into view. A body asks where an input query
-/// answered, as `copy` is called, and the focus moves once the event pass
-/// ends, before the bodies render. The last request of a pass wins, and
-/// an element that does not take the focus leaves it where it is. An
-/// element the body declares for the first time in the pass takes it, and
-/// keeps it if the render declares it too. A body that runs to render asks
-/// nothing, since it would ask again each time it rendered.
+/// HTML's `focus()` does, and scroll containers around it scroll it into
+/// view. The focus moves once the event pass ends, and the last request wins.
+/// A body that runs to render asks nothing.
 pub fn focus(ui: *Ui, node: Node) void {
     if (ui.mode != .event or ui.err != null) return;
     ui.core.focus_request = .{ .focus = .{ .view = ui.key, .element = ui.keyOf(node) } };
@@ -2952,26 +2464,19 @@ pub fn blur(ui: *Ui) void {
     ui.core.focus_request = .blur;
 }
 
-/// Gives `node`, a focusable element, a place in the order that the
-/// actions `focus_next` and `focus_prev` move the focus through, as HTML's
-/// `tabindex` places one: the elements with an index above zero come
-/// first, from the lowest index up and in declaration order where two are
-/// equal, and then the others, in declaration order. The keys pass over an
-/// element with an index below zero, which still takes the focus from a
-/// press and from `focus`. A body gives the index each time it renders the
-/// element. It lives in no field of `style.Box`, so that the elements
-/// that have none pay nothing for it.
+/// Gives `node`, a focusable element, a place in the order `focus_next` and
+/// `focus_prev` move through, as HTML's `tabindex`. A body gives it each time
+/// it renders. A call and not a field of `style.Box`, so most elements pay
+/// nothing for it.
 pub fn tabIndex(ui: *Ui, node: Node, index: i16) void {
     if (ui.mode != .render or ui.err != null) return;
     const target = ui.tape.targetOf(@backingInt(node)) orelse return;
     ui.tape.targets.items[target].tab_index = index;
 }
 
-/// Makes `node` keep the focus inside it: while the focused element is
-/// `node` or is inside it, `focus_next` and `focus_prev` go through the
-/// focusable elements inside it alone, in their tab order, and wrap at its
-/// ends, as an open anchored element keeps its own. A body says so each
-/// time it renders the element.
+/// Makes `node` keep the focus inside it: while the focus is in it,
+/// `focus_next` and `focus_prev` go through its focusable elements alone and
+/// wrap. A body says so each time it renders the element.
 pub fn tabGroup(ui: *Ui, node: Node) void {
     if (ui.mode != .render or ui.err != null) return;
     const index = @backingInt(node);
@@ -2994,12 +2499,9 @@ fn orderTarget(node: u32, target: Tape.Target) std.math.Order {
     return std.math.order(node, target.node);
 }
 
-/// Whether the event this body runs for is the keyboard's focus moving
-/// onto `node`, from a press, a key, a body's `focus` or a tool that reads
-/// the window. A body that asks this, or `wasBlurred`, runs in an event
-/// pass of its own when the focus moves onto or off an element of its
-/// view, and a body that asks neither runs no more for a move. False
-/// whenever the body runs to render.
+/// Whether the event this body runs for is the focus moving onto `node`. A
+/// body that asks this or `wasBlurred` runs in an event pass of its own when
+/// the focus moves onto or off an element of its view.
 pub fn wasFocused(ui: *Ui, node: Node) bool {
     if (ui.err != null) return false;
     ui.watch(.{ .focus_move = true });
@@ -3022,22 +2524,17 @@ pub fn wasBlurred(ui: *Ui, node: Node) bool {
     };
 }
 
-/// Whether the window has the keyboard's focus, as the platform last said:
-/// whether it is the window its user works in. A window whose platform
-/// never says counts as focused. A body that asks this runs again when the
-/// window takes the focus or loses it, and when the modifiers held change,
-/// which share its bit in `view.Watches`. The element that has the focus
-/// inside the window keeps it either way.
+/// Whether the window has the keyboard's focus, as the platform last said,
+/// or true when it never says. A body that asks runs again when that or the
+/// modifiers change.
 pub fn isWindowFocused(ui: *Ui) bool {
     ui.watchWindow(.{ .window = true });
     return ui.core.accessible.is_window_focused;
 }
 
-/// Whether the event this body runs for is the release of `key` while
-/// `node` has the focus. A body that asks this, or `releasedKey`, runs in
-/// an event pass of its own for each release while an element of its view
-/// has the focus, and a body that asks neither runs for none. False
-/// whenever the body runs to render.
+/// Whether the event this body runs for is the release of `key` while `node`
+/// has the focus. A body that asks this or `releasedKey` runs for each
+/// release while an element of its view has the focus.
 pub fn wasKeyReleased(ui: *Ui, node: Node, key: input.Key) bool {
     const released = ui.releasedKey(node) orelse return false;
     return released.key == key;
@@ -3056,20 +2553,16 @@ pub fn releasedKey(ui: *Ui, node: Node) ?input.Keystroke {
     };
 }
 
-/// The modifier keys held now. A body that asks this runs again when they
-/// change, and when the window takes the keyboard's focus or loses it,
-/// which shares their bit in `view.Watches`. A body that asks neither runs
-/// for no change of them.
+/// The modifier keys held now. A body that asks runs again when they change
+/// and when the window takes or loses the focus.
 pub fn modifiers(ui: *Ui) input.Mods {
     ui.watchWindow(.{ .window = true });
     return ui.core.modifiers;
 }
 
-/// Where the pointer is, and the modifier keys held. A body that reads it
-/// to render does not run again when the pointer moves, which would run it
-/// for every move: it reads the pointer where an input query answered, as
-/// in a click, or asks `isHovered` or `modifiers` to run again when those
-/// change.
+/// Where the pointer is, and the modifier keys held. A body that reads it to
+/// render does not run again when the pointer moves: it reads it where an
+/// input query answered, or asks `isHovered`.
 pub fn pointer(ui: *const Ui) Pointer.Status {
     return .{ .position = ui.core.pointer.position, .mods = ui.core.modifiers };
 }
@@ -3121,11 +2614,8 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box, payload: u32) Al
     }
 
     const key = Tape.hashKey(parent_key, box.id, ordinal);
-    // Written by `setRow` from a copy of `ui.nodes`. A store into a column
-    // could alias `ui.nodes`, so writing through it would read the
-    // column's pointer and test the capacity again for each field. Calling
-    // `MultiArrayList.Slice.set` on a copy, which takes it by pointer, cost
-    // more instructions and cycles in the benchmark than `setRow`.
+    // Written by `setRow` from a copy of `ui.nodes`: a store into a column could
+    // alias `ui.nodes`, and `MultiArrayList.Slice.set` on a copy cost more.
     assert(ui.nodes.len < ui.nodes.capacity);
     ui.nodes.len += 1;
     setRow(ui.nodes, index, .{
@@ -3278,13 +2768,9 @@ noinline fn appendSelectable(
     if (ui.generates != .no) try ui.generate(index);
 }
 
-/// Declares the boxes that the sheet's `::before`, `::after` and
-/// `::marker` may give the box at `index`, which declared something
-/// selectors read, as `Generated.plan` finds them: the marker and the
-/// `::before` box now, as its first children, and the `::after` box once
-/// the box has closed, as its last (css-pseudo-4 §3 and §4.1). The cascade
-/// gives each its style and its text, and `display: none` where no rule
-/// gives it a `content` that makes a box, or where the box is no list item.
+/// Declares the boxes that the sheet's `::before`, `::after` and `::marker`
+/// may give the box at `index`: the marker and `::before` now, as its first
+/// children, and `::after` once it has closed (css-pseudo-4 §3 and §4.1).
 noinline fn generate(ui: *Ui, index: u32) Allocator.Error!void {
     if (ui.generates == .unknown) {
         const has_boxes = if (ui.core.styles) |styles| styles.makesBoxes() else false;
@@ -3313,10 +2799,8 @@ noinline fn generate(ui: *Ui, index: u32) Allocator.Error!void {
     if (!ui.has_afters) styles.afters.clearRetainingCapacity();
     ui.has_afters = true;
     try styles.afters.ensureUnusedCapacity(ui.core.gpa, 1);
-    // The box's text takes its record and its bytes now. Put in when the
-    // box is, they would go in during the append of what follows the
-    // element, which may be a text that took its own index and wrote its
-    // bytes already.
+    // The text takes its record and its bytes now: put in with the box, they
+    // would follow a text that the next append already wrote.
     if (after.text) |text| after.record = try ui.appendGeneratedText(text);
     styles.afters.appendAssumeCapacity(.{
         .view = ui.current,
@@ -3327,12 +2811,9 @@ noinline fn generate(ui: *Ui, index: u32) Allocator.Error!void {
     ui.awaitAfters(0);
 }
 
-/// Makes the next append of the running body go out of line, through
-/// `reserveNode`, while one of its elements waits for its `::after` box:
-/// the columns claim room for `extra` more elements than they hold. So
-/// `close` and the append of every element that waits for nothing do what
-/// they did before the sheet made a box, as `std.Io.Writer.writeByte`
-/// fills its buffer and calls `drain` only when it is full.
+/// Sends the next append through `reserveNode` while an element waits for
+/// its `::after` box, by claiming room for `extra` more elements, as
+/// `std.Io.Writer.writeByte` calls `drain` only when its buffer is full.
 fn awaitAfters(ui: *Ui, extra: u32) void {
     const afters = ui.core.styles.?.afters.items;
     if (afters.len == 0 or afters[afters.len - 1].view != ui.current) return;
@@ -3454,11 +2935,9 @@ fn reserveNode(ui: *Ui) Allocator.Error!void {
     if (ui.generates == .yes) ui.awaitAfters(1);
 }
 
-/// Writes `element` into row `index` of `nodes` column by column with
-/// `items`, as `MultiArrayList.Slice.set` writes it, from a slice taken by
-/// value. It is an ordinary function, as `set` is, so that its loop counts
-/// against the branch quota once and not in each body that declares an
-/// element, which inlines `append`.
+/// Writes `element` into row `index` of `nodes` column by column, as
+/// `MultiArrayList.Slice.set` does. Not inline, so that its loop counts
+/// against the branch quota once and not in each body that declares one.
 fn setRow(nodes: std.MultiArrayList(Tape.Element).Slice, index: u32, element: Tape.Element) void {
     inline for (@typeInfo(Tape.Element).@"struct".field_names, 0..) |name, i| {
         nodes.items(@fromBackingInt(i))[index] = @field(element, name);
@@ -3479,17 +2958,10 @@ fn fail(ui: *Ui, err: Allocator.Error) Node {
     return .root;
 }
 
-/// Fails a mount whose body failed with `err` after `mount` kept the hash
-/// of its new props. A body that ran for new props was not marked, so it is
-/// marked here, or the next frame would skip it. A failed `run` leaves
-/// `ui.current` at the view it ran or at a view under it whose body failed,
-/// and marking that view marks every view above it.
-///
-/// Here and not in `run`, so that `run` holds no call, as `beginRender` of
-/// Window.zig needs: in `run`, the mark cost a frame of the benchmark's
-/// table past 32 instructions inline and 11 out of line. It takes no view,
-/// since keeping the view's index for it cost a frame of the sheet's class
-/// scene an instruction.
+/// Fails a mount whose body failed with `err` after `mount` kept the hash of
+/// its new props, and marks the view in `ui.current` so the next frame runs
+/// it. Here and not in `run`, which holds no call: there it cost a frame of
+/// `table past` 32 instructions.
 fn failMount(ui: *Ui, err: Allocator.Error) Node {
     @branchHint(.cold);
     ui.core.invalidate(ui.current);
@@ -3598,9 +3070,6 @@ test "a list of 100,000 rows declares the rows that show and its margin, and its
     defer harness.deinit();
     var state: Sheet.State = .{};
     const sheet = try openSheet(&harness, &state);
-    // The first frame guesses that the list is as tall as the window, 120,
-    // so six rows show, and five more go below them: one for the focus to
-    // move to and the overscan of four.
     try testing.expectEqual(Tape.List.Rows{ .first = 0, .end = 11 }, try declaredRows(sheet));
     try testing.expectEqual(Rect{ .y = 20, .w = 200, .h = 100 }, (try sheet.find(rows_target)).rect);
     try testing.expectEqual(Rect{ .y = 40, .w = 200, .h = 20 }, (try sheet.find(.{ .id = .index(1) })).rect);
@@ -3620,8 +3089,6 @@ test "a scroll inside the margin runs no body, and one past it runs the list's v
     const sheet = try openSheet(&harness, &state);
     try testing.expectEqual(1, state.runs);
 
-    // Two rows down, rows 2 to 6 show and row 7 is past the edge, all
-    // declared.
     try sheet.scroll(rows_target, .{ .y = 40 });
     try testing.expectEqual(0, sheet.lastFrame().stats.views_rendered);
     try testing.expectEqual(0, sheet.lastFrame().stats.layouts);
@@ -3632,12 +3099,9 @@ test "a scroll inside the margin runs no body, and one past it runs the list's v
     var generations: [11]u32 = undefined;
     for (&generations, 0..) |*generation, row| generation.* = rowGeneration(sheet, row);
 
-    // At 140, rows 7 to 11 show, and the list declares 2 to 16 around them.
     try sheet.scroll(rows_target, .{ .y = 100 });
     try testing.expectEqual(2, state.runs);
     try testing.expectEqual(Tape.List.Rows{ .first = 2, .end = 17 }, try declaredRows(sheet));
-    // The sheet ran, and so did the six rows that came in. The rows that
-    // stayed ran no body and kept what they painted.
     try testing.expectEqual(7, sheet.lastFrame().stats.views_rendered);
     for (state.row_runs[2..11]) |runs| try testing.expectEqual(1, runs);
     for (state.row_runs[11..17]) |runs| try testing.expectEqual(1, runs);
@@ -3651,9 +3115,6 @@ test "a warm frame allocates nothing, whether the scroll stays inside the margin
     defer harness.deinit();
     var state: Sheet.State = .{};
     const sheet = try openSheet(&harness, &state);
-    // Scrolls of two rows stay inside the margin twice, and the third
-    // leaves it and moves six rows in and six out. The first six scrolls
-    // grow what the window keeps for that.
     for (0..6) |_| try sheet.scroll(rows_target, .{ .y = 40 });
     var inside: u32 = 0;
     var past: u32 = 0;
@@ -3676,8 +3137,6 @@ test "a click on a row far down the list reaches the body that declared it" {
     try sheet.scroll(rows_target, .{ .y = 1_000_010 });
     try sheet.click(.{ .id = .index(50_003) });
     try testing.expectEqual(50_003, state.selected);
-    // The click ran the sheet, which declared the rows it showed, and only
-    // the two rows whose props changed ran.
     try testing.expectEqual(1, sheet.lastFrame().stats.event_views);
     try testing.expectEqual(2, sheet.lastFrame().stats.views_rendered);
 }
@@ -3689,7 +3148,6 @@ test "a list that grows taller declares the rows it now shows in the same frame"
     const sheet = try openSheet(&harness, &state);
     try sheet.act(&.{.{ .resize = .{ .size = .{ .w = 200, .h = 400 }, .scale = 1 } }});
     try testing.expectEqual(1, sheet.lastFrame().frames);
-    // Rows 0 to 18 show in 380.
     try testing.expectEqual(Tape.List.Rows{ .first = 0, .end = 24 }, try declaredRows(sheet));
     try testing.expectEqual(2, state.runs);
 }
@@ -3728,10 +3186,7 @@ test "tabbing through the cells past the bottom edge scrolls the list to keep th
         presses += 1;
         try expectFocusAfter(sheet, presses);
     }
-    // The fortieth row is the last that shows.
     try testing.expectEqual(Point{ .y = (40 * 20) - 100 }, try sheet.scrollOffset(rows_target));
-    // Each time the focus reached the last row but one declared, the list
-    // declared five rows more: at rows 10, 15 and so on to 35.
     try testing.expectEqual(Tape.List.Rows{ .first = 26, .end = 41 }, try declaredRows(sheet));
 
     while (presses > 1) {
@@ -3747,11 +3202,9 @@ test "a body brings a row into view by its index, while it renders and when it r
     defer harness.deinit();
     var state: Sheet.State = .{ .jump = 70_000 };
     const sheet = try openSheet(&harness, &state);
-    // No frame had measured the list, so the row went to the top.
     try testing.expectEqual(Point{ .y = 70_000 * 20 }, try sheet.scrollOffset(rows_target));
     try testing.expectEqual(Rect{ .y = 20, .w = 200, .h = 20 }, (try sheet.find(.{ .id = .index(70_000) })).rect);
 
-    // This row comes up from below, so it shows at the bottom.
     state.jump = 70_010;
     sheet.window.invalidate();
     try sheet.settle();
@@ -3762,7 +3215,6 @@ test "a body brings a row into view by its index, while it renders and when it r
     state.jump = null;
     state.bar_row = 30;
     try sheet.click(.{ .id = .named("bar") });
-    // The row comes down from above, so it shows at the top.
     try testing.expectEqual(Point{ .y = 30 * 20 }, try sheet.scrollOffset(rows_target));
     try testing.expectEqual(Rect{ .y = 20, .w = 200, .h = 20 }, (try sheet.find(.{ .id = .index(30) })).rect);
     try testing.expectEqual(Tape.List.Rows{ .first = 25, .end = 40 }, try declaredRows(sheet));
@@ -3775,7 +3227,6 @@ test "bringing the first or the last row into view shows the list's padding with
     const sheet = try openSheet(&harness, &state);
     state.bar_row = 100_000 - 1;
     try sheet.click(.{ .id = .named("bar") });
-    // Every row and the padding above and below them, less the list.
     try testing.expectEqual(Point{ .y = 2_000_012 - 100 }, try sheet.scrollOffset(rows_target));
     try testing.expectEqual(Rect{ .x = 6, .y = 94, .w = 188, .h = 20 }, (try sheet.find(.{ .id = .index(99_999) })).rect);
 
@@ -3784,7 +3235,6 @@ test "bringing the first or the last row into view shows the list's padding with
     try testing.expectEqual(Point{}, try sheet.scrollOffset(rows_target));
     try testing.expectEqual(Rect{ .x = 6, .y = 26, .w = 188, .h = 20 }, (try sheet.find(.{ .id = .index(0) })).rect);
 
-    // A row in the middle comes up to the bottom edge, past the padding.
     state.bar_row = 10;
     try sheet.click(.{ .id = .named("bar") });
     try testing.expectEqual(Point{ .y = 6 + 220 - 100 }, try sheet.scrollOffset(rows_target));
@@ -3795,12 +3245,8 @@ test "a list with a border scrolls to the padding under its last row and no furt
     defer harness.deinit();
     var state: Sheet.State = .{ .padding = 6, .border = 3 };
     const sheet = try openSheet(&harness, &state);
-    // The list's clip runs from 23 to 117, inside the border, and the first
-    // row starts 6 below its top.
     try testing.expectEqual(Rect{ .x = 9, .y = 29, .w = 182, .h = 20 }, (try sheet.find(.{ .id = .index(0) })).rect);
 
-    // The content holds the padding, every row and the padding again, so
-    // the last row ends 6 above the clip's bottom.
     const last: Rect = .{ .x = 9, .y = 117 - 6 - 20, .w = 182, .h = 20 };
     try sheet.scroll(rows_target, .{ .y = 1e9 });
     try testing.expectEqual(Point{ .y = 6 + 2_000_000 + 6 - 94 }, try sheet.scrollOffset(rows_target));
@@ -3808,7 +3254,6 @@ test "a list with a border scrolls to the padding under its last row and no furt
     try sheet.scroll(rows_target, .{ .y = 40 });
     try testing.expectEqual(last, (try sheet.find(.{ .id = .index(99_999) })).rect);
 
-    // Bringing the last row into view from the top stops at the same place.
     try sheet.scroll(rows_target, .{ .y = -1e9 });
     try testing.expectEqual(Point{}, try sheet.scrollOffset(rows_target));
     state.bar_row = 100_000 - 1;
@@ -3836,13 +3281,10 @@ test "moving the focus into a scroll container scrolls the focused element into 
     defer harness.deinit();
     const column = try harness.openWindow(Column, .{}, .{ .size = .{ .w = 100, .h = 200 } });
     const target: Harness.Target = .{ .id = .named("column") };
-    // The bar, then boxes 0 to 3, the last of which shows to 120 of 100.
     for (0..5) |_| try column.key("tab");
     try testing.expect(try column.isFocused(.{ .id = .index(3) }));
     try testing.expectEqual(Point{ .y = 20 }, try column.scrollOffset(target));
     try testing.expectEqual(0, column.lastFrame().stats.views_rendered);
-    // Back to the bar, which is outside the container, and then the last
-    // box, which wraps around.
     for (0..4) |_| try column.key("shift+tab");
     try testing.expectEqual(Point{}, try column.scrollOffset(target));
     try column.key("shift+tab");
