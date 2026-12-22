@@ -1,14 +1,6 @@
-//! Tests of a window whose GPU has no room for a swapchain, a canvas or a
-//! buffer: the window keeps its last frame, holds its draws, and a try once
-//! the wait is over draws what a renderer that always had room draws. The
-//! refusals are injected through the renderer's counts, never caused by
-//! filling the GPU's memory.
-//!
-//! The tests of a window open one on the display that
-//! `ZUI_TEST_WAYLAND_DISPLAY` names, as the Wayland platform's own tests
-//! do, and are skipped without it.
-//!
-//! Modelled on `memory_test.zig`, whose stage draws a scene filled by hand.
+//! Tests of a GPU with no room for a window's swapchain, canvas or buffer,
+//! injected through the renderer's counts. A window test needs the display
+//! that `ZUI_TEST_WAYLAND_DISPLAY` names and is skipped without it.
 
 const std = @import("std");
 const Io = std.Io;

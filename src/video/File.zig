@@ -1013,11 +1013,9 @@ fn send(file: *File, packet: *const ffmpeg.Packet) NextError!void {
     file.decoder.?.send(packet) catch |err| try file.leaveOut(err);
 }
 
-/// Counts a packet or a picture that the decoder refused with `err` as
-/// damaged, for `next` to go on with the next. A decoder on the GPU that
-/// ran out of memory, or whose driver failed, is opened again in software.
-/// Any other error, and damage past `fault_limit` before the first
-/// picture, is returned.
+/// Counts a packet or picture the decoder refused with `err` as damaged, or
+/// opens a decoder on the GPU that failed again in software. Any other
+/// error, and damage past `fault_limit` before the first picture, is returned.
 fn leaveOut(file: *File, err: NextError) NextError!void {
     if (file.is_shared and (err == error.OutOfMemory or err == error.External)) return file.decodeInSoftware(err);
     if (err != error.InvalidData) return err;

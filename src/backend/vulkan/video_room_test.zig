@@ -1,13 +1,6 @@
-//! Tests of a video whose GPU has no room for what its picture needs: the
-//! renderer holds the frame, and a try once the wait is over shows the
-//! picture the player shows then, as a renderer with room draws it. A GPU
-//! decoder that runs out of memory partway through a file decodes on in
-//! software. The refusals are injected, never caused by filling the GPU's
-//! memory.
-//!
-//! Only a build with `-Dvideo` has the shaders, so only it runs these.
-//!
-//! Modelled on `video_test.zig`, which draws made-up pictures and a file.
+//! Tests of a GPU with no room for a video's staging buffer, texture or
+//! decoder, injected through the renderer's and the file's counts. Only a
+//! build with `-Dvideo` runs them.
 
 const std = @import("std");
 const Io = std.Io;
@@ -149,7 +142,7 @@ test "a video whose texture the GPU has no room for holds the frame, and a try s
     try expectHeldVideo(.image);
 }
 
-test "a GPU decoder that runs out of memory partway through a file decodes on in software" {
+test "a GPU decoder with no room partway through a file decodes on in software" {
     testing.log_level = .err;
     defer testing.log_level = .warn;
     const io = testing.io;

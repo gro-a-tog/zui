@@ -692,8 +692,7 @@ fn takeOver(renderer: *Renderer, drawn: *const Scene) !bool {
         return renderer.fallBack(err);
     };
     renderer.stats = vulkan.stats;
-    // From here on, so that what the first draw makes, whose refusal a
-    // failed first draw covers, counts none.
+    // Only after the first draw, whose refusals the CPU's fallback covers.
     if (Injected.is_compiled) {
         vulkan.buffer_failures = &renderer.context.shared.injected.buffers;
         vulkan.swapchain_failures = &renderer.context.shared.injected.swapchains;

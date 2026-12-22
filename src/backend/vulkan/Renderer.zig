@@ -1070,11 +1070,9 @@ fn resizeEffects(renderer: *Renderer) !void {
     try renderer.effects.resize(renderer.device, renderer.target.format(), renderer.target.size(), effectOptions(renderer.context, renderer.sampler));
 }
 
-/// Makes the target `size` device pixels large. What it showed is gone until
-/// the next draw. Waits for the worker to finish the frames it was handed,
-/// since it draws into the target. A window whose GPU has no room for the
-/// new swapchain or canvas holds its draws, as `draw` does, and shows its
-/// last frame until a try makes them at the last size asked for.
+/// Makes the target `size` device pixels large once the worker is done with
+/// it. What it showed is gone until the next draw. Without room for a
+/// window's new swapchain or canvas, the window holds its draws as `draw` does.
 pub fn resize(renderer: *Renderer, size: [2]u32) !void {
     try renderer.waitForWorker(0);
     try renderer.takeLostWindow();
@@ -1133,11 +1131,9 @@ fn makeSwapchain(renderer: *Renderer) !void {
     if (window.swapchain.format != unshown.format or !std.mem.eql(u32, &window.swapchain.size, &unshown.size)) try renderer.resizeEffects();
 }
 
-/// Destroys the window's swapchain, which a refusal to make another retired,
-/// with its canvas, so that the GPU has their room back, and leaves the
-/// target unshown at `size` for a draw to make them again. The surface shows
-/// the last frame presented until then. The GPU must have finished every
-/// frame.
+/// Destroys the window's swapchain and canvas to give the GPU their room
+/// back, and leaves the target unshown at `size` until a draw makes them.
+/// The GPU must have finished every frame.
 fn loseWindow(renderer: *Renderer, size: [2]u32) !void {
     const window = &renderer.target.window;
     const format = window.swapchain.format;
@@ -1240,10 +1236,9 @@ fn drawFrame(renderer: *Renderer, drawn: *const scene.Scene) !bool {
     return true;
 }
 
-/// Fills `frame` with what the worker reads to draw `drawn`, and makes what
-/// it needs on the GPU, which fails with `error.OutOfDeviceMemory` when the
-/// GPU has no room. A failure leaves nothing that the next fill of the
-/// frame does not set right.
+/// Fills `frame` with what the worker reads to draw `drawn`. Fails with
+/// `error.OutOfDeviceMemory` when the GPU has no room, leaving nothing that
+/// the next fill does not set right.
 fn fillFrame(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
     // Everything that can fail for want of memory happens before an image
     // is acquired, since an acquired image has to be presented. A scene
@@ -2027,10 +2022,9 @@ fn acquire(renderer: *Renderer, window: *const Window, frame: *const Frame) vk.E
     return window.swapchain.acquire(renderer.device, frame.acquired);
 }
 
-/// Makes the swapchain again on the worker for a surface out of date, and
-/// returns whether the GPU had room for it. Without room the window is
-/// lost: its frames present nothing until the next draw makes the
-/// swapchain on the caller's thread, which the wake asks for.
+/// Makes the swapchain again on the worker for a surface out of date.
+/// Returns false when the GPU had no room, and leaves the window lost for
+/// the next draw, which the wake asks for, to make it.
 fn replaceOutOfDate(renderer: *Renderer, window: *Window) vk.Error!bool {
     renderer.replaceSwapchain(window, window.swapchain.size) catch |err| switch (err) {
         error.OutOfDeviceMemory => {
@@ -3016,10 +3010,9 @@ fn premultiply(color: geometry.Color) [4]f32 {
     };
 }
 
-/// Returns what the last draw left in the headless image, or in a window's
-/// canvas: RGBA8 with premultiplied alpha, row by row from the top, four
-/// bytes for each device pixel. The caller owns the result. Asserts that a
-/// draw made the window's swapchain.
+/// Returns what the last draw left in the target as premultiplied RGBA8,
+/// row by row from the top. The caller owns the result. Asserts that a draw
+/// made the window's swapchain.
 pub fn readPixels(renderer: *Renderer, gpa: Allocator) ![]u8 {
     try renderer.waitIdle();
     const device = renderer.device;
