@@ -1,11 +1,8 @@
-//! A parsed style sheet, in flat lists that index each other: its tokens,
-//! its rules as a tree in declaration order, its declarations, and the parts
-//! of its selectors. The shape follows `std.zig.Ast`.
-//!
-//! `parse` runs at run time and `parseComptime` in the compiler. Both run the
-//! parser twice, once to count and once to write, and fail on the first
-//! error. `parseRecovering` and `parseComptimeRecovering` drop what CSS
-//! Syntax Level 3 drops for each error, read on, and keep it in `errors`.
+//! A parsed style sheet, in flat lists that index each other as `std.zig.Ast`
+//! does: its tokens, its rules as a tree in declaration order, its
+//! declarations and its selectors' parts. `parse` and `parseComptime` fail on
+//! the first error, and `parseRecovering` and `parseComptimeRecovering` drop
+//! what CSS Syntax Level 3 drops, read on, and keep each error in `errors`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

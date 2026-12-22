@@ -1,16 +1,8 @@
 //! The flow-relative properties of css-logical-1 in the horizontal writing
-//! mode, the only one zui lays out: the physical property each names, and
-//! which of them follow `direction`.
-//!
-//! A block side is always physical, since block-start is the top. An inline
-//! side, and the inline half of a corner, is the left under `ltr` and the
-//! right under `rtl` (§box, §border-radius-properties). Classes and the
-//! cascade read each as its `ltr` property and mirror it for an `rtl`
-//! element (`Compiled.classIn`, `Style.mirrored`). `inline-start` and
-//! `inline-end` of `float` and `clear` follow the containing block's
-//! direction, which the element inherits (§float-clear).
-//!
-//! Modelled on `Token.keywords` of std/zig/tokenizer.zig.
+//! mode, the only one zui lays out: the physical property each names. A
+//! block side is always physical, and an inline side is the left under
+//! `ltr` and the right under `rtl`, which classes and the cascade mirror
+//! for an `rtl` element (`Compiled.classIn`, `Style.mirrored`).
 
 const std = @import("std");
 

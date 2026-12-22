@@ -1,9 +1,8 @@
 //! The tests of `parser.zig` against CSS Syntax Level 3 §5, §7 and §8, and
-//! CSS Nesting Level 1. Where the specification recovers from an error, a
-//! strict parse refuses the sheet, so each such test names the error and
-//! its place. The tests of the second half read the same errors with
-//! recovery. Each test parses its sheet in the compiler and at run time and
-//! checks that both agree.
+//! CSS Nesting Level 1. A strict parse refuses a sheet where the
+//! specification recovers, so each such test names the error and its place,
+//! and the second half reads the same errors with recovery. Each sheet is
+//! parsed in the compiler and at run time, and both must agree.
 
 const std = @import("std");
 const Diagnostics = @import("Diagnostics.zig");

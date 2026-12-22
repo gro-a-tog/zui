@@ -1,15 +1,8 @@
-//! What a sheet says of fonts, by css-fonts-4: `font-family` (§2.1),
-//! `font-weight` (§2.2), `font-style` (§2.3), `font-width` (§2.4),
-//! `font-synthesis` (§2.8), `font-kerning` and the `font-variant-*`
-//! properties (§6), `font-feature-settings` (§7.1),
-//! `font-language-override`, the `font` shorthand (§2.7), and `@font-face`
-//! (§4).
-//!
-//! Each property's parser returns null when the value does not read. `find`
-//! walks a sheet once for what a text stack must be told: each family list
-//! its declarations name and each face its rules offer.
-//!
-//! Modelled on `eatToken` and `peekToken` of std/zig/Parse.zig.
+//! What a sheet says of fonts, by css-fonts-4: the `font-*` properties, the
+//! `font` shorthand (§2.7) and `@font-face` (§4). Each property's parser
+//! returns null when the value does not read, and `find` walks a sheet once
+//! for what a text stack must be told: each family list its declarations
+//! name and each face its rules offer.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

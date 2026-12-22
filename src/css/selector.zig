@@ -1,15 +1,8 @@
 //! Selectors by the grammar of Selectors Level 4 §16, parsed into a flat
-//! list of parts. Each complex selector starts with a `complex` part that
-//! holds its specificity and the index one past its last part, so a reader
-//! skips a selector without walking it. A pseudo-class whose argument is a
-//! selector list is followed by that list's parts. Parts are written once,
-//! in order, so the parser runs in the compiler and allocates nothing.
-//!
-//! The parser checks the grammar, the names and the rules of §3.9 that make
-//! a selector invalid, but not what only matching can tell. It keeps the
-//! arguments of `:lang()`, `:dir()`, `:state()` and their kin as written,
-//! keeps a vendor's pseudo-class by name, reads `:-webkit-autofill` as
-//! `:autofill` (Appendix B), and takes what Selectors Level 5 adds.
+//! list of parts, written once in order so the parser runs in the compiler
+//! and allocates nothing. Each complex selector starts with a `complex` part
+//! that holds its specificity and the index one past its last part, and a
+//! pseudo-class whose argument is a selector list is followed by its parts.
 
 const std = @import("std");
 const Diagnostics = @import("Diagnostics.zig");

@@ -1,12 +1,8 @@
 //! `color-scheme` of CSS Color Adjustment Level 1 (§color-scheme-prop): the
 //! schemes an element can be shown in, and its used scheme, which
-//! `light-dark()` and the system colors read.
-//!
-//! The used scheme is the preferred one where the element offers it, else
-//! the first of light and dark it offers. `normal`, or a list with neither,
-//! is light, as in WebKit. zui never forces a scheme, so `only` does nothing.
-//!
-//! Modelled on `Token.getKeyword` of std/zig/tokenizer.zig.
+//! `light-dark()` and the system colors read. As in WebKit, `normal` or a
+//! list with neither light nor dark is light, and since zui never forces a
+//! scheme, `only` does nothing.
 
 const std = @import("std");
 const color = @import("color.zig");

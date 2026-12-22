@@ -1,18 +1,8 @@
-//! What a sheet read at run time says of motion: its `@keyframes` rules and
-//! its `transition` and `animation` declarations, read once into
-//! `style.Keyframes`, `style.Transition` and `style.Animation`, and their
-//! cascade for one element.
-//!
-//! Keyframes follow css-animations-1 §3: of one name, the rule in the latest
-//! layer wins, then the last, and keyframes of one offset merge. A keyframe
-//! keeps `transform` as functions, so its angles keep their turns, and its
-//! custom properties as tokens, since only the element resolves a `var()`.
-//! Transitions and animations follow css-transitions-1 §2 and
-//! css-animations-1 §4: each longhand is a list that cascades on its own,
-//! and the lists pair up by index. What the winners make is built once and
-//! kept by the winners, so a steady frame allocates nothing.
-//!
-//! Modelled on std/zig/Ast.zig, with what is built later in an arena.
+//! A run-time sheet's `@keyframes` rules and `transition` and `animation`
+//! declarations, read once into `style.Keyframes`, `style.Transition` and
+//! `style.Animation`, and their cascade for one element (css-animations-1
+//! §3 and §4, css-transitions-1 §2). What the winners make is built once and
+//! kept, so a steady frame allocates nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

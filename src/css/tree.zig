@@ -1,12 +1,8 @@
-//! The element tree that selectors read, across every view of a window.
-//!
-//! A slot is the parent of the first element of the view it mounts, so the
-//! views' tapes join into one tree, and a walk out of a view goes on from
-//! its slot. A text is no element to selectors, nor is a box that
-//! `::before` or `::after` generates (css-pseudo-4). The walks and sibling
-//! counts pass over both.
-//!
-//! Modelled on `ComponentIterator` of std/fs/path.zig.
+//! The element tree that selectors read, across every view of a window. A
+//! slot is the parent of the first element of the view it mounts, so the
+//! views' tapes join into one tree. A text is no element to selectors, nor
+//! is a box that `::before` or `::after` generates (css-pseudo-4), and the
+//! walks and sibling counts pass over both.
 
 const std = @import("std");
 const assert = std.lang.assert;

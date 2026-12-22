@@ -1,14 +1,8 @@
 //! Matching at run time: which style rules of a sheet match each element of
-//! a window. `Index` files a sheet's rules by their subjects' keys,
-//! `Matched` keeps each element's rules between frames, and `Context`
-//! checks one selector against one element, right to left over `tree.zig`.
-//!
-//! Names and values compare exactly, as in XML, since zui has no HTML. A
-//! negative state such as `:enabled` matches every element that does not
-//! declare its positive. User action pseudo-classes in a subject compound
-//! are left to the cascade, so a change of them matches nothing again. A
-//! pseudo-class whose input zui does not keep, such as `:visited`, matches
-//! nothing, so `:not()` around it matches everything.
+//! a window. Names and values compare exactly, as in XML, since zui has no
+//! HTML. A negative state such as `:enabled` matches every element that does
+//! not declare its positive, and a pseudo-class whose input zui does not
+//! keep, such as `:visited`, matches nothing.
 
 const tree = @import("tree.zig");
 

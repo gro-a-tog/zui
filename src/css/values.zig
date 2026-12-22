@@ -1,14 +1,8 @@
 //! The values of css-values-4: numbers, percentages and dimensions in every
-//! unit, the math functions, and the substitution of `var()` and `if()`.
-//! Section names are css-values-4's unless another specification is named.
-//!
-//! A value that needs no context becomes a number in its canonical unit as
-//! it is parsed. Font-relative and viewport lengths resolve at restyle, and
-//! container lengths and percentages in layout, from what `Context` holds. A
-//! math function that does not simplify keeps its tree in a `Table`, flat as
-//! `std.zig.Ast` keeps nodes, for `Value.resolve` to finish. Parsing uses a
-//! pool of fixed size, so nothing here allocates. `Substitution` replaces
-//! each `var()` and `if()` at computed-value time (css-values-5 Appendix A).
+//! unit, the math functions, and the substitution of `var()` and `if()`. A
+//! value that needs no context becomes a number in its canonical unit as it
+//! is parsed, and the rest resolve at restyle or in layout from `Context`.
+//! Parsing uses a pool of fixed size, so nothing here allocates.
 
 const std = @import("std");
 const tokenizer = @import("tokenizer.zig");

@@ -1,23 +1,8 @@
-//! A sheet compiled into zui's styles: each class a rule names becomes a
-//! `style.Partial(style.Box)` and a `style.Inherited`, folded into one
-//! constant in the compiler.
-//!
-//! A rule makes a class when its selector is a class alone, `.card`, or a
-//! class and one state, `.card:hover`, `:active`, `:focus` or `:disabled`,
-//! or `&:hover` nested in one. A state sets only what `style.Look` has, since
-//! a look runs no layout. Every other rule stays in `Compiled.sheet` for the
-//! cascade. `Compiled.queried` folds a class's `@media` rules into a constant
-//! for each outcome. A declaration zui cannot map, or whose value needs what
-//! only the cascade knows, is listed in `Compiled.unmapped` with its reason.
-//!
-//! A class's `var()` sees its own custom properties and those of `:root`, as
-//! if the element sat under the root. A class computes its font size, line
-//! height and color first, so `em` and `currentcolor` see its own. Longhands
-//! whose fields depend on each other are composed once every rule is read,
-//! as the cascade composes them, so a rule means the same in either.
-//!
-//! Modelled on `std.fmt.comptimePrint` for the constant folded in the
-//! compiler.
+//! A sheet compiled into zui's styles: each class a rule names, alone or with
+//! one state such as `:hover`, becomes a `style.Partial(style.Box)` and a
+//! `style.Inherited`, folded into one constant in the compiler. Every other
+//! rule stays in `Compiled.sheet` for the cascade, and a declaration zui
+//! cannot map is listed in `Compiled.unmapped` with its reason.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

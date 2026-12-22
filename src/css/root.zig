@@ -1,10 +1,8 @@
 //! CSS, parsed at compile time or at run time and compiled into zui's styles.
-//!
 //! `sheet` parses a sheet in the compiler and turns each class it names into
-//! a `Class`. `Sheet.parse` reads one at run time and refuses invalid CSS.
-//! `sheetRecovering` and `Sheet.parseRecovering` read a sheet as CSS does: an
-//! error drops the declaration or rule that holds it, and `Sheet.errors`
-//! lists each.
+//! a `Class`, and `Sheet.parse` reads one at run time and refuses invalid
+//! CSS. `sheetRecovering` and `Sheet.parseRecovering` drop what CSS drops for
+//! an error and list each in `Sheet.errors`.
 
 const classes = @import("classes.zig");
 const syntax = @import("syntax.zig");

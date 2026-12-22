@@ -1,14 +1,8 @@
-//! The values of the properties that number things, from css-lists-3, and
-//! the counter styles of css-counter-styles-3: the predefined ones of §6
-//! and §7, a sheet's `@counter-style` rules, and `symbols()`. Also
-//! `list-style-*`, `counter-reset`, `counter-increment`, `counter-set` and
-//! `quotes`.
-//!
-//! Each `read` function takes one declaration's value tokens, trimmed as
-//! `Sheet` keeps them, and gives null for a value it does not read. A
-//! CSS-wide keyword is the caller's to read. `Registry.write` writes a
-//! counter's representation by §1, with the fallback, the pad and the
-//! negative sign.
+//! The values of css-lists-3's numbering properties and `quotes`, and the
+//! counter styles of css-counter-styles-3: the predefined ones of §6 and §7,
+//! `@counter-style` rules and `symbols()`. Each `read` takes one
+//! declaration's value tokens and gives null for a value it does not read,
+//! leaving CSS-wide keywords to the caller.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

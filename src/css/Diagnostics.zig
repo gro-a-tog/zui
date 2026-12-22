@@ -1,12 +1,8 @@
-//! What is wrong with a sheet, and where: the parse errors of CSS Syntax
-//! Level 3, selectors outside Selectors Level 4, names CSS does not define,
-//! and declarations zui does not read.
-//!
-//! A strict parse stops at the first error and keeps it in `tag` and `loc`.
-//! A recovering parse drops what CSS drops for each error, reads on, and
-//! keeps every error in `errors`, in the sheet's order.
-//!
-//! Modelled on `std.zon.parse.Diagnostics` and `std.zig.Ast.Error`.
+//! What is wrong with a sheet, and where: parse errors of CSS Syntax Level 3,
+//! unsupported selectors, unknown names and unread declarations. A strict
+//! parse keeps its first error in `tag` and `loc`, and a recovering parse
+//! drops what CSS drops, reads on, and keeps every error in `errors`.
+//! Modelled on `std.zon.parse.Diagnostics`.
 
 const std = @import("std");
 const tokenizer = @import("tokenizer.zig");

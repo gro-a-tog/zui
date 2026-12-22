@@ -1,17 +1,8 @@
 //! `@import` (css-cascade-5 §at-import): a sheet with each import in its
-//! head replaced by the text of the sheet it names, inside the rules its
-//! conditions and layer call for, outermost first, so the cascade reads one
-//! sheet. `@import "t.css" layer(base) supports(display: grid) screen;`
-//! becomes `@media screen { @supports (display: grid) { @layer base { ... }}}`.
-//! An imported sheet's `@charset` and `@namespace` rules go, since every zui
-//! element is in the default namespace of the sheet that matches it.
-//!
-//! An imported sheet ends where its own text ends: `writeClosing` closes
-//! what its end cuts off. A rule the parser drops before an `@import` still
-//! ends the head here, where CSS would load the import, since only the
-//! parser knows a selector. An escape in an import's URL is not decoded.
-//!
-//! Modelled on `std.mem.TokenIterator` and `std.Io.Dir.readFileAlloc`.
+//! head replaced by the text it names, inside the rules its conditions and
+//! layer call for, so the cascade reads one sheet. An imported sheet's
+//! `@charset` and `@namespace` rules go, `writeClosing` closes what its end
+//! cuts off, and an escape in an import's URL is not decoded.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

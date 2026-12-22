@@ -1,15 +1,8 @@
 //! The custom properties a sheet registers with `@property`
-//! (css-properties-values-api-1 §3), and the computed values their syntax
-//! gives them.
-//!
-//! `read` takes a sheet's valid `@property` rules, the last of each name
-//! winning (§3.1-3.3). zui reads the syntaxes of one type, such as
-//! `<length>` or `<color>`, and the universal `*`. A rule with any other
-//! syntax registers nothing. `compute` gives a registered property's
-//! computed value (§2.4). A value whose units need the element, such as
-//! `em`, is kept as written and moves as a discrete value does.
-//!
-//! Modelled on std/SemanticVersion.zig.
+//! (css-properties-values-api-1 §3), the last of each name winning, and the
+//! computed values their syntax gives them (§2.4). zui reads syntaxes of one
+//! type, such as `<length>`, and the universal `*`, and a rule with any
+//! other syntax registers nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

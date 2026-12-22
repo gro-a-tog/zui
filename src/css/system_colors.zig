@@ -1,10 +1,8 @@
 //! The system colors of css-color-4 (§css-system-colors) in each color
-//! scheme. The specification leaves their values to the user agent; these
-//! are the ones WebKitGTK 2.54 draws, which the reference pages compare
-//! against. A desktop accent color stands for `AccentColor`, and
-//! `AccentColorText` is whichever of black or white contrasts more with it.
-//!
-//! Modelled on the tables of std/zig/system/x86.zig.
+//! scheme, as WebKitGTK 2.54 draws them: the specification leaves them to the
+//! user agent, and the reference pages compare against WebKitGTK. A desktop
+//! accent color stands for `AccentColor`, and `AccentColorText` is whichever
+//! of black or white contrasts more with it.
 
 const std = @import("std");
 const color = @import("../color.zig");

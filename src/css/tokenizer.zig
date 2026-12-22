@@ -1,14 +1,8 @@
 //! Splits CSS into tokens by CSS Syntax Level 3 §4, in the shape of
 //! std/zig/tokenizer.zig: a `Token` is a tag and a byte range, and
-//! `Tokenizer.next` walks a sentinel-terminated buffer, at compile time or
-//! at run time.
-//!
-//! It does not preprocess or decode the input: every newline test accepts
-//! CR, CR LF, FF and LF, and NUL and every byte from 0x80 up are ident code
-//! points, as U+FFFD and every non-ASCII code point are. A token keeps its
-//! byte range, not its value: `CodePoints` decodes a name and `numberValue`
-//! a number. A parse error leaves the tokens as they are, and
-//! `Tokenizer.problem` keeps the first one.
+//! `Tokenizer.next` walks a sentinel-terminated buffer. The input is not
+//! preprocessed: every newline test accepts CR, CR LF, FF and LF, and NUL and
+//! every byte from 0x80 up are ident code points.
 
 const std = @import("std");
 

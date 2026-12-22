@@ -1,15 +1,8 @@
-//! The parser of CSS Syntax Level 3 §5, by the editor's draft's algorithms
-//! with nesting, and the grammar of each at-rule over it. It writes a
-//! `Sheet`'s lists through `Storage`, which counts what does not fit, so the
-//! same code runs in the compiler and at run time. The shape follows
-//! std/zig/Parse.zig.
-//!
-//! `parse` is strict: it fails where the specification recovers, on what a
-//! rule's grammar refuses, and on a sheet whose end cuts something off.
-//! `parseRecovering` never fails. It runs the same productions, and an error
-//! unwinds to the declaration or rule it is in, which `dropAtRule` or
-//! `dropQualifiedRule` reads again with nothing kept, so recovery costs only
-//! where an error is.
+//! The parser of CSS Syntax Level 3 §5 with nesting, and the grammar of each
+//! at-rule over it, shaped as std/zig/Parse.zig. It writes a `Sheet` through
+//! `Storage`, so the same code runs in the compiler and at run time. `parse`
+//! fails where the specification recovers, and in `parseRecovering` an error
+//! unwinds to the rule or declaration it is in, which is dropped.
 
 const std = @import("std");
 const Diagnostics = @import("Diagnostics.zig");

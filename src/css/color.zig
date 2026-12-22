@@ -1,13 +1,8 @@
-//! Every color of CSS Color Level 4, and `color-mix()`, relative colors,
-//! `light-dark()` and `contrast-color()` of Level 5, converted to zui's
-//! `Color` as css-color-4 converts a color to sRGB (§color-conversion), by
-//! the matrices of its sample code. Section names are css-color-4's unless
-//! css-color-5 is named.
-//!
-//! A color that needs the element's `color`, color scheme or system colors
-//! parses as `Parsed.context` until a `Context` gives it. A color outside
-//! sRGB is gamut-mapped by `color.Oklab.toColor` (§css-gamut-mapping). The
-//! components are f64, as the specification's code computes them.
+//! Every color of CSS Color Level 4, with `color-mix()`, relative colors,
+//! `light-dark()` and `contrast-color()` of Level 5, converted to sRGB in f64
+//! by the matrices of css-color-4's sample code. Sections cited are
+//! css-color-4's unless css-color-5 is named. A color that needs the element
+//! parses as `Parsed.context` until a `Context` gives it.
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");

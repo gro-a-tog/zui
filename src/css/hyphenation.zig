@@ -1,12 +1,8 @@
 //! css-text-4's `hyphenate-limit-chars` (§6.3.2) and `hyphenate-character`
-//! (§6.3.1), and the language that `hyphens: auto` (css-text-3 §5.4) breaks
-//! a word by.
-//!
-//! The cascade maps neither property to a field, so no element pays for one.
-//! Only a sheet with the feature `hyphenation` makes the extended restyle
-//! call `over`, which reads both from the rules that apply to an element and
-//! puts them, with the language of the nearest `lang`, into the
-//! `style.TextSpacing` its texts inherit.
+//! (§6.3.1), and the language `hyphens: auto` breaks a word by. The cascade
+//! maps neither to a field: only a sheet with the feature `hyphenation` calls
+//! `over`, which puts both, with the nearest `lang`, into the
+//! `style.TextSpacing` that the element's texts inherit.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
