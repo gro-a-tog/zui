@@ -1,13 +1,7 @@
-//! A menu in a pop-up window.
-//!
-//! A button at the bottom right corner of the window opens a menu under
-//! it, which asks for a pop-up window with `Ui.popOut`. The platform places
-//! the pop-up, and since the menu does not fit under the button on the
-//! display, the system flips it above. The menu's items take clicks there,
-//! a choice shows on the page and closes the menu, and so does a press
-//! outside it.
-//!
-//! Each choice and each dismissal is logged, so that a test can read it.
+//! A menu in a pop-up window: a button at the window's bottom right corner
+//! opens a menu that asks for one with `Ui.popOut`, and the system flips it
+//! above the button where it does not fit under it on the display. A choice
+//! or a press outside closes it, and each is logged.
 
 const std = @import("std");
 const zui = @import("zui");

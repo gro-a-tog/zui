@@ -1,12 +1,8 @@
-//! Opens one window of pictures: `examples/images.png` in each of CSS's five
-//! `object-fit` modes, a picture of 2600 by 2200 texels that is larger than
-//! an atlas page both ways, drawn whole and at one texel a pixel across the
-//! seams of its tiles, the photo with a tint, and a file that does not
-//! decode.
-//!
-//! The photo and the broken file load off the frame through `std.Io`, so
-//! the first frame shows "loading" in their places. The body logs each
-//! time it runs, so the log shows that it ran once more when they arrived.
+//! Pictures: `examples/images.png` in each of CSS's five `object-fit`
+//! modes, a 2600 by 2200 picture larger than an atlas page, drawn whole and
+//! at one texel a pixel across its tile seams, a tinted photo, and a file
+//! that does not decode. The photo and the broken file load off the frame
+//! through `std.Io`, so the first frame shows "loading" in their places.
 
 const std = @import("std");
 const zui = @import("zui");

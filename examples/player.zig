@@ -1,42 +1,22 @@
-//! Opens one window that is a video player: the picture of the file named
-//! on the command line, or of `examples/video/clip.mp4`, with zui's
-//! controls, all from one call, `ui.videoPlayer`. A button plays and
-//! pauses, a bar seeks, the time reads the place and the length, a button
-//! mutes, a slider sets the volume, and a button steps through the rates.
-//! Space plays and pauses, the left and right arrows seek, the up and down
-//! arrows change the volume, and M mutes, once a click or Tab has given
-//! the player the focus.
+//! A video player from one call, `ui.videoPlayer`: the file named on the
+//! command line, or `examples/video/clip.mp4` from the repository's root,
+//! with zui's controls, which `examples/player.css` draws. Once the player
+//! has the focus, Space plays and pauses, the arrows seek and set the
+//! volume, and M mutes. A playing video runs no body for its picture.
 //!
-//! A sheet draws all of it. The program reads `examples/player.css`, which
-//! lays the controls under the picture as a dark bar, or the file that
-//! `--sheet` names: `examples/player-cinema.css` lays them over the foot of
-//! the picture, where they show while the pointer is over the player or
-//! a key gave a part of it the focus. No Zig differs between the two, and
-//! neither names a sheet of zui's: zui's own look of each part is under
-//! the program's sheet. `--plain` gives the window no sheet, and zui then
-//! draws its own plain look. `--late` gives the window its sheet a second
-//! after it shows, as a program that loads a theme does, and the player
-//! then looks as it does in a window started with the sheet.
+//! - `--sheet <file>` takes another sheet, such as
+//!   `examples/player-cinema.css`, which floats the controls over the
+//!   picture with no change to the Zig;
+//! - `--plain` takes no sheet, and zui draws its own plain look;
+//! - `--late` gives the window its sheet a second after it shows;
+//! - `--sound` plays the sound through PipeWire and enables the volume;
+//! - `--software` decodes on the processor where the GPU could;
+//! - `--play` starts playing, and `--loop` plays again at each end;
+//! - `--step` steps the seek bar once a second, as the controls do for a
+//!   video of ten minutes or more.
 //!
-//! A playing video runs no body for its picture, and the seek bar moves
-//! with it by an animation that runs no body. The body of the controls
-//! runs once in each second of the video, to change the time. Each time
-//! the body of the window runs to render it logs what the player does and
-//! how often the app has woken, and when the window closes the example
-//! logs how often the app woke, how many frames it drew and how many
-//! bodies it ran.
-//!
-//! A build with no `-Dvideo` has no FFmpeg, and the window then plays 250
-//! made-up pictures, each two fields of color, and takes no file.
-//! `--sound` plays the file's sound through PipeWire. Without it the
-//! example reaches no sound daemon, and the mute button and the volume are
-//! disabled. `--software` decodes on the processor also where the GPU
-//! could, `--play` starts playing at once, `--loop` starts the video
-//! again each time it ends, and `--step` steps the seek bar once a second,
-//! as the controls do by themselves for a video of ten minutes or more.
-//!
-//! Run it from the repository's root, since it names its sample and its
-//! sheet by the path from there.
+//! Without `-Dvideo` it plays 250 made-up pictures. It logs each run of the
+//! window's body, and on close its wakes, frames and runs.
 
 const std = @import("std");
 const zui = @import("zui");

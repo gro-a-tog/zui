@@ -1,12 +1,7 @@
-//! Opens one window of vector paths that its code builds: a filled heart
-//! and a star filled by each rule, a curve stroked with round joins, dashed
-//! lines, and a chart whose line a timer moves on each second.
-//!
-//! Each path is an element that `ui.path` declares, drawn as a glyph record
-//! from a raster that FreeType made at the path's exact size. A path drawn
-//! the same again rasterizes nothing. The chart's line changes each second,
-//! so it rasterizes again, and its last raster gives its room back. The
-//! body logs each render, so the log shows one a second.
+//! Vector paths built in code: a heart, a star filled by each rule, a curve
+//! with round joins, dashed lines, and a chart whose line a timer moves each
+//! second. Each `ui.path` is drawn from a raster that FreeType makes at the
+//! path's exact size, so a path drawn the same again rasterizes nothing.
 
 const std = @import("std");
 const zui = @import("zui");

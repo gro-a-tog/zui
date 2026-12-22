@@ -1,23 +1,8 @@
-//! Opens one window of five motion studies after Meniscus's design
-//! language, section 6.3, every one of them moved by `examples/motion.css`:
-//!
-//! - Press: the droplet squashes while it is held and springs back when it
-//!   is let go, by the sheet's `:active` rule and its `spring()`.
-//! - Merge: a click moves two droplets together and apart, drawn through a
-//!   filter element of a blur and a color matrix, so they join with a neck.
-//! - Emerge: a click opens a popover from its button through that filter.
-//! - Stretch: a click sends a knob across its track, its leading edge
-//!   ahead of its trailing edge, and a second click before it arrives sends
-//!   it back from where it stands.
-//! - Flow: a click on a row moves the selection to it, its leading edge
-//!   first.
-//!
-//! The program changes a class when a click lands, and no code of it runs
-//! while a study moves. With `--reduce` it asks for reduced motion, which
-//! the desktop's setting asks for otherwise, and the sheet makes each study
-//! a 120 millisecond crossfade. When the window closes it logs how often
-//! the app woke, how many frames it drew, and how many times a view's body
-//! ran, which stays near the number of clicks however many frames moved.
+//! Five motion studies after Meniscus's design language, section 6.3, each
+//! moved by `examples/motion.css`: a droplet that squashes while pressed,
+//! droplets that merge, a popover that emerges, a knob that stretches and a
+//! selection that flows. No code runs while a study moves. `--reduce` asks
+//! for reduced motion, which the sheet makes a 120 millisecond crossfade.
 
 const std = @import("std");
 const zui = @import("zui");

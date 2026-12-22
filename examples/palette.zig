@@ -1,19 +1,8 @@
-//! Opens one window with a text field, a button and a command palette, to
-//! show the keymap: chords, actions with data, the actions a window knows,
-//! and shortcuts that follow the keyboard's layout.
-//!
-//! Ctrl+Shift+P opens the palette, which lists every action the window
-//! knows with the keys that send it from the focus now and whether it is
-//! available there, and Escape closes it. Ctrl+K then Ctrl+C is a chord
-//! that comments, and Ctrl+K alone goes on to the field as typed once the
-//! chord's second has passed. Ctrl+G goes to the line its binding names,
-//! and Ctrl+[ renames, which a German layout presses as Ctrl+Ü. Ctrl+L
-//! clears the field, and only while the field has the focus.
-//!
-//! The status line under the field says what the last action did and what
-//! the last keystroke came to. The page and the palette count the times
-//! their bodies run and log each run, so a chord that waits shows that it
-//! runs none.
+//! A text field, a button and a command palette that show the keymap:
+//! Ctrl+Shift+P lists every action the window knows with its keys, Ctrl+K
+//! Ctrl+C is a chord, Ctrl+G is an action with data, Ctrl+[ follows the
+//! keyboard's layout, and Ctrl+L works only in the field. A status line says
+//! what the last keystroke came to, and a chord that waits runs no body.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

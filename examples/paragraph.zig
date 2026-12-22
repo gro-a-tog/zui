@@ -1,17 +1,8 @@
-//! Opens one window of text in three columns, with a real font: a paragraph
-//! that wraps to its column, labels too long for their boxes that end in an
-//! ellipsis, and a paragraph cut to three lines whose last line ends in one.
-//!
-//! The columns have fixed widths, so where the lines break does not depend
-//! on the window's size. The first column fills what the other two leave,
-//! so a narrower window wraps its paragraph again, and that runs no body.
-//!
-//! The boxes are classes, constants that a box puts fields over with
-//! `with`, and the texts take their size and color from the element around
-//! them, which sets them with `styleText`, unless they set their own.
-//!
-//! When the window closes it logs how often the app woke, how many frames it
-//! drew, and how many times a view's body ran.
+//! Text in three columns with a real font: a paragraph that wraps, labels
+//! that end in an ellipsis, and a paragraph cut to three lines. The first
+//! column fills what the others leave, so a narrower window wraps it again
+//! and runs no body. Texts take their size and color from the element
+//! around them, set with `styleText`, unless they set their own.
 
 const std = @import("std");
 const zui = @import("zui");
