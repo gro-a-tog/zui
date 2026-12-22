@@ -213,7 +213,7 @@ pub const State = struct {
 /// The window's selection, made on its first use. The window leaves it
 /// undefined until then and keeps one bit that says it is made: a field the
 /// window sets when it opens changes the code LLVM makes for the function
-/// that opens it, which cost the benchmark's frames about 200 instructions.
+/// that opens it, which costs a frame about 200 instructions.
 fn made(core: *Core) *State {
     if (!core.after_paint.is_selection_made) {
         core.selection = .empty;
