@@ -745,7 +745,7 @@ pub const AfterPaint = bitpack struct(u8) {
 
 /// The end of `update`'s paint for a window that asks for more, as
 /// `AfterPaint` says. Out of line, so that a frame of a window that asks for
-/// none stays as it was.
+/// none does not pay for it.
 noinline fn finishPaint(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).Error!void {
     if (core.after_paint.has_rects) _ = element_rect.check(core);
     if (core.views.items(.dirty)[root].render) {

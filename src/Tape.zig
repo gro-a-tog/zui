@@ -1124,8 +1124,8 @@ pub const Clip = struct {
 
     /// The offset nearest to this clip's that shows `rect` whole along the axes
     /// the clip scrolls, or its top and left edge where it is larger than the
-    /// clip. `rect` is in the coordinates of `rect`, before the offset moves
-    /// anything, and `clamp` keeps the result within the content.
+    /// clip. `rect` is in the coordinates of the clip's own `rect`, before the
+    /// offset moves anything, and `clamp` keeps the result within the content.
     pub fn reveal(clip: Clip, rect: geometry.Rect) geometry.Point {
         var offset = clip.offset;
         if (clip.scroll.isHorizontal()) offset.x = nearest(offset.x, rect.x - clip.rect.x, (rect.x + rect.w) - (clip.rect.x + clip.rect.w));
