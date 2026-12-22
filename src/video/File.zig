@@ -6,6 +6,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const builtin = @import("builtin");
 const ffmpeg = @import("ffmpeg");
 const Player = @import("Player.zig");
 const QueueLock = @import("ffi/QueueLock.zig");
@@ -56,6 +57,11 @@ downloaded: ?ffmpeg.Frame = null,
 scaler: ffmpeg.Scaler = .init(.{ .is_accurate = true }),
 /// Whether the decoder was opened for a renderer with a device to share.
 is_shared: bool = false,
+/// Whether the GPU had no memory for a picture of the file, which then
+/// decodes in software to its end.
+is_gpu_refused: bool = false,
+/// Whether the pictures' decoder waits for a key packet to start at.
+awaits_key: bool = false,
 /// Whether the file has no packet left and the decoder was told.
 is_ended: bool = false,
 /// Whether `close` closed what reads and decodes, which `deinit` then
@@ -150,6 +156,10 @@ pub const Options = struct {
     /// path is titled with its name unless this says a title. The strings
     /// are copied.
     label: Sound.Label = .{},
+    /// How many of the next pictures a decoder on the GPU fails to give,
+    /// as FFmpeg does when the GPU has no memory for one. Only a test has
+    /// it.
+    decode_failures: if (builtin.is_test) ?*std.atomic.Value(u32) else void = if (builtin.is_test) null else {},
 };
 
 /// The decoder's frame of a picture that the GPU decoded, which names the
@@ -508,7 +518,7 @@ pub const BeginError = ffmpeg.Error || Allocator.Error;
 /// reopens the decoder when one renderer has a device to share and the
 /// other has none, and the caller then seeks to where it was.
 pub fn begin(file: *File, gpa: Allocator, target: Player.Target) BeginError!void {
-    const shares = file.stream != null and !file.is_cover and target.gpu != null and file.options.decodes_on_gpu and ffmpeg.vulkan.enabled;
+    const shares = file.stream != null and !file.is_cover and target.gpu != null and file.options.decodes_on_gpu and ffmpeg.vulkan.enabled and !file.is_gpu_refused;
     if (file.packet != null and shares == file.is_shared) return;
     if (file.decoder) |*decoder| decoder.deinit();
     file.decoder = null;
@@ -771,7 +781,7 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
     const decoder = &file.decoder.?;
     const frame = &file.frame.?;
     const packet = &file.packet.?;
-    while (!(decoder.receive(frame) catch |err| damaged: {
+    while (!(file.receive(frame) catch |err| damaged: {
         try file.leaveOut(err);
         break :damaged false;
     })) {
@@ -785,7 +795,7 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
             file.ahead_start = (file.ahead_start + 1) % file.ahead.len;
             file.ahead_count -= 1;
             defer waiting.clear();
-            decoder.send(waiting) catch |err| try file.leaveOut(err);
+            try file.send(waiting);
             continue;
         }
         if (file.has_read_all) {
@@ -799,7 +809,7 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
         }
         defer packet.clear();
         if (packet.streamIndex() == file.stream.?) {
-            decoder.send(packet) catch |err| try file.leaveOut(err);
+            try file.send(packet);
         } else if (file.sound != null and packet.streamIndex() == file.sound_stream) {
             try file.decodeSound(gpa, packet);
             // A file whose cover does not come back when it moves plays
@@ -885,14 +895,48 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
     return true;
 }
 
-/// Counts a packet or a picture that the decoder refused with `err` as
-/// damaged, for `next` to go on with the next. Any other error, and
-/// damage past `fault_limit` before the first picture, is returned.
+/// The decoder's next picture, or the failure that
+/// `Options.decode_failures` injects into a decoder on the GPU.
+fn receive(file: *File, frame: *ffmpeg.Frame) ffmpeg.Error!bool {
+    if (builtin.is_test and file.is_shared) if (file.options.decode_failures) |count| {
+        var left = count.load(.monotonic);
+        while (left != 0) left = count.cmpxchgWeak(left, left - 1, .acquire, .monotonic) orelse return error.OutOfMemory;
+    };
+    return file.decoder.?.receive(frame);
+}
+
+/// Sends `packet` of the pictures' stream to the decoder, unless it waits
+/// for a key packet and this is none.
+fn send(file: *File, packet: *const ffmpeg.Packet) NextError!void {
+    if (file.awaits_key) {
+        if (!packet.isKey()) return;
+        file.awaits_key = false;
+    }
+    file.decoder.?.send(packet) catch |err| try file.leaveOut(err);
+}
+
+/// Counts a packet or picture the decoder refused with `err` as damaged, or
+/// opens a decoder on the GPU that failed again in software. Any other
+/// error, and damage past `fault_limit` before the first picture, is returned.
 fn leaveOut(file: *File, err: NextError) NextError!void {
+    if (file.is_shared and (err == error.OutOfMemory or err == error.External)) return file.decodeInSoftware(err);
     if (err != error.InvalidData) return err;
     file.faults += 1;
     if (!file.has_picture and file.faults >= fault_limit) return err;
     if (file.faults == 1) log.warn("a video leaves out what its decoder cannot read: {t}", .{err});
+}
+
+/// Opens the pictures' decoder again in software after the decoder on the
+/// GPU failed with `err`, and leaves out the packets before the next key
+/// packet, where the new decoder can start. The sound plays on.
+fn decodeInSoftware(file: *File, err: NextError) NextError!void {
+    log.warn("a video's decoder on the GPU failed, and the video decodes in software from its next key frame: {t}", .{err});
+    file.decoder.?.deinit();
+    file.decoder = null;
+    file.is_gpu_refused = true;
+    file.is_shared = false;
+    file.decoder = try .init(&file.demuxer, file.stream.?, .{ .thread_count = file.threadCount(null), .origin = .file });
+    file.awaits_key = true;
 }
 
 /// Says that the file has no packet left: decodes what the sound's

@@ -7,6 +7,7 @@
 const Renderer = @This();
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const assert = std.lang.assert;
 const zui = @import("zui");
@@ -113,10 +114,23 @@ curve_cuts: std.ArrayList(Snapshot.Cuts) = .empty,
 /// layers were made, so that the next `draw` makes them again. Atomic, since
 /// the worker may set it while the caller's thread plans.
 is_effects_stale: std.atomic.Value(bool) = .init(false),
-/// How many of the next images `makeImage` makes for the atlases and the
-/// layers fail with `error.OutOfDeviceMemory`, counted down from any thread,
+/// How many of the next images for the atlases, the layers and the videos'
+/// textures fail with `error.OutOfDeviceMemory`, counted down from any thread,
 /// as `std.testing.FailingAllocator` fails allocations. Null fails none.
 image_failures: ?*std.atomic.Value(u32) = null,
+/// The same for the swapchains that the renderer makes, the canvases made
+/// with them, and the buffers that a draw grows or that a video stages its
+/// pictures in.
+swapchain_failures: ?*std.atomic.Value(u32) = null,
+canvas_failures: ?*std.atomic.Value(u32) = null,
+buffer_failures: ?*std.atomic.Value(u32) = null,
+/// How many of the next acquires of a swapchain image find the surface out
+/// of date. Only a test has it.
+acquire_failures: if (builtin.is_test) ?*std.atomic.Value(u32) else void = if (builtin.is_test) null else {},
+/// Set by the worker when the GPU had no room for the swapchain that it
+/// made again for a surface out of date, so that the next draw makes the
+/// window's swapchain on the caller's thread, which may hold the frame.
+is_window_lost: std.atomic.Value(bool) = .init(false),
 /// The draws that the GPU had no room for, which the renderer holds until
 /// a try draws them.
 held: Held = .{},
@@ -584,12 +598,14 @@ const Snapshot = struct {
     }
 };
 
-/// Replaces `buffer` with a larger one when it holds fewer than `size` bytes.
-/// The old contents are not kept. The GPU must have finished with the buffer.
-fn ensureCapacity(buffer: *vk.Buffer, device: vk.Device, size: usize, usage: vk.Buffer.Usage) !void {
+/// Replaces `buffer` with a larger one when it holds fewer than `size` bytes,
+/// or leaves it as it was when the GPU has no room for one. The old contents
+/// are not kept. The GPU must have finished with the buffer.
+fn ensureCapacity(renderer: *const Renderer, buffer: *vk.Buffer, size: usize, usage: vk.Buffer.Usage) vk.Error!void {
     if (buffer.bytes.len >= size) return;
-    const larger: vk.Buffer = try .init(device, std.ArrayList(u8).growCapacity(size), usage);
-    buffer.deinit(device);
+    if (vk.takeRefusal(renderer.buffer_failures)) return error.OutOfDeviceMemory;
+    const larger: vk.Buffer = try .init(renderer.device, std.ArrayList(u8).growCapacity(size), usage);
+    buffer.deinit(renderer.device);
     buffer.* = larger;
 }
 
@@ -645,9 +661,16 @@ const Window = struct {
     /// index. Null for an image that holds nothing of it yet.
     stale: []?scene.Damage,
 
-    fn init(gpa: Allocator, device: vk.Device, surface: vk.Surface, size: [2]u32, old: ?*const Window) !Window {
-        var swapchain: vk.Swapchain = try .init(gpa, device, surface, size, if (old) |window| &window.swapchain else null);
+    /// Makes the swapchain of `renderer`'s surface, which retires `old`'s
+    /// even when it fails, and the canvas, or refuses one as
+    /// `swapchain_failures` and `canvas_failures` say.
+    fn init(renderer: *const Renderer, size: [2]u32, old: ?*const Window) !Window {
+        const gpa = renderer.gpa;
+        const device = renderer.device;
+        var swapchain: vk.Swapchain = try .init(gpa, device, renderer.surface.?, size, if (old) |window| &window.swapchain else null);
         errdefer swapchain.deinit(gpa, device);
+        // Made first, so that a refusal retires the old one as a real one does.
+        if (vk.takeRefusal(renderer.swapchain_failures)) return error.OutOfDeviceMemory;
         const rendered = try gpa.alloc(vk.Semaphore, swapchain.views.len);
         errdefer gpa.free(rendered);
         var created: usize = 0;
@@ -656,6 +679,7 @@ const Window = struct {
             semaphore.* = try device.createSemaphore();
             created += 1;
         }
+        if (vk.takeRefusal(renderer.canvas_failures)) return error.OutOfDeviceMemory;
         var canvas: vk.Image = try .init(device, .{
             .format = swapchain.format,
             .size = swapchain.size,
@@ -898,11 +922,12 @@ fn resizeEffects(renderer: *Renderer) !void {
     try renderer.effects.resize(renderer.device, renderer.target.format(), renderer.target.size(), effectOptions(renderer.context, renderer.sampler));
 }
 
-/// Makes the target `size` device pixels large. What it showed is gone until
-/// the next draw. Waits for the worker to finish the frames it was handed,
-/// since it draws into the target.
+/// Makes the target `size` device pixels large once the worker is done with
+/// it. What it showed is gone until the next draw. Without room for a
+/// window's new swapchain or canvas, the window holds its draws as `draw` does.
 pub fn resize(renderer: *Renderer, size: [2]u32) !void {
     try renderer.waitForWorker(0);
+    try renderer.takeLostWindow();
     const device = renderer.device;
     switch (renderer.target) {
         .headless => |*headless| {
@@ -916,7 +941,15 @@ pub fn resize(renderer: *Renderer, size: [2]u32) !void {
         },
         .window => |*window| {
             if (std.mem.eql(u32, &window.swapchain.size, &size)) return;
-            try renderer.replaceSwapchain(window, size);
+            renderer.replaceSwapchain(window, size) catch |err| switch (err) {
+                error.OutOfDeviceMemory => {
+                    try renderer.loseWindow(size);
+                    // A draw held already tries again on its own wait.
+                    if (renderer.held.tries == 0) renderer.noteNoRoom();
+                    return;
+                },
+                else => |other| return other,
+            };
             renderer.must_present = true;
         },
         .unshown => |*unshown| {
@@ -934,7 +967,7 @@ fn makeSwapchain(renderer: *Renderer) !void {
     const unshown = renderer.target.unshown;
     const device = renderer.device;
     {
-        var window: Window = try .init(renderer.gpa, device, renderer.surface.?, unshown.size, null);
+        var window: Window = try .init(renderer, unshown.size, null);
         errdefer window.deinit(renderer.gpa, device);
         if (window.swapchain.format != unshown.format) {
             const pipeline = try createPipeline(renderer.context, window.swapchain.format, renderer.atlases, renderer.sampler, renderer.effects.blank);
@@ -950,6 +983,29 @@ fn makeSwapchain(renderer: *Renderer) !void {
     if (window.swapchain.format != unshown.format or !std.mem.eql(u32, &window.swapchain.size, &unshown.size)) try renderer.resizeEffects();
 }
 
+/// Destroys the window's swapchain and canvas to give the GPU their room
+/// back, and leaves the target unshown at `size` until a draw makes them.
+/// The GPU must have finished every frame.
+fn loseWindow(renderer: *Renderer, size: [2]u32) !void {
+    const window = &renderer.target.window;
+    const format = window.swapchain.format;
+    const is_resized = !std.mem.eql(u32, &window.swapchain.size, &size);
+    window.deinit(renderer.gpa, renderer.device);
+    renderer.target = .{ .unshown = .{ .format = format, .size = size } };
+    renderer.is_kept = false;
+    renderer.must_present = true;
+    if (is_resized) try renderer.resizeEffects();
+}
+
+/// Loses the window whose swapchain the worker could not make again, once
+/// the worker and the GPU are done with it.
+fn takeLostWindow(renderer: *Renderer) !void {
+    if (!renderer.is_window_lost.load(.acquire)) return;
+    try renderer.waitIdle();
+    try renderer.loseWindow(renderer.target.size());
+    renderer.is_window_lost.store(false, .monotonic);
+}
+
 /// Makes the swapchain again, from the worker when the surface says it is out
 /// of date and from `resize` once the worker has finished. A swapchain of
 /// another size or format leaves the layers of the effect groups to the next
@@ -960,7 +1016,7 @@ fn makeSwapchain(renderer: *Renderer) !void {
 fn replaceSwapchain(renderer: *Renderer, window: *Window, size: [2]u32) !void {
     const device = renderer.device;
     renderer.context.waitIdle(renderer.io);
-    var replacement: Window = try .init(renderer.gpa, device, renderer.surface.?, size, window);
+    var replacement: Window = try .init(renderer, size, window);
     errdefer replacement.deinit(renderer.gpa, device);
     if (replacement.swapchain.format != window.swapchain.format) {
         const pipeline = try createPipeline(renderer.context, replacement.swapchain.format, renderer.atlases, renderer.sampler, renderer.effects.blank);
@@ -987,12 +1043,16 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
 }
 
 /// Draws `drawn` as `draw` says, or returns false, having handed the
-/// worker nothing, when the GPU has no room for an atlas or a layer that
-/// it needs. A draw that returned false changed nothing that the next one
-/// does not set right.
+/// worker nothing, when the GPU has no room for the window's swapchain or
+/// canvas, or for an image or a buffer that the frame needs. A draw that
+/// returned false changed nothing that the next one does not set right.
 fn drawFrame(renderer: *Renderer, drawn: *const scene.Scene) !bool {
     const device = renderer.device;
-    if (renderer.target == .unshown) try renderer.makeSwapchain();
+    try renderer.takeLostWindow();
+    if (renderer.target == .unshown) renderer.makeSwapchain() catch |err| switch (err) {
+        error.OutOfDeviceMemory => return false,
+        else => |other| return other,
+    };
     try renderer.waitForWorker(frame_count - 1);
     if (renderer.is_effects_stale.load(.acquire)) {
         try renderer.waitIdle();
@@ -1002,31 +1062,36 @@ fn drawFrame(renderer: *Renderer, drawn: *const scene.Scene) !bool {
     const frame = &renderer.frames[renderer.handed % frame_count];
     try device.waitForFence(frame.finished);
     frame.releaseRetired(device);
+    renderer.fillFrame(frame, drawn) catch |err| switch (err) {
+        error.OutOfDeviceMemory => return false,
+        else => |other| return other,
+    };
+    frame.snapshot.presents = renderer.decidePresent(drawn);
+    try renderer.handOff(frame);
+    return true;
+}
 
+/// Fills `frame` with what the worker reads to draw `drawn`. Fails with
+/// `error.OutOfDeviceMemory` when the GPU has no room, leaving nothing that
+/// the next fill does not set right.
+fn fillFrame(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
     // Everything that can fail for want of memory happens before an image
     // is acquired, since an acquired image has to be presented. A scene
     // with no 3D context, drawn into a frame that kept none, has none to
     // place.
     if (drawn.spatial.items.len != 0 or frame.snapshot.contexts.items.len != 0) try renderer.placeContexts(frame, drawn);
-    if (Video.is_enabled and (drawn.videos.entries.items.len != 0 or !frame.video.isIdle())) try renderer.placeVideos(frame, drawn);
-    if (drawn.uploads.items.len != 0) renderer.growAtlases(frame, drawn) catch |err| switch (err) {
-        error.OutOfDeviceMemory => return false,
-        else => |other| return other,
-    };
+    const has_videos = Video.is_enabled and (drawn.videos.entries.items.len != 0 or !frame.video.isIdle());
+    if (has_videos) try renderer.placeVideos(frame, drawn);
+    errdefer if (has_videos) renderer.video.unplace(&frame.video);
+    if (drawn.uploads.items.len != 0) try renderer.growAtlases(frame, drawn);
     try renderer.copySegments(frame, drawn);
     var staged_size: usize = 0;
     for (drawn.uploads.items) |upload| staged_size = stagedOffset(staged_size) + texelBytes(upload);
-    try ensureCapacity(&frame.staging, device, staged_size, .transfer_source);
+    try renderer.ensureCapacity(&frame.staging, staged_size, .transfer_source);
     stageUploads(frame, drawn);
     try frame.snapshot.copy(renderer.gpa, drawn);
-    renderer.planGroups(frame, drawn) catch |err| switch (err) {
-        error.OutOfDeviceMemory => return false,
-        else => |other| return other,
-    };
+    try renderer.planGroups(frame, drawn);
     if (drawn.curves.items.len != 0 or frame.snapshot.placement_cuts.items.len != 0) try renderer.placeCurves(frame, drawn);
-    frame.snapshot.presents = renderer.decidePresent(drawn);
-    try renderer.handOff(frame);
-    return true;
 }
 
 /// Holds `drawn`, which the GPU had no room to draw, and starts the wait
@@ -1101,9 +1166,10 @@ fn isRetryDue(renderer: *const Renderer) bool {
 }
 
 /// Whether the renderer holds frames that the GPU had no room for and the
-/// wait for a try is over, so that `redraw` tries. It does not wait.
+/// wait for a try is over, or lost its window's swapchain, so that `redraw`
+/// tries. It does not wait.
 pub fn needsRedraw(renderer: *const Renderer) bool {
-    return renderer.held.tries != 0 and renderer.isRetryDue();
+    return (renderer.held.tries != 0 and renderer.isRetryDue()) or renderer.is_window_lost.load(.acquire);
 }
 
 /// Tries to draw the frames held, with `drawn`, the window's scene as the
@@ -1179,10 +1245,7 @@ fn growAtlases(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
 /// Makes an image for an atlas or a layer, or refuses it as a GPU with no
 /// room left would while `image_failures` counts one.
 fn makeImage(renderer: *Renderer, options: vk.Image.Options) vk.Error!vk.Image {
-    if (renderer.image_failures) |failures| {
-        var left = failures.load(.monotonic);
-        while (left != 0) left = failures.cmpxchgWeak(left, left - 1, .acquire, .monotonic) orelse return error.OutOfDeviceMemory;
-    }
+    if (vk.takeRefusal(renderer.image_failures)) return error.OutOfDeviceMemory;
     return .init(renderer.device, options);
 }
 
@@ -1288,7 +1351,7 @@ fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
     }
     if (frame.plan.draws.items.len != 0) try renderer.placeGroupCurves(frame, drawn);
     const bytes = std.mem.sliceAsBytes(vectors.items);
-    try ensureCapacity(&frame.planes, renderer.device, bytes.len, .storage);
+    try renderer.ensureCapacity(&frame.planes, bytes.len, .storage);
     @memcpy(frame.planes.bytes[0..bytes.len], bytes);
 }
 
@@ -1362,7 +1425,10 @@ fn placeVideos(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
         .sampler = renderer.sampler,
         .target_format = renderer.target.format(),
         .queue_lock = &renderer.context.queue_lock,
+        .image_failures = renderer.image_failures,
+        .buffer_failures = renderer.buffer_failures,
     }, &frame.video, drawn);
+    errdefer renderer.video.unplace(&frame.video);
     const contexts = &frame.snapshot.contexts;
     try contexts.ensureUnusedCapacity(renderer.gpa, frame.video.draws.items.len);
     for (frame.video.draws.items, 0..) |shown, index| {
@@ -1394,10 +1460,10 @@ fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !vo
     try renderer.placeGroupContexts(frame);
     if (Video.is_enabled and drawn.videos.entries.items.len != 0) placeGroupVideos(frame);
     const vectors = std.mem.sliceAsBytes(renderer.plane_vectors.items);
-    try ensureCapacity(&frame.planes, renderer.device, vectors.len, .storage);
+    try renderer.ensureCapacity(&frame.planes, vectors.len, .storage);
     @memcpy(frame.planes.bytes[0..vectors.len], vectors);
     const passes = std.mem.sliceAsBytes(plan.passes.items);
-    try ensureCapacity(&frame.passes, renderer.device, passes.len, .vertex);
+    try renderer.ensureCapacity(&frame.passes, passes.len, .vertex);
     @memcpy(frame.passes.bytes[0..passes.len], passes);
 
     const damage = &frame.snapshot.damage;
@@ -1661,8 +1727,9 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     const is_drawn = switch (renderer.target) {
         .headless => !renderer.areasToDraw(drawn).isEmpty(),
         // The caller's thread commits the surface itself when no present
-        // will, so a frame it was told presents nothing must not.
-        .window => drawn.presents,
+        // will, so a frame it was told presents nothing must not. A lost
+        // window has only a retired swapchain, which acquires nothing.
+        .window => drawn.presents and !renderer.is_window_lost.load(.monotonic),
         // `draw` made the swapchain before it handed the frame over.
         .unshown => unreachable,
     };
@@ -1672,9 +1739,9 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
 
     const acquired: ?u32 = switch (renderer.target) {
         .headless => null,
-        .window => |*window| try window.swapchain.acquire(device, frame.acquired) orelse index: {
-            try renderer.replaceSwapchain(window, window.swapchain.size);
-            break :index try window.swapchain.acquire(device, frame.acquired) orelse {
+        .window => |*window| try renderer.acquire(window, frame) orelse index: {
+            if (!try renderer.replaceOutOfDate(window)) return renderer.recordUnseen(frame);
+            break :index try renderer.acquire(window, frame) orelse {
                 log.warn("the swapchain was out of date twice in a row, so one frame was not drawn", .{});
                 // Its damage never reached the image, so the next frame
                 // draws all of it.
@@ -1747,11 +1814,36 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
             var changed: [scene.Damage.capacity]vk.Area = undefined;
             for (changed[0..drawing.rects().len], drawing.rects()) |*area, rect| area.* = areaOf(rect);
             if (try renderer.context.present(renderer.io, &window.swapchain, index, rendered, changed[0..drawing.rects().len])) return true;
-            try renderer.replaceSwapchain(window, window.swapchain.size);
+            _ = try renderer.replaceOutOfDate(window);
             return false;
         },
         .unshown => unreachable,
     }
+}
+
+/// The index of the next image of `window`'s swapchain to draw into, or
+/// null when the surface is out of date, as `acquire_failures` makes it in
+/// a test.
+fn acquire(renderer: *Renderer, window: *const Window, frame: *const Frame) vk.Error!?u32 {
+    if (builtin.is_test and vk.takeRefusal(renderer.acquire_failures)) return null;
+    return window.swapchain.acquire(renderer.device, frame.acquired);
+}
+
+/// Makes the swapchain again on the worker for a surface out of date.
+/// Returns false when the GPU had no room, and leaves the window lost for
+/// the next draw, which the wake asks for, to make it.
+fn replaceOutOfDate(renderer: *Renderer, window: *Window) vk.Error!bool {
+    renderer.replaceSwapchain(window, window.swapchain.size) catch |err| switch (err) {
+        error.OutOfDeviceMemory => {
+            log.warn("the GPU has no room for the swapchain of a surface out of date, so the window keeps its last frame until a draw makes one", .{});
+            renderer.is_kept = false;
+            renderer.is_window_lost.store(true, .release);
+            if (renderer.wake) |wake| wake.notifyFn(wake, renderer.io);
+            return false;
+        },
+        else => |other| return other,
+    };
+    return true;
 }
 
 /// Records and submits what a frame that shows no pixel still owes the
@@ -1931,7 +2023,7 @@ fn placeContexts(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
         }
     }
     const vectors = std.mem.sliceAsBytes(renderer.plane_vectors.items);
-    try ensureCapacity(&frame.planes, renderer.device, vectors.len, .storage);
+    try renderer.ensureCapacity(&frame.planes, vectors.len, .storage);
     @memcpy(frame.planes.bytes[0..vectors.len], vectors);
 }
 
@@ -2014,7 +2106,7 @@ fn copySegments(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !
             needed += segments[use.segment].records.items.len;
         }
     }
-    try ensureCapacity(&frame.instances, renderer.device, needed * @sizeOf(scene.Record), .vertex);
+    try renderer.ensureCapacity(&frame.instances, needed * @sizeOf(scene.Record), .vertex);
     for (frame.slots.items) |*slot| slot.is_copied = false;
     frame.used = 0;
     renderer.stats = .{};
@@ -2719,19 +2811,33 @@ fn premultiply(color: geometry.Color) [4]f32 {
     };
 }
 
-/// Returns what the last draw left in the headless image: RGBA8 with
-/// premultiplied alpha, row by row from the top, four bytes for each device
-/// pixel. The caller owns the result. Asserts that the renderer is headless.
+/// Returns what the last draw left in the target as premultiplied RGBA8,
+/// row by row from the top. The caller owns the result. Asserts that a draw
+/// made the window's swapchain.
 pub fn readPixels(renderer: *Renderer, gpa: Allocator) ![]u8 {
     try renderer.waitIdle();
-    const headless = &renderer.target.headless;
-    const pixels = try gpa.alloc(u8, headless.readback.bytes.len);
+    const device = renderer.device;
+    const window_readback: ?vk.Buffer = switch (renderer.target) {
+        .headless => null,
+        .window => |window| try .init(device, @as(usize, window.swapchain.size[0]) * window.swapchain.size[1] * 4, .transfer_destination),
+        .unshown => unreachable,
+    };
+    defer if (window_readback) |readback| {
+        var made = readback;
+        made.deinit(device);
+    };
+    const readback = window_readback orelse renderer.target.headless.readback;
+    const pixels = try gpa.alloc(u8, readback.bytes.len);
     errdefer gpa.free(pixels);
 
     const commands = try renderer.setup.begin();
-    commands.copyImageToBuffer(headless.image.view, headless.size, headless.readback);
+    commands.copyImageToBuffer(renderer.target.canvas(), renderer.target.size(), readback);
     try renderer.setup.finish(renderer.context, renderer.io);
-    @memcpy(pixels, headless.readback.bytes);
+    @memcpy(pixels, readback.bytes);
+    if (renderer.target.format() == .b8g8r8a8_unorm) {
+        var index: usize = 0;
+        while (index < pixels.len) : (index += 4) std.mem.swap(u8, &pixels[index], &pixels[index + 2]);
+    }
     return pixels;
 }
 
@@ -2765,5 +2871,9 @@ test {
     _ = @import("gradient_test.zig");
     _ = @import("paint_modes_test.zig");
     _ = @import("memory_test.zig");
-    if (Video.is_enabled) _ = @import("video_test.zig");
+    _ = @import("room_test.zig");
+    if (Video.is_enabled) {
+        _ = @import("video_test.zig");
+        _ = @import("video_room_test.zig");
+    }
 }

@@ -245,12 +245,16 @@ pub const Options = struct {
     /// The lock the renderer holds while it submits to the device's queue,
     /// which a decoder on the device takes too. It outlives every player.
     queue_lock: *std.Io.Mutex,
+    /// The renderer's counts of textures and staging buffers to refuse, as
+    /// `Renderer.image_failures` and `Renderer.buffer_failures` say.
+    image_failures: ?*std.atomic.Value(u32) = null,
+    buffer_failures: ?*std.atomic.Value(u32) = null,
 };
 
-/// Finds each video record that `drawn` draws and lists its draw in
-/// `frame`, with an upload into the staging buffer when the player shows a
-/// picture its texture does not hold. A player no renderer drew before
-/// starts to decode. The GPU must have finished what `frame` held before.
+/// Lists in `frame` the draw of each video record `drawn` draws, with an
+/// upload when its texture lacks the player's picture, and starts a player no
+/// renderer drew before decoding. The GPU must have finished what `frame` held
+/// before. Without room it fails as though it had not been called.
 pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, drawn: *const scene.Scene) (vk.Error || Allocator.Error)!void {
     if (!is_enabled) return;
     const device = options.device;
@@ -258,6 +262,7 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
     frame.draws.clearRetainingCapacity();
     frame.timelines.clearRetainingCapacity();
     video.placed += 1;
+    errdefer video.unplace(frame);
     if (!video.has_looked) {
         video.has_looked = true;
         if (device.decoding) |*decoding| video.gpu = decoding.gpu(options.instance, device, options.queue_lock);
@@ -330,8 +335,8 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
             frame.draws.shrinkRetainingCapacity(first_draw);
             continue;
         }
-        const texture = video.textureFor(gpa, device, pipeline, options.sampler, @intCast(index), entry.generation, picture) catch |err| switch (err) {
-            error.OutOfMemory => |e| return e,
+        const texture = video.textureFor(gpa, device, pipeline, options.sampler, @intCast(index), entry.generation, picture, options.image_failures) catch |err| switch (err) {
+            error.OutOfMemory, error.OutOfDeviceMemory => |e| return e,
             else => |e| {
                 log.warn("no texture for a video, which draws nothing: {t}", .{e});
                 frame.draws.shrinkRetainingCapacity(first_draw);
@@ -369,6 +374,7 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
     if (frame.staging == null or frame.staging.?.bytes.len < staged) {
         if (frame.staging) |*staging| staging.deinit(device);
         frame.staging = null;
+        if (vk.takeRefusal(options.buffer_failures)) return error.OutOfDeviceMemory;
         frame.staging = try .init(device, staged, .transfer_source);
     }
     // The one copy the renderer makes of a picture in memory.
@@ -377,6 +383,20 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
         video.stats.uploads += 1;
         video.stats.upload_bytes += upload.planes[0].len + upload.planes[1].len;
     }
+}
+
+/// Undoes the last `place` of `frame`, whose frame is not drawn: each
+/// texture forgets the picture it was to take, so that the next `place`
+/// uploads it, and a texture retired then waits for the next.
+pub fn unplace(video: *Video, frame: *Frame) void {
+    if (!is_enabled) return;
+    video.placed -= 1;
+    for (frame.uploads.items) |upload| {
+        for (video.textures.items) |*texture| {
+            if (texture.source == .own and texture.source.own.luma.view.handle == upload.luma.handle) texture.stamp = 0;
+        }
+    }
+    frame.uploads.clearRetainingCapacity();
 }
 
 /// Appends to the draws of `frame` each item of `drawn` that holds the
@@ -507,7 +527,7 @@ fn borrow(video: *Video, gpa: Allocator, frame: *Frame, device: vk.Device, pipel
 /// The texture of entry `index`, laid out as `picture` is, which it makes
 /// when the entry has none or one of another size, depth or kind: a file
 /// may change the size of its pictures as it plays.
-fn textureFor(video: *Video, gpa: Allocator, device: vk.Device, pipeline: ffi.Pipeline, sampler: vk.Sampler, index: u32, generation: u32, picture: *const Player.Picture) (vk.Error || Allocator.Error)!*Texture {
+fn textureFor(video: *Video, gpa: Allocator, device: vk.Device, pipeline: ffi.Pipeline, sampler: vk.Sampler, index: u32, generation: u32, picture: *const Player.Picture, refusals: ?*std.atomic.Value(u32)) (vk.Error || Allocator.Error)!*Texture {
     const layout: Texture.Layout = .of(picture);
     if (video.find(index, generation)) |texture| {
         if (std.meta.eql(texture.source.own.layout, layout)) return texture;
@@ -515,6 +535,7 @@ fn textureFor(video: *Video, gpa: Allocator, device: vk.Device, pipeline: ffi.Pi
         video.retire(at);
     }
     try video.reserve(gpa);
+    if (vk.takeRefusal(refusals)) return error.OutOfDeviceMemory;
     var luma: vk.Image = try .init(device, .{
         .format = switch (layout.samples) {
             .bytes => .r8_unorm,

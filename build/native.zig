@@ -189,9 +189,13 @@ fn optionsModule(b: *std.Build) *std.Build.Module {
     const builds = b.option(u32, "gpu-failures", "Fail the first N builds of a window's Vulkan renderer with error.OutOfDeviceMemory, so that the window draws on the CPU until a later try builds it (see src/backend/native/Renderer.zig)") orelse 0;
     const first_draws = b.option(u32, "gpu-draw-failures", "Fail the first N first draws of a window's Vulkan renderer with error.OutOfDeviceMemory once they are done, so that the window goes back to the CPU after its swapchain exists") orelse 0;
     const images = b.option(u32, "gpu-image-failures", "Refuse the first N atlas pages and effect layers that a window's Vulkan renderer makes as it draws, as a GPU with no room refuses them, so that the window holds its frames until a try has room (see src/backend/vulkan/Renderer.zig)") orelse 0;
+    const buffers = b.option(u32, "gpu-buffer-failures", "Refuse the first N buffers that a window's Vulkan renderer grows once it took the window over, a video's staging buffer among them, so that the window holds its frames until a try has room") orelse 0;
+    const swapchains = b.option(u32, "gpu-swapchain-failures", "Refuse the first N swapchains that a window's Vulkan renderer makes again once it took the window over, at a resize or for a surface out of date, so that the window keeps its last frame until a try has room") orelse 0;
     const options = b.addOptions();
     options.addOption(u32, "gpu_failures", builds);
     options.addOption(u32, "gpu_draw_failures", first_draws);
     options.addOption(u32, "gpu_image_failures", images);
+    options.addOption(u32, "gpu_buffer_failures", buffers);
+    options.addOption(u32, "gpu_swapchain_failures", swapchains);
     return options.createModule();
 }
