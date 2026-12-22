@@ -1,14 +1,8 @@
-//! The scene: everything a renderer draws.
-//!
-//! The scene is kept between frames. Each view paints into a segment it owns,
-//! in the segment's own coordinates, and a segment changes only when its view
-//! repaints. A frame says where each visible segment goes with a `Placement`
-//! and what to draw, in order, with a list of `DrawItem`. A renderer draws
-//! every item's records as instanced rectangles, in order, and needs no other
-//! input.
-//!
-//! This file is the contract between the core and a renderer. Records are
-//! extern structs whose bytes go to the GPU unchanged.
+//! The scene: everything a renderer draws. Each view paints into a segment
+//! it keeps between frames, a frame places each visible segment with a
+//! `Placement` and lists what to draw as `DrawItem`s, and a renderer draws
+//! every item's records as instanced rectangles. Records are extern structs
+//! whose bytes go to the GPU unchanged.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -369,10 +363,10 @@ pub const Record = extern struct {
 
     /// The record that stands where 3D context `index` of its segment
     /// draws, back to front, which `emitContext` turns into runs of records
-    /// drawn through matrices. It is a quad with transparent colors, which
-    /// draws nothing in a renderer that does not know it, so no kind of
-    /// record was added for it. Its rectangle holds what the context draws,
-    /// and `b` changes with `stamp`, so that damage finds a change.
+    /// drawn through matrices. It is a quad with transparent colors, so a
+    /// renderer that does not know it draws nothing. Its rectangle holds what
+    /// the context draws, and `b` changes with `stamp`, so that damage finds a
+    /// change.
     pub fn context(index: u32, box: Rect, stamp: u32) Record {
         return .{
             .rect = box,
@@ -802,8 +796,7 @@ comptime {
 /// to more than the side: the least of each side over that sum, so that no
 /// two curves along a side overlap. A corner here has one radius, which
 /// counts along both of its sides. Both renderers scale a record's radii
-/// so, and paint follows the curves they draw. A pure function of its
-/// values, as `std.math.clamp` is.
+/// so, and paint follows the curves they draw.
 pub fn fitRadii(radii: [4]f32, w: f32, h: f32) [4]f32 {
     const r: Radii = radii;
     const sums = sidesOf(r);
@@ -853,9 +846,7 @@ pub const Placement = extern struct {
 };
 
 /// What `compose` does past placing segments and their runs. A frame that
-/// does neither pays one test of this byte, as it once paid one for the
-/// bars alone. Its fields are flags, as `std.wasm.Limits.Flags` keeps
-/// them.
+/// does neither pays one test of this byte.
 pub const Extras = bitpack struct(u8) {
     /// A scrollbar shows, which `setBars` says.
     bars: bool = false,
@@ -1022,9 +1013,7 @@ pub const Stacking = struct {
     /// element's run. Empty for a segment painted in declaration order.
     sources: std.ArrayList(u32) = .empty,
     /// The sticky elements' runs, behind a pointer, so that a segment is
-    /// 128 bytes: at 104, `compose` lost a register to the stride, and a
-    /// frame of the benchmark's large grid that changes one cell cost 295
-    /// instructions more.
+    /// 128 bytes: at 104, `compose` loses a register to the stride.
     stickies: ?*std.ArrayList(StickyRun) = null,
 
     /// The run of a sticky element, and what a scroll needs to move it.
@@ -1112,8 +1101,7 @@ pub const LiftedLook = struct {
 /// What damage keeps of one segment: where the last `compose` placed it,
 /// what of the window it covered then, and what it was drawn with.
 /// `Scene.drawn` holds one for each segment, beside `segments` and not in
-/// them, so that `compose` reads no more of a segment than it did without
-/// damage.
+/// them, so that `compose` reads no more of a segment for damage.
 pub const Drawn = struct {
     /// Where `compose` placed the segment: what it added to every record,
     /// what it cut the segment by, and what it faded it by.
@@ -1201,8 +1189,7 @@ pub const PixelRect = struct {
 };
 
 /// The device pixels that changed, as at most `capacity` rectangles that
-/// share no pixel. A buffer and a length with an `add` and a getter, as
-/// `prefixes_buffer` in std/Build/Cache.zig, so that it never allocates.
+/// share no pixel. A fixed buffer and a length, so that it never allocates.
 pub const Damage = struct {
     rects_buffer: [capacity]PixelRect = undefined,
     rects_len: u8 = 0,
@@ -1530,8 +1517,7 @@ pub fn setHighlight(scene: *Scene, gpa: Allocator, root: u32, held: *u32, record
 /// Draws the bars of run `run` of segment `index`, which `composeSpan` just
 /// drew at `offset`, cut by `cut` and by the curve `curve` of a rounded
 /// container, faded by `opacity`. `compose` takes this path only in a frame
-/// that shows a bar, so that one that shows none composes as it did before
-/// bars.
+/// that shows a bar, so that one that shows none pays nothing for bars.
 noinline fn composeBars(comptime has_damage: bool, comptime extras: Extras, scene: *Scene, index: u32, run: u32, offset: Point, cut: Rect, opacity: f32, curve: CurveIndex(extras)) void {
     if (cut.w <= 0 or cut.h <= 0) return;
     const bars = &scene.bars;
@@ -1736,22 +1722,18 @@ pub fn paint(
         if (!inherited.isShown() or visibility.hasHidden(tape)) return paintHidden(scene, gpa, system, frame, tape, index, segments, inherited);
         visibility.endPaint(&scene.hiding);
     }
-    // A tape with no decor walks as it did before decors existed: no group
-    // of elements under an opacity to track, and no alpha to apply. Each
-    // has a copy of the walk, as `std/crypto/tls/Client.zig` has one of its
-    // decryption for each cipher, and a tape with a plane has a third.
-    // A tape that positions an element has a list of transforms, empty or
-    // not, so it passes over the first two.
+    // A tape with no decor tracks no group under an opacity and applies no
+    // alpha, so it walks a copy of its own, and a tape with a plane walks a
+    // third. A tape that positions an element has a list of transforms,
+    // empty or not, so it passes over the first two.
     if (isReordered(tape) and tape.transforms == null) {
         @branchHint(.unlikely);
         if (tape.text_shadows != null) text_shadow.beginPaint(scene, tape, index);
         return paintReordered(scene, gpa, system, frame, tape, index, segments);
     }
-    // The two walks are inlined, as LLVM inlined them before positioning:
-    // left to it, it kept one of them out of line once `paintPositioned`
-    // called it too, and a frame of the benchmark's large grid that changes
-    // one cell, whose root paints a hundred slots, cost 400 instructions
-    // more.
+    // The two walks are inlined by force: left to it, LLVM keeps one of them
+    // out of line, which costs a frame whose root paints a hundred slots 400
+    // instructions.
     // A tape whose texts cast shadows walks as a decorated one does, whose
     // walk casts them.
     if (tape.decors.items.len == 0 and tape.transforms == null and tape.text_shadows == null) return @call(.always_inline, paintTape, .{ false, false, false, false, scene, gpa, system, frame, tape, index, segments });
@@ -1800,10 +1782,6 @@ noinline fn paintHidden(
     return paintPositioned(scene, gpa, system, frame, tape, index, segments);
 }
 
-/// `paintTape` for a tape with a decor, out of line, so that what it does
-/// for effect groups leaves the walk of a tape with no decor, which `paint`
-/// inlines, as it was: inlined too, it cost a frame of the benchmark's
-/// small grid that changes one cell 0.36% more instructions.
 /// `paintTape` for a tape that hides elements, out of line for the reason
 /// `paintDecoratedTape` is.
 noinline fn paintHidingTape(
@@ -1818,6 +1796,10 @@ noinline fn paintHidingTape(
     return paintTape(true, true, false, false, scene, gpa, system, frame, tape, index, segments);
 }
 
+/// `paintTape` for a tape with a decor, out of line, so that what it does
+/// for effect groups stays out of the walk of a tape with no decor, which
+/// `paint` inlines: inlined too, it costs a frame that changes one cell
+/// 0.36% more instructions.
 noinline fn paintDecoratedTape(
     scene: *Scene,
     gpa: Allocator,
@@ -1947,12 +1929,11 @@ const everywhere: Rect = .{ .x = -1e9, .y = -1e9, .w = 2e9, .h = 2e9 };
 /// `paint` for a tape with an empty list of transforms, which is one that
 /// positions an element, declares a `z-index` or floats one, or did: in the
 /// order of its stacking contexts, or as `paint` paints any other once it
-/// does none of them. Out of line, so that `paint` costs what it did before
-/// positioning. It calls `paintTape` for the second reason: with
-/// `paintStacked` alone, LLVM compiled `paint` and the walk it inlines with
-/// other registers, and a frame of the benchmark's small grid that rebuilds
-/// every cell cost 1,053 instructions more, as `zig build bench-check`
-/// counted them.
+/// does none of them. Out of line, so that `paint` pays nothing for
+/// positioning. It calls `paintTape` for the second case: with
+/// `paintStacked` alone, LLVM gives `paint` and the walk it inlines other
+/// registers, which costs a frame that rebuilds every cell about a
+/// thousand instructions.
 ///
 /// A tape with a paragraph then has the records of each paragraph whose
 /// fragments reach into the line before their own put in the order of its
@@ -2285,10 +2266,8 @@ fn SubstituteCursor(comptime is_active: bool) type {
 /// and the plane's run reads. With `curves`, a clip whose padding edge
 /// curves starts each of its runs with its curve record, as
 /// `openCurvedClip` says, for a tape that `paintMarked` marked. A copy
-/// of the walk for each, as `paint` has one of `paintTape` for each kind of
-/// tape, and as `std/crypto/tls/Client.zig` has one of its decryption for
-/// each cipher, so that a tape with no plane or no curve pays nothing for
-/// them.
+/// of the walk for each, so that a tape with no plane or no curve pays
+/// nothing for them.
 fn paintStacked(
     comptime planes: bool,
     comptime curves: bool,
@@ -2943,9 +2922,8 @@ fn paintOwn(
 /// paragraph from its paragraph's lines, a text that layout cut around
 /// floats cut so again, and any other text as a text paints, each with the
 /// lines of the elements around it. Returns a rectangle that holds what it
-/// drew. `paintOwn` keeps a copy of this code of its own: a call of this
-/// function from it, in line or not, cost each of the benchmark's
-/// positioned boxes five to eight instructions, by `bench/compare.py`.
+/// drew. `paintOwn` keeps its own copy of this code: a call from it, in
+/// line or not, costs each positioned box five to eight instructions.
 inline fn paintLaidText(
     scene: *Scene,
     gpa: Allocator,
@@ -3045,12 +3023,10 @@ fn paintTape(
     if (decorated and index < scene.effects.items.len) scene.effects.items[index].groups.clearRetainingCapacity();
     var paragraphs: InlineCursor = if (inlined) .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) } else undefined;
     var substitutes: SubstituteCursor(tabled) = .init(tape);
-    // The walk of a tape with no decor calls `next` out of line, as LLVM
-    // compiled it before effect groups: inlined into `paint`, it cost a
-    // frame of the benchmark's small grid that changes one cell 0.36% more
-    // instructions, though the walk's code did not change. `nextPlain`
-    // finds the last run of a tape inline, which spares most tapes both
-    // calls.
+    // The walk of a tape with no decor calls `next` out of line: inlined into
+    // `paint`, it costs a frame that changes one cell 0.36% more
+    // instructions. `nextPlain` finds the last run of a tape inline, which
+    // spares most tapes both calls.
     while (if (decorated) runs.next(segment.records.items.len, decorated, hiding) else runs.nextPlain(segment.records.items.len)) |run| {
         const first = segment.records.items.len;
         switch (run.kind) {
@@ -3186,11 +3162,11 @@ noinline fn growChildren(gpa: Allocator, segment: *Segment) Allocator.Error!void
     try segment.children.ensureUnusedCapacity(gpa, 1);
 }
 
-/// `appendChild` once there is room. Out of line, as `paintText` is, and it
-/// calls nothing, so that it saves no register. The columns come by
-/// pointer, so that each costs one load: inline, the slot's code made the
-/// loop over elements spill, and with the columns found again from the
-/// tape, or the growth in here, a slot cost about 50 instructions.
+/// `appendChild` once there is room. Out of line, and it calls nothing, so
+/// that it saves no register. The columns come by pointer, so that each
+/// costs one load: inline, the slot's code makes the loop over elements
+/// spill, and finding the columns again from the tape, or growing the
+/// list in here, costs a slot about 50 instructions.
 noinline fn appendChildAssumeCapacity(nodes: *const std.MultiArrayList(Tape.Element).Slice, segment: *Segment, segments: []const u32, n: usize, rect: Rect, alpha: f32) void {
     const padding = nodes.items(.layout)[n].padding;
     segment.children.appendAssumeCapacity(.{
@@ -3204,9 +3180,8 @@ noinline fn appendChildAssumeCapacity(nodes: *const std.MultiArrayList(Tape.Elem
 /// Paints the video whose slot `picture` is, when it is one, and returns
 /// `drawn` grown by where it drew. A picture that drew nothing may be the
 /// slot of a video. Out of line, so that `paintDecorated` holds none of
-/// its code: inlined there, it cost each element with a decor eight
-/// instructions of saved registers, whether or not a window shows a video
-/// (`.audit/probes/video/gradients-radius.txt`).
+/// its code: inlined there, it costs each element with a decor eight
+/// instructions of saved registers, whether or not a window shows a video.
 noinline fn paintVideo(scene: *Scene, gpa: Allocator, picture: Tape.Image, tape: *Tape, segment: *Segment, n: usize, drawn: ?Rect) Allocator.Error!?Rect {
     const video_rect = try video.element.paint(scene, gpa, picture, tape, segment, n) orelse return drawn;
     return if (drawn) |inside| hull(inside, video_rect) else video_rect;
@@ -3516,7 +3491,7 @@ noinline fn appendBlended(
     try groups.append(gpa, .{ .box = box, .radii = .{} });
     const outer: u32 = @intCast(groups.items.len - 1);
     // Not `ensureUnusedCapacity`, which `paintText` calls for every text:
-    // a second caller kept LLVM from inlining it there.
+    // a second caller keeps LLVM from inlining it there.
     try records.ensureTotalCapacity(gpa, records.items.len + 2);
     records.appendAssumeCapacity(.group(outer, box, .open));
     var drawn: ?Rect = null;
@@ -3677,10 +3652,9 @@ fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, ta
         }
         defer m += 1;
         // Through the calls the walk makes, since a second caller of
-        // `text_element.paint` kept LLVM from inlining it into
-        // `paintText`, which cost the benchmark's `grid small text` 2.8%.
-        // What they note of the text's records the text's own paint later
-        // writes again.
+        // `text_element.paint` keeps LLVM from inlining it into `paintText`,
+        // which costs a grid of small texts 2.8%. What they note of the text's
+        // records the text's own paint later writes again.
         if (kinds[m] != .text) continue;
         // A text inside a float or an atomic inline is on the lines of the
         // paragraph inside that box, or on none, where the cursor finds
@@ -3953,9 +3927,9 @@ fn sideOwners(look: Tape.Paint, effect: Tape.Effect, in_quad: bool) [4]u8 {
 /// draws each side on its own, so every rounded corner of it is
 /// antialiased, even between two sides of one color, which leaves a seam
 /// that WebKit's picture shows. A square corner stays hard, as `sideAt`
-/// gives each pixel to one side: WebKit draws one so between solid sides,
-/// and between sides of two styles it draws a seam at some corners and not
-/// at others, by a rule `.audit/probes/paint-gaps/README.md` did not find.
+/// gives each pixel to one side: WebKit draws one so between solid sides.
+/// Between sides of two styles WebKit draws a seam at some corners, by a
+/// rule this does not follow.
 fn cornerFlags(owners: [4]u8, record: u8, styles: style.BorderStyles, radii: geometry.Corners) u8 {
     const sides: [4]style.BorderStyle = .{ styles.top, styles.right, styles.bottom, styles.left };
     const rounded: [4]bool = .{ radii.top_left > 0, radii.top_right > 0, radii.bottom_right > 0, radii.bottom_left > 0 };
@@ -4239,8 +4213,8 @@ pub fn repaint(
 /// `repaint` in a segment that holds effect looks: that of an element with
 /// one as `repaintEffect` paints it, and any other as `repaintDecorated`
 /// does. Out of line, so that `repaint` in a segment that holds none pays
-/// one test for them: with the search inside `repaint`, a frame of the
-/// benchmark's `sheet hover` cost about 20 instructions more.
+/// one test for them: the search inside `repaint` costs a hover frame
+/// about 20 instructions.
 noinline fn repaintAmongEffects(
     segment: *Segment,
     first: u32,
@@ -4386,9 +4360,7 @@ noinline fn repaintApart(segment: *Segment, first: u32, next: []const Record, al
 ///
 /// Never inline, and it reads the element itself: with the code of a text
 /// in the loop of `paint`, or the loop handing it the element's columns, a
-/// tape with no text paid for it. The loop then ran up to 29% more
-/// instructions on the benchmark's `small rebuild`, counted with
-/// `perf stat`.
+/// tape with no text pays for it, up to 29% more instructions in the loop.
 noinline fn paintText(
     scene: *Scene,
     gpa: Allocator,
@@ -4571,7 +4543,7 @@ noinline fn paintInlineText(
     const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
     try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
     // Not `ensureUnusedCapacity`, which `paintText` calls for every text: a
-    // second caller kept LLVM from inlining it there.
+    // second caller keeps LLVM from inlining it there.
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
     return rect;
 }
@@ -4674,10 +4646,9 @@ noinline fn orderParagraphLines(tape: *Tape, segment: *Segment) Allocator.Error!
 /// fragments on it, then the glyphs of the runs on it, so that a fragment
 /// that reaches into the line before paints over that line's glyphs. Paint
 /// draws each inline box's fragments together and each run's glyphs
-/// together, and this moves them, which leaves `paintRun`, on the path of
-/// every run, and the one call that makes the paragraph's records as they
-/// were: a second caller of that function cost the benchmark's warm and cold
-/// paragraphs about 6,600 instructions a frame each.
+/// together, and this moves them, so that `paintRun`, on the path of every
+/// run, keeps its one caller: a second costs a frame of paragraphs about
+/// 6,600 instructions.
 ///
 /// A box's look learns where its first quad went, the paragraph where each
 /// quad went, and a run where its records start on its first line and end
@@ -4876,8 +4847,8 @@ inline fn hasUnmarkedCurve(tape: *const Tape) bool {
     const looks = tape.nodes.items(.paint);
     for (tape.clips.items) |clip| {
         const look = &looks[clip.node];
-        // Most clips have square corners, which one test of their radii
-        // together passes over, as `std.mem.eql` tests a vector of bytes.
+        // Most clips have square corners, which one test of their radii together
+        // passes over.
         const radii = look.radius;
         const corners: @Vector(4, f32) = .{ radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left };
         if (!@reduce(.Or, corners != @as(@Vector(4, f32), @splat(0)))) continue;
@@ -4908,8 +4879,7 @@ noinline fn paintMarked(
 /// Whether the padding edge of a box with corners `radii` and a border of
 /// `widths` curves: whether the radius of a corner passes both widths that
 /// meet there, as css-backgrounds-3 §corner-shaping takes the inner radius
-/// to be the outer one less the border's width, and no less than zero. A
-/// pure function of its values, as `std.math.clamp` is.
+/// to be the outer one less the border's width, and no less than zero.
 pub fn hasPaddingCurve(radii: geometry.Corners, widths: geometry.Edges) bool {
     return (radii.top_left > widths.left and radii.top_left > widths.top) or
         (radii.top_right > widths.right and radii.top_right > widths.top) or
@@ -4919,8 +4889,7 @@ pub fn hasPaddingCurve(radii: geometry.Corners, widths: geometry.Edges) bool {
 
 /// The curve of the padding edge of a box with rounded corners: its padding
 /// box and the radii of each corner across and down, as the renderers cut
-/// a rounded clip by it and draw a background's inner edge with it. A value
-/// with `init` and methods that read it, as `std.math.Complex` is.
+/// a rounded clip by it and draw a background's inner edge with it.
 pub const PaddingCurve = struct {
     box: Rect,
     /// The radius of each corner across and down, top-left, top-right,
@@ -5052,7 +5021,7 @@ fn hasBorder(widths: geometry.Edges) bool {
 /// targets and decors of others. Where the descendants of an element that
 /// clips start and end, a run opens or closes the clip instead, and where
 /// the descendants of an element with an opacity under one end, a run says
-/// so. An iterator with a `next`, as `std.mem.TokenIterator` is.
+/// so.
 const Runs = struct {
     /// The targets no run has reached, in the order of their elements.
     targets: []Tape.Target,
@@ -5124,7 +5093,7 @@ const Runs = struct {
         /// hold the clips from `start` up to `end`, before a clip that
         /// opens later. Each keeps an empty run in the segment, so that the
         /// later run's index is still its clip's, as `PlaneRuns` keeps them.
-        /// Clips that no clip follows keep no run, as before.
+        /// Clips that no clip follows keep no run.
         hidden,
     };
 
@@ -5258,12 +5227,9 @@ const Runs = struct {
         return .{ .kind = .elements, .start = start, .end = at };
     }
 
-    /// Moves the walk past the element of `hidden` that it has reached, if
-    /// any, and past everything inside it: its targets, decors and clips
-    /// get no run.
     /// `next` for a tape with no decor and nothing hidden: inline when
     /// what is left is one run of elements with no target and no clip, or
-    /// nothing, and out of line otherwise, as the walk's comment says.
+    /// nothing, and out of line otherwise.
     inline fn nextPlain(runs: *Runs, record: usize) ?Run {
         if (runs.targets.len == 0 and runs.next_clip == runs.clips.len and runs.innermost == Tape.Clip.none) {
             const start = runs.start;
@@ -5488,9 +5454,9 @@ fn composeSegment(comptime has_damage: bool, comptime extras: Extras, scene: *Sc
     const is_visible = len > 0 and clip.w > 0 and clip.h > 0 and
         offset.x + bounds.x < clip.x + clip.w and offset.x + bounds.x + bounds.w > clip.x and
         offset.y + bounds.y < clip.y + clip.h and offset.y + bounds.y + bounds.h > clip.y;
-    // Most segments did nothing, and the frame that changes one cell of the
-    // benchmark's large grid passes a hundred of them. Bounds change only
-    // when a segment is painted, which moves its generation on.
+    // Most segments did nothing: a frame that changes one cell of a large
+    // grid passes a hundred of them. Bounds change only when a segment is
+    // painted, which moves its generation on.
     if (has_damage) {
         const placed: Placement = .{ .offset = offset, .clip = clip, .opacity = opacity };
         const drawn = &scene.drawn.items[index];
@@ -5509,8 +5475,8 @@ fn composeSegment(comptime has_damage: bool, comptime extras: Extras, scene: *Sc
         .end_clip = @intCast(segment.clips.items.len),
     }, offset, clip, opacity, is_visible, is_damaged, curve);
 
-    // Most segments clip nothing, and the frame that changes one cell of
-    // the benchmark's large grid spends a tenth of its time here.
+    // Most segments clip nothing, and a frame that changes one cell of a
+    // large grid spends a tenth of its time here.
     const placement: u32 = @intCast(scene.placements.items.len);
     if (is_visible) appendPlacement(extras, scene, .{ .offset = offset, .clip = clip, .opacity = opacity }, curve);
     var first: u32 = 0;
@@ -5960,8 +5926,7 @@ pub const PlaneItem = struct {
 
 /// What one view holds of CSS's shared 3D space. `Scene.spatial` keeps it
 /// by the index of the view's segment, beside `segments` and not in them,
-/// so that a frame with no 3D context reads no more than it did before 3D
-/// existed.
+/// so that a frame with no 3D context reads nothing more for it.
 pub const Spatial = struct {
     /// The segment that holds what the planes draw, which paint adds to
     /// `Scene.segments` the first time the view paints a plane, and keeps.
@@ -6175,10 +6140,9 @@ fn hiddenOf(tape: *const Tape) []const u32 {
 
 /// The walk of `paint` for a tape with planes: `paintTape`'s walk of a tape
 /// with decors, which writes what is inside a plane to the view's plane
-/// segment. A copy of its own, so that the walk of a tape with no plane is
-/// the one it was: two more kinds of run in that walk's switch cost the
-/// benchmark's `rebuild` an instruction for each element, measured with
-/// `zig build bench-check`.
+/// segment. A copy of its own, so that the walk of a tape with no plane
+/// pays nothing for planes: two more kinds of run in that walk's switch
+/// cost an instruction for each element.
 fn paintPlanes(
     scene: *Scene,
     gpa: Allocator,
@@ -6214,8 +6178,7 @@ fn paintPlanes(
     // The walk names the elements in declaration order, so a cursor finds
     // each one's paragraph, as in `paintTape`. `inlineBoxOf` stays
     // `paintOwn`'s alone: with a second caller LLVM keeps it out of line,
-    // which cost each of the benchmark's positioned boxes about thirty
-    // instructions.
+    // which costs each positioned box about thirty instructions.
     const has_paragraphs = tape.declaredParagraphs().len != 0;
     var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) };
     var runs: PlaneRuns = .{
@@ -6745,8 +6708,7 @@ fn damageContexts(scene: *Scene, index: u32) void {
 /// descendants end. At one place a clip opens first, since its element came
 /// before and lies inside whatever ends there. Then what ends there ends,
 /// the innermost first. A plane opens last, since its element comes next
-/// and lies inside nothing that ends there. An iterator with a `next`, as
-/// `std.mem.TokenIterator` is.
+/// and lies inside nothing that ends there.
 const PlaneRuns = struct {
     targets: []Tape.Target,
     decors: []Tape.Decor,
@@ -7272,8 +7234,6 @@ const green: Color = .rgb(0x00ff00);
 const blue: Color = .rgb(0x0000ff);
 const gray: Color = .rgb(0x808080);
 
-/// A card with a shadow and a gradient, whose hover look darkens the shadow
-/// and turns the gradient green.
 /// A turned stage in a 3D context beside an element whose `display` is
 /// `none`, which holds a box, a turned box with a plane of its own, and a
 /// text.
@@ -7514,6 +7474,8 @@ test "a view whose box stops turning holds no 3D context" {
     try testing.expectEqual(0, try countContexts(&window.core.scene));
 }
 
+/// A card with a shadow and a gradient, whose hover look darkens the shadow
+/// and turns the gradient green.
 const Card = struct {
     pub const Props = struct { runs: *u32 };
 
@@ -7573,7 +7535,6 @@ test "a hover look changes a shadow's color and a gradient's colors, and runs no
     try testing.expectEqual(blue, hovered[1].end_color);
     try testing.expectEqual(rest[1].page, hovered[1].page);
 
-    // The pointer leaves, and the card paints as it did at rest.
     try window.dispatch(.{ .pointer_move = .{ .x = 90, .y = 55 } });
     try window.frame();
     try testing.expectEqual(1, runs);
